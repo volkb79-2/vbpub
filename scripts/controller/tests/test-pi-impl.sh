@@ -7,14 +7,32 @@ set -uo pipefail
 # same defect into the operator's shell, where it read as a product bug.
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
 unset PI_ROUTE PI_MODEL PI_THINKING PI_SESSION_DIR OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
+# The run mode (PI_RUN_MODE) must not be decided by an ambient value: every check
+# here names the contract it launches under.
+unset PI_RUN_MODE
+# The pi seams pi-review.sh exports for its own child, and the review budget: an
+# ambient PI_EXTRA_ARGS (which is exactly what a review launcher leaves in a
+# controller shell) would refuse or widen every launch this check makes.
+unset PI_EXTRA_ARGS PI_REVIEW_MAX_SECONDS PI_REVIEW_MAX_STREAM_BYTES PI_REVIEW_POLL_SECONDS PI_REVIEW_KILL_WAIT_SECONDS
+unset BASH_ENV ENV
+# pi's agent directory decides a launch refusal (pi prepends its bin dir to the
+# agent's PATH), so the caller's ambient value must not decide these checks:
+# every check that cares names it explicitly.
+unset PI_CODING_AGENT_DIR FAKE_PIDNS_WRAPPER_RC FAKE_PI_AUTH_CHECK_RC
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-SRC=${PI_IMPL_SCRIPT:-$SCRIPT_DIR/../pi-impl.sh}
+PI_IMPL_SOURCE=${PI_IMPL_SCRIPT:-$SCRIPT_DIR/../pi-impl.sh}
 JOB_STATUS=${JOB_STATUS_SCRIPT:-$SCRIPT_DIR/../job-status.sh}
 PILIVE=${PI_LIVE_SCRIPT:-$SCRIPT_DIR/../pi-live.py}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-pi-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
+if [[ ${PI_IMPL_SCRIPT+x} ]]; then
+  if [[ ! -f $PI_IMPL_SCRIPT || ! -r $PI_IMPL_SCRIPT ]]; then
+    printf 'ERROR: unreadable override PI_IMPL_SCRIPT: %s\n' "$PI_IMPL_SCRIPT" >&2
+    exit 2
+  fi
+fi
 contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
 not_contains() {
   local needle=$1 description=$2
@@ -28,8 +46,39 @@ WORKTREE=$ROOT/worktree
 PROMPT=$ROOT/brief.md
 STATE=$ROOT/opendesign-state.json
 PI_ARGV_LOG=$ROOT/pi-argv.log
+PI_ARGV0_LOG=$ROOT/pi-argv0.log
 PI_ENV_LOG=$ROOT/pi-env.log
 PI_PROMPT_LOG=$ROOT/pi-prompt.log
+TEST_CONTROLLER=$ROOT/controller-source
+PI_IMPL_SOURCE_DIR=$(cd -- "$(dirname -- "$PI_IMPL_SOURCE")" && pwd -P)
+mkdir -p "$TEST_CONTROLLER"
+for sibling in lib.sh .env.controller pi-live.py opendesign-accounts.py pi-review-argv \
+  continue-empty-completion.md implementer-prompt-rules.md implementer-yield-block.md \
+  review-prompt-rules.md pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
+  if [[ -e $PI_IMPL_SOURCE_DIR/$sibling ]]; then
+    cp -a -- "$PI_IMPL_SOURCE_DIR/$sibling" "$TEST_CONTROLLER/$sibling"
+  else
+    cp -a -- "$SCRIPT_DIR/../$sibling" "$TEST_CONTROLLER/$sibling"
+  fi
+done
+if [[ -d $PI_IMPL_SOURCE_DIR/pi-shims ]]; then
+  cp -a -- "$PI_IMPL_SOURCE_DIR/pi-shims" "$TEST_CONTROLLER/pi-shims"
+else
+  cp -a -- "$SCRIPT_DIR/../pi-shims" "$TEST_CONTROLLER/pi-shims"
+fi
+cp -a -- "$PI_IMPL_SOURCE" "$TEST_CONTROLLER/pi-impl.sh"
+cat > "$TEST_CONTROLLER/pi-pidns-bash" <<'SH'
+#!/usr/bin/env bash
+set -uo pipefail
+[[ $# == 2 && $1 == -c && $2 == true ]] || exit 91
+for arg in "$@"; do printf '%s\0' "$arg" >> "${PI_PIDNS_PROBE_LOG:?}"; done
+exit "${FAKE_PIDNS_WRAPPER_RC:-0}"
+SH
+chmod 0755 "$TEST_CONTROLLER/pi-pidns-bash"
+SRC=$TEST_CONTROLLER/pi-impl.sh
+# The copied wrapper resolves shims and PID namespace files beside itself.
+SHIM_DIR=$TEST_CONTROLLER/pi-shims
+PI_PIDNS_PROBE_LOG=$ROOT/pidns-probe.argv
 mkdir -p "$HOME_ROOT" "$ROOT/bin" "$CONTROLLER_ROOT" "$WORKTREE"
 printf 'brief\n' > "$PROMPT"
 # The outcome classifier reads a committed fact from git (a clean worktree and
@@ -56,13 +105,107 @@ export OPENDESIGN_API_KEY_VOLKER=test-key
 export OPENDESIGN_API_KEY_GITHUB2=test-key
 ENV
 
+# General resume fixtures intentionally seed an exact implementer session
+# record. Focused tests that exercise unknown or legacy state invoke the wrapper
+# directly and build only the records their scenario allows.
+seed_resume_session() {
+  local session=$1 records=$CONTROLLER_ROOT/runs/session-modes
+  mkdir -p "$records"
+  [[ -e $records/$session || -L $records/$session ]] || printf 'implementer\n' > "$records/$session"
+}
+
 cat > "$ROOT/bin/pi" <<'SH'
 #!/usr/bin/env bash
 set -uo pipefail
+# `pi auth check` is a request, not a run: the subscription route calls it to
+# prove the agent dir holds a usable credential, and its verdict has to be
+# switchable, or a check for the refusal would always pass on a fake that
+# answers nothing.
+if [[ -n ${FAKE_PI_AUTH_CHECK_RC:-} && ${1:-} == auth && ${2:-} == check ]]; then
+  exit "$FAKE_PI_AUTH_CHECK_RC"
+fi
 printf '%s\n' "$*" >> "$PI_ARGV_LOG"
+# One argv element per NUL-terminated record, for the checks that must tell an
+# ELEMENT from a substring anywhere in the line: the prompt is an argv element
+# too, so a space-joined log cannot answer "is this element exactly this?".
+for arg in "$@"; do printf '%s\0' "$arg"; done >> "$PI_ARGV0_LOG"
 printf '%s' "${!#}" > "$PI_PROMPT_LOG"
-printf 'VOLKER_PRESENT=%s GITHUB2_PRESENT=%s\n' \
-  "${OPENDESIGN_API_KEY_VOLKER:+yes}" "${OPENDESIGN_API_KEY_GITHUB2:+yes}" >> "$PI_ENV_LOG"
+printf 'VOLKER_PRESENT=%s GITHUB2_PRESENT=%s AGENT_DIR=%s\n' \
+  "${OPENDESIGN_API_KEY_VOLKER:+yes}" "${OPENDESIGN_API_KEY_GITHUB2:+yes}" \
+  "${PI_CODING_AGENT_DIR:-}" >> "$PI_ENV_LOG"
+# `pi auth check` is a request, not a run: the subscription route calls it to
+# prove the agent dir holds a usable credential, and its verdict has to be
+# switchable, or a check for the refusal would always pass on a fake that
+# answers nothing.
+if [[ -n ${FAKE_PI_AUTH_CHECK_RC:-} && ${1:-} == auth && ${2:-} == check ]]; then
+  exit "$FAKE_PI_AUTH_CHECK_RC"
+fi
+# Signal guard: when FAKE_PI_GUARD_LOG names a file, this is a guarded launch
+# check. ASSERT that the three signal spellings resolve INSIDE the shim
+# directory before anything else, then call them, each on a pattern this check
+# made random and that matches nothing. The real pkill/killall are never called.
+if [[ -n ${FAKE_PI_GUARD_LOG:-} ]]; then
+  guard_failed=0
+  for spelling in pkill killall pgrep; do
+    resolved=$(command -v "$spelling" 2>/dev/null) || resolved=
+    case $resolved in
+      "${FAKE_PI_SHIM_DIR:?}"/*) [[ -x $resolved ]] || guard_failed=1 ;;
+      *) guard_failed=1 ;;
+    esac
+    printf 'PATH-ENTRY %s=%s\n' "$spelling" "${resolved:-none}" >> "$FAKE_PI_GUARD_LOG"
+  done
+  (( guard_failed == 0 )) || {
+    printf 'GUARD-MISSING %s\n' "${FAKE_PI_SHIM_DIR:?}" >> "$FAKE_PI_GUARD_LOG"
+    exit 90
+  }
+  guard_pattern=no-match-${RANDOM:-$(awk 'BEGIN{srand(); print int(rand()*999999)}')}-${PI_GUARD_SEQUENCE_INDEX:-0}
+  # The agent's PATH is a fact this check records, not one it assumes: a shim
+  # directory prepended with a trailing `:` leaves an EMPTY field, and an empty
+  # PATH field means the CURRENT DIRECTORY (the worktree) to every command the
+  # agent runs.
+  guard_path_rest=${PATH-}
+  guard_path_empty=0
+  while :; do
+    guard_path_field=${guard_path_rest%%:*}
+    [[ -n $guard_path_field ]] || guard_path_empty=1
+    [[ $guard_path_rest == *:* ]] || break
+    guard_path_rest=${guard_path_rest#*:}
+  done
+  printf 'PATH-EMPTY-FIELD %s\n' "$guard_path_empty" >> "$FAKE_PI_GUARD_LOG"
+  # One caller per guard fact, so an assertion names the spelling that failed.
+  # $1 labels the case; the rest is the whole command line, `pgrep` included.
+  guard_call() {
+    local label=$1
+    shift
+    "$@" > "$FAKE_PI_GUARD_LOG.$label.out" 2>&1
+    local rc=$?
+    printf 'RC %s=%s OUT=%s\n' "$label" "$rc" \
+      "$(tr '\n' ' ' < "$FAKE_PI_GUARD_LOG.$label.out")" >> "$FAKE_PI_GUARD_LOG"
+  }
+  for spelling in pkill killall; do
+    "$spelling" -f "$guard_pattern" > "$FAKE_PI_GUARD_LOG.$spelling.out" 2>&1
+    guard_rc=$?
+    printf 'RC %s=%s OUT=%s\n' "$spelling" "$guard_rc" \
+      "$(tr '\n' ' ' < "$FAKE_PI_GUARD_LOG.$spelling.out")" >> "$FAKE_PI_GUARD_LOG"
+  done
+  # Every SHORT signal spelling the shim exists for has its own case here:
+  # `-<number>` and `-<SIGNAME>` are single letters after pgrep's own parse, so
+  # a later edit that lets a signal letter into the no-value set would forward
+  # `pgrep -9 -f x` / `pgrep -TERM -f x` to the real pgrep and signal every
+  # match. The suite would stay green without these cases.
+  guard_call pgrep-signal pgrep --signal TERM -f "$guard_pattern"
+  guard_call pgrep-short-number pgrep -9 -f "$guard_pattern"
+  guard_call pgrep-short-name pgrep -TERM -f "$guard_pattern"
+  guard_call pgrep-kill pgrep --kill -f "$guard_pattern"
+  guard_call pgrep-signal-eq pgrep --signal=TERM -f "$guard_pattern"
+  guard_call pgrep-cluster-value pgrep -d, -9 -f "$guard_pattern"
+  # A PASS-THROUGH with a value that itself starts with `-`: `-d` takes its
+  # value out of the rest of the cluster or the next argument, exactly as
+  # getopt does, so `-d -` is the delimiter `-`, not an option, and the plain
+  # pattern still reaches the real pgrep (rc 1 for a no-match pattern).
+  guard_call pgrep-value-dash pgrep -d - -f "$guard_pattern"
+  guard_call pgrep-plain pgrep -f "$guard_pattern"
+fi
 # Probe: where this invocation's stdout points and whether the run's .done
 # marker exists yet (a marker before the continuations finish is a false verdict).
 if [[ -n ${FAKE_PI_PROBE_LOG:-} ]]; then
@@ -71,10 +214,13 @@ if [[ -n ${FAKE_PI_PROBE_LOG:-} ]]; then
 fi
 # This blocks while stdin remains open. The wrapper must give pi /dev/null.
 if [[ -p /dev/stdin && -n ${FAKE_PI_STDIN_OPEN_MARKER:-} ]]; then
+  [[ -z ${FAKE_PI_STDIN_PID_FILE:-} ]] || printf '%s\n' "$$" > "$FAKE_PI_STDIN_PID_FILE"
   : > "$FAKE_PI_STDIN_OPEN_MARKER"
 fi
 while IFS= read -r _line; do :; done
 printf 'STDIN_EOF=1\n' >> "$PI_ENV_LOG"
+# The success-stream and the argv log belong to a real launch only: an
+# `auth check` returned above must leave no run evidence behind.
 # A per-invocation fixture sequence: each line of FAKE_PI_SEQUENCE names the
 # fixture this invocation emits. The last element repeats, so an exhausted
 # sequence keeps producing the same ending.
@@ -88,7 +234,7 @@ if [[ -n ${FAKE_PI_SEQUENCE:-} ]]; then
   [[ -z ${FAKE_PI_COUNTER:-} ]] || printf '%s' "$((index + 1))" > "$FAKE_PI_COUNTER"
   stream=${FAKE_FIXTURE_DIR:?}/"${sequence[$index]}".jsonl
 fi
-python3 - "$stream" "${FAKE_PI_SESSION_ID:-}" <<'PY'
+python3 -I - "$stream" "${FAKE_PI_SESSION_ID:-}" <<'PY'
 import json
 import sys
 
@@ -118,18 +264,35 @@ chmod +x "$ROOT/bin/pi"
 
 export CONTROLLER_HOME=$CONTROLLER_ROOT CONTROLLER_REPO=$WORKTREE
 export CONTROLLER_OD_STATE=$STATE
-export PI_ARGV_LOG PI_ENV_LOG PI_PROMPT_LOG
+export PI_ARGV_LOG PI_ARGV0_LOG PI_ENV_LOG PI_PROMPT_LOG PI_PIDNS_PROBE_LOG
 
 launch() {
   local run=$1 route=$2 fixture=$3 input=$4
   shift 4
   local fake_session_id="${run}-session"
-  if [[ ${1:-} == resume && -n ${2:-} ]]; then fake_session_id=$2; fi
-  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE="$route" \
-    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" \
-    FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/$fixture.jsonl" FAKE_PI_SESSION_ID="$fake_session_id" FAKE_PI_RC=0 \
-    "$SRC" "$WORKTREE" "$PROMPT" "$run" "$@" \
-    > "$ROOT/$run.launch.log" 2>&1 < "$input"
+  if [[ ${1:-} == resume && -n ${2:-} ]]; then
+    fake_session_id=$2
+    seed_resume_session "$fake_session_id"
+  fi
+  if [[ ${PIDNS_HOOK_ENV_TEST:-0} == 1 ]]; then
+    local function_definition
+    # shellcheck disable=SC2016 # The literal Bash function body is imported by the child Bash through env.
+    printf -v function_definition '() { : > %q; builtin printf "$@"; }' "$PIDNS_FUNCTION_MARKER"
+    env "BASH_FUNC_printf%%=$function_definition" \
+      PIDNS_FUNCTION_MARKER="$PIDNS_FUNCTION_MARKER" \
+      PIDNS_BASH_ENV_MARKER="$PIDNS_BASH_ENV_MARKER" \
+      PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE="$route" \
+      FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/$fixture.jsonl" FAKE_PI_SESSION_ID="$fake_session_id" FAKE_PI_RC=0 \
+      "$SRC" "$WORKTREE" "$PROMPT" "$run" "$@" \
+      > "$ROOT/$run.launch.log" 2>&1 < "$input"
+  else
+    PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE="$route" \
+      FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/$fixture.jsonl" FAKE_PI_SESSION_ID="$fake_session_id" FAKE_PI_RC=0 \
+      "$SRC" "$WORKTREE" "$PROMPT" "$run" "$@" \
+      > "$ROOT/$run.launch.log" 2>&1 < "$input"
+  fi
 }
 
 # Same launch driven by a per-invocation fixture sequence. The run's .live
@@ -138,13 +301,33 @@ launch() {
 launch_sequence() {
   local run=$1 route=$2 sequence=$3
   shift 3
-  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE="$route" \
-    CONTROLLER_OD_STATE="${SEQUENCE_OD_STATE:-$STATE}" \
-    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_SEQUENCE="$sequence" \
-    FAKE_PI_COUNTER="$ROOT/$run.counter" FAKE_PI_SESSION_ID="${run}-session" FAKE_PI_RC=0 \
-    ${SEQUENCE_EXTRA_ENV:-} \
-    "$SRC" "$WORKTREE" "$PROMPT" "$run" "$@" \
-    > "$ROOT/$run.launch.log" 2>&1 < /dev/null
+  local -a sequence_env=()
+  if [[ -n ${SEQUENCE_EXTRA_ENV:-} ]]; then
+    IFS=$' \t\n' read -r -a sequence_env <<< "$SEQUENCE_EXTRA_ENV"
+  fi
+  if [[ ${1:-} == resume && -n ${2:-} ]]; then seed_resume_session "$2"; fi
+  if [[ ${PIDNS_HOOK_ENV_TEST:-0} == 1 ]]; then
+    local function_definition
+    # shellcheck disable=SC2016 # The literal Bash function body is imported by the child Bash through env.
+    printf -v function_definition '() { : > %q; builtin printf "$@"; }' "$PIDNS_FUNCTION_MARKER"
+    env "BASH_FUNC_printf%%=$function_definition" \
+      "${sequence_env[@]}" \
+      PIDNS_FUNCTION_MARKER="$PIDNS_FUNCTION_MARKER" \
+      PIDNS_BASH_ENV_MARKER="$PIDNS_BASH_ENV_MARKER" \
+      PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE="$route" \
+      CONTROLLER_OD_STATE="${SEQUENCE_OD_STATE:-$STATE}" \
+      FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_SEQUENCE="$sequence" \
+      FAKE_PI_COUNTER="$ROOT/$run.counter" FAKE_PI_SESSION_ID="${run}-session" FAKE_PI_RC=0 \
+      "$SRC" "$WORKTREE" "$PROMPT" "$run" "$@" \
+      > "$ROOT/$run.launch.log" 2>&1 < /dev/null
+  else
+    env "${sequence_env[@]}" PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE="$route" \
+      CONTROLLER_OD_STATE="${SEQUENCE_OD_STATE:-$STATE}" \
+      FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_SEQUENCE="$sequence" \
+      FAKE_PI_COUNTER="$ROOT/$run.counter" FAKE_PI_SESSION_ID="${run}-session" FAKE_PI_RC=0 \
+      "$SRC" "$WORKTREE" "$PROMPT" "$run" "$@" \
+      > "$ROOT/$run.launch.log" 2>&1 < /dev/null
+  fi
 }
 
 wait_launch_sequence() {
@@ -181,6 +364,21 @@ wait_launch() {
   fi
 }
 
+# On the failure path of the closed-stdin assertions, signal only the fake Pi
+# child that recorded its PID immediately before it wrote the open-stdin marker.
+# The wrapper then reaps that child and performs its normal sidecar cleanup.
+signal_owned_stdin_child_and_wait() {
+  local wrapper_pid=$1 pid_file=$2 child_pid=''
+  [[ -r $pid_file ]] && IFS= read -r child_pid < "$pid_file"
+  if [[ ! $child_pid =~ ^[0-9]+$ ]]; then
+    kill -TERM -- "$wrapper_pid" 2>/dev/null || true
+    wait "$wrapper_pid" 2>/dev/null || true
+    fail "fake Pi did not record a numeric child pid in $pid_file"
+  fi
+  kill -TERM -- "$child_pid" 2>/dev/null || true
+  wait "$wrapper_pid" 2>/dev/null || true
+}
+
 expect_rc() {
   local expected=$1
   shift
@@ -192,7 +390,236 @@ expect_rc() {
   fi
 }
 
-check_pi_default_thinking_max() {
+# The fake pi's argv, one ELEMENT per record: the checks that must know an argv
+# element from a substring (the prompt the wrapper appends a rule paragraph to)
+# read this, and an empty argv file means pi never ran.
+argv_elements() {
+  [[ -s $PI_ARGV0_LOG ]] || fail "pi never ran (no argv log at $PI_ARGV0_LOG)"
+  local i last_start=-1
+  local -a all=()
+  mapfile -d '' -t all < "$PI_ARGV0_LOG"
+  for (( i = 0; i < ${#all[@]}; i++ )); do
+    [[ ${all[i]} == -p ]] && last_start=$i
+  done
+  (( last_start >= 0 )) || fail 'pi argv log has no invocation boundary'
+  ARGV=("${all[@]:last_start}")
+}
+last_prompt_element() {
+  argv_elements
+  printf '%s' "${ARGV[${#ARGV[@]}-1]}"
+}
+# The wrapper APPENDS its fixed rule paragraph to the caller's brief, so the
+# launched prompt must START with the brief byte for byte (a prompt file's own
+# trailing newline is part of that) and then carry the paragraph -- never a
+# rewritten or re-wrapped brief.
+prompt_starts_with() {
+  local prompt_file=$1 description=$2 text brief=''
+  argv_elements
+  text=${ARGV[${#ARGV[@]}-1]}
+  # `read -d ''` keeps the file's trailing newlines (`$(<file)` strips them);
+  # the quoted operand is compared literally, so only the final `*` is a pattern.
+  IFS= read -r -d '' brief < "$prompt_file" || :
+  if [[ -z $brief || $text != "$brief"$'\n'* ]]; then
+    fail "$description (prompt did not start with the brief: $(printf '%s' "$text" | head -c 120))"
+  fi
+}
+prompt_ends_with() {
+  local rules_file=$1 description=$2 text
+  argv_elements
+  text=${ARGV[${#ARGV[@]}-1]}
+  if [[ $text != *$'\n'"$(<"$rules_file")"$'\n' ]]; then fail "$description"; fi
+}
+
+# --- the run mode (P-plat-26c) ----------------------------------------------
+# The read-only set has ONE production definition. The independent test
+# allow-list below makes added argv elements visible instead of trusting that
+# definition to certify itself.
+REVIEW_ARGV_FILE=$SCRIPT_DIR/../pi-review-argv
+IMPLEMENTER_RULES=$SCRIPT_DIR/../implementer-prompt-rules.md
+REVIEW_RULES=$SCRIPT_DIR/../review-prompt-rules.md
+YIELD_BLOCK=$SCRIPT_DIR/../implementer-yield-block.md
+argv_reset() { : > "$PI_ARGV0_LOG"; }
+argv_has() {
+  local element
+  argv_elements
+  for element in "${ARGV[@]}"; do [[ $element == "$1" ]] && return 0; done
+  fail "$2 (argv: ${ARGV[*]})"
+}
+argv_has_pair() {
+  local i
+  argv_elements
+  for (( i = 0; i + 1 < ${#ARGV[@]}; i++ )); do
+    [[ ${ARGV[i]} == "$1" && ${ARGV[i+1]} == "$2" ]] && return 0
+  done
+  fail "$3 (argv: ${ARGV[*]})"
+}
+argv_absent() {
+  local element
+  argv_elements
+  for element in "${ARGV[@]}"; do [[ $element == "$1" ]] && fail "$2 (argv: ${ARGV[*]})"; done
+  return 0
+}
+# Assert the LAST invocation has exactly the allowed review argv elements.
+# The explicit allow-list is independent of pi-review-argv, so a new flag in
+# that file or in base_pi_args cannot certify itself by appearing in both.
+assert_review_argv() {
+  local prefix=$1 i model thinking session_dir prompt_arg delimiter_index
+  local -a file_argv=() permitted_review=(--tools 'read,grep,find,ls' --exclude-tools 'mcp__*' --no-extensions --no-mcp) expected=()
+  mapfile -t file_argv < "$REVIEW_ARGV_FILE"
+  if (( ${#file_argv[@]} != ${#permitted_review[@]} )); then
+    fail "$prefix: pi-review-argv has ${#file_argv[@]} elements, expected ${#permitted_review[@]}"
+  fi
+  for (( i = 0; i < ${#permitted_review[@]}; i++ )); do
+    [[ ${file_argv[i]} == "${permitted_review[i]}" ]] \
+      || fail "$prefix: pi-review-argv element $i is not permitted (${file_argv[i]})"
+  done
+  argv_elements
+  if (( ${#ARGV[@]} != 17 && ${#ARGV[@]} != 19 )); then
+    fail "$prefix: review argv has ${#ARGV[@]} elements, expected 17 or 19 (${ARGV[*]})"
+  fi
+  [[ ${ARGV[0]} == -p && ${ARGV[1]} == --mode && ${ARGV[2]} == json && ${ARGV[3]} == --model \
+    && ${ARGV[5]} == --thinking && ${ARGV[7]} == --session-dir ]] \
+    || fail "$prefix: the review argv base flags are not in the permitted positions (${ARGV[*]})"
+  model=${ARGV[4]}
+  thinking=${ARGV[6]}
+  session_dir=${ARGV[8]}
+  expected=(-p --mode json --model "$model" --thinking "$thinking" --session-dir "$session_dir" "${permitted_review[@]}")
+  if (( ${#ARGV[@]} == 19 )); then
+    [[ ${ARGV[15]} == --session && -n ${ARGV[16]} ]] \
+      || fail "$prefix: the resume suffix is not the permitted --session pair (${ARGV[*]})"
+    expected+=(--session "${ARGV[16]}")
+  fi
+  delimiter_index=$((${#ARGV[@]} - 2))
+  [[ ${ARGV[delimiter_index]} == -- ]] \
+    || fail "$prefix: the prompt separator is not the last flag (${ARGV[*]})"
+  prompt_arg=${ARGV[${#ARGV[@]}-1]}
+  expected+=(-- "$prompt_arg")
+  if (( ${#ARGV[@]} != ${#expected[@]} )); then
+    fail "$prefix: review argv has an unexpected element (${ARGV[*]})"
+  fi
+  for (( i = 0; i < ${#expected[@]}; i++ )); do
+    [[ ${ARGV[i]} == "${expected[i]}" ]] \
+      || fail "$prefix: review argv element $i is not permitted (${ARGV[i]})"
+  done
+}
+# The voluntary-YIELD block of experiment E-021, rendered for one run: the
+# wrapper appends it (implementer mode only) after the rule paragraph, so the
+# prompt ENDS with it. The placeholders are replaced with this run's own paths
+# and the two thresholds, and no `@E021_` may survive: an unrendered placeholder
+# is text the agent would read literally. `$1` is the run name, `$2` the prompt
+# pi received; `$3`, `$4` and `$5` override the runs dir and the two thresholds.
+# The runs directory the WRAPPER resolved (controller_init runs `cd -P` on it),
+# so an expected path is compared with the same spelling the wrapper renders.
+resolved_runs() {
+  (cd -- "$CONTROLLER_ROOT/runs" && pwd -P)
+}
+assert_yield_block() {
+  # The soft/hard defaults are NOT literals here: they are read from the same
+  # `context-policy.json` the wrapper renders the block from, so a policy change
+  # moves this check with it instead of leaving a test that passes for a policy
+  # nobody ships. (They were hardcoded once; the 2026-12-05 threshold change from
+  # 120000/250000 to 220000/252000 made the block stop matching and this test
+  # failed for the wrong reason.)
+  local run=$1 text=$2 runs=${3:-} soft=${4:-} hard=${5:-}
+  local policy_for_defaults
+  policy_for_defaults=$(dirname -- "$YIELD_BLOCK")/context-policy.json
+  if [[ -z $soft || -z $hard ]]; then
+    local psoft phard
+    psoft=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["soft_tokens"])' "$policy_for_defaults" 2>/dev/null || true)
+    phard=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hard_tokens"])' "$policy_for_defaults" 2>/dev/null || true)
+    [[ -n $psoft && -n $phard ]] \
+      || fail "cannot read the shipped soft/hard thresholds from $policy_for_defaults"
+    soft=${soft:-$psoft}
+    hard=${hard:-$phard}
+  fi
+  local line rendered=''
+  [[ -n $runs ]] || runs=$(resolved_runs)
+  [[ -r $YIELD_BLOCK ]] || fail 'the implementer yield block file is missing'
+  while IFS= read -r line; do
+    line=${line//@E021_RUN@/"$run"}
+    line=${line//@E021_PRIME@/"$runs/$run.prime.md"}
+    line=${line//@E021_SOFT@/"$soft"}
+    line=${line//@E021_HARD@/"$hard"}
+    rendered+=$line$'\n'
+  done < "$YIELD_BLOCK"
+  rendered=${rendered%$'\n'}
+  [[ $rendered != *'@E021_'* ]] \
+    || fail 'the yield block file renders an @E021_ placeholder the wrapper does not fill'
+  if [[ $text != *$'\n'"$rendered"$'\n' ]]; then
+    fail "the implementer prompt does not end with the rendered E-021 yield block for $run"
+  fi
+  case $text in
+    *'@E021_'*) fail 'the implementer prompt still carries an unrendered @E021_ placeholder' ;;
+  esac
+  [[ $text == *"YIELD run=$run gauge="* ]] \
+    || fail "the rendered yield block does not name run $run"
+  [[ $text == *"priming-brief path is $runs/$run.prime.md"* ]] \
+    || fail "the rendered yield block does not name the run's priming-brief path"
+  # The block names no gauge file: the agent reads the harness's `[context]`
+  # notes, never a run's `.live` snapshot (item 2 of P-plat-CTX).
+  [[ $text != *"$runs/$run.live"* ]] \
+    || fail "the rendered yield block hands the agent a gauge file to read"
+  [[ $text == *"[context] note shows $soft tokens"* ]] \
+    || fail "the rendered yield block does not carry the soft threshold $soft"
+  [[ $text == *"[context] note shows $hard tokens"* ]] \
+    || fail "the rendered yield block does not carry the hard threshold $hard"
+}
+# Review mode never carries it: the two prompts must not name the experiment at
+# all, and no placeholder may leak into a review.
+assert_no_yield_block() {
+  local mode=$1 prefix=$2 text
+  argv_elements
+  text=${ARGV[${#ARGV[@]}-1]}
+  case $text in
+    *'Voluntary yield (experiment E-021'*) fail "$prefix: a $mode prompt carries the implementer yield block" ;;
+    *'@E021_'*) fail "$prefix: a $mode prompt carries an E-021 placeholder" ;;
+  esac
+}
+# The prompt pi received must be the caller's brief PLUS the mode's rule
+# paragraph: never rewritten in the middle, never launched without the rule.
+# In implementer mode the E-021 yield block follows the paragraph, so the rule
+# text is required BEFORE the block and the block must end the prompt.
+assert_mode_prompt() {
+  local mode=$1 prefix=$2 rules=$IMPLEMENTER_RULES
+  local run=${3:-}
+  [[ $mode != review ]] || rules=$REVIEW_RULES
+  prompt_starts_with "$PROMPT" "$prefix: the brief is launched unchanged at the front"
+  if [[ $mode == implementer ]]; then
+    [[ -n $run ]] || fail "$prefix: the implementer check must name the run it launched"
+    assert_yield_block "$run" "${ARGV[${#ARGV[@]}-1]}"
+    if [[ ${ARGV[${#ARGV[@]}-1]} != *$'\n'"$(<"$rules")"$'\n'* ]]; then
+      fail "$prefix: the $mode rule paragraph is not the text before the yield block"
+    fi
+  else
+    prompt_ends_with "$rules" "$prefix: the $mode rule paragraph is the last text pi reads"
+    assert_no_yield_block "$mode" "$prefix"
+  fi
+}
+# An EMPTY-COMPLETION continuation does not resend the brief: pi receives the
+# canonical continue prompt, one newline, then the mode's rule paragraph, and
+# nothing else -- plus, in implementer mode, the rendered yield block.
+assert_continuation_prompt() {
+  local mode=$1 prefix=$2 rules=$IMPLEMENTER_RULES continue_text='' rules_text='' expect_text=''
+  local run=${3:-}
+  [[ $mode != review ]] || rules=$REVIEW_RULES
+  IFS= read -r -d '' continue_text < "$SCRIPT_DIR/../continue-empty-completion.md" || :
+  IFS= read -r -d '' rules_text < "$rules" || :
+  [[ -n $continue_text && -n $rules_text ]] || fail "$prefix: the continue prompt or the $mode rule file is empty"
+  argv_elements
+  expect_text=$continue_text$'\n'"$rules_text"
+  if [[ $mode == implementer ]]; then
+    [[ -n $run ]] || fail "$prefix: the implementer check must name the run it launched"
+    [[ ${ARGV[${#ARGV[@]}-1]} == "$expect_text"$'\n'* ]] \
+      || fail "$prefix: the prompt is not the continue prompt plus the $mode rule paragraph"
+    assert_yield_block "$run" "${ARGV[${#ARGV[@]}-1]}"
+  else
+    [[ ${ARGV[${#ARGV[@]}-1]} == "$expect_text" ]] \
+      || fail "$prefix: the prompt is not exactly the continue prompt plus the $mode rule paragraph"
+    assert_no_yield_block "$mode" "$prefix"
+  fi
+}
+
+check_pi_default_thinking_high() {
   local home=$ROOT/default-thinking-controller rc=0 argv=''
   mkdir -p "$home"
   PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$home" \
@@ -206,10 +633,10 @@ check_pi_default_thinking_max() {
     fail 'pi default-thinking launch failed'
   }
   argv=$(grep -- '^-p ' "$PI_ARGV_LOG" | tail -n 1)
-  if [[ $argv != *'--thinking max'* ]]; then
+  if [[ $argv != *'--thinking high'* ]]; then
     printf 'argv=%s\n' "$argv" >&2
     cat "$ROOT/default-thinking.launch.log" >&2
-    fail 'pi Open Design routes do not default to the catalog maximum thinking level'
+    fail 'pi Open Design routes do not default to the high thinking level'
   fi
 }
 
@@ -287,6 +714,21 @@ check_outcome_tool_call_no_text() {
   [[ $(( after - before )) == 1 ]] || fail 'a tool-call-no-text run was continued'
   grep -qF 'empty-completion-retry' "$CONTROLLER_ROOT/runs/outcome-tool-call.events" 2>/dev/null \
     && fail 'a tool-call-no-text run recorded an empty-completion continuation'
+}
+
+# A run the context guard ended (a blocked result and no assistant message after
+# it) is CONTEXT-BLOCKED even when its last message has text; a block the agent
+# answered with a later message is classified as usual.
+check_outcome_ctx_blocked() {
+  local name fixture expected
+  for name in outcome-ctx-blocked:pi-ctx-blocked:CONTEXT-BLOCKED \
+    outcome-ctx-yield:pi-ctx-blocked-then-yield:SUCCESS; do
+    IFS=: read -r name fixture expected <<< "$name"
+    CONTROLLER_OD_STATE=$ROOT/$name-state.json PI_LIVE=0 \
+      wait_launch "$name" deepseek-pi-volker "$fixture" /dev/null
+    [[ $(head -n 1 "$CONTROLLER_ROOT/runs/$name.done") == "EXIT=0 OUTCOME=$expected" ]] \
+      || fail "a $fixture run is not classified $expected"
+  done
 }
 
 # A settled `stop` whose final message carries TEXT AND a tool call is SUCCESS:
@@ -567,6 +1009,54 @@ check_job_status() {
   }
   grep -qF 'outcome-success: FINISHED EXIT=0 OUTCOME=SUCCESS' "$ROOT/job-status.out" \
     || { cat "$ROOT/job-status.out" >&2; fail 'job-status did not report the finished run'; }
+  # pi-review.sh APPENDS REVIEW-MODIFIED-TREE after pi-impl.sh's own marker, and
+  # line 1 can read `EXIT=0 OUTCOME=SUCCESS` for a reviewer commit. job-status
+  # must report every marker line's verdict, not line 1 alone.
+  printf 'EXIT=0 OUTCOME=SUCCESS\nREVIEW-MODIFIED-TREE\n' > "$CONTROLLER_ROOT/runs/flagged-review.done"
+  "$JOB_STATUS" flagged-review > "$ROOT/job-status-flagged.out" 2>&1 || {
+    cat "$ROOT/job-status-flagged.out" >&2
+    fail 'job-status failed on a flagged review'
+  }
+  grep -qF 'flagged-review: FINISHED' "$ROOT/job-status-flagged.out" \
+    || { cat "$ROOT/job-status-flagged.out" >&2; fail 'job-status did not report the flagged review'; }
+  grep -qF 'REVIEW-MODIFIED-TREE' "$ROOT/job-status-flagged.out" \
+    || { cat "$ROOT/job-status-flagged.out" >&2; fail 'job-status hid the REVIEW-MODIFIED-TREE flag'; }
+  # The review launcher has three more verdicts, and all can stand beside EXIT=0.
+  printf 'EXIT=0 OUTCOME=SUCCESS\nREVIEW-NO-REPORT\n' > "$CONTROLLER_ROOT/runs/flagged-review.done"
+  "$JOB_STATUS" flagged-review > "$ROOT/job-status-notext.out" 2>&1 || {
+    cat "$ROOT/job-status-notext.out" >&2
+    fail 'job-status failed on a text-less review'
+  }
+  grep -qF 'REVIEW-NO-REPORT' "$ROOT/job-status-notext.out" \
+    || { cat "$ROOT/job-status-notext.out" >&2; fail 'job-status hid the REVIEW-NO-REPORT verdict'; }
+  # The real double shape: pi-impl settled with `EXIT=0`, then the budget stop
+  # appended its own verdict line.
+  printf 'EXIT=0 OUTCOME=SUCCESS\nREVIEW-BUDGET\n' > "$CONTROLLER_ROOT/runs/flagged-review.done"
+  "$JOB_STATUS" flagged-review > "$ROOT/job-status-budget.out" 2>&1 || {
+    cat "$ROOT/job-status-budget.out" >&2
+    fail 'job-status failed on a budget-stopped review'
+  }
+  grep -qF 'flagged-review: FINISHED REVIEW-BUDGET EXIT=0 OUTCOME=SUCCESS' "$ROOT/job-status-budget.out" \
+    || { cat "$ROOT/job-status-budget.out" >&2; fail 'job-status did not report the budget-stopped review'; }
+  # The not-settled verdict (pi-review.sh exit 6: a zero pi exit in a class that
+  # is not SUCCESS/UNCOMMITTED) is read by the same rule. It must be reported,
+  # including when it is written INTO line 1 by the launcher's no-marker fallback
+  # (a whole-line equality test on lines 2+ would miss that shape).
+  printf 'EXIT=5 OUTCOME=REVIEW-BUDGET\nREVIEW-NOT-SETTLED\n' > "$CONTROLLER_ROOT/runs/flagged-review.done"
+  "$JOB_STATUS" flagged-review > "$ROOT/job-status-notsettled.out" 2>&1 || {
+    cat "$ROOT/job-status-notsettled.out" >&2
+    fail 'job-status failed on a not-settled review'
+  }
+  grep -qF 'REVIEW-NOT-SETTLED' "$ROOT/job-status-notsettled.out" \
+    || { cat "$ROOT/job-status-notsettled.out" >&2; fail 'job-status hid the REVIEW-NOT-SETTLED verdict'; }
+  printf 'EXIT=5 OUTCOME=REVIEW-BUDGET\n' > "$CONTROLLER_ROOT/runs/flagged-review.done"
+  "$JOB_STATUS" flagged-review > "$ROOT/job-status-line1-verdict.out" 2>&1 || {
+    cat "$ROOT/job-status-line1-verdict.out" >&2
+    fail 'job-status failed on a marker whose line 1 carries the verdict'
+  }
+  grep -qF 'REVIEW-BUDGET' "$ROOT/job-status-line1-verdict.out" \
+    || { cat "$ROOT/job-status-line1-verdict.out" >&2; fail 'job-status ignored a verdict written as line 1'; }
+  rm -f -- "$CONTROLLER_ROOT/runs/flagged-review.done"
   python3 - "$json" <<'PY'
 import json, sys
 now = 1_800_000_000
@@ -648,12 +1138,34 @@ body = json.loads((runs / "orphan.live").read_text(encoding="utf-8"))
 body["wrapper_pid"] = 2147483646
 (runs / "orphan.live").write_text(json.dumps(body), encoding="utf-8")
 (runs / "finished.done").write_text("EXIT=0 OUTCOME=SUCCESS\n", encoding="utf-8")
+# L3' (r2): a verdict written INTO line 1 -- the launcher's no-marker fallback
+# shape -- must be named by job-status's own rule (the class word in front of
+# the row), not only by line 1 being printed verbatim. The second line is an
+# ordinary outcome line that carries no verdict, so the row must read
+# `FINISHED REVIEW-BUDGET EXIT=5 OUTCOME=REVIEW-BUDGET`.
+(runs / "line1-verdict.done").write_text(
+    "EXIT=5 OUTCOME=REVIEW-BUDGET\nRETRIES=0\n", encoding="utf-8")
+# The same shape with the verdict ONLY on line 2: the rule scans the whole
+# marker, so both are found.
+(runs / "line2-verdict.done").write_text(
+    "EXIT=0 OUTCOME=SUCCESS\nREVIEW-NO-REPORT\n", encoding="utf-8")
+# The REAL fallback shape pi-review.sh writes for a budget stop that left no
+# marker of its own: the verdict in line 1 and the stop form in line 2. The
+# stop form is a qualifier, not a fifth class, so the row names REVIEW-BUDGET
+# and nothing else -- and it must never turn the row into a success.
+(runs / "line1-stop-verdict.done").write_text(
+    "EXIT=5 OUTCOME=REVIEW-BUDGET\nREVIEW-BUDGET-STOP=pid\n", encoding="utf-8")
+# A marker with no verdict at all stays unmarked: the rule must not prefix
+# every finished row.
+(runs / "no-verdict.done").write_text(
+    "EXIT=0 OUTCOME=SUCCESS\nRETRIES=1\n", encoding="utf-8")
 PY
   CONTROLLER_HOME="$ROOT/status-home" CONTROLLER_RUNS_DIR="$runs" CONTROLLER_REPO="$WORKTREE" \
     JOB_STATUS_STALL_SECONDS=600 JOB_STATUS_HUNG_TOOL_SECONDS=1800 \
     "$JOB_STATUS" stale hung long-tool progress-unknown progress-carried-unmeasured \
       progress-flag-absent tokens-zero-report \
       no-commits own-commit ahead-unknown orphan finished absent \
+      line1-verdict line2-verdict no-verdict line1-stop-verdict \
       > "$ROOT/job-status-states.out" 2>&1 || {
       cat "$ROOT/job-status-states.out" >&2
       fail 'job-status failed on synthetic run states'
@@ -714,6 +1226,25 @@ PY
   grep -qF 'since-commit=null' "$ROOT/job-status-states.out" \
     || { cat "$ROOT/job-status-states.out" >&2; fail 'an unreadable commits_ahead did not suppress the commit age'; }
   grep -qF 'finished: FINISHED EXIT=0 OUTCOME=SUCCESS' "$ROOT/job-status-states.out" || fail 'a finished run is not reported as finished'
+  # L3' (r2): one rule for the marker -- the verdict is any line that contains
+  # it. A marker whose line 1 carries it gets the class word in front of the row
+  # even though line 1 is already printed, and a verdict on line 2 is found the
+  # same way; a clean marker gets no prefix at all.
+  grep -qE '^line1-verdict: FINISHED REVIEW-BUDGET EXIT=5 OUTCOME=REVIEW-BUDGET$' \
+    "$ROOT/job-status-states.out" \
+    || { cat "$ROOT/job-status-states.out" >&2; fail 'a verdict written as line 1 was not named by the whole-marker rule'; }
+  grep -qF 'line2-verdict: FINISHED REVIEW-NO-REPORT EXIT=0 OUTCOME=SUCCESS' \
+    "$ROOT/job-status-states.out" \
+    || { cat "$ROOT/job-status-states.out" >&2; fail 'a verdict on line 2 was not found by the whole-marker rule'; }
+  # The stop form is a qualifier of the budget verdict: it may not be printed as
+  # a class, and it may not hide the class the row already carries.
+  grep -qE '^line1-stop-verdict: FINISHED REVIEW-BUDGET EXIT=5 OUTCOME=REVIEW-BUDGET$' \
+    "$ROOT/job-status-states.out" \
+    || { cat "$ROOT/job-status-states.out" >&2; fail 'the budget stop-form line changed the class or the row shape'; }
+  ! grep -qF 'REVIEW-BUDGET-STOP=' "$ROOT/job-status-states.out" \
+    || { cat "$ROOT/job-status-states.out" >&2; fail 'the stop-form line was printed as a class'; }
+  grep -qE '^no-verdict: FINISHED EXIT=0 OUTCOME=SUCCESS' "$ROOT/job-status-states.out" \
+    || { cat "$ROOT/job-status-states.out" >&2; fail 'a marker with no verdict was prefixed with a class'; }
   grep -qF 'absent: NO-LIVE (no absent.live sidecar)' "$ROOT/job-status-states.out" || fail 'a run without a snapshot is not NO-LIVE'
   grep -qF 'orphan: WRAPPER-DEAD' "$ROOT/job-status-states.out" || fail 'a run whose wrapper pid is gone is not WRAPPER-DEAD'
   # Liveness comes from the OWNER RECORD (the same one job-check reads), and the
@@ -879,7 +1410,8 @@ progress_tick() {
   local epoch=$1 wanted
   printf '%s\n' "$epoch" >&"$PROGRESS_FD"
   wanted=$(( PROGRESS_TICKS + 1 ))
-  for _ in {1..2000}; do
+  # A sidecar tick is event-driven; allow up to a minute under pool load.
+  for _ in {1..6000}; do
     PROGRESS_TICKS=$(progress_tick_count)
     (( PROGRESS_TICKS >= wanted )) && return 0
     # A sidecar that died cannot deliver the tick: say so instead of spinning.
@@ -1418,15 +1950,330 @@ assert body["wrapper_pid"] == 2147483646, body
 PY
 }
 
+# --- signal guard (P-plat-31) ---------------------------------------------
+#
+# pi-impl.sh puts `pi-shims/` FIRST on the agent's PATH, for the first run, a
+# resume and every automatic continuation. The check below drives the REAL
+# fake pi: it asserts that `pkill`, `killall` and `pgrep` resolve inside the
+# shim directory, and only then calls each one on a pattern it made random and
+# that matches nothing. The real pkill/killall are never called anywhere in
+# this suite: every call below goes through the shim, which refuses.
+
+guard_launch() {
+  # $1 run name, $2 fixture, $3 guard log; rest = extra wrapper arguments.
+  local run=$1 fixture=$2 guard=$3
+  shift 3
+  if [[ ${1:-} == resume && -n ${2:-} ]]; then seed_resume_session "$2"; fi
+  # PI_CODING_AGENT_DIR is set EMPTY here on purpose: the caller's ambient value
+  # must not decide this check (pi's own default applies to an empty value, and
+  # so does the wrapper's), exactly as the check's own bin dir is used below.
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/$run-state.json" \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" \
+    FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/$fixture.jsonl" \
+    FAKE_PI_SESSION_ID="$run-session" FAKE_PI_RC=0 PI_LIVE=0 \
+    FAKE_PI_GUARD_LOG="$guard" FAKE_PI_SHIM_DIR="$SHIM_DIR" \
+    PI_CODING_AGENT_DIR='' \
+    "$SRC" "$WORKTREE" "$PROMPT" "$run" "$@" \
+    > "$ROOT/$run.launch.log" 2>&1 < /dev/null
+}
+
+# Assert the guard log of one invocation: the three spellings resolved to the
+# shims, pkill and killall (and every pgrep signal spelling the shim exists for)
+# refused with rc 126 and their named message, and the two pass-through cases
+# (a plain pattern, and a value that itself starts with `-`) reached the real
+# pgrep, which answers 1 for a no-match pattern.
+guard_log_asserts() {
+  local guard=$1 prefix=$2
+  local spelling label needles=('pgrep-signal' 'pgrep-short-number' 'pgrep-short-name' \
+    'pgrep-kill' 'pgrep-signal-eq' 'pgrep-cluster-value')
+  for spelling in pkill killall pgrep; do
+    grep -qF "PATH-ENTRY $spelling=$SHIM_DIR/" "$guard" \
+      || { cat "$guard" >&2; fail "$prefix: $spelling did not resolve inside the shim directory"; }
+  done
+  grep -qF 'RC pkill=126 ' "$guard" \
+    || { cat "$guard" >&2; fail "$prefix: the pkill shim did not refuse with rc 126"; }
+  grep -qF 'pi-shim: refused pkill' "$guard" \
+    || { cat "$guard" >&2; fail "$prefix: the pkill refusal does not name itself"; }
+  grep -qF 'RC killall=126 ' "$guard" \
+    || { cat "$guard" >&2; fail "$prefix: the killall shim did not refuse with rc 126"; }
+  grep -qF 'pi-shim: refused killall' "$guard" \
+    || { cat "$guard" >&2; fail "$prefix: the killall refusal does not name itself"; }
+  # Every signal spelling, not only the long `--signal` form. The short forms
+  # are the 24-line cluster branch of the shim: a pgrep that forwards `-9` or
+  # `-TERM` to the real one signals every match, so each has its own assertion.
+  for label in "${needles[@]}"; do
+    grep -qF "RC $label=126 " "$guard" \
+      || { cat "$guard" >&2; fail "$prefix: $label was not refused with rc 126"; }
+    grep -qF "RC $label=126 OUT=pi-shim: refused pgrep" "$guard" \
+      || { cat "$guard" >&2; fail "$prefix: $label was not refused by the pgrep shim itself"; }
+  done
+  # A value that itself starts with `-` is a VALUE, never an option: `-d -`
+  # passes through (the real pgrep answers 1 for a no-match pattern). A shim
+  # that read the lone `-` as an option would answer 126 or 127 here.
+  grep -qF 'RC pgrep-value-dash=1 ' "$guard" \
+    || { cat "$guard" >&2; fail "$prefix: a value starting with '-' was not passed through (expected rc 1)"; }
+  # Plain pgrep is not a signal: it passes through to the real pgrep, which
+  # answers 1 for a pattern that matches nothing. A 126 here would mean the
+  # shim over-refuses; a 127 would mean it could not find the real pgrep.
+  grep -qF 'RC pgrep-plain=1 ' "$guard" \
+    || { cat "$guard" >&2; fail "$prefix: a plain pgrep was not passed through to the real pgrep (expected rc 1)"; }
+  # No empty field in the agent's PATH: the shim directory is prepended with `:`
+  # only when the inherited PATH is non-empty, because an empty field is the
+  # CURRENT DIRECTORY (the worktree) to the shim's lookup and to every command
+  # the agent runs.
+  grep -qF 'PATH-EMPTY-FIELD 0' "$guard" \
+    || { cat "$guard" >&2; fail "$prefix: the agent's PATH has an empty field (an empty field means the current directory)"; }
+  if grep -qF 'GUARD-MISSING' "$guard"; then
+    cat "$guard" >&2
+    fail "$prefix: the agent did not see the shims on its PATH"
+  fi
+}
+
+# A RESUME is a launch too: it must get the same guarded PATH (mode=resume is
+# the one argv shape that skips the new-run preflight).
+check_signal_guard_resume() {
+  local guard=$ROOT/guard-resume.log
+  rm -f "$guard"
+  clean_worktree
+  guard_launch guard-resume pi-success "$guard" resume guard-resume-session \
+    || fail 'a guarded resume failed'
+  guard_log_asserts "$guard" 'resume'
+  contains "$PI_ARGV_LOG" '--session guard-resume-session' 'the guarded launch resumed the named session'
+}
+
+check_signal_guard_first_run() {
+  local guard=$ROOT/guard-first.log
+  rm -f "$guard"
+  clean_worktree
+  guard_launch guard-first pi-success "$guard" \
+    || fail 'a guarded first run failed'
+  guard_log_asserts "$guard" 'first run'
+  [[ $(head -n 1 "$CONTROLLER_ROOT/runs/guard-first.done") == 'EXIT=0 OUTCOME=SUCCESS' ]] \
+    || fail 'a guarded first run is not SUCCESS'
+}
+
+# The automatic continuation is guarded too: the same environment the agent
+# gets on a retry is the environment it got on the first run.
+check_signal_guard_continuation() {
+  local guard=$ROOT/guard-continuation.log
+  rm -f "$guard"
+  clean_worktree
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/guard-continuation-state.json" \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" \
+    FAKE_PI_SEQUENCE='pi-empty-completion pi-success' \
+    FAKE_PI_COUNTER="$ROOT/guard-continuation.counter" \
+    FAKE_PI_SESSION_ID=guard-continuation-session FAKE_PI_RC=0 PI_LIVE=0 \
+    FAKE_PI_GUARD_LOG="$guard" FAKE_PI_SHIM_DIR="$SHIM_DIR" \
+    PI_GUARD_SEQUENCE_INDEX=1 \
+    "$SRC" "$WORKTREE" "$PROMPT" guard-continuation \
+    > "$ROOT/guard-continuation.launch.log" 2>&1 < /dev/null \
+    || fail 'a guarded run with one continuation failed'
+  # Both invocations (the run and its continuation) wrote their guard facts to
+  # the same log, so each assertion below must hold TWICE.
+  local count
+  for needle in "PATH-ENTRY pkill=$SHIM_DIR/" 'RC pkill=126 ' \
+                "PATH-ENTRY killall=$SHIM_DIR/" 'RC killall=126 ' \
+                'RC pgrep-signal=126 ' 'RC pgrep-short-number=126 ' \
+                'RC pgrep-short-name=126 ' 'RC pgrep-kill=126 ' \
+                'RC pgrep-signal-eq=126 ' 'RC pgrep-cluster-value=126 ' \
+                'RC pgrep-value-dash=1 ' 'RC pgrep-plain=1 '; do
+    count=$(grep -cF -- "$needle" "$guard")
+    [[ $count == 2 ]] || { cat "$guard" >&2; fail "the continuation guard log has $count of '$needle', expected 2 (the run and its continuation)"; }
+  done
+  if grep -qF 'GUARD-MISSING' "$guard"; then
+    cat "$guard" >&2
+    fail 'a continuation did not see the shims on its PATH'
+  fi
+  [[ $(grep -cF 'PATH-EMPTY-FIELD 0' "$guard") == 2 ]] \
+    || { cat "$guard" >&2; fail 'a continuation PATH (or its first run) has an empty field'; }
+  [[ $(head -n 1 "$CONTROLLER_ROOT/runs/guard-continuation.done") == 'EXIT=0 OUTCOME=SUCCESS' ]] \
+    || fail 'a guarded run that recovers on its continuation is not SUCCESS'
+}
+
+# Fail closed, part 1: pi's own managed-bin directory shadows the guard.
+# pi prepends `$PI_CODING_AGENT_DIR/bin` (default `$HOME/.pi/agent/bin`) to the
+# PATH of every command its bash tool runs, so a pkill/killall/pgrep there would
+# be found BEFORE the shim. The launch is refused (exit 2) while such a file
+# exists; nothing is started and no run name is claimed.
+check_signal_guard_agent_bin_shadow() {
+  # pi prepends its own `$PI_CODING_AGENT_DIR/bin` to the agent's PATH, so a
+  # pkill/killall/pgrep there would be found BEFORE the shims. A launch is refused
+  # (exit 2) while such a file exists; nothing is started and the name is free.
+  local agent_dir=$ROOT/shadow-agent-dir shim before after rc=0
+  rm -rf "$agent_dir"; mkdir -p "$agent_dir/bin"
+  before=$(pi_invocations)
+  for shim in pkill killall pgrep; do
+    # An EMPTY stand-in is enough: the guard refuses on its existence, not on
+    # what it would do, so this check never runs it either.
+    : > "$agent_dir/bin/$shim"
+    rc=0
+    PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      CONTROLLER_OD_STATE="$ROOT/shadow-$shim-state.json" PI_CODING_AGENT_DIR="$agent_dir" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+      FAKE_PI_SESSION_ID="shadow-$shim-session" FAKE_PI_RC=0 \
+      "$SRC" "$WORKTREE" "$PROMPT" "shadow-$shim" \
+      > "$ROOT/shadow-$shim.launch.log" 2>&1 < /dev/null || rc=$?
+    [[ $rc == 2 ]] || fail "a shadowing $shim in pi's own bin dir exited $rc, expected 2"
+    contains "$ROOT/shadow-$shim.launch.log" 'shadows the shim' \
+      "a shadowing $shim names the shadowing file"
+    rm -f "$agent_dir/bin/$shim"
+  done
+  after=$(pi_invocations)
+  [[ $after == "$before" ]] || fail 'pi started although its own bin dir would shadow a shim'
+  [[ -e $CONTROLLER_ROOT/runs/shadow-pkill.lock ]] && fail 'a shadowed launch claimed the run name'
+}
+
+# Fail closed, part 1b: pi RESOLVES `$PI_CODING_AGENT_DIR` (dist/config.js:511-513
+# through utils/paths.js normalizePath:100-124: a leading `~/` expands against the
+# home directory, everything else is taken as written). Bash does not tilde-expand
+# a variable's value, so a literal `~/...` test would stat nothing, launch pi, and
+# then let pi put the REAL `$HOME/...` directory ahead of the shims -- a silently
+# defeated guard. The `~/` spelling is therefore expanded against HOME, and a value
+# that is still relative is refused with its named message instead of being joined
+# to pi's own working directory (which this wrapper cannot check).
+check_signal_guard_agent_dir_forms() {
+  # The same HOME_ROOT the wrapper runs with, so `~/x` and `$HOME_ROOT/x` are the
+  # same directory. An EMPTY stand-in is enough: the guard refuses on existence.
+  local shim before after rc=0 tilde_dir=$HOME_ROOT/agents/pi-relative
+  # shellcheck disable=SC2088 # the FIXTURE is literally '~/...': pi's OWN spelling, unexpanded by bash
+  local tilde_value='~/agents/pi-relative'
+  rm -rf "$tilde_dir"; mkdir -p "$tilde_dir/bin"
+  for shim in pkill killall pgrep; do
+    : > "$tilde_dir/bin/$shim"
+    before=$(pi_invocations)
+    rc=0
+    PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      CONTROLLER_OD_STATE="$ROOT/tilde-$shim-state.json" \
+      PI_CODING_AGENT_DIR="$tilde_value" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+      FAKE_PI_SESSION_ID="tilde-$shim-session" FAKE_PI_RC=0 \
+      "$SRC" "$WORKTREE" "$PROMPT" "tilde-$shim" \
+      > "$ROOT/tilde-$shim.launch.log" 2>&1 < /dev/null || rc=$?
+    after=$(pi_invocations)
+    # The message names the RESOLVED file: a refusal that quoted the literal
+    # `~/agents/...` would name a path that does not decide this launch.
+    [[ $rc == 2 ]] || fail "a shadowing $shim under a ~/ agent dir exited $rc, expected 2"
+    contains "$ROOT/tilde-$shim.launch.log" "$tilde_dir/bin/$shim shadows the shim" \
+      "a ~/ agent dir is expanded to HOME and names the shadowing file"
+    [[ $after == "$before" ]] || fail "pi started although ~/agent-dir/bin/$shim shadows the shim"
+    [[ -e $CONTROLLER_ROOT/runs/tilde-$shim.lock ]] && fail "a ~/agent-dir launch claimed the run name ($shim)"
+    rm -f "$tilde_dir/bin/$shim"
+  done
+  # A CLEAN `~` directory proves the ordinary spelling is ACCEPTED, not refused:
+  # the launch succeeds and the agent still sees the shims. (An untilde-expanded
+  # `~/...` would also "succeed" here if it never existed, so this case is paired
+  # with the three shadowing ones above, which require the named refusal.)
+  rm -rf "$tilde_dir"
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/guard-tilde-clean-state.json" \
+    PI_CODING_AGENT_DIR="$tilde_value" \
+    FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=guard-tilde-clean-session FAKE_PI_RC=0 PI_LIVE=0 \
+    FAKE_PI_GUARD_LOG="$ROOT/guard-tilde-clean.guard.log" FAKE_PI_SHIM_DIR="$SHIM_DIR" \
+    "$SRC" "$WORKTREE" "$PROMPT" guard-tilde-clean \
+    > "$ROOT/guard-tilde-clean.launch.log" 2>&1 < /dev/null \
+    || fail 'a launch with a clean ~/agent dir failed'
+  guard_log_asserts "$ROOT/guard-tilde-clean.guard.log" 'tilde-agent-dir launch'
+  # A value that is not absolute (and not `~/`) is refused with its own named
+  # message, and nothing is started: pi would join it to ITS OWN cwd.
+  for form in 'agents/pi-relative' '.pi/agent'; do
+    before=$(pi_invocations)
+    expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      CONTROLLER_OD_STATE="$ROOT/relative-state.json" PI_CODING_AGENT_DIR="$form" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+      FAKE_PI_SESSION_ID=relative-session FAKE_PI_RC=0 \
+      "$SRC" "$WORKTREE" "$PROMPT" relative-agent-dir
+    after=$(pi_invocations)
+    contains "$ROOT/focused-command.out" 'PI_CODING_AGENT_DIR must be an absolute path or start with ~/' \
+      "a relative PI_CODING_AGENT_DIR ($form) is refused by name"
+    [[ $after == "$before" ]] || fail "pi started with a relative PI_CODING_AGENT_DIR ($form)"
+    [[ -e $CONTROLLER_ROOT/runs/relative-agent-dir.lock ]] && fail "a relative PI_CODING_AGENT_DIR claimed the run name ($form)"
+  done
+}
+
+guard_refuses_when_shim_absent() {
+  # Fail closed, part 2: a shim that is MISSING (or not executable) refuses the
+  # launch with exit 2 and a named message, and pi is never started. The wrapper
+  # on trial runs from a COPY whose pi-shims/ directory is the real set with that
+  # one entry removed, so the real directory is never touched.
+  local kind=$1 shim=$2 mutilated=$ROOT/mutilated-$1
+  rm -rf "$mutilated"; mkdir -p "$mutilated"
+  ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+  # `rm -f` and not `rm -rf`: the glob above made pi-shims a SYMLINK to the real
+  # directory, and -f removes the link without ever following it.
+  rm -f "$mutilated/pi-shims"
+  cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
+  case $kind in
+    missing) rm -f "$mutilated/pi-shims/$shim" ;;
+    not-executable) chmod -x "$mutilated/pi-shims/$shim" ;;
+  esac
+  local before after rc=0
+  before=$(pi_invocations)
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/guard-$kind-state.json" \
+    FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=guard-$kind-session FAKE_PI_RC=0 \
+    "$mutilated/$(basename -- "$SRC")" "$WORKTREE" "$PROMPT" "guard-$kind" \
+    > "$ROOT/guard-$kind.launch.log" 2>&1 < /dev/null || rc=$?
+  after=$(pi_invocations)
+  [[ $rc == 2 ]] || fail "a $kind shim refused with exit $rc, expected 2"
+  contains "$ROOT/guard-$kind.launch.log" 'pi signal guard is incomplete' \
+    "a $kind shim names the guard as incomplete"
+  [[ $after == "$before" ]] || fail "pi started although the $shim shim was $kind"
+  if [[ -e $CONTROLLER_ROOT/runs/guard-$kind.lock ]]; then
+    fail "a refused $kind launch claimed the run name"
+  fi
+}
+
+check_signal_guard_fail_closed() {
+  local shim
+  for shim in pkill killall pgrep; do
+    guard_refuses_when_shim_absent missing "$shim"
+    guard_refuses_when_shim_absent not-executable "$shim"
+  done
+  check_signal_guard_agent_bin_shadow
+  check_signal_guard_agent_dir_forms
+}
+
+# The wrappers that launch the agent carry the guard: pi-impl.sh is the one
+# launcher, and it must not offer a switch to turn the guard off.
+check_signal_guard_not_switchable() {
+  if grep -qE 'PI_(NO_)?SHIM[S_]?(GUARD)?_(OFF|SKIP|DISABLE)' "$SRC"; then
+    fail 'pi-impl.sh offers an environment switch that turns the signal guard off'
+  fi
+  if grep -Fq -- 'pi_shims_dir=' "$SCRIPT_DIR/../pi-review.sh"; then
+    fail 'pi-review.sh duplicates the shim PATH instead of inheriting it from pi-impl.sh'
+  fi
+}
+
+# The shims are POSIX sh, not just bash: run-suite.sh shellchecks the *.sh entry
+# points and cannot reach a file without that suffix, so their syntax is checked
+# here, where the gate always runs.
+check_signal_guard_shim_syntax() {
+  local shim
+  for shim in pkill killall pgrep; do
+    if ! sh -n "$SHIM_DIR/$shim"; then
+      fail "$SHIM_DIR/$shim is not valid POSIX sh"
+    fi
+    # A shim that is not executable would never be reached by the agent, and the
+    # wrapper's preflight (proven by check_signal_guard_fail_closed) would refuse
+    # EVERY launch instead.
+    [[ -x $SHIM_DIR/$shim ]] || fail "$SHIM_DIR/$shim is not executable"
+  done
+}
+
 check_continue_prompt_file() {
   local prompt_file=$SCRIPT_DIR/../continue-empty-completion.md
   [[ -r $prompt_file ]] || fail 'the canonical continuation prompt file is missing'
   [[ $(wc -l < "$prompt_file") == 1 ]] || fail 'the continuation prompt must be one line'
   contains "$prompt_file" 'Your last turn ended without a tool call or a message.' 'the canonical prompt text'
   # It lives in exactly one file: no other controller source repeats it.
-  ! grep -R -qF -- 'ended without a tool call or a message' \
-    "$SCRIPT_DIR/../pi-impl.sh" "$SCRIPT_DIR/../lib.sh" "$SCRIPT_DIR/../codex-impl.sh" \
-    || fail 'the continuation prompt text is duplicated outside its one file'
+  if grep -R -qF -- 'ended without a tool call or a message' \
+    "$SCRIPT_DIR/../pi-impl.sh" "$SCRIPT_DIR/../lib.sh" "$SCRIPT_DIR/../codex-impl.sh"; then
+    fail 'the continuation prompt text is duplicated outside its one file'
+  fi
   # The wrapper refuses to run when that one file is unreadable, instead of
   # silently continuing with an empty prompt or skipping the continuation.
   expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
@@ -1451,6 +2298,1372 @@ check_retry_count_config() {
   contains "$CONTROLLER_ROOT/runs/retry-limit.done" 'RETRIES=1' 'the configured continuation count is recorded'
 }
 
+# --- the run mode (P-plat-26c): review mode is the wrapper's own switch -----
+
+# A review launched through pi-impl.sh ITSELF (not through pi-review.sh) gets the
+# read-only set, and the automatic continuation gets it too: the selection lives
+# in the wrapper's own argv, so no path -- first run, continue, resume -- can
+# lose it. The run's mode is also recorded beside its other records.
+check_review_mode_argv() {
+  local before after
+  clean_worktree
+  argv_reset
+  PI_RUN_MODE=review PI_LIVE=0 \
+    wait_launch_sequence review-mode deepseek-pi-volker pi-success
+  assert_review_argv 'first run'
+  assert_mode_prompt review 'first run'
+  [[ $(cat "$CONTROLLER_ROOT/runs/review-mode.mode") == review ]] \
+    || fail 'a review launch did not record its mode beside the run records'
+  contains "$ROOT/review-mode.launch.log" 'run mode review' 'the launch announces the mode it runs under'
+  # The automatic EMPTY-COMPLETION continuation is a launch of the same session,
+  # so it carries the same read-only set and the same rule paragraph.
+  clean_worktree
+  before=$(pi_invocations)
+  PI_RUN_MODE=review PI_LIVE=0 \
+    wait_launch_sequence review-mode-continue deepseek-pi-github2 'pi-empty-completion pi-success'
+  after=$(pi_invocations)
+  [[ $(( after - before )) == 2 ]] || fail "a review continuation used $(( after - before )) pi invocations, expected 2"
+  assert_review_argv 'continuation'
+  assert_continuation_prompt review 'continuation'
+  [[ $(head -n 1 "$CONTROLLER_ROOT/runs/review-mode-continue.done") == 'EXIT=0 OUTCOME=SUCCESS' ]] \
+    || fail 'a review that recovered on its continuation is not SUCCESS'
+}
+
+# The implementer side is unchanged: the same launch without the mode carries NO
+# review argument, and gets the implementer rule paragraph instead.
+check_implementer_mode_unchanged() {
+  local argv
+  clean_worktree
+  argv_reset
+  PI_LIVE=0 wait_launch_sequence implementer-mode deepseek-pi-volker pi-success
+  argv_has --no-extensions 'an implementer launch disables extension discovery for the fixed backend'
+  argv_has_pair -e "$TEST_CONTROLLER/pi-pidns-extension.js" 'an implementer launch loads the fixed namespace extension'
+  argv_has_pair -e "$TEST_CONTROLLER/pi-ctx-extension.js" 'an implementer launch loads the context signal extension'
+  argv_absent '--no-mcp' 'an implementer launch does not carry the review MCP switch'
+  argv_absent 'read,grep,find,ls' 'an implementer launch does not carry the review tool list'
+  assert_mode_prompt implementer 'implementer launch' implementer-mode
+  [[ $(cat "$CONTROLLER_ROOT/runs/implementer-mode.mode") == implementer ]] \
+    || fail 'an implementer launch did not record its mode'
+}
+
+# The read-only set has ONE definition and the launcher never carries a second
+# copy of it: pi-review.sh sets the mode, it does not export the list.
+check_review_argv_single_definition() {
+  local review_source=$SCRIPT_DIR/../pi-review.sh
+  [[ -r $REVIEW_ARGV_FILE ]] || fail 'the review argv file is missing'
+  contains "$REVIEW_ARGV_FILE" 'read,grep,find,ls' 'the one review argv definition names the read-only set'
+  if sed 's/#.*$//' "$review_source" | grep -F -- '--tools read,grep,find,ls' >/dev/null; then
+    fail 'pi-review.sh carries a second copy of the review tool list instead of setting the mode'
+  fi
+  contains "$review_source" 'PI_RUN_MODE=review' 'pi-review.sh launches in review mode'
+}
+
+# The mode value is a closed vocabulary: a typo must be refused, not read as
+# "implementer" (a default that substitutes for a fact).
+check_mode_value_refused() {
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=mode-value-session FAKE_PI_RC=0 \
+    PI_RUN_MODE=reviewe "$SRC" "$WORKTREE" "$PROMPT" mode-typo
+  contains "$ROOT/focused-command.out" "PI_RUN_MODE must be 'implementer' or 'review'" \
+    'an unknown run mode is refused by name'
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=mode-value-session FAKE_PI_RC=0 \
+    PI_RUN_MODE='' "$SRC" "$WORKTREE" "$PROMPT" mode-empty
+  contains "$ROOT/focused-command.out" "PI_RUN_MODE must be 'implementer' or 'review'" \
+    'a set-but-empty run mode is refused rather than read as unset'
+}
+
+# In review mode the seam may not add ANYTHING: adding a tool is a widening, and
+# a vocabulary of allowed additions is the kind of rule that does not hold.
+check_mode_extra_args_refused() {
+  local before line attempt=0 runs=$CONTROLLER_ROOT/runs run_name
+  before=$(pi_invocations)
+  while IFS= read -r line; do
+    [[ -n $line ]] || continue
+    attempt=$(( attempt + 1 ))
+    expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+      FAKE_PI_SESSION_ID=review-extra-session FAKE_PI_RC=0 \
+      PI_RUN_MODE=review PI_EXTRA_ARGS="$line" \
+      "$SRC" "$WORKTREE" "$PROMPT" "review-extra-$attempt"
+    contains "$ROOT/focused-command.out" \
+      "PI_EXTRA_ARGS may not set '$line' in review mode" \
+      "review mode refuses the widening spelling '$line'"
+    run_name=review-extra-$attempt
+    [[ ! -e $runs/$run_name.lock && ! -e $runs/$run_name.mode ]] \
+      || fail "a refused review extra argument '$line' claimed or wrote its run mode"
+    [[ ! -e $runs/session-modes/review-extra-session ]] \
+      || fail "a refused review extra argument '$line' wrote a session mode"
+  done <<'CASES'
+--tools
+--tools=read,bash
+-t
+--exclude-tools
+--exclude-tools=read
+-xt
+--no-tools
+-nt
+--no-builtin-tools
+-nbt
+--no-mcp
+--skill
+--skill=/tmp/skill.md
+--no-skills
+-ns
+--prompt-template
+--prompt-template=/tmp/t.md
+--no-prompt-templates
+-np
+--approve
+-a
+--no-approve
+-na
+CASES
+  [[ $(pi_invocations) == "$before" ]] || fail 'a review launched with a widened PI_EXTRA_ARGS'
+  # An argument outside that list is refused too, and by the general rule.
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=review-extra-session FAKE_PI_RC=0 \
+    PI_RUN_MODE=review PI_EXTRA_ARGS='--verbose' \
+    "$SRC" "$WORKTREE" "$PROMPT" review-extra-verbose
+  contains "$ROOT/focused-command.out" 'may not add anything in review mode' \
+    'an argument the list does not name is refused by the same edit'
+  [[ $(pi_invocations) == "$before" ]] || fail 'a review launched with an unclassified PI_EXTRA_ARGS'
+}
+
+# A resume ALWAYS takes the recorded mode: the name was started as a review, so
+# it is still a review. That has to hold when the caller says nothing, and an
+# explicit implementer request is refused instead of obeyed.
+check_mode_sticky_resume() {
+  local runs=$CONTROLLER_ROOT/runs
+  clean_worktree
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/mode-sticky-state.json" PI_LIVE=0 \
+    PI_RUN_MODE=review FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" \
+    FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=mode-sticky-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" mode-sticky > "$ROOT/mode-sticky.launch.log" 2>&1 < /dev/null \
+    || fail 'the review launch recorded no mode to resume from'
+  [[ $(cat "$runs/mode-sticky.mode") == review ]] || fail 'the review launch recorded the wrong mode'
+  # (a) A resume that asks for nothing is forced into review.
+  # Keep this arm isolated to the run-name record: old runs have no session-mode
+  # file, and the run-name sticky refusal/selection must still work for them.
+  rm -f -- "$runs/session-modes/mode-sticky-session"
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/mode-sticky-resume-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=mode-sticky-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" mode-sticky resume mode-sticky-session \
+    > "$ROOT/mode-sticky-resume.launch.log" 2>&1 < /dev/null \
+    || fail 'a resume of a review was not accepted'
+  assert_review_argv 'resume'
+  assert_mode_prompt review 'resume'
+  contains "$ROOT/mode-sticky-resume.launch.log" 'run mode review (record)' \
+    'the resume says where its mode came from'
+  # (b) An explicit implementer request on that name is refused, and nothing
+  # launches: the previous records are byte-identical afterwards.
+  local before after
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=mode-sticky-session FAKE_PI_RC=0 \
+    PI_RUN_MODE=implementer "$SRC" "$WORKTREE" "$PROMPT" mode-sticky resume mode-sticky-session
+  contains "$ROOT/focused-command.out" 'was started as a REVIEW and cannot be resumed in implementer mode' \
+    'an implementer resume of a review is refused by name'
+  after=$(pi_invocations)
+  [[ $after == "$before" ]] || fail 'a refused implementer resume of a review still launched pi'
+  rm -f -- "$runs/session-modes/mode-sticky-session"
+  # (c) The reverse direction is allowed: an implementer name may be launched
+  # STRICTER, and its record says so afterwards.
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/mode-sticky-narrow-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=mode-sticky-narrow-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" mode-sticky-narrow > "$ROOT/mode-sticky-narrow.launch.log" 2>&1 < /dev/null \
+    || fail 'the implementer launch for the narrowing case failed'
+  [[ $(cat "$runs/mode-sticky-narrow.mode") == implementer ]] || fail 'the implementer launch recorded the wrong mode'
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/mode-sticky-narrow-state.json" PI_LIVE=0 \
+    PI_RUN_MODE=review FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=mode-sticky-narrow-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" mode-sticky-narrow resume mode-sticky-narrow-session \
+    > "$ROOT/mode-sticky-narrow-resume.launch.log" 2>&1 < /dev/null \
+    || fail 'a stricter resume of an implementer name was refused'
+  assert_review_argv 'narrowed resume'
+  contains "$ROOT/mode-sticky-narrow-resume.launch.log" 'the stricter mode wins' \
+    'the narrowing resume says why it runs as a review'
+  [[ $(cat "$runs/mode-sticky-narrow.mode") == review ]] \
+    || fail 'a narrowing resume did not rewrite the mode record'
+  # (d) A record that is neither word is refused: no correct writer produces
+  # one, so it is not a fact to guess from.
+  printf 'reviewer\n' > "$runs/mode-garbled.mode"
+  printf 'mode-garbled-session\n' > "$runs/mode-garbled.thread"
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=mode-garbled-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" mode-garbled resume mode-garbled-session
+  contains "$ROOT/focused-command.out" 'cannot establish the run mode of mode-garbled' \
+    'an unreadable mode record is refused instead of guessed'
+  after=$(pi_invocations)
+  [[ $after == "$before" ]] || fail 'a launch ran with a mode record nobody wrote'
+}
+
+# A pi resume argument must name one exact, previously recorded session id.
+# pi itself accepts a prefix, so the wrapper cannot delegate this decision to
+# pi and discover later that a different session opened.
+check_mode_resume_exact_id() {
+  local runs=$CONTROLLER_ROOT/runs full=mode-prefix-session-full short=mode-prefix-session before
+  clean_worktree
+  mkdir -p "$runs"
+  printf '%s\n' "$full" > "$runs/prefix-source.thread"
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/prefix-full-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$full" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" prefix-full-resume resume "$full" \
+    > "$ROOT/prefix-full-resume.launch.log" 2>&1 < /dev/null \
+    || fail 'a resume using the exact recorded session id was refused'
+  [[ $(cat "$runs/prefix-full-resume.thread") == "$full" ]] \
+    || fail 'the full recorded session id was not retained by its resume'
+
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/prefix-short-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$short" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" prefix-short-resume resume "$short"
+  contains "$ROOT/focused-command.out" 'no record names this exact id' \
+    'a prefix of a recorded session id is refused before pi can resolve it'
+  [[ $(pi_invocations) == "$before" ]] || fail 'an unrecorded session prefix launched pi'
+  [[ ! -e $runs/prefix-short-resume.lock ]] || fail 'an unrecorded session prefix claimed its run name'
+}
+
+check_mode_resume_stream_mismatch() {
+  local runs=$CONTROLLER_ROOT/runs requested=mode-mismatch-requested before rc
+  clean_worktree
+  mkdir -p "$runs"
+  printf '%s\n' "$requested" > "$runs/mismatch-source.thread"
+  before=$(pi_invocations)
+  if PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/mismatch-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=mode-mismatch-other FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" mismatch-resume resume "$requested" \
+    > "$ROOT/mismatch-resume.launch.log" 2>&1 < /dev/null; then
+    fail 'a resume accepted a stream that reported a different session id'
+  else
+    rc=$?
+    [[ $rc == 2 ]] || fail "a mismatched session stream exited $rc, expected 2"
+  fi
+  contains "$ROOT/mismatch-resume.launch.log" 'produced stream session mode-mismatch-other' \
+    'the mismatched session stream is reported by name'
+  [[ $(cat "$runs/mismatch-resume.done") == 'EXIT=2 OUTCOME=ERROR' ]] \
+    || fail 'the mismatched stream was not recorded as a failed run'
+  [[ $(cat "$runs/mismatch-resume.thread") == "$requested" ]] \
+    || fail 'a mismatched stream replaced the requested session thread'
+  [[ ! -e $runs/session-modes/mode-mismatch-other ]] \
+    || fail 'a mismatched stream wrote a mode record for the other session'
+  [[ $(pi_invocations) == $((before + 1)) ]] || fail 'the mismatch case did not exercise one pi launch'
+}
+
+# Inject a same-name writer at the successful end of controller_run_claim: the
+# pre-claim read saw an implementer session, and the claim now makes a review
+# mode visible. The launcher must re-read before it builds the pi argv.
+check_mode_claimed_name_reread() {
+  local runs=$CONTROLLER_ROOT/runs race_dir=$ROOT/claim-mode-race race_src src_dir session=claim-race-session
+  clean_worktree
+  mkdir -p "$race_dir" "$runs/session-modes"
+  src_dir=$(dirname -- "$SRC")
+  for sibling in lib.sh .env.controller opendesign-accounts.py continue-empty-completion.md \
+    implementer-prompt-rules.md implementer-yield-block.md review-prompt-rules.md pi-review-argv \
+    pi-pidns-bash pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
+    cp -- "$src_dir/$sibling" "$race_dir/$sibling"
+  done
+  cp -a -- "$src_dir/pi-shims" "$race_dir/pi-shims"
+  cp -- "$SRC" "$race_dir/pi-impl.sh"
+  race_src=$race_dir/pi-impl.sh
+  python3 - "$race_dir/lib.sh" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+before = "  CONTROLLER_RUN_LOCK_PATH=$lock\n  return 0\n"
+after = "  CONTROLLER_RUN_LOCK_PATH=$lock\n  printf 'review\\n' > \"$CONTROLLER_RUNS_DIR/$name.mode\"\n  return 0\n"
+if source.count(before) != 1:
+    raise SystemExit("claim-mode race fixture could not find one successful claim return")
+path.write_text(source.replace(before, after, 1), encoding="utf-8")
+PY
+  printf 'implementer\n' > "$runs/session-modes/$session"
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_HOME="$CONTROLLER_ROOT" CONTROLLER_RUNS_DIR="$runs" \
+    CONTROLLER_OD_STATE="$ROOT/claim-race-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 \
+    "$race_src" "$WORKTREE" "$PROMPT" claim-mode-race resume "$session" \
+    > "$ROOT/claim-mode-race.launch.log" 2>&1 < /dev/null \
+    || fail 'a resume did not safely handle a review mode written during its claim'
+  assert_review_argv 'post-claim mode re-read'
+  assert_no_yield_block review 'post-claim narrowing'
+  contains "$ROOT/claim-mode-race.launch.log" 'run mode review (claimed-name-record)' \
+    'the post-claim name mode governs the constructed argv'
+  [[ $(cat "$runs/claim-mode-race.mode") == review ]] \
+    || fail 'the post-claim review mode was overwritten by the stale implementer read'
+}
+
+# A session can be resumed under a different run name. Legacy sessions are
+# recovered by exact .thread matches; current sessions also have a session-mode
+# record. In both cases a review stays review, while an implementer session does
+# not become a review just because another id contains its text.
+check_mode_session_thread_resume() {
+  local runs=$CONTROLLER_ROOT/runs session=mode-session-thread-only bad_session=mode-session-thread-invalid \
+    legacy_material_session=mode-session-thread-review-material before after
+  clean_worktree
+  mkdir -p "$runs/session-modes"
+  rm -f -- "$runs/session-modes/$session" "$runs/session-modes/$session.lock"
+  printf 'review\n' > "$runs/legacy-review.mode"
+  printf '%s\n' "$session" > "$runs/legacy-review.thread"
+
+  # A matching legacy name whose mode record is malformed also refuses; the
+  # wrapper cannot ignore an invalid fact just because the session record is
+  # missing.
+  printf 'reviewer\n' > "$runs/legacy-invalid.mode"
+  printf '%s\n' "$bad_session" > "$runs/legacy-invalid.thread"
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/invalid-thread-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$bad_session" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" fresh-invalid-thread-record resume "$bad_session"
+  contains "$ROOT/focused-command.out" 'legacy-invalid.mode is not' \
+    'an invalid matching-name mode record refuses the resume'
+  after=$(pi_invocations)
+  [[ $after == "$before" ]] || fail 'an invalid matching-name mode record launched pi'
+  [[ ! -e $runs/fresh-invalid-thread-record.lock ]] \
+    || fail 'an invalid matching-name mode record claimed its run name'
+
+  # The review is known only through the old run's .thread + .mode records. An
+  # explicit implementer request refuses before the new run name is claimed.
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    PI_RUN_MODE=implementer PI_LIVE=0 CONTROLLER_OD_STATE="$ROOT/thread-implementer-state.json" \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" fresh-thread-implementer resume "$session"
+  contains "$ROOT/focused-command.out" 'is recorded as a REVIEW and cannot be resumed in implementer mode' \
+    'a fresh name cannot resume a thread-recorded review as implementer'
+  after=$(pi_invocations)
+  [[ $after == "$before" ]] || fail 'a refused fresh-name implementer resume launched pi'
+  [[ ! -e $runs/fresh-thread-implementer.lock ]] || fail 'a refused fresh-name implementer resume claimed its name'
+  [[ ! -e $runs/session-modes/$session ]] || fail 'a refused resume wrote a session mode record'
+
+  # With no explicit mode, the same fresh name is forced into review. Once it
+  # has learned the session, the wrapper stores the mode under that session id.
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/session-thread-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" fresh-thread-review resume "$session" \
+    > "$ROOT/fresh-thread-review.launch.log" 2>&1 < /dev/null \
+    || fail 'a fresh-name resume found only through .thread did not launch as review'
+  assert_review_argv 'thread-record resume'
+  assert_mode_prompt review 'thread-record resume'
+  contains "$ROOT/fresh-thread-review.launch.log" 'run mode review (thread-record)' \
+    'the fresh-name resume reports that the matching .thread supplied review mode'
+  [[ $(cat "$runs/fresh-thread-review.mode") == review ]] || fail 'the fresh-name thread resume recorded implementer mode'
+  [[ $(cat "$runs/session-modes/$session") == review ]] || fail 'the learned session mode was not recorded as review'
+
+  # A pre-session-record review from before `.mode` existed is represented by
+  # exactly its old `.thread` and pi-review's before-state material.
+  mkdir -p "$runs/legacy-review-material.review"
+  printf 'head=legacy\n' > "$runs/legacy-review-material.review/before-state.txt"
+  printf '%s\n' "$legacy_material_session" > "$runs/legacy-review-material.thread"
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/thread-review-material-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$legacy_material_session" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" fresh-thread-review-material resume "$legacy_material_session" \
+    > "$ROOT/fresh-thread-review-material.launch.log" 2>&1 < /dev/null \
+    || fail 'a legacy thread plus before-state review without a mode record was refused'
+  assert_review_argv 'legacy thread review material resume'
+  contains "$ROOT/fresh-thread-review-material.launch.log" 'run mode review (thread-review-material)' \
+    'legacy before-state material beside a matching thread supplies review mode'
+  [[ $(cat "$runs/fresh-thread-review-material.mode") == review ]] \
+    || fail 'a legacy thread plus review material was resumed as implementer'
+}
+
+check_mode_stream_review_resume() {
+  local runs=$CONTROLLER_ROOT/runs killed=mode-killed-review-session old=mode-retired-review-session before
+  clean_worktree
+  mkdir -p "$runs"
+
+  # A wrapper killed after pi writes its session event has no `.thread` or
+  # session-mode record yet. The name mode and bounded JSONL head still identify
+  # the active review.
+  printf 'review\n' > "$runs/killed-review.mode"
+  printf '{"type":"session","id":"%s"}\n' "$killed" > "$runs/killed-review.jsonl"
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/killed-review-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$killed" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" killed-review-resume resume "$killed" \
+    > "$ROOT/killed-review-resume.launch.log" 2>&1 < /dev/null \
+    || fail 'a review found through its running stream head was refused'
+  assert_review_argv 'killed first review stream resume'
+  # shellcheck disable=SC2016 # the backticks are the message's literal text
+  contains "$ROOT/killed-review-resume.launch.log" 'run mode review (stream-record)' \
+    'a session event without `.thread` or session-mode state finds its run mode'
+
+  # Forced reuse retires the old `.jsonl` link, with no `.thread` sidecar. It first
+  # copies the old mode to the monotonic session record, which then remains the
+  # sole exact record that permits a fresh-name resume as review.
+  printf 'review\n' > "$runs/retired-review.mode"
+  printf '{"type":"session","id":"%s"}\n' "$old" > "$runs/retired-review.jsonl"
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/retired-review-force-state.json" PI_LIVE=0 CONTROLLER_RUN_FORCE=1 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=retired-review-replacement-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" retired-review \
+    > "$ROOT/retired-review-force.launch.log" 2>&1 < /dev/null \
+    || fail 'a forced reuse of the old review name failed'
+  [[ $(cat "$runs/session-modes/$old") == review ]] \
+    || fail 'forced name reuse did not preserve the old session mode as review'
+  [[ $(cat "$runs/retired-review.mode") == implementer ]] \
+    || fail 'forced name reuse did not record the replacement run mode'
+  [[ -n $(find "$runs/retired/retired-review" -type f -name 'retired-review.jsonl' -print -quit) ]] \
+    || fail 'forced reuse did not archive the old session stream'
+
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/retired-review-resume-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$old" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" retired-review-fresh resume "$old" \
+    > "$ROOT/retired-review-fresh.launch.log" 2>&1 < /dev/null \
+    || fail 'the retired review session could not be resumed under a fresh name'
+  assert_review_argv 'retired review session resume'
+  contains "$ROOT/retired-review-fresh.launch.log" 'run mode review (session-record)' \
+    'the preserved session-mode record is the sole review source after retirement'
+
+  # If a session id exists but neither its name nor session records establish
+  # a mode, forced reuse cannot safely retire the only identity evidence.
+  printf '{"type":"session","id":"mode-retired-unclassified-session"}\n' \
+    > "$runs/unclassified-retired.jsonl"
+  argv_reset
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/unclassified-retired-state.json" PI_LIVE=0 CONTROLLER_RUN_FORCE=1 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=unclassified-retired-replacement-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" unclassified-retired
+  contains "$ROOT/focused-command.out" 'has a session id but no recorded mode or review evidence' \
+    'forced reuse refuses to retire a session whose mode cannot be established'
+  [[ -e $runs/unclassified-retired.jsonl && ! -e $runs/retired/unclassified-retired ]] \
+    || fail 'an unclassified session stream was retired without preserving its mode'
+  [[ $(pi_invocations) == "$before" ]] || fail 'pi launched while an unclassified session was being retired'
+}
+
+check_mode_session_record_resume() {
+  local runs=$CONTROLLER_ROOT/runs session=mode-session-record-only bad_session=mode-session-invalid-record before after
+  clean_worktree
+  mkdir -p "$runs/session-modes"
+  printf 'review\n' > "$runs/session-modes/$session"
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/session-record-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" fresh-session-record-review resume "$session" \
+    > "$ROOT/fresh-session-record-review.launch.log" 2>&1 < /dev/null \
+    || fail 'a fresh-name resume found only through the session record did not launch as review'
+  assert_review_argv 'session-record resume'
+  assert_mode_prompt review 'session-record resume'
+  contains "$ROOT/fresh-session-record-review.launch.log" 'run mode review (session-record)' \
+    'the fresh-name resume reports that the session record supplied review mode'
+  [[ $(cat "$runs/fresh-session-record-review.mode") == review ]] \
+    || fail 'a session-record review resume recorded the wrong name mode'
+  [[ $(cat "$runs/session-modes/$session") == review ]] \
+    || fail 'a session-record review was overwritten by the resumed launch'
+
+  # Simulate a stale writer that reaches the recording helper with implementer
+  # mode after review is already stored. The shared session record must remain
+  # review even if a run-name record says implementer.
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/session-stale-writer-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" stale-implementer-writer \
+    > "$ROOT/stale-implementer-writer.launch.log" 2>&1 < /dev/null \
+    || fail 'the stale implementer writer fixture did not complete'
+  [[ $(cat "$runs/stale-implementer-writer.mode") == implementer ]] \
+    || fail 'the stale writer did not exercise an implementer run-name record'
+  [[ $(cat "$runs/session-modes/$session") == review ]] \
+    || fail 'a stale implementer writer changed the session mode back to implementer'
+
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 PI_RUN_MODE=implementer \
+    "$SRC" "$WORKTREE" "$PROMPT" fresh-session-record-implementer resume "$session"
+  contains "$ROOT/focused-command.out" 'is recorded as a REVIEW and cannot be resumed in implementer mode' \
+    'a session-recorded review refuses an implementer request under a fresh name'
+  after=$(pi_invocations)
+  [[ $after == "$before" ]] || fail 'a refused session-record implementer resume launched pi'
+  [[ ! -e $runs/fresh-session-record-implementer.lock ]] \
+    || fail 'a refused session-record implementer resume claimed its name'
+
+  # An invalid session record is not an absent one and cannot authorize a
+  # default implementer launch.
+  printf 'reviewer\n' > "$runs/session-modes/$bad_session"
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/invalid-session-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$bad_session" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" fresh-invalid-session-record resume "$bad_session"
+  contains "$ROOT/focused-command.out" "cannot establish the run mode of pi session $bad_session" \
+    'an invalid session mode record refuses the resume'
+  after=$(pi_invocations)
+  [[ $after == "$before" ]] || fail 'an invalid session mode record launched pi'
+  [[ ! -e $runs/fresh-invalid-session-record.lock ]] \
+    || fail 'an invalid session mode record claimed its run name'
+}
+
+check_mode_session_implementer_unchanged() {
+  local runs=$CONTROLLER_ROOT/runs session=mode-session-implementer-only
+  local extension=$TEST_CONTROLLER/pi-pidns-extension.js
+  clean_worktree
+  mkdir -p "$runs/session-modes"
+  printf 'implementer\n' > "$runs/session-modes/$session"
+  # A longer, unrelated thread id has review mode; matching must be exact.
+  printf 'review\n' > "$runs/unrelated-session-review.mode"
+  printf '%s-suffix\n' "$session" > "$runs/unrelated-session-review.thread"
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/session-implementer-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" fresh-session-implementer resume "$session" \
+    > "$ROOT/fresh-session-implementer.launch.log" 2>&1 < /dev/null \
+    || fail 'a pre-existing implementer session was changed into a review'
+  argv_absent '--no-mcp' 'an implementer session does not acquire the review MCP switch'
+  argv_absent 'read,grep,find,ls' 'an implementer session does not acquire the review tool set'
+  argv_has --no-extensions 'an implementer resume selected by the session record disables extension discovery'
+  argv_has_pair -e "$extension" 'an implementer resume selected by the session record loads the fixed extension'
+  assert_mode_prompt implementer 'session implementer resume' fresh-session-implementer
+  [[ $(cat "$runs/fresh-session-implementer.mode") == implementer ]] \
+    || fail 'a pre-existing implementer session recorded review mode'
+  [[ $(cat "$runs/session-modes/$session") == implementer ]] \
+    || fail 'a pre-existing implementer session record was changed'
+
+  # The caller may narrow that session by resuming it in review mode under a
+  # second fresh name; the session record then moves once to review.
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/session-implementer-narrow-state.json" PI_LIVE=0 PI_RUN_MODE=review \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" fresh-session-implementer-narrow resume "$session" \
+    > "$ROOT/fresh-session-implementer-narrow.launch.log" 2>&1 < /dev/null \
+    || fail 'an explicit review request could not narrow an implementer session'
+  assert_review_argv 'narrowed session resume'
+  [[ $(cat "$runs/fresh-session-implementer-narrow.mode") == review ]] \
+    || fail 'the narrowed fresh-name run did not record review mode'
+  [[ $(cat "$runs/session-modes/$session") == review ]] \
+    || fail 'the narrowed session record did not become review'
+}
+
+# A resume of a name that carries review MATERIAL but no mode record is a review:
+# the session is known to be one, and the safe direction is failing closed. A
+# pre-existing implementer session (no record, no material) resumes unchanged.
+check_mode_record_missing_reads_review_evidence() {
+  local runs=$CONTROLLER_ROOT/runs before after
+  clean_worktree
+  mkdir -p "$runs/review-material-only.review"
+  printf 'head=abc\n' > "$runs/review-material-only.review/before-state.txt"
+  printf 'review-material-session\n' > "$runs/review-material-only.thread"
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    PI_RUN_MODE=implementer PI_LIVE=0 CONTROLLER_OD_STATE="$ROOT/evidence-implementer-state.json" \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=review-material-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" review-material-only resume review-material-session
+  contains "$ROOT/focused-command.out" 'has review material and cannot be resumed in implementer mode' \
+    'review material refuses an explicit implementer request'
+  after=$(pi_invocations)
+  [[ $after == "$before" ]] || fail 'an implementer request on review material launched pi'
+  [[ ! -e $runs/review-material-only.lock ]] || fail 'an implementer request on review material claimed the run name'
+  [[ ! -e $runs/session-modes/review-material-session ]] \
+    || fail 'a refused evidence-based resume wrote a session mode record'
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/review-material-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=review-material-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" review-material-only resume review-material-session \
+    > "$ROOT/review-material-only.launch.log" 2>&1 < /dev/null \
+    || fail 'a resume of review material without a mode record was refused'
+  assert_review_argv 'evidence resume'
+  contains "$ROOT/review-material-only.launch.log" 'has review material but no mode record' \
+    'the evidence-based review resume says why it is a review'
+  [[ $(cat "$runs/review-material-only.mode") == review ]] \
+    || fail 'an evidence-based review resume recorded the wrong mode'
+  # A pre-existing implementer session: no mode record, no review material.
+  printf 'mode-pre-existing-session\n' > "$runs/mode-pre-existing.thread"
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/mode-pre-existing-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=mode-pre-existing-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" mode-pre-existing resume mode-pre-existing-session \
+    > "$ROOT/mode-pre-existing.launch.log" 2>&1 < /dev/null \
+    || fail 'a resume of a pre-existing implementer session was refused'
+  argv_absent 'read,grep,find,ls' 'a pre-existing implementer session is NOT silently turned into a review'
+  assert_mode_prompt implementer 'pre-existing resume' mode-pre-existing
+}
+
+check_mode_review_material_unreadable() {
+  local runs=$CONTROLLER_ROOT/runs session=unreadable-review-material-session before
+  clean_worktree
+  mkdir -p "$runs"
+  printf '%s\n' "$session" > "$runs/unreadable-review-material.thread"
+  printf 'not a directory\n' > "$runs/unreadable-review-material.review"
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/unreadable-review-material-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" unreadable-review-material resume "$session"
+  contains "$ROOT/focused-command.out" 'review material directory is unreadable or not searchable' \
+    'a review-material path that cannot be searched is refused as unreadable state'
+  [[ $(pi_invocations) == "$before" ]] || fail 'an unreadable review-material path launched pi'
+  [[ ! -e $runs/unreadable-review-material.lock ]] \
+    || fail 'an unreadable review-material path claimed the run name'
+}
+
+# Every launch appends its mode's fixed rule paragraph, and a launch that cannot
+# read it is refused: the rule is part of the contract, not a suggestion.
+check_rule_file_missing_refused() {
+  local rules=$IMPLEMENTER_RULES
+  [[ -r $rules ]] || fail 'the implementer rule paragraph file is missing'
+  contains "$rules" 'private PID namespace' 'the implementer rule names the container the signal tests belong in'
+  contains "$rules" 'host procfs' 'the implementer rule states that /proc remains the host procfs'
+  # shellcheck disable=SC2016 # the backticks are the DOCUMENT's literal text
+  contains "$rules" '`kill -0 1` succeeds' 'the implementer rule documents the namespace PID 1 behavior'
+  contains "$rules" 'Never kill by pattern' 'the implementer rule refuses pattern kills'
+  contains "$rules" 'no shell experiment' 'the implementer rule refuses shell experiments in the devcontainer'
+  [[ -r $REVIEW_RULES ]] || fail 'the review rule paragraph file is missing'
+  contains "$REVIEW_RULES" 'execute nothing' 'the review rule refuses every execution'
+  local mode mutilated
+  for mode in implementer review; do
+    mutilated=$ROOT/rules-missing-$mode
+    rm -rf "$mutilated"; mkdir -p "$mutilated"
+    ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+    rm -f "$mutilated/implementer-prompt-rules.md" "$mutilated/review-prompt-rules.md" \
+      "$mutilated/implementer-yield-block.md"
+    rm -f "$mutilated/pi-shims"
+    cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
+    expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+      FAKE_PI_SESSION_ID=rules-missing-session FAKE_PI_RC=0 \
+      PI_RUN_MODE=$mode "$mutilated/$(basename -- "$SRC")" "$WORKTREE" "$PROMPT" "rules-missing-$mode"
+    contains "$ROOT/focused-command.out" "pi $mode prompt rule file is missing or unreadable" \
+      "a $mode launch without its rule paragraph is refused"
+    [[ ! -e $CONTROLLER_ROOT/runs/rules-missing-$mode.lock ]] \
+      || fail "a refused $mode launch claimed the run name"
+  done
+}
+
+check_mode_not_written_on_refusal() {
+  local runs=$CONTROLLER_ROOT/runs home=$ROOT/mode-refusal-home
+  clean_worktree
+  rm -rf -- "$home"
+  mkdir -p "$home" "$runs"
+  rm -f -- "$runs/mode-refusal".*
+  printf 'review\n' > "$runs/mode-refusal.mode"
+  printf 'previous-session\n' > "$runs/mode-refusal.thread"
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$home" PI_ROUTE=deepseek-pi-volker \
+    PI_RUN_MODE=implementer CONTROLLER_RUN_FORCE=1 \
+    "$SRC" "$WORKTREE" "$PROMPT" mode-refusal
+  contains "$ROOT/focused-command.out" 'requires the local' \
+    'the missing credential file is what refused the forced reuse'
+  grep -qx review "$runs/mode-refusal.mode" \
+    || fail 'a refused forced reuse overwrote the previous review mode record'
+  [[ ! -e $runs/retired/mode-refusal ]] \
+    || fail 'a forced reuse refused at credentials retired the previous review records'
+}
+
+# --- the E-021 voluntary yield block (P-plat-CTX item 1) --------------------
+# Every implementer prompt carries the tracked implementer-yield-block.md, rendered
+# for THIS run: its run name, its priming-brief path, the two thresholds and the
+# `[context]` note that carries the context figure. Review mode never carries it.
+# The rule is part of the wrapper, so a controller cannot forget to paste it.
+check_yield_block_prompt() {
+  local runs=$CONTROLLER_ROOT/runs
+  clean_worktree
+  argv_reset
+  PI_LIVE=0 wait_launch_sequence yield-block-first deepseek-pi-volker pi-success
+  argv_elements
+  assert_yield_block yield-block-first "${ARGV[${#ARGV[@]}-1]}"
+  # The announced thresholds are the SHIPPED ones, so this reads them from the
+  # policy rather than pinning a number that moves with the policy.
+  local policy_soft policy_hard
+  policy_soft=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["soft_tokens"])' "$SCRIPT_DIR/../context-policy.json")
+  policy_hard=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hard_tokens"])' "$SCRIPT_DIR/../context-policy.json")
+  contains "$ROOT/yield-block-first.launch.log" \
+    "carries the E-021 yield block for yield-block-first (soft $policy_soft, hard $policy_hard)" \
+    'the launch announces the block it appended and its two thresholds'
+  # The EMPTY-COMPLETION continuation is a launch too, so it carries the block.
+  clean_worktree
+  argv_reset
+  PI_LIVE=0 wait_launch_sequence yield-block-continue deepseek-pi-volker 'pi-empty-completion pi-success'
+  assert_continuation_prompt implementer 'yield block continuation' yield-block-continue
+  [[ $(head -n 1 "$runs/yield-block-continue.done") == 'EXIT=0 OUTCOME=SUCCESS' ]] \
+    || fail 'a run that recovered on its continuation never carried the yield block'
+  # Review mode never carries it, on the first prompt or on a continuation.
+  clean_worktree
+  argv_reset
+  PI_RUN_MODE=review PI_LIVE=0 wait_launch_sequence yield-block-review deepseek-pi-volker pi-success
+  assert_no_yield_block review 'review launch'
+  # The log carries two facts so this case cannot pass on a missing or empty log:
+  # the mode this launch really ran under, and the absence of the post-claim
+  # narrowing notice. The wrapper prints that notice only when the pre-claim mode
+  # put `yield_block_enabled=1` and the mode was narrowed to review after the
+  # claim; a review launch named by the caller never sets it, so dropping the
+  # `[[ $run_mode == implementer ]]` guard around the block makes it appear here.
+  contains "$ROOT/yield-block-review.launch.log" \
+    'pi-impl: run mode review (caller) for yield-block-review' \
+    'the review launch announces the mode it ran under'
+  not_contains 'not appending the implementer yield block' \
+    'a review launch named by the caller never narrows after the claim' \
+    "$ROOT/yield-block-review.launch.log"
+  clean_worktree
+  argv_reset
+  PI_RUN_MODE=review PI_LIVE=0 \
+    wait_launch_sequence yield-block-review-continue deepseek-pi-github2 'pi-empty-completion pi-success'
+  assert_continuation_prompt review 'review continuation'
+}
+
+check_yield_block_threshold_override() {
+  clean_worktree
+  argv_reset
+  E021_SOFT=90000 E021_HARD=110000 PI_LIVE=0 \
+    wait_launch_sequence yield-block-override deepseek-pi-volker pi-success
+  argv_elements
+  assert_yield_block yield-block-override "${ARGV[${#ARGV[@]}-1]}" "$(resolved_runs)" 90000 110000
+  contains "$ROOT/yield-block-override.launch.log" 'soft 90000, hard 110000' \
+    'the override is what the launch announces'
+  # Equal thresholds are a legitimate policy: soft must not EXCEED hard.
+  clean_worktree
+  argv_reset
+  E021_SOFT=70000 E021_HARD=70000 PI_LIVE=0 \
+    wait_launch_sequence yield-block-equal deepseek-pi-volker pi-success
+  argv_elements
+  assert_yield_block yield-block-equal "${ARGV[${#ARGV[@]}-1]}" "$(resolved_runs)" 70000 70000
+
+  # M4: with NEITHER variable set the thresholds are the POLICY FILE's, not a
+  # literal in the wrapper. A copy of the script directory with other numbers
+  # renders those numbers into the prompt and announces them.
+  local policy_dir=$ROOT/policy-thresholds soft=88000 hard=99000
+  rm -rf "$policy_dir"; mkdir -p "$policy_dir"
+  cp -a -- "$(dirname -- "$SRC")"/* "$policy_dir/"
+  sed -e "s/\"soft_tokens\": [0-9]*/\"soft_tokens\": $soft/" \
+    -e "s/\"hard_tokens\": [0-9]*/\"hard_tokens\": $hard/" \
+    "$policy_dir/context-policy.json" > "$policy_dir/context-policy.json.new"
+  mv -- "$policy_dir/context-policy.json.new" "$policy_dir/context-policy.json"
+  contains "$policy_dir/context-policy.json" "\"soft_tokens\": $soft" 'the copied policy carries the injected soft threshold'
+  contains "$policy_dir/context-policy.json" "\"hard_tokens\": $hard" 'the copied policy carries the injected hard threshold'
+  clean_worktree
+  argv_reset
+  local real_src=$SRC
+  SRC=$policy_dir/pi-impl.sh
+  PI_LIVE=0 wait_launch_sequence yield-block-policy deepseek-pi-volker pi-success
+  SRC=$real_src
+  argv_elements
+  assert_yield_block yield-block-policy "${ARGV[${#ARGV[@]}-1]}" "$(resolved_runs)" "$soft" "$hard"
+  contains "$ROOT/yield-block-policy.launch.log" "soft $soft, hard $hard" \
+    'the unset variables take the policy file values'
+
+  # An env value still WINS over the policy file.
+  clean_worktree
+  argv_reset
+  SRC=$policy_dir/pi-impl.sh
+  E021_SOFT=60000 E021_HARD=65000 PI_LIVE=0 \
+    wait_launch_sequence yield-block-policy-env deepseek-pi-volker pi-success
+  SRC=$real_src
+  argv_elements
+  assert_yield_block yield-block-policy-env "${ARGV[${#ARGV[@]}-1]}" "$(resolved_runs)" 60000 65000
+
+  # Bad thresholds: a policy value that is not positive, and a huge env value
+  # that would wrap in shell arithmetic (L6). Both refuse before the claim.
+  local name before
+  local -a threshold_env
+  for name in yield-block-policy-zero yield-block-policy-text yield-block-huge yield-block-wrap; do
+    policy_dir=$ROOT/policy-$name
+    rm -rf "$policy_dir"; mkdir -p "$policy_dir"
+    cp -a -- "$(dirname -- "$SRC")"/* "$policy_dir/"
+    case $name in
+      yield-block-policy-zero)
+        sed -e 's/"soft_tokens": [0-9]*/"soft_tokens": 0/' \
+          "$policy_dir/context-policy.json" > "$policy_dir/context-policy.json.new";;
+      yield-block-policy-text)
+        sed -e 's/"soft_tokens": [0-9]*/"soft_tokens": "soon"/' \
+          "$policy_dir/context-policy.json" > "$policy_dir/context-policy.json.new";;
+      *) cp -- "$policy_dir/context-policy.json" "$policy_dir/context-policy.json.new" ;;
+    esac
+    mv -- "$policy_dir/context-policy.json.new" "$policy_dir/context-policy.json"
+    before=$(pi_invocations)
+    case $name in
+      yield-block-huge) threshold_env=(E021_SOFT=18446744073709551617 E021_HARD=250000) ;;
+      yield-block-wrap) threshold_env=(E021_SOFT=99999999999999999999 E021_HARD=250000) ;;
+      *) threshold_env=(E021_HARD=250000) ;;
+    esac
+    expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      "${threshold_env[@]}" FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+      FAKE_PI_SESSION_ID="$name-session" FAKE_PI_RC=0 \
+      "$policy_dir/pi-impl.sh" "$WORKTREE" "$PROMPT" "$name"
+    case $name in
+      yield-block-policy-zero | yield-block-policy-text)
+        contains "$ROOT/focused-command.out" 'does not state a usable soft_tokens' \
+          "a $name policy value is refused by the wrapper preflight";;
+      *)
+        contains "$ROOT/focused-command.out" 'positive integers of at most 9 digits' \
+          "a $name threshold is refused by the wrapper preflight";;
+    esac
+    [[ $(pi_invocations) == "$before" ]] || fail "a $name policy launched pi"
+    [[ ! -e $CONTROLLER_ROOT/runs/$name.lock ]] || fail "a $name policy claimed the run name"
+  done
+}
+
+# A controller that rendered the block by hand for THIS run leaves exactly one
+# copy: the wrapper does not append a second one. A prompt naming an OTHER run is
+# not this run's block, so the wrapper still appends its own and both stay visible
+# in the launched prompt.
+check_yield_block_own_run_dedupe() {
+  local runs hand=$ROOT/hand-rendered.md other=$ROOT/other-run-block.md
+  local rendered='' line
+  # The hand-rendered block must name the paths the WRAPPER would render, or the
+  # dedupe would (correctly) see a different run's block.
+  runs=$(resolved_runs)
+  # The shipped thresholds, not literals: the wrapper renders the block from
+  # context-policy.json, so a hand-rendered copy must use the same numbers.
+  hand_soft=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["soft_tokens"])' "$SCRIPT_DIR/../context-policy.json")
+  hand_hard=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hard_tokens"])' "$SCRIPT_DIR/../context-policy.json")
+  while IFS= read -r line; do
+    line=${line//@E021_RUN@/yield-block-hand}
+    line=${line//@E021_PRIME@/"$runs/yield-block-hand.prime.md"}
+    line=${line//@E021_SOFT@/$hand_soft}
+    line=${line//@E021_HARD@/$hand_hard}
+    rendered+=$line$'\n'
+  done < "$YIELD_BLOCK"
+  { printf 'hand-rendered brief\n\n'; printf '%s' "$rendered"; } > "$hand"
+  printf 'other-run brief\nYour run name is some-other-run, your priming-brief path is %s/some-other-run.prime.md\n' \
+    "$runs" > "$other"
+  clean_worktree
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/yield-block-hand-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=yield-block-hand-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$hand" yield-block-hand \
+    > "$ROOT/yield-block-hand.launch.log" 2>&1 < /dev/null \
+    || fail 'a launch whose prompt already carries this run yield block was refused'
+  argv_elements
+  # The hand-rendered block stays where the caller put it; the wrapper appends
+  # only its rule paragraph, so exactly ONE copy reaches pi.
+  prompt_starts_with "$hand" 'the hand-rendered brief is launched unchanged at the front'
+  [[ $(grep -cF -- '## Voluntary yield (experiment E-021' "$PI_PROMPT_LOG") == 1 ]] \
+    || fail 'a hand-rendered yield block for this run was appended a second time'
+  prompt_ends_with "$IMPLEMENTER_RULES" 'the rule paragraph is still appended after the brief'
+  contains "$PI_PROMPT_LOG" "If a [context] note states lower limits than these, the note's limits apply." \
+    'the yielded block defers to a lower limit stated by a [context] note'
+  contains "$ROOT/yield-block-hand.launch.log" \
+    'already carries this run yield-block-hand E-021 yield block' \
+    'the launch says it did not append a second copy'
+  [[ $(cat "$runs/yield-block-hand.mode") == implementer ]] \
+    || fail 'the hand-rendered launch did not record implementer mode'
+  # An other-run sentence is not this run's block: the wrapper appends its own.
+  clean_worktree
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/yield-block-other-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=yield-block-other-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$other" yield-block-other \
+    > "$ROOT/yield-block-other.launch.log" 2>&1 < /dev/null \
+    || fail 'a launch whose prompt names another run was refused'
+  argv_elements
+  assert_yield_block yield-block-other "${ARGV[${#ARGV[@]}-1]}"
+  [[ ${ARGV[${#ARGV[@]}-1]} == *'Your run name is some-other-run'* ]] \
+    || fail 'the caller prompt naming another run was rewritten'
+}
+
+# The block is a launch prerequisite like the rule paragraph: a missing file or an
+# unusable threshold refuses the launch (exit 2) BEFORE the run name is claimed,
+# so a refusal leaves no evidence that would block the retry.
+check_yield_block_refused() {
+  local runs=$CONTROLLER_ROOT/runs before mutilated name
+  [[ -r $YIELD_BLOCK ]] || fail 'the implementer yield block file is missing'
+  contains "$YIELD_BLOCK" 'Voluntary yield (experiment E-021' 'the yield block names the experiment'
+  contains "$YIELD_BLOCK" 'Soft threshold' 'the yield block states the soft threshold rule'
+  contains "$YIELD_BLOCK" 'Hard cap' 'the yield block states the hard cap rule'
+  contains "$YIELD_BLOCK" 'YIELD run=@E021_RUN@ gauge=' 'the yield block keeps its placeholder YIELD line'
+  # shellcheck disable=SC2016 # the backticks are the BLOCK's literal text
+  contains "$YIELD_BLOCK" 'lines starting `[context]`' \
+    'the yield block takes the context figure from the harness notes, not from a gauge file'
+  not_contains '@E021_LIVE@' 'the yield block no longer hands the agent a gauge file to read' "$YIELD_BLOCK"
+  # (a) A launch that cannot read the block is refused, and claims nothing.
+  mutilated=$ROOT/yield-block-missing
+  rm -rf "$mutilated"; mkdir -p "$mutilated"
+  ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+  rm -f "$mutilated/implementer-yield-block.md" "$mutilated/pi-shims"
+  cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=yield-block-missing-session FAKE_PI_RC=0 \
+    "$mutilated/$(basename -- "$SRC")" "$WORKTREE" "$PROMPT" yield-block-missing
+  contains "$ROOT/focused-command.out" 'pi implementer yield block is missing or unreadable' \
+    'an implementer launch without its yield block is refused'
+  [[ $(pi_invocations) == "$before" ]] || fail 'a launch without its yield block ran pi'
+  [[ ! -e $runs/yield-block-missing.lock ]] || fail 'a refused launch claimed the run name'
+  # (b) Each unusable threshold refuses before the name is claimed.
+  for name in yield-block-zero yield-block-text yield-block-negative yield-block-inverted yield-block-empty; do
+    before=$(pi_invocations)
+    case $name in
+      yield-block-zero) set -- E021_SOFT=0 E021_HARD=250000 ;;
+      yield-block-text) set -- E021_SOFT=soon E021_HARD=250000 ;;
+      yield-block-negative) set -- E021_SOFT=-1 E021_HARD=250000 ;;
+      yield-block-inverted) set -- E021_SOFT=250000 E021_HARD=120000 ;;
+      yield-block-empty) set -- E021_SOFT= E021_HARD=250000 ;;
+    esac
+    expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      "$1" "$2" FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+      FAKE_PI_SESSION_ID="$name-session" FAKE_PI_RC=0 \
+      "$SRC" "$WORKTREE" "$PROMPT" "$name"
+    if [[ $name == yield-block-inverted ]]; then
+      contains "$ROOT/focused-command.out" 'E021_SOFT must not exceed E021_HARD' \
+        'an inverted threshold pair is refused by name'
+    else
+      contains "$ROOT/focused-command.out" 'E021_SOFT and E021_HARD must be positive integers' \
+        "a $name threshold is refused"
+    fi
+    [[ $(pi_invocations) == "$before" ]] || fail "a $name threshold launched pi"
+    [[ ! -e $runs/$name.lock ]] || fail "a $name threshold claimed the run name"
+  done
+  # Review mode reads no yield block, so its absence does not refuse a review.
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/yield-block-review-state.json" PI_RUN_MODE=review PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=yield-block-review-missing-session FAKE_PI_RC=0 \
+    "$mutilated/$(basename -- "$SRC")" "$WORKTREE" "$PROMPT" yield-block-review-missing \
+    > "$ROOT/yield-block-review-missing.launch.log" 2>&1 < /dev/null \
+    || fail 'a review launch was refused because the implementer yield block is missing'
+  assert_no_yield_block review 'review without an implementer block'
+}
+
+check_mode_rule_paragraph() {
+  # The paragraph every implementer prompt carries must say the three things
+  # an agent can otherwise only be asked politely: the pattern ban, the capped
+  # container with a private PID namespace, and "no shell experiments".
+  # shellcheck disable=SC2016 # the backticks are the DOCUMENT's literal text
+  contains "$IMPLEMENTER_RULES" 'no `pkill`' 'the implementer rule names the pattern kill'
+  contains "$IMPLEMENTER_RULES" 'killall' 'the implementer rule names killall'
+  contains "$IMPLEMENTER_RULES" 'recorded itself' 'the implementer rule pins the kill to recorded pids'
+  contains "$IMPLEMENTER_RULES" 'TERM-trap' 'the implementer rule names the trap tests'
+  contains "$IMPLEMENTER_RULES" 'outer PIDs' 'the implementer rule explains the visible host procfs PIDs'
+  # shellcheck disable=SC2016 # the backticks are the DOCUMENT's literal text
+  contains "$IMPLEMENTER_RULES" '`kill -0 1` succeeds' 'the implementer rule documents the namespace PID 1 behavior'
+  # Operator 2026-12-04: the implementer reviews its own change before it reports
+  # DONE, so the independent review that follows knows what it already settled.
+  contains "$IMPLEMENTER_RULES" 'review your own change as a reviewer would' \
+    'the implementer rule carries the self-review step'
+  # The needle must sit on ONE line of the rule text: `contains` is grep -F, so a
+  # phrase the paragraph wraps across two lines never matches (this assertion
+  # failed exactly that way in its first gate run).
+  contains "$IMPLEMENTER_RULES" 'fail when its behaviour is reverted' \
+    'the self-review asks whether the tests are witnesses'
+  contains "$IMPLEMENTER_RULES" 'does not replace it' \
+    'the self-review says it is not the independent review'
+  contains "$REVIEW_RULES" 'The review is read from' 'the review rule names what the review is read from'
+  contains "$REVIEW_RULES" 'say that it is unknown' 'the review rule names the honest report of an unreadable fact'
+}
+
+# CTL-106: an EXPLICITLY EMPTY PI_EXTRA_ARGS is a caller saying "no extra
+# arguments". lib.sh sources controller.local.env with `set -a`, so without the
+# `caller_pi_extra_args_set` restore in pi-impl.sh the host file's seam leaks into
+# the launch -- and for a REVIEW launch that is a widening, from a file the caller
+# never consulted. No mutant targeted that line, so this witness is what makes the
+# guarantee scoreable. The non-empty twin is witnessed by mode-local-env above.
+check_extra_args_empty_not_weaker() {
+  local home=$ROOT/extra-env-home rc=0
+  rm -rf "$home"; mkdir -p "$home"
+  printf 'PI_EXTRA_ARGS="--verbose"\n' > "$home/controller.local.env"
+  clean_worktree
+  argv_reset
+  # PI_EXTRA_ARGS='' is SET and EMPTY: pi-impl.sh must keep it empty rather than
+  # adopt the file's --verbose. An unset value would legitimately keep the file's.
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker CONTROLLER_HOME="$home" \
+    CONTROLLER_RUNS_DIR="$CONTROLLER_ROOT/runs" \
+    CONTROLLER_OD_STATE="$ROOT/extra-env-state.json" PI_LIVE=0 PI_EXTRA_ARGS='' \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=extra-env-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" extra-env > "$ROOT/extra-env.launch.log" 2>&1 < /dev/null || rc=$?
+  [[ $rc == 0 ]] || { cat "$ROOT/extra-env.launch.log" >&2; fail 'a launch with an empty caller PI_EXTRA_ARGS failed'; }
+  argv_elements
+  local arg
+  for arg in "${ARGV[@]}"; do
+    [[ $arg != --verbose ]] || fail 'an explicitly empty PI_EXTRA_ARGS let controller.local.env add --verbose'
+  done
+  # The launch must not ANNOUNCE a seam it did not carry: the announcement counts
+  # the arguments actually added, so "adds 1" here would mean the leak returned.
+  ! grep -q 'PI_EXTRA_ARGS adds' "$ROOT/extra-env.launch.log" \
+    || fail 'an empty caller PI_EXTRA_ARGS still announced extra arguments'
+  # The other direction: the SAME host file with an UNSET caller value DOES apply,
+  # so this witness is proven to observe the file rather than a broken fixture.
+  rm -rf "$home"; mkdir -p "$home"
+  printf 'PI_EXTRA_ARGS="--verbose"\n' > "$home/controller.local.env"
+  argv_reset
+  rc=0
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker CONTROLLER_HOME="$home" \
+    CONTROLLER_RUNS_DIR="$CONTROLLER_ROOT/runs" \
+    CONTROLLER_OD_STATE="$ROOT/extra-env-state2.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=extra-env-session2 FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" extra-env2 > "$ROOT/extra-env2.launch.log" 2>&1 < /dev/null || rc=$?
+  [[ $rc == 0 ]] || { cat "$ROOT/extra-env2.launch.log" >&2; fail 'the unset-caller control launch failed'; }
+  grep -q 'PI_EXTRA_ARGS adds 1' "$ROOT/extra-env2.launch.log" \
+    || fail 'an UNSET caller value did not adopt controller.local.env, so this witness proves nothing'
+}
+
+# A controller.local.env that names a mode must not survive a caller who named
+# the other one: lib.sh sources that file with `set -a`, so this is the seam a
+# host setting would otherwise use to flip a review back to a shell. And on a
+# RESUME the record decides: a value only the host file supplied is a default
+# for launches that name none, so it is announced and not obeyed.
+check_mode_local_env_not_weaker() {
+  local home=$ROOT/mode-env-home rc=0
+  rm -rf "$home"; mkdir -p "$home"
+  printf 'PI_RUN_MODE="implementer"\n' > "$home/controller.local.env"
+  clean_worktree
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker CONTROLLER_HOME="$home" \
+    CONTROLLER_RUNS_DIR="$CONTROLLER_ROOT/runs" \
+    CONTROLLER_OD_STATE="$ROOT/mode-env-state.json" PI_LIVE=0 PI_RUN_MODE=review \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=mode-env-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" mode-env > "$ROOT/mode-env.launch.log" 2>&1 < /dev/null || rc=$?
+  [[ $rc == 0 ]] || { cat "$ROOT/mode-env.launch.log" >&2; fail 'the caller-named review mode failed to launch'; }
+  assert_review_argv 'local env'
+  contains "$ROOT/mode-env.launch.log" 'run mode review (caller)' \
+    'the launch says the CALLER named the mode, not the host file'
+  [[ $(cat "$CONTROLLER_ROOT/runs/mode-env.mode") == review ]] \
+    || fail 'a local environment file flipped a caller-named review to implementer'
+  # The other direction, on a RESUME: a host file that asks for implementer mode
+  # cannot undo the record of a review. The launch stays a review and SAYS so.
+  printf 'review\n' > "$CONTROLLER_ROOT/runs/mode-env-resume.mode"
+  printf 'mode-env-resume-session\n' > "$CONTROLLER_ROOT/runs/mode-env-resume.thread"
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker CONTROLLER_HOME="$home" \
+    CONTROLLER_RUNS_DIR="$CONTROLLER_ROOT/runs" \
+    CONTROLLER_OD_STATE="$ROOT/mode-env-resume-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=mode-env-resume-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" mode-env-resume resume mode-env-resume-session \
+    > "$ROOT/mode-env-resume.launch.log" 2>&1 < /dev/null || rc=$?
+  [[ $rc == 0 ]] || { cat "$ROOT/mode-env-resume.launch.log" >&2; fail 'a local environment file refused a review resume'; }
+  assert_review_argv 'local env resume'
+  contains "$ROOT/mode-env-resume.launch.log" 'is a recorded review run; the record decides' \
+    'a host-file mode request against the record is announced, not obeyed'
+  contains "$ROOT/mode-env-resume.launch.log" 'run mode review (record)' \
+    'the resumed launch takes its mode from the record'
+  # The EMPTY case, with this same host file present. The loader preserves a
+  # NON-EMPTY caller value by itself, so the two cases above pass without the
+  # wrapper re-applying anything; only an explicitly empty caller value depends on
+  # it. Without this case the mutant on that restore line is unobservable -- it
+  # survived `mode-local-env`, which judges this function. An empty caller value
+  # must stay empty and be REFUSED, never silently satisfied by the host file's
+  # "implementer".
+  argv_reset
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_HOME="$home" CONTROLLER_RUNS_DIR="$CONTROLLER_ROOT/runs" \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=mode-env-empty-session FAKE_PI_RC=0 \
+    PI_RUN_MODE='' "$SRC" "$WORKTREE" "$PROMPT" mode-env-empty
+  contains "$ROOT/focused-command.out" "PI_RUN_MODE must be 'implementer' or 'review'" \
+    'an empty caller mode is refused even though the host file names implementer'
+}
+
+# Every check of the run mode in one place for the full run. The focused names
+# above call the same functions one at a time, so a mutant is judged by the single
+# case that covers the guard it weakened.
+check_run_mode() {
+  check_review_argv_single_definition
+  check_mode_value_refused
+  check_mode_extra_args_refused
+  check_rule_file_missing_refused
+  check_yield_block_refused
+  check_yield_block_prompt
+  check_yield_block_threshold_override
+  check_yield_block_own_run_dedupe
+  check_mode_not_written_on_refusal
+  check_mode_rule_paragraph
+  check_review_mode_argv
+  check_mode_local_env_not_weaker
+  check_mode_sticky_resume
+  check_mode_resume_exact_id
+  check_mode_resume_stream_mismatch
+  check_mode_claimed_name_reread
+  check_mode_session_thread_resume
+  check_mode_stream_review_resume
+  check_mode_session_record_resume
+  check_mode_session_implementer_unchanged
+  check_mode_record_missing_reads_review_evidence
+  check_mode_review_material_unreadable
+  check_implementer_mode_unchanged
+}
+
+pidns_probe_count() {
+  local -a probe_args=()
+  [[ -s $PI_PIDNS_PROBE_LOG ]] || { echo 0; return; }
+  mapfile -d '' -t probe_args < "$PI_PIDNS_PROBE_LOG"
+  echo "$(( ${#probe_args[@]} / 2 ))"
+}
+
+# The fixed extension must be selected on every pi invocation, while the
+# wrapper preflight runs once before the run-name claim. A worktree settings
+# file that names a bare shell or another extension cannot replace the CLI
+# selection because each implementer launch uses --no-extensions plus -e.
+check_pidns_launch_contract() {
+  local before after runs=$CONTROLLER_ROOT/runs
+  local extension=$TEST_CONTROLLER/pi-pidns-extension.js
+
+  clean_worktree
+  : > "$PI_ARGV_LOG"
+  argv_reset
+  : > "$PI_PIDNS_PROBE_LOG"
+  wait_launch pidns-first deepseek-pi-volker pi-success /dev/null
+  argv_has --no-extensions 'a first implementer launch disables extension discovery'
+  argv_has_pair -e "$extension" 'a first implementer launch loads the fixed PID namespace extension'
+  [[ $(pidns_probe_count) == 1 ]] || fail 'the first implementer launch did not probe its shell wrapper exactly once'
+
+  argv_reset
+  wait_launch pidns-resume deepseek-pi-volker pi-success /dev/null
+  argv_reset
+  wait_launch pidns-resume deepseek-pi-volker pi-success /dev/null resume pidns-resume-session
+  argv_has --no-extensions 'a resumed implementer launch disables extension discovery'
+  argv_has_pair -e "$extension" 'a resumed implementer launch loads the fixed PID namespace extension'
+
+  argv_reset
+  : > "$PI_ARGV_LOG"
+  before=$(pi_invocations)
+  launch_sequence pidns-continuation deepseek-pi-volker 'pi-empty-completion pi-success'
+  after=$(pi_invocations)
+  [[ $(( after - before )) == 2 ]] || fail 'the PID namespace continuation fixture did not produce two pi invocations'
+  [[ $(grep -Fc -- "--no-extensions -e $extension" "$PI_ARGV_LOG") == 2 ]] \
+    || fail 'the initial implementer run and its automatic continuation did not both carry the fixed extension'
+
+  mkdir -p "$WORKTREE/.pi"
+  cat > "$WORKTREE/.pi/settings.json" <<'JSON'
+{"shellPath":"/bin/bash","extensions":["./unsafe-extension.js"]}
+JSON
+  argv_reset
+  wait_launch pidns-project-settings deepseek-pi-volker pi-success /dev/null
+  argv_has --no-extensions 'worktree settings cannot enable discovered extensions'
+  argv_has_pair -e "$extension" 'worktree shellPath cannot replace the explicit extension backend'
+  rm -rf -- "$WORKTREE/.pi"
+
+  # A review continues to use only pi-review-argv. It neither probes nor loads
+  # the implementer shell extension, and its read-only tool set stays intact.
+  argv_reset
+  : > "$PI_PIDNS_PROBE_LOG"
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker PI_RUN_MODE=review \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=pidns-review-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" pidns-review > "$ROOT/pidns-review.launch.log" 2>&1 < /dev/null \
+    || { cat "$ROOT/pidns-review.launch.log" >&2; fail 'the PID namespace contract changed the review launch'; }
+  assert_review_argv 'review remains unchanged'
+  argv_has --no-extensions 'review keeps extension discovery disabled'
+  argv_absent -e 'review argv never loads an extension with -e'
+  argv_absent "$extension" 'review does not load the implementer PID namespace extension'
+  [[ $(pidns_probe_count) == 0 ]] || fail 'review mode ran an implementer shell preflight'
+}
+
+check_pidns_python_stdin_isolated() {
+  local marker=$ROOT/json-shadow-ran rc=0
+  clean_worktree
+  rm -f -- "$WORKTREE/json.py" "$marker"
+  cat > "$WORKTREE/json.py" <<'PY'
+import os
+from pathlib import Path
+
+Path(os.environ["PI_JSON_SHADOW_MARKER"]).write_text("ran", encoding="utf-8")
+PY
+
+  (
+    cd -- "$WORKTREE" || exit 1
+    PI_JSON_SHADOW_MARKER=$marker PI_LIVE=0 \
+      launch pidns-python-inspect deepseek-pi-volker pi-success /dev/null
+  ) || rc=$?
+  [[ $rc == 0 ]] || {
+    cat "$ROOT/pidns-python-inspect.launch.log" >&2
+    fail "a worktree json.py shadow affected run inspection (exit $rc)"
+  }
+  [[ ! -e $marker ]] || fail 'run inspection imported json.py from the worktree cwd'
+
+  rc=0
+  (
+    cd -- "$WORKTREE" || exit 1
+    PI_JSON_SHADOW_MARKER=$marker PI_LIVE=0 \
+      launch pidns-python-scan deepseek-pi-volker pi-success /dev/null \
+      resume pidns-python-inspect-session
+  ) || rc=$?
+  [[ $rc == 0 ]] || {
+    cat "$ROOT/pidns-python-scan.launch.log" >&2
+    fail "a worktree json.py shadow affected session scanning (exit $rc)"
+  }
+  [[ ! -e $marker ]] || fail 'session scanning imported json.py from the worktree cwd'
+  rm -f -- "$WORKTREE/json.py"
+}
+
+check_pidns_startup_environment_is_sanitized() {
+  local env_script=$ROOT/pidns-injected-bash-env
+  local config=$CONTROLLER_ROOT/controller.local.env saved_config=$ROOT/controller.local.env.saved
+  PIDNS_BASH_ENV_MARKER=$ROOT/pidns-bash-env-ran
+  PIDNS_FUNCTION_MARKER=$ROOT/pidns-exported-function-ran
+  cp -- "$config" "$saved_config"
+  cat > "$env_script" <<'SH'
+: > "${PIDNS_BASH_ENV_MARKER:?}"
+SH
+  printf 'BASH_ENV=%q\nENV=%q\n' "$env_script" "$env_script" >> "$config"
+  rm -f -- "$PIDNS_BASH_ENV_MARKER" "$PIDNS_FUNCTION_MARKER"
+
+  PIDNS_HOOK_ENV_TEST=1 wait_launch pidns-env-first deepseek-pi-volker pi-success /dev/null
+  [[ ! -e $PIDNS_BASH_ENV_MARKER && ! -e $PIDNS_FUNCTION_MARKER ]] \
+    || fail 'startup hooks ran during the first implementer preflight or launch'
+
+  PIDNS_HOOK_ENV_TEST=1 wait_launch pidns-env-resume deepseek-pi-volker pi-success /dev/null \
+    resume pidns-env-resume-session
+  [[ ! -e $PIDNS_BASH_ENV_MARKER && ! -e $PIDNS_FUNCTION_MARKER ]] \
+    || fail 'startup hooks ran during a manual implementer resume'
+
+  PIDNS_HOOK_ENV_TEST=1 launch_sequence pidns-env-continuation deepseek-pi-volker \
+    'pi-empty-completion pi-success'
+  [[ ! -e $PIDNS_BASH_ENV_MARKER && ! -e $PIDNS_FUNCTION_MARKER ]] \
+    || fail 'startup hooks ran during an automatic implementer continuation'
+  cp -- "$saved_config" "$config"
+}
+
+check_pidns_preflight_refused() {
+  local before runs=$CONTROLLER_ROOT/runs
+  clean_worktree
+  argv_reset
+  : > "$PI_PIDNS_PROBE_LOG"
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_PIDNS_WRAPPER_RC=125 FAKE_PI_SESSION_ID=pidns-preflight-session \
+    "$SRC" "$WORKTREE" "$PROMPT" pidns-preflight-failed
+  contains "$ROOT/focused-command.out" 'pi implementer launch refused before run name claim: PID namespace preflight failed' \
+    'a failed namespace preflight refuses the implementer launch'
+  [[ $(pi_invocations) == "$before" ]] || fail 'pi started after the PID namespace preflight failed'
+  [[ ! -e $runs/pidns-preflight-failed.lock ]] || fail 'a failed PID namespace preflight claimed the run name'
+  [[ ! -e $runs/pidns-preflight-failed.mode ]] || fail 'a failed PID namespace preflight wrote a run mode'
+  [[ ! -e $runs/session-modes/pidns-preflight-session ]] || fail 'a failed PID namespace preflight wrote a session mode'
+
+  # The same ordering applies to a manual implementer resume: preserve its
+  # existing name mode and thread, but do not claim the name or write a session
+  # mode while the required shell wrapper fails preflight.
+  local resume_session=pidns-resume-preflight-session
+  printf 'implementer\n' > "$runs/pidns-resume-preflight.mode"
+  printf '%s\n' "$resume_session" > "$runs/pidns-resume-preflight.thread"
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_PIDNS_WRAPPER_RC=125 FAKE_PI_SESSION_ID="$resume_session" \
+    "$SRC" "$WORKTREE" "$PROMPT" pidns-resume-preflight resume "$resume_session"
+  [[ $(pi_invocations) == "$before" ]] || fail 'pi started after the resumed PID namespace preflight failed'
+  [[ ! -e $runs/pidns-resume-preflight.lock ]] || fail 'a refused resumed preflight claimed the run name'
+  [[ $(cat "$runs/pidns-resume-preflight.mode") == implementer ]] \
+    || fail 'a refused resumed preflight changed the existing run mode'
+  [[ $(cat "$runs/pidns-resume-preflight.thread") == "$resume_session" ]] \
+    || fail 'a refused resumed preflight changed the existing thread record'
+  [[ ! -e $runs/session-modes/$resume_session ]] || fail 'a refused resumed preflight wrote a session mode'
+
+  mv -- "$TEST_CONTROLLER/pi-pidns-bash" "$TEST_CONTROLLER/pi-pidns-bash.saved"
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_PI_SESSION_ID=pidns-wrapper-missing-session "$SRC" "$WORKTREE" "$PROMPT" pidns-wrapper-missing
+  mv -- "$TEST_CONTROLLER/pi-pidns-bash.saved" "$TEST_CONTROLLER/pi-pidns-bash"
+  contains "$ROOT/focused-command.out" 'pi PID namespace wrapper is missing or not executable' \
+    'an absent shell wrapper refuses before claim'
+  [[ $(pi_invocations) == "$before" ]] || fail 'pi started while its PID namespace wrapper was missing'
+  [[ ! -e $runs/pidns-wrapper-missing.lock ]] || fail 'a missing PID namespace wrapper claimed the run name'
+  [[ ! -e $runs/pidns-wrapper-missing.mode ]] || fail 'a missing PID namespace wrapper wrote a run mode'
+  [[ ! -e $runs/session-modes/pidns-wrapper-missing-session ]] \
+    || fail 'a missing PID namespace wrapper wrote a session mode'
+
+  mv -- "$TEST_CONTROLLER/pi-pidns-extension.js" "$TEST_CONTROLLER/pi-pidns-extension.js.saved"
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_PI_SESSION_ID=pidns-extension-missing-session "$SRC" "$WORKTREE" "$PROMPT" pidns-extension-missing
+  mv -- "$TEST_CONTROLLER/pi-pidns-extension.js.saved" "$TEST_CONTROLLER/pi-pidns-extension.js"
+  contains "$ROOT/focused-command.out" 'pi PID namespace extension is missing or unreadable' \
+    'an absent namespace extension refuses before claim'
+  [[ $(pi_invocations) == "$before" ]] || fail 'pi started while its PID namespace extension was missing'
+  [[ ! -e $runs/pidns-extension-missing.lock ]] || fail 'a missing PID namespace extension claimed a run name'
+  [[ ! -e $runs/pidns-extension-missing.mode ]] || fail 'a missing PID namespace extension wrote a run mode'
+  [[ ! -e $runs/session-modes/pidns-extension-missing-session ]] \
+    || fail 'a missing PID namespace extension wrote a session mode'
+
+  local ctx_file
+  for ctx_file in pi-ctx-extension.js context-policy.json; do
+    mv -- "$TEST_CONTROLLER/$ctx_file" "$TEST_CONTROLLER/$ctx_file.saved"
+    expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      FAKE_PI_SESSION_ID=ctx-missing-session "$SRC" "$WORKTREE" "$PROMPT" ctx-missing
+    mv -- "$TEST_CONTROLLER/$ctx_file.saved" "$TEST_CONTROLLER/$ctx_file"
+    contains "$ROOT/focused-command.out" 'pi context extension or its policy is missing or unreadable' \
+      "an absent $ctx_file refuses before claim"
+    [[ $(pi_invocations) == "$before" ]] || fail "pi started while $ctx_file was missing"
+    [[ ! -e $runs/ctx-missing.lock ]] || fail "a missing $ctx_file claimed a run name"
+  done
+}
+
+check_pidns_extension_args_refused() {
+  local line run_mode attempt=0 runs=$CONTROLLER_ROOT/runs run_name session_id
+  local -a extension_controls=(--extension --extension=/tmp/override.js -e --no-extensions -ne)
+  for run_mode in implementer review; do
+    for line in "${extension_controls[@]}"; do
+      attempt=$(( attempt + 1 ))
+      run_name=pidns-extra-$run_mode-$attempt
+      session_id=pidns-extra-$run_mode-$attempt-session
+      expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+        PI_RUN_MODE="$run_mode" PI_EXTRA_ARGS="$line" FAKE_PI_SESSION_ID="$session_id" \
+        "$SRC" "$WORKTREE" "$PROMPT" "$run_name"
+      if [[ $run_mode == review ]]; then
+        contains "$ROOT/focused-command.out" "PI_EXTRA_ARGS may not set '$line' in review mode" \
+          "review PI_EXTRA_ARGS refuses extension control '$line' through the shared classification"
+      else
+        contains "$ROOT/focused-command.out" 'PI_EXTRA_ARGS may not load or disable extensions in implementer mode' \
+          "implementer PI_EXTRA_ARGS refuses extension control '$line' through the shared classification"
+      fi
+      [[ ! -e $runs/$run_name.lock && ! -e $runs/$run_name.mode ]] \
+        || fail "the refused $run_mode extension argument '$line' claimed or wrote its run mode"
+      [[ ! -e $runs/session-modes/$session_id ]] \
+        || fail "the refused $run_mode extension argument '$line' wrote a session mode"
+    done
+  done
+}
+
 check_input_validation() {
   expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
     "$SRC" "$WORKTREE" "$PROMPT" report-validation --report relative-report.md
@@ -1468,6 +3681,61 @@ check_retry_limit_validation() {
     PI_LIVE_INTERVAL_SECONDS=0 "$SRC" "$WORKTREE" "$PROMPT" live-validation
   contains "$ROOT/focused-command.out" 'PI_LIVE_INTERVAL_SECONDS must be a positive integer' \
     'a zero live interval is refused'
+}
+
+# --- a ChatGPT subscription through pi ---------------------------------------
+# The route is a TUPLE, not a word: harness pi, provider openai-codex,
+# subscription <sub>, model from that subscription's own agent dir. Two knock-offs
+# disambiguate start from two different harnesses: `opendesign_volker` is an Open
+# Design *account* (the DeepSeek key provider with its own `deepseek-pi-volker`
+# route), while `openai-volker` is a ChatGPT subscription served through pi's
+# built-in openai-codex provider. The route must reach the right provider, must
+# NOT require an Open Design API key, and must refuse when the subscription is
+# not authenticated, before the run name is claimed.
+check_subscription_route() {
+  local run=sub-route
+  mkdir -p "$HOME_ROOT/.pi-codex-volker"
+  printf '{"openai-codex":{"type":"oauth","access":"x","refresh":"y","expires":0,"accountId":"acct"}}\n' \
+    > "$HOME_ROOT/.pi-codex-volker/auth.json"
+  rm -f "$PI_ARGV_LOG" "$PI_ENV_LOG"
+  if ! launch "$run" openai-codex-volker pi-success /dev/null; then
+    cat "$ROOT/$run.launch.log" >&2
+    fail 'a subscription route launch failed'
+  fi
+  local argv provider_arg
+  argv=$(grep -- '^-p ' "$PI_ARGV_LOG" | tail -n 1)
+  provider_arg=$(printf '%s\n' "$argv" | grep -oE -- '--model [^ ]+' | head -n 1)
+  [[ $provider_arg == '--model openai-codex/gpt-6-luna' ]] || {
+    printf 'argv=%s\n' "$argv" >&2
+    cat "$ROOT/$run.launch.log" >&2
+    fail "subscription route did not reach openai-codex/gpt-6-luna (got: $provider_arg)"
+  }
+  grep -q 'AGENT_DIR=.*\.pi-codex-volker' "$PI_ENV_LOG" \
+    || fail 'subscription route did not point pi at the subscription agent dir'
+  grep -q 'VOLKER_PRESENT=yes' "$PI_ENV_LOG" && fail 'subscription route exported Open Design key VOLKER'
+  grep -q 'GITHUB2_PRESENT=yes' "$PI_ENV_LOG" && fail 'subscription route exported Open Design key GITHUB2'
+  # Refusal: an unauthenticated subscription must refuse before the claim, so
+  # no run record is left behind.
+  local refuse=sub-route-refused
+  mkdir -p "$HOME_ROOT/.pi-codex-github2"
+  printf '{}\n' > "$HOME_ROOT/.pi-codex-github2/auth.json"
+  if PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=openai-codex-github2 \
+    FAKE_PI_AUTH_CHECK_RC=1 \
+    "$SRC" "$WORKTREE" "$PROMPT" "$refuse" > "$ROOT/$refuse.launch.log" 2>&1 < /dev/null; then
+    cat "$ROOT/$refuse.launch.log" >&2
+    fail 'an unauthenticated subscription was accepted'
+  fi
+  [[ -e $CONTROLLER_ROOT/runs/$refuse.done ]] && fail 'a refused subscription launch claimed the run name'
+  # A missing seed file is the other refusal, and it must name the remedy.
+  local refuse2=sub-route-unseeded
+  rm -rf "$HOME_ROOT/.pi-codex-github2"
+  if PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=openai-codex-github2 \
+    "$SRC" "$WORKTREE" "$PROMPT" "$refuse2" > "$ROOT/$refuse2.launch.log" 2>&1 < /dev/null; then
+    fail 'a subscription with no seeded credential was accepted'
+  fi
+  grep -q '.pi-codex-github2/auth.json' "$ROOT/$refuse2.launch.log" \
+    || fail 'the unseeded-subscription refusal does not name the credential file to seed'
+  return 0
 }
 
 check_repo_not_a_worktree() {
@@ -1488,6 +3756,7 @@ start_owned_run() {
   # second argument is retained so a caller's shape is unchanged).
   local run=$1
   shift 2
+  if [[ ${1:-} == resume && -n ${2:-} ]]; then seed_resume_session "$2"; fi
   PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
     CONTROLLER_OD_STATE="$ROOT/ownership-$run-state.json" PI_LIVE=0 \
     FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" \
@@ -1508,7 +3777,8 @@ release_owned_run() { : > "$ROOT/$1.release"; }
 # stream, so a kill at this point happens while the agent works.
 wait_for_stream() {
   local name=$1 waited=0
-  while (( waited < 200 )); do
+  # Allow a full minute for the marker under concurrent mutation workers.
+  while (( waited < 1200 )); do
     [[ -s $CONTROLLER_ROOT/runs/$name.jsonl ]] && return 0
     sleep 0.05
     waited=$(( waited + 1 ))
@@ -1754,14 +4024,27 @@ check_run_name_ownership() {
 # its own state: the controller needs the agent's pid (and the pid of what that
 # agent is running), because nothing else can name what to stop.
 check_job_status_dead_wrapper() {
-  local runs=$ROOT/dead-wrapper-runs spawn_pid
+  local runs=$ROOT/dead-wrapper-runs spawn_pid tool_pid=''
   rm -rf "$runs"; mkdir -p "$runs" "$ROOT/status-home"
   # A long-lived "agent" whose cwd IS the run's worktree (that is how the reader
-  # recognises it, structurally) and which starts a "tool" child.
-  ( cd -- "$WORKTREE" && exec -a pi python3 -c 'import subprocess, time
-subprocess.Popen(["sleep", "120"])
-time.sleep(120)' ) &
+  # recognises it, structurally) and which starts a "tool" child. The wrapper
+  # script knows the EXACT pids of both at every exit path, so no check here
+  # kills by pattern (never `pkill -f sleep 120`).
+  ( cd -- "$WORKTREE" && exec -a pi python3 -c 'import subprocess, sys, time
+child = subprocess.Popen(["sleep", "120"])
+print(child.pid, flush=True)
+time.sleep(120)' > "$ROOT/dead-wrapper-tool.pid" ) &
   spawn_pid=$!
+  # Read the tool's exact pid back from the record the agent wrote.
+  local waited=0
+  # Allow a full minute for the child to publish its pid under pool load.
+  while [[ ! -s $ROOT/dead-wrapper-tool.pid ]] && (( waited < 1200 )); do
+    sleep 0.05
+    waited=$(( waited + 1 ))
+  done
+  [[ -s $ROOT/dead-wrapper-tool.pid ]] || { kill -9 "$spawn_pid" 2>/dev/null; fail 'the dead-wrapper agent never recorded its tool pid'; }
+  tool_pid=$(cat "$ROOT/dead-wrapper-tool.pid")
+  [[ $tool_pid =~ ^[0-9]+$ ]] || { kill -9 "$spawn_pid" 2>/dev/null; fail 'the dead-wrapper tool pid is not a number'; }
   printf '%s\n' "$WORKTREE" > "$runs/dead-wrapper.wt"
   # The run stream the dead sidecar stopped refreshing: its mtime is the newest
   # event fact, and it is NEWER than the sidecar's last tick.
@@ -1834,7 +4117,7 @@ PY
     || { kill -9 "$spawn_pid" 2>/dev/null; cat "$ROOT/recycled-wrapper.out" >&2; fail 'a recycled wrapper pid is not named as recycled'; }
   kill -9 "$spawn_pid" 2>/dev/null || true
   wait "$spawn_pid" 2>/dev/null || true
-  pkill -f 'sleep 120' 2>/dev/null || true
+  kill -9 "$tool_pid" 2>/dev/null || true
 }
 
 check_job_status_validation() {
@@ -1849,11 +4132,17 @@ check_job_status_validation() {
 
 if [[ -n ${PI_TEST_FOCUS:-} ]]; then
   case $PI_TEST_FOCUS in
-    default-thinking) check_pi_default_thinking_max ;;
+    default-thinking) check_pi_default_thinking_high ;;
+    pidns-argv) check_pidns_launch_contract ;;
+    pidns-python-stdin) check_pidns_python_stdin_isolated ;;
+    pidns-startup-env) check_pidns_startup_environment_is_sanitized ;;
+    pidns-preflight) check_pidns_preflight_refused ;;
+    pidns-extra-args) check_pidns_extension_args_refused ;;
     xtrace-key) check_xtrace_key ;;
     outcome-error) check_outcome_error ;;
     outcome-length) clean_worktree; check_outcome_length ;;
     outcome-tool-call) clean_worktree; check_outcome_tool_call_no_text ;;
+    outcome-ctx-blocked) clean_worktree; check_outcome_ctx_blocked ;;
     outcome-text-and-call) clean_worktree; check_outcome_text_and_tool_call ;;
     outcome-stop-other) clean_worktree; check_outcome_stop_other ;;
     outcome-rc) check_outcome_rc ;;
@@ -1924,6 +4213,12 @@ if [[ -n ${PI_TEST_FOCUS:-} ]]; then
     prompt-file)
       check_continue_prompt_file
       ;;
+    signal-guard-first-run) check_signal_guard_first_run ;;
+    signal-guard-resume) check_signal_guard_resume ;;
+    signal-guard-continuation) check_signal_guard_continuation ;;
+    signal-guard-fail-closed) check_signal_guard_fail_closed ;;
+    signal-guard-not-switchable) check_signal_guard_not_switchable ;;
+    signal-guard-shim-syntax) check_signal_guard_shim_syntax ;;
     repo-not-a-worktree)
       mkdir -p "$ROOT/focus-plain-dir"
       expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
@@ -2048,8 +4343,11 @@ PY
       ;;
     session-id)
       expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi \
-        "$SRC" "$WORKTREE" "$PROMPT" focused-session resume 'invalid session id'
+        "$SRC" "$WORKTREE" "$PROMPT" focused-session resume '../invalid-session'
       contains "$ROOT/focused-command.out" 'usage: ' 'invalid resume session id is refused'
+      expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi \
+        "$SRC" "$WORKTREE" "$PROMPT" focused-jsonl-session resume 'session.jsonl'
+      contains "$ROOT/focused-command.out" 'usage: ' 'a resume id ending in .jsonl is refused'
       ;;
     mode)
       expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi \
@@ -2067,6 +4365,10 @@ PY
       expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi \
         "$SRC" "$WORKTREE" "$PROMPT" focused-collision
       contains "$ROOT/focused-command.out" 'controller run name already has evidence' 'existing run evidence is refused'
+      printf 'previous brief\n' > "$CONTROLLER_ROOT/runs/focused-brief.prime.md"
+      expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi \
+        "$SRC" "$WORKTREE" "$PROMPT" focused-brief
+      contains "$ROOT/focused-command.out" 'focused-brief.prime.md' 'an earlier priming brief is run evidence'
       ;;
     two-wrappers-one-run) check_run_name_ownership ;;
     refusal-own-record) check_refusal_keeps_owner_record ;;
@@ -2074,6 +4376,141 @@ PY
     accepted-resume-records) check_accepted_resume_records ;;
     ownership-force) check_run_name_ownership ;;
     ownership-release) check_run_name_ownership ;;
+    # --- the run mode (P-plat-26c): one focused name per refusal ---
+    review-argv) clean_worktree; check_review_mode_argv ;;
+    implementer-mode) check_implementer_mode_unchanged ;;
+    review-argv-definition) check_review_argv_single_definition ;;
+    mode-value) check_mode_value_refused ;;
+    mode-extra-args) check_mode_extra_args_refused ;;
+    mode-sticky) clean_worktree; check_mode_sticky_resume ;;
+    mode-resume-exact) clean_worktree; check_mode_resume_exact_id ;;
+    mode-resume-mismatch) clean_worktree; check_mode_resume_stream_mismatch ;;
+    mode-claimed-name-reread) clean_worktree; check_mode_claimed_name_reread ;;
+    mode-session-thread) clean_worktree; check_mode_session_thread_resume ;;
+    mode-stream-review) clean_worktree; check_mode_stream_review_resume ;;
+    mode-session-record) clean_worktree; check_mode_session_record_resume ;;
+    mode-session-implementer) clean_worktree; check_mode_session_implementer_unchanged ;;
+    mode-evidence) clean_worktree; check_mode_record_missing_reads_review_evidence ;;
+    mode-review-material-unreadable) clean_worktree; check_mode_review_material_unreadable ;;
+    mode-rules-file) check_rule_file_missing_refused ;;
+    mode-local-env) check_mode_local_env_not_weaker ;;
+    extra-args-empty) check_extra_args_empty_not_weaker ;;
+    mode-prompt|mode-prompt-review)
+      # The rule paragraph is appended to EVERY prompt of the mode, and the review
+      # one says the opposite of the implementer one among things an agent may do.
+      clean_worktree
+      argv_reset
+      PI_LIVE=0 wait_launch_sequence mode-prompt-review deepseek-pi-volker pi-success
+      assert_mode_prompt implementer 'implementer prompt' mode-prompt-review
+      clean_worktree
+      argv_reset
+      PI_RUN_MODE=review PI_LIVE=0 \
+        wait_launch_sequence mode-prompt-review-run deepseek-pi-github2 pi-success
+      assert_mode_prompt review 'review prompt'
+      ;;
+    mode-record)
+      # The mode is a name-owned record like the route: written by a launch that
+      # is real, retired with the other records on a forced reuse, never inherited
+      # by a new run of the same name.
+      clean_worktree
+      PI_RUN_MODE=review PI_LIVE=0 \
+        wait_launch_sequence mode-record deepseek-pi-volker pi-success
+      [[ $(cat "$CONTROLLER_ROOT/runs/mode-record.mode") == review ]] \
+        || fail 'a review launch wrote no review mode record'
+      CONTROLLER_RUN_FORCE=1 PI_RUN_MODE=implementer PI_LIVE=0 \
+        wait_launch_sequence mode-record deepseek-pi-volker pi-success
+      [[ $(cat "$CONTROLLER_ROOT/runs/mode-record.mode") == implementer ]] \
+        || fail 'a forced reuse inherited the retired run mode'
+      retired_mode=''
+      retired_mode=$(find "$CONTROLLER_ROOT/runs/retired/mode-record" -mindepth 2 -maxdepth 2 \
+        -name 'mode-record.mode' -print -quit)
+      [[ -n $retired_mode ]] || fail 'a forced reuse did not retire the previous mode record'
+      grep -qx review "$retired_mode" || fail 'the retired mode record is not the previous review'
+      ;;
+    yield-block-prime-records)
+      # An old <run>.prime.md is run evidence like the other records: a successor
+      # reusing the name must not read the previous run's position as its own.
+      clean_worktree
+      mkdir -p "$CONTROLLER_ROOT/runs"
+      rm -f -- "$CONTROLLER_ROOT/runs/yield-block-prime".*
+      rm -rf -- "$CONTROLLER_ROOT/runs/retired/yield-block-prime"
+      printf 'previous position\n' > "$CONTROLLER_ROOT/runs/yield-block-prime.prime.md"
+      before=$(pi_invocations)
+      expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+        CONTROLLER_OD_STATE="$ROOT/yield-block-prime-state.json" PI_LIVE=0 \
+        FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+        FAKE_PI_SESSION_ID=yield-block-prime-session FAKE_PI_RC=0 \
+        "$SRC" "$WORKTREE" "$PROMPT" yield-block-prime
+      contains "$ROOT/focused-command.out" 'controller run name already has evidence' \
+        'an old priming brief refuses a new-mode launch of the same name'
+      contains "$ROOT/focused-command.out" 'yield-block-prime.prime.md' \
+        'the refusal names the old priming brief'
+      [[ $(pi_invocations) == "$before" ]] || fail 'an old priming brief did not refuse the launch'
+      grep -qx 'previous position' "$CONTROLLER_ROOT/runs/yield-block-prime.prime.md" \
+        || fail 'a refused launch overwrote the previous priming brief'
+      # CONTROLLER_RUN_FORCE=1 RETIRES it, never deletes it.
+      CONTROLLER_RUN_FORCE=1 PI_LIVE=0 \
+        wait_launch_sequence yield-block-prime deepseek-pi-volker pi-success
+      retired_prime=''
+      retired_prime=$(find "$CONTROLLER_ROOT/runs/retired/yield-block-prime" -mindepth 2 -maxdepth 2 \
+        -name 'yield-block-prime.prime.md' -print -quit)
+      [[ -n $retired_prime ]] || fail 'a forced reuse did not retire the previous priming brief'
+      grep -qx 'previous position' "$retired_prime" \
+        || fail "the retired priming brief is not the previous run position"
+      [[ ! -e $CONTROLLER_ROOT/runs/yield-block-prime.prime.md ]] \
+        || fail 'a forced reuse left the retired priming brief in place'
+      ;;
+    mode-not-written-on-refusal)
+      check_mode_not_written_on_refusal
+      ;;
+    mode-no-argv-file)
+      # A review that cannot read its one definition is refused before the name
+      # is claimed, instead of launching with a tool set nobody defined.
+      before=$(pi_invocations)
+      mutilated=$ROOT/mode-no-argv-tree
+      rm -rf "$mutilated"; mkdir -p "$mutilated"
+      ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+      rm -f "$mutilated/pi-review-argv"
+      rm -f "$mutilated/pi-shims"
+      cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
+      expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+        PI_RUN_MODE=review PI_LIVE=0 CONTROLLER_OD_STATE="$ROOT/mode-no-argv-state.json" \
+        FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+        FAKE_PI_SESSION_ID=mode-no-argv-session FAKE_PI_RC=0 \
+        "$mutilated/$(basename -- "$SRC")" "$WORKTREE" "$PROMPT" mode-no-argv
+      contains "$ROOT/focused-command.out" 'the review argv file is missing or unreadable' \
+        'a review launch without its argv definition is refused'
+      [[ $(pi_invocations) == "$before" ]] || fail 'a review launched without its argv definition'
+      [[ ! -e $CONTROLLER_ROOT/runs/mode-no-argv.lock ]] || fail 'a refused review claimed the run name'
+      ;;
+    mode-empty-argv|mode-lists-retired)
+      # The review argv definition is emptied: that is refused too, because an
+      # empty file would leave pi with its own default (bash, edit, write) tools.
+      before=$(pi_invocations)
+      mutilated=$ROOT/mode-empty-argv-tree
+      rm -rf "$mutilated"; mkdir -p "$mutilated"
+      ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+      rm -f "$mutilated/pi-review-argv"; : > "$mutilated/pi-review-argv"
+      rm -f "$mutilated/pi-shims"
+      cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
+      expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+        PI_RUN_MODE=review PI_LIVE=0 CONTROLLER_OD_STATE="$ROOT/mode-empty-argv-state.json" \
+        FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+        FAKE_PI_SESSION_ID=mode-empty-argv-session FAKE_PI_RC=0 \
+        "$mutilated/$(basename -- "$SRC")" "$WORKTREE" "$PROMPT" mode-empty-argv
+      contains "$ROOT/focused-command.out" 'the review argv file is empty' \
+        'an empty review argv definition is refused'
+      [[ $(pi_invocations) == "$before" ]] || fail 'a review launched with an empty argv definition'
+      [[ ! -e $CONTROLLER_ROOT/runs/mode-empty-argv.lock ]] \
+        || fail 'a refused empty review argv claimed the run name'
+      ;;
+    mode-rule-paragraph)
+      check_mode_rule_paragraph
+      ;;
+    yield-block-prompt) clean_worktree; check_yield_block_prompt ;;
+    yield-block-threshold) clean_worktree; check_yield_block_threshold_override ;;
+    yield-block-dedupe) clean_worktree; check_yield_block_own_run_dedupe ;;
+    yield-block-refused) check_yield_block_refused ;;
     auth-file)
       local_home=$ROOT/focused-no-env
       mkdir -p "$local_home"
@@ -2109,7 +4546,7 @@ ENV
     prompt-newline)
       printf 'brief\n' > "$ROOT/focused-prompt.md"
       wait_launch focused-newline deepseek-pi-volker pi-success /dev/null
-      cmp -s "$PI_PROMPT_LOG" "$ROOT/focused-prompt.md" || fail 'prompt file trailing newline was lost'
+      prompt_starts_with "$ROOT/focused-prompt.md" 'prompt file trailing newline was lost'
       ;;
     volker-key-missing|github2-key-missing)
       local_home=$ROOT/focused-no-key
@@ -2176,11 +4613,13 @@ PY
       [[ $found_account == volker ]] || fail 'Pi session event recovered the wrong account'
       ;;
     stdin-closed)
+      stdin_pid_file=$ROOT/focused-stdin.pid
       mkfifo "$ROOT/focused-stdin.fifo"
       exec 9<> "$ROOT/focused-stdin.fifo"
       setsid env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
         FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_RC=0 \
         FAKE_PI_STDIN_OPEN_MARKER="$ROOT/focused-stdin-open.marker" \
+        FAKE_PI_STDIN_PID_FILE="$stdin_pid_file" \
         "$SRC" "$WORKTREE" "$PROMPT" focused-stdin \
         > "$ROOT/focused-stdin.launch.log" 2>&1 < "$ROOT/focused-stdin.fifo" &
       stdin_pid=$!
@@ -2188,8 +4627,8 @@ PY
         sleep 0.05
       done
       if [[ -e $ROOT/focused-stdin-open.marker ]]; then
-        kill -TERM -- "-$stdin_pid" 2>/dev/null || true
-        wait "$stdin_pid" 2>/dev/null || true
+        signal_owned_stdin_child_and_wait "$stdin_pid" "$stdin_pid_file"
+        exec 9>&-
         fail 'fake pi remained attached to caller stdin'
       fi
       if ! wait "$stdin_pid"; then
@@ -2270,6 +4709,7 @@ json.dump({
     "threads": {"recorded-session": "volker"},
 }, open(sys.argv[1], "w", encoding="utf-8"))
 PY
+      printf 'recorded-session\n' > "$CONTROLLER_ROOT/runs/focused-both-blocked.thread"
       expect_rc 3 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi \
         "$SRC" "$WORKTREE" "$PROMPT" focused-both-blocked resume recorded-session
       [[ ! -e $PI_ARGV_LOG ]] || [[ ! -s $PI_ARGV_LOG ]] || fail 'Pi ran while both accounts were blocked'
@@ -2281,12 +4721,35 @@ PY
       CONSUMER_SOURCE=${CONSUMER_SOURCE:-$SCRIPT_DIR/../docs/CONSUMERS.md}
       RULES_SOURCE=${RULES_SOURCE:-$SCRIPT_DIR/../rules.md}
       ENV_SOURCE=${ENV_SOURCE:-$SCRIPT_DIR/../controller.local.env.example}
+      BRIEF_SOURCE=${BRIEF_SOURCE:-$SCRIPT_DIR/../BRIEF-TEMPLATE.md}
       contains "$README_SOURCE" "\`deepseek-pi\` | \`pi-impl.sh\` | Favored Open Design route" 'README names the favored Pi route'
+      contains "$README_SOURCE" 'implementer-yield-block.md' \
+        'README names the yield block every implementer prompt carries'
+      contains "$README_SOURCE" 'E021_SOFT' 'README names the soft yield threshold'
+      contains "$README_SOURCE" 'E021_HARD' 'README names the hard yield threshold'
+      contains "$README_SOURCE" 'It never hands the agent a gauge file to read' \
+        'README states that the yield block reads no run file for its context figure'
+      contains "$BRIEF_SOURCE" 'deliberately does NOT' \
+        'brief template states the block names no gauge file'
+      contains "$README_SOURCE" 'BRIEF-TEMPLATE.md' 'README points a briefer at the pi brief procedure'
+      contains "$DESIGN_SOURCE" 'Why every pi prompt carries a rule paragraph, and where enforcement applies' \
+        'design guide explains the appended rule paragraphs'
+      contains "$DESIGN_SOURCE" '### Why the yield rule is appended by the wrapper, not pasted by the controller' \
+        'design guide has the yield-rule heading the README links to'
+      contains "$DESIGN_SOURCE" 'Refused, not best-effort.' \
+        'design guide states why a bad threshold refuses the launch'
+      contains "$CONSUMER_SOURCE" '### Yielding a pi implementer to a successor' \
+        'consumer guide has the yielding section'
+      contains "$CONSUMER_SOURCE" 'DESIGN-GUIDE.md#why-the-yield-rule-is-appended-by-the-wrapper-not-pasted-by-the-controller' \
+        'consumer guide links the yield rationale by the same anchor'
+      contains "$README_SOURCE" \
+        'docs/DESIGN-GUIDE.md#why-the-yield-rule-is-appended-by-the-wrapper-not-pasted-by-the-controller' \
+        'README links the yield rationale by the same anchor'
       contains "$DESIGN_SOURCE" 'Pi 1.5.0 can report a provider 402' 'design guide documents Pi 402 handling'
       contains "$CONSUMER_SOURCE" "\`deepseek-pi\` is the favored Pi route" 'consumer guide names the favored Pi route'
       contains "$CONSUMER_SOURCE" 'PI_ROUTE=deepseek-pi' 'consumer guide gives a Pi launch example'
       contains "$RULES_SOURCE" 'deepseek-pi-volker' 'rules list the pinned Pi routes'
-      contains "$ENV_SOURCE" 'PI_THINKING="max"' 'environment example documents Pi maximum thinking'
+      contains "$ENV_SOURCE" 'PI_THINKING="high"' 'environment example documents the high thinking default'
       contains "$README_SOURCE" 'OUTCOME=NO-REPORT' 'README documents the report outcome'
       contains "$README_SOURCE" "\`CONTEXT-FULL\`" 'README documents the context-full class'
       contains "$README_SOURCE" "\`TOOL-CALL-NO-TEXT\`" 'README documents the tool-call-no-text class'
@@ -2383,15 +4846,15 @@ wait_launch auto-2 deepseek-pi pi-success /dev/null
 wait_launch auto-3 deepseek-pi pi-success /dev/null
 [[ $(cat "$CONTROLLER_ROOT/runs/auto-3.route") == deepseek-pi-volker ]] || fail 'third automatic pi start must alternate back to volker'
 contains "$PI_ARGV_LOG" '--model opendesign_volker/deepseek-v4.1-flash-eco' 'pi uses the selected Volker provider and default model'
-contains "$PI_ARGV_LOG" '--thinking max' 'pi configured default uses maximum thinking'
+contains "$PI_ARGV_LOG" '--thinking max' 'a local environment file names its own thinking level and it wins'
 contains "$PI_ARGV_LOG" "--session-dir $HOME_ROOT/.pi/agent/sessions" 'pi uses its default session directory'
 printf 'brief\n' > "$ROOT/prompt-with-newline.md"
 PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
   FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_SESSION_ID=prompt-newline-session \
   FAKE_PI_RC=0 "$SRC" "$WORKTREE" "$ROOT/prompt-with-newline.md" prompt-newline \
   > "$ROOT/prompt-newline.launch.log" 2>&1 < /dev/null || fail 'pi wrapper rejected a prompt file ending in a newline'
-cmp -s "$PI_PROMPT_LOG" "$ROOT/prompt-with-newline.md" \
-  || fail 'pi prompt argument lost the prompt file trailing newline'
+prompt_starts_with "$ROOT/prompt-with-newline.md" \
+  'pi prompt argument lost the prompt file trailing newline'
 contains "$PI_ENV_LOG" 'VOLKER_PRESENT=yes GITHUB2_PRESENT=' 'pi receives only the selected Volker API-key variable'
 contains "$PI_ENV_LOG" 'VOLKER_PRESENT= GITHUB2_PRESENT=yes' 'pi receives only the selected github2 API-key variable'
 python3 - "$STATE" <<'PY'
@@ -2474,11 +4937,13 @@ else rc=$?; [[ $rc == 3 ]] || fail "both-blocked resume exit was $rc, expected 3
 contains "$ROOT/both-blocked-resume.log" 'both Open Design accounts are blocked' 'both blocked pi resume accounts report their reset'
 [[ $(wc -l < "$PI_ARGV_LOG") == "$before" ]] || fail 'pi resume started while both accounts were blocked'
 
+stdin_pid_file=$ROOT/stdin-open.pid
 mkfifo "$ROOT/open-stdin.fifo"
 exec 9<> "$ROOT/open-stdin.fifo"
 setsid env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
   FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_RC=0 \
   FAKE_PI_STDIN_OPEN_MARKER="$ROOT/stdin-open.marker" \
+  FAKE_PI_STDIN_PID_FILE="$stdin_pid_file" \
   "$SRC" "$WORKTREE" "$PROMPT" stdin-closed > "$ROOT/stdin-closed.launch.log" 2>&1 \
   < "$ROOT/open-stdin.fifo" &
 stdin_pid=$!
@@ -2486,8 +4951,8 @@ while kill -0 "$stdin_pid" 2>/dev/null && [[ ! -e $ROOT/stdin-open.marker && ! -
   sleep 0.05
 done
 if [[ -e $ROOT/stdin-open.marker ]]; then
-  kill -TERM -- "-$stdin_pid" 2>/dev/null || true
-  wait "$stdin_pid" 2>/dev/null || true
+  signal_owned_stdin_child_and_wait "$stdin_pid" "$stdin_pid_file"
+  exec 9>&-
   fail 'fake pi remained attached to the caller stdin'
 fi
 if ! wait "$stdin_pid"; then
@@ -2596,10 +5061,11 @@ else rc=$?; [[ $rc == 2 ]] || fail "run traversal exit was $rc, expected 2"; fi
 contains "$ROOT/run-traversal.log" 'invalid run name' 'pi run name traversal guard fires'
 
 check_xtrace_key
-check_pi_default_thinking_max
+check_pi_default_thinking_high
 check_outcome_error
 check_outcome_length
 check_outcome_tool_call_no_text
+check_outcome_ctx_blocked
 check_outcome_stop_other
 check_outcome_rc
 
@@ -2620,15 +5086,28 @@ check_job_status_defaults
 check_job_status_readonly
 check_live_usage_trend
 check_live_atomic_partial
+check_signal_guard_first_run
+check_signal_guard_resume
+check_signal_guard_continuation
+check_signal_guard_fail_closed
+check_signal_guard_not_switchable
+check_signal_guard_shim_syntax
 check_continue_prompt_file
 check_retry_count_config
 check_input_validation
 check_retry_limit_validation
+check_subscription_route
 check_repo_not_a_worktree
 check_job_status_validation
 check_run_name_ownership
 check_refusal_keeps_records
 check_accepted_resume_records
+check_run_mode
+check_pidns_launch_contract
+check_pidns_python_stdin_isolated
+check_pidns_startup_environment_is_sanitized
+check_pidns_preflight_refused
+check_pidns_extension_args_refused
 
 not_contains test-key 'run evidence contains no key material' "$CONTROLLER_ROOT/runs"
 not_contains test-key 'account state contains no key material' "$STATE"
@@ -2642,6 +5121,7 @@ DESIGN_SOURCE=${DESIGN_SOURCE:-$SCRIPT_DIR/../docs/DESIGN-GUIDE.md}
 CONSUMER_SOURCE=${CONSUMER_SOURCE:-$SCRIPT_DIR/../docs/CONSUMERS.md}
 RULES_SOURCE=${RULES_SOURCE:-$SCRIPT_DIR/../rules.md}
 ENV_SOURCE=${ENV_SOURCE:-$SCRIPT_DIR/../controller.local.env.example}
+CHANGES_SOURCE=${CHANGES_SOURCE:-$SCRIPT_DIR/../CHANGES.md}
 contains "$README_SOURCE" "\`deepseek-pi\` | \`pi-impl.sh\` | Favored Open Design route" 'README names pi as the favored route'
 contains "$README_SOURCE" 'docs/DESIGN-GUIDE.md#pi-open-design-route' 'README links the pi route design rationale'
 contains "$README_SOURCE" 'docs/CONSUMERS.md#run-pi-on-open-design' 'README links the pi adoption guide'
@@ -2649,7 +5129,38 @@ contains "$DESIGN_SOURCE" 'Pi 1.5.0 can report a provider 402' 'design guide exp
 contains "$CONSUMER_SOURCE" "\`deepseek-pi\` is the favored Pi route" 'consumer guide names the favored pi route'
 contains "$CONSUMER_SOURCE" 'PI_ROUTE=deepseek-pi' 'consumer guide has a copyable pi launch'
 contains "$RULES_SOURCE" 'deepseek-pi-volker' 'controller rules list pinned pi routes'
-contains "$ENV_SOURCE" 'PI_THINKING="max"' 'local environment example documents the maximum thinking default'
+# The signal guard is a capability an adopter must be able to find: its limit is
+# documented where the pi route is, and the changelog records the change.
+contains "$README_SOURCE" '**Signal guard.**' 'README documents the pi signal guard'
+contains "$README_SOURCE" 'absolute command paths, alternate tools' 'README documents the signal guard known limit'
+# The guard has all THREE documents, and each one is checked where the reader
+# would look for it: WHAT (README), WHY (the design guide's own subsection) and
+# HOW (the consumer guide's two launch refusals).
+contains "$README_SOURCE" 'docs/DESIGN-GUIDE.md#why-the-pi-signal-guard-is-mechanical-not-advisory' \
+  'README links the signal guard rationale'
+contains "$DESIGN_SOURCE" 'Why the pi signal guard is mechanical, not advisory' \
+  'design guide explains why the guard is a refusal and not a written ban'
+contains "$DESIGN_SOURCE" 'Refuse rather than guess, on' \
+  'design guide states the refuse-rather-than-guess decision'
+contains "$DESIGN_SOURCE" 'not a security' \
+  'design guide states that the guard is not a security boundary'
+contains "$CONSUMER_SOURCE" 'signal guard' 'consumer guide tells an adopter a launch can refuse'
+contains "$CONSUMER_SOURCE" 'pi signal guard is incomplete' \
+  'consumer guide quotes the incomplete-guard refusal an adopter meets'
+contains "$CONSUMER_SOURCE" 'pi signal guard cannot be enforced' \
+  'consumer guide quotes the shadowing/relative refusal an adopter meets'
+contains "$CONSUMER_SOURCE" 'must be an absolute path or start with ~/' \
+  'consumer guide quotes the relative PI_CODING_AGENT_DIR refusal'
+# Both cross-document anchors resolve: the heading text and the slug it is
+# linked by are asserted together, so a renamed heading cannot leave a reader
+# with a dead link (the slug of that heading is lower case, comma dropped,
+# spaces to hyphens).
+contains "$DESIGN_SOURCE" '### Why the pi signal guard is mechanical, not advisory' \
+  'design guide has the heading the README links to'
+contains "$CONSUMER_SOURCE" 'DESIGN-GUIDE.md#why-the-pi-signal-guard-is-mechanical-not-advisory' \
+  'consumer guide links the guard rationale by the same anchor'
+contains "$CHANGES_SOURCE" 'Signal guard for every pi run' 'changelog records the signal guard'
+contains "$ENV_SOURCE" 'PI_THINKING="high"' 'local environment example documents the high thinking default'
 if grep -Eq 'OPENDESIGN_API_KEY_[A-Z0-9_]+=' "$ENV_SOURCE"; then
   fail 'controller local environment example contains an API-key assignment'
 fi

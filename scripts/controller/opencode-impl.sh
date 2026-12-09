@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Launch an OpenCode job and persist the event stream and last assistant text.
 # Usage: opencode-impl.sh <worktree> <prompt-file> <run-name>
 set -uo pipefail

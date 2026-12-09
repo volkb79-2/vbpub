@@ -94,7 +94,9 @@ from typing import (
     cast,
     ContextManager,
     Final,
+    Iterable,
     Iterator,
+    Literal,
     Mapping,
     Protocol,
     Sequence,
@@ -116,6 +118,8 @@ from . import (
     r2_command,
     result_reports,
     safeio,
+    scratch_dirs,
+    selection_check,
     termination,
     vocabulary,
     workspace as workspace_api,
@@ -296,10 +300,15 @@ def campaign_bounded_deadline(
     if not is_real(monotonic_now) or not math.isfinite(monotonic_now):
         raise ValueError(f"monotonic_now must be a finite real number, got {monotonic_now!r}")
     remaining = (expires_at_utc - wall_now).total_seconds()
+    campaign_expires_at = monotonic_now + remaining
+    input_expiry_is_nearer = lane_deadline.expires_at < campaign_expires_at
     return LaneDeadline(
-        expires_at=min(lane_deadline.expires_at, monotonic_now + remaining),
+        expires_at=min(lane_deadline.expires_at, campaign_expires_at),
         monotonic=lane_deadline.monotonic,
         honors_termination=lane_deadline.honors_termination,
+        expiry_scope=(
+            lane_deadline.expiry_scope if input_expiry_is_nearer else "lane"
+        ),
     )
 
 
@@ -328,6 +337,7 @@ class LaneDeadline:
     expires_at: float
     monotonic: MonotonicClock
     honors_termination: bool = True
+    expiry_scope: Literal["lane", "attempt"] = "lane"
 
     @classmethod
     def start(
@@ -372,10 +382,13 @@ class LaneDeadline:
                 f"tightened seconds must be a positive finite number or None, "
                 f"got {seconds!r}"
             )
+        attempt_expires_at = self.monotonic() + float(seconds)
+        attempt_is_nearer = attempt_expires_at < self.expires_at
         return type(self)(
-            expires_at=min(self.expires_at, self.monotonic() + float(seconds)),
+            expires_at=min(self.expires_at, attempt_expires_at),
             monotonic=self.monotonic,
             honors_termination=self.honors_termination,
+            expiry_scope="attempt" if attempt_is_nearer else self.expiry_scope,
         )
 
     def remaining(self) -> float:
@@ -389,7 +402,11 @@ class LaneDeadline:
         remaining = self.expires_at - self.monotonic()
         if not math.isfinite(remaining) or remaining <= 0:
             raise AssayError(
-                "the lane-wide deadline expired",
+                (
+                    "the per-attempt canary budget expired"
+                    if self.expiry_scope == "attempt"
+                    else "the lane-wide deadline expired"
+                ),
                 outcome=Outcome.BUDGET_EXCEEDED,
                 reason_code=ReasonCode.LANE_TIMEOUT,
             )
@@ -401,7 +418,7 @@ ScratchRootFactory = Callable[[], ContextManager[Path]]
 @contextmanager
 def default_scratch_root() -> Iterator[Path]:
     """One caller-owned absolute scratch root for the whole higher-rigor lane."""
-    with tempfile.TemporaryDirectory(prefix="assay-p23-") as raw:
+    with scratch_dirs.OwnedTemporaryDirectory("assay-p23-") as raw:
         yield Path(raw).resolve()
 
 
@@ -919,6 +936,17 @@ class CommandPlan:
     #: command), and it gets that behaviour by construction rather than by
     #: remembering to opt out.
     cwd_declared: str | None = None
+    infrastructure_identity_names: tuple[str, ...] = ()
+    infrastructure_identity_opt_outs: tuple[str, ...] = ()
+    #: (B577) The resolved environment before assay adds run-local plugin
+    #: paths. Child execution keeps ``env_effective``; judge identity uses
+    #: this snapshot for ``PYTHONPATH`` only when its recorded insertions
+    #: exactly reproduce the current effective value.
+    pre_injection_env_effective: Mapping[str, str] | None = None
+    #: Exact assay-owned path entries prepended to PYTHONPATH, in their
+    #: current left-to-right order. Identity may use the pre-injection value
+    #: only after reproducing this complete prefix against ``env_effective``.
+    assay_pythonpath_insertions: tuple[str, ...] = ()
     #: (B245 U5b) The changed-lines diff the ``{assay.changed_diff}``
     #: placeholder in ``argv_declared`` resolves to; ``None`` on every plan
     #: but the ingested cargo-mutants baseline's.
@@ -1153,6 +1181,9 @@ def resolve_command_plan(
         budget_seconds=lane.budget_seconds,
         project_prefix=project_prefix,
         cwd_declared=lane.cwd,
+        pre_injection_env_effective=MappingProxyType(dict(env_effective)),
+        infrastructure_identity_names=tuple(lane.infrastructure or ()),
+        infrastructure_identity_opt_outs=tuple(lane.infrastructure_identity_opt_outs),
     )
 
 
@@ -1378,8 +1409,8 @@ def _directory_report_error(
 
     ``Refused`` is the reservation's own refusal, and an unusable report whose
     R0 summary fell back to the exit code is ``ERROR``/``UNREADABLE_ARTIFACT``.
-    ``Absent`` is also ``ERROR``/``UNREADABLE_ARTIFACT`` (unlike the file
-    kind): a payload-free ``NO_MEASUREMENT``/``EMPTY_COVERAGE`` claim beside a
+    ``Absent`` is also ``ERROR``/``UNREADABLE_ARTIFACT`` (as for the file
+    kind, B555): a payload-free ``NO_MEASUREMENT``/``EMPTY_COVERAGE`` claim beside a
     PASS R0 is rejected by ``verify``, and ``verify`` accepts this refusal.
     The caller (U5c) overrides this refusal for the one zero-mutant shape --
     a PASSED R0 on a changed_lines lane that was handed the placeholder diff
@@ -1566,7 +1597,7 @@ def _candidate_fail_fast_preflight(
     snapshot and requires a full PASS. The timeout is a bounded multiple of the
     baseline's own wall time, not the remaining lane budget.
     """
-    with tempfile.TemporaryDirectory(prefix="assay-ff-preflight-") as scratch:
+    with scratch_dirs.OwnedTemporaryDirectory("assay-ff-preflight-") as scratch:
         env = dict(plan.env_effective)
         if liveness.ASSAY_LIVENESS_EVENTS_ENV in env:
             env[liveness.ASSAY_LIVENESS_EVENTS_ENV] = str(
@@ -1810,6 +1841,11 @@ def _execute_plan_inner(
             cwd=run_cwd,
             timeout=child_timeout,
         )
+    except liveness.LivenessNoProgressWallExpired:
+        # This is an unclassified attempt, not the command result used for a
+        # `budget_exceeded` bucket. Preserve the marker until run_mutation can
+        # attach the candidate identity and take its resume-safe fatal path.
+        raise
     except subprocess.TimeoutExpired as exc:
         # (B027) `TimeoutExpired.stdout`/`.stderr` carry whatever partial
         # bytes `Popen._communicate` had buffered when the timeout fired --
@@ -3901,7 +3937,7 @@ class SnapshotUnitResult:
     #: parsed: parsing needs the lane's scope, which this layer does not have,
     #: and the reservation lives here, which the ingesting layer does not.
     mutation_report_bytes: bytes | None = None
-    #: (B046) ``NO_MEASUREMENT``/``EMPTY_COVERAGE`` when the command wrote no
+    #: (B046/B555) ``ERROR``/``UNREADABLE_ARTIFACT`` when the command wrote no
     #: report at all, or whatever the reservation's own consume raised.
     mutation_report_error: AssayError | None = None
     #: (B245 U5a) The directory-artifact handle of a ``cargo-mutants-outcomes``
@@ -4337,10 +4373,10 @@ def _execute_snapshot_unit(
     if equivalence_reservation is not None:
         equivalence_reservation.close()
 
-    # (B046) Consumed exactly like the coverage profile above, and with the
-    # same three-way split: `None` bytes are "the command wrote no report at
-    # all" -- NO_MEASUREMENT, not a broken artifact -- while an unreadable one
-    # is a genuine ERROR. The parse itself is deferred to the ingesting layer,
+    # (B046) Consumed like the coverage profile above, except that `None`
+    # bytes ("the command wrote no report at all") are, like an unreadable
+    # report, ERROR/UNREADABLE_ARTIFACT (B555): `verify` rejects a payload-free
+    # NO_MEASUREMENT/EMPTY_COVERAGE R2 claim. Parsing is deferred to the ingesting layer,
     # which is the only place that knows the lane's scope; what happens here
     # is the READ, because the reservation lives here.
     mutation_report_bytes: bytes | None = None
@@ -4359,8 +4395,8 @@ def _execute_snapshot_unit(
                     f"there is nothing here to judge, and a lane that reports "
                     f"PASS on a mutation run that produced no report would be "
                     f"the silent green this project exists to remove.",
-                    outcome=Outcome.NO_MEASUREMENT,
-                    reason_code=ReasonCode.EMPTY_COVERAGE,
+                    outcome=Outcome.ERROR,
+                    reason_code=ReasonCode.UNREADABLE_ARTIFACT,
                 )
     if mutation_reservation is not None:
         mutation_reservation.close()
@@ -4451,6 +4487,187 @@ def _schedule_options(config: Any) -> "_schedule.ScheduleOptions":
     )
 
 
+def _test_selection_omissions(
+    *,
+    plan: "CommandPlan",
+    prepared: "isolation.SnapshotRepository",
+    snapshot: "isolation.Snapshot",
+    snapshot_repo_top: Path,
+    project_prefix: PurePosixPath,
+    source_root_paths: Sequence[Path],
+    targets: Sequence["mutation.MutationTarget"],
+    deadline: "LaneDeadline",
+    strict: bool,
+) -> tuple[selection_check.Omission, ...]:
+    """(B525) Every test file of the judged commit under the lane's project
+    directory that imports one of *targets* while the argv's own explicit
+    file selection neither names it nor declares it with ``--ignore``.
+
+    Everything here reads the PREPARED SEED, never the consumer's disk: the
+    manifest decides what counts (so a test file the lane's command created
+    cannot enter the answer), and the bytes come through
+    :meth:`~assay.isolation.SnapshotRepository.read_regular_file`, which is
+    fail-closed on a non-regular leaf. This walks only files under
+    *project_prefix*, which is why no ``tests/`` layout is assumed.
+    """
+    if not targets:
+        # A changed-lines run whose diff resolved no target has nothing whose
+        # omission it could name -- never a claim it cannot substantiate.
+        return ()
+    selectors = selection_check.pytest_selectors(plan.argv_effective)
+    if selectors is None:
+        if strict:
+            # The loader refuses this for a declared argv; an appended token
+            # reaches only here, and strict never passes unchecked.
+            raise LaneConfigError(
+                "judge.mutation.strict_test_selection = true, but assay "
+                "cannot read the pytest options of this argv, so it cannot "
+                f"check the selection: {list(plan.argv_effective)!r}"
+            )
+        return ()
+    if not selection_check.has_file_selector(selectors):
+        return ()
+    # pytest resolves a relative `--ignore` against the directory the command
+    # runs in, which is the declared cwd joined under the lane's project
+    # prefix -- the same spelling `_execute_snapshot_unit` validates against
+    # the commit's own tracked directories.
+    cwd = plan.project_prefix or PurePosixPath(".")
+    if plan.cwd_declared is not None:
+        cwd = cwd / plan.cwd_declared
+    ignored = selection_check.file_ignores(plan.argv_effective, cwd=cwd)
+    paths = prepared.paths_under(project_prefix)
+    tracked = frozenset(paths)
+    package_dirs = frozenset(
+        directory
+        for directory in snapshot.tracked_directories
+        if (directory / "__init__.py") in tracked
+    )
+    source_roots: list[PurePosixPath] = []
+    for root in source_root_paths:
+        # Relocated under the snapshot's own project root, so always inside it.
+        relative_root = root.relative_to(snapshot_repo_top)
+        source_roots.append(PurePosixPath(relative_root.as_posix()))
+    target_modules = tuple(
+        (
+            target.path,
+            selection_check.module_names(
+                target.path,
+                project_prefix=project_prefix,
+                source_roots=source_roots,
+                package_dirs=package_dirs,
+            ),
+        )
+        for target in targets
+    )
+    omissions: list[selection_check.Omission] = []
+    for path in paths:
+        if any(
+            part.startswith(".")
+            for part in path.relative_to(project_prefix).parts
+        ):
+            continue
+        if not selection_check.is_test_file(path.name):
+            continue
+        name = path.as_posix()
+        if selection_check.names_file(
+            selectors,
+            name,
+            cwd=cwd,
+            excluded=selection_check.excluded_from_directories(
+                plan.argv_effective, name, cwd=cwd
+            ),
+        ):
+            continue
+        if name in ignored:
+            continue
+        timeout = deadline.remaining()
+        try:
+            raw = prepared.read_regular_file(path, timeout=timeout)
+        except AssayError as exc:
+            if exc.outcome is Outcome.BUDGET_EXCEEDED:
+                # The lane ran out of time: that says nothing about the file.
+                raise
+            omissions.append(
+                selection_check.Omission(
+                    test_file=name,
+                    problem=selection_check.UNREADABLE_READ,
+                )
+            )
+            continue
+        if len(raw) > MAX_SOURCE_FILE_BYTES:
+            omissions.append(
+                selection_check.Omission(
+                    test_file=name,
+                    problem=selection_check.UNREADABLE_READ,
+                )
+            )
+            continue
+        try:
+            imported = selection_check.imported_modules(raw)
+        except SyntaxError:
+            omissions.append(
+                selection_check.Omission(
+                    test_file=name,
+                    problem=selection_check.UNREADABLE_SYNTAX,
+                )
+            )
+            continue
+        except (ValueError, RecursionError, MemoryError):
+            # ``ast.parse`` can refuse a file with these too: the file is
+            # reported as unreadable and the run goes on.
+            omissions.append(
+                selection_check.Omission(
+                    test_file=name,
+                    problem=selection_check.UNREADABLE_PARSE,
+                )
+            )
+            continue
+        for target_path, modules in target_modules:
+            if not selection_check.names_mutated_module(imported, modules):
+                continue
+            omissions.append(
+                selection_check.Omission(test_file=name, target=target_path)
+            )
+            break
+    return tuple(omissions)
+
+
+def _with_selection_warning(claim: Claim, warning: str | None) -> Claim:
+    """(B525) *claim* with the selection warning appended to its ``detail``.
+
+    A detail the claim already has stays first, and the join is re-bounded
+    through the one helper the model uses; bytes that detail had already
+    dropped stay counted. A ``PASS`` claim cannot carry a detail (schema and
+    verifier forbid it), so a passing run keeps the warning on the diagnostics
+    stream only. Both fields change in ONE ``replace`` because
+    ``Claim.__post_init__`` re-runs and refuses one without the other.
+    """
+    if warning is None or claim.status is Outcome.PASS:
+        return claim
+    bounded = selection_check.with_existing_detail(claim.detail, warning)
+    return replace(
+        claim,
+        detail=bounded.text,
+        detail_dropped_bytes=(claim.detail_dropped_bytes or 0)
+        + bounded.dropped_bytes,
+    )
+
+
+class _ReplayableContextSources:
+    """(B526) A context-source stream that can be read again.
+
+    Each iteration reads the prepared files afresh, so the bounded collection
+    and the over-cap count each stream the sources and neither retains their
+    text.
+    """
+
+    def __init__(self, read: Callable[[], Iterator[tuple[str, str]]]) -> None:
+        self._read = read
+
+    def __iter__(self) -> Iterator[tuple[str, str]]:
+        return self._read()
+
+
 def _mutation_context_sources(
     *,
     prepared: "isolation.SnapshotRepository",
@@ -4459,7 +4676,7 @@ def _mutation_context_sources(
     adapter: LanguageAdapter,
     deadline: LaneDeadline,
     target_source_identities: frozenset[str] = frozenset(),
-) -> Iterator[tuple[str, str]] | None:
+) -> Iterable[tuple[str, str]] | None:
     """Read non-target adapter sources under declared roots for cross-file rules.
 
     Candidate selection controls which files may produce mutants. It cannot
@@ -4515,8 +4732,7 @@ def _mutation_context_sources(
                 ),
             )
 
-    return read_context()
-
+    return _ReplayableContextSources(read_context)
 
 def _mutation_targets_from_diff(
     added: diff.AddedLines,
@@ -5431,6 +5647,10 @@ def _run_prepared_lane(
         added: diff.AddedLines | None = None
         targets: tuple[mutation.MutationTarget, ...] | None = None
         r2_early_claim: Claim | None = None
+        # (B525) The composed selection warning, carried out of the snapshot
+        # for the ONE place that can append it to a non-PASS R2 claim.
+        r2_selection_omissions: tuple[selection_check.Omission, ...] = ()
+        r2_selection_warning: str | None = None
         # (B053/DA-R4) The refusal behind `r2_early_claim` when -- and only
         # when -- that claim was built before the lane's own command outcome
         # was known, so its announcement can be deferred to the point where
@@ -5907,9 +6127,73 @@ def _run_prepared_lane(
                         )
                     except AssayError as exc:
                         ingested_r2_error = exc
+        # (B525) The selection check runs LAST inside the snapshot, and only
+        # on a recognised native pytest lane: `targets` is then resolved and
+        # `prepared`'s manifest is still alive, which is exactly what the
+        # check reads. `r2_selection_warning` is carried out of the `with`
+        # like `r2_early_claim`, because the claim assembly that needs it
+        # happens once the baseline snapshot is closed.
+        if (
+            r2_declared
+            and not r2_ingested
+            and r2_early_claim is None
+            and adapter is not None
+            and adapter.name == "python"
+            and targets is not None
+        ):
+            try:
+                r2_selection_omissions = _test_selection_omissions(
+                    plan=plan,
+                    prepared=prepared,
+                    snapshot=baseline_snapshot,
+                    snapshot_repo_top=baseline_snapshot.root,
+                    project_prefix=project_prefix,
+                    source_root_paths=relocated_lane_r2.judge.source_root_paths,
+                    targets=targets,
+                    deadline=deadline,
+                    strict=lane.judge.mutation.strict_test_selection,
+                )
+            except AssayError as exc:
+                # A walk that ran out of lane time, or a strict lane whose
+                # argv cannot be read, is R2's own refusal, announced and
+                # carried exactly like every other one; nothing is guessed
+                # from a partial walk.
+                detail = announce_refusal(exc, diagnostics=diagnostics)
+                r2_early_claim = Claim(
+                    rigor="R2",
+                    source="computed",
+                    status=exc.outcome,
+                    verified_by_assay=True,
+                    reason_code=exc.reason_code,
+                    detail=detail.text if detail else None,
+                    detail_dropped_bytes=(detail.dropped_bytes if detail else None),
+                )
+            if r2_selection_omissions:
+                r2_selection_warning = selection_check.compose_warning(
+                    r2_selection_omissions
+                )
+                if lane.judge.mutation.strict_test_selection:
+                    strict_error = LaneConfigError(
+                        f"lane {lane.name!r} declares "
+                        f"judge.mutation.strict_test_selection = true and its "
+                        f"explicit test-file selection omits tests of the "
+                        f"mutated code: {r2_selection_warning}"
+                    )
+                    detail = announce_refusal(strict_error, diagnostics=diagnostics)
+                    r2_early_claim = Claim(
+                        rigor="R2",
+                        source="computed",
+                        status=strict_error.outcome,
+                        verified_by_assay=True,
+                        reason_code=strict_error.reason_code,
+                        detail=detail.text if detail else None,
+                        detail_dropped_bytes=(
+                            detail.dropped_bytes if detail else None
+                        ),
+                    )
+                elif diagnostics is not None:
+                    print(r2_selection_warning, file=diagnostics)
         _LANE_PHASE.set("cleanup")
-    # `baseline_snapshot` is closed from here on -- R2/R3 use `prepared`
-    # directly, each materialising its own independent snapshot.
 
     judgment_r2: JudgmentR2 | None = None
     #: Reviewer repair: an :class:`~assay.errors.AssayError` ESCAPING
@@ -6017,26 +6301,7 @@ def _run_prepared_lane(
                 declared_budget_per_candidate == MUTATION_BUDGET_PER_CANDIDATE_NONE
             )
             explicit_budget_per_candidate_seconds: float | None = None
-            if budget_per_candidate_none:
-                # (B053/DA-D2's own convention: `diagnostics is None` means
-                # the caller asked for no diagnosis and is not an error --
-                # never a fallback to a stream nobody asked for.) Whether or
-                # not there is somewhere to print the WARN, "none" is never
-                # a duration -- checked as its OWN branch, never folded into
-                # the `elif` below, so a `diagnostics=None` caller cannot
-                # accidentally fall through into `parse_duration("none")`.
-                if diagnostics is not None:
-                    print(
-                        f"assay: WARN: lane {lane.name!r} declares "
-                        f"judge.mutation.budget_per_candidate = 'none' -- "
-                        f"every mutant command runs genuinely unbounded "
-                        f"(B090: this is exactly the shape that hung a "
-                        f"whole lane for 37 minutes on an unenforced "
-                        f"candidate); prefer the default 'auto' or an "
-                        f"explicit duration",
-                        file=diagnostics,
-                    )
-            elif not budget_per_candidate_auto:
+            if not budget_per_candidate_none and not budget_per_candidate_auto:
                 assert declared_budget_per_candidate is not None
                 explicit_budget_per_candidate_seconds = parse_duration(
                     declared_budget_per_candidate
@@ -6049,6 +6314,60 @@ def _run_prepared_lane(
             # was not injected into `plan` (non-pytest argv, non-python
             # language, or an ingested lane), `process_runner` is used
             # verbatim -- byte-for-byte the pre-B091 candidate path.
+            # (P4/S3) The plan-time eligibility decision is disclosed by
+            # `plan.progress_bound` on the progress stream only. It is not a
+            # verdict field. CPU readability cannot be known until a
+            # candidate starts, so an unreadable first CPU series demotes
+            # that candidate at runtime and records the evidence decision
+            # `budget-expired-watch-unarmed` instead:
+            #
+            #   * liveness was injected (the plugin is in the plan), AND
+            #   * the BASELINE's own events file carries plugin records (the
+            #     plugin really ran, so a candidate's progress is observable),
+            #     AND
+            #   * the candidate's process-tree CPU is readable at runtime
+            #     (checked at its first successful `/proc` read; if it never
+            #     is, `LivenessRunner` falls back to a binding budget).
+            #
+            # Every other run -- non-pytest argv, non-Python language, an
+            # ingested lane, a plugin that never wrote anything -- keeps its
+            # per-candidate budget EXACTLY as declared. Nothing is refused by
+            # name here: design §3.1's rule is that a cap is removed only where
+            # a watch exists, and this is the per-run form of it.
+            watch_armed = liveness_injected and liveness.plugin_events_observed(
+                liveness_baseline_events_path
+            )
+            progress_watch_reason = (
+                "armed"
+                if watch_armed
+                else (
+                    "liveness-not-injected:" + liveness_reason
+                    if not liveness_injected
+                    else "baseline-produced-no-plugin-events"
+                )
+            )
+            if budget_per_candidate_none and diagnostics is not None:
+                # (P4 fix 1, item A) Do not call this genuinely unbounded:
+                # native R2 still passes the lane's remaining time as the
+                # command timeout, and config refuses budget="unbounded"
+                # with budget_per_candidate="none". With no per-candidate
+                # timeout, though, one candidate may consume all of that
+                # remaining lane time. Name why the progress watch is absent
+                # so the warning describes the actual last bound.
+                if watch_armed:
+                    limit = "the progress watch is armed"
+                else:
+                    limit = (
+                        "the progress watch is not armed because "
+                        f"{progress_watch_reason}"
+                    )
+                print(
+                    f"assay: WARN: lane {lane.name!r} declares "
+                    f"judge.mutation.budget_per_candidate = 'none' -- "
+                    f"there is no per-candidate wall timeout; {limit}, "
+                    f"so a candidate may use the remaining lane budget",
+                    file=diagnostics,
+                )
             if liveness_injected:
                 assert liveness_calibration is not None
                 assert liveness_candidates_dir is not None
@@ -6061,6 +6380,49 @@ def _run_prepared_lane(
                         liveness_calibration.pre_first_event_within_s
                     ),
                     cpu_window_s=lane.judge.mutation.liveness_cpu_window_s,
+                    # (P4/S1,S2) The two CPU progress bounds, from the SAME
+                    # calibration that already governs the idle rule: one
+                    # measurement, one set of bounds, never a second
+                    # derivation of "how long does this suite take".
+                    cpu_without_progress_bound_s=(
+                        liveness_calibration.cpu_without_progress_bound_s
+                        if watch_armed
+                        else None
+                    ),
+                    per_test_cpu_baseline_s=(
+                        liveness_calibration.per_test_baseline_s
+                        if watch_armed
+                        else None
+                    ),
+                    # (P4/S2) `jobs > 1` runs the suite distributed, where
+                    # "exactly one test in flight" is false by construction.
+                    per_test_xdist=lane.judge.mutation.jobs > 1,
+                    # (P4/S3) The budget is advisory while candidate CPU has
+                    # been read and the event stream is intact (one WARN on
+                    # first overrun). It binds when candidate CPU was never
+                    # readable, or when a previously observed event stream
+                    # breaks; a later CPU read failure with an intact stream
+                    # leaves it advisory.
+                    # CPU/per-test/no-progress bounds stop an intact watched
+                    # run; a stream break disarms those bounds.
+                    advisory_budget_s=(
+                        explicit_budget_per_candidate_seconds
+                        if (
+                            watch_armed
+                            and explicit_budget_per_candidate_seconds is not None
+                        )
+                        else (
+                            # The SAME derivation `run_mutation` makes for the
+                            # binding case (`budget_per_candidate_auto`), so the
+                            # advisory number and the derived number can never
+                            # disagree.
+                            mutation.auto_budget_per_candidate_seconds(
+                                mutation.baseline_wall_seconds(result)
+                            )
+                            if watch_armed and budget_per_candidate_auto
+                            else None
+                        )
+                    ),
                 )
             else:
                 candidate_process_runner = lane_process_runner
@@ -6391,6 +6753,22 @@ def _run_prepared_lane(
                     ),
                     liveness_cpu_window_s=liveness_cpu_window_s,
                     liveness_idle_floor_s=liveness_idle_floor_s,
+                    liveness_watch_armed=watch_armed,
+                    liveness_watch_reason=progress_watch_reason,
+                    # (P4/S3) The two figures the `plan` record discloses, from
+                    # the same calibration the runner was built with -- so the
+                    # stream and the runner can never describe different
+                    # bounds.
+                    liveness_cpu_without_progress_bound_s=(
+                        liveness_calibration.cpu_without_progress_bound_s
+                        if watch_armed and liveness_calibration is not None
+                        else None
+                    ),
+                    liveness_per_test_baseline_s=(
+                        liveness_calibration.per_test_baseline_s
+                        if watch_armed and liveness_calibration is not None
+                        else {}
+                    ),
                     liveness_events_dir=liveness_candidates_dir,
                     equivalence_artifact=equivalence_artifact,
                     kill_signal_artifact=kill_signal_artifact,
@@ -6466,12 +6844,17 @@ def _run_prepared_lane(
             ):
                 # (B094/A-458) The current candidate set exists only here,
                 # after the baseline (and any R1 result) has been measured.
-                # Let the existing outer whole-lane refusal render
-                # BAD_LANE_CONFIG identically at every declared level; an
-                # R2-only claim beside a passing baseline is not verifiable
-                # for this input error. The whole-lane shape deliberately
-                # discards the earlier measurements rather than widening
-                # verify.py's accepted terminals.
+                # Let the existing outer whole-lane refusal render each of
+                # these at every declared level, which discards the earlier
+                # measurements. For the INPUT errors here (``BAD_LANE_CONFIG``)
+                # that is a choice about scope, not verifier policy: `verify`
+                # does accept a truthful R2-only ``BAD_LANE_CONFIG`` beside a
+                # passing baseline where the producer refuses inside its PASS
+                # arm. (B649) It now also accepts an R2-only baseline
+                # ``LANE_TIMEOUT`` there; this arm still refuses that shape as
+                # a WHOLE-lane refusal, which renders the same pair on every
+                # declared level. It does not accept an R2-only manifest
+                # write failure beside a passing baseline.
                 raise
             except AssayError as exc:
                 # (B053/A-409) Announced once, here. The SAME error also
@@ -6479,21 +6862,25 @@ def _run_prepared_lane(
                 # announcement there would report one fault twice.
                 r2_fault_detail = announce_refusal(exc, diagnostics=diagnostics)
                 r2_orchestration_fault = exc
-                claims += (
-                    Claim(
-                        rigor="R2",
-                        source="computed",
-                        status=exc.outcome,
-                        verified_by_assay=True,
-                        reason_code=exc.reason_code,
-                        detail=r2_fault_detail.text if r2_fault_detail else None,
-                        detail_dropped_bytes=(
-                            r2_fault_detail.dropped_bytes if r2_fault_detail else None
-                        ),
+                r2_fault_claim = Claim(
+                    rigor="R2",
+                    source="computed",
+                    status=exc.outcome,
+                    verified_by_assay=True,
+                    reason_code=exc.reason_code,
+                    detail=r2_fault_detail.text if r2_fault_detail else None,
+                    detail_dropped_bytes=(
+                        r2_fault_detail.dropped_bytes if r2_fault_detail else None
                     ),
                 )
+                claims += (
+                    _with_selection_warning(r2_fault_claim, r2_selection_warning),
+                )
             else:
-                r2_claim = mutation.build_mutation_claim(result, mutation_result)
+                r2_claim = _with_selection_warning(
+                    mutation.build_mutation_claim(result, mutation_result),
+                    r2_selection_warning,
+                )
                 claims += (r2_claim,)
                 _LANE_PHASE.set("artifact collection")
                 # R2 is attempted on this path even when the adapter reports
@@ -6632,6 +7019,7 @@ def _run_prepared_lane(
                     adapter=adapter,
                     process_runner=lane_process_runner,
                     clock=clock,
+                    progress_stream=progress_stream,
                 )
             except AssayError as exc:
                 detail = announce_refusal(exc, diagnostics=diagnostics)
@@ -6826,8 +7214,13 @@ def _cargo_workspace_root(
     package manifest of its own, when a manifest is not a regular tracked file
     (a symlink), is larger than :data:`_MAX_CARGO_MANIFEST_BYTES` or cannot be
     parsed. :func:`_run_prepared_lane` calls this BEFORE the lane's command
-    runs: a refusal found after R0 passed would leave a verdict whose R2
-    ``BAD_LANE_CONFIG`` beside a passing R0 is not one ``verify`` accepts."""
+    runs, so an unusable manifest is a whole-lane input refusal rather than an
+    R2-only claim beside a measured baseline: this is a lane-configuration
+    error, and the whole-lane spelling deliberately discards the earlier
+    measurements. (`verify` does accept a truthful R2-only
+    ``BAD_LANE_CONFIG`` beside a passing R0 -- B525's ``strict_test_selection``
+    refusal renders one -- so the choice here is about scope, not verifier
+    policy.)"""
     start = PurePosixPath(run_cwd.relative_to(repo_top).as_posix())
     own_package = False
     for directory in (start, *start.parents):
@@ -7527,11 +7920,11 @@ def _run_higher_rigor_lane(
                 )
                 with ExitStack() as temporary_directories:
                     raw_liveness_dir = temporary_directories.enter_context(
-                        tempfile.TemporaryDirectory(prefix="assay-liveness-")
+                        scratch_dirs.OwnedTemporaryDirectory("assay-liveness-")
                     )
                     raw_witness_dir = (
                         temporary_directories.enter_context(
-                            tempfile.TemporaryDirectory(prefix="assay-witness-")
+                            scratch_dirs.OwnedTemporaryDirectory("assay-witness-")
                         )
                         if cold_witness
                         else None
@@ -8033,6 +8426,8 @@ def run_lane(
         deadline = LaneDeadline.start(
             budget_seconds=lane.budget_seconds, monotonic=monotonic
         )
+
+    scratch_dirs.judge_start(lane.budget_seconds)
 
     # B141: config loading proves that an exact-file root exists in the
     # invoking checkout, but ignored/untracked files are absent from the

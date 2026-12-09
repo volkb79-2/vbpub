@@ -70,12 +70,18 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 
 use crate::backend::{Backend, BackendError, Identity, StatusInfo, TickData};
-use crate::codes::Code;
-use crate::conn::{Conn, Peer};
-use crate::hub::{ConnId, QueueLimits, SendHub};
+use crate::codes::{Code, Detail, Pool};
+use crate::conn::{Conn, Peer, QueryPending};
+use crate::hub::{ConnId, QueryOutcome, QueueLimits, SendHub};
 use crate::limits::{ConnLimits, Level, LevelLimits, ProbeLimits};
+use crate::query::{
+    self, CursorBinding, CursorTable, CursorTarget, PendingSeries, ProcsArgs, QueryBackend,
+    QueryBounds, QuerySourceError, QueryViewId, SeriesArgs, SeriesPosition, SnapshotArgs,
+    TierCatalog, TierChoice,
+};
 use crate::registry::{Delivery, SelectionStreams, StreamLimits};
 use crate::selection::Selection;
+use crate::tick::{query_block, BlockBounds};
 
 /// The levels the probe serves, in the order `status.clients` lists them.
 const SERVED: [Level; 3] = [Level::Observe, Level::Operator, Level::Observer];
@@ -226,6 +232,22 @@ fn decrement<K: Eq + Hash>(map: &mut HashMap<K, u32>, key: K) {
     }
 }
 
+fn scan_age_ms(published_mono_ns: u64, now_ns: u64) -> u32 {
+    let age = now_ns.saturating_sub(published_mono_ns) / 1_000_000;
+    u32::try_from(age).unwrap_or(u32::MAX)
+}
+
+fn reply_fits(conn: &Conn, corr: u32, result: &str) -> bool {
+    let cap = usize::try_from(conn.reply_cap()).unwrap_or(usize::MAX);
+    if conn.json_mode() {
+        let line = format!("{{\"ok\":true,\"corr\":{corr},\"result\":{result}}}");
+        line.len() <= cap
+    } else {
+        let payload = crate::encode::ok_payload(result);
+        payload.len() <= cap
+    }
+}
+
 impl Counts {
     fn level(&self, level: Level) -> u32 {
         self.levels.get(&level).copied().unwrap_or(0)
@@ -253,7 +275,7 @@ impl Counts {
 /// took it out of the map for the call, see `Server::drive`); it is open and counts as one of
 /// level `mine`.
 struct StatusView<'a, B> {
-    backend: &'a B,
+    backend: &'a mut B,
     others: &'a BTreeMap<ConnId, Conn>,
     mine: Level,
 }
@@ -289,31 +311,63 @@ impl<B: Backend> Backend for StatusView<'_, B> {
     fn current(&self, selection: &Selection, max_rows: u32) -> Result<TickData, BackendError> {
         self.backend.current(selection, max_rows)
     }
+
+    fn annotate(
+        &mut self,
+        conn: ConnId,
+        peer: &Peer,
+        args: &crate::backend::AnnotateArgs,
+    ) -> Result<crate::backend::AnnotateReply, crate::backend::AnnotateRefusal> {
+        self.backend.annotate(conn, peer, args)
+    }
+
+    fn events(
+        &mut self,
+        args: &crate::backend::EventsArgs,
+    ) -> Result<crate::backend::EventWindow, crate::backend::PageRefusal> {
+        self.backend.events(args)
+    }
+
+    fn spans(
+        &mut self,
+        args: &crate::backend::SpansArgs,
+    ) -> Result<crate::backend::SpanWindow, crate::backend::PageRefusal> {
+        self.backend.spans(args)
+    }
+
+    fn connection_closed(&mut self, conn: ConnId) {
+        self.backend.connection_closed(conn);
+    }
 }
 
 /// The serving core: one hub, the connections, the counters and the backend (module docs).
-pub struct Server<B: Backend> {
+pub struct Server<B: Backend + QueryBackend> {
     limits: ServerLimits,
     hub: SendHub,
     conns: BTreeMap<ConnId, Conn>,
     counts: Counts,
     streams: SelectionStreams,
+    catalog: TierCatalog,
+    cursors: CursorTable,
     backend: B,
 }
 
-impl<B: Backend> Server<B> {
+impl<B: Backend + QueryBackend> Server<B> {
     /// A server with no connection.
     #[must_use]
     pub fn new(limits: ServerLimits, backend: B) -> Server<B> {
         let limits = limits.unified();
         let hub = SendHub::new(limits.queue_limits());
         let streams = SelectionStreams::new(limits.stream_limits());
+        let catalog = TierCatalog::from_status(&backend.status());
         Server {
             limits,
             hub,
             conns: BTreeMap::new(),
             counts: Counts::default(),
             streams,
+            catalog,
+            cursors: CursorTable::default(),
             backend,
         }
     }
@@ -334,9 +388,10 @@ impl<B: Backend> Server<B> {
         if self.counts.uid(level, peer.uid) >= conn_limits.level.max_connections_per_uid {
             return Accept::Refused;
         }
+        let uid = peer.uid;
         let id = self.hub.add(now_ns);
         let conn = Conn::new(id, level, peer, &conn_limits, now_ns);
-        self.counts.add(level, peer.uid);
+        self.counts.add(level, uid);
         self.conns.insert(id, conn);
         Accept::Accepted(id)
     }
@@ -346,6 +401,7 @@ impl<B: Backend> Server<B> {
         self.drive(id, |c, hub, back, streams| {
             c.on_bytes(bytes, now_ns, hub, back, streams);
         });
+        self.serve_queries(now_ns);
     }
 
     /// The peer of `id` ended its stream.
@@ -389,6 +445,7 @@ impl<B: Backend> Server<B> {
                 conn.close_for(Code::SlowClient, &mut self.hub);
             }
         }
+        self.expire_cursors(now_ns);
         self.sweep()
     }
 
@@ -428,6 +485,10 @@ impl<B: Backend> Server<B> {
         let Some(conn) = self.conns.remove(&id) else {
             return;
         };
+        self.backend.connection_closed(id);
+        for view in self.cursors.abort_conn(id) {
+            self.backend.release_view(view);
+        }
         self.counts.release(conn.level(), conn.peer().uid);
         self.streams.release_conn(id);
         self.hub.remove(id);
@@ -509,6 +570,36 @@ impl<B: Backend> Server<B> {
         &mut self.backend
     }
 
+    /// The immutable tier catalog captured at construction.
+    #[must_use]
+    pub fn tiers(&self) -> &TierCatalog {
+        &self.catalog
+    }
+
+    /// The live cursor count.
+    #[must_use]
+    pub fn cursor_count(&self) -> usize {
+        self.cursors.len()
+    }
+
+    /// The current reference count of a query view.
+    #[must_use]
+    pub fn view_references(&self, view: QueryViewId) -> u32 {
+        self.cursors.references(view)
+    }
+
+    /// Invalidate a source view and every cursor bound to it.
+    pub fn invalidate_query_view(&mut self, view: QueryViewId) {
+        self.abort_view(view);
+    }
+
+    fn abort_view(&mut self, view: QueryViewId) {
+        let release = self.cursors.invalidate(view);
+        for view in release {
+            self.backend.release_view(view);
+        }
+    }
+
     /// Run `act` on connection `id` with the hub and the status-filling backend, then enforce
     /// the control cap. The ONE path through which a connection is handed the hub: every push
     /// path of the server goes through it (module docs), so none can skip `enforce_control`.
@@ -516,17 +607,18 @@ impl<B: Backend> Server<B> {
     /// others; an unknown id does nothing.
     fn drive<F>(&mut self, id: ConnId, act: F)
     where
-        F: FnOnce(&mut Conn, &mut SendHub, &dyn Backend, &mut SelectionStreams),
+        F: FnOnce(&mut Conn, &mut SendHub, &mut dyn Backend, &mut SelectionStreams),
     {
         let Some(mut conn) = self.conns.remove(&id) else {
             return;
         };
         let view = StatusView {
-            backend: &self.backend,
+            backend: &mut self.backend,
             others: &self.conns,
             mine: conn.level(),
         };
-        let backend: &dyn Backend = &view;
+        let mut view = view;
+        let backend: &mut dyn Backend = &mut view;
         act(&mut conn, &mut self.hub, backend, &mut self.streams);
         self.conns.insert(id, conn);
         self.enforce_control(id);
@@ -549,6 +641,823 @@ impl<B: Backend> Server<B> {
         }
     }
 
+    /// Release every cursor-payload view whose token lifetime ended (no request waits, so this
+    /// is the only housekeeping the cursor table needs).
+    fn expire_cursors(&mut self, now_ns: u64) {
+        for view in self.cursors.expire(now_ns) {
+            self.backend.release_view(view);
+        }
+    }
+
+    fn query_bounds(&self, conn: &Conn) -> QueryBounds {
+        let limits = conn.limits();
+        QueryBounds {
+            max_rows: limits.probe.max_rows,
+            max_block_buckets: limits.level.max_block_buckets,
+            max_block_bytes: limits.probe.max_block_bytes,
+        }
+    }
+
+    fn cursor_binding(&self, conn: &Conn, verb: &'static str, arguments: Vec<u8>) -> CursorBinding {
+        let identity = self.backend.identity();
+        CursorBinding {
+            boot_id: identity.boot_id,
+            epoch: identity.epoch,
+            level: conn.level(),
+            uid: conn.peer().uid,
+            verb,
+            arguments,
+        }
+    }
+
+    fn release_view(&mut self, view: QueryViewId) {
+        if self.cursors.release_view(view) {
+            self.backend.release_view(view);
+        }
+    }
+
+    fn invalidate_view(&mut self, view: QueryViewId) {
+        self.abort_view(view);
+    }
+
+    /// Answer every query request the connections accepted in this serving turn, then finish
+    /// the connections it closed. No request record survives the turn (WIRE.md D-W49).
+    fn serve_queries(&mut self, now_ns: u64) {
+        self.expire_cursors(now_ns);
+        let ids: Vec<ConnId> = self
+            .conns
+            .iter()
+            .filter_map(|(id, conn)| conn.has_queries().then_some(*id))
+            .collect();
+        for id in ids {
+            let Some(mut conn) = self.conns.remove(&id) else {
+                continue;
+            };
+            for (corr, query) in conn.take_queries() {
+                if conn.is_closed() {
+                    break;
+                }
+                match query {
+                    QueryPending::Snapshot(args) => {
+                        self.serve_snapshot(&mut conn, corr, *args, now_ns)
+                    }
+                    QueryPending::Series(args) => self.serve_series(&mut conn, corr, *args, now_ns),
+                    QueryPending::Procs(args) => self.serve_procs(&mut conn, corr, *args, now_ns),
+                }
+                conn.finish_query(&mut self.hub);
+            }
+            self.conns.insert(id, conn);
+            self.enforce_control(id);
+            if self.is_closed(id) && !self.conns.get(&id).is_some_and(Conn::has_final) {
+                self.finish(id);
+            }
+        }
+    }
+
+    /// The refusal for a query whose exact frame does not fit the Query pools now (design
+    /// D-W50): the connection's own pool is `too-many-requests`, the shared pool is `budget`.
+    fn query_pool_refusal(&self, conn: &Conn, len: usize) -> (Code, Detail) {
+        if !self.hub.conn_query_room(conn.id(), len) {
+            (Code::TooManyRequests, Detail::Empty)
+        } else {
+            (Code::Budget, Detail::Pool(Pool::Query))
+        }
+    }
+
+    fn serve_snapshot(&mut self, conn: &mut Conn, corr: u32, args: SnapshotArgs, now_ns: u64) {
+        if let TierChoice::Explicit(tier) = args.request.tier {
+            if self.catalog.explicit(tier).is_none() {
+                conn.push_query_error(corr, Code::NotFound, &Detail::Empty, now_ns, &mut self.hub);
+                return;
+            }
+        }
+        let bounds = self.query_bounds(conn);
+        let view = match self.backend.snapshot_open(&args.request, now_ns, bounds) {
+            Ok(view) => view,
+            Err(error) => {
+                let (code, detail) = query::snapshot_open_error(error);
+                conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
+                return;
+            }
+        };
+        self.cursors.add_view(QueryViewId::Snapshot(view.id));
+        if let Err(error) =
+            query::validate_snapshot_meta(&view.meta, &args.request, &self.catalog, bounds.max_rows)
+        {
+            self.release_view(QueryViewId::Snapshot(view.id));
+            let (code, detail) = match error {
+                QuerySourceError::Budget(Pool::Rows) => (Code::Budget, Detail::Pool(Pool::Rows)),
+                _ => (Code::Internal, Detail::Empty),
+            };
+            conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
+            return;
+        }
+        if args.request.provenance {
+            let Some(cells) = query::provenance_cells(&view.meta) else {
+                self.release_view(QueryViewId::Snapshot(view.id));
+                conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+                return;
+            };
+            if cells > query::MAX_PROVENANCE_CELLS {
+                self.release_view(QueryViewId::Snapshot(view.id));
+                conn.push_query_error(
+                    corr,
+                    Code::Budget,
+                    &Detail::Pool(Pool::Provenance),
+                    now_ns,
+                    &mut self.hub,
+                );
+                return;
+            }
+        }
+        let Some(frame_bytes) = query::snapshot_frame_len(&view.meta) else {
+            self.release_view(QueryViewId::Snapshot(view.id));
+            conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+            return;
+        };
+        if frame_bytes > usize::try_from(bounds.max_block_bytes).unwrap_or(usize::MAX) {
+            self.release_view(QueryViewId::Snapshot(view.id));
+            conn.push_query_error(
+                corr,
+                Code::Budget,
+                &Detail::Pool(Pool::Block),
+                now_ns,
+                &mut self.hub,
+            );
+            return;
+        }
+        if !self.hub.query_room(conn.id(), frame_bytes) {
+            self.release_view(QueryViewId::Snapshot(view.id));
+            let (code, detail) = self.query_pool_refusal(conn, frame_bytes);
+            conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
+            return;
+        }
+        let data = match self.backend.snapshot_read(view.id) {
+            Ok(data) => data,
+            Err(error) => {
+                self.release_view(QueryViewId::Snapshot(view.id));
+                let (code, detail) = query::snapshot_read_error(error);
+                conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
+                return;
+            }
+        };
+        if query::validate_snapshot_data(&view.meta, &data, &args.request, now_ns).is_err() {
+            self.release_view(QueryViewId::Snapshot(view.id));
+            conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+            return;
+        }
+        let provenance = data.provenance.clone();
+        let result = query::snapshot_result(&view.meta, provenance.as_deref(), now_ns);
+        if !reply_fits(conn, corr, &result) {
+            self.release_view(QueryViewId::Snapshot(view.id));
+            conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+            return;
+        }
+        let limits = conn.limits();
+        let block_bounds = BlockBounds {
+            max_rows: limits.probe.max_rows,
+            max_block_bytes: limits.probe.max_block_bytes,
+        };
+        let block = match query_block(data.tick, block_bounds) {
+            Ok(block) => block,
+            Err(error) => {
+                self.release_view(QueryViewId::Snapshot(view.id));
+                let (code, detail) = error.refusal();
+                conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
+                return;
+            }
+        };
+        if block.len() != frame_bytes {
+            self.release_view(QueryViewId::Snapshot(view.id));
+            conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+            return;
+        }
+        conn.push_query_rep(corr, &result, now_ns, &mut self.hub);
+        if conn.is_closed() {
+            self.release_view(QueryViewId::Snapshot(view.id));
+            return;
+        }
+        match conn.push_query_block(corr, block, now_ns, &mut self.hub) {
+            QueryOutcome::Queued => {
+                self.release_view(QueryViewId::Snapshot(view.id));
+                conn.push_query_end(
+                    corr,
+                    crate::encode::EndReason::Complete,
+                    None,
+                    now_ns,
+                    &mut self.hub,
+                );
+            }
+            QueryOutcome::Backpressure(_) => {
+                self.release_view(QueryViewId::Snapshot(view.id));
+                conn.push_query_end_error(
+                    corr,
+                    Code::Internal,
+                    &Detail::Empty,
+                    now_ns,
+                    &mut self.hub,
+                );
+            }
+        }
+    }
+
+    fn serve_series(&mut self, conn: &mut Conn, corr: u32, args: SeriesArgs, now_ns: u64) {
+        if args.request.step_ms != 0 && !self.catalog.has_step(args.request.step_ms) {
+            conn.push_query_error(
+                corr,
+                Code::BadRequest,
+                &Detail::key("step_ms"),
+                now_ns,
+                &mut self.hub,
+            );
+            return;
+        }
+        let Some(arguments) = query::canonical_series_arguments(&args.request) else {
+            conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+            return;
+        };
+        let binding = self.cursor_binding(conn, "series_batch", arguments);
+        let (view, start, owns_active_ref) = if let Some(token) = args.cursor.as_deref() {
+            match self.cursors.lookup(token, &binding, now_ns) {
+                Ok(CursorTarget::Series { view, position }) => (view, position, false),
+                Ok(_) | Err(_) => {
+                    conn.push_query_error(
+                        corr,
+                        Code::CursorInvalid,
+                        &Detail::Empty,
+                        now_ns,
+                        &mut self.hub,
+                    );
+                    return;
+                }
+            }
+        } else {
+            let bounds = self.query_bounds(conn);
+            let view = match self.backend.series_open(&args.request, now_ns, bounds) {
+                Ok(view) => view,
+                Err(error) => {
+                    let (code, detail) = query::series_open_error(error, false);
+                    conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
+                    return;
+                }
+            };
+            self.cursors.add_view(QueryViewId::Series(view.id));
+            let start = view.first.unwrap_or(SeriesPosition(0));
+            (std::sync::Arc::new(view), start, true)
+        };
+        let max_rows = conn.limits().probe.max_rows;
+        if let Err(error) =
+            query::validate_series_view(&view, &args.request, &self.catalog, max_rows)
+        {
+            if owns_active_ref {
+                self.release_view(QueryViewId::Series(view.id));
+            }
+            let (code, detail) = query::series_open_error(error, args.cursor.is_some());
+            conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
+            return;
+        }
+        let dictionary = match query::series_dictionary(&view, &args.request) {
+            Ok(dictionary) => dictionary,
+            Err(_) => {
+                if owns_active_ref {
+                    self.release_view(QueryViewId::Series(view.id));
+                }
+                conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+                return;
+            }
+        };
+        let page = match query::plan_series_page(
+            &self.backend,
+            query::SeriesPlanInput {
+                view: &view,
+                request: &args.request,
+                permitted_columns: &dictionary.permitted,
+                dictionary_len: dictionary.body.len(),
+                bounds: self.query_bounds(conn),
+                max_blocks: args.max_blocks,
+                start,
+            },
+        ) {
+            Ok(page) => page,
+            Err(error) => {
+                if owns_active_ref {
+                    self.release_view(QueryViewId::Series(view.id));
+                }
+                if error == QuerySourceError::ViewInvalid {
+                    self.invalidate_view(QueryViewId::Series(view.id));
+                }
+                let (code, detail) = match error {
+                    QuerySourceError::Budget(Pool::Block) => {
+                        (Code::Budget, Detail::Pool(Pool::Block))
+                    }
+                    other => query::series_group_error(other, args.cursor.is_some()),
+                };
+                conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
+                return;
+            }
+        };
+        // No request waits (D-W49): choose now how many of the planned blocks fit the Query
+        // pools, and end the page early with `next` at the first block that does not fit.
+        let mut page = page;
+        let planned = page.blocks.len();
+        let mut take = planned;
+        let mut occupied = 0usize;
+        for index in 0..planned {
+            let plan = page.blocks[index];
+            let dictionary_len = (index == 0).then_some(dictionary.body.len());
+            let Some(exact) = query::series_plan_frame_len(
+                plan.buckets,
+                &dictionary.permitted,
+                plan.agg,
+                dictionary_len,
+            ) else {
+                if owns_active_ref {
+                    self.release_view(QueryViewId::Series(view.id));
+                }
+                conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+                return;
+            };
+            if index == 0 && !self.hub.query_room(conn.id(), exact) {
+                if owns_active_ref {
+                    self.release_view(QueryViewId::Series(view.id));
+                }
+                let (code, detail) = self.query_pool_refusal(conn, exact);
+                conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
+                return;
+            }
+            if !self
+                .hub
+                .query_room(conn.id(), occupied.saturating_add(exact))
+            {
+                take = index;
+                break;
+            }
+            occupied = occupied.saturating_add(exact);
+        }
+        let continuation = if take < planned {
+            page.blocks.get(take).map(|plan| plan.start)
+        } else {
+            page.continuation
+        };
+        page.blocks.truncate(take);
+        if !page.blocks.is_empty() {
+            let caps = conn.limits().probe;
+            if self.hub.queued_history_streams(conn.id())
+                >= usize::try_from(caps.history_streams_per_connection).unwrap_or(usize::MAX)
+            {
+                if owns_active_ref {
+                    self.release_view(QueryViewId::Series(view.id));
+                }
+                conn.push_query_error(
+                    corr,
+                    Code::TooManyRequests,
+                    &Detail::Empty,
+                    now_ns,
+                    &mut self.hub,
+                );
+                return;
+            }
+            if self.hub.global_queued_history_streams()
+                >= usize::try_from(caps.history_streams).unwrap_or(usize::MAX)
+            {
+                if owns_active_ref {
+                    self.release_view(QueryViewId::Series(view.id));
+                }
+                conn.push_query_error(
+                    corr,
+                    Code::Budget,
+                    &Detail::Pool(Pool::Query),
+                    now_ns,
+                    &mut self.hub,
+                );
+                return;
+            }
+        }
+        let (next_token, next_token_owned) = if let Some(position) = continuation {
+            match self.cursors.reserve(
+                &binding,
+                CursorTarget::Series {
+                    view: view.clone(),
+                    position,
+                },
+                Some((conn.id(), corr)),
+                now_ns,
+            ) {
+                Ok(reservation) => (Some(reservation.token), reservation.created),
+                Err(_) => {
+                    if owns_active_ref {
+                        self.release_view(QueryViewId::Series(view.id));
+                    }
+                    conn.push_query_error(
+                        corr,
+                        Code::Budget,
+                        &Detail::Pool(Pool::Cursors),
+                        now_ns,
+                        &mut self.hub,
+                    );
+                    return;
+                }
+            }
+        } else {
+            (None, false)
+        };
+        let result = query::series_result(&view, &dictionary.omitted);
+        if !reply_fits(conn, corr, &result) {
+            if next_token_owned {
+                let token = next_token
+                    .as_deref()
+                    .expect("a created reservation has a token");
+                if let Some(view) = self.cursors.abort_reservation(token) {
+                    self.backend.release_view(view);
+                }
+            }
+            if owns_active_ref {
+                self.release_view(QueryViewId::Series(view.id));
+            }
+            conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+            return;
+        }
+        conn.push_query_rep(corr, &result, now_ns, &mut self.hub);
+        if conn.is_closed() {
+            if owns_active_ref {
+                self.release_view(QueryViewId::Series(view.id));
+            }
+            if next_token_owned {
+                let token = next_token
+                    .as_deref()
+                    .expect("a created reservation has a token");
+                if let Some(view) = self.cursors.abort_reservation(token) {
+                    self.backend.release_view(view);
+                }
+            }
+            return;
+        }
+        let state = PendingSeries {
+            args,
+            view,
+            permitted: dictionary.permitted,
+            omitted: dictionary.omitted,
+            dictionary: dictionary.body,
+            page,
+            next_block: 0,
+            next_token,
+            next_token_owned,
+            rep_sent: true,
+            owns_active_ref,
+        };
+        self.serve_series_blocks(conn, corr, state, now_ns);
+    }
+
+    fn serve_series_blocks(
+        &mut self,
+        conn: &mut Conn,
+        corr: u32,
+        mut state: PendingSeries,
+        now_ns: u64,
+    ) {
+        while state.next_block < state.page.blocks.len() {
+            if conn.is_closed() {
+                self.abort_series_state(&mut state);
+                return;
+            }
+            let plan = state.page.blocks[state.next_block];
+            let dictionary = (state.next_block == 0).then_some(state.dictionary.clone());
+            let exact = match query::series_plan_frame_len(
+                plan.buckets,
+                &state.permitted,
+                plan.agg,
+                dictionary.as_ref().map(Vec::len),
+            ) {
+                Some(exact) => exact,
+                None => {
+                    self.fail_series(conn, corr, &mut state, QuerySourceError::Internal, now_ns);
+                    return;
+                }
+            };
+            if !self.hub.query_room(conn.id(), exact) {
+                self.fail_series(conn, corr, &mut state, QuerySourceError::Internal, now_ns);
+                return;
+            }
+            let data = match self
+                .backend
+                .series_read(state.view.id, plan.start, plan.buckets)
+            {
+                Ok(data) => data,
+                Err(error) => {
+                    self.fail_series(conn, corr, &mut state, error, now_ns);
+                    return;
+                }
+            };
+            let identity = self.backend.identity();
+            let block = match query::series_block(
+                &identity,
+                &state.view,
+                &state.args.request,
+                &state.permitted,
+                dictionary,
+                plan,
+                data,
+            ) {
+                Ok(block) => block,
+                Err(error) => {
+                    self.fail_series(conn, corr, &mut state, error, now_ns);
+                    return;
+                }
+            };
+            if block.len() != exact {
+                self.fail_series(conn, corr, &mut state, QuerySourceError::Internal, now_ns);
+                return;
+            }
+            match conn.push_series_block(corr, block, now_ns, &mut self.hub) {
+                QueryOutcome::Queued => {
+                    state.next_block += 1;
+                }
+                QueryOutcome::Backpressure(_) => {
+                    self.fail_series(conn, corr, &mut state, QuerySourceError::Internal, now_ns);
+                    return;
+                }
+            }
+        }
+        self.finish_series_page(conn, corr, &mut state, now_ns);
+    }
+
+    fn finish_series_page(
+        &mut self,
+        conn: &mut Conn,
+        corr: u32,
+        state: &mut PendingSeries,
+        now_ns: u64,
+    ) {
+        if state
+            .next_token
+            .as_deref()
+            .is_some_and(|token| !self.cursors.expose(token))
+        {
+            self.abort_series_state(state);
+            conn.push_query_end_error(
+                corr,
+                Code::CursorInvalid,
+                &Detail::Empty,
+                now_ns,
+                &mut self.hub,
+            );
+            return;
+        }
+        conn.push_query_end(
+            corr,
+            if state.page.continuation.is_some() {
+                crate::encode::EndReason::Page
+            } else {
+                crate::encode::EndReason::Complete
+            },
+            state.next_token.as_deref(),
+            now_ns,
+            &mut self.hub,
+        );
+        if conn.is_closed() && state.next_token_owned {
+            if let Some(token) = state.next_token.as_deref() {
+                if let Some(view) = self.cursors.abort_reservation(token) {
+                    self.backend.release_view(view);
+                }
+            }
+        }
+        if state.owns_active_ref {
+            self.release_view(state.view_id());
+            state.owns_active_ref = false;
+        }
+    }
+
+    fn fail_series(
+        &mut self,
+        conn: &mut Conn,
+        corr: u32,
+        state: &mut PendingSeries,
+        error: QuerySourceError,
+        now_ns: u64,
+    ) {
+        let (code, detail) = if state.rep_sent {
+            query::series_read_end_error(error)
+        } else {
+            query::series_open_error(error, state.args.cursor.is_some())
+        };
+        if error == QuerySourceError::ViewInvalid {
+            self.abort_series_state(state);
+            self.invalidate_view(state.view_id());
+        } else {
+            self.abort_series_state(state);
+        }
+        if state.rep_sent {
+            conn.push_query_end_error(corr, code, &detail, now_ns, &mut self.hub);
+        } else {
+            conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
+        }
+    }
+
+    fn abort_series_state(&mut self, state: &mut PendingSeries) {
+        if state.owns_active_ref {
+            self.release_view(state.view_id());
+            state.owns_active_ref = false;
+        }
+        if state.next_token_owned {
+            let token = state.next_token.take();
+            let token = token.as_deref().unwrap_or_default();
+            if let Some(view) = self.cursors.abort_reservation(token) {
+                self.backend.release_view(view);
+            }
+        } else {
+            state.next_token = None;
+        }
+        state.next_token_owned = false;
+    }
+
+    fn serve_procs(&mut self, conn: &mut Conn, corr: u32, args: ProcsArgs, now_ns: u64) {
+        let Some(arguments) = query::canonical_procs_arguments(&args.request) else {
+            conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+            return;
+        };
+        let binding = self.cursor_binding(conn, "procs", arguments);
+        let max_rows = conn.limits().probe.max_rows;
+        let (view, mut index, mut last, owns_active_ref) =
+            if let Some(token) = args.cursor.as_deref() {
+                match self.cursors.lookup(token, &binding, now_ns) {
+                    Ok(CursorTarget::Procs { view, index, last }) => (view, index, last, false),
+                    Ok(_) | Err(_) => {
+                        conn.push_query_error(
+                            corr,
+                            Code::CursorInvalid,
+                            &Detail::Empty,
+                            now_ns,
+                            &mut self.hub,
+                        );
+                        return;
+                    }
+                }
+            } else {
+                match self.backend.procs_open(&args.request, now_ns, max_rows) {
+                    Ok(view) => {
+                        self.cursors.add_view(QueryViewId::Procs(view.id));
+                        (view, 0, None, true)
+                    }
+                    Err(error) => {
+                        let (code, detail) = query::procs_open_error(error);
+                        conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
+                        return;
+                    }
+                }
+            };
+        if view.row_count > max_rows || view.scanned > view.total || view.published_mono_ns > now_ns
+        {
+            if owns_active_ref {
+                self.release_view(QueryViewId::Procs(view.id));
+            }
+            conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+            return;
+        }
+        let mut rows = Vec::new();
+        let mut terminal = index >= view.row_count;
+        while index < view.row_count
+            && rows.len() < usize::try_from(args.limit).unwrap_or(usize::MAX)
+        {
+            let row = match self
+                .backend
+                .procs_read(view.id, index, &args.request.fields)
+            {
+                Ok(Some(row)) => row,
+                Ok(None) => {
+                    if owns_active_ref {
+                        self.release_view(QueryViewId::Procs(view.id));
+                    }
+                    conn.push_query_error(
+                        corr,
+                        Code::Internal,
+                        &Detail::Empty,
+                        now_ns,
+                        &mut self.hub,
+                    );
+                    return;
+                }
+                Err(error) => {
+                    let (code, detail) = query::procs_read_error(error, args.cursor.is_some());
+                    if error == QuerySourceError::ViewInvalid {
+                        if owns_active_ref {
+                            self.release_view(QueryViewId::Procs(view.id));
+                        }
+                        self.invalidate_view(QueryViewId::Procs(view.id));
+                    } else if owns_active_ref {
+                        self.release_view(QueryViewId::Procs(view.id));
+                    }
+                    conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
+                    return;
+                }
+            };
+            if !query::validate_proc_row(&row, &args.request.fields, last) {
+                if owns_active_ref {
+                    self.release_view(QueryViewId::Procs(view.id));
+                }
+                conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+                return;
+            }
+            last = Some((row.pid, row.start_ticks));
+            rows.push(row);
+            index = index.saturating_add(1);
+            terminal = index >= view.row_count;
+            let probe_next = (!terminal).then_some("c0000000000000000");
+            let candidate = query::procs_result(
+                &rows,
+                &args.request.fields,
+                scan_age_ms(view.published_mono_ns, now_ns),
+                &view,
+                probe_next,
+            );
+            if !reply_fits(conn, corr, &candidate) {
+                if rows.len() == 1 {
+                    if owns_active_ref {
+                        self.release_view(QueryViewId::Procs(view.id));
+                    }
+                    conn.push_query_error(
+                        corr,
+                        Code::Internal,
+                        &Detail::Empty,
+                        now_ns,
+                        &mut self.hub,
+                    );
+                    return;
+                }
+                rows.pop();
+                index = index.saturating_sub(1);
+                last = rows.last().map(|row| (row.pid, row.start_ticks));
+                terminal = index >= view.row_count;
+                break;
+            }
+        }
+        let (next_token, next_token_owned) = if !terminal {
+            match self.cursors.reserve(
+                &binding,
+                CursorTarget::Procs {
+                    view: view.clone(),
+                    index,
+                    last,
+                },
+                Some((conn.id(), corr)),
+                now_ns,
+            ) {
+                Ok(reservation) => (Some(reservation.token), reservation.created),
+                Err(_) => {
+                    if owns_active_ref {
+                        self.release_view(QueryViewId::Procs(view.id));
+                    }
+                    conn.push_query_error(
+                        corr,
+                        Code::Budget,
+                        &Detail::Pool(Pool::Cursors),
+                        now_ns,
+                        &mut self.hub,
+                    );
+                    return;
+                }
+            }
+        } else {
+            (None, false)
+        };
+        let result = query::procs_result(
+            &rows,
+            &args.request.fields,
+            scan_age_ms(view.published_mono_ns, now_ns),
+            &view,
+            next_token.as_deref(),
+        );
+        if !reply_fits(conn, corr, &result) {
+            if next_token_owned {
+                let token = next_token
+                    .as_deref()
+                    .expect("a created reservation has a token");
+                if let Some(view) = self.cursors.abort_reservation(token) {
+                    self.backend.release_view(view);
+                }
+            }
+            if owns_active_ref {
+                self.release_view(QueryViewId::Procs(view.id));
+            }
+            conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+            return;
+        }
+        conn.push_query_rep(corr, &result, now_ns, &mut self.hub);
+        if let Some(token) = next_token.as_deref() {
+            if conn.is_closed() {
+                if next_token_owned {
+                    if let Some(view) = self.cursors.abort_reservation(token) {
+                        self.backend.release_view(view);
+                    }
+                }
+            } else {
+                self.cursors.expose(token);
+            }
+        }
+        if owns_active_ref {
+            self.release_view(QueryViewId::Procs(view.id));
+        }
+    }
+
     /// Finish every closed connection that holds no final bytes; the ids, ascending.
     fn sweep(&mut self) -> Vec<ConnId> {
         let mut done = Vec::new();
@@ -566,27 +1475,49 @@ impl<B: Backend> Server<B> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
 
     use crate::hub::{Close, ConnId, LiveOutcome, Pools, QueryOutcome, TickForms};
-    use hostobs_proto::dict::Entry;
+    use hostobs_proto::dict::{
+        Aggregation, Entry, MetricFacts, MetricKind, MetricScope, MetricSource, MetricUnit,
+        MetricValueType,
+    };
     use hostobs_proto::envelope::{check_end, check_rep};
     use hostobs_proto::frame::{decode_block_with, Block, FrameType};
     use hostobs_proto::stream_dicts::StreamDicts;
 
     use super::{Accept, Server, ServerLimits, SERVED};
-    use crate::backend::{BackendError, FixedBackend, TickData, TickInfo, TierInfo};
-    use crate::codes::{Code, Detail};
+    use crate::backend::{
+        AnnotateArgs, AnnotateKind, AnnotateRefusal, AnnotateReply, Backend, BackendError,
+        FixedBackend, Identity, StatusInfo, TickData, TickInfo, TierInfo,
+    };
+    use crate::codes::{Code, Detail, Pool};
     use crate::conn::{Peer, State, SERVER_MINOR};
     use crate::encode::{control_frame, error_line, server_prefix};
     use crate::limits::{Level, LevelLimits};
+    use crate::query::{
+        CursorBinding, CursorTarget, HistoryBlockData, HistoryBucket, HistoryColumn, ProcField,
+        ProcProjectionId, ProcRow, ProcScanId, ProcScanView, ProcsRequest, QueryBackend,
+        QueryColumnMeta, QuerySourceError, QueryViewId, SeriesGroup, SeriesPosition, SeriesRequest,
+        SeriesView, SeriesViewId, SnapshotData, SnapshotMeta, SnapshotRequest, SnapshotSubjectMeta,
+        SnapshotView, SnapshotViewId, Tier, TierChoice, CURSOR_LIFETIME_NS, MAX_CURSOR_ENTRIES,
+    };
     use crate::registry::{Delivery, SelectionCaps, SubKey};
     use crate::selection::{Sel, Selection};
+    use crate::test_json::Value;
     use crate::tick::BlockBounds;
 
     const MS: u64 = 1_000_000;
-    const HELLO_ARGS: &str = r#"{"client":"t","proto":{"major":1,"minor":1}}"#;
+    const HELLO_ARGS: &str = r#"{"client":"t","proto":{"major":1,"minor":2}}"#;
+    const BEGIN_ARGS: &str = concat!(
+        r#"{"kind":"begin","name":"run","key":null,"ctx":{},"#,
+        r#""outcome":null,"code":null,"attrs":{}}"#,
+    );
+    const POINT_ARGS: &str = concat!(
+        r#"{"kind":"point","name":"run","key":null,"ctx":{},"#,
+        r#""outcome":null,"code":null,"attrs":{}}"#,
+    );
     const CURRENT_ARGS: &str = r#"{"selection":{"entities":[{"inc":1}],"metrics":["m"]}}"#;
 
     fn req(corr: u32, verb: &str) -> Vec<u8> {
@@ -761,6 +1692,83 @@ mod tests {
         uids: Vec<u32>,
     }
 
+    struct CloseRecordingBackend {
+        fixed: FixedBackend,
+        closed: Arc<Mutex<Vec<(ConnId, u64)>>>,
+        now_ns: u64,
+    }
+
+    // A closed connection releases its views after `finish`; this backend creates none, so it
+    // answers the query seam with the explicit "no source yet" budget refusal.
+    crate::unavailable_query_backend!(
+        CloseRecordingBackend,
+        crate::codes::Pool::Rows,
+        crate::codes::Pool::Procs
+    );
+
+    impl Backend for CloseRecordingBackend {
+        fn identity(&self) -> Identity {
+            self.fixed.identity()
+        }
+
+        fn status(&self) -> StatusInfo {
+            self.fixed.status()
+        }
+
+        fn current(&self, selection: &Selection, max_rows: u32) -> Result<TickData, BackendError> {
+            self.fixed.current(selection, max_rows)
+        }
+
+        fn annotate(
+            &mut self,
+            _conn: ConnId,
+            _peer: &Peer,
+            args: &AnnotateArgs,
+        ) -> Result<AnnotateReply, AnnotateRefusal> {
+            let span = match args.kind {
+                AnnotateKind::Begin | AnnotateKind::End => Some(1),
+                AnnotateKind::Point => None,
+            };
+            Ok(AnnotateReply {
+                t_mono_ns: self.now_ns,
+                span,
+            })
+        }
+
+        fn events(
+            &mut self,
+            args: &crate::backend::EventsArgs,
+        ) -> Result<crate::backend::EventWindow, crate::backend::PageRefusal> {
+            self.fixed.events(args)
+        }
+
+        fn spans(
+            &mut self,
+            args: &crate::backend::SpansArgs,
+        ) -> Result<crate::backend::SpanWindow, crate::backend::PageRefusal> {
+            self.fixed.spans(args)
+        }
+
+        fn connection_closed(&mut self, conn: ConnId) {
+            self.closed
+                .lock()
+                .expect("close-recording lock")
+                .push((conn, self.now_ns));
+        }
+    }
+
+    fn drain_output<B: Backend + QueryBackend>(server: &mut Server<B>, id: ConnId, now_ns: u64) {
+        while let Some(written) = server
+            .output(id, now_ns)
+            .map(|[first, second]| first.len().saturating_add(second.len()))
+        {
+            if written == 0 {
+                break;
+            }
+            server.wrote(id, written, now_ns);
+        }
+    }
+
     impl Driver {
         fn new() -> Driver {
             Driver::with(ServerLimits::new())
@@ -784,7 +1792,12 @@ mod tests {
         }
 
         fn try_open(&mut self, level: Level, uid: u32) -> Accept {
-            let peer = Peer { uid, pid: 7 };
+            let peer = Peer {
+                uid,
+                pid: Some(7),
+                comm: None,
+                cgroup: None,
+            };
             let accept = self.server.accept(level, Some(peer), self.now);
             if let Accept::Accepted(id) = accept {
                 self.opened.push(id);
@@ -880,7 +1893,7 @@ mod tests {
         }
 
         fn ready(&mut self, id: ConnId) {
-            let mut input = client_prefix(1);
+            let mut input = client_prefix(2);
             input.extend_from_slice(&req(1, "hello"));
             self.send(id, &input);
             self.pump(id, usize::MAX);
@@ -1098,7 +2111,12 @@ mod tests {
     #[test]
     fn accept_row_control_level_and_missing_peer_are_refused_uncounted() {
         let mut d = Driver::new();
-        let peer = Peer { uid: 1, pid: 7 };
+        let peer = Peer {
+            uid: 1,
+            pid: Some(7),
+            comm: None,
+            cgroup: None,
+        };
         let control = d.server.accept(Level::Control, Some(peer), 0);
         assert_eq!(control, Accept::Refused);
         assert_eq!(d.server.accept(Level::Observe, None, 0), Accept::Refused);
@@ -1112,11 +2130,54 @@ mod tests {
         let mut d = Driver::new();
         let id = d.open(Level::Observer, 42);
         let conn = d.server.conn(id).expect("conn");
-        assert_eq!(conn.peer(), Peer { uid: 42, pid: 7 });
+        assert_eq!(
+            conn.peer(),
+            &Peer {
+                uid: 42,
+                pid: Some(7),
+                comm: None,
+                cgroup: None,
+            }
+        );
         assert_eq!(conn.state(), State::Undecided);
         assert_eq!(d.server.uid_count(Level::Observer, 42), 1);
         d.tick(5_001 * MS);
         assert!(d.server.is_closed(id));
+    }
+
+    #[test]
+    fn accept_serves_an_invisible_pid_and_keeps_the_uid_cap_authoritative() {
+        let mut limits = ServerLimits::new();
+        limits.observe.max_connections_per_uid = 1;
+        let mut d = Driver::with(limits);
+        let invisible = Peer {
+            uid: 42,
+            pid: None,
+            comm: None,
+            cgroup: None,
+        };
+        let expected = invisible.clone();
+        let id = match d.server.accept(Level::Observe, Some(invisible), 0) {
+            Accept::Accepted(id) => id,
+            Accept::Refused => panic!("peer with invisible pid was refused"),
+        };
+        assert_eq!(d.server.conn(id).expect("conn").peer(), &expected);
+        assert_eq!(d.server.uid_count(Level::Observe, 42), 1);
+
+        assert_eq!(
+            d.server.accept(
+                Level::Observe,
+                Some(Peer {
+                    uid: 42,
+                    pid: Some(99),
+                    comm: Some(String::from("different-label")),
+                    cgroup: None,
+                }),
+                0,
+            ),
+            Accept::Refused
+        );
+        assert_eq!(d.server.uid_count(Level::Observe, 42), 1);
     }
 
     // ---- R22: every close path releases everything ----
@@ -1222,7 +2283,7 @@ mod tests {
     fn path_hello_timer(d: &mut Driver, level: Level) {
         let id = d.open(level, 1000);
         register(d, id, 2, 1);
-        d.send(id, &client_prefix(1));
+        d.send(id, &client_prefix(2));
         let deadline_ms = d
             .server
             .limits()
@@ -1331,7 +2392,8 @@ mod tests {
             assert_eq!(d.push_query(id, 2, QUERY_LEN), QueryOutcome::Queued);
         }
         assert_eq!(d.push_live(id, 3, LIVE_LEN), LiveOutcome::Queued);
-        d.send(id, &req(2, "status"));
+        // The synthetic Query block above uses corr=2; keep the status request's corr distinct.
+        d.send(id, &req(4, "status"));
         let held = pools(2 * LIVE_LEN, QUERY_LEN);
         let queued = d.server.hub().queued(id);
         assert_eq!((queued.live, queued.query), (held.live, held.query));
@@ -1533,11 +2595,11 @@ mod tests {
     fn r20_hello_deadline_beats_the_stall_on_the_unread_prefix() {
         let mut d = Driver::new();
         let id = d.open(Level::Observe, 1000);
-        d.send(id, &client_prefix(1));
+        d.send(id, &client_prefix(2));
         d.tick(5_001 * MS);
         assert_eq!(d.close_code(id), Some(Code::Deadline));
         let last = d.server.take_final(id).expect("final");
-        assert!(last.starts_with(&server_prefix(1, SERVER_MINOR.min(1))));
+        assert!(last.starts_with(&server_prefix(1, SERVER_MINOR.min(2))));
         assert!(text(&last).contains("deadline"));
     }
 
@@ -1547,13 +2609,13 @@ mod tests {
         limits.observe.hello_deadline_ms = 10_000;
         let mut d = Driver::with(limits);
         let id = d.open(Level::Observe, 1000);
-        d.send(id, &client_prefix(1));
+        d.send(id, &client_prefix(2));
         d.tick(5_000 * MS);
         assert_eq!(d.close_code(id), None);
         d.tick(MS);
         assert_eq!(d.close_code(id), Some(Code::SlowClient));
         let last = d.server.take_final(id).expect("final");
-        assert!(last.starts_with(&server_prefix(1, SERVER_MINOR.min(1))));
+        assert!(last.starts_with(&server_prefix(1, SERVER_MINOR.min(2))));
         assert!(text(&last).contains("slow-client"));
     }
 
@@ -1611,25 +2673,96 @@ mod tests {
         let mut d = Driver::new();
         let undecided = d.open(Level::Observe, 1);
         let awaiting = d.open(Level::Operator, 1);
-        d.send(awaiting, &client_prefix(1));
+        d.send(awaiting, &client_prefix(2));
         let partial = d.open(Level::Observe, 2);
-        d.send(partial, &client_prefix(1));
+        d.send(partial, &client_prefix(2));
         assert_eq!(d.pump(partial, 5), 5);
         let swept = d.server.shutdown();
         assert_eq!(swept, vec![undecided, partial]);
         assert!(d.server.is_closed(awaiting));
         let last = d.server.take_final(awaiting).expect("final");
-        assert!(last.starts_with(&server_prefix(1, SERVER_MINOR.min(1))));
+        assert!(last.starts_with(&server_prefix(1, SERVER_MINOR.min(2))));
         assert!(text(&last).contains("shutting-down"));
         assert_eq!(d.server.take_final(partial), None);
         d.settle_all();
         assert_clean(&d, "shutdown");
     }
 
+    #[test]
+    fn shutdown_finishes_each_removed_connection_through_the_close_hook_once() {
+        let closed = Arc::new(Mutex::new(Vec::new()));
+        let backend = CloseRecordingBackend {
+            fixed: FixedBackend::new(),
+            closed: Arc::clone(&closed),
+            now_ns: 0,
+        };
+        let mut server = Server::new(ServerLimits::new(), backend);
+        let id = match server.accept(
+            Level::Observer,
+            Some(Peer {
+                uid: 31,
+                pid: None,
+                comm: None,
+                cgroup: None,
+            }),
+            0,
+        ) {
+            Accept::Accepted(id) => id,
+            Accept::Refused => panic!("observer connection should be accepted"),
+        };
+
+        assert_eq!(server.shutdown(), vec![id]);
+        server.finish(id);
+        assert_eq!(*closed.lock().expect("close-recording lock"), vec![(id, 0)]);
+    }
+
+    #[test]
+    fn conn_open_span_survives_idle_until_peer_eof_and_closes_at_that_turn() {
+        let closed = Arc::new(Mutex::new(Vec::new()));
+        let backend = CloseRecordingBackend {
+            fixed: FixedBackend::new(),
+            closed: Arc::clone(&closed),
+            now_ns: 0,
+        };
+        let mut server = Server::new(ServerLimits::new(), backend);
+        let id = match server.accept(
+            Level::Observer,
+            Some(Peer {
+                uid: 31,
+                pid: None,
+                comm: None,
+                cgroup: None,
+            }),
+            0,
+        ) {
+            Accept::Accepted(id) => id,
+            Accept::Refused => panic!("observer connection should be accepted"),
+        };
+
+        server.on_bytes(id, &line(1, "hello", HELLO_ARGS), 0);
+        drain_output(&mut server, id, 0);
+        server.on_bytes(id, &line(2, "annotate", BEGIN_ARGS), 0);
+        drain_output(&mut server, id, 0);
+        server.on_bytes(id, &line(3, "annotate", POINT_ARGS), 0);
+        drain_output(&mut server, id, 0);
+
+        let close_ns = 400_000 * MS;
+        assert!(server.poll(close_ns - 1).is_empty());
+        assert!(server.conn(id).is_some());
+        server.backend_mut().now_ns = close_ns;
+        server.on_eof(id, close_ns);
+        assert_eq!(server.poll(close_ns), vec![id]);
+        assert!(server.conn(id).is_none());
+        assert_eq!(
+            *closed.lock().expect("close-recording lock"),
+            vec![(id, close_ns)]
+        );
+    }
+
     // ---- interleaving, status, control cap ----
 
     fn binary_script() -> Vec<u8> {
-        let mut input = client_prefix(1);
+        let mut input = client_prefix(2);
         input.extend_from_slice(&req(1, "hello"));
         input.extend_from_slice(&req(2, "status"));
         input
@@ -1698,7 +2831,7 @@ mod tests {
     }
 
     fn pipeline_of_forbidden_requests() -> Vec<u8> {
-        let mut input = client_prefix(1);
+        let mut input = client_prefix(2);
         input.extend_from_slice(&req(1, "hello"));
         for corr in 2..122 {
             input.extend_from_slice(&req(corr, "status"));
@@ -1829,14 +2962,28 @@ mod tests {
         backend.current.insert(selection.clone(), Ok(data));
         let mut server = Server::new(limits, backend);
         let uid = 42;
-        let Accept::Accepted(observe) =
-            server.accept(Level::Observe, Some(Peer { uid, pid: 7 }), 0)
-        else {
+        let Accept::Accepted(observe) = server.accept(
+            Level::Observe,
+            Some(Peer {
+                uid,
+                pid: Some(7),
+                comm: None,
+                cgroup: None,
+            }),
+            0,
+        ) else {
             panic!("observe accepted");
         };
-        let Accept::Accepted(operator) =
-            server.accept(Level::Operator, Some(Peer { uid, pid: 8 }), 0)
-        else {
+        let Accept::Accepted(operator) = server.accept(
+            Level::Operator,
+            Some(Peer {
+                uid,
+                pid: Some(8),
+                comm: None,
+                cgroup: None,
+            }),
+            0,
+        ) else {
             panic!("operator accepted");
         };
 
@@ -1941,12 +3088,12 @@ mod tests {
         limits.probe.max_block_bytes = query_cap.saturating_mul(4);
         let mut d = Driver::with(limits);
         let id = d.open(Level::Observe, 1);
-        let mut input = client_prefix(1);
+        let mut input = client_prefix(2);
         input.extend_from_slice(&req(1, "hello"));
         d.send(id, &input);
         d.pump(id, usize::MAX);
         let hello = d.take_out(id);
-        let prefix = server_prefix(1, 1);
+        let prefix = server_prefix(1, 2);
         assert_eq!(hello.get(..8), Some(prefix.as_slice()));
         let rep = frames(hello.get(8..).unwrap_or_default());
         assert_eq!(rep.len(), 1);
@@ -1992,7 +3139,7 @@ mod tests {
         let mut d = Driver::with(limits);
         assert_eq!(d.server.limits(), &unified);
         let id = d.open(Level::Observe, 1);
-        let mut input = client_prefix(1);
+        let mut input = client_prefix(2);
         input.extend_from_slice(&req(1, "hello"));
         d.send(id, &input);
         d.pump(id, usize::MAX);
@@ -2178,15 +3325,15 @@ mod tests {
         let mut d = Driver::new();
         for level in SERVED {
             let id = d.open(level, 1);
-            let mut input = client_prefix(1);
+            let mut input = client_prefix(2);
             input.extend_from_slice(&req(1, "hello"));
             d.send(id, &input);
             d.pump(id, usize::MAX);
             let out = text(&d.take_out(id));
             let expected = if level.serves_blocks() {
-                "\"verbs\":[\"hello\",\"status\",\"current\",\"subscribe\",\"unsubscribe\"]"
+                "\"verbs\":[\"hello\",\"status\",\"current\",\"subscribe\",\"unsubscribe\",\"snapshot_at\",\"series_batch\",\"events\",\"spans\",\"procs\"]"
             } else {
-                "\"verbs\":[\"hello\"]"
+                "\"verbs\":[\"hello\",\"annotate\"]"
             };
             assert!(out.contains(expected), "{level:?}: {out}");
         }
@@ -2702,6 +3849,49 @@ mod tests {
         assert_eq!(d.server.hub().queued(id).query, 0);
         d.server.finish(id);
         assert_clean(&d, "too many requests");
+
+        let mut batch = snapshot_query_driver();
+        let id = batch.open(Level::Observe, 1);
+        batch.ready(id);
+        let mut input = request(2, "snapshot_at", &snapshot_args(false));
+        input.extend_from_slice(&request(3, "snapshot_at", &snapshot_args(false)));
+        batch.send(id, &input);
+        batch.pump(id, usize::MAX);
+        let raw = raw_frames(&batch.take_out(id));
+        let first = raw
+            .iter()
+            .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 2)
+            .expect("first snapshot REP");
+        assert!(
+            check_rep(frame_payload(&first.2), false)
+                .expect("first snapshot REP")
+                .ok
+        );
+        let second = raw
+            .iter()
+            .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 3)
+            .expect("second snapshot REP");
+        assert!(is_error(&second.2, Code::TooManyRequests));
+        assert_eq!(raw.len(), 4, "one snapshot stream and one refusal");
+        batch.server.finish(id);
+        assert_clean(&batch, "same-read snapshot occupancy");
+    }
+
+    #[test]
+    fn conn_repeated_query_corr_in_same_read_is_bad_frame() {
+        let mut d = snapshot_query_driver();
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        let mut input = request(2, "snapshot_at", &snapshot_args(false));
+        input.extend_from_slice(&request(2, "snapshot_at", &snapshot_args(false)));
+        d.send(id, &input);
+        assert_eq!(d.close_code(id), Some(Code::BadFrame));
+        d.close_out(id);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1);
+        assert_eq!((raw[0].0, raw[0].1), (FrameType::Rep.code(), 0));
+        assert!(is_error(&raw[0].2, Code::BadFrame));
+        assert_clean(&d, "same-read repeated query corr");
     }
 
     #[test]
@@ -2768,7 +3958,7 @@ mod tests {
 
     fn payload(seed: &mut u64) -> Vec<u8> {
         match xorshift(seed) % 9 {
-            0 => client_prefix(1),
+            0 => client_prefix(2),
             1 => req(1, "hello"),
             2 => req(2, "status"),
             3 => line(1, "hello", HELLO_ARGS),
@@ -2836,7 +4026,12 @@ mod tests {
                     let pick = usize::try_from(xorshift(&mut seed) % 4).unwrap_or(0);
                     let level = Level::ALL[pick];
                     let uid = 1 + u32::try_from(xorshift(&mut seed) % 3).unwrap_or(0);
-                    let mut peer = Some(Peer { uid, pid: 7 });
+                    let mut peer = Some(Peer {
+                        uid,
+                        pid: Some(7),
+                        comm: None,
+                        cgroup: None,
+                    });
                     if xorshift(&mut seed).is_multiple_of(8) {
                         peer = None;
                     }
@@ -2890,5 +4085,2660 @@ mod tests {
         }
         d.settle_all();
         assert_clean(&d, "after the run");
+    }
+
+    fn end_next(frame: &[u8]) -> Option<String> {
+        let body = frame_payload(frame);
+        let end = check_end(body).expect("END");
+        end.next.map(|range| {
+            String::from_utf8(body.get(range).expect("next range").to_vec()).expect("next UTF-8")
+        })
+    }
+
+    /// The package gated an Observer connection on a captured cgroup issuer. Main's
+    /// `Server::accept` consults only `max_connections` and `max_connections_per_uid`; the
+    /// `cgroup_id` selector is refused by `classify` below minor 2 instead, so the package fact
+    /// is kept as the reconciliation witness: no peer metadata is required to accept.
+    #[test]
+    fn observer_accept_requires_no_captured_cgroup_issuer() {
+        let mut d = Driver::new();
+        let accepted = d.server.accept(
+            Level::Observer,
+            Some(Peer {
+                uid: 7,
+                pid: Some(8),
+                comm: None,
+                cgroup: None,
+            }),
+            0,
+        );
+        let Accept::Accepted(id) = accepted else {
+            panic!("observer without a captured issuer was refused");
+        };
+        assert_eq!(d.server.uid_count(Level::Observer, 7), 1);
+        assert_eq!(d.server.conn(id).map(|conn| conn.peer().cgroup), Some(None));
+        d.server.finish(id);
+        assert_clean(&d, "observer without an issuer");
+    }
+
+    /// The package's retry pass (`server_retry_pass_*`) queued a backpressured `current` and
+    /// served it on a later turn, rotating peer uids over a per-uid Query pool. Main has one
+    /// per-connection and one global Query pool and answers a request in the turn it arrives
+    /// (D-W49), so the surviving fact is: a `current` that does not fit the shared pool is
+    /// refused with `budget {pool:"query"}`, records no pending query, and the same request
+    /// serves once a blocker's bytes are released.
+    #[test]
+    fn dw49_a_current_refused_by_the_query_pool_serves_once_room_returns() {
+        let data = live_data(5, "one");
+        let selected = selection(1);
+        let need = stream_block_len(&ServerLimits::new(), &data);
+        let mut d = Driver::with(query_bound_limits(need));
+        let fifth = d.open(Level::Observe, 1);
+        d.ready(fifth);
+        put_current(&mut d, &selected, data);
+        let blockers = [
+            d.open(Level::Observe, 1),
+            d.open(Level::Observe, 1),
+            d.open(Level::Observe, 1),
+            d.open(Level::Observe, 1),
+        ];
+        for id in blockers {
+            fill_query(&mut d, id, need);
+        }
+        assert_eq!(d.server.hub().global_pools().query, need * 4);
+        assert!(!d.server.hub().query_room(fifth, 1));
+
+        d.send(fifth, &request(2, "current", CURRENT_ARGS));
+        d.pump(fifth, usize::MAX);
+        let raw = raw_frames(&d.take_out(fifth));
+        assert_eq!(raw.len(), 1, "a refused current sends one REP and no BLOCK");
+        assert_eq!((raw[0].0, raw[0].1), (FrameType::Rep.code(), 2));
+        assert!(!check_rep(frame_payload(&raw[0].2), false).expect("REP").ok);
+        assert!(text(&raw[0].2).contains("\"code\":\"budget\""));
+        assert!(text(&raw[0].2).contains("\"pool\":\"query\""));
+        assert_eq!(
+            d.server.conn(fifth).map(|conn| conn.has_queries()),
+            Some(false)
+        );
+
+        d.server.finish(blockers[0]);
+        assert_eq!(d.server.hub().global_pools().query, need * 3);
+        d.send(fifth, &request(3, "current", CURRENT_ARGS));
+        d.pump(fifth, usize::MAX);
+        let raw = raw_frames(&d.take_out(fifth));
+        assert_eq!(raw.len(), 3);
+        assert_eq!((raw[0].0, raw[0].1), (FrameType::Rep.code(), 3));
+        assert!(
+            check_rep(frame_payload(&raw[0].2), false)
+                .expect("current REP")
+                .ok
+        );
+        assert_eq!((raw[1].0, raw[1].1), (FrameType::Block.code(), 3));
+        assert_eq!((raw[2].0, raw[2].1), (FrameType::End.code(), 3));
+        assert_end_ok(&raw[2].2, 1, 0, "complete");
+        for id in [fifth, blockers[1], blockers[2], blockers[3]] {
+            d.server.finish(id);
+        }
+        assert_clean(&d, "query pool refusal");
+    }
+
+    /// The package's `query_pass_*` mixed a live `current` with a series page over per-uid
+    /// Query pools in one pass. Main has one per-connection and one global Query pool (D-W49,
+    /// D-W53), so this keeps the part of that pass that still describes main: a series page on
+    /// a connection whose own Query pool is full is refused with `too-many-requests` and
+    /// releases the view it opened, leaving no cursor, no view reference and no reservation.
+    #[test]
+    fn dw49_a_series_page_refused_by_the_connection_pool_leaves_no_view_or_cursor() {
+        let mut d = query_driver();
+        install_series(&mut d);
+        let view = QueryViewId::Series(SeriesViewId(11));
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        let pool = usize::try_from(d.server.limits().probe.query_queue_bytes).expect("query pool");
+        fill_query(&mut d, id, pool);
+        assert!(!d.server.hub().conn_query_room(id, 1));
+        assert_eq!(d.server.cursor_count(), 0);
+
+        d.send(id, &request(2, "series_batch", &series_args(None, 1)));
+        d.pump(id, usize::MAX);
+        // `fill_query` queues a synthetic block that is written ahead of the reply; its frame
+        // length field is zero (no builder ran), so it is not a parseable frame and the reply
+        // starts after exactly `pool` bytes.
+        let out = d.take_out(id);
+        assert!(out.len() > pool);
+        let raw = raw_frames(&out[pool..]);
+        assert_eq!(raw.len(), 1, "a refused page sends one REP and no BLOCK");
+        assert_eq!((raw[0].0, raw[0].1), (FrameType::Rep.code(), 2));
+        assert!(!check_rep(frame_payload(&raw[0].2), false).expect("REP").ok);
+        assert!(text(&raw[0].2).contains("\"code\":\"too-many-requests\""));
+        assert_eq!(d.server.view_references(view), 0);
+        assert_eq!(d.server.cursor_count(), 0);
+        assert_eq!(d.server.backend().released.borrow().as_slice(), &[view]);
+        d.server.finish(id);
+        assert_clean(&d, "refused series page");
+    }
+
+    fn query_limits() -> ServerLimits {
+        let mut limits = ServerLimits::new();
+        limits.probe.query_queue_bytes = 1_000;
+        limits.probe.client_queue_bytes = 1_000;
+        limits.probe.max_block_bytes = 328;
+        for level in [&mut limits.observe, &mut limits.operator] {
+            level.max_page_blocks = 64;
+        }
+        limits
+    }
+
+    #[test]
+    fn series_history_stream_cap_refuses_third_queued_stream_on_one_connection() {
+        let mut d = query_driver();
+        install_series(&mut d);
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+
+        for corr in 3..=5 {
+            d.send(id, &request(corr, "series_batch", &series_args(None, 1)));
+        }
+
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        let refusal = raw
+            .iter()
+            .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 5)
+            .expect("third series REP");
+        assert!(is_error(&refusal.2, Code::TooManyRequests));
+        assert_eq!(raw.len(), 7, "two pages and one refusal");
+        d.server.finish(id);
+        assert_clean(&d, "connection history stream cap");
+    }
+
+    #[test]
+    fn series_history_stream_cap_refuses_ninth_queued_stream_across_connections() {
+        let mut d = query_driver();
+        install_series(&mut d);
+        let ids: Vec<_> = (1..=5)
+            .map(|uid| {
+                let id = d.open(Level::Observe, uid);
+                d.ready(id);
+                id
+            })
+            .collect();
+
+        for (index, id) in ids[..4].iter().copied().enumerate() {
+            for offset in 0..2 {
+                let corr = 3 + u32::try_from(index * 2 + offset).expect("small corr");
+                d.send(id, &request(corr, "series_batch", &series_args(None, 1)));
+            }
+        }
+        d.send(ids[4], &request(3, "series_batch", &series_args(None, 1)));
+
+        d.pump(ids[4], usize::MAX);
+        let raw = raw_frames(&d.take_out(ids[4]));
+        let refusal = raw
+            .iter()
+            .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 3)
+            .expect("ninth series REP");
+        assert!(is_error(&refusal.2, Code::Budget));
+        assert!(text(&refusal.2).contains("\"pool\":\"query\""));
+        assert_eq!(raw.len(), 1);
+        for id in ids {
+            d.server.finish(id);
+        }
+        assert_clean(&d, "probe history stream cap");
+    }
+
+    /// A driver whose catalog knows the `hot` tier at the fixture's 1 s step, so a
+    /// `series_batch` request reaches the page planner instead of the `step_ms` refusal.
+    fn query_driver() -> Driver {
+        query_driver_with_limits(query_limits())
+    }
+
+    fn query_driver_with_limits(limits: ServerLimits) -> Driver {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        Driver {
+            server: Server::new(limits, backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        }
+    }
+
+    fn query_metric(name: &str, kind: MetricKind) -> QueryColumnMeta {
+        QueryColumnMeta {
+            metric: name.to_string(),
+            facts: MetricFacts {
+                unit: MetricUnit::None,
+                kind,
+                scope: MetricScope::Cgroup,
+                source: MetricSource::CgroupFs,
+            },
+            value_type: MetricValueType::U64,
+        }
+    }
+
+    fn series_request() -> SeriesRequest {
+        SeriesRequest {
+            selection: Selection::new(
+                vec![Sel::Inc(7), Sel::Inc(9)],
+                vec!["m_a".to_string(), "m_b".to_string(), "m_never".to_string()],
+            )
+            .expect("selection"),
+            from_real_ns: 0,
+            to_real_ns: 4_000_000_000,
+            step_ms: 1_000,
+            aggs: vec![Aggregation::Last, Aggregation::Mean],
+        }
+    }
+
+    fn series_view() -> SeriesView {
+        SeriesView {
+            id: SeriesViewId(11),
+            tier: crate::query::Tier::Hot,
+            step_ms: 1_000,
+            subjects: vec![7, 9],
+            columns: vec![
+                query_metric("m_a", MetricKind::Gauge),
+                query_metric("m_b", MetricKind::State),
+                query_metric("m_never", MetricKind::Counter),
+            ],
+            first: Some(SeriesPosition(0)),
+        }
+    }
+
+    fn series_groups() -> Vec<SeriesGroup> {
+        vec![
+            SeriesGroup {
+                subject_inc: 7,
+                agg: Aggregation::Last,
+                first: SeriesPosition(0),
+                bucket_count: 3,
+            },
+            SeriesGroup {
+                subject_inc: 7,
+                agg: Aggregation::Mean,
+                first: SeriesPosition(3),
+                bucket_count: 1,
+            },
+            SeriesGroup {
+                subject_inc: 9,
+                agg: Aggregation::Last,
+                first: SeriesPosition(4),
+                bucket_count: 1,
+            },
+            SeriesGroup {
+                subject_inc: 9,
+                agg: Aggregation::Mean,
+                first: SeriesPosition(5),
+                bucket_count: 1,
+            },
+        ]
+    }
+
+    fn history_column(meta: &QueryColumnMeta, values: Vec<u64>) -> HistoryColumn {
+        HistoryColumn {
+            metric: meta.metric.clone(),
+            facts: meta.facts,
+            value_type: meta.value_type,
+            quality: vec![0; values.len()],
+            values,
+        }
+    }
+
+    fn history_data(
+        view: &SeriesView,
+        subject_inc: u64,
+        agg: Aggregation,
+        times: &[i64],
+    ) -> HistoryBlockData {
+        let permitted: Vec<&QueryColumnMeta> = view
+            .columns
+            .iter()
+            .filter(|column| column.facts.aggregation_mask() & agg.bit() != 0)
+            .collect();
+        let columns = permitted
+            .into_iter()
+            .enumerate()
+            .map(|(index, meta)| {
+                history_column(
+                    meta,
+                    (0..times.len())
+                        .map(|row| u64::try_from(row + index).expect("small"))
+                        .collect(),
+                )
+            })
+            .collect();
+        HistoryBlockData {
+            subject_inc,
+            agg,
+            buckets: times
+                .iter()
+                .map(|time| HistoryBucket {
+                    bucket_real_ns: *time,
+                    covered_ms: 1_000,
+                    samples: 1,
+                })
+                .collect(),
+            columns,
+        }
+    }
+
+    fn install_series(driver: &mut Driver) {
+        let source_request = series_request();
+        let view = series_view();
+        let backend = driver.server.backend_mut();
+        backend.series_open.insert(source_request, Ok(view.clone()));
+        for at in 0..=5u64 {
+            let group = series_groups()
+                .into_iter()
+                .find(|group| group.first.0 <= at && at < group.first.0 + group.bucket_count)
+                .expect("group");
+            backend
+                .series_group
+                .insert((view.id, SeriesPosition(at)), Ok(Some(group)));
+        }
+        backend
+            .series_group
+            .insert((view.id, SeriesPosition(6)), Ok(None));
+        backend.series_read.insert(
+            (view.id, SeriesPosition(0), 1),
+            Ok(history_data(&view, 7, Aggregation::Last, &[0])),
+        );
+        backend.series_read.insert(
+            (view.id, SeriesPosition(0), 3),
+            Ok(history_data(
+                &view,
+                7,
+                Aggregation::Last,
+                &[0, 2_000_000_000, 3_000_000_000],
+            )),
+        );
+        backend.series_read.insert(
+            (view.id, SeriesPosition(1), 1),
+            Ok(history_data(&view, 7, Aggregation::Last, &[2_000_000_000])),
+        );
+        backend.series_read.insert(
+            (view.id, SeriesPosition(2), 1),
+            Ok(history_data(&view, 7, Aggregation::Last, &[3_000_000_000])),
+        );
+        backend.series_read.insert(
+            (view.id, SeriesPosition(1), 2),
+            Ok(history_data(
+                &view,
+                7,
+                Aggregation::Last,
+                &[2_000_000_000, 3_000_000_000],
+            )),
+        );
+        backend.series_read.insert(
+            (view.id, SeriesPosition(3), 1),
+            Ok(history_data(&view, 7, Aggregation::Mean, &[0])),
+        );
+        backend.series_read.insert(
+            (view.id, SeriesPosition(4), 1),
+            Ok(history_data(&view, 9, Aggregation::Last, &[1_000_000_000])),
+        );
+        backend.series_read.insert(
+            (view.id, SeriesPosition(5), 1),
+            Ok(history_data(&view, 9, Aggregation::Mean, &[1_000_000_000])),
+        );
+    }
+
+    fn series_args(cursor: Option<&str>, max_blocks: u32) -> String {
+        let cursor = match cursor {
+            Some(cursor) => format!("\"{cursor}\""),
+            None => "null".to_string(),
+        };
+        format!(
+            "{{\"selection\":{{\"entities\":[{{\"inc\":7}},{{\"inc\":9}}],\
+             \"metrics\":[\"m_a\",\"m_b\",\"m_never\"]}},\
+             \"from_real_ns\":0,\"to_real_ns\":4000000000,\"step_ms\":1000,\
+             \"aggs\":[\"last\",\"mean\"],\"cursor\":{cursor},\"max_blocks\":{max_blocks}}}"
+        )
+    }
+
+    fn fill_cursor_slots(d: &mut Driver, used: usize) {
+        let identity = d.server.backend().identity();
+        for index in 0..MAX_CURSOR_ENTRIES.saturating_sub(used) {
+            let view = Arc::new(SeriesView {
+                id: SeriesViewId(10_000 + u64::try_from(index).expect("index")),
+                ..series_view()
+            });
+            let binding = CursorBinding {
+                boot_id: identity.boot_id.clone(),
+                epoch: identity.epoch,
+                level: Level::Observe,
+                uid: 1,
+                verb: "series_batch",
+                arguments: vec![u8::try_from(index % 251).expect("small")],
+            };
+            d.server
+                .cursors
+                .reserve(
+                    &binding,
+                    CursorTarget::Series {
+                        view,
+                        position: SeriesPosition(u64::try_from(index).expect("index")),
+                    },
+                    None,
+                    d.now,
+                )
+                .expect("filler cursor slot");
+        }
+        assert_eq!(d.server.cursor_count(), MAX_CURSOR_ENTRIES);
+    }
+
+    fn clear_cursor_slots(d: &mut Driver) {
+        d.now = d.now.saturating_add(CURSOR_LIFETIME_NS);
+        let released = d.server.cursors.expire(d.now);
+        for view in released {
+            d.server.backend.release_view(view);
+        }
+        assert_eq!(d.server.cursor_count(), 0);
+    }
+
+    #[test]
+    fn server_series_uses_the_frozen_largest_prefix_and_replays_a_pinned_view() {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        let mut d = Driver {
+            server: Server::new(query_limits(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        install_series(&mut d);
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "series_batch", &series_args(None, 2)));
+        d.pump(id, usize::MAX);
+        let out = d.take_out(id);
+        let raw = raw_frames(&out);
+        assert_eq!(raw.len(), 4);
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert_eq!(raw[1].0, FrameType::Block.code());
+        assert_eq!(raw[2].0, FrameType::Block.code());
+        assert_eq!(raw[3].0, FrameType::End.code());
+        assert_eq!((raw[1].2.len(), raw[2].2.len()), (328, 280));
+        let token = end_next(&raw[3].2).expect("page continuation");
+
+        let mut dicts = StreamDicts::new();
+        let first = accept_block(&mut dicts, 3, &raw[1].2);
+        let second = decode_block_with(&raw[2].2, dicts.held(3)).expect("bare continuation");
+        dicts.accept(3, &second).expect("bare accepts");
+        assert_eq!(first.subject, Some(0));
+        assert_eq!(first.header.n_rows, 1);
+        assert_eq!(first.time[0].real_ns, 0);
+        assert_eq!(second.subject, Some(0));
+        assert_eq!(second.header.n_rows, 2);
+        assert_eq!(second.time[0].real_ns, 2_000_000_000);
+        assert_eq!(first.columns.len(), 3);
+        assert_eq!(second.columns.len(), 3);
+
+        let view = crate::query::QueryViewId::Series(SeriesViewId(11));
+        assert_eq!(d.server.view_references(view), 1);
+        d.eof(id);
+        d.close_out(id);
+        assert_eq!(d.server.view_references(view), 1);
+
+        let replay = d.open(Level::Observe, 1);
+        d.ready(replay);
+        d.send(
+            replay,
+            &request(
+                4,
+                "procs",
+                &proc_args_page(Some(&token), 256, 1, true, &["state"]),
+            ),
+        );
+        d.pump(replay, usize::MAX);
+        let mismatch = raw_frames(&d.take_out(replay));
+        assert_eq!(mismatch.len(), 1);
+        assert_eq!(mismatch[0].0, FrameType::Rep.code());
+        assert_eq!(mismatch[0].1, 4);
+        assert!(is_error(&mismatch[0].2, Code::CursorInvalid));
+
+        d.send(
+            replay,
+            &request(5, "series_batch", &series_args(Some(&token), 1)),
+        );
+        d.pump(replay, usize::MAX);
+        let out = d.take_out(replay);
+        let raw = raw_frames(&out);
+        assert_eq!(raw.len(), 3);
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert_eq!(raw[1].0, FrameType::Block.code());
+        assert_eq!(raw[2].0, FrameType::End.code());
+        assert_eq!((raw[1].2.len(), end_next(&raw[2].2).is_some()), (264, true));
+        let first = accept_block(&mut dicts, 5, &raw[1].2);
+        assert_eq!(first.subject, Some(0));
+        assert_eq!(first.time[0].real_ns, 0);
+        assert_eq!(first.columns.len(), 1);
+
+        let replay_two = d.open(Level::Observe, 1);
+        d.ready(replay_two);
+        d.send(
+            replay_two,
+            &request(6, "series_batch", &series_args(Some(&token), 2)),
+        );
+        d.pump(replay_two, usize::MAX);
+        let out = d.take_out(replay_two);
+        let raw = raw_frames(&out);
+        assert_eq!(raw.len(), 4);
+        assert_eq!((raw[1].2.len(), raw[2].2.len()), (264, 240));
+        assert_eq!(end_next(&raw[3].2), Some("c0000000000000003".to_string()));
+    }
+
+    #[test]
+    fn series_terminal_page_succeeds_at_cursor_capacity_while_continuation_refuses() {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        let mut d = Driver {
+            server: Server::new(query_limits(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        install_series(&mut d);
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "series_batch", &series_args(None, 1)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        let first_token = end_next(&raw[raw.len() - 1].2).expect("first page token");
+        assert_eq!(d.server.cursor_count(), 1);
+        // From the first page's token two blocks fit the Query pool whole, so the second page
+        // ends with a token at the one-bucket tail of the fixture, where a page is terminal.
+        d.send(
+            id,
+            &request(4, "series_batch", &series_args(Some(&first_token), 2)),
+        );
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 4);
+        let token = end_next(&raw[raw.len() - 1].2).expect("second page token");
+        assert_eq!(d.server.cursor_count(), 2);
+        fill_cursor_slots(&mut d, 2);
+
+        // The tail page fits the Query pool whole and ends complete, so it needs no new
+        // reservation and succeeds while the cursor table is full.
+        d.send(
+            id,
+            &request(5, "series_batch", &series_args(Some(&token), 64)),
+        );
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert_eq!(raw.last().map(|frame| frame.0), Some(FrameType::End.code()));
+        assert_end_ok(
+            &raw.last().expect("end").2,
+            u32::try_from(raw.len() - 2).expect("blocks"),
+            0,
+            "complete",
+        );
+
+        // One block of this token leaves a continuation, and a fresh reservation finds the
+        // table full.
+        d.send(
+            id,
+            &request(6, "series_batch", &series_args(Some(&token), 1)),
+        );
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1);
+        assert!(text(&raw[0].2)
+            .contains("\"code\":\"budget\",\"message\":\"a budget is exhausted\",\"detail\":{\"pool\":\"cursors\"}"));
+
+        clear_cursor_slots(&mut d);
+        d.server.finish(id);
+        assert_clean(&d, "full cursor table");
+    }
+
+    fn snapshot_request() -> SnapshotRequest {
+        SnapshotRequest {
+            selection: Selection::new(vec![Sel::Inc(7)], vec!["cpu".to_string()])
+                .expect("selection"),
+            real_ns: -1,
+            tier: TierChoice::Explicit(crate::query::Tier::Hot),
+            provenance: false,
+        }
+    }
+
+    fn snapshot_args(provenance: bool) -> String {
+        format!(
+            "{{\"selection\":{{\"entities\":[{{\"inc\":7}}],\"metrics\":[\"cpu\"]}},\
+             \"real_ns\":-1,\"tier\":\"hot\",\"provenance\":{provenance}}}"
+        )
+    }
+
+    fn snapshot_meta() -> SnapshotMeta {
+        SnapshotMeta {
+            tier: crate::query::Tier::Hot,
+            bucket_real_ns: -1_000_000_000,
+            step_ms: 1_000,
+            covered_ms: 1_000,
+            subjects: vec![SnapshotSubjectMeta {
+                inc: 7,
+                label_len: 2,
+            }],
+            columns: vec![query_metric("cpu", MetricKind::Gauge)],
+        }
+    }
+
+    fn snapshot_candidate(meta: &SnapshotMeta) -> SnapshotData {
+        let mut data = TickData::example(1, &[7], &["cpu"]);
+        data.header.real_ns = meta.bucket_real_ns;
+        data.entries[0] = Entry::Entity {
+            inc: 7,
+            label: "é".to_string(),
+        };
+        data.entries[1] = Entry::Metric {
+            facts: meta.columns[0].facts,
+            name: "cpu".to_string(),
+        };
+        data.columns[0].metric = 1;
+        data.columns[0].kind = MetricKind::Gauge;
+        data.columns[0].value_type = MetricValueType::U64;
+        data.columns[0].values = vec![41];
+        SnapshotData {
+            tick: data,
+            provenance: None,
+        }
+    }
+
+    fn snapshot_query_driver() -> Driver {
+        snapshot_query_driver_with_limits(query_limits())
+    }
+
+    fn snapshot_query_driver_with_limits(limits: ServerLimits) -> Driver {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        let meta = snapshot_meta();
+        let view = SnapshotView {
+            id: SnapshotViewId(41),
+            meta: meta.clone(),
+        };
+        backend
+            .snapshot_open
+            .insert(snapshot_request(), Ok(view.clone()));
+        backend
+            .snapshot_read
+            .insert(view.id, Ok(snapshot_candidate(&meta)));
+        Driver {
+            server: Server::new(limits, backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn snapshot_reply_cap_refuses_before_stream_frames() {
+        let mut limits = query_limits();
+        limits.observe.max_reply_bytes = 32;
+        let mut d = snapshot_query_driver_with_limits(limits);
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "snapshot_at", &snapshot_args(false)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        let rep = raw
+            .iter()
+            .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 3)
+            .expect("snapshot REP");
+        assert!(is_error(&rep.2, Code::Internal));
+        assert_eq!(
+            raw.len(),
+            1,
+            "an over-cap REP must not precede BLOCK and END"
+        );
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Snapshot(SnapshotViewId(41))),
+            0
+        );
+        d.server.finish(id);
+        assert_clean(&d, "snapshot reply cap");
+    }
+
+    #[test]
+    fn series_reply_cap_refuses_before_stream_frames() {
+        let mut limits = query_limits();
+        limits.observe.max_reply_bytes = 32;
+        let mut d = query_driver_with_limits(limits);
+        install_series(&mut d);
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "series_batch", &series_args(None, 1)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        let rep = raw
+            .iter()
+            .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 3)
+            .expect("series REP");
+        assert!(is_error(&rep.2, Code::Internal));
+        assert_eq!(
+            raw.len(),
+            1,
+            "an over-cap REP must not precede BLOCK and END"
+        );
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Series(SeriesViewId(11))),
+            0
+        );
+        assert_eq!(d.server.cursor_count(), 0);
+        d.server.finish(id);
+        assert_clean(&d, "series reply cap");
+    }
+
+    /// A snapshot one byte short of its exact frame is refused in the turn it arrives (D-W49),
+    /// before the value is read, releasing the view it opened; once the blocker's bytes drain
+    /// the same request serves and the captured multibyte source labels survive the encoding.
+    #[test]
+    fn snapshot_refused_by_one_missing_byte_then_pins_multibyte_source_labels() {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        let source_request = snapshot_request();
+        let meta = snapshot_meta();
+        let view = SnapshotView {
+            id: SnapshotViewId(21),
+            meta: meta.clone(),
+        };
+        backend
+            .snapshot_open
+            .insert(source_request.clone(), Ok(view.clone()));
+        // A poisoned read answer: if the refused request read a value, its reply would be
+        // `internal` instead of the shared-pool budget below.
+        backend
+            .snapshot_read
+            .insert(view.id, Err(QuerySourceError::NotFound));
+        let mut d = Driver {
+            server: Server::new(query_limits(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        let snapshot_frame =
+            crate::query::snapshot_frame_len(&meta).expect("snapshot frame length");
+        // Fill the shared Query pool to exactly `snapshot_frame - 1` bytes of room while the
+        // connection's own pool stays empty: `classify`'s connection rule passes, so
+        // `serve_snapshot` opens the view, is refused by `query_room` and releases it.
+        let pool = usize::try_from(d.server.limits().probe.query_queue_bytes).expect("query pool");
+        let shared = d.server.limits().queue_limits().global_query_bytes;
+        let target = shared.saturating_sub(snapshot_frame.saturating_sub(1));
+        let mut blockers = Vec::new();
+        let mut chunks = Vec::new();
+        let mut pushed = 0;
+        while pushed < target {
+            let len = (target - pushed).min(pool);
+            let uid = u32::try_from(2 + blockers.len()).expect("uid");
+            let blocker = d.open(Level::Observe, uid);
+            fill_query(&mut d, blocker, len);
+            blockers.push(blocker);
+            chunks.push(len);
+            pushed += len;
+        }
+        assert_eq!(pushed, target);
+        assert!(d.server.hub().conn_query_room(id, snapshot_frame));
+        assert!(!d.server.hub().query_room(id, snapshot_frame));
+        d.send(id, &request(3, "snapshot_at", &snapshot_args(false)));
+        d.pump(id, usize::MAX);
+        let refused = raw_frames(&d.take_out(id));
+        assert_eq!(
+            refused.len(),
+            1,
+            "a refused snapshot sends one REP and no BLOCK"
+        );
+        assert!(
+            !check_rep(frame_payload(&refused[0].2), false)
+                .expect("REP")
+                .ok
+        );
+        assert!(text(&refused[0].2).contains("\"code\":\"budget\""));
+        assert!(text(&refused[0].2).contains("\"pool\":\"query\""));
+        assert_eq!(d.server.hub().queued(id).query, 0);
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Snapshot(SnapshotViewId(21))),
+            0
+        );
+        assert_eq!(
+            d.server.backend().released.borrow().as_slice(),
+            &[QueryViewId::Snapshot(SnapshotViewId(21))]
+        );
+        d.server
+            .backend_mut()
+            .snapshot_read
+            .insert(view.id, Ok(snapshot_candidate(&meta)));
+        let mut newer = snapshot_candidate(&meta);
+        newer.tick.entries[0] = Entry::Entity {
+            inc: 7,
+            label: "à".to_string(),
+        };
+        d.server
+            .backend_mut()
+            .current
+            .insert(source_request.selection.clone(), Ok(newer.tick));
+
+        // Drain one blocker exactly; that frees the missing byte and the same request serves.
+        let last = blockers.pop().expect("a blocker");
+        let chunk = chunks.pop().expect("a chunk");
+        assert_eq!(d.pump(last, chunk), chunk);
+        d.take_out(last);
+        d.send(id, &request(4, "snapshot_at", &snapshot_args(false)));
+        d.pump(id, usize::MAX);
+        let out = d.take_out(id);
+        let raw = raw_frames(&out);
+        assert_eq!(raw.len(), 3);
+        assert_eq!(
+            (raw[0].0, raw[1].0, raw[2].0),
+            (
+                FrameType::Rep.code(),
+                FrameType::Block.code(),
+                FrameType::End.code(),
+            )
+        );
+        assert!(text(&raw[0].2).contains(
+            "\"resolved\":{\"tier\":\"hot\",\"bucket_real_ns\":-1000000000,\"step_ms\":1000,\"covered_ms\":1000},\"provenance\":null"
+        ));
+        assert_eq!(raw[1].2.len(), snapshot_frame);
+        let mut dicts = StreamDicts::new();
+        let block = accept_block(&mut dicts, 3, &raw[1].2);
+        assert_eq!(block.header.real_ns, -1_000_000_000);
+        assert_eq!(block.rows.len(), 1);
+        let dictionary = block.dictionary.as_ref().expect("snapshot dictionary");
+        assert_eq!(dictionary.entries().len(), 2);
+        assert!(matches!(
+            &dictionary.entries()[0],
+            Entry::Entity {
+                inc: 7,
+                label
+            } if label == "é"
+        ));
+        assert_eq!(block.columns[0].values, vec![41]);
+        assert_end_ok(&raw[2].2, 1, 0, "complete");
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Snapshot(SnapshotViewId(21))),
+            0
+        );
+        assert_eq!(
+            d.server
+                .backend()
+                .released
+                .borrow()
+                .iter()
+                .filter(|view| **view == QueryViewId::Snapshot(SnapshotViewId(21)))
+                .count(),
+            2,
+            "one release per opened view: the refused request and the served one"
+        );
+    }
+
+    #[test]
+    fn snapshot_provenance_budget_wins_before_block_sizing_and_value_reads() {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        let metrics: Vec<String> = (0..13).map(|index| format!("m{index}")).collect();
+        let selection = Selection::new(vec![Sel::Inc(1)], metrics.clone()).expect("selection");
+        let source_request = SnapshotRequest {
+            selection,
+            real_ns: 0,
+            tier: TierChoice::Explicit(crate::query::Tier::Hot),
+            provenance: true,
+        };
+        let columns: Vec<QueryColumnMeta> = source_request
+            .selection
+            .metrics()
+            .iter()
+            .map(|metric| query_metric(metric, MetricKind::Gauge))
+            .collect();
+        let meta = SnapshotMeta {
+            tier: crate::query::Tier::Hot,
+            bucket_real_ns: 0,
+            step_ms: 1_000,
+            covered_ms: 1_000,
+            subjects: (1..=5)
+                .map(|inc| SnapshotSubjectMeta { inc, label_len: 0 })
+                .collect(),
+            columns,
+        };
+        let view = SnapshotView {
+            id: SnapshotViewId(22),
+            meta,
+        };
+        backend.snapshot_open.insert(source_request, Ok(view));
+        let mut d = Driver {
+            server: Server::new(query_limits(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        let metrics_json = format!(
+            "[{}]",
+            metrics
+                .iter()
+                .map(|metric| format!("\"{metric}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let args = format!(
+            "{{\"selection\":{{\"entities\":[{{\"inc\":1}}],\"metrics\":{metrics_json}}},\
+             \"real_ns\":0,\"tier\":\"hot\",\"provenance\":true}}"
+        );
+        d.send(id, &request(3, "snapshot_at", &args));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1);
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert!(text(&raw[0].2).contains(
+            "\"code\":\"budget\",\"message\":\"a budget is exhausted\",\"detail\":{\"pool\":\"provenance\"}"
+        ));
+        assert_eq!(
+            d.server.backend().released.borrow().as_slice(),
+            &[QueryViewId::Snapshot(SnapshotViewId(22))]
+        );
+    }
+
+    #[test]
+    fn snapshot_bucket_overflow_precedes_unknown_subject_resolution() {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        let source_request = SnapshotRequest {
+            selection: Selection::new(vec![Sel::Inc(u64::MAX)], vec!["cpu".to_string()])
+                .expect("selection"),
+            real_ns: i64::MIN,
+            tier: TierChoice::Explicit(crate::query::Tier::Hot),
+            provenance: false,
+        };
+        backend
+            .snapshot_open
+            .insert(source_request, Err(QuerySourceError::BucketOutOfRange));
+        let mut d = Driver {
+            server: Server::new(query_limits(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(
+            id,
+            &request(
+                3,
+                "snapshot_at",
+                "{\"selection\":{\"entities\":[{\"inc\":18446744073709551615}],\
+                 \"metrics\":[\"cpu\"]},\"real_ns\":-9223372036854775808,\
+                 \"tier\":\"hot\",\"provenance\":false}",
+            ),
+        );
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1);
+        assert!(text(&raw[0].2).contains(
+            "\"code\":\"bad-request\",\"message\":\"the request is malformed\",\"detail\":{\"key\":\"real_ns\"}"
+        ));
+    }
+
+    #[test]
+    fn catalog_refusals_precede_query_backend_resolution() {
+        let mut d = Driver::with(query_limits());
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(
+            id,
+            &request(
+                3,
+                "series_batch",
+                "{\"selection\":{\"entities\":[{\"inc\":7}],\"metrics\":[\"m\"]},\
+                 \"from_real_ns\":0,\"to_real_ns\":1000000000,\"step_ms\":2000,\
+                 \"aggs\":[\"last\"],\"cursor\":null,\"max_blocks\":1}",
+            ),
+        );
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1);
+        assert!(text(&raw[0].2).contains(
+            "\"code\":\"bad-request\",\"message\":\"the request is malformed\",\"detail\":{\"key\":\"step_ms\"}"
+        ));
+
+        d.send(id, &request(4, "snapshot_at", &snapshot_args(false)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1);
+        assert!(text(&raw[0].2).contains("\"code\":\"not-found\""));
+        d.server.finish(id);
+        assert_clean(&d, "catalog refusal");
+    }
+
+    #[test]
+    fn snapshot_present_zero_row_bucket_serves_an_empty_dictionary_block() {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        let source_request = snapshot_request();
+        let meta = SnapshotMeta {
+            tier: Tier::Hot,
+            bucket_real_ns: -1_000_000_000,
+            step_ms: 1_000,
+            covered_ms: 0,
+            subjects: Vec::new(),
+            columns: vec![query_metric("cpu", MetricKind::Gauge)],
+        };
+        let view = SnapshotView {
+            id: SnapshotViewId(23),
+            meta: meta.clone(),
+        };
+        let mut data = TickData::example(1, &[], &["cpu"]);
+        data.header.real_ns = meta.bucket_real_ns;
+        data.entries[0] = Entry::Metric {
+            facts: meta.columns[0].facts,
+            name: "cpu".to_string(),
+        };
+        data.columns[0].metric = 0;
+        data.columns[0].kind = MetricKind::Gauge;
+        data.columns[0].value_type = MetricValueType::U64;
+        data.columns[0].values.clear();
+        data.columns[0].quality.clear();
+        backend
+            .snapshot_open
+            .insert(source_request, Ok(view.clone()));
+        backend.snapshot_read.insert(
+            view.id,
+            Ok(SnapshotData {
+                tick: data,
+                provenance: None,
+            }),
+        );
+        let mut d = Driver {
+            server: Server::new(query_limits(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "snapshot_at", &snapshot_args(false)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(
+            (raw[0].0, raw[1].0, raw[2].0),
+            (
+                FrameType::Rep.code(),
+                FrameType::Block.code(),
+                FrameType::End.code(),
+            )
+        );
+        assert!(text(&raw[0].2).contains("\"covered_ms\":0"));
+        let mut dicts = StreamDicts::new();
+        let block = accept_block(&mut dicts, 3, &raw[1].2);
+        assert!(block.rows.is_empty());
+        assert_eq!(block.columns.len(), 1);
+        assert!(block.columns[0].values.is_empty());
+        assert_end_ok(&raw[2].2, 1, 0, "complete");
+        d.server.finish(id);
+        assert_clean(&d, "zero-row snapshot");
+    }
+
+    fn proc_args(cursor: Option<&str>) -> String {
+        proc_args_page(cursor, 256, 1, true, &["cmdline"])
+    }
+
+    fn proc_args_page(
+        cursor: Option<&str>,
+        limit: u32,
+        subject_inc: u64,
+        descendants: bool,
+        fields: &[&str],
+    ) -> String {
+        let cursor = match cursor {
+            Some(cursor) => format!("\"{cursor}\""),
+            None => "null".to_string(),
+        };
+        let fields = fields
+            .iter()
+            .map(|field| format!("\"{field}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"subject\":{{\"inc\":{subject_inc}}},\"descendants\":{descendants},\
+             \"fields\":[{fields}],\"limit\":{limit},\"cursor\":{cursor}}}"
+        )
+    }
+
+    fn proc_row(pid: u32, start_ticks: u64, inc: u64) -> ProcRow {
+        ProcRow {
+            pid,
+            start_ticks,
+            inc,
+            comm: None,
+            ppid: None,
+            state: None,
+            cpu_usec: None,
+            rss_bytes: None,
+            io_rbytes: None,
+            io_wbytes: None,
+            threads: None,
+            cmdline: None,
+        }
+    }
+
+    fn procs_reply(raw: &[(u8, u32, Vec<u8>)]) -> Value {
+        assert_eq!(raw.len(), 1);
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        let body = frame_payload(&raw[0].2);
+        check_rep(body, false).expect("procs REP");
+        crate::test_json::parse(body).expect("procs JSON")
+    }
+
+    fn procs_reply_once(backend: FixedBackend, args: &str) -> Vec<(u8, u32, Vec<u8>)> {
+        let mut d = Driver {
+            server: Server::new(ServerLimits::new(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "procs", args));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        d.server.finish(id);
+        raw
+    }
+
+    #[test]
+    fn server_procs_pages_whole_rows_at_the_reply_cap_and_replays_coverage() {
+        let mut backend = FixedBackend::new();
+        let source_request = ProcsRequest {
+            subject_inc: 1,
+            descendants: true,
+            fields: vec![ProcField::Cmdline],
+        };
+        let view = ProcScanView {
+            id: ProcProjectionId(31),
+            scan_id: ProcScanId(9),
+            published_mono_ns: 0,
+            row_count: 60,
+            scanned: 60,
+            total: 61,
+            complete: false,
+        };
+        backend.procs_open.insert(source_request, Ok(view.clone()));
+        let escaped = "\\".repeat(crate::query::MAX_CMDLINE_BYTES);
+        for index in 0..60u32 {
+            backend.procs_read.insert(
+                (view.id, index),
+                Ok(Some(ProcRow {
+                    pid: index + 1,
+                    start_ticks: u64::from(index),
+                    inc: if index < 2 { 1 } else { 2 },
+                    comm: None,
+                    ppid: None,
+                    state: None,
+                    cpu_usec: None,
+                    rss_bytes: None,
+                    io_rbytes: None,
+                    io_wbytes: None,
+                    threads: None,
+                    cmdline: Some(escaped.clone()),
+                })),
+            );
+        }
+        let mut d = Driver {
+            server: Server::new(ServerLimits::new(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        let id = d.open(Level::Operator, 1);
+        d.ready(id);
+        d.send(id, &request(3, "procs", &proc_args(None)));
+        d.pump(id, usize::MAX);
+        let first = procs_reply(&raw_frames(&d.take_out(id)));
+        let first_rows = first["result"]["procs"].as_array().expect("procs array");
+        assert!(!first_rows.is_empty() && first_rows.len() < 60);
+        assert_eq!(first["result"]["coverage"]["complete"], Value::Bool(false));
+        assert_eq!(first["result"]["coverage"]["scanned"], Value::from(60));
+        assert_eq!(first["result"]["coverage"]["total"], Value::from(61));
+        let token = first["result"]["next"]
+            .as_str()
+            .expect("page continuation")
+            .to_string();
+        let mut pids = BTreeSet::new();
+        for row in first_rows {
+            pids.insert(row["pid"].as_u64().expect("pid"));
+            assert_eq!(
+                row["cmdline"].as_str().expect("cmdline").len(),
+                crate::query::MAX_CMDLINE_BYTES
+            );
+        }
+        let first_count = pids.len();
+
+        d.send(id, &request(4, "procs", &proc_args(Some(&token))));
+        d.pump(id, usize::MAX);
+        let second = procs_reply(&raw_frames(&d.take_out(id)));
+        assert_eq!(second["result"]["next"], Value::Null);
+        assert_eq!(second["result"]["coverage"]["complete"], Value::Bool(false));
+        for row in second["result"]["procs"].as_array().expect("procs array") {
+            assert!(pids.insert(row["pid"].as_u64().expect("pid")));
+        }
+        assert_eq!(
+            first_count + second["result"]["procs"].as_array().unwrap().len(),
+            60
+        );
+        assert_eq!(pids.len(), 60);
+    }
+
+    #[test]
+    fn procs_terminal_page_succeeds_at_cursor_capacity_while_continuation_refuses() {
+        let source_request = ProcsRequest {
+            subject_inc: 1,
+            descendants: true,
+            fields: vec![ProcField::Comm],
+        };
+        let view = ProcScanView {
+            id: ProcProjectionId(51),
+            scan_id: ProcScanId(10),
+            published_mono_ns: 0,
+            row_count: 3,
+            scanned: 3,
+            total: 3,
+            complete: true,
+        };
+        let mut backend = FixedBackend::new();
+        backend.procs_open.insert(source_request, Ok(view.clone()));
+        for index in 0..3 {
+            let mut row = proc_row(index + 1, u64::from(index), 1);
+            row.comm = Some(format!("p{index}"));
+            backend.procs_read.insert((view.id, index), Ok(Some(row)));
+        }
+        let mut d = Driver {
+            server: Server::new(ServerLimits::new(), backend),
+            now: 2 * MS,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(
+            id,
+            &request(3, "procs", &proc_args_page(None, 1, 1, true, &["comm"])),
+        );
+        d.pump(id, usize::MAX);
+        let first = procs_reply(&raw_frames(&d.take_out(id)));
+        let token = first["result"]["next"]
+            .as_str()
+            .expect("process page token")
+            .to_string();
+        assert_eq!(d.server.cursor_count(), 1);
+        fill_cursor_slots(&mut d, 1);
+
+        d.send(
+            id,
+            &request(
+                4,
+                "procs",
+                &proc_args_page(Some(&token), 2, 1, true, &["comm"]),
+            ),
+        );
+        d.pump(id, usize::MAX);
+        let terminal = procs_reply(&raw_frames(&d.take_out(id)));
+        assert_eq!(terminal["result"]["next"], Value::Null);
+        assert_eq!(terminal["result"]["procs"].as_array().unwrap().len(), 2);
+
+        d.send(
+            id,
+            &request(
+                5,
+                "procs",
+                &proc_args_page(Some(&token), 1, 1, true, &["comm"]),
+            ),
+        );
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1);
+        assert!(text(&raw[0].2)
+            .contains("\"code\":\"budget\",\"message\":\"a budget is exhausted\",\"detail\":{\"pool\":\"cursors\"}"));
+
+        clear_cursor_slots(&mut d);
+        d.server.finish(id);
+        assert_clean(&d, "full process cursor table");
+    }
+
+    #[test]
+    fn procs_filters_have_distinct_pinned_projections_and_limit_only_changes_boundary() {
+        let filter_a = ProcsRequest {
+            subject_inc: 1,
+            descendants: true,
+            fields: vec![ProcField::Comm],
+        };
+        let filter_b = ProcsRequest {
+            subject_inc: 2,
+            descendants: false,
+            fields: vec![ProcField::State],
+        };
+        let view_a = ProcScanView {
+            id: ProcProjectionId(61),
+            scan_id: ProcScanId(5),
+            published_mono_ns: 0,
+            row_count: 3,
+            scanned: 3,
+            total: 4,
+            complete: true,
+        };
+        let view_b = ProcScanView {
+            id: ProcProjectionId(62),
+            scan_id: ProcScanId(5),
+            published_mono_ns: 0,
+            row_count: 2,
+            scanned: 2,
+            total: 3,
+            complete: false,
+        };
+        let newer_a = ProcScanView {
+            id: ProcProjectionId(63),
+            scan_id: ProcScanId(6),
+            published_mono_ns: 0,
+            row_count: 1,
+            scanned: 1,
+            total: 1,
+            complete: true,
+        };
+        let mut backend = FixedBackend::new();
+        backend
+            .procs_open
+            .insert(filter_a.clone(), Ok(view_a.clone()));
+        backend
+            .procs_open
+            .insert(filter_b.clone(), Ok(view_b.clone()));
+        let mut alpha = proc_row(10, 1, 1);
+        alpha.comm = Some("alpha".to_string());
+        let mut absent = proc_row(20, 2, 2);
+        absent.comm = None;
+        let mut gamma = proc_row(30, 3, 1);
+        gamma.comm = Some("gamma".to_string());
+        for (index, row) in [alpha, absent, gamma].into_iter().enumerate() {
+            backend.procs_read.insert(
+                (view_a.id, u32::try_from(index).expect("index")),
+                Ok(Some(row)),
+            );
+        }
+        let mut running = proc_row(11, 1, 1);
+        running.state = Some(b'S');
+        let mut sleeping = proc_row(22, 2, 2);
+        sleeping.state = Some(b'Z');
+        for (index, row) in [running, sleeping].into_iter().enumerate() {
+            backend.procs_read.insert(
+                (view_b.id, u32::try_from(index).expect("index")),
+                Ok(Some(row)),
+            );
+        }
+        let mut d = Driver {
+            server: Server::new(ServerLimits::new(), backend),
+            now: 2 * MS,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(
+            id,
+            &request(3, "procs", &proc_args_page(None, 1, 1, true, &["comm"])),
+        );
+        d.pump(id, usize::MAX);
+        let a_first = procs_reply(&raw_frames(&d.take_out(id)));
+        let a_token = a_first["result"]["next"]
+            .as_str()
+            .expect("filter A token")
+            .to_string();
+        assert_eq!(a_first["result"]["coverage"]["complete"], Value::Bool(true));
+
+        d.send(
+            id,
+            &request(4, "procs", &proc_args_page(None, 1, 2, false, &["state"])),
+        );
+        d.pump(id, usize::MAX);
+        let b_first = procs_reply(&raw_frames(&d.take_out(id)));
+        let b_token = b_first["result"]["next"]
+            .as_str()
+            .expect("filter B token")
+            .to_string();
+        assert_eq!(
+            b_first["result"]["coverage"]["complete"],
+            Value::Bool(false)
+        );
+        assert_eq!(d.server.cursor_count(), 2);
+
+        let mut newer = proc_row(99, 9, 1);
+        newer.comm = Some("newer".to_string());
+        d.server
+            .backend_mut()
+            .procs_open
+            .insert(filter_a, Ok(newer_a.clone()));
+        d.server
+            .backend_mut()
+            .procs_read
+            .insert((newer_a.id, 0), Ok(Some(newer)));
+
+        d.send(
+            id,
+            &request(
+                5,
+                "procs",
+                &proc_args_page(Some(&a_token), 1, 1, true, &["comm"]),
+            ),
+        );
+        d.pump(id, usize::MAX);
+        let replay_one = raw_frames(&d.take_out(id));
+        let replay_one_value = procs_reply(&replay_one);
+        let replay_one_body = frame_payload(&replay_one[0].2).to_vec();
+        assert_eq!(
+            replay_one_value["result"]["procs"][0]["pid"].as_u64(),
+            Some(20)
+        );
+        assert_eq!(replay_one_value["result"]["procs"][0]["comm"], Value::Null);
+
+        d.send(
+            id,
+            &request(
+                6,
+                "procs",
+                &proc_args_page(Some(&a_token), 1, 1, true, &["comm"]),
+            ),
+        );
+        d.pump(id, usize::MAX);
+        let replay_again = raw_frames(&d.take_out(id));
+        assert_eq!(
+            frame_payload(&replay_again[0].2),
+            replay_one_body.as_slice()
+        );
+
+        d.send(
+            id,
+            &request(
+                7,
+                "procs",
+                &proc_args_page(Some(&a_token), 2, 1, true, &["comm"]),
+            ),
+        );
+        d.pump(id, usize::MAX);
+        let replay_two = procs_reply(&raw_frames(&d.take_out(id)));
+        assert_eq!(replay_two["result"]["procs"].as_array().unwrap().len(), 2);
+        assert_eq!(replay_two["result"]["procs"][0]["pid"].as_u64(), Some(20));
+        assert_eq!(replay_two["result"]["next"], Value::Null);
+
+        d.send(
+            id,
+            &request(
+                8,
+                "procs",
+                &proc_args_page(Some(&b_token), 2, 2, false, &["state"]),
+            ),
+        );
+        d.pump(id, usize::MAX);
+        let b_replay = procs_reply(&raw_frames(&d.take_out(id)));
+        assert_eq!(b_replay["result"]["procs"][0]["pid"].as_u64(), Some(22));
+        assert_eq!(b_replay["result"]["procs"][0]["state"].as_str(), Some("Z"));
+        assert_eq!(b_replay["result"]["next"], Value::Null);
+
+        d.send(
+            id,
+            &request(
+                9,
+                "procs",
+                &proc_args_page(Some(&a_token), 1, 2, false, &["state"]),
+            ),
+        );
+        d.pump(id, usize::MAX);
+        let mismatch = raw_frames(&d.take_out(id));
+        assert_eq!(mismatch.len(), 1);
+        assert!(text(&mismatch[0].2)
+            .contains("\"code\":\"cursor-invalid\",\"message\":\"the cursor is not valid\""));
+
+        clear_cursor_slots(&mut d);
+        d.server.finish(id);
+        assert_clean(&d, "pinned process filters");
+    }
+
+    #[test]
+    fn procs_open_budget_precedes_subject_lookup_and_not_found_is_within_a_scan() {
+        let source_request = ProcsRequest {
+            subject_inc: u64::MAX,
+            descendants: true,
+            fields: Vec::new(),
+        };
+        let mut backend = FixedBackend::new();
+        backend
+            .procs_open
+            .insert(source_request, Err(QuerySourceError::Budget(Pool::Procs)));
+        let mut d = Driver {
+            server: Server::new(ServerLimits::new(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(
+            id,
+            &request(
+                3,
+                "procs",
+                "{\"subject\":{\"inc\":18446744073709551615},\"descendants\":true,\
+                 \"fields\":[],\"limit\":1,\"cursor\":null}",
+            ),
+        );
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert!(text(&raw[0].2).contains("\"pool\":\"procs\""));
+
+        let mut backend = FixedBackend::new();
+        let source_request = ProcsRequest {
+            subject_inc: 2,
+            descendants: true,
+            fields: Vec::new(),
+        };
+        backend
+            .procs_open
+            .insert(source_request, Err(QuerySourceError::NotFound));
+        let mut d = Driver {
+            server: Server::new(ServerLimits::new(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(
+            id,
+            &request(
+                3,
+                "procs",
+                "{\"subject\":{\"inc\":2},\"descendants\":true,\
+                 \"fields\":[],\"limit\":1,\"cursor\":null}",
+            ),
+        );
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert!(text(&raw[0].2).contains("\"code\":\"not-found\""));
+    }
+
+    #[test]
+    fn procs_metadata_and_read_failures_are_internal_before_any_partial_rep() {
+        let source_request = ProcsRequest {
+            subject_inc: 7,
+            descendants: true,
+            fields: vec![ProcField::Comm],
+        };
+        let args = proc_args_page(None, 1, 7, true, &["comm"]);
+        let valid = ProcScanView {
+            id: ProcProjectionId(71),
+            scan_id: ProcScanId(20),
+            published_mono_ns: 0,
+            row_count: 1,
+            scanned: 1,
+            total: 1,
+            complete: true,
+        };
+        for bad in [
+            ProcScanView {
+                row_count: 4_097,
+                ..valid.clone()
+            },
+            ProcScanView {
+                scanned: 2,
+                total: 1,
+                ..valid.clone()
+            },
+            ProcScanView {
+                published_mono_ns: 1,
+                ..valid.clone()
+            },
+        ] {
+            let mut backend = FixedBackend::new();
+            backend.procs_open.insert(source_request.clone(), Ok(bad));
+            let raw = procs_reply_once(backend, &args);
+            assert_eq!(raw.len(), 1);
+            assert!(text(&raw[0].2).contains("\"code\":\"internal\""));
+        }
+
+        let mut backend = FixedBackend::new();
+        backend
+            .procs_open
+            .insert(source_request.clone(), Ok(valid.clone()));
+        backend
+            .procs_read
+            .insert((valid.id, 0), Err(QuerySourceError::ViewInvalid));
+        let raw = procs_reply_once(backend, &args);
+        assert_eq!(raw.len(), 1);
+        assert!(text(&raw[0].2).contains("\"code\":\"internal\""));
+
+        for (comm, ok) in [
+            (format!("{}x", "é".repeat(22)), true),
+            (format!("{}xy", "é".repeat(22)), false),
+        ] {
+            let mut row = proc_row(1, 1, 7);
+            row.comm = Some(comm);
+            let mut backend = FixedBackend::new();
+            backend
+                .procs_open
+                .insert(source_request.clone(), Ok(valid.clone()));
+            backend.procs_read.insert((valid.id, 0), Ok(Some(row)));
+            let raw = procs_reply_once(backend, &args);
+            if ok {
+                let value = procs_reply(&raw);
+                assert_eq!(
+                    value["result"]["procs"][0]["comm"].as_str().unwrap().len(),
+                    45
+                );
+            } else {
+                assert_eq!(raw.len(), 1);
+                assert!(text(&raw[0].2).contains("\"code\":\"internal\""));
+            }
+        }
+    }
+
+    #[test]
+    fn series_read_budget_after_rep_preserves_the_block_prefix() {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        let mut d = Driver {
+            server: Server::new(query_limits(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        install_series(&mut d);
+        d.server.backend_mut().series_read.insert(
+            (SeriesViewId(11), SeriesPosition(1), 2),
+            Err(QuerySourceError::Budget(Pool::Rows)),
+        );
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "series_batch", &series_args(None, 2)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 3);
+        assert_eq!(
+            (raw[0].0, raw[1].0, raw[2].0),
+            (
+                FrameType::Rep.code(),
+                FrameType::Block.code(),
+                FrameType::End.code(),
+            )
+        );
+        assert_eq!(raw[1].2.len(), 328);
+        let (ok, blocks, _dropped, reason) = end_info(&raw[2].2);
+        assert!(!ok);
+        assert_eq!((blocks, reason), (1, None));
+        assert!(text(&raw[2].2)
+            .contains("\"code\":\"budget\",\"message\":\"a budget is exhausted\",\"detail\":{\"pool\":\"rows\"}"));
+    }
+
+    #[test]
+    fn series_read_view_invalid_after_rep_preserves_the_queue_and_invalidates_cursors() {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        let mut d = Driver {
+            server: Server::new(query_limits(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        install_series(&mut d);
+        d.server.backend_mut().series_read.insert(
+            (SeriesViewId(11), SeriesPosition(1), 2),
+            Err(QuerySourceError::ViewInvalid),
+        );
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "series_batch", &series_args(None, 2)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 3);
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert_eq!(raw[1].0, FrameType::Block.code());
+        assert_eq!(raw[1].2.len(), 328);
+        assert_eq!(raw[2].0, FrameType::End.code());
+        assert!(!check_end(frame_payload(&raw[2].2)).expect("END").ok);
+        assert_eq!(d.server.cursor_count(), 0);
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Series(SeriesViewId(11))),
+            0
+        );
+        assert_eq!(
+            d.server.backend().released.borrow().as_slice(),
+            &[QueryViewId::Series(SeriesViewId(11))]
+        );
+        d.server.finish(id);
+        assert_clean(&d, "view invalid after REP");
+    }
+
+    #[test]
+    fn reused_successor_is_not_aborted_by_an_unexposed_replay_failure() {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        let mut d = Driver {
+            server: Server::new(query_limits(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        install_series(&mut d);
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "series_batch", &series_args(None, 2)));
+        d.pump(id, usize::MAX);
+        let first = raw_frames(&d.take_out(id));
+        let token = end_next(&first[3].2).expect("continuation");
+        let view = QueryViewId::Series(SeriesViewId(11));
+        assert_eq!(d.server.view_references(view), 1);
+
+        d.server.backend_mut().series_read.insert(
+            (SeriesViewId(11), SeriesPosition(0), 1),
+            Err(QuerySourceError::Budget(Pool::Rows)),
+        );
+        d.send(id, &request(4, "series_batch", &series_args(None, 2)));
+        d.pump(id, usize::MAX);
+        let repeated = raw_frames(&d.take_out(id));
+        assert_eq!(
+            (repeated[0].0, repeated[1].0),
+            (FrameType::Rep.code(), FrameType::End.code())
+        );
+        assert!(text(&repeated[1].2).contains("\"pool\":\"rows\""));
+        assert_eq!(d.server.view_references(view), 1);
+
+        let replay = d.open(Level::Observe, 1);
+        d.ready(replay);
+        d.send(
+            replay,
+            &request(5, "series_batch", &series_args(Some(&token), 1)),
+        );
+        d.pump(replay, usize::MAX);
+        let replayed = raw_frames(&d.take_out(replay));
+        assert_eq!(
+            (replayed[0].0, replayed[1].0, replayed[2].0),
+            (
+                FrameType::Rep.code(),
+                FrameType::Block.code(),
+                FrameType::End.code(),
+            )
+        );
+    }
+
+    /// The package held a waiting snapshot and a waiting series page and released both once on
+    /// close. Main refuses a page that cannot be queued in its turn (D-W49) and an exposed
+    /// `next` cursor outlives its connection, so this drives both main-truth paths: the refused
+    /// snapshot is released once at the refusal, and server shutdown keeps the exposed series
+    /// cursor until it expires, which releases the view once.
+    #[test]
+    fn refused_snapshot_releases_once_and_shutdown_keeps_the_exposed_series_cursor() {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        let source_request = snapshot_request();
+        let meta = snapshot_meta();
+        let view = SnapshotView {
+            id: SnapshotViewId(41),
+            meta: meta.clone(),
+        };
+        backend
+            .snapshot_open
+            .insert(source_request, Ok(view.clone()));
+        // Deliberately no `snapshot_read` answer: a read would be refused with its own code, so
+        // the pool refusal below proves the refusal is judged before any value is read.
+        let mut d = Driver {
+            server: Server::new(query_limits(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        install_series(&mut d);
+
+        let snapshot_view = QueryViewId::Snapshot(SnapshotViewId(41));
+        let snapshot = d.open(Level::Observe, 1);
+        d.ready(snapshot);
+        let snapshot_frame = crate::query::snapshot_frame_len(&meta).expect("snapshot frame");
+        // Four blockers fill the shared Query pool exactly; the connection's own pool stays
+        // empty, so `classify`'s connection-pool step passes and `serve_snapshot` judges the
+        // shared pool after `snapshot_open`.
+        let pool = usize::try_from(d.server.limits().probe.query_queue_bytes).expect("query pool");
+        let mut blockers = Vec::new();
+        for uid in [2, 3, 4, 5] {
+            let blocker = d.open(Level::Observe, uid);
+            fill_query(&mut d, blocker, pool);
+            blockers.push(blocker);
+        }
+        assert!(!d.server.hub().query_room(snapshot, snapshot_frame));
+        d.send(snapshot, &request(2, "snapshot_at", &snapshot_args(false)));
+        d.pump(snapshot, usize::MAX);
+        let raw = raw_frames(&d.take_out(snapshot));
+        assert_eq!(raw.len(), 1);
+        assert!(text(&raw[0].2).contains("\"code\":\"budget\""));
+        assert!(text(&raw[0].2).contains("\"pool\":\"query\""));
+        assert_eq!(d.server.view_references(snapshot_view), 0);
+        assert_eq!(
+            d.server
+                .backend()
+                .released
+                .borrow()
+                .iter()
+                .filter(|view| **view == snapshot_view)
+                .count(),
+            1
+        );
+        for blocker in blockers {
+            d.server.finish(blocker);
+        }
+
+        let series = d.open(Level::Observe, 1);
+        d.ready(series);
+        d.send(series, &request(2, "series_batch", &series_args(None, 1)));
+        d.pump(series, usize::MAX);
+        let raw = raw_frames(&d.take_out(series));
+        let series_view = QueryViewId::Series(SeriesViewId(11));
+        end_next(&raw.last().expect("end").2).expect("series continuation");
+        assert_eq!(d.server.view_references(series_view), 1);
+        assert_eq!(d.server.cursor_count(), 1);
+        d.server.shutdown();
+        d.close_out(series);
+        assert_eq!(d.server.view_references(series_view), 1);
+        assert_eq!(d.server.cursor_count(), 1);
+        assert_series_release_count(&d, series_view, 0);
+
+        d.tick(CURSOR_LIFETIME_NS);
+        assert_eq!(d.server.view_references(series_view), 0);
+        assert_eq!(d.server.cursor_count(), 0);
+        assert_series_release_count(&d, series_view, 1);
+        d.server.finish(snapshot);
+        d.settle_all();
+        assert_clean(&d, "shutdown release");
+    }
+
+    /// The package's waiting pages (`waiting_series*`) held a view and a cursor while a page
+    /// waited for Query room; main refuses such a page in the turn it arrives (D-W49). A page
+    /// that *serves* with a continuation cursor holds the same cursor-table reference, so this
+    /// fixture drives that path for the release tests below.
+    fn paged_series_fixture() -> (Driver, ConnId, QueryViewId) {
+        let mut d = query_driver();
+        install_series(&mut d);
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "series_batch", &series_args(None, 1)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 3, "a served page is REP, one BLOCK then the END");
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert_eq!(raw.last().map(|frame| frame.0), Some(FrameType::End.code()));
+        assert_eq!(
+            raw.iter()
+                .filter(|frame| frame.0 == FrameType::Block.code())
+                .count(),
+            1
+        );
+        let series_view = QueryViewId::Series(SeriesViewId(11));
+        end_next(&raw.last().expect("end").2).expect("series continuation");
+        assert_eq!(d.server.view_references(series_view), 1);
+        assert_eq!(d.server.cursor_count(), 1);
+        assert_series_release_count(&d, series_view, 0);
+        (d, id, series_view)
+    }
+
+    fn assert_series_release_count(d: &Driver, series_view: QueryViewId, expected: usize) {
+        assert_eq!(
+            d.server
+                .backend()
+                .released
+                .borrow()
+                .iter()
+                .filter(|view| **view == series_view)
+                .count(),
+            expected
+        );
+    }
+
+    /// A served page's `next` cursor is exposed, not request-pending (D-W49): it is bound to
+    /// `(boot_id, epoch, verb, args-hash)` and deliberately survives the connection that
+    /// received it (another connection may replay it), so `finish` releases nothing and the
+    /// view reference lives until the cursor expires, which releases it exactly once.
+    #[test]
+    fn finish_keeps_the_exposed_series_cursor_until_expiry() {
+        let (mut d, id, series_view) = paged_series_fixture();
+        d.server.finish(id);
+        assert_eq!(d.server.view_references(series_view), 1);
+        assert_eq!(d.server.cursor_count(), 1);
+        assert_series_release_count(&d, series_view, 0);
+
+        d.tick(CURSOR_LIFETIME_NS);
+        assert_eq!(d.server.view_references(series_view), 0);
+        assert_eq!(d.server.cursor_count(), 0);
+        assert_series_release_count(&d, series_view, 1);
+        assert_clean(&d, "finished connection");
+    }
+
+    #[test]
+    fn fatal_close_out_keeps_the_exposed_series_cursor_until_expiry() {
+        let (mut d, id, series_view) = paged_series_fixture();
+        d.send(id, &[0, 0, 0, 0]);
+        d.tick(5_000_000_001);
+        assert_eq!(d.close_code(id), Some(Code::Deadline));
+        assert!(d.server.conn(id).is_some_and(|conn| conn.has_final()));
+        d.close_out(id);
+        assert_eq!(d.server.view_references(series_view), 1);
+        assert_eq!(d.server.cursor_count(), 1);
+        assert_series_release_count(&d, series_view, 0);
+
+        d.tick(CURSOR_LIFETIME_NS);
+        assert_eq!(d.server.view_references(series_view), 0);
+        assert_eq!(d.server.cursor_count(), 0);
+        assert_series_release_count(&d, series_view, 1);
+        assert_clean(&d, "fatal close");
+    }
+
+    /// One refused snapshot answered by a poisoned fixed backend: exactly one error REP whose
+    /// payload says the refusal, and no BLOCK, so a caller can tell every branch apart.
+    fn refused_snapshot(backend: FixedBackend, args: &str) -> Vec<(u8, u32, Vec<u8>)> {
+        let mut d = Driver {
+            server: Server::new(query_limits(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "snapshot_at", args));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1, "a refused snapshot answers one REP, no BLOCK");
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert!(!check_rep(frame_payload(&raw[0].2), false).expect("REP").ok);
+        d.server.finish(id);
+        raw
+    }
+
+    /// Each snapshot refusal keeps its own wire code: an unconfigured explicit tier is
+    /// `not_found`, each source error keeps its mapping, metadata that disagrees with the
+    /// request or lies outside the row bound is refused before any value is read, too many
+    /// provenance cells are a `provenance` budget, a frame above the block bound is a `block`
+    /// budget, and a candidate that contradicts its metadata is internal.
+    #[test]
+    fn snapshot_refusals_are_distinct_wire_codes() {
+        let meta = snapshot_meta();
+        let request = snapshot_request();
+        let tier = || TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        };
+        let view = |meta: SnapshotMeta, id: u64| SnapshotView {
+            id: SnapshotViewId(id),
+            meta,
+        };
+
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(tier());
+        let raw = refused_snapshot(
+            backend,
+            &snapshot_args(false).replace("\"hot\"", "\"cold\""),
+        );
+        assert!(is_error(&raw[0].2, Code::NotFound));
+
+        for (error, code) in [
+            (QuerySourceError::DataGap, Code::DataGap),
+            (QuerySourceError::BucketOutOfRange, Code::BadRequest),
+            (QuerySourceError::Budget(Pool::Rows), Code::Budget),
+            (QuerySourceError::ViewInvalid, Code::Internal),
+        ] {
+            let mut backend = FixedBackend::new();
+            backend.status.tiers.push(tier());
+            backend.snapshot_open.insert(request.clone(), Err(error));
+            let raw = refused_snapshot(backend, &snapshot_args(false));
+            assert!(is_error(&raw[0].2, code), "{error:?}");
+        }
+
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(tier());
+        let mut wrong_step = meta.clone();
+        wrong_step.step_ms = 500;
+        backend
+            .snapshot_open
+            .insert(request.clone(), Ok(view(wrong_step, 41)));
+        let raw = refused_snapshot(backend, &snapshot_args(false));
+        assert!(is_error(&raw[0].2, Code::Internal));
+
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(tier());
+        let mut wide = meta.clone();
+        wide.subjects = (0..1_025u64)
+            .map(|offset| SnapshotSubjectMeta {
+                inc: 7 + offset,
+                label_len: 2,
+            })
+            .collect();
+        backend
+            .snapshot_open
+            .insert(request.clone(), Ok(view(wide, 42)));
+        let raw = refused_snapshot(backend, &snapshot_args(false));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"rows\""));
+
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(tier());
+        let mut long_label = meta.clone();
+        long_label.subjects = [7, 9]
+            .iter()
+            .map(|inc| SnapshotSubjectMeta {
+                inc: *inc,
+                label_len: 256,
+            })
+            .collect();
+        backend
+            .snapshot_open
+            .insert(request.clone(), Ok(view(long_label, 44)));
+        let raw = refused_snapshot(backend, &snapshot_args(false));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"block\""));
+
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(tier());
+        backend
+            .snapshot_open
+            .insert(request.clone(), Ok(view(meta.clone(), 45)));
+        backend.snapshot_read.insert(
+            SnapshotViewId(45),
+            Err(QuerySourceError::Budget(Pool::Rows)),
+        );
+        let raw = refused_snapshot(backend, &snapshot_args(false));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"rows\""));
+
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(tier());
+        backend
+            .snapshot_open
+            .insert(request, Ok(view(meta.clone(), 46)));
+        let mut bad = snapshot_candidate(&meta);
+        bad.tick.header.real_ns = 0;
+        backend.snapshot_read.insert(SnapshotViewId(46), Ok(bad));
+        let raw = refused_snapshot(backend, &snapshot_args(false));
+        assert!(is_error(&raw[0].2, Code::Internal));
+    }
+
+    /// A `procs` request refused by the source: exactly one error REP and no BLOCK.
+    fn refused_procs(backend: FixedBackend, args: &str) -> Vec<(u8, u32, Vec<u8>)> {
+        let mut d = Driver {
+            server: Server::new(ServerLimits::new(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        let id = d.open(Level::Operator, 1);
+        d.ready(id);
+        d.send(id, &request(3, "procs", args));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1, "a refused page sends one REP, no BLOCK");
+        d.server.finish(id);
+        raw
+    }
+
+    fn procs_source() -> ProcsRequest {
+        ProcsRequest {
+            subject_inc: 1,
+            descendants: true,
+            fields: vec![ProcField::Cmdline],
+        }
+    }
+
+    fn procs_view(id: u64, rows: u32) -> ProcScanView {
+        ProcScanView {
+            id: ProcProjectionId(id),
+            scan_id: ProcScanId(3),
+            published_mono_ns: 0,
+            row_count: rows,
+            scanned: rows,
+            total: rows,
+            complete: true,
+        }
+    }
+
+    /// A row the source reports as missing inside a scan is an internal defect: the page is
+    /// all-or-nothing, so the client gets one error REP and no BLOCK.
+    #[test]
+    fn procs_missing_row_mid_scan_is_internal_without_a_block() {
+        let source = procs_source();
+        let view = procs_view(41, 3);
+        let mut backend = FixedBackend::new();
+        backend.procs_open.insert(source, Ok(view.clone()));
+        let first = (view.id, 0);
+        let second = (view.id, 1);
+        let row = proc_row(10, 10, 1);
+        backend.procs_read.insert(first, Ok(Some(row)));
+        backend.procs_read.insert(second, Ok(None));
+        let raw = refused_procs(backend, &proc_args(None));
+        assert!(is_error(&raw[0].2, Code::Internal));
+    }
+
+    /// A view the source no longer holds is refused from the read seam, before any row of the
+    /// page is emitted.
+    #[test]
+    fn procs_lost_view_is_internal_without_a_block() {
+        let source = procs_source();
+        let view = procs_view(42, 3);
+        let mut backend = FixedBackend::new();
+        backend.procs_open.insert(source, Ok(view.clone()));
+        let first = (view.id, 0);
+        backend
+            .procs_read
+            .insert(first, Err(QuerySourceError::ViewInvalid));
+        let raw = refused_procs(backend, &proc_args(None));
+        assert!(is_error(&raw[0].2, Code::Internal));
+    }
+
+    /// The open seam keeps its own `procs` budget and `not_found`: an exhausted scan budget is
+    /// a pool refusal, an unknown subject is not found.
+    #[test]
+    fn procs_open_budget_and_not_found_are_their_own_codes() {
+        let source = procs_source();
+        let mut backend = FixedBackend::new();
+        let exhausted = Err(QuerySourceError::Budget(Pool::Procs));
+        backend.procs_open.insert(source.clone(), exhausted);
+        let raw = refused_procs(backend, &proc_args(None));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"procs\""));
+
+        let mut backend = FixedBackend::new();
+        let missing = Err(QuerySourceError::NotFound);
+        backend.procs_open.insert(source, missing);
+        let raw = refused_procs(backend, &proc_args(None));
+        assert!(is_error(&raw[0].2, Code::NotFound));
+    }
+
+    fn tier_backend() -> FixedBackend {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        backend
+    }
+
+    fn driver_with(limits: ServerLimits, backend: FixedBackend) -> Driver {
+        Driver {
+            server: Server::new(limits, backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        }
+    }
+
+    fn series_driver(backend: FixedBackend) -> Driver {
+        driver_with(query_limits(), backend)
+    }
+
+    /// One refused `series_batch` request: exactly one error REP and no BLOCK.
+    fn refuse_series(mut d: Driver, corr: u32, args: &str) -> (Driver, Vec<(u8, u32, Vec<u8>)>) {
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(corr, "series_batch", args));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(
+            raw.len(),
+            1,
+            "a refused series request answers one REP, no BLOCK"
+        );
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert!(!check_rep(frame_payload(&raw[0].2), false).expect("REP").ok);
+        d.server.finish(id);
+        (d, raw)
+    }
+
+    /// The open and view-validation seams keep their own wire codes: an unknown source answer
+    /// is `not_found`, an exhausted row budget is the `rows` pool, and a view that disagrees
+    /// with the request (order, step or width) is internal before any block is planned. No
+    /// refusal leaves a cursor or a view reference behind.
+    #[test]
+    fn series_open_refusals_are_distinct_wire_codes() {
+        let (d, raw) = refuse_series(series_driver(tier_backend()), 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::NotFound));
+        assert_clean(&d, "unknown series");
+
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        d.server
+            .backend_mut()
+            .series_open
+            .insert(series_request(), Err(QuerySourceError::Budget(Pool::Rows)));
+        let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"rows\""));
+        assert_clean(&d, "series row budget");
+
+        let mut d = series_driver(tier_backend());
+        let mut reversed = series_view();
+        reversed.subjects = vec![9, 7];
+        d.server
+            .backend_mut()
+            .series_open
+            .insert(series_request(), Ok(reversed));
+        let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Internal));
+        assert_eq!(
+            d.server.backend().released.borrow().as_slice(),
+            &[QueryViewId::Series(SeriesViewId(11))]
+        );
+        assert_clean(&d, "series unordered view");
+
+        let mut d = series_driver(tier_backend());
+        let mut wrong_step = series_view();
+        wrong_step.step_ms = 2_000;
+        d.server
+            .backend_mut()
+            .series_open
+            .insert(series_request(), Ok(wrong_step));
+        let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Internal));
+        assert_clean(&d, "series wrong step");
+
+        let mut d = series_driver(tier_backend());
+        let mut wide = series_view();
+        wide.subjects = (0..1_025u64).collect();
+        d.server
+            .backend_mut()
+            .series_open
+            .insert(series_request(), Ok(wide));
+        let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"rows\""));
+        assert_clean(&d, "series wide view");
+    }
+
+    /// An unknown cursor is refused before the source is asked, so it opens no view and
+    /// leaves no reservation: the answer is one `cursor_invalid` REP.
+    #[test]
+    fn series_unknown_cursor_opens_no_view() {
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        let (d, raw) = refuse_series(d, 3, &series_args(Some("c00000000000000ff"), 1));
+        assert!(is_error(&raw[0].2, Code::CursorInvalid));
+        assert_eq!(d.server.cursor_count(), 0);
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Series(SeriesViewId(11))),
+            0
+        );
+        assert!(d.server.backend().released.borrow().is_empty());
+        assert_clean(&d, "unknown series cursor");
+    }
+
+    /// A view with no first position is an empty page, not a refusal: the reply is one REP and
+    /// a complete END with no BLOCK, and the view is released at the end of the turn.
+    #[test]
+    fn series_empty_view_serves_an_empty_complete_page() {
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        let mut empty = series_view();
+        empty.first = None;
+        d.server
+            .backend_mut()
+            .series_open
+            .insert(series_request(), Ok(empty));
+        d.server
+            .backend_mut()
+            .series_group
+            .insert((SeriesViewId(11), SeriesPosition(0)), Ok(None));
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "series_batch", &series_args(None, 1)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 2, "an empty page is REP then END with no BLOCK");
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert_eq!(raw[1].0, FrameType::End.code());
+        assert_end_ok(&raw[1].2, 0, 0, "complete");
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Series(SeriesViewId(11))),
+            0
+        );
+        d.server.finish(id);
+        assert_clean(&d, "empty series page");
+    }
+
+    /// An empty view that still reports a group at ordinal zero is contradictory and is
+    /// refused as internal instead of being served as an empty successful page.
+    #[test]
+    fn series_empty_view_with_group_at_zero_is_refused() {
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        let mut empty = series_view();
+        empty.first = None;
+        d.server
+            .backend_mut()
+            .series_open
+            .insert(series_request(), Ok(empty));
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "series_batch", &series_args(None, 1)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1, "a contradictory view gets one error REP");
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert!(is_error(&raw[0].2, Code::Internal));
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Series(SeriesViewId(11))),
+            0
+        );
+        d.server.finish(id);
+        assert_clean(&d, "empty series view with ordinal-zero group");
+    }
+
+    /// The page planner's refusals keep their own codes: a block bound too small for one
+    /// bucket is the `block` pool, an exhausted row budget is the `rows` pool, and a group
+    /// the source no longer holds is internal *and* invalidates the pinned view.
+    #[test]
+    fn series_planner_refusals_keep_their_pool_and_leave_no_view() {
+        let mut limits = query_limits();
+        limits.probe.max_block_bytes = 1;
+        let mut d = driver_with(limits, tier_backend());
+        install_series(&mut d);
+        let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"block\""));
+        assert_clean(&d, "series block budget");
+
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        d.server.backend_mut().series_group.insert(
+            (SeriesViewId(11), SeriesPosition(0)),
+            Err(QuerySourceError::Budget(Pool::Rows)),
+        );
+        let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"rows\""));
+        assert_clean(&d, "series group rows");
+
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        d.server.backend_mut().series_group.insert(
+            (SeriesViewId(11), SeriesPosition(0)),
+            Err(QuerySourceError::ViewInvalid),
+        );
+        let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Internal));
+        assert_eq!(
+            d.server.backend().released.borrow().as_slice(),
+            &[QueryViewId::Series(SeriesViewId(11))]
+        );
+        assert_eq!(d.server.cursor_count(), 0);
+        assert_clean(&d, "series lost group");
+    }
+
+    /// A history block whose data contradicts its plan is refused after the REP, so the caller
+    /// sees a clean error END and no BLOCK; the pinned view is released exactly once.
+    #[test]
+    fn series_block_disagreeing_with_its_plan_ends_with_an_error_after_the_rep() {
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        let view = series_view();
+        d.server.backend_mut().series_read.insert(
+            (view.id, SeriesPosition(0), 1),
+            Ok(history_data(&view, 9, Aggregation::Last, &[0])),
+        );
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "series_batch", &series_args(None, 1)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 2, "REP then an error END, and no BLOCK");
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert_eq!(raw[1].0, FrameType::End.code());
+        assert!(!check_end(frame_payload(&raw[1].2)).expect("END").ok);
+        assert!(text(&raw[1].2).contains("\"code\":\"internal\""));
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Series(SeriesViewId(11))),
+            0
+        );
+        assert_eq!(
+            d.server.backend().released.borrow().as_slice(),
+            &[QueryViewId::Series(SeriesViewId(11))]
+        );
+        d.server.finish(id);
+        assert_clean(&d, "series block contradiction");
+    }
+
+    /// A fresh page that needs a continuation cursor while the table is full is refused with
+    /// the `cursors` pool and releases the view it opened.
+    #[test]
+    fn series_fresh_page_with_a_full_cursor_table_releases_its_view() {
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        fill_cursor_slots(&mut d, 0);
+        let (mut d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"cursors\""));
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Series(SeriesViewId(11))),
+            0
+        );
+        assert_eq!(
+            d.server.backend().released.borrow().as_slice(),
+            &[QueryViewId::Series(SeriesViewId(11))]
+        );
+        assert_eq!(d.server.cursor_count(), MAX_CURSOR_ENTRIES);
+        clear_cursor_slots(&mut d);
+        assert_clean(&d, "full cursor table on a fresh page");
+    }
+
+    /// One row whose reply exceeds the connection's reply bound is an internal refusal: the
+    /// page is all-or-nothing, so the probe never truncates the first row silently.
+    #[test]
+    fn procs_reply_above_the_bound_is_internal_without_a_block() {
+        let source = procs_source();
+        let view = procs_view(43, 2);
+        let mut backend = FixedBackend::new();
+        backend.procs_open.insert(source, Ok(view.clone()));
+        let mut row = proc_row(10, 10, 1);
+        row.cmdline = Some("x".repeat(300));
+        backend.procs_read.insert((view.id, 0), Ok(Some(row)));
+        let mut limits = ServerLimits::new();
+        limits.operator.max_reply_bytes = 256;
+        let mut d = driver_with(limits, backend);
+        let id = d.open(Level::Operator, 1);
+        d.ready(id);
+        d.send(
+            id,
+            &request(3, "procs", &proc_args_page(None, 1, 1, true, &["cmdline"])),
+        );
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(
+            raw.len(),
+            1,
+            "an oversized first row answers one REP, no BLOCK"
+        );
+        assert!(is_error(&raw[0].2, Code::Internal));
+        assert_eq!(d.server.view_references(QueryViewId::Procs(view.id)), 0);
+        assert_eq!(
+            d.server.backend().released.borrow().as_slice(),
+            &[QueryViewId::Procs(view.id)]
+        );
+        d.server.finish(id);
+        assert_clean(&d, "oversized procs reply");
+    }
+
+    /// A read seam that fails after the open releases the pinned view and reports internal; a
+    /// `ViewInvalid` answer would have invalidated it instead.
+    #[test]
+    fn procs_read_budget_after_open_is_internal_and_releases_the_view() {
+        let source = procs_source();
+        let view = procs_view(44, 3);
+        let mut backend = FixedBackend::new();
+        backend.procs_open.insert(source, Ok(view.clone()));
+        backend
+            .procs_read
+            .insert((view.id, 0), Err(QuerySourceError::Budget(Pool::Rows)));
+        let mut d = driver_with(ServerLimits::new(), backend);
+        let id = d.open(Level::Operator, 1);
+        d.ready(id);
+        d.send(id, &request(3, "procs", &proc_args(None)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1);
+        assert!(is_error(&raw[0].2, Code::Internal));
+        assert_eq!(d.server.view_references(QueryViewId::Procs(view.id)), 0);
+        assert_eq!(
+            d.server.backend().released.borrow().as_slice(),
+            &[QueryViewId::Procs(view.id)]
+        );
+        d.server.finish(id);
+        assert_clean(&d, "procs read budget");
+    }
+
+    /// A fresh `procs` page that needs a continuation cursor while the table is full is
+    /// refused with the `cursors` pool and releases the view it opened.
+    #[test]
+    fn procs_fresh_page_with_a_full_cursor_table_releases_its_view() {
+        let source = procs_source();
+        let view = procs_view(45, 3);
+        let mut backend = FixedBackend::new();
+        backend.procs_open.insert(source, Ok(view.clone()));
+        for index in 0..2u32 {
+            let row = proc_row(10 + index, 10, 1);
+            backend.procs_read.insert((view.id, index), Ok(Some(row)));
+        }
+        let mut d = driver_with(ServerLimits::new(), backend);
+        fill_cursor_slots(&mut d, 0);
+        let id = d.open(Level::Operator, 1);
+        d.ready(id);
+        d.send(
+            id,
+            &request(3, "procs", &proc_args_page(None, 2, 1, true, &["cmdline"])),
+        );
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(
+            raw.len(),
+            1,
+            "a full cursor table answers one REP, no BLOCK"
+        );
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"cursors\""));
+        assert_eq!(d.server.view_references(QueryViewId::Procs(view.id)), 0);
+        assert_eq!(
+            d.server.backend().released.borrow().as_slice(),
+            &[QueryViewId::Procs(view.id)]
+        );
+        assert_eq!(d.server.cursor_count(), MAX_CURSOR_ENTRIES);
+        d.server.finish(id);
+        clear_cursor_slots(&mut d);
+        assert_clean(&d, "full cursor table on a fresh procs page");
     }
 }

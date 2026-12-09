@@ -11,6 +11,7 @@ from cli_extended import assert_cli_contract, make_invoker
 
 from debian_install_v2.bootstrap import IDENTITY, build_cli, main
 from debian_install_v2.config import SUPPORTED_SCHEMA_VERSIONS
+from debian_install_v2.installer import InstallerError
 
 PROJECT = Path(__file__).resolve().parents[2]
 ENTRYPOINT = PROJECT / "debian-install-v2.py"
@@ -121,12 +122,49 @@ def test_plan_cli_resolves_a_disk_size_without_host_inspection(capsys):
     assert "Resolved plan table (GiB):" in output
     assert "  3  root" in output and "1.19" in output
     assert "  4  data" in output
-    assert "MDT_COW" in output and "iobench-raw" in output and "swap" in output
+    assert "MDT_COW" in output and "swap" in output and "iobench-raw" not in output
+
+
+def test_plan_on_a_btrfs_root_reports_the_geometry_refusal_not_a_bad_config(monkeypatch, capsys):
+    """A btrfs plan needs the live table, so the refusal IS the answer.
+
+    It must not be dressed up as "the resolved table is unavailable": that
+    would read as a broken config and prescribe the wrong repair. No invented
+    table may be printed in its place either (that was the B1 defect).
+    """
+    from cli_extended import CliFailure
+    from debian_install_v2 import bootstrap
+
+    class RefusingInstaller:
+        actions = SimpleNamespace(dry_run=True)
+
+        def show_plan(self):
+            raise InstallerError(
+                "btrfs_plan_requires_real_geometry: a btrfs root plan needs the live disk "
+                "geometry, which a dry run does not have; run the plan against the host"
+            )
+
+        def _disk_facts(self):
+            raise AssertionError("no fallback table may be invented")
+
+    monkeypatch.setattr(bootstrap, "_make_installer", lambda *_a, **_k: RefusingInstaller())
+    runtime = SimpleNamespace(
+        output=SimpleNamespace(primary=lambda *_a: None, info=lambda *_a: None, warn=lambda *_a: None),
+        json_mode=False,
+    )
+
+    with pytest.raises(CliFailure) as refusal:
+        bootstrap._plan(SimpleNamespace(disk_size=None), runtime)
+
+    assert refusal.value.exit_code == 2
+    assert "btrfs_plan_requires_real_geometry" in str(refusal.value)
+    assert "Run `plan` against the host itself" in str(refusal.value)
+    assert "Resolved plan table" not in str(refusal.value)
 
 
 def test_plan_refusal_shows_the_resolvable_gib_table(capsys):
     config = {
-        "partitioning": {"root": 5, "iobench_raw_gb": False, "data": {
+        "partitioning": {"root": 5, "data": {
             "kind": "partitions", "volumes": [
                 {"fs": "btrfs", "mount": "/srv/cow", "label": "MDT_COW"},
             ],

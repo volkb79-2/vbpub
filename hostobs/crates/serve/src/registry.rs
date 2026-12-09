@@ -546,6 +546,33 @@ mod tests {
                 }
             }
         }
+
+        fn annotate(
+            &mut self,
+            conn: crate::hub::ConnId,
+            peer: &crate::conn::Peer,
+            args: &crate::backend::AnnotateArgs,
+        ) -> Result<crate::backend::AnnotateReply, crate::backend::AnnotateRefusal> {
+            self.fixed.annotate(conn, peer, args)
+        }
+
+        fn events(
+            &mut self,
+            args: &crate::backend::EventsArgs,
+        ) -> Result<crate::backend::EventWindow, crate::backend::PageRefusal> {
+            self.fixed.events(args)
+        }
+
+        fn spans(
+            &mut self,
+            args: &crate::backend::SpansArgs,
+        ) -> Result<crate::backend::SpanWindow, crate::backend::PageRefusal> {
+            self.fixed.spans(args)
+        }
+
+        fn connection_closed(&mut self, conn: crate::hub::ConnId) {
+            self.fixed.connection_closed(conn);
+        }
     }
 
     struct OverfullBackend {
@@ -568,6 +595,33 @@ mod tests {
             _max_rows: u32,
         ) -> Result<TickData, BackendError> {
             Ok(self.tick.clone())
+        }
+
+        fn annotate(
+            &mut self,
+            conn: crate::hub::ConnId,
+            peer: &crate::conn::Peer,
+            args: &crate::backend::AnnotateArgs,
+        ) -> Result<crate::backend::AnnotateReply, crate::backend::AnnotateRefusal> {
+            self.fixed.annotate(conn, peer, args)
+        }
+
+        fn events(
+            &mut self,
+            args: &crate::backend::EventsArgs,
+        ) -> Result<crate::backend::EventWindow, crate::backend::PageRefusal> {
+            self.fixed.events(args)
+        }
+
+        fn spans(
+            &mut self,
+            args: &crate::backend::SpansArgs,
+        ) -> Result<crate::backend::SpanWindow, crate::backend::PageRefusal> {
+            self.fixed.spans(args)
+        }
+
+        fn connection_closed(&mut self, conn: crate::hub::ConnId) {
+            self.fixed.connection_closed(conn);
         }
     }
 
@@ -1213,6 +1267,104 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The two doubles answer the rest of the backend surface exactly as the fixed backend they
+    /// wrap does, so a test that reaches a non-`current` path sees the fixed answer rather than a
+    /// difference introduced by the double.
+    #[test]
+    fn registry_test_doubles_delegate_the_rest_of_the_backend() {
+        let peer = crate::conn::Peer {
+            uid: 7,
+            pid: None,
+            comm: None,
+            cgroup: None,
+        };
+        let annotation = crate::backend::AnnotateArgs {
+            kind: crate::backend::AnnotateKind::Point,
+            name: "e".to_string(),
+            key: None,
+            ctx: BTreeMap::new(),
+            outcome: None,
+            code: None,
+            attrs: BTreeMap::new(),
+            idempotency: None,
+        };
+        let events = crate::backend::EventsArgs {
+            from_real_ns: 0,
+            to_real_ns: 1,
+            names: Vec::new(),
+            limit: 1,
+            cursor: None,
+        };
+        let spans = crate::backend::SpansArgs {
+            from_real_ns: 0,
+            to_real_ns: 1,
+            names: Vec::new(),
+            ctx: BTreeMap::new(),
+            limit: 1,
+            cursor: None,
+        };
+        let mut probe = ProbeBackend::new();
+        // `set` holds one answer per selection: a repeated selection replaces it, a new one
+        // appends, and a selection it never saw is unavailable rather than stale.
+        probe.set(selection(1), Ok(data(1, &[1])));
+        probe.set(selection(1), Ok(data(2, &[2])));
+        probe.set(selection(2), Err(BackendError::Unavailable));
+        assert_eq!(
+            probe.current(&selection(1), 8).expect("tick"),
+            data(2, &[2])
+        );
+        assert_eq!(
+            probe.current(&selection(3), 8),
+            Err(BackendError::Unavailable)
+        );
+        assert_eq!(probe.calls.get(), 2);
+        let fixed_identity = probe.fixed.identity();
+        let fixed_status = probe.fixed.status();
+        assert_eq!(probe.identity(), fixed_identity);
+        assert_eq!(probe.status(), fixed_status);
+        // The empty fixed backend refuses every annotation, and both doubles answer with that
+        // same refusal instead of inventing a reply.
+        assert_eq!(
+            probe.annotate(ConnId(1), &peer, &annotation),
+            Err(crate::backend::AnnotateRefusal::Internal)
+        );
+        let fixed_events = probe.fixed.events(&events).expect("events");
+        assert_eq!(probe.events(&events).expect("events"), fixed_events);
+        let fixed_spans = probe.fixed.spans(&spans).expect("spans");
+        assert_eq!(probe.spans(&spans).expect("spans"), fixed_spans);
+        let before = probe.fixed.clone();
+        probe.connection_closed(ConnId(1));
+        probe.fixed.connection_closed(ConnId(1));
+        assert_eq!(probe.fixed, before, "connection_closed touched no answer");
+
+        let mut overfull = OverfullBackend {
+            fixed: crate::backend::FixedBackend::new(),
+            tick: data(1, &[1, 2]),
+        };
+        assert_eq!(overfull.identity(), overfull.fixed.identity());
+        assert_eq!(overfull.status(), overfull.fixed.status());
+        assert_eq!(
+            overfull.annotate(ConnId(2), &peer, &annotation),
+            Err(crate::backend::AnnotateRefusal::Internal)
+        );
+        let fixed_events = overfull.fixed.events(&events).expect("events");
+        assert_eq!(overfull.events(&events).expect("events"), fixed_events);
+        let fixed_spans = overfull.fixed.spans(&spans).expect("spans");
+        assert_eq!(overfull.spans(&spans).expect("spans"), fixed_spans);
+        assert_eq!(
+            overfull.current(&selection(1), 8).expect("tick"),
+            data(1, &[1, 2]),
+            "the overfull double answers with its rows whatever the row bound"
+        );
+        let before = overfull.fixed.clone();
+        overfull.connection_closed(ConnId(2));
+        overfull.fixed.connection_closed(ConnId(2));
+        assert_eq!(
+            overfull.fixed, before,
+            "connection_closed touched no answer"
+        );
     }
 
     fn selection_inc(selection: &Selection) -> u64 {

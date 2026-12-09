@@ -1,0 +1,46 @@
+# agctl route registry — starter example (data, never a default).
+#
+# Copy this to $CONTROLLER_HOME/routes.toml and edit:
+#
+#   install -m 0644 <this directory>/routes.sample.toml ~/controller/routes.toml
+#
+# Every route states its own `effort` (DESIGN §5.4): the loader refuses a route without it,
+# and a provider's `default_effort` is never inherited. A route whose effort differs from that
+# documented default is a use-case choice, not an error.
+#
+# `schema_version = 2` is an ARRAY OF TABLES: one `[[route]]` element per assignment, naming
+# itself with `id = "..."`. `id` and `model` are values, so a dot in either of them
+# (`gpt-6.2-sol`) splits nothing and needs no quoting.
+#
+# `harnesses` is a closed capability list, checked per (harness, api_dialect) pair at load.
+# Only `pi` is enabled in this milestone.
+schema_version = 2
+
+# The default route: the full catalog at xhigh (`max` by difficulty is chosen per run).
+[[route]]
+id = "impl-github2-luna"
+provider = "openai-codex"
+account = "github2"
+model = "gpt-6-luna"
+effort = "xhigh"
+harnesses = ["pi"]
+
+# The rare second-opinion / escalation route. It deliberately does not scale with higher
+# effort, so it states `medium` while its provider documents `xhigh`.
+[[route]]
+id = "review-sol"
+provider = "openai-codex"
+account = "github2"
+model = "gpt-6.2-sol"
+effort = "medium"
+harnesses = ["pi"]
+
+# A compatible API-key service: the key resolves from the inherited environment first, then
+# from the account's `env_file`.
+[[route]]
+id = "od-eco"
+provider = "opendesign"
+account = "volker"
+model = "deepseek-v4.1-flash-eco"
+effort = "high"
+harnesses = ["pi"]

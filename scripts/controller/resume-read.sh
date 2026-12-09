@@ -16,11 +16,18 @@ set -u
 #                        <topic>/HANDOFF.md and its update lines; handovers/vbpub-<topic>-successor.md
 #                        only when newer than STATE.md; PRIME-<topic>.md; the PROGRAM.md section 1-3
 #                        headings and the last 40 lines of section 8.
+#   vbpub-<project> | <project>
+#                        a PROJECT sub-controller (CTL-105), derived rather than listed: the
+#                        role names a state directory holding STATE.md, and PI_CTL_NAME supplies
+#                        the suffix for a managed pane (vbpub-<project> -> <project>). Same
+#                        slices as a topic, except PRIME is read from <project>/PRIME.md when
+#                        the programme directory has no PRIME-<project>.md. The STATE.md must
+#                        exist, so a mistyped role is refused (exit 2), never an empty read.
 # Settings (environment; defaults in brackets): RESUME_READ_STATE [nearest .controller-state above
 # the current directory, else the one of the checkout holding this script], RESUME_READ_REPO [the
 # checkout holding this script; where git runs], RESUME_READ_PROGRAM [PROGRAM-2026-11-24: the
 # programme directory under the state directory], RESUME_READ_CAP_<SLICE> overrides a cap below,
-# RESUME_READ_TOTAL [24000 B] the budget the caps are scaled to fit.
+# RESUME_READ_TOTAL [26500 B] the budget the caps are scaled to fit.
 # OUTPUT BUDGET: the Bash tool turns output above about 30,000 characters into a persisted file with
 # a 2 KB preview, so ONE call must stay under it. RESUME_READ_TOTAL is that budget: each cap below is
 # scaled down, proportionally and in whole bytes, when the number of slices a role prints times their
@@ -33,22 +40,27 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REPO=${RESUME_READ_REPO:-$(cd -- "$SCRIPT_DIR/../.." && pwd -P)}
 PROGRAM=${RESUME_READ_PROGRAM:-PROGRAM-2026-11-24}
 TOPICS="platform core assay hostobs edge rollback"
-TOPICS_WITH_HANDOFF="platform assay"
+# Which topics print a HANDOFF block is decided by the FILE, not by a list: a topic
+# that keeps a HANDOFF.md with a `## RESUME HERE #N` block gets it, and one without
+# keeps its MISSING header. A second hard-coded list drifted from the role derivation
+# exactly the way a role table would (a project's HANDOFF.md was silently dropped),
+# so the file itself is the authority.
 TAIL_LINES=40
 # The output budget: the Bash tool inlines output up to about 30,000 characters and persists anything
-# larger (2 KB preview), which turns the "ONE call" orientation into a second Read. 24 kB leaves room
-# for the headers and the truncation markers (measured 2026-11-24: the real main read was 22.5 kB).
-TOTAL=${RESUME_READ_TOTAL:-24000}
+# larger (2 KB preview), which turns the "ONE call" orientation into a second Read. 26.5 kB leaves room
+# for the headers and the truncation markers under that limit (measured 2026-12-05: the worst-case role,
+# platform, now sums to 26,500 B with the 15,000 B STATE cap the operator asked for).
+TOTAL=${RESUME_READ_TOTAL:-26500}
 # Caps in bytes per slice (about 4 bytes per token: the whole main read stays near 15k tokens).
 # STATE.md is the living state of a topic, so it keeps the largest share; the worst-case role
-# (platform, which also prints a HANDOFF block and update lines) sums to 23500 B, under the budget.
+# (platform, which also prints a HANDOFF block and update lines) sums to 26500 B, under the budget.
 CAP_PRIME=${RESUME_READ_CAP_PRIME:-3000}
 CAP_BLOCK=${RESUME_READ_CAP_BLOCK:-3000}
 CAP_UPDATES=${RESUME_READ_CAP_UPDATES:-1200}
 CAP_SECTION8=${RESUME_READ_CAP_SECTION8:-2500}
 CAP_DECISIONS=${RESUME_READ_CAP_DECISIONS:-4000}
 CAP_GIT=${RESUME_READ_CAP_GIT:-1500}
-CAP_STATE=${RESUME_READ_CAP_STATE:-12000}
+CAP_STATE=${RESUME_READ_CAP_STATE:-15000}
 CAP_SUCCESSOR=${RESUME_READ_CAP_SUCCESSOR:-1500}
 CAP_HEADINGS=${RESUME_READ_CAP_HEADINGS:-300}
 
@@ -66,7 +78,10 @@ fit_caps() {
   done
 }
 
-usage() { echo "usage: ${0##*/} <main|${TOPICS// /|}>" >&2; }
+usage() {
+  echo "usage: ${0##*/} <main|${TOPICS// /|}>" >&2
+  echo "or a project sub-controller: <vbpub-<project>>, derived from PI_CTL_NAME and a STATE.md in .controller-state/<project>/" >&2
+}
 
 state_dir() {
   if [[ -n ${RESUME_READ_STATE:-} ]]; then printf '%s\n' "$RESUME_READ_STATE"; return; fi
@@ -110,7 +125,11 @@ whole_file() {
 resume_block() {
   local file=$1 start end number
   if [[ ! -r $file ]]; then missing "$file" "newest RESUME HERE block"; return; fi
-  start=$(grep -n '^## RESUME HERE #[0-9]' -- "$file" | tail -1 | cut -d: -f1)
+  # The HIGHEST-numbered block, not the last one in the file: a handover that lists
+  # newest-first is as legitimate as one that appends (platform appends, a project
+  # trove may prepend), and "#N is newest" is the block's own claim. Ties (the same
+  # number twice) keep the later line, which is the old behaviour.
+  start=$(grep -nE '^## RESUME HERE #[0-9]+' -- "$file" | awk -F: '{n=$0; sub(/^[^#]*## RESUME HERE #/, "", n); sub(/[^0-9].*$/, "", n); if (n+0 >= best) { best=n+0; line=$1 } } END { print line }')
   if [[ -z $start ]]; then missing "$file" "newest RESUME HERE block (no '## RESUME HERE #N' heading)"; return; fi
   number=$(sed -n "${start}p" -- "$file" | sed -E 's/^## RESUME HERE #([0-9]+).*/\1/')
   end=$(awk -v s="$start" 'NR > s && /^## / { print NR - 1; found = 1; exit } END { if (!found) print NR }' "$file")
@@ -172,31 +191,64 @@ read_main() {
 }
 
 read_topic() {
-  local state=$1 topic=$2 successor program=$1/$PROGRAM/PROGRAM.md with_handoff=0
-  [[ " $TOPICS_WITH_HANDOFF " == *" $topic "* ]] && with_handoff=1
-  if (( with_handoff )); then
-    mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8")
-    CAP_STATE=${caps[0]} CAP_BLOCK=${caps[1]} CAP_UPDATES=${caps[2]} CAP_SUCCESSOR=${caps[3]}
-    CAP_PRIME=${caps[4]} CAP_HEADINGS=${caps[5]} CAP_SECTION8=${caps[6]}
-  else
-    mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8")
-    CAP_STATE=${caps[0]} CAP_SUCCESSOR=${caps[1]} CAP_PRIME=${caps[2]}
-    CAP_HEADINGS=${caps[3]} CAP_SECTION8=${caps[4]}
-  fi
+  local state=$1 topic=$2 successor program=$1/$PROGRAM/PROGRAM.md
+  # A topic HANDOFF.md is printed when it HAS a RESUME block; when it is absent or has
+  # none, the MISSING header is printed instead, so a reader always learns which it was.
+  # The file decides; there is no list of which topics "have a handoff".
+  # A HANDOFF slice is printed when the topic HAS a HANDOFF.md (the file decides, not a
+  # list of topic names: a project trove's handoff was silently dropped by the old
+  # hard-coded `TOPICS_WITH_HANDOFF`). A registered topic without the file keeps its
+  # historical silent behaviour; a derived PROJECT role always reports its slice, so a
+  # restarting session is told "no HANDOFF.md here" instead of silently getting nothing.
+  # Every topic slice includes the HANDOFF, printed as the newest RESUME block or as a
+  # MISSING header, so a restarting session always learns which it was. There is no list
+  # of which topics "have a handoff": the old hard-coded one silently dropped a project
+  # trove's handoff, and a list is the thing that drifted.
+  mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8")
+  CAP_STATE=${caps[0]} CAP_BLOCK=${caps[1]} CAP_UPDATES=${caps[2]} CAP_SUCCESSOR=${caps[3]}
+  CAP_PRIME=${caps[4]} CAP_HEADINGS=${caps[5]} CAP_SECTION8=${caps[6]}
   state_oversize "$state/$topic/STATE.md" "$CAP_STATE"
   whole_file "$state/$topic/STATE.md" "STATE" "$CAP_STATE"
-  if (( with_handoff )); then resume_block "$state/$topic/HANDOFF.md"; fi
+  resume_block "$state/$topic/HANDOFF.md"
   successor=$state/handovers/vbpub-$topic-successor.md
   if [[ ! -e $successor ]]; then missing "$successor" "successor handover"
   elif [[ ! -e $state/$topic/STATE.md || $successor -nt $state/$topic/STATE.md ]]; then
     whole_file "$successor" "successor handover (newer than STATE.md)" "$CAP_SUCCESSOR"
   else printf '== %s [successor handover] SKIPPED (not newer than STATE.md) ==\n' "$successor"; fi
-  whole_file "$state/$PROGRAM/PRIME-$topic.md" "PRIME" "$CAP_PRIME"
+  # PRIME lives in the programme directory for a registered topic; a project
+  # sub-controller keeps it beside its own STATE.md, so accept both rather than
+  # make a project role copy its primer into a shared directory it does not own.
+  if [[ -r $state/$PROGRAM/PRIME-$topic.md || ! -e $state/$topic/PRIME.md ]]; then
+    whole_file "$state/$PROGRAM/PRIME-$topic.md" "PRIME" "$CAP_PRIME"
+  else
+    whole_file "$state/$topic/PRIME.md" "PRIME" "$CAP_PRIME"
+  fi
   if [[ -r $program ]]; then
     grep -E '^## [123]\.' -- "$program" > "$TMP"
     emit "$program" "section 1-3 headings" "$CAP_HEADINGS"
   else missing "$program" "section 1-3 headings"; fi
   section8_tail "$program"
+}
+
+# project_role <role> <state>: a project sub-controller is a state directory with a
+# STATE.md, named by the role's suffix after the repository prefix. DERIVED from
+# what exists on disk and from PI_CTL_NAME, never a second hard-coded list: a
+# project that adds a sub-controller must not have to edit this script, and a
+# role that names a directory that does not exist must still be refused.
+project_role() {
+  local role=$1 state=$2 name=${PI_CTL_NAME:-} suffix
+  # PI_CTL_NAME is the authority inside a managed pane: vbpub-<project> -> <project>.
+  if [[ -n $name && $role == "$name" ]]; then
+    suffix=${name#vbpub-}
+    if [[ $suffix != "$name" && -d $state/$suffix && -r $state/$suffix/STATE.md ]]; then
+      printf '%s\n' "$suffix"; return 0
+    fi
+  fi
+  # Otherwise the role IS the directory name, when that directory is a real topic.
+  if [[ "$role" == "${role##*/}" && -d $state/$role && -r $state/$role/STATE.md ]]; then
+    printf '%s\n' "$role"; return 0
+  fi
+  return 1
 }
 
 role=${1:-}
@@ -205,6 +257,9 @@ if [[ $# -eq 1 ]]; then
   for topic in $TOPICS; do
     if [[ $role == "$topic" ]]; then read_topic "$(state_dir)" "$role"; exit 0; fi
   done
+  if derived=$(project_role "$role" "$(state_dir)"); then
+    PROJECT_ROLE_TOPIC=$derived read_topic "$(state_dir)" "$derived"; exit 0
+  fi
 fi
 usage
 exit 2

@@ -138,7 +138,7 @@ not_contains "$O" 'PRIME-MAIN-MARKER' 'platform does not print the main PRIME'
 not_contains "$O" 'D-BODY' 'platform does not print operator-decisions.md'
 rr core
 contains "$O" 'STATE-CORE-MARKER' 'core: STATE.md'
-not_contains "$O" 'CORE-HANDOFF-MARKER' 'core has no HANDOFF slice (only platform and assay do)'
+contains "$O" 'CORE-HANDOFF-MARKER' 'core: a HANDOFF.md with a RESUME block is printed (the file decides, not a list)'
 not_contains "$O" 'SUCCESSOR-CORE-MARKER' 'core: a successor older than STATE.md is not printed'
 contains "$O" 'vbpub-core-successor.md [successor handover] SKIPPED (not newer than STATE.md)' 'core: the skipped successor says so'
 contains "$O" 'PRIME-CORE-MARKER' 'core: PRIME-core.md'
@@ -155,6 +155,61 @@ rr edge
 contains "$O" 'SUCCESSOR-EDGE-MARKER' 'edge: a successor with no STATE.md is printed'
 contains "$O" "edge/STATE.md [STATE] MISSING ==" 'edge: the missing STATE.md is named'
 rm -f -- "$STATE/handovers/vbpub-edge-successor.md"
+
+# --- 2b. a PROJECT sub-controller role (CTL-105) -----------------------------------------------
+# Derived, not enumerated: the role names a state directory with a STATE.md, and a
+# managed pane's PI_CTL_NAME (vbpub-<project>) supplies the suffix. A project keeps
+# its PRIME beside its own STATE.md instead of copying it into the programme dir.
+mkdir -p "$STATE/agctl"
+printf 'STATE-PROJECT-MARKER\n' > "$STATE/agctl/STATE.md"
+printf 'PRIME-PROJECT-MARKER\n' > "$STATE/agctl/PRIME.md"
+# (a) PI_CTL_NAME derives the role
+rr vbpub-agctl PI_CTL_NAME=vbpub-agctl
+[[ $RC == 0 ]] || fail "project role vbpub-agctl exited $RC, not 0"
+contains "$O" 'STATE-PROJECT-MARKER' 'project role: its STATE.md is printed'
+contains "$O" 'PRIME-PROJECT-MARKER' 'project role: a PRIME beside the STATE.md is printed'
+contains "$O" 'S8-LINE-60' 'project role: the rest of the read still happens'
+# (b) the bare directory name works without PI_CTL_NAME
+rr agctl
+[[ $RC == 0 ]] || fail "project role agctl (no PI_CTL_NAME) exited $RC, not 0"
+contains "$O" 'STATE-PROJECT-MARKER' 'project role: the directory name resolves without PI_CTL_NAME'
+# (c) a role naming a directory with NO STATE.md is still refused: the derivation
+#     requires real state, so it cannot turn a typo into a silent empty read
+mkdir -p "$STATE/nostate"
+rr nostate
+[[ $RC == 2 ]] || fail "a directory without STATE.md exited $RC, not 2"
+contains "$ROOT/err" 'usage:' 'a directory without STATE.md prints the usage'
+# (d) PI_CTL_NAME that does not match the requested role is not consulted
+rr other PI_CTL_NAME=vbpub-agctl
+[[ $RC == 2 ]] || fail "a mismatched PI_CTL_NAME exited $RC, not 2"
+# (e) THE guard: PI_CTL_NAME matching, but the derived directory has no STATE.md.
+#     Without this the suffix alone would satisfy the derivation and a managed pane
+#     naming a project with no state would get a silent EMPTY read (exit 0) instead
+#     of a refusal -- the fail-open shape this estate treats as a hazard.
+rr vbpub-nostate PI_CTL_NAME=vbpub-nostate
+[[ $RC == 2 ]] || fail "PI_CTL_NAME deriving a directory without STATE.md exited $RC, not 2"
+contains "$ROOT/err" 'usage:' 'a derived role without STATE.md prints the usage'
+mkdir -p "$STATE/nostate"
+rm -rf -- "$STATE/agctl" "$STATE/nostate"
+
+# --- 2c. a NEWEST-FIRST handover (the highest #N wins, not the last line) -------------------------
+# platform appends (oldest first); a project trove may prepend. "#N is newest" is the
+# block's own claim, so the read must follow the number, not the line order.
+mkdir -p "$STATE/revorder"
+printf 'STATE-REVORDER-MARKER\n' > "$STATE/revorder/STATE.md"
+cat > "$STATE/revorder/HANDOFF.md" <<'MD'
+## RESUME HERE #7 (newest, listed FIRST)
+REV-NEWEST-BLOCK
+(#7 12:00Z) REV-NEWEST-UPDATE
+## RESUME HERE #6 (older, listed after)
+REV-OLDER-BLOCK
+MD
+rr revorder PI_CTL_NAME=vbpub-revorder
+[[ $RC == 0 ]] || fail "newest-first project role exited $RC, not 0"
+contains "$O" 'newest RESUME HERE #7 block' 'a newest-first handover: the highest number is called newest'
+contains "$O" 'REV-NEWEST-BLOCK' 'a newest-first handover: the NEWEST block is printed'
+not_contains "$O" 'REV-OLDER-BLOCK' 'a newest-first handover: the older block is not printed'
+rm -rf -- "$STATE/revorder"
 
 # --- 3. missing everything --------------------------------------------------------------------------
 EMPTY=$ROOT/empty-state
@@ -199,13 +254,16 @@ for role in '' bogus Main platform/../core ../x 'platform core' 'core assay'; do
   rc=$?
   [[ $rc == 2 ]] || fail "role '$role' exited $rc, not 2"
   [[ ! -s $O ]] || fail "role '$role' printed on stdout"
-  contains "$ROOT/err" 'usage: resume-read.sh <main|platform|core|assay|hostobs|edge|rollback>' "role '$role' prints the usage"
+  # NOT the full program name: the script prints ${0##*/}, so a mutant copy is named
+  # differently and would fail this assertion whatever it mutated -- killing it for a
+  # reason unrelated to its guarantee. Assert the role list, which is the behaviour.
+  contains "$ROOT/err" '<main|platform|core|assay|hostobs|edge|rollback>' "role '$role' prints the usage"
 done
 [[ $(tree_sum) == "$before" ]] || fail 'resume-read.sh changed a file of the state or the repository'
 ! grep -qE '\b(curl|wget|ssh|nc|git +(fetch|pull|push))\b' "$SCRIPT" || fail 'resume-read.sh must stay offline'
 
 # --- 6. the output budget (M3): the Bash tool persists anything above about 30,000 characters, so the
-# default caps of every role must sum within RESUME_READ_TOTAL (24000 B) and a real read must stay
+# default caps of every role must sum within RESUME_READ_TOTAL (26500 B) and a real read must stay
 # under it. The numbers are read from the script's own defaults, not from a copy here.
 defaults() { # defaults <SLICE>...: the DEFAULT of each cap, parsed from the script's own text
   # (sourcing the script would run a read, and a copy of the numbers here would drift silently)
@@ -220,7 +278,7 @@ caps_plain="$(defaults CAP_STATE CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTIO
 TOTAL=$(defaults TOTAL)
 [[ $TOTAL =~ ^[0-9]+$ ]] || fail "RESUME_READ_TOTAL is not a number: $TOTAL"
 (( TOTAL > 0 )) || fail "RESUME_READ_TOTAL is not positive: $TOTAL"
-(( TOTAL < 26000 )) || fail "the output budget must stay under the 30,000-character inline limit: $TOTAL"
+(( TOTAL <= 27000 )) || fail "the output budget must stay under the 30,000-character inline limit: $TOTAL"
 # (the three role shapes: main, the widest topic, and the plain topic without a HANDOFF slice)
 budget_check() { # budget_check <role> <caps>
   local total

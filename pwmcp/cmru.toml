@@ -88,8 +88,46 @@ commands = [
 
 [versions.targets."oci.playwright"]
 mode = "single"
-constraint = ">=1.62.0,<2.0.0"
+# `<2.0.0-0` is the prerelease-excluding spelling. This target is currently SAFE
+# either way: the `-noble` literal sits AFTER the `{version}` group, so a Docker
+# Hub variant tag cannot match the template at all. Spelled `-0` anyway so the
+# exemption is a property of this template, not of the constraint.
+constraint = ">=1.62.0,<2.0.0-0"
 
 [versions.targets."oci.playwright".oci]
 image = "mcr.microsoft.com/playwright"
 tag = "v{version}-noble"
+
+[versions.targets."oci.playwright".resolved]
+version = "1.65.1"
+resolved_at = "2026-12-05T07:35:40Z"
+age_cutoff = "2026-11-21T07:35:40Z"
+age_window_days = 14
+
+[versions.targets."oci.playwright".resolved.sources.oci]
+version = "1.65.1"
+released_at = "2026-11-13T22:40:52Z"
+age_source = "oci-image-created-fallback"
+tag = "v1.65.1-noble"
+
+[versions.targets."oci.debian.bookworm"]
+mode = "single"
+constraint = "*"
+
+[versions.targets."oci.debian.bookworm".oci]
+image = "docker.io/library/debian"
+tag = "bookworm-20261104-slim"
+selection = "rolling"
+
+[versions.targets."oci.debian.bookworm".resolved]
+version = "bookworm-20261104-slim"
+resolved_at = "2026-12-05T07:35:40Z"
+age_cutoff = "2026-11-21T07:35:40Z"
+age_window_days = 14
+
+[versions.targets."oci.debian.bookworm".resolved.sources.oci]
+version = "bookworm-20261104-slim"
+released_at = "2026-11-04T21:23:39Z"
+age_source = "oci-image-created-fallback"
+tag = "bookworm-20261104-slim"
+digest = "sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc"

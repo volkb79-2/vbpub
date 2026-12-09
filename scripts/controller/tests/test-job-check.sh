@@ -157,6 +157,15 @@ contains "$ROOT/pi-tool-call-check.out" 'TOOL-CALL-NO-TEXT (final assistant mess
 if grep -qF 'EMPTY-RUN' "$ROOT/pi-tool-call-check.out"; then
   fail 'a tool-call-no-text run was reported as an empty run'
 fi
+# A stream that reads as finished: only the marker says the guard ended the run.
+cp "$SCRIPT_DIR/fixtures/pi-success.jsonl" "$HOME_ROOT/runs/pi-ctx-blocked.jsonl"
+printf 'EXIT=0 OUTCOME=CONTEXT-BLOCKED\n' > "$HOME_ROOT/runs/pi-ctx-blocked.done"
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" pi-ctx-blocked "$REPO" deepseek-pi-volker > "$ROOT/pi-ctx-blocked-check.out" 2>&1; then
+  fail 'a run the context guard ended was accepted as a finished job'
+fi
+contains "$ROOT/pi-ctx-blocked-check.out" 'CONTEXT-BLOCKED (the context guard ended the run' \
+  'job-check names the context-blocked class'
 cp "$SCRIPT_DIR/fixtures/pi-402.jsonl" "$HOME_ROOT/runs/pi-402.jsonl"
 printf 'EXIT=0 OUTCOME=USAGE-LIMIT\n' > "$HOME_ROOT/runs/pi-402.done"
 if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
@@ -177,6 +186,46 @@ contains "$ROOT/pi-402-unknown-check.out" 'USAGE-LIMIT (reset unknown)' 'job-che
 if grep -qF 'EMPTY-RUN' "$ROOT/pi-402-unknown-check.out" || grep -qF 'PI-ERROR' "$ROOT/pi-402-unknown-check.out"; then
   fail 'unknown-reset 402 was obscured by generic error classification'
 fi
+# pi-review.sh APPENDS REVIEW-MODIFIED-TREE after pi-impl.sh's own marker, and a
+# reviewer COMMIT leaves a clean tree plus a present report, so line 1 reads
+# `EXIT=0 OUTCOME=SUCCESS`. The flag must still make the run red, or a tampered
+# review shows as green to every controller that reads job-check.
+cp "$SCRIPT_DIR/fixtures/pi-success.jsonl" "$HOME_ROOT/runs/pi-review-flag.jsonl"
+printf 'EXIT=0 OUTCOME=SUCCESS\nREVIEW-MODIFIED-TREE\n' > "$HOME_ROOT/runs/pi-review-flag.done"
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" pi-review-flag "$REPO" deepseek-pi-volker > "$ROOT/pi-review-flag.out" 2>&1; then
+  fail 'a REVIEW-MODIFIED-TREE run was accepted as a successful job'
+fi
+contains "$ROOT/pi-review-flag.out" 'REVIEW-MODIFIED-TREE: the review did not complete cleanly' \
+  'job-check names the modified-tree flag as the reason the run is red'
+contains "$ROOT/pi-review-flag.out" 'done: EXIT=0 OUTCOME=SUCCESS' 'the pi-impl line is still printed beside the flag'
+if grep -qF 'JOB-CHECK: green' "$ROOT/pi-review-flag.out"; then fail 'a flagged review printed JOB-CHECK: green'; fi
+# The same marker without the flag stays green, so the reader reports the flag
+# rather than turning every review red.
+printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$HOME_ROOT/runs/pi-review-clean.done"
+cp "$SCRIPT_DIR/fixtures/pi-success.jsonl" "$HOME_ROOT/runs/pi-review-clean.jsonl"
+if ! CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" pi-review-clean "$REPO" deepseek-pi-volker > "$ROOT/pi-review-clean.out" 2>&1; then
+  cat "$ROOT/pi-review-clean.out" >&2
+  fail 'an unflagged review with a clean tree was rejected'
+fi
+contains "$ROOT/pi-review-clean.out" 'JOB-CHECK: green' 'an unflagged review still reads green'
+if grep -qF 'REVIEW-MODIFIED-TREE' "$ROOT/pi-review-clean.out"; then
+  fail 'an unflagged review was reported as a modified tree'
+fi
+# The other two review verdicts are read the same way: a budget stop and a
+# settled run that produced no review text can BOTH stand beside `EXIT=0`.
+for verdict in REVIEW-BUDGET REVIEW-NO-REPORT REVIEW-NOT-SETTLED; do
+  cp "$SCRIPT_DIR/fixtures/pi-success.jsonl" "$HOME_ROOT/runs/pi-review-verdict.jsonl"
+  printf 'EXIT=0 OUTCOME=SUCCESS\n%s\n' "$verdict" > "$HOME_ROOT/runs/pi-review-verdict.done"
+  if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+    "$SRC" pi-review-verdict "$REPO" deepseek-pi-volker > "$ROOT/pi-review-verdict.out" 2>&1; then
+    fail "a $verdict run was accepted as a successful job"
+  fi
+  contains "$ROOT/pi-review-verdict.out" "$verdict: the review did not complete cleanly" \
+    "job-check names $verdict as the reason the run is red"
+done
+rm -f -- "$HOME_ROOT/runs/pi-review-flag."* "$HOME_ROOT/runs/pi-review-clean."* "$HOME_ROOT/runs/pi-review-verdict."*
 git -C "$REPO" switch -qc sol-task "$BASE"
 printf 'sol review fix\n' > "$REPO/sol.txt"
 git -C "$REPO" add sol.txt
@@ -555,6 +604,16 @@ CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO \
   "$SRC" live-owner "$REPO" luna > "$ROOT/live-owner.out" 2>&1 \
   || { cat "$ROOT/live-owner.out" >&2; fail 'a live owner was reported as dead'; }
 contains "$ROOT/live-owner.out" "owner record: pid $$ alive" 'a live owner is named as the run owner'
+
+# A pi PID namespace cannot signal a PID from the outer namespace, even though
+# the shared procfs still exposes its /proc entry. Procfs presence therefore
+# keeps this owner live when kill -0 cannot reach it.
+printf 'kill() { return 1; }\n' > "$ROOT/kill-hidden.sh"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO BASH_ENV="$ROOT/kill-hidden.sh" \
+  "$SRC" live-owner "$REPO" luna > "$ROOT/live-owner-proc.out" 2>&1 \
+  || { cat "$ROOT/live-owner-proc.out" >&2; fail 'an owner visible in procfs was reported dead when kill -0 could not reach it'; }
+contains "$ROOT/live-owner-proc.out" 'RUNNING (no .done)' \
+  'procfs presence keeps an owner live when kill -0 cannot reach the outer pid'
 
 printf '{"type":"item.completed","item":{"type":"agent_message","text":"working"}}\n' \
   > "$HOME_ROOT/runs/dead-owner.jsonl"

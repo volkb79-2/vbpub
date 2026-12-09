@@ -3207,7 +3207,25 @@
       "shape": {
         "argument_id": "argument:route:entrypoint:cmru/release/target"
       },
-      "signature": "sha256:6a5564a2ef7058f5889aeec0e94ecb18ba5ae14aac2ee8576fb59e6920805e22"
+      "signature": "sha256:a390b878679a17ee50042007b4e864cc3143647afcc1ce6735250e4e1a1c4831"
+    },
+    {
+      "id": "case:route:entrypoint:cmru/release/constraint-conflict/1",
+      "kind": "constraint-conflict",
+      "members": [
+        "option:route:entrypoint:cmru/release/--resolve-versions",
+        "option:route:entrypoint:cmru/release/--resume"
+      ],
+      "route_id": "route:entrypoint:cmru/release",
+      "shape": {
+        "kind": "conflicts",
+        "options": [
+          "--resolve-versions",
+          "--resume"
+        ],
+        "reason": "a resumed release cannot change its committed version inputs"
+      },
+      "signature": "sha256:4430acf693b7feb67560bfe3419a3c981900916aa92bf50399de8dba1bfe48a7"
     },
     {
       "id": "case:route:entrypoint:cmru/release/exclusive-conflict/version-override/option:route:entrypoint:cmru/release/--major/option:route:entrypoint:cmru/release/--minor",
@@ -3224,7 +3242,7 @@
           "option:route:entrypoint:cmru/release/--minor"
         ]
       },
-      "signature": "sha256:ab5f88d4eba151a06a49fee3fc5038706ff1b5da186d707234ca52a496951e94"
+      "signature": "sha256:3e3099be3183f1f87c19a701a4d588a594e5bf41815abacd79609ed19968de2e"
     },
     {
       "id": "case:route:entrypoint:cmru/release/exclusive-conflict/version-override/option:route:entrypoint:cmru/release/--major/option:route:entrypoint:cmru/release/--set-version",
@@ -3241,7 +3259,7 @@
           "option:route:entrypoint:cmru/release/--set-version"
         ]
       },
-      "signature": "sha256:ed56edc63c3d6457b4d28ccb6be8485b4ac0baa540ef0af67714044641632b23"
+      "signature": "sha256:c68871f17039defc584119a94a714e58950aa2bbd5b8c04533579dff3289b1a2"
     },
     {
       "id": "case:route:entrypoint:cmru/release/exclusive-conflict/version-override/option:route:entrypoint:cmru/release/--minor/option:route:entrypoint:cmru/release/--set-version",
@@ -3258,7 +3276,7 @@
           "option:route:entrypoint:cmru/release/--set-version"
         ]
       },
-      "signature": "sha256:08a4ef1a7cbad7f9cb0e856ae9b4d09d6ad5f173301c52ff9091eceff2499d12"
+      "signature": "sha256:1730f36c09aa0a87c66c9585a83794769f71dfdac7a0d29047332d7587c4d0e8"
     },
     {
       "id": "case:route:entrypoint:cmru/release/exclusive-member/version-override/option:route:entrypoint:cmru/release/--major",
@@ -3272,7 +3290,7 @@
         "required": false,
         "selected_option": "option:route:entrypoint:cmru/release/--major"
       },
-      "signature": "sha256:897a6d9612d79462bfb31f530f61901fcd9326f71a8479fd418a2ba0722512df"
+      "signature": "sha256:8fefba974904df300b4fd5c3ac3bcab5c9aa6d06ddd770756cdba2293d228200"
     },
     {
       "id": "case:route:entrypoint:cmru/release/exclusive-member/version-override/option:route:entrypoint:cmru/release/--minor",
@@ -3286,7 +3304,7 @@
         "required": false,
         "selected_option": "option:route:entrypoint:cmru/release/--minor"
       },
-      "signature": "sha256:4fb695b42eabc757593a5ff1475410402f2c98cca592cd961c5d5b4883fe432b"
+      "signature": "sha256:df9316a134e9113610e64865babbb9b76aa1d7c9056dc3cc86643c86a7e47057"
     },
     {
       "id": "case:route:entrypoint:cmru/release/exclusive-member/version-override/option:route:entrypoint:cmru/release/--set-version",
@@ -3300,7 +3318,7 @@
         "required": false,
         "selected_option": "option:route:entrypoint:cmru/release/--set-version"
       },
-      "signature": "sha256:3493f4518d267891cdb427cd8e0e326db6b0ead20eba0d96f9e4979915af7347"
+      "signature": "sha256:57ae9d04008bda6e621e477727f7290c46f7c532fea6aa8d0ebcfdfd64d76f62"
     },
     {
       "id": "case:route:entrypoint:cmru/release/minimum",
@@ -3309,6 +3327,8 @@
         "option:route:entrypoint:cmru/release/--log-prefix-time-short",
         "option:route:entrypoint:cmru/release/--minor",
         "option:route:entrypoint:cmru/release/--major",
+        "option:route:entrypoint:cmru/release/--resolve-versions",
+        "option:route:entrypoint:cmru/release/--allow-dev-versions",
         "option:route:entrypoint:cmru/release/--no-build",
         "option:route:entrypoint:cmru/release/--from-worktree",
         "option:route:entrypoint:cmru/release/--allow-uncommitted",
@@ -3323,6 +3343,8 @@
           "option:route:entrypoint:cmru/release/--log-prefix-time-short",
           "option:route:entrypoint:cmru/release/--minor",
           "option:route:entrypoint:cmru/release/--major",
+          "option:route:entrypoint:cmru/release/--resolve-versions",
+          "option:route:entrypoint:cmru/release/--allow-dev-versions",
           "option:route:entrypoint:cmru/release/--no-build",
           "option:route:entrypoint:cmru/release/--from-worktree",
           "option:route:entrypoint:cmru/release/--allow-uncommitted",
@@ -3336,7 +3358,7 @@
         "required_exclusive_groups": {},
         "required_options": []
       },
-      "signature": "sha256:54f16141b6e58ff69c89bcb56c705f54a01460354c366dc9df84b8a8dffc3b35"
+      "signature": "sha256:7e9fcc507321fde34557c6849167d0d935251343850f39d6542605b494ed8d72"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-choice/option:route:entrypoint:cmru/release/--discard/6f1976ed2d",
@@ -3349,7 +3371,7 @@
         "choice": "artifacts",
         "option_id": "option:route:entrypoint:cmru/release/--discard"
       },
-      "signature": "sha256:6f9dd281e0209171dc8b5d3e5efec93855d4aad133b2e296187897ec4bf250cf"
+      "signature": "sha256:151d7d0c27a2f36afd37b3138bdce4aa9ed1d956c6aafbb62100ef1b48e2f525"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-choice/option:route:entrypoint:cmru/release/--discard/a05264829b",
@@ -3362,7 +3384,7 @@
         "choice": "logs",
         "option_id": "option:route:entrypoint:cmru/release/--discard"
       },
-      "signature": "sha256:c836c28ef77129058751640ae07145680b1dd0b36082db17a66e0e4f1c379a59"
+      "signature": "sha256:f48c00016f8df2f6e9c6d4091e0c0559572bacdbae82cb286a32b48dcc4d5c30"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-choice/option:route:entrypoint:cmru/release/--discard/edecec53ab",
@@ -3375,7 +3397,7 @@
         "choice": "evidence",
         "option_id": "option:route:entrypoint:cmru/release/--discard"
       },
-      "signature": "sha256:8db91c1f2c6a6abfc85ac186a644aa3cc52a8c90b82b70e43fb264136731b0bf"
+      "signature": "sha256:f3c97ebf5990b7fe4291580f8f336294503d7e4ce8f3901c62390da9b1dc6ff8"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--ahead-check-ref/--ahead-check-ref",
@@ -3388,7 +3410,20 @@
         "option_id": "option:route:entrypoint:cmru/release/--ahead-check-ref",
         "spelling": "--ahead-check-ref"
       },
-      "signature": "sha256:cf310a72b2ac9fae4af3364da81ee8ec74de6f85064ceb7d9055518067b86f41"
+      "signature": "sha256:77755f0fcd493499ea5c5ca78dd665b4d47aefbfaeb69b58394740693becc57e"
+    },
+    {
+      "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--allow-dev-versions/--allow-dev-versions",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:cmru/release/--allow-dev-versions"
+      ],
+      "route_id": "route:entrypoint:cmru/release",
+      "shape": {
+        "option_id": "option:route:entrypoint:cmru/release/--allow-dev-versions",
+        "spelling": "--allow-dev-versions"
+      },
+      "signature": "sha256:2cf3e6304df3300d758639f967bb6e285ea81cc7b310ef53b001942de2c29c5c"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--allow-stale-tool-deps/--allow-stale-tool-deps",
@@ -3401,7 +3436,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--allow-stale-tool-deps",
         "spelling": "--allow-stale-tool-deps"
       },
-      "signature": "sha256:414e66c2fd82f903c4d76c23f77f4d505b34be61477d331ebb4577fbafc732c9"
+      "signature": "sha256:67282a890f0921896fb4bc6e880bbf08fab176423b243a4e89d91ddc0ec4327d"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--allow-tag-ahead-of-head/--allow-tag-ahead-of-head",
@@ -3414,7 +3449,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--allow-tag-ahead-of-head",
         "spelling": "--allow-tag-ahead-of-head"
       },
-      "signature": "sha256:5592de5bb09d40ff52f9fe1a80bacba1b7ad61990dc3989d757bb2e5dc5f0197"
+      "signature": "sha256:88438c5d423dddd47583b9a6efdc1d7923a4ddc46c4e023290b524ac1fb87a77"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--allow-uncommitted/--allow-uncommitted",
@@ -3427,7 +3462,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--allow-uncommitted",
         "spelling": "--allow-uncommitted"
       },
-      "signature": "sha256:c3141657368f0a720dc404cae42dc6f09652e6611fb019a21216afcda44ad30e"
+      "signature": "sha256:87095192887d59c2e90602af704475199cb17fb8949dc1b08f930f4659368ee2"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--config/--config",
@@ -3440,7 +3475,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--config",
         "spelling": "--config"
       },
-      "signature": "sha256:44e6379b5ab7a556eecbf6ecbbb39609e07b14dcb2a3e05087087a6521cd3c86"
+      "signature": "sha256:1f8a897552dd050afa26763ed1104679a4991d83a30425f097ca081c6b024f1a"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--debug-raw/--debug-raw",
@@ -3453,7 +3488,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--debug-raw",
         "spelling": "--debug-raw"
       },
-      "signature": "sha256:ea2ef03d5e01c7cd68777b68e452c07e7f468464444287fdf36fc88cd519ba53"
+      "signature": "sha256:62f00805a3b3a78a06fd3a85a8c2e4ed93c0bf34c9e43983cade8b37f5834cab"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--discard/--discard",
@@ -3466,7 +3501,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--discard",
         "spelling": "--discard"
       },
-      "signature": "sha256:df697d9205b220a02859314f6ffd2a6c3b607bfa11ad73e7d36a26d8121820dd"
+      "signature": "sha256:3c6a9099fc1c1617cd4d68ffedfa88e98a1cdb7991c17a94702d12f34dc9dd82"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--dry-run/--dry-run",
@@ -3479,7 +3514,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--dry-run",
         "spelling": "--dry-run"
       },
-      "signature": "sha256:744d23a236fa5c8077b43feb90608b2f4398893b53d4ff82c26974f1d15b3211"
+      "signature": "sha256:dc34721b4da7eb6b98e7f189ad999a198e32ba072ce3ed9c1db19f30d400fd00"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--from-worktree/--from-worktree",
@@ -3492,7 +3527,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--from-worktree",
         "spelling": "--from-worktree"
       },
-      "signature": "sha256:2df5379436e091627593dfcf5605a0d8907007aadce9afa2db0a4f7589273544"
+      "signature": "sha256:9ba28a85405f1a798f31cfe33415875426c6599a5ee8b92746f2a8768ada7bf2"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--log-append/--log-append",
@@ -3505,7 +3540,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--log-append",
         "spelling": "--log-append"
       },
-      "signature": "sha256:62820b60bc3d7b8b47cb53819127cb7cdf5c3a877123fa269c4b8e3c22641d14"
+      "signature": "sha256:ff9c2f7a3bf245037297000a7e8f46064818b0a95c79b658353dbae9ea8a9815"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--log-prefix-time-short/--log-prefix-time-short",
@@ -3518,7 +3553,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--log-prefix-time-short",
         "spelling": "--log-prefix-time-short"
       },
-      "signature": "sha256:83239b2365aba79e4a859510997d41fe2ae622a45190043ef8e5db08a20dec68"
+      "signature": "sha256:5bcb08ea2e0fb6e3244de74cb9dee1a2dafc9ae37554ec340c60b0e03b583168"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--major/--major",
@@ -3531,7 +3566,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--major",
         "spelling": "--major"
       },
-      "signature": "sha256:2ae6c67828f3a4f8610f61e130198777e45070823d1ad9c35db2e0594ae54447"
+      "signature": "sha256:40b00a0cfab802c328ccef933f8acb3a6679e64e94955fdce8cbfd27ed88995c"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--minor/--minor",
@@ -3544,7 +3579,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--minor",
         "spelling": "--minor"
       },
-      "signature": "sha256:832fd0cf4b4912334d3f6ab6479553eeef1a28711ad43e80091fcd7f52120455"
+      "signature": "sha256:a27593abc6250016df3d67e46e236b7dd416129535a9e696b83938af9ad26215"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--no-build/--no-build",
@@ -3557,7 +3592,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--no-build",
         "spelling": "--no-build"
       },
-      "signature": "sha256:7c90b5cb0f181cd60ad965981972f57e77905bd92d6da2329e015eb9f9648e89"
+      "signature": "sha256:28d12ba82916503d808ef7aecf32dd2aaa5797166ba32eab9148ca2d6444e9c7"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--ref/--ref",
@@ -3570,7 +3605,20 @@
         "option_id": "option:route:entrypoint:cmru/release/--ref",
         "spelling": "--ref"
       },
-      "signature": "sha256:18303c0a04561ec632136292450c41aa4cf2c6cc8c48e06dfc13ee9ff97b478f"
+      "signature": "sha256:ea024a01d038aedc2e1e2cc09b362874dc54e673daf398716e4cc2e80634fee0"
+    },
+    {
+      "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--resolve-versions/--resolve-versions",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:cmru/release/--resolve-versions"
+      ],
+      "route_id": "route:entrypoint:cmru/release",
+      "shape": {
+        "option_id": "option:route:entrypoint:cmru/release/--resolve-versions",
+        "spelling": "--resolve-versions"
+      },
+      "signature": "sha256:675cceafa037dd9fac22c8a38db816acde97d4a211528050048bd0c2533b8f8a"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--resume/--resume",
@@ -3583,7 +3631,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--resume",
         "spelling": "--resume"
       },
-      "signature": "sha256:da99e87e89f9016490b56bc7592d67b7c0f5c8b988a093cd3982c4409078913f"
+      "signature": "sha256:5bb748ce7cb601c15530d005dfd59a2dec94fce848daa57a0dba5a8ec4b9064a"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--secret-file/--secret-file",
@@ -3596,7 +3644,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--secret-file",
         "spelling": "--secret-file"
       },
-      "signature": "sha256:2503c0ec2e0019b1f6261c95f62da31e8ab2b243987521c28a2ccbea8e5b1ed3"
+      "signature": "sha256:7aeba9e02417f36227cf35596c0785b53238ea0226a8bc55154480ee1cba666d"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--set-version/--set-version",
@@ -3609,7 +3657,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--set-version",
         "spelling": "--set-version"
       },
-      "signature": "sha256:129a529d73ba57de1f6492af11aa40a6dad8ac911b2976fc6658454b6752478e"
+      "signature": "sha256:c17f23188d6834acc2eec4ddc292e919e305c8cda5a6dd3cff5e4ce7c99083ec"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--show-run-details/--show-run-details",
@@ -3622,7 +3670,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--show-run-details",
         "spelling": "--show-run-details"
       },
-      "signature": "sha256:59f6a7c414c5156d71618600a89887d48ab97390ab4c21eef6a49c5b03cd13a2"
+      "signature": "sha256:fde09fce12699c3499f9f99785186c39f1a832be8f47fdf5d982074cb27bc1d7"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--skip-gates/--skip-gates",
@@ -3635,7 +3683,7 @@
         "option_id": "option:route:entrypoint:cmru/release/--skip-gates",
         "spelling": "--skip-gates"
       },
-      "signature": "sha256:c586c26472759583e8108c3b6045646ba20a4d27d2d37abc65864adf266c6a5f"
+      "signature": "sha256:bb44a10563102d587acb53a80c3f67a73eabe91dd0c8671d2c0d42d589a59eda"
     },
     {
       "id": "case:route:entrypoint:cmru/resolve/argument-shape/argument:route:entrypoint:cmru/resolve/target",
@@ -5536,168 +5584,168 @@
       "signature": "sha256:4d8373d2caea94d7bf0fe0f680d2117ad31d71de703e9bb32eef185e499b4c07"
     },
     {
-      "id": "case:route:entrypoint:cmru/versions/check/argument-shape/argument:route:entrypoint:cmru/versions/check/target",
+      "id": "case:route:entrypoint:cmru/versions/adopt/argument-shape/argument:route:entrypoint:cmru/versions/adopt/target",
       "kind": "argument-shape",
       "members": [
-        "argument:route:entrypoint:cmru/versions/check/target"
+        "argument:route:entrypoint:cmru/versions/adopt/target"
       ],
-      "route_id": "route:entrypoint:cmru/versions/check",
+      "route_id": "route:entrypoint:cmru/versions/adopt",
       "shape": {
-        "argument_id": "argument:route:entrypoint:cmru/versions/check/target"
+        "argument_id": "argument:route:entrypoint:cmru/versions/adopt/target"
       },
-      "signature": "sha256:a26f1787cbe214df745ef2d4049a7c828a35b53b7182a45d8ebf798a3d1d57ce"
+      "signature": "sha256:4e956798ae195616ee4488089f0a628c0f44b72d68a609a7d115bd055e558e29"
     },
     {
-      "id": "case:route:entrypoint:cmru/versions/check/minimum",
+      "id": "case:route:entrypoint:cmru/versions/adopt/minimum",
       "kind": "minimum",
       "members": [
-        "option:route:entrypoint:cmru/versions/check/--log-prefix-time-short"
+        "option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short"
       ],
-      "route_id": "route:entrypoint:cmru/versions/check",
+      "route_id": "route:entrypoint:cmru/versions/adopt",
       "shape": {
         "defaulted_options": [
-          "option:route:entrypoint:cmru/versions/check/--log-prefix-time-short"
+          "option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short"
         ],
         "required_argument_values": {},
         "required_arguments": [],
         "required_exclusive_groups": {},
         "required_options": []
       },
-      "signature": "sha256:9dd473f15bb09dfd7d6ce94e822700fd04103539acf871fad1392bb723a1686e"
+      "signature": "sha256:9dbb7f505ce67f288d489667c370f271592e215e3b2375d6efe3386809e0cf6f"
     },
     {
-      "id": "case:route:entrypoint:cmru/versions/check/option-spelling/option:route:entrypoint:cmru/versions/check/--config/--config",
+      "id": "case:route:entrypoint:cmru/versions/adopt/option-spelling/option:route:entrypoint:cmru/versions/adopt/--config/--config",
       "kind": "option-spelling",
       "members": [
-        "option:route:entrypoint:cmru/versions/check/--config"
+        "option:route:entrypoint:cmru/versions/adopt/--config"
       ],
-      "route_id": "route:entrypoint:cmru/versions/check",
+      "route_id": "route:entrypoint:cmru/versions/adopt",
       "shape": {
-        "option_id": "option:route:entrypoint:cmru/versions/check/--config",
+        "option_id": "option:route:entrypoint:cmru/versions/adopt/--config",
         "spelling": "--config"
       },
-      "signature": "sha256:20ff48d1eb8ba56eff4407add7fd9b4eed04da33391358defa7e15e34cd5a25d"
+      "signature": "sha256:2b764c5a5f58093e5c1e431dcd2789018318f748e7e778dee8688f591abda08e"
     },
     {
-      "id": "case:route:entrypoint:cmru/versions/check/option-spelling/option:route:entrypoint:cmru/versions/check/--debug-raw/--debug-raw",
+      "id": "case:route:entrypoint:cmru/versions/adopt/option-spelling/option:route:entrypoint:cmru/versions/adopt/--debug-raw/--debug-raw",
       "kind": "option-spelling",
       "members": [
-        "option:route:entrypoint:cmru/versions/check/--debug-raw"
+        "option:route:entrypoint:cmru/versions/adopt/--debug-raw"
       ],
-      "route_id": "route:entrypoint:cmru/versions/check",
+      "route_id": "route:entrypoint:cmru/versions/adopt",
       "shape": {
-        "option_id": "option:route:entrypoint:cmru/versions/check/--debug-raw",
+        "option_id": "option:route:entrypoint:cmru/versions/adopt/--debug-raw",
         "spelling": "--debug-raw"
       },
-      "signature": "sha256:aa8922f9f4785388950cddfabe2e6982141088cf3a82dcf6d53b72b22908c325"
+      "signature": "sha256:87c88fafc18a4185c47fdd0aaf3cdc31bef377b859bc5d3a0729dddd3ff84748"
     },
     {
-      "id": "case:route:entrypoint:cmru/versions/check/option-spelling/option:route:entrypoint:cmru/versions/check/--json/--json",
+      "id": "case:route:entrypoint:cmru/versions/adopt/option-spelling/option:route:entrypoint:cmru/versions/adopt/--dry-run/--dry-run",
       "kind": "option-spelling",
       "members": [
-        "option:route:entrypoint:cmru/versions/check/--json"
+        "option:route:entrypoint:cmru/versions/adopt/--dry-run"
       ],
-      "route_id": "route:entrypoint:cmru/versions/check",
+      "route_id": "route:entrypoint:cmru/versions/adopt",
       "shape": {
-        "option_id": "option:route:entrypoint:cmru/versions/check/--json",
-        "spelling": "--json"
-      },
-      "signature": "sha256:b971695adf9d02990cdbe0e9e7d4a08da5d4c06e1878a76a8f2cf1c2048fdcee"
-    },
-    {
-      "id": "case:route:entrypoint:cmru/versions/check/option-spelling/option:route:entrypoint:cmru/versions/check/--log-prefix-time-short/--log-prefix-time-short",
-      "kind": "option-spelling",
-      "members": [
-        "option:route:entrypoint:cmru/versions/check/--log-prefix-time-short"
-      ],
-      "route_id": "route:entrypoint:cmru/versions/check",
-      "shape": {
-        "option_id": "option:route:entrypoint:cmru/versions/check/--log-prefix-time-short",
-        "spelling": "--log-prefix-time-short"
-      },
-      "signature": "sha256:9708c4fdcc1b1328186bd07ccfba03eaaf134c5b1e94dcfce0cdfa6235b50f23"
-    },
-    {
-      "id": "case:route:entrypoint:cmru/versions/init/argument-shape/argument:route:entrypoint:cmru/versions/init/target",
-      "kind": "argument-shape",
-      "members": [
-        "argument:route:entrypoint:cmru/versions/init/target"
-      ],
-      "route_id": "route:entrypoint:cmru/versions/init",
-      "shape": {
-        "argument_id": "argument:route:entrypoint:cmru/versions/init/target"
-      },
-      "signature": "sha256:80112e23d3e8a46cf5eb6ceee7d5c5d9af4abd5f76c2f61d038f823619a9d0b9"
-    },
-    {
-      "id": "case:route:entrypoint:cmru/versions/init/minimum",
-      "kind": "minimum",
-      "members": [
-        "option:route:entrypoint:cmru/versions/init/--log-prefix-time-short"
-      ],
-      "route_id": "route:entrypoint:cmru/versions/init",
-      "shape": {
-        "defaulted_options": [
-          "option:route:entrypoint:cmru/versions/init/--log-prefix-time-short"
-        ],
-        "required_argument_values": {},
-        "required_arguments": [],
-        "required_exclusive_groups": {},
-        "required_options": []
-      },
-      "signature": "sha256:2ba15a46684bd5ca1d016e24602a7ac4365a257312b5a6ddafa483b09f6a0343"
-    },
-    {
-      "id": "case:route:entrypoint:cmru/versions/init/option-spelling/option:route:entrypoint:cmru/versions/init/--config/--config",
-      "kind": "option-spelling",
-      "members": [
-        "option:route:entrypoint:cmru/versions/init/--config"
-      ],
-      "route_id": "route:entrypoint:cmru/versions/init",
-      "shape": {
-        "option_id": "option:route:entrypoint:cmru/versions/init/--config",
-        "spelling": "--config"
-      },
-      "signature": "sha256:d96688d5a1e231d65bebd8e592759c5960b8923b8407e77bf72357dc9695f497"
-    },
-    {
-      "id": "case:route:entrypoint:cmru/versions/init/option-spelling/option:route:entrypoint:cmru/versions/init/--debug-raw/--debug-raw",
-      "kind": "option-spelling",
-      "members": [
-        "option:route:entrypoint:cmru/versions/init/--debug-raw"
-      ],
-      "route_id": "route:entrypoint:cmru/versions/init",
-      "shape": {
-        "option_id": "option:route:entrypoint:cmru/versions/init/--debug-raw",
-        "spelling": "--debug-raw"
-      },
-      "signature": "sha256:363abf96e532709eb2c1f9258dd9275e90ee85c71cee32e6fbfb4d2a9d11b0e5"
-    },
-    {
-      "id": "case:route:entrypoint:cmru/versions/init/option-spelling/option:route:entrypoint:cmru/versions/init/--dry-run/--dry-run",
-      "kind": "option-spelling",
-      "members": [
-        "option:route:entrypoint:cmru/versions/init/--dry-run"
-      ],
-      "route_id": "route:entrypoint:cmru/versions/init",
-      "shape": {
-        "option_id": "option:route:entrypoint:cmru/versions/init/--dry-run",
+        "option_id": "option:route:entrypoint:cmru/versions/adopt/--dry-run",
         "spelling": "--dry-run"
       },
-      "signature": "sha256:bdf5d74f52fb84c9287c1fe73dbf580d3d1fd3a21d439b9ae3b6ba3dad244e90"
+      "signature": "sha256:45f9c382da3f16d25fee46dbdde48c7c8271d943524a6b135fc380433f0fde64"
     },
     {
-      "id": "case:route:entrypoint:cmru/versions/init/option-spelling/option:route:entrypoint:cmru/versions/init/--log-prefix-time-short/--log-prefix-time-short",
+      "id": "case:route:entrypoint:cmru/versions/adopt/option-spelling/option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short/--log-prefix-time-short",
       "kind": "option-spelling",
       "members": [
-        "option:route:entrypoint:cmru/versions/init/--log-prefix-time-short"
+        "option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short"
       ],
-      "route_id": "route:entrypoint:cmru/versions/init",
+      "route_id": "route:entrypoint:cmru/versions/adopt",
       "shape": {
-        "option_id": "option:route:entrypoint:cmru/versions/init/--log-prefix-time-short",
+        "option_id": "option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short",
         "spelling": "--log-prefix-time-short"
       },
-      "signature": "sha256:a9c87b3f38a30e6167aeb593453a8d87a1746fb9c6e43a6cb3aec04a56334079"
+      "signature": "sha256:a9e594a93f8b56b93247072bb61983f31e7abbbfcc67dbad880c054784aa10db"
+    },
+    {
+      "id": "case:route:entrypoint:cmru/versions/preview/argument-shape/argument:route:entrypoint:cmru/versions/preview/target",
+      "kind": "argument-shape",
+      "members": [
+        "argument:route:entrypoint:cmru/versions/preview/target"
+      ],
+      "route_id": "route:entrypoint:cmru/versions/preview",
+      "shape": {
+        "argument_id": "argument:route:entrypoint:cmru/versions/preview/target"
+      },
+      "signature": "sha256:590d8bcd24aa6fed9f0bce9a78c0201fed40c1c9a39f9144c8fa0b67272927b7"
+    },
+    {
+      "id": "case:route:entrypoint:cmru/versions/preview/minimum",
+      "kind": "minimum",
+      "members": [
+        "option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short"
+      ],
+      "route_id": "route:entrypoint:cmru/versions/preview",
+      "shape": {
+        "defaulted_options": [
+          "option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short"
+        ],
+        "required_argument_values": {},
+        "required_arguments": [],
+        "required_exclusive_groups": {},
+        "required_options": []
+      },
+      "signature": "sha256:c49dcf7165b46ed9a4dae86fe501cb1490d2c8abfba2b66cda1070c9f2692d2c"
+    },
+    {
+      "id": "case:route:entrypoint:cmru/versions/preview/option-spelling/option:route:entrypoint:cmru/versions/preview/--config/--config",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:cmru/versions/preview/--config"
+      ],
+      "route_id": "route:entrypoint:cmru/versions/preview",
+      "shape": {
+        "option_id": "option:route:entrypoint:cmru/versions/preview/--config",
+        "spelling": "--config"
+      },
+      "signature": "sha256:11094f1c03024aaf4857f303c32a3c73ce2db26a24bb5a2f1e1f99c4dd3c092b"
+    },
+    {
+      "id": "case:route:entrypoint:cmru/versions/preview/option-spelling/option:route:entrypoint:cmru/versions/preview/--debug-raw/--debug-raw",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:cmru/versions/preview/--debug-raw"
+      ],
+      "route_id": "route:entrypoint:cmru/versions/preview",
+      "shape": {
+        "option_id": "option:route:entrypoint:cmru/versions/preview/--debug-raw",
+        "spelling": "--debug-raw"
+      },
+      "signature": "sha256:e152e062f69b15f6b37783c0d8ff5ae157685846842d9cc5fd3c8c25e8ab9531"
+    },
+    {
+      "id": "case:route:entrypoint:cmru/versions/preview/option-spelling/option:route:entrypoint:cmru/versions/preview/--json/--json",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:cmru/versions/preview/--json"
+      ],
+      "route_id": "route:entrypoint:cmru/versions/preview",
+      "shape": {
+        "option_id": "option:route:entrypoint:cmru/versions/preview/--json",
+        "spelling": "--json"
+      },
+      "signature": "sha256:e46439ab3c303a7e15e3ddf90417d7e409dbdba97ece4bc9f5561e65572f55b6"
+    },
+    {
+      "id": "case:route:entrypoint:cmru/versions/preview/option-spelling/option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short/--log-prefix-time-short",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short"
+      ],
+      "route_id": "route:entrypoint:cmru/versions/preview",
+      "shape": {
+        "option_id": "option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short",
+        "spelling": "--log-prefix-time-short"
+      },
+      "signature": "sha256:de595616ba0f62a78ee651974f9c36ec6ef146425f0610919eb856bc4ac0f358"
     },
     {
       "id": "case:route:entrypoint:cmru/versions/resolve/argument-shape/argument:route:entrypoint:cmru/versions/resolve/target",
@@ -5715,19 +5763,21 @@
       "id": "case:route:entrypoint:cmru/versions/resolve/minimum",
       "kind": "minimum",
       "members": [
-        "option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short"
+        "option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short",
+        "option:route:entrypoint:cmru/versions/resolve/--dev-build"
       ],
       "route_id": "route:entrypoint:cmru/versions/resolve",
       "shape": {
         "defaulted_options": [
-          "option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short"
+          "option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short",
+          "option:route:entrypoint:cmru/versions/resolve/--dev-build"
         ],
         "required_argument_values": {},
         "required_arguments": [],
         "required_exclusive_groups": {},
         "required_options": []
       },
-      "signature": "sha256:2a3f8047042880168c12b521147b5186471c4974e0fa0a7f60107b8028e9891b"
+      "signature": "sha256:44b0f238dabe43fa0fe8030cbffc9b419f41b732a6248d36e0f412cea7ef2e9e"
     },
     {
       "id": "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--config/--config",
@@ -5756,6 +5806,19 @@
       "signature": "sha256:7333fb21b47312ccecf05a158af504243c3fb8568dec4ffc51b22bb5963661a4"
     },
     {
+      "id": "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--dev-build/--dev-build",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:cmru/versions/resolve/--dev-build"
+      ],
+      "route_id": "route:entrypoint:cmru/versions/resolve",
+      "shape": {
+        "option_id": "option:route:entrypoint:cmru/versions/resolve/--dev-build",
+        "spelling": "--dev-build"
+      },
+      "signature": "sha256:d4e7a95aae20325dfa5512893f87e74963c26ec9698a1bbadcd3d4c4cdc308dc"
+    },
+    {
       "id": "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--dry-run/--dry-run",
       "kind": "option-spelling",
       "members": [
@@ -5780,6 +5843,32 @@
         "spelling": "--log-prefix-time-short"
       },
       "signature": "sha256:4764b75ab63bcf91780206bfde06f27281cb4bdb1ed4d0dc47828191cfaca866"
+    },
+    {
+      "id": "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--request-budget/--request-budget",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:cmru/versions/resolve/--request-budget"
+      ],
+      "route_id": "route:entrypoint:cmru/versions/resolve",
+      "shape": {
+        "option_id": "option:route:entrypoint:cmru/versions/resolve/--request-budget",
+        "spelling": "--request-budget"
+      },
+      "signature": "sha256:0dfc035878f5297380590fc8bd54fbe6e6dfe6e119fddaa621310241fc83b933"
+    },
+    {
+      "id": "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--target/--target",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:cmru/versions/resolve/--target"
+      ],
+      "route_id": "route:entrypoint:cmru/versions/resolve",
+      "shape": {
+        "option_id": "option:route:entrypoint:cmru/versions/resolve/--target",
+        "spelling": "--target"
+      },
+      "signature": "sha256:a29b613f4a62c29cbb24254e7173254541c718bad1e33ff3717f960416afb60b"
     },
     {
       "id": "case:route:entrypoint:cmru/worktrees/minimum",
@@ -12723,6 +12812,84 @@
         {
           "action": "argparse._StoreTrueAction",
           "before_nested_subcommand": false,
+          "canonical": "--resolve-versions",
+          "choices": null,
+          "const": true,
+          "default": false,
+          "default_present": true,
+          "description": "explicitly resolve versions once inside the committed release candidate before building",
+          "dest": "resolve_versions",
+          "effective_default": false,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--resolve-versions"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:cmru/release/--resolve-versions",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 0,
+          "nargs": 0,
+          "parser_kwargs": {
+            "action": "store_true",
+            "default": false
+          },
+          "parser_path": [
+            "release"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreTrueAction",
+          "before_nested_subcommand": false,
+          "canonical": "--allow-dev-versions",
+          "choices": null,
+          "const": true,
+          "default": false,
+          "default_present": true,
+          "description": "allow internal targets recorded with resolved_regime=dev-build and print each exception",
+          "dest": "allow_dev_versions",
+          "effective_default": false,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--allow-dev-versions"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:cmru/release/--allow-dev-versions",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 0,
+          "nargs": 0,
+          "parser_kwargs": {
+            "action": "store_true",
+            "default": false
+          },
+          "parser_path": [
+            "release"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreTrueAction",
+          "before_nested_subcommand": false,
           "canonical": "--no-build",
           "choices": null,
           "const": true,
@@ -13293,7 +13460,16 @@
         "--version"
       ],
       "confirmation": false,
-      "constraints": [],
+      "constraints": [
+        {
+          "kind": "conflicts",
+          "options": [
+            "--resolve-versions",
+            "--resume"
+          ],
+          "reason": "a resumed release cannot change its committed version inputs"
+        }
+      ],
       "delegated_metadata": [],
       "description": "Release selected projects from an isolated origin/main snapshot, or with --from-worktree from a clean feature branch already pushed to its same-named origin branch.",
       "group": "MIXED OPERATIONS",
@@ -16876,7 +17052,7 @@
       "confirmation": true,
       "constraints": [],
       "delegated_metadata": [],
-      "description": "Derive, resolve, and check declared dependency versions.",
+      "description": "Adopt, resolve, and preview declared dependency versions.",
       "group": "MODIFICATION",
       "id": "route:entrypoint:cmru/versions",
       "kind": "delegate-group",
@@ -16902,11 +17078,11 @@
       ],
       "single_command": false,
       "subcommands": [
-        "route:entrypoint:cmru/versions/init",
+        "route:entrypoint:cmru/versions/adopt",
         "route:entrypoint:cmru/versions/resolve",
-        "route:entrypoint:cmru/versions/check"
+        "route:entrypoint:cmru/versions/preview"
       ],
-      "summary": "Derive, resolve, and check declared dependency versions. [mutating]",
+      "summary": "Adopt, resolve, and preview declared dependency versions. [mutating]",
       "synopsis_override": null,
       "syntax_complete": true,
       "usage_override": null
@@ -16933,7 +17109,7 @@
           ],
           "help_group": "OUTPUT CONTROL",
           "hidden": false,
-          "id": "option:route:entrypoint:cmru/versions/check/--log-prefix-time-short",
+          "id": "option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short",
           "kind": "option",
           "metavar": null,
           "minimum_values": 0,
@@ -16947,7 +17123,7 @@
           },
           "parser_path": [
             "versions",
-            "check"
+            "adopt"
           ],
           "placement": {
             "after_verb": true,
@@ -16967,7 +17143,7 @@
           "description": "project target; omitted: the current project, or every orchestrated project at the estate root",
           "help_group": "positional arguments",
           "hidden": false,
-          "id": "argument:route:entrypoint:cmru/versions/check/target",
+          "id": "argument:route:entrypoint:cmru/versions/adopt/target",
           "kind": "argument",
           "metavar": "[all|PROJECT[,PROJECT...]]",
           "minimum_values": 0,
@@ -16985,7 +17161,7 @@
           },
           "parser_path": [
             "versions",
-            "check"
+            "adopt"
           ],
           "required": false,
           "scope": "positional",
@@ -17014,7 +17190,7 @@
           ],
           "help_group": "OPTIONS",
           "hidden": false,
-          "id": "option:route:entrypoint:cmru/versions/check/--config",
+          "id": "option:route:entrypoint:cmru/versions/adopt/--config",
           "kind": "option",
           "metavar": "FILE",
           "minimum_values": 1,
@@ -17024,227 +17200,7 @@
           },
           "parser_path": [
             "versions",
-            "check"
-          ],
-          "placement": {
-            "after_verb": true,
-            "before_verb": false,
-            "single_command_invocation": false
-          },
-          "required": false,
-          "scope": "verb-local",
-          "type": null
-        }
-      ],
-      "aliases": [],
-      "behavior": [],
-      "common_controls": [
-        "--color",
-        "--debug",
-        "--debug-raw",
-        "--help",
-        "--json",
-        "--log-level",
-        "--no-color",
-        "--quiet",
-        "--traceback",
-        "--version"
-      ],
-      "confirmation": false,
-      "constraints": [],
-      "delegated_metadata": [
-        {
-          "behavior": [
-            "mutating"
-          ],
-          "confirmation": true,
-          "description": "Derive, resolve, and check declared dependency versions.",
-          "group": "MODIFICATION",
-          "id": null,
-          "name": "versions",
-          "summary": "Derive, resolve, and check declared dependency versions. [mutating]",
-          "synopsis": null
-        }
-      ],
-      "description": "Compare recorded and currently eligible versions without writing.",
-      "group": "EXPLORATION",
-      "id": "route:entrypoint:cmru/versions/check",
-      "kind": "invocation",
-      "no_args_action": false,
-      "opaque_fields": [
-        "option:route:entrypoint:cmru/versions/check/--log-prefix-time-short.action"
-      ],
-      "parser_configured_by_callback": false,
-      "parser_settings": [
-        {
-          "allow_abbrev": false,
-          "fromfile_prefix_chars": null,
-          "has_negative_number_optionals": false,
-          "negative_number_matcher": {
-            "flags": 32,
-            "pattern": "-\\.?\\d"
-          },
-          "negative_number_matcher_custom": false,
-          "parser_path": [],
-          "prefix_chars": "-"
-        },
-        {
-          "allow_abbrev": false,
-          "fromfile_prefix_chars": null,
-          "has_negative_number_optionals": false,
-          "negative_number_matcher": {
-            "flags": 32,
-            "pattern": "-\\.?\\d"
-          },
-          "negative_number_matcher_custom": false,
-          "parser_path": [
-            "versions"
-          ],
-          "prefix_chars": "-"
-        },
-        {
-          "allow_abbrev": false,
-          "fromfile_prefix_chars": null,
-          "has_negative_number_optionals": false,
-          "negative_number_matcher": {
-            "flags": 32,
-            "pattern": "-\\.?\\d"
-          },
-          "negative_number_matcher_custom": false,
-          "parser_path": [
-            "versions",
-            "check"
-          ],
-          "prefix_chars": "-"
-        }
-      ],
-      "path": [
-        "versions",
-        "check"
-      ],
-      "single_command": false,
-      "subcommand_groups": [],
-      "subcommands": [],
-      "subcommands_required": false,
-      "summary": "Compare recorded and currently eligible versions without writing.",
-      "synopsis_override": null,
-      "syntax_complete": true,
-      "usage_override": null
-    },
-    {
-      "actions": [
-        {
-          "action": "cmru.cli_support._ShortTimePrefixAction",
-          "before_nested_subcommand": false,
-          "canonical": "--log-prefix-time-short",
-          "choices": null,
-          "const": null,
-          "default": {
-            "kind": "suppressed"
-          },
-          "default_present": true,
-          "description": "prefix severity lines with local HH:MM:SS timestamps",
-          "dest": "log_prefix_time_short",
-          "effective_default": false,
-          "exclusive_group": null,
-          "exclusive_required": false,
-          "flags": [
-            "--log-prefix-time-short"
-          ],
-          "help_group": "OUTPUT CONTROL",
-          "hidden": false,
-          "id": "option:route:entrypoint:cmru/versions/init/--log-prefix-time-short",
-          "kind": "option",
-          "metavar": null,
-          "minimum_values": 0,
-          "nargs": 0,
-          "parser_kwargs": {
-            "action": {
-              "callable": "cmru.cli_support._ShortTimePrefixAction"
-            },
-            "default": false,
-            "nargs": 0
-          },
-          "parser_path": [
-            "versions",
-            "init"
-          ],
-          "placement": {
-            "after_verb": true,
-            "before_verb": true,
-            "single_command_invocation": false
-          },
-          "required": false,
-          "scope": "global",
-          "type": null
-        },
-        {
-          "action": "argparse._StoreAction",
-          "before_nested_subcommand": false,
-          "choices": null,
-          "const": null,
-          "default": null,
-          "description": "project target; omitted: the current project, or every orchestrated project at the estate root",
-          "help_group": "positional arguments",
-          "hidden": false,
-          "id": "argument:route:entrypoint:cmru/versions/init/target",
-          "kind": "argument",
-          "metavar": "[all|PROJECT[,PROJECT...]]",
-          "minimum_values": 0,
-          "name": "target",
-          "nargs": "?",
-          "parser_kwargs": {
-            "default": null,
-            "nargs": "?",
-            "type": {
-              "all_token": "all",
-              "callable": "cli_extended.SelectorList",
-              "choices": null,
-              "separator": ","
-            }
-          },
-          "parser_path": [
-            "versions",
-            "init"
-          ],
-          "required": false,
-          "scope": "positional",
-          "type": {
-            "all_token": "all",
-            "callable": "cli_extended.SelectorList",
-            "choices": null,
-            "separator": ","
-          }
-        },
-        {
-          "action": "argparse._StoreAction",
-          "before_nested_subcommand": false,
-          "canonical": "--config",
-          "choices": null,
-          "const": null,
-          "default": null,
-          "default_present": true,
-          "description": "path to cmru.toml or cmru.orchestration.toml",
-          "dest": "config",
-          "effective_default": null,
-          "exclusive_group": null,
-          "exclusive_required": false,
-          "flags": [
-            "--config"
-          ],
-          "help_group": "OPTIONS",
-          "hidden": false,
-          "id": "option:route:entrypoint:cmru/versions/init/--config",
-          "kind": "option",
-          "metavar": "FILE",
-          "minimum_values": 1,
-          "nargs": null,
-          "parser_kwargs": {
-            "default": null
-          },
-          "parser_path": [
-            "versions",
-            "init"
+            "adopt"
           ],
           "placement": {
             "after_verb": true,
@@ -17281,21 +17237,21 @@
             "mutating"
           ],
           "confirmation": true,
-          "description": "Derive, resolve, and check declared dependency versions.",
+          "description": "Adopt, resolve, and preview declared dependency versions.",
           "group": "MODIFICATION",
           "id": null,
           "name": "versions",
-          "summary": "Derive, resolve, and check declared dependency versions. [mutating]",
+          "summary": "Adopt, resolve, and preview declared dependency versions. [mutating]",
           "synopsis": null
         }
       ],
       "description": "Derive version targets from supported project manifests.",
       "group": "MODIFICATION",
-      "id": "route:entrypoint:cmru/versions/init",
+      "id": "route:entrypoint:cmru/versions/adopt",
       "kind": "invocation",
       "no_args_action": false,
       "opaque_fields": [
-        "option:route:entrypoint:cmru/versions/init/--log-prefix-time-short.action"
+        "option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short.action"
       ],
       "parser_configured_by_callback": false,
       "parser_settings": [
@@ -17336,20 +17292,240 @@
           "negative_number_matcher_custom": false,
           "parser_path": [
             "versions",
-            "init"
+            "adopt"
           ],
           "prefix_chars": "-"
         }
       ],
       "path": [
         "versions",
-        "init"
+        "adopt"
       ],
       "single_command": false,
       "subcommand_groups": [],
       "subcommands": [],
       "subcommands_required": false,
       "summary": "Derive version targets from supported project manifests. [mutating; dry-run]",
+      "synopsis_override": null,
+      "syntax_complete": true,
+      "usage_override": null
+    },
+    {
+      "actions": [
+        {
+          "action": "cmru.cli_support._ShortTimePrefixAction",
+          "before_nested_subcommand": false,
+          "canonical": "--log-prefix-time-short",
+          "choices": null,
+          "const": null,
+          "default": {
+            "kind": "suppressed"
+          },
+          "default_present": true,
+          "description": "prefix severity lines with local HH:MM:SS timestamps",
+          "dest": "log_prefix_time_short",
+          "effective_default": false,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--log-prefix-time-short"
+          ],
+          "help_group": "OUTPUT CONTROL",
+          "hidden": false,
+          "id": "option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 0,
+          "nargs": 0,
+          "parser_kwargs": {
+            "action": {
+              "callable": "cmru.cli_support._ShortTimePrefixAction"
+            },
+            "default": false,
+            "nargs": 0
+          },
+          "parser_path": [
+            "versions",
+            "preview"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": true,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "global",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
+          "choices": null,
+          "const": null,
+          "default": null,
+          "description": "project target; omitted: the current project, or every orchestrated project at the estate root",
+          "help_group": "positional arguments",
+          "hidden": false,
+          "id": "argument:route:entrypoint:cmru/versions/preview/target",
+          "kind": "argument",
+          "metavar": "[all|PROJECT[,PROJECT...]]",
+          "minimum_values": 0,
+          "name": "target",
+          "nargs": "?",
+          "parser_kwargs": {
+            "default": null,
+            "nargs": "?",
+            "type": {
+              "all_token": "all",
+              "callable": "cli_extended.SelectorList",
+              "choices": null,
+              "separator": ","
+            }
+          },
+          "parser_path": [
+            "versions",
+            "preview"
+          ],
+          "required": false,
+          "scope": "positional",
+          "type": {
+            "all_token": "all",
+            "callable": "cli_extended.SelectorList",
+            "choices": null,
+            "separator": ","
+          }
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
+          "canonical": "--config",
+          "choices": null,
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "path to cmru.toml or cmru.orchestration.toml",
+          "dest": "config",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--config"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:cmru/versions/preview/--config",
+          "kind": "option",
+          "metavar": "FILE",
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "default": null
+          },
+          "parser_path": [
+            "versions",
+            "preview"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        }
+      ],
+      "aliases": [],
+      "behavior": [],
+      "common_controls": [
+        "--color",
+        "--debug",
+        "--debug-raw",
+        "--help",
+        "--json",
+        "--log-level",
+        "--no-color",
+        "--quiet",
+        "--traceback",
+        "--version"
+      ],
+      "confirmation": false,
+      "constraints": [],
+      "delegated_metadata": [
+        {
+          "behavior": [
+            "mutating"
+          ],
+          "confirmation": true,
+          "description": "Adopt, resolve, and preview declared dependency versions.",
+          "group": "MODIFICATION",
+          "id": null,
+          "name": "versions",
+          "summary": "Adopt, resolve, and preview declared dependency versions. [mutating]",
+          "synopsis": null
+        }
+      ],
+      "description": "Compare recorded and currently eligible versions and explain declined candidates.",
+      "group": "EXPLORATION",
+      "id": "route:entrypoint:cmru/versions/preview",
+      "kind": "invocation",
+      "no_args_action": false,
+      "opaque_fields": [
+        "option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short.action"
+      ],
+      "parser_configured_by_callback": false,
+      "parser_settings": [
+        {
+          "allow_abbrev": false,
+          "fromfile_prefix_chars": null,
+          "has_negative_number_optionals": false,
+          "negative_number_matcher": {
+            "flags": 32,
+            "pattern": "-\\.?\\d"
+          },
+          "negative_number_matcher_custom": false,
+          "parser_path": [],
+          "prefix_chars": "-"
+        },
+        {
+          "allow_abbrev": false,
+          "fromfile_prefix_chars": null,
+          "has_negative_number_optionals": false,
+          "negative_number_matcher": {
+            "flags": 32,
+            "pattern": "-\\.?\\d"
+          },
+          "negative_number_matcher_custom": false,
+          "parser_path": [
+            "versions"
+          ],
+          "prefix_chars": "-"
+        },
+        {
+          "allow_abbrev": false,
+          "fromfile_prefix_chars": null,
+          "has_negative_number_optionals": false,
+          "negative_number_matcher": {
+            "flags": 32,
+            "pattern": "-\\.?\\d"
+          },
+          "negative_number_matcher_custom": false,
+          "parser_path": [
+            "versions",
+            "preview"
+          ],
+          "prefix_chars": "-"
+        }
+      ],
+      "path": [
+        "versions",
+        "preview"
+      ],
+      "single_command": false,
+      "subcommand_groups": [],
+      "subcommands": [],
+      "subcommands_required": false,
+      "summary": "Compare recorded and currently eligible versions and explain declined candidates.",
       "synopsis_override": null,
       "syntax_complete": true,
       "usage_override": null
@@ -17477,6 +17653,131 @@
           "required": false,
           "scope": "verb-local",
           "type": null
+        },
+        {
+          "action": "argparse._StoreTrueAction",
+          "before_nested_subcommand": false,
+          "canonical": "--dev-build",
+          "choices": null,
+          "const": true,
+          "default": false,
+          "default_present": true,
+          "description": "record these results in the dev-build regime; `release` refuses internal targets recorded this way",
+          "dest": "dev_build",
+          "effective_default": false,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--dev-build"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:cmru/versions/resolve/--dev-build",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 0,
+          "nargs": 0,
+          "parser_kwargs": {
+            "action": "store_true",
+            "default": false
+          },
+          "parser_path": [
+            "versions",
+            "resolve"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._AppendAction",
+          "before_nested_subcommand": false,
+          "canonical": "--target",
+          "choices": null,
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "TARGET ID to resolve (not a project; projects are selected positionally); repeat to select the union",
+          "dest": "target_ids",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--target"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:cmru/versions/resolve/--target",
+          "kind": "option",
+          "metavar": "ID",
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "action": "append",
+            "default": null,
+            "dest": "target_ids"
+          },
+          "parser_path": [
+            "versions",
+            "resolve"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
+          "canonical": "--request-budget",
+          "choices": null,
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "cap registry requests at N; if the cap interrupts resolution, keep resume data and exit 5",
+          "dest": "request_budget",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--request-budget"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:cmru/versions/resolve/--request-budget",
+          "kind": "option",
+          "metavar": "N",
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "default": null,
+            "type": {
+              "callable": "builtins.int"
+            }
+          },
+          "parser_path": [
+            "versions",
+            "resolve"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": {
+            "callable": "builtins.int"
+          }
         }
       ],
       "aliases": [],
@@ -17504,11 +17805,11 @@
             "mutating"
           ],
           "confirmation": true,
-          "description": "Derive, resolve, and check declared dependency versions.",
+          "description": "Adopt, resolve, and preview declared dependency versions.",
           "group": "MODIFICATION",
           "id": null,
           "name": "versions",
-          "summary": "Derive, resolve, and check declared dependency versions. [mutating]",
+          "summary": "Adopt, resolve, and preview declared dependency versions. [mutating]",
           "synopsis": null
         }
       ],

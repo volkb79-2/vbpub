@@ -11,7 +11,18 @@ WITHDRAWN issue means the claimed product behavior was removed or never
 adopted after its premise was disproved; it must not remain described as a
 shipped capability.
 
-Last updated: 2026-11-24 — **CIU-227, CIU-230 and CIU-231 FIXED IN THIS BRANCH (P-core-11)** (hostdirs only after the S6.5 preconditions and none under `--dry-run`, the helper's refusal remedy, an empty selection from inside a stack dir refusing with the `--dir .` remedy). Before that on 2026-11-24 — **CIU-230 and CIU-231 FILED; CIU-227 and CIU-229 AMENDED** (T2 core controller, P-core-10 branch: no default cgroup parent for the S6.5 root helper; plain `ciu up` in a stack dir is an rc-0 no-op; a second dry-run hostdir specimen; `worktree rm` on a git-created worktree refuses once per nested root). Previous update 2026-11-24 — **CIU-220 and CIU-224 FIXED IN THIS BRANCH (P-core-10)** (bounded process I/O and the shared renderer; CIU-224..229 had been filed together on P-core-10). Previous update 2026-11-24 — **CIU-224..229 FILED** (T2 core, P-core-10 branch): the renderer adoption, the tester-gate retirement, an override that drops required hooks, hostdirs created before S6.5 preconditions, relative `--dir` with `--root-folder`, and three `ciu worktree rm` defects; CIU-220 design amended (cli-extended 0.8 procio); CIU-162 amended (consumer-stack networks). Previous update 2026-11-18 — **CIU-223 FIXED** (the four CIU-215 test files disable git's automatic gc and maintenance, and an autouse guard reports leftover direct children without signalling them; tests only, no release or consumer action). Previous update 2026-11-18 — **CIU-221 FILED** (`ciu up --dir` applies no profile `topology_overrides`; split from CIU-208, whose profile-mode fix is merged to main as `66db19734`, unreleased). Previous update 2026-11-13 — **CIU-214, CIU-215 and CIU-216 FILED** from the netcup-api-filter migration (`ciu down --dir` parser rejects flags the help lists; CIU 7 linked-worktree exec runners lack the git common-dir mount; `ciu worktree create` renders no `ciu.global.toml` without `DOCKER_HOST`). Previous update 2026-11-11 — **CIU-193 FIXED** on `ciu-193-down-owner-20261111` (`ciu down` ownership-filtered like `clean`; unlabelled candidates fail closed in worktrees). **CIU-205 and CIU-206 FILED and FIXED** (on `ciu-205-dir-selection-20261111` and `ciu-206-host-secret-20261111`, unreleased) from an independent review of the naf deployment plan: `ciu up --dir` omits the S3.12 selection facts from its render context and does not record or guard the resolved selection across invocations, while no host-wide cross-checkout operator-secret scope exists; an uncached stack can prompt or fail in another checkout only when neither an environment value nor a cached value is available, and an environment value can silently replace a cached value. **CIU-208 and CIU-209 FILED** from side findings in the CIU-205 implementation report: profile-mode `ciu up` does not carry a profile's `topology_overrides` into the per-stack engine render even though preflight renders and `ciu resolve` apply them; `ciu dev` bypasses `[ciu.instance] service_profiles` and the CIU-205 selection-record check by calling the profile-package resolver directly. CIU-204 remains OPEN (Docker network-cleanup evidence is UNVERIFIED and must be reconciled without inventing names). CIU-203 is FIXED on `ciu-fix-20261109`; CIU-141 is implemented on `ciu-run-20261105` (unreleased); CIU-202/134/153/154/155/156/157/158 are FIXED; CIU-151 remains OPEN pending live physical-path verification. Historical 7.18 wave update, 2026-10-27: CIU-135 FIXED (its tests and coverage repaired, record schema 6 added for Run-Gate); CIU-107 stays FIXED; CIU-134's retry implementation was parked with unresolved review findings now closed below; CIU-154 (branch pruning discards ignored resumable state; was CIU-143 on an unmerged branch, CIU-152 on the wave branch before integration) and CIU-153 (`rm` deletes unmerged branches) were FILED; CIU-151 has a second reproduction. Previous update 2026-10-15 — **CIU-144 and CIU-143 FILED**: linked-worktree JSON output can be polluted by the CIU-117 image-tag notice, and a conflicting Compose-managed network escapes `ciu check` and fails late during deployment. **CIU-140 remains IN PROGRESS; CIU-142 and CIU-139 remain OPEN (CIU-141 was OPEN then; it is implemented on `ciu-run-20261105` as of 2026-11-06). CIU-135 remains OPEN** pending its registered gate and final review; its candidate also includes direct `ciu up` network verification, truthful collision vs indeterminate status, unreadable CIU-root sibling records, exact legacy-network claims, and explicit root selection (P53 review 04). **CIU-129 is FIXED by Assay B146** for the hidden-failure diagnostic (first failing test retained in the R0 summary/claim; fail-fast coverage warning emitted). **CIU-136** tracks the open CIU-118 service-discovery follow-up (attached networks, aliases, URLs, exit status; the shipped `ciu resolve`/`ciu exec` stay FIXED). **CIU-131 FIXED**: the exact registered CMRU sequence passed on `fcffeee8c`; a controlled break of `get.py` failed on the intended key-duplication assertions. **CIU-128 FIXED** with its registered gate pass. The release flow runs the registered `enroll` lane inside tester-unified through CMRU's isolated DinD path, checks the installed Run-Gate wheel against both checkout modules, and uses a digest-pinned fixture. Previous update 2026-10-05: **CIU-103, CIU-107, CIU-109, CIU-112, CIU-115, CIU-118, CIU-119, CIU-124, CIU-125, CIU-126, and CIU-127 FIXED** in the CIU v7 worktree/identity wave; dstdns caller migration ships with CIU-118, and RG-70's direct service command path is folded into `ciu exec`, while run-gate remains the owner of declared test invocations and their budgets.
+Last updated: 2026-11-26 — CIU-231 part (b) amended with the `down --dir` refusals; CIU-162 still reproduces on 7.28.0. Previous update 2026-11-25 — **CIU-235 FIXED IN THIS BRANCH (P-core-11 r2fix)** (the R2 per-candidate bound is now derived from the lane's own baseline instead of a fixed 5m guess, so a survivor can be reported; liveness keeps ending idle stalls only; the `ciu-gate` canary bound rises to 45m, and the three unjudged candidates are killed). Previous update 2026-11-24 — **CIU-227, CIU-230 and CIU-231 FIXED IN THIS BRANCH (P-core-11)** (hostdirs only after the S6.5 preconditions and none under `--dry-run`, the helper's refusal remedy, an empty selection from inside a stack dir refusing with the `--dir .` remedy). Before that on 2026-11-24 — **CIU-230 and CIU-231 FILED; CIU-227 and CIU-229 AMENDED** (T2 core controller, P-core-10 branch: no default cgroup parent for the S6.5 root helper; plain `ciu up` in a stack dir is an rc-0 no-op; a second dry-run hostdir specimen; `worktree rm` on a git-created worktree refuses once per nested root). Previous update 2026-11-24 — **CIU-220 and CIU-224 FIXED IN THIS BRANCH (P-core-10)** (bounded process I/O and the shared renderer; CIU-224..229 had been filed together on P-core-10). Previous update 2026-11-24 — **CIU-224..229 FILED** (T2 core, P-core-10 branch): the renderer adoption, the tester-gate retirement, an override that drops required hooks, hostdirs created before S6.5 preconditions, relative `--dir` with `--root-folder`, and three `ciu worktree rm` defects; CIU-220 design amended (cli-extended 0.8 procio); CIU-162 amended (consumer-stack networks). Previous update 2026-11-18 — **CIU-223 FIXED** (the four CIU-215 test files disable git's automatic gc and maintenance, and an autouse guard reports leftover direct children without signalling them; tests only, no release or consumer action). Previous update 2026-11-18 — **CIU-221 FILED** (`ciu up --dir` applies no profile `topology_overrides`; split from CIU-208, whose profile-mode fix is merged to main as `66db19734`, unreleased). Previous update 2026-11-13 — **CIU-214, CIU-215 and CIU-216 FILED** from the netcup-api-filter migration (`ciu down --dir` parser rejects flags the help lists; CIU 7 linked-worktree exec runners lack the git common-dir mount; `ciu worktree create` renders no `ciu.global.toml` without `DOCKER_HOST`). Previous update 2026-11-11 — **CIU-193 FIXED** on `ciu-193-down-owner-20261111` (`ciu down` ownership-filtered like `clean`; unlabelled candidates fail closed in worktrees). **CIU-205 and CIU-206 FILED and FIXED** (on `ciu-205-dir-selection-20261111` and `ciu-206-host-secret-20261111`, unreleased) from an independent review of the naf deployment plan: `ciu up --dir` omits the S3.12 selection facts from its render context and does not record or guard the resolved selection across invocations, while no host-wide cross-checkout operator-secret scope exists; an uncached stack can prompt or fail in another checkout only when neither an environment value nor a cached value is available, and an environment value can silently replace a cached value. **CIU-208 and CIU-209 FILED** from side findings in the CIU-205 implementation report: profile-mode `ciu up` does not carry a profile's `topology_overrides` into the per-stack engine render even though preflight renders and `ciu resolve` apply them; `ciu dev` bypasses `[ciu.instance] service_profiles` and the CIU-205 selection-record check by calling the profile-package resolver directly. CIU-204 remains OPEN (Docker network-cleanup evidence is UNVERIFIED and must be reconciled without inventing names). CIU-203 is FIXED on `ciu-fix-20261109`; CIU-141 is implemented on `ciu-run-20261105` (unreleased); CIU-202/134/153/154/155/156/157/158 are FIXED; CIU-151 remains OPEN pending live physical-path verification. Historical 7.18 wave update, 2026-10-27: CIU-135 FIXED (its tests and coverage repaired, record schema 6 added for Run-Gate); CIU-107 stays FIXED; CIU-134's retry implementation was parked with unresolved review findings now closed below; CIU-154 (branch pruning discards ignored resumable state; was CIU-143 on an unmerged branch, CIU-152 on the wave branch before integration) and CIU-153 (`rm` deletes unmerged branches) were FILED; CIU-151 has a second reproduction. Previous update 2026-10-15 — **CIU-144 and CIU-143 FILED**: linked-worktree JSON output can be polluted by the CIU-117 image-tag notice, and a conflicting Compose-managed network escapes `ciu check` and fails late during deployment. **CIU-140 remains IN PROGRESS; CIU-142 and CIU-139 remain OPEN (CIU-141 was OPEN then; it is implemented on `ciu-run-20261105` as of 2026-11-06). CIU-135 remains OPEN** pending its registered gate and final review; its candidate also includes direct `ciu up` network verification, truthful collision vs indeterminate status, unreadable CIU-root sibling records, exact legacy-network claims, and explicit root selection (P53 review 04). **CIU-129 is FIXED by Assay B146** for the hidden-failure diagnostic (first failing test retained in the R0 summary/claim; fail-fast coverage warning emitted). **CIU-136** tracks the open CIU-118 service-discovery follow-up (attached networks, aliases, URLs, exit status; the shipped `ciu resolve`/`ciu exec` stay FIXED). **CIU-131 FIXED**: the exact registered CMRU sequence passed on `fcffeee8c`; a controlled break of `get.py` failed on the intended key-duplication assertions. **CIU-128 FIXED** with its registered gate pass. The release flow runs the registered `enroll` lane inside tester-unified through CMRU's isolated DinD path, checks the installed Run-Gate wheel against both checkout modules, and uses a digest-pinned fixture. Previous update 2026-10-05: **CIU-103, CIU-107, CIU-109, CIU-112, CIU-115, CIU-118, CIU-119, CIU-124, CIU-125, CIU-126, and CIU-127 FIXED** in the CIU v7 worktree/identity wave; dstdns caller migration ships with CIU-118, and RG-70's direct service command path is folded into `ciu exec`, while run-gate remains the owner of declared test invocations and their budgets.
+
+Later update, 2026-11-29 — **CIU-240 filed** (`ciu worktree rm` refuses an
+instance created from inside a linked worktree that is gone).
+
+Later update, 2026-11-25 — **CIU-235 FIXED IN THIS BRANCH (P-core-11 r2fix)**
+(the R2 lane's 5m per-candidate wall budget was shorter than the ~416 s suite it
+bounds, so an unkillable mutant was reported `BUDGET_EXCEEDED` instead of
+`survived`; the bound is now DERIVED from the run's own baseline
+(`budget_per_candidate = "auto"`), liveness ends IDLE stalls only, and the
+`ciu-gate` canary's per-attempt bound rises to 45m; the three unjudged
+candidates are killed by behavioural tests).
 
 Later update, 2026-11-24 — **CIU-227, CIU-230 and CIU-231 FIXED IN THIS BRANCH
 (P-core-11)** (S6.5 preconditions are evaluated before the first hostdir and
@@ -631,7 +642,7 @@ entries.
 | CIU-159 | Worktree create/rm should snapshot and delete the project's declared CoW paths | — | OPEN |
 | CIU-160 | Derive `docker_gid` from the effective Docker socket and remove the `DOCKER_GID` input/export | — | OPEN |
 | CIU-161 | Worktree create fails multi-root preparation on a missing Docker gid and ignores `--branch` | — | FIXED 2026-11-05 |
-| CIU-162 | `ciu env generate` and `ciu up --dry-run` create a Docker network and attach the devcontainer | — | OPEN |
+| CIU-162 | `ciu env generate` creates unused consumer networks; `ciu up --dry-run` creates a network and attaches the devcontainer | — | OPEN |
 | CIU-163 | A standalone CIU root that is not a git repository cannot generate its environment or deploy | — | OPEN |
 | CIU-164 | The S6.5 root-helper preflight blocks hostdir creation in a devcontainer | — | FIXED 2026-11-05 |
 | CIU-165 | A dry run creates operator-owned hostdirs that break the next real run | — | OPEN |
@@ -682,7 +693,7 @@ entries.
 | CIU-215 | Linked-worktree exec runners rendered by CIU 7 lack the git common-dir mount, so every assay lane fails with GIT_FAILED | Major | FIXED 2026-11-18 in ciu 7.26.0 (opt-in `[<stack>.linked_worktree] git_common_dir`; live probe passed, see the entry) |
 | CIU-216 | `ciu worktree create` renders no `ciu.global.toml` when `DOCKER_HOST` is unset and the socket is at a non-default path | Minor | OPEN 2026-11-13 |
 | CIU-217 | The KSM ELF verifier accepts a program-header table whose declared entry size is zero (`e_phentsize = 0`) | Minor | OPEN 2026-11-13 (strict xfail `test_zero_program_header_entry_size_is_refused` records it) |
-| CIU-218 | `ciu host enroll` cannot install an opt-in forced-command key for the fleet campaign runner | Major | OPEN 2026-11-13 |
+| CIU-218 | `ciu host enroll` cannot install an opt-in forced-command key for the fleet campaign runner | Major | FIXED 2026-11-27 in this branch (CIU-218 fix round 1) |
 | CIU-219 | The packaged ciu skills have no grammar or coverage oracle, so a released verb can be absent from the text a consumer's agent reads | Minor | OPEN 2026-11-15 |
 | CIU-220 | Subprocess output loops wait for pipe EOF and can hang after the child has exited | High for unattended runs | FIXED IN THIS BRANCH (P-core-10) for `run_cmd` + Compose-up; CIU-233 owns the remaining 17 captured sites |
 | CIU-221 | `ciu up --dir` applies no profile `topology_overrides` to the per-stack render, unlike profile-mode `ciu up` after CIU-208 | Medium | OPEN 2026-11-18 |
@@ -695,10 +706,15 @@ entries.
 | CIU-228 | `ciu up --dir <relative> --root-folder <root>` fails with `[no-ciu-root]`; how a relative `--dir` resolves with `--root-folder` is undefined | Minor | OPEN 2026-11-24 |
 | CIU-229 | `ciu worktree rm`: a spurious first-attempt refusal, sibling roots without a generated identity refused, `--dry-run` reporting merged branches as kept-unmerged | Minor | OPEN 2026-11-24 |
 | CIU-230 | The S6.5 root helper has no default cgroup parent, and its refusal (`CGROUP_PARENT_DEV_INTERACTIVE` required) gives no remedy | Medium | FIXED IN THIS BRANCH (P-core-11) |
-| CIU-231 | `ciu up` with no `--dir` inside a stack dir of a multi-stack root is a silent rc-0 no-op; `down --dir <relative>` from the root refuses `[no-ciu-root]` | Medium | FIXED IN THIS BRANCH (P-core-11) for the `up` half; the `down --dir <relative>` half stays with CIU-228 |
+| CIU-231 | (a) `ciu up` with no `--dir` inside a stack dir of a multi-stack root used to be a silent rc-0 no-op; (b) `ciu down --dir <stack>` from the root refuses `[no-ciu-root]`, and `down --dir .` from a stack dir selects no stack | Medium | FIXED IN THIS BRANCH (P-core-11) for (a); (b) remains open |
 | CIU-232 | procio's signal scope replaced the foreground one-shot's SIGTERM/SIGHUP forwarding handlers during `run_cmd` | Minor | FIXED IN THIS BRANCH (P-core-10 fix round 1) |
 | CIU-233 | Seventeen deferred direct `subprocess.run(capture_output=True)` sites still have no bounded post-exit drain | Minor | OPEN 2026-11-24 (P-core-10 review) |
 | CIU-234 | `procutil.run_cmd`'s helper-thread branch leaves the child running when a main-thread `KeyboardInterrupt` or `SystemExit` interrupts `worker.join()` | Minor | OPEN 2026-11-24 (P-core-10 review r2, M2) |
+| CIU-235 | The CIU R2 lane's 5m per-candidate wall budget was shorter than the full suite, so an unkillable mutant was reported `BUDGET_EXCEEDED` and the lane could never report a survivor (now `budget_per_candidate = "auto"`, derived from the run's own baseline; liveness ends idle stalls only, and the working-candidate bound is the interim until Assay P4) | Major for CIU R2 evidence | FIXED IN THIS BRANCH (P-core-11 r2fix) |
+| CIU-236 | Restricted-mode enrollment lacks a real-sshd acceptance test; `TestEnrollAgainstRealSystem` covers only ordinary enrollment | Minor | OPEN 2026-11-28 |
+| CIU-237 | CIU's authorized_keys lock cannot serialize changes made by target-side writers that do not take the lock | Medium | OPEN 2026-11-28 |
+| CIU-239 | `ciu worktree create` fails at env generation with `DOCKER_GID not found` where the Docker socket is hidden (pi controller sandbox) | Minor | OPEN 2026-11-28 |
+| CIU-240 | `ciu worktree rm` refuses an instance created from inside a linked worktree that is gone | Minor | OPEN 2026-11-29 |
 
 
 The approved milestone decisions and serial package order are in
@@ -5930,6 +5946,8 @@ shows up in later cleanup, and a name collision across checkouts is the class be
 
 
 **Amendment (2026-11-24, from vbpub-edge, tls-edge/vss acceptance on r1002, ciu 7.26.0).** `ciu env generate` on a native host also creates unused networks for consumer stacks (`jitsi-server-8t8og4-863dot-network`, `fluxer-server-8t8og4-yjhhex-network`). They remain after `ciu down`. The close test should cover a consumer stack's network, not only the devcontainer attachment.
+
+**Amendment (2026-11-26, ciu 7.28.0).** `ciu env generate` still creates unused networks for consumer stacks. This reproduces the same side effect. Source: `/workspaces/vbpub/.controller-state/edge/reports/P-edge-11b-400-report.md`, sections 7 and 12 (V2). The close test must confirm that `env generate` creates no unused consumer-stack networks.
 ## CIU-163 — a standalone CIU root that is not a git repository cannot run `ciu env generate` or `ciu up`
 
 **Status: OPEN (filed 2026-11-04, found while packaging tls-edge as a get.py instance).**
@@ -6214,7 +6232,7 @@ Acceptance: `ciu worktree create` + `ciu up --dir <stack>` works in a worktree o
 
 ## CIU-190 - the `ciu` R2 mutation lane always ended NO_MEASUREMENT/CGROUP_OBSERVATION_UNAVAILABLE (no `resource_observer`)
 
-**Status: FIXED 2026-11-05 on branch ciu-r2-observer-20261105 (unreleased; config-only, no src change). Evidence extended 2026-11-11 by the host campaign.** Found by the R2 board agent on a test host running ciu 7.22.0. `[lanes.ciu]` in run-gate.toml lacked `resource_observer = "cgprofile"` while assay.toml sets `liveness = true`; adding the observer also requires `resources.pids`. Fix: both keys added (pattern of pwmcp/run-gate-project R2 lanes); the `ciu` (async R2 campaign) vs `ciu-gate` (release gate R0/R1/R3) distinction is explicit in run-gate.toml, assay.toml and README; pinned by `test_run_gate_ciu_lane_declares_cgroup_observer_for_r2` in `tests/tests/test_ciu_documentation_contract.py`.
+**Status: FIXED 2026-11-05 on branch ciu-r2-observer-20261105 (unreleased; config-only, no src change). Evidence extended 2026-11-11 by the host campaign.** Found by the R2 board agent on a test host running ciu 7.22.0. `[lanes.ciu]` in run-gate.toml lacked `resource_observer = "cgprofile"` while assay.toml also sets `liveness = true`; the observer supplies separate candidate resource-limit evidence, not liveness, and its lane declaration also requires `resources.pids`. Fix: both keys added (pattern of pwmcp/run-gate-project R2 lanes); the `ciu` (async R2 campaign) vs `ciu-gate` (release gate R0/R1/R3) distinction is explicit in run-gate.toml, assay.toml and README; pinned by `test_run_gate_ciu_lane_declares_cgroup_observer_for_r2` in `tests/tests/test_ciu_documentation_contract.py`.
 
 **Acceptance criteria.** An R2 campaign on lane `ciu` reaches mutation judgment instead of NO_MEASUREMENT; `ciu-gate` is unchanged and declares no observer.
 
@@ -7019,35 +7037,78 @@ test.
 
 **Close when.** A production fix makes the xfail pass, and a malformed-header oracle demonstrates that an undersized `e_phentsize` cannot be accepted as a dependency-free object.
 
-## CIU-218 — `ciu host enroll` cannot install an opt-in forced-command key for the fleet campaign runner
+## CIU-218 — opt-in restricted forced-command host enrollment
 
-**Status:** OPEN (filed 2026-11-13); severity: major for restricted fleet
-campaign access. Related: fleetd FD-009 and the compute-host campaign design,
-§3.7.
+**Status:** RESOLVED (2026-11-27, fix round 1). Related: CIU-93, fleetd FD-009
+and the compute-host campaign design, §3.7.
 
-**Observed gap.** CIU-93/CIU-P52 provides trusted host enrollment and a
-general-purpose SSH identity. It does not install a key restricted to the
-campaign runner's named-job protocol. fleetd MVP-B-lite correctly reuses the
-existing identity-checked hx transport, but a general-purpose account leaves
-the operator without the later least-privilege host-entry option.
+**Implemented.** `ciu host enroll --forced-command` is opt-in and requires an
+explicit absolute normalized `--agent-path` and a `--fleetd-group` accepted by
+fleetd; optional `--agent-policy` is explicit when supplied. The supplied
+public key is one bare supported type on one line, with strict canonical
+base64 and matching embedded key type. The target writes exactly
+`restrict,command="<agent> forced-command --group <group> [--policy <path>]"`
+with `restrict` mandatory and no option that can re-enable pty, forwarding or
+user-rc. CIU installs the fixed
+`<absolute agent path> forced-command --group <group>` argv, with `--policy
+PATH` only when supplied. CIU builds no wrapper and accepts or parses no SSH
+remote command. fleetd's `_parser` in
+`fleetd/src/fleetd/agent_entry.py` defines the command-line interface; the host
+agent enforces the operation-request grammar.
 
-**Wanted.** Add an explicit opt-in enrollment mode that writes a
-`restrict`/forced-command authorized-key entry for the runner wrapper while
-preserving the current general-purpose enrollment behavior. The forced command
-must accept only the documented list, start, probe/progress, and stop
-operations; reject arbitrary shell commands, extra arguments, and malformed
-input; and retain the existing pinned-host-identity checks. Key rotation and
-removal must identify only the enrolled restricted entry. Host aliases,
-addresses, public/private key material, and provider credentials remain local
-configuration and never enter repository files.
+Step 1 records restricted mode, path, group and optional policy with the
+pending key and prints a matching step-2 proof description. Step 2 retains the
+pinned host-key check on every remote step. For restricted mode it starts SSH
+without a remote command or PTY and sends no stdin bytes. It accepts only empty
+stderr and one well-formed `fleet-host-agent/1` length-prefixed JSON error
+frame (with a string `agent_version`, non-empty `error.reason` and
+`error.exit_code = 3`) plus matching SSH exit 3; empty stdin makes fleetd's
+`serve_connection` report the truncated-frame identity-or-transport error
+after group resolution. Unknown-group refusal, shell output, any extra or
+invalid frame, overflow, no output, timeout or status mismatch refuses before
+the inventory row is written. The 20-second/65,540-byte bounds are finite.
+This proves pinned login, forced-command execution and group resolution, not
+that an agent operation succeeds. Ordinary mode keeps its existing `ciu
+version` proof.
 
-**Close when.** Parser and authorized-key tests prove the exact allowed
-operation grammar and refusal of shell escape, malformed quoting, unknown
-verbs, and extra arguments. Round-trip tests preserve unrelated authorized-key
-bytes and a general enrollment. A fake hx transport reaches every allowed
-runner operation and no other operation. The registered CIU enrollment gate,
-SPEC, and consumer documentation pass; no live host is needed for the unit
-contract.
+Root-owned state at `/var/lib/ciu/enroll-state` records, per target uid/name,
+the exact written line hash, decoded key-blob hash and any separator LF CIU
+inserted. Rotation and removal act only on an exact record match present once.
+An unrecorded marker or restricted command shape is refused with its line;
+markers and line structure never establish ownership. The root-owned state
+directory/files use `0700`/`0600`. A lost state file must be restored from a
+trusted root-owned backup; without one, back up and manually inspect/recover
+`authorized_keys`, because CIU intentionally refuses to infer ownership.
+Prepared/committed state ordering and pending removal state make both crash
+halves recoverable by exact hashes, or refuse ambiguity without deleting a
+foreign entry. A shared root-protected lock serializes both enrollment modes
+and removal, and restricted replacement verifies file identity and contents
+before atomic commit. CIU follows no symlink planted at `.ssh` or
+`authorized_keys`; the parent directories of a nonstandard home path are
+trusted (SPEC).
+
+The one-blob/one-form rule compares decoded key bytes in both enrollment
+orders. Ordinary enrollment retains its previous output, messages, exit
+codes and append behavior, including past unparseable lines; its only added
+key refusal is a matching blob on a line with the visible restricted marker or
+fixed command shape, recorded or not. Add/remove restores original file bytes,
+including no-final-newline files. `get.py` is kept equal to the installer
+source render.
+
+The host agent's request grammar is tested in
+`fleetd/tests/test_agent_protocol.py::test_validate_request_covers_request_shape_argv_candidate_and_dev_errors`
+and `fleetd/tests/test_agent_verbs.py::test_agent_dispatch_returns_admission_documents_for_submit_status_and_cancel`;
+framing, group resolution and unknown-group refusal are covered by
+`fleetd/tests/test_agent_server.py::test_forced_command_uses_framed_stdin_stdout_and_transport_group`
+and `test_forced_command_refuses_unknown_transport_group_on_wire`. CIU's
+pending-mode/step-2 probe is tested in
+`ciu/tests/tests/test_ciu_host_enroll.py::TestStep1::test_forced_mode_persists_probe_inputs_and_prints_matching_step2`,
+`TestStep2::test_forced_step2_sends_empty_input_no_command_and_requires_matching_error_frame`,
+`test_forced_step2_refuses_nonmatching_agent_probe_without_inventory_row` and
+`test_forced_step2_timeout_refuses_without_inventory_row`. Installer ownership,
+serialization, decoded-key conflicts and byte preservation are covered by
+`ciu/tests/tests/test_getpy_enroll.py::TestFleetdForcedCommand`.
+No live host action is part of CIU-218.
 
 ## CIU-219 — the packaged ciu skills have no grammar or coverage oracle
 
@@ -7324,32 +7385,33 @@ plus an inline controlled-wrong message that fails the same three assertions).
 
 ## CIU-231 — `ciu up` with no `--dir` inside a stack dir of a multi-stack root is a silent rc-0 no-op
 
-**Status:** FIXED IN THIS BRANCH (P-core-11) for (a); (b) stays with CIU-228 (filed 2026-11-24, from vbpub-edge via the main controller, r1002 bring-up, ciu from the tls-edge v3.2.0 instance); severity: Medium.
+**Status:** FIXED IN THIS BRANCH (P-core-11) for (a); (b) remains open (filed 2026-11-24, from vbpub-edge via the main controller, r1002 bring-up, ciu from the tls-edge v3.2.0 instance); severity: Medium.
 
 **Observed.**
-- (a) `ciu up`, run from inside `voice-screen-share/jitsi-server` (also `fluxer-server`) in a vbpub checkout, prints `No phases/stacks selected to deploy` (a warning, `src/ciu/deploy.py:2809`) and exits 0. `ciu up --dir .` in the same dir deploys. Plain `ciu up` does deploy in a single-stack root (the tls-edge instance stack dir).
-- (b) `ciu down --yes --dir voice-screen-share/<stack>` from the checkout root refused with `[no-ciu-root]` and rc 2, while `ciu down --yes` inside the stack dir worked. This is the same relative-`--dir` resolution family as CIU-228, where `--root-folder` is involved.
+- (a) `ciu up`, run from inside `voice-screen-share/jitsi-server` (also `fluxer-server`) in a vbpub checkout, used to print `No phases/stacks selected to deploy` and exit 0. `deploy._implicit_stack_remedy` and `deploy.action_deploy` now refuse that empty selection with rc 2 and the `ciu up --dir .` remedy. Plain `ciu up` does deploy in a single-stack root (the tls-edge instance stack dir).
+- (b) On 7.26.0 and 7.28.0, `ciu down --dir <repo-relative stack dir> --yes` from the checkout root without `--root-folder` exits 2 with `[no-ciu-root]` because `deploy.resolve_repo_root` starts `workspace.resolve_ciu_root` at `Path.cwd()`, which searches for `ciu.global.defaults.toml.j2`; the checkout root has no such marker. This refusal occurs before CIU reads the `--dir` selector. CIU-228 owns the undefined rule for a relative `--dir` given together with `--root-folder`; its report records `[no-ciu-root]` and says the two paths *appear* to be joined twice, which is not verified (no join of the two is visible in `ciu/src/ciu`, and `workspace_env.resolve_env_root` gives the same refusal whenever the named root has no `ciu.global.defaults.toml.j2`). From a stack dir, `ciu down --dir . --yes` still refuses with `[S18]` once required environment values are available: `deploy.stop_stack` resolves `.` against the CIU root, producing `relative_stack == '.'`, not an empty string. `deploy.resolve_identities` passes that selector to `deploy._resolve_identity_stack_paths`, which finds no match because selection entries name stack sub-directories. `eval "$(ciu env print)"` does not change selector resolution. The usable form observed was `eval "$(ciu env print)"; ciu down --yes` in the stack dir.
 
-Evidence: `.controller-state/edge/reports/r1002-drain-20261124.md` (Bring-up section).
+Evidence (a): `.controller-state/edge/reports/r1002-drain-20261124.md` (Bring-up section). Evidence (b): `/workspaces/vbpub/.controller-state/edge/reports/P-edge-11b-400-report.md`, sections 3, 7 and 12 (V1).
 
-**Wanted.** (a) Either select the current stack when cwd is inside one, or refuse with rc != 0 and a remedy (`--dir .`): an rc of 0 hides the miss from automation. (b) `down --dir <relative>` resolves exactly like `up --dir`, under the rule CIU-228 defines.
+**Wanted.** (a) Keep refusing with rc 2 and the `ciu up --dir .` remedy when an invocation inside a stack directory selects no stack; do not widen the active profile selection implicitly. (b) Make `down --dir <stack>` from the checkout root resolve the CIU root associated with that named stack, and make `down --dir .` identify the invocation stack from inside that stack directory, or refuse with a valid working form.
 
-**Close when.** A test with cwd in a stack dir of a multi-stack root either deploys that stack or exits non-zero with the remedy text, and `down --dir <relative>` from the root resolves like `up`.
+**Close when.** The test for `deploy.action_deploy` keeps the empty-selection refusal and `ciu up --dir .` remedy; `down --dir <stack>` from the checkout root resolves the intended CIU root and stack; and `down --dir .` from the stack dir names that stack or refuses with a valid working form.
 
 **Resolution (a) (P-core-11).** The refusal was chosen over implicit selection:
 `build_selection` reads the PROFILE, so a stack the active profile does not name
 is not "the current stack" for this root, and selecting it silently would deploy
 something the profile deliberately excluded. `deploy._implicit_stack_remedy`
-returns the refusal only when the invocation directory is INSIDE this root, is
+returns the remedy only when the invocation directory is INSIDE this root, is
 not the root itself, and carries a stack marker (`ciu.defaults.toml.j2` or the
-shipped `docker-compose.yml`); `action_deploy` then prints
+shipped `docker-compose.yml`); `deploy.action_deploy` then prints
 `[S10.3] nothing to deploy: <dir> is a stack directory of this root … run
 `ciu up --dir .`` and returns 2. The three rc-0 cases that were correct stay
 rc 0: the root's own profile selecting nothing, an invocation outside this root,
 and a directory that is not a stack (a shipped stack dir counts as a stack).
 Evidence: `tests/tests/test_ciu_231_implicit_stack_selection.py` (the refusal,
-the shipped-stack form, and each unchanged rc-0 case). (b) is untouched here —
-CIU-228 owns the relative-`--dir` resolution rule this item defers to.
+the shipped-stack form, and each unchanged rc-0 case). (b) remains open; its
+root-discovery and selected-stack behavior are separate from CIU-228's
+rule for a relative `--dir` given together with `--root-folder`.
 
 ## CIU-232 — procio replaced the foreground one-shot's termination handlers
 
@@ -7384,3 +7446,231 @@ CIU-228 owns the relative-`--dir` resolution rule this item defers to.
 **Wanted.** In the helper-thread branch, catch `BaseException` around `worker.join()`, terminate the child's process group through procio's own reap path, join the worker, then re-raise; one real-child test with a handler that raises. Moot once CLI-EXT-51 is released and the branch is removed.
 
 **Close when.** The branch reaps its child on a main-thread interrupt with a pinning test, or CLI-EXT-51 is released and the helper-thread branch is deleted.
+
+## CIU-235 — the CIU R2 lane's per-candidate budget is shorter than the full suite, so a survivor cannot be reported
+
+**Status:** FIXED IN THIS BRANCH (P-core-11 r2fix, 2026-11-25). Source: remote
+run `rgw-ciu-20261125T202211-v1001` (lane `ciu`, head `1acc46a42`, base
+`ciu-v7.27.0`).
+
+**Problem.** `budget_per_candidate` bounds ONE candidate's whole suite run, and
+a mutant that no test kills runs all of it. At `5m` (300 s) against a ~416 s
+measured suite, every such candidate was cut at 302 s and classified
+`budget_exceeded` — twice, because the retry repeats the same work. The run's
+19 candidates therefore ended 16 killed, **0 survived, 3 not judged**, and
+`BUDGET_EXCEEDED` (exit 4) as the lane outcome. An adverse bucket is a
+measurement failure, not a verdict about the tests: the lane could not report a
+survivor at all, which is the one thing an R2 campaign exists to do. Killed
+mutants were never at risk (104-129 s under `--maxfail=1`).
+
+**Evidence.** Run `rgw-ciu-20261125T202211-v1001` (artifacts `.assay/`):
+`progress-ciu.jsonl`'s first record declares `budget_per_candidate_s: 300.0`; the
+baseline `command_started`/`command_finished` pair measures the full suite at
+~416 s; three `candidate_retry` records with `final_bucket: budget_exceeded` sit
+~301 s apart; the `end` record reports `{"budget_exceeded": 3, "killed": 16,
+"survived": 0}`. The three are `ciu/src/ciu/engine.py` line 921
+(`helper_needed = False` → `True`) and the two dry-run `flush=True` lines at 999
+and 1073 (line numbers as of that head).
+
+**Fix.** `ciu/assay.toml` declares `budget_per_candidate = "auto"` (CIU-235;
+review r1 H1 and the controller's 2026-11-26 ruling). The bound is DERIVED from
+this run's own measurement rather than guessed: assay takes the lane command's
+measured baseline wall time once the baseline passes and before any candidate
+is submitted (`assay/src/assay/mutation.py:2636-2641` calls
+`baseline_wall_seconds` (`:2121-2134`) and `auto_budget_per_candidate_seconds`
+(`:2136-2153`), the formula `max(3 x baseline, baseline + 60 s)`), so it scales
+with the host the lane runs on. At the measured 416 s that is ~1249 s (~21
+min): above the whole suite there, and above it by construction on a loaded
+host. The verdict's `judgment.r2.budget_per_candidate_derived_s` carries the
+value THIS invocation derived; a candidate resumed or carried over keeps the
+bound from the run that judged it, and the store records that run's resource
+digest (`mutation_store.py:4264-4274`, `:3743-3753`) (B088).
+
+Why the bound cannot be `"none"` (the shape this branch carried first):
+liveness ends an **idle** stall only. `hung` needs an idle window with a flat CPU
+(`assay/src/assay/liveness.py:2073`, `:2080`) and a complete, pressure-free
+resource trace (`:2020-2025`, `:1975-1979`); growing CPU is what PREVENTS `hung`,
+and stdout/stderr growth also counts as progress (`:2029-2033`). So a candidate
+that keeps working — spinning on CPU, printing without end, or blocked under a
+busy child — is never `hung`. With `"none"` nothing bounded it: assay's own 8h
+lane deadline (`assay/src/assay/runner.py:307-350`; `ciu/assay.toml` declares
+`budget = "8h"`) ended the whole lane, leaving that candidate as an unclassified
+attempt retried on resume (`mutation.py:3838-3850`) and then a
+`budget_exceeded` placeholder that claims `ProcessTreeEvidence.not_started()`
+(`mutation.py:4871-4878`) — no candidate classification at all, for up to eight
+hours of a 3-worker gate slot (the run-gate wrapper's 485m is only the outer,
+five minutes behind it).
+
+`liveness = true` therefore stays, and does exactly what it can certify: an idle
+stall becomes `hung` (`liveness.py:2086-2095` → `runner.py:1840-1843`
+`ReasonCode.CANDIDATE_HUNG` → `termination.py:53`, `:80-83` →
+`mutation.py:5696-5706`), its own bucket, outside `mutation_pct`. A candidate
+that keeps working is ended by the per-candidate bound and reported
+`budget_exceeded` while more than that bound remains in the lane. If no more
+than the bound remains, the lane deadline can instead leave the attempt
+unclassified and end the lane `BUDGET_EXCEEDED`/`LANE_TIMEOUT`; see
+[SPEC S18.2](docs/SPEC.md#s18--implementation-gate-assay-backed).
+**That bound is a wall clock, and it is the interim**:
+assay's CPU-seconds-without-progress bound is design P4
+(`docs/design/no-time-budgets/DESIGN.md` S7.1), which replaces it when it ships.
+
+The cgroup observer is needed for the **candidate resource-limit evidence**
+every native R2 candidate is judged against (`mutation.py:3504-3505` calls
+`_read_candidate_resource_counters` (`:1704-1721`), and
+`mutation_store.py:4608` passes `observation_required=True`), not by liveness,
+which reads its own procfs sources (`/proc/<pid>/cgroup`, `mountinfo`, PSI,
+`cpu.stat`: `assay/src/assay/liveness_resources.py:124-164`).
+
+SPEC S18.2 states the change and the mechanism. The three candidates were
+replayed by hand against new behavioural tests in
+`ciu/tests/tests/test_ciu_235_dryrun_flush_and_helper_need.py`: the helper
+verdict (`helper_needed`) is read from a `plan_only` dry run whose target
+ownership the process can apply itself (the `REQUIRED` case stays pinned by
+`test_ciu_227_230_hostdir_preconditions.py`), and each dry-run line is asserted
+FLUSHED as emitted through a recording stdout that separates written from
+flushed text. Each mutation was applied alone and failed that test; the source
+tree is unchanged.
+
+**Assay-side findings (M2, M3 — recorded here, not fixed here, and moot for
+this lane now that it no longer uses the `"none"` spelling).** M2: nothing
+refuses or even WARNs when `budget_per_candidate = "none"` and this run's
+liveness cannot arm or enforce itself. The only refusal,
+`_refuse_unbounded_without_unit_bounds` (`assay/src/assay/config.py:2621`), runs
+only when the lane's top-level `budget` is `"unbounded"` (`:1942-1943`; the
+`"none"` arm is `:2733-2745`), and an inert or incomplete resource trace simply
+never certifies `hung` (`liveness.py:1969-1982`, `:2080`), with nothing on the
+verdict saying so (`judgment.r2.liveness` carries only
+`active`/`reason`/`plugin`/`cpu_window_s`/`idle_floor_s`,
+`assay/src/assay/verdict.py:3955-3960`). `"none"` plus an unusable liveness
+source was therefore a silently unbounded lane. M3: `None` also silently
+disabled the retry guard — `if budget_per_candidate_seconds is not None and
+remaining < budget_per_candidate_seconds: break` (`assay/src/assay/mutation.py:4814-4819`)
+— so a `crashed`/`hung` candidate was retried even with the lane budget nearly
+gone.
+
+**Close when.** A fresh R2 campaign on a released head with a slow-suite
+candidate records no `budget_exceeded` candidate that a test would have
+survived, and **no candidate was ended as `hung` or `STALLED` while it was
+working**; the last-candidate lane window (M2) and resumed campaigns' per-run
+bound (L2) are documented with the store evidence. Not a per-test deadline —
+that remains CIU-212.
+
+## CIU-236 — restricted-mode enrollment lacks a real-sshd acceptance test
+
+**Status:** OPEN (filed 2026-11-28). Related: CIU-218, CIU-93.
+
+**Observed.** `TestEnrollAgainstRealSystem` exercises the ordinary enrollment
+path against a real sshd, but does not install a restricted forced-command key
+and prove the empty-stdin fleetd frame through sshd. CIU-218's restricted-mode
+coverage currently uses fake transports and temporary authorized-keys files.
+
+**Wanted.** Add an isolated real-sshd acceptance case for the restricted key:
+verify `restrict,command=...` blocks shell, pty and forwarding requests, and
+that step 2 accepts the expected framed identity-or-transport error for the
+configured fleetd group. Keep the existing fake-transport and temporary-file
+tests as deterministic contract coverage.
+
+**Close when.** The registered `enroll` lane runs the restricted-mode test
+against its isolated sshd fixture and proves both denial of general-purpose
+SSH capabilities and the restricted step-2 probe contract.
+
+## CIU-237 — CIU cannot serialize target-side authorized_keys writers
+
+**Status:** OPEN (filed 2026-11-28). Related: CIU-218, CIU-236.
+
+**Observed.** `/run/lock/ciu-enroll-authorized-keys.lock` serializes CIU's own
+ordinary/restricted enrollment and removal operations. The target account owns
+`.ssh` and can write `authorized_keys` without taking that lock. CIU checks the
+file identity and bytes immediately before restricted atomic replacement, but
+an outside write between that final check and `os.replace` can be lost. CIU
+does not promise exclusion against or preservation of uncoordinated writers.
+
+**Wanted.** Keep CIU-writer serialization and the last-moment identity/content
+check, and state this concurrency boundary in SPEC, CONSUMERS and CHANGES. A
+stronger protocol that excludes all target-side writers would require a
+separate ownership or coordination design.
+
+**Close when.** The docs state that CIU serializes CIU writers only, describe
+the final-check-to-replace race and its possible lost update, name the
+root-owned `/run/lock` host requirement, and avoid promising that no concurrent
+change can be lost.
+
+## CIU-238 — retry after a crashed first restricted add skips the unrecorded-line refusal
+
+**Status:** OPEN (filed 2026-11-28). Related: CIU-218. Severity: Medium.
+
+**Observed.** A first restricted add saves `prepared` state and crashes before
+replacing `authorized_keys`. An outside writer then adds an unrelated
+unrecorded CIU marker or fixed restricted-command line. On retry,
+`installer/enroll.py` clears the state (no old record, no new lines) and returns
+before either unrecorded-line refusal; the install path then checks only
+same-blob collisions and appends a managed line beside the unrecorded one. No
+foreign line is deleted, but the refusal SPEC promises is skipped. Found by
+source trace in the CIU-218 closure review; no test reproduces it yet.
+
+**Wanted.** Run the unrecorded-marker and unrecorded-shape scans before clearing
+this prepared state, allowing hashes recorded for other users and names.
+
+**Close when.** A deterministic first-add crash-before-replace test with an
+unrelated orphan marker line, and one with an orphan shape line, show a refusal
+that names the line and leaves the file unchanged.
+
+## CIU-239 — `ciu worktree create` fails with `DOCKER_GID not found` where the Docker socket is hidden
+
+**Status:** OPEN (filed 2026-11-28). Related: CIU-160. Severity: Minor.
+
+**Observed** (hostobs pi controller pilot, reported by the main controller).
+In the cockpit, from a pi bash tool call,
+`ciu worktree create --prefix hostobs --feature m3b6` failed at env generation
+with `DOCKER_GID not found`. `ciu worktree ensure` run with `DOCKER_GID=994`
+completed the worktree.
+
+**Cause (source read).** The pi bash sandbox hides the Docker sockets
+(`scripts/controller/pi-pidns-bash-worker.sh`), and
+`workspace_env.py` raises `DockerGidUnavailableError` when no candidate socket
+exists and there is no `docker` group. The error text says `ciu worktree create`
+prepares a root that does not use Docker without a gid; not checked here why
+that did not apply to this root.
+
+**Wanted.** `create` either completes without a gid where Docker is unreachable,
+or refuses before creating anything and names the remedy. CIU-160 plans to
+remove the `DOCKER_GID` input, which removes the workaround above, so settle
+both together.
+
+**Close when.** A test with no candidate socket and no `docker` group shows the
+chosen behaviour for `create`.
+
+## CIU-240 — `ciu worktree rm` refuses an instance created from inside a linked worktree that is gone
+
+**Status:** OPEN (filed 2026-11-29). Related: CIU-151. Severity: Minor.
+
+**Observed** (reported by the assay controller 2026-11-29, ciu 7.28.0).
+`ciu worktree rm b571 --dry-run` failed with "shared worktree record does not
+match the exact checkout path, Git family, or branch". The instance's record
+`.git/.workspace-instances/g4l4h4.json` has `source_git_root`
+`/workspaces/vbpub/.worktrees/assay-20261129_142736-b597`, a linked worktree
+that no longer exists, and `worktree_path`
+`/workspaces/vbpub/.worktrees/assay-20261129_161050-b571`.
+
+**Cause (source read, not reproduced).** `ciu/src/ciu/worktree.py` (the
+`shared_record.source_git_root != family_root` condition, near line 8500)
+compares the recorded source root with the toplevel of the INVOKING checkout:
+`family_root` comes from `shared.discover_git_context(repo_root)` (near line
+8471), and `libraries/worktree/src/worktree/core.py:539`
+`discover_git_context` returns `discover_git_root`'s `top`, which is
+`git rev-parse --show-toplevel` run in `canonical_path(path)` (or its parent when
+that is not a directory; `discover_git_root`, near line 530).
+**Inference:** the comparison is with the invoking checkout, so `rm` from any
+other checkout is refused even while the creating checkout exists; once that
+checkout is removed, only a checkout created again at the same path could match.
+The removal retry and recovery paths compare the recorded source root too
+(`ciu/src/ciu/worktree.py:7767`, `:7800`, `:8036` and `:8079`), so a fix must
+cover them.
+
+**Wanted.** `rm` verifies identity by checkout path, Git common directory and
+branch, and accepts a recorded source root that is a removed linked worktree of
+the same repository, or refuses naming a supported remedy. Never by hand-editing
+the record.
+
+**Close when.** A temporary Git fixture creates an instance from inside a linked
+worktree, removes that worktree, and `rm` shows the chosen behaviour.

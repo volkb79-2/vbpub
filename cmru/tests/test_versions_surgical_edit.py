@@ -1,4 +1,4 @@
-"""KI-161 / KI-177: ``versions resolve`` and ``versions init`` edit only what they own.
+"""KI-161 / KI-177: ``versions resolve`` and ``versions adopt`` edit only what they own.
 
 The [versions] writers change the values and tables they own and leave every other byte of
 ``cmru.toml`` identical (comments above, between and below the version tables, blank-line
@@ -129,6 +129,13 @@ def test_resolve_changes_only_owned_values_and_keeps_every_other_byte(tmp_path):
                              'version = "2.32.0"  # trailing comment on an owned value')
     expected = _replace_once(expected, 'resolved_at = "2026-08-01T00:00:00Z"', 'resolved_at = "2026-09-24T00:00:00Z"')
     expected = _replace_once(expected, 'age_cutoff = "2026-07-18T00:00:00Z"', 'age_cutoff = "2026-09-10T00:00:00Z"')
+    # F1: `age_window_days` is now a value the writer owns, so it lands in the
+    # record beside the cutoff it describes (14 on both fixtures).
+    expected = _replace_once(
+        expected,
+        'resolved_at = "2026-09-24T00:00:00Z"\nage_cutoff = "2026-09-10T00:00:00Z"',
+        'resolved_at = "2026-09-24T00:00:00Z"\nage_cutoff = "2026-09-10T00:00:00Z"\nage_window_days = 14',
+    )
     expected = _replace_once(expected, 'provenance = "old override"\n', "")
     expected = _replace_once(
         expected,
@@ -139,6 +146,7 @@ def test_resolve_changes_only_owned_values_and_keeps_every_other_byte(tmp_path):
     expected = _replace_once(expected, flask_anchor, flask_anchor + (
         '\n[versions.targets."pypi.flask".resolved]\n'
         'version = "3.1.0"\nresolved_at = "2026-09-24T00:00:00Z"\nage_cutoff = "2026-09-10T00:00:00Z"\n'
+        'age_window_days = 14\n'
         '\n[versions.targets."pypi.flask".resolved.sources.pypi]\n'
         'version = "3.1.0"\nreleased_at = "2026-09-01T00:00:00Z"\nage_source = "fixture"\n'
     ))
@@ -216,7 +224,7 @@ def test_mdt_cockpit_shape_keeps_all_eight_advisory_comments(tmp_path):
     assert tomllib.loads(rewritten)["versions"]["targets"]["oci.t7"]["resolved"]["version"] == "1.1.0"
 
 
-def test_versions_init_adds_only_new_tables_and_keeps_comments(tmp_path):
+def test_versions_adopt_adds_only_new_tables_and_keeps_comments(tmp_path):
     text = _cmru_text(VERSIONS_BLOCK.split("# note about the second target")[0], COMMENT_BEFORE_OTHER_TABLE)
     root_config, project_root = _estate(tmp_path)
     project_path = project_root / "cmru.toml"
@@ -224,7 +232,7 @@ def test_versions_init_adds_only_new_tables_and_keeps_comments(tmp_path):
     (project_root / "requirements.in").write_text("requests>=2.31.0,<3.0.0\nflask>=3.0.0\n", encoding="utf-8")
     forge = versions.load_forge_config(root_config)
 
-    summary = versions._versions_init(forge, ["demo"], dry_run=False)
+    summary = versions._versions_adopt(forge, ["demo"], dry_run=False)
 
     assert any("added pypi.flask" in line for line in summary)
     anchor = 'age_source = "fixture"\n'
@@ -236,26 +244,26 @@ def test_versions_init_adds_only_new_tables_and_keeps_comments(tmp_path):
     assert project_path.read_text(encoding="utf-8") == expected
 
 
-def test_versions_init_dry_run_and_no_new_targets_write_nothing(tmp_path):
+def test_versions_adopt_dry_run_and_no_new_targets_write_nothing(tmp_path):
     text = _cmru_text(VERSIONS_BLOCK, COMMENT_BEFORE_OTHER_TABLE)
     root_config, project_root = _estate(tmp_path)
     project_path = project_root / "cmru.toml"
     project_path.write_bytes(text.encode("utf-8"))
     (project_root / "requirements.in").write_text("requests>=2.31.0,<3.0.0\nflask>=3.0.0\n", encoding="utf-8")
     forge = versions.load_forge_config(root_config)
-    versions._versions_init(forge, ["demo"], dry_run=True)
-    versions._versions_init(forge, ["demo"], dry_run=False)
+    versions._versions_adopt(forge, ["demo"], dry_run=True)
+    versions._versions_adopt(forge, ["demo"], dry_run=False)
     assert project_path.read_bytes() == text.encode("utf-8")
 
 
-def test_init_creates_the_versions_region_at_the_end_of_a_file_without_one(tmp_path):
+def test_adopt_creates_the_versions_region_at_the_end_of_a_file_without_one(tmp_path):
     text = _cmru_text("")
     root_config, project_root = _estate(tmp_path)
     project_path = project_root / "cmru.toml"
     project_path.write_bytes(text.encode("utf-8"))
     (project_root / "requirements.in").write_text("flask>=3.0.0\n", encoding="utf-8")
     forge = versions.load_forge_config(root_config)
-    versions._versions_init(forge, ["demo"], dry_run=False)
+    versions._versions_adopt(forge, ["demo"], dry_run=False)
     written = project_path.read_text(encoding="utf-8")
     assert written.startswith(text)
     assert written[len(text):] == (

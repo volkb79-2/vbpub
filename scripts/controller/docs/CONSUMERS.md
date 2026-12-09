@@ -132,6 +132,175 @@ controller: run name 'pi-run' is already owned by pid 12345 (started 2026-11-16T
 set to `retired/<run>/<utc-stamp>/` (with `PREVIOUS-OWNER.txt`) and starts
 fresh, so a deliberate restart never destroys the previous run's evidence.
 
+Every pi launch keeps the **PATH signal shims** (see the
+[design rationale](DESIGN-GUIDE.md#why-the-pi-signal-guard-is-mechanical-not-advisory)):
+`pi-impl.sh` puts `pi-shims/` first on the agent's `PATH`, so `pkill` and
+`killall` refuse with `pi-shim: refused <name>` and exit 126, and `pgrep` with a
+signal argument refuses the same way while plain `pgrep` still works. In
+implementer mode, while the tracked guard assets are unchanged, the launcher
+runs every bash command in a fresh user and PID namespace. This prevents
+accidental signal commands through that path; it is not tamper-resistant
+against a same-user agent that edits the guard files (CTL-65). Details and
+limits follow below. A launch can be
+**refused with exit 2 before pi starts**, naming a shim misconfiguration:
+
+```text
+pi signal guard is incomplete: …/scripts/controller/pi-shims/pkill is missing or not executable
+pi signal guard cannot be enforced: …/bin/pkill shadows the shim
+pi signal guard cannot be enforced: PI_CODING_AGENT_DIR must be an absolute path or start with ~/ (got 'agents/pi')
+```
+
+The first means the kit is incomplete (a shim does not resolve or is not
+executable): reinstall or restore `scripts/controller/pi-shims/` (all three
+files, mode 100755). The second means a `pkill`/`killall`/`pgrep` sits in pi's
+**own** managed-bin directory (`$PI_CODING_AGENT_DIR/bin`; a leading `~/` in
+that value is expanded against `$HOME` the way pi expands it, and a value that
+is relative is refused rather than guessed at, because pi would join it to its
+own working directory), which pi puts ahead of the guard: remove that file, or
+move it out of the way. Both refusals happen before the run name is claimed, so
+a refused launch leaves no `.done`, no `.lock` owner record and no evidence
+that would refuse the retry.
+
+An agent that meets a shim refusal must not work around it: never use
+`pkill`/`killall` by pattern in a shared devcontainer. The shims still do not
+cover absolute command paths or a script that resets `PATH`. With guard assets
+unchanged, the namespace blocks the current command's signal attempts to outer
+PIDs; it does not stop a same-user agent from changing those assets for a later
+command (CTL-65).
+
+### Restart a pi sub-controller whose tmux session already exists
+
+Quit pi in its pane (Ctrl-D, or `/quit`), then start it again from the operator's own shell —
+the session name is NOT a refusal any more:
+
+```bash
+scripts/controller/pi-ctl-launch.sh hostobs                 # a new window in the existing session
+tmux kill-session -t vbpub-hostobs                          # only if you want the old windows gone first
+PI_CTL_PIDNS=off scripts/controller/pi-ctl-launch.sh hostobs # same, with model bash unsandboxed
+```
+
+The launcher prints one of two lines on stderr — `added-window-to-existing-session` (the role's
+windows and your current window stay where they are, pi runs in a new detached window) or
+`created-session`. A running pi is still refused, by its kernel lock, and the message names the
+lock: `controller <role> already has a live session lock`. That line means a pi is alive for the
+role, not that a window exists — `tmux kill-session` while a pi holds the lock does not make a
+second launch possible; quit the pi first.
+
+The commands above belong in the operator's shell, never in an agent's Bash tool: the controller
+sandbox puts an ephemeral tmpfs over the tmux socket directory, so no tmux client inside a tool
+call can reach the server that owns `vbpub-<role>`. A pi window that exits before the extension
+signals `session_start` is reported as `exited before signalling extension session_start` (a
+pane error, look at its output) and is distinct from `did not signal ... within N seconds` (a
+slow provider handshake, raise `PI_CTL_STARTUP_TIMEOUT_SECONDS`). Either way the saved session id
+is left unchanged, so the next launch resumes the same conversation.
+
+### Yielding a pi implementer to a successor
+
+The prompt of every `deepseek-pi` implementer already carries the voluntary-yield
+rule: `pi-impl.sh` appends the tracked `implementer-yield-block.md` (experiment
+E-021), rendered for that run, and applies the two thresholds `E021_SOFT` and
+`E021_HARD`, whose default is `soft_tokens`/`hard_tokens` in
+`context-policy.json` (an exported variable wins). Nothing needs to be pasted,
+and a launch with a missing block file, an unusable policy file or an unusable
+threshold pair is refused
+with exit 2. When a run yields, `.done` reads `OUTCOME=NO-REPORT` or
+`UNCOMMITTED` and the last line of `<run>.last.txt` starts `YIELD run=`: that is
+the expected shape, not a failure. The successor command, the priming-brief
+secret check, the 3-yield chain cap, the STALL-only stop backstop, the start
+check and ~50-tool-call digest, and the review-brief rules (no turn cap, narrow
+questions answered in plain text as they are confirmed, a verbatim "Beyond the
+questions" block) are in
+[`BRIEF-TEMPLATE.md`](../BRIEF-TEMPLATE.md) section 9; the rationale is in the
+[design guide](DESIGN-GUIDE.md#why-the-yield-rule-is-appended-by-the-wrapper-not-pasted-by-the-controller).
+
+### Run mode: implementer or review
+
+Every launch runs under a **run mode**; it is the wrapper's own switch, not a
+caller convention (see the
+[design rationale](DESIGN-GUIDE.md#why-a-review-mode-is-the-wrappers-own-switch-and-sticky)).
+
+```bash
+# implementer (the default): pi's own tool set, plus the fixed rule paragraph
+scripts/controller/pi-impl.sh /path/to/worktree /absolute/path/brief.md pi-run
+
+# review: the read-only tool set, no execution at all
+PI_RUN_MODE=review scripts/controller/pi-impl.sh \
+  /path/to/worktree /absolute/path/review-brief.md pi-review-run
+```
+
+In `review` mode the wrapper puts the read-only set from `scripts/controller/pi-review-argv`
+(`--tools read,grep,find,ls`, `--exclude-tools mcp__*`, `--no-extensions`, `--no-mcp`)
+in its OWN argv, so the first launch, a manual `resume` and every automatic
+continuation carry it, and every prompt gets `review-prompt-rules.md` (execute
+nothing). The mode is recorded as `<runs-dir>/<run>.mode` and
+`<runs-dir>/session-modes/<session-id>`; a resume records its known ID before
+invoking pi, while a first launch records it after pi returns with the ID. A resume requires
+an exact id in a session-mode record, a `.thread`, or a session event in the
+bounded 64 KiB head of a run stream; this finds a running or stopped first
+review before its `.thread` or session-mode record exists. Forced name reuse
+persists the previous session mode before retiring its `.thread` and `.jsonl`.
+The mode is **sticky across run names**:
+
+```text
+run name pi-review-run was started as a REVIEW and cannot be resumed in implementer mode
+  …/runs/pi-review-run.mode records 'review': a review's session never gets a shell or a writer, so the mode is sticky
+```
+
+Resume it with `PI_RUN_MODE=review`, or with no `PI_RUN_MODE` at all and the
+record decides. The wrapper also scans `<runs-dir>/*.thread` and the bounded
+heads of `<runs-dir>/*.jsonl` for exact matches to the resumed session id, then
+reads those run names' mode records and review material. Any review record
+forces review;
+an explicit implementer request is refused before the new name is claimed when
+its review record is already visible, and the name is re-read after claim. Resume
+ids must match recorded ids exactly; prefixes and ids ending `.jsonl` are
+refused. The
+session record is locked and monotonic, so it cannot be changed back to
+`implementer`. The reverse direction is allowed: an implementer name or session
+may be resumed as a review, and its records then become `review`. An unreadable
+or invalid record is refused rather than guessed, and a name that carries
+`<run>.review/before-state.txt` but no mode record is resumed as a review. A
+pre-existing implementer session without review evidence resumes unchanged.
+
+In `review` mode a caller's `PI_EXTRA_ARGS` is refused (exit 2) instead of
+merged: any element at all, and every spelling pi accepts for tools
+(`--tools`/`-t`, `--exclude-tools`/`-xt`, `--no-tools`/`-nt`,
+`--no-builtin-tools`/`-nbt`), extensions (`--extension`/`-e`,
+`--no-extensions`/`-ne`), MCP (`--no-mcp`), skills (`--skill`,
+`--no-skills`/`-ns`), prompt templates (`--prompt-template`,
+`--no-prompt-templates`/`-np`) and project trust (`--approve`/`-a`,
+`--no-approve`/`-na`) is refused by name. A caller who exported the old
+`PI_EXTRA_ARGS` review seam gets that refusal and should drop the export.
+
+Every launch also needs its mode's rule file (`implementer-prompt-rules.md` or
+`review-prompt-rules.md`) beside the wrapper; a missing one refuses the launch.
+
+**Implementer bash runs in a user and PID namespace.** `pi-impl.sh` explicitly
+loads `pi-pidns-extension.js` with `--no-extensions -e` for every first launch,
+resume, and automatic continuation. The extension replaces the built-in bash
+tool and routes user `!`/`!!` commands through `pi-pidns-bash`. The launcher
+refuses extension-control values in implementer `PI_EXTRA_ARGS`, writes no
+settings files, and probes `pi-pidns-bash -c true` before claiming the run name.
+If the extension or wrapper is missing, or bwrap or namespace setup is
+unavailable, pi does not start.
+Worktree `.pi/settings.json` extension and `shellPath` values cannot replace
+the explicitly selected extension.
+
+With the tracked guard assets unchanged, the PID namespace prevents the current
+bash command from addressing outer processes by PID. A same-user agent can edit
+those assets and change how a later command starts (CTL-65). `/proc` is left as
+the host procfs because `--proc /proc` is unavailable in the
+supported container, so listings show outer PIDs and `/proc/$$` does not match
+`$$`. PID 1 inside is bwrap, so `kill -0 1` succeeds by design. `sudo` fails
+inside, and background jobs end with their command. The mount namespace is not a
+filesystem sandbox: file writes, network access, and other Unix sockets remain
+available. The wrapper hides the tmux socket directory and `/run/docker-api`,
+unsets `TMUX`, `TMUX_PANE`, and `DOCKER_HOST`, and covers an existing
+`/var/run/docker.sock` or `DOCKER_HOST=unix://` socket outside
+`/run/docker-api`. The prompt still forbids shell experiments in the shared
+devcontainer; that shell is not guarded. Review mode remains tool-set
+enforcement, not a sandbox, and its `read` tool remains unconfined.
+
 Read the `.done` marker's outcome word before deciding what to do next:
 
 | `.done` outcome | What to do |
@@ -144,6 +313,7 @@ Read the `.done` marker's outcome word before deciding what to do next:
 | `USAGE-LIMIT` | Wait for the reset recorded in the account state, then `resume-usage-limited.sh`. |
 | `TOOL-CALL-NO-TEXT` | The run ended on a tool call and said nothing: inspect the worktree and the last tool output, then resume with a concrete instruction or restart. A message with text **and** a trailing tool call is `SUCCESS` instead (see the row above), so this row is never the one to use for it. |
 | `CONTEXT-FULL` | The context window filled; the work is intact. Start a FRESH successor session seeded from the run's forward-oriented state file: continuing a full context cannot succeed, and a fresh session costs about an hour of re-orientation, so this is the controller's decision. |
+| `CONTEXT-BLOCKED` | The context guard ended a run that kept calling blocked tools after the forced yield. The work is unfinished: check the worktree and `<run>.prime.md`, then start a fresh successor. |
 | `ERROR` / `INCOMPLETE` | Read `<run>.err` and the stream's last events before deciding. |
 
 Check the stream, exit code, and account outcome with the route that was
@@ -250,6 +420,27 @@ two times by default; Luna defaults to zero. Set `CODEX_AUTO_CONTINUE` to
 change the count. Each run records its attempts in `.autoresume.log` and
 `AUTORESUME=<k>` in `.done`.
 
+## Take over from a pi implementer that yielded
+
+An implementer run learns its context size from `[context]` notes on its own
+tool results; the brief needs no gauge instruction. A run that yields ends
+`SUCCESS` (or `UNCOMMITTED`) and the last line of `<run>.last.txt` is
+
+```text
+YIELD run=impl-a gauge=214k boundary="item 2 committed" brief=<runs-dir>/impl-a.prime.md next="start item 3"
+```
+
+Check that line before treating a run as finished. If it is there, start a fresh
+successor under a NEW run name whose prompt holds the original task and says to
+read the brief first. The brief is per run name (the last writer wins), so
+reusing a name retires it with the other records (with `CONTROLLER_RUN_FORCE=1`
+it moves to `<runs-dir>/retired/<name>/<utc-stamp>/`). The wrapper starts no
+successor, and review runs get no notes. To move the thresholds for one launch:
+
+```bash
+E021_SOFT=150000 E021_HARD=220000 scripts/controller/pi-impl.sh "$worktree" "$prompt" impl-a2
+```
+
 ## Build a session read-back
 
 For compaction recovery of a Claude Code controller, use the operator-mandated
@@ -316,6 +507,34 @@ the template). An interactive top-level session that is NOT a controller must ex
 `CTX_HOOK_ROLE=agent`, or it is forced at 300000 too. A spawned session gets the context marker until its threshold
 (default 200000), then finish-or-return-PARTIAL. The marker counts calls to the 300k
 forced yield; no ceiling or `autoCompactWindow` is read.
+
+Which of the extract options are used depends on the installed `nyxloom-harness`,
+not on a version number: before a build (and before printing the by-hand command)
+the hook runs `extract --help` once, for at most 5 s out of the ONE build timeout
+(`CTX_READBACK_TIMEOUT`, default 15 s, hard cap 20 s) that the extract then gets the
+rest of. `--tail-prose-tokens` (`CTX_READBACK_TAIL_PROSE_TOKENS`), `--goal-file`
+(`CTX_READBACK_GOAL_FILE`) and `--goal-prompt` (`CTX_READBACK_GOAL_PROMPT`) are
+passed only when that help lists that exact option name; a probe that cannot run,
+times out or exits non-zero passes none of them. `--preset readback`,
+`--budget-tokens`, `--since`, `--no-color` and every `--redact-pattern` are always
+passed, because a redaction that is silently dropped would leave text unredacted in
+the readback: an extract that refuses the pattern fails the build instead. The
+options left out are recorded as `dropped` in the hook log record and in
+`readback-state-<session_id>.json`, and the stored, printed and by-hand command
+shows only what was really used. A pattern can itself be a secret. The hook shows `<REGEX>` in
+every command it logs, stores or prints. When patterns are configured it also withholds
+the extract's error text from its records (nyxloom 0.13.0 prints an invalid pattern there) and rewrites the
+readback's `[redacted paragraph -- matched ...` placeholder lines to `[redacted paragraph]` (0.13.0 names the
+matching pattern there). A readback built by hand is not rewritten, so never put a literal secret into a pattern. The `statusline`, `post-tool-use`, `pre-tool-use` and `stop`
+modes build nothing and start no extract, probe included.
+
+On nyxloom 0.13.0 a readback still builds, but it has no recent-prose tail and no goal anchor: the tool has
+neither, and a pinned goal file or goal prompt that was asked for is left out (only the hook log and the readback
+state say so). Its output carries no `[readback marker: ...]` line, so the hook stores no new marker. Without a
+stored marker each build covers the whole session (a marker stored earlier is still passed as `--since`). Operator
+turns and answered interviews are always kept, even beyond `CTX_READBACK_BUDGET_TOKENS`, so the file can be larger
+than the budget (the extract reports the overrun). A newer `nyxloom-harness` that lists the three options gets them
+as before.
 
 To replace a hand-written hook with this script, change only the path in each
 `.claude/settings.local.json` command: the five commands are

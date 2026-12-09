@@ -6,6 +6,252 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### A tmux session that already exists no longer blocks a pi restart (operator 2026-12-09)
+- The operator held three windows in `vbpub-hostobs` and found the restart refused: `pi-ctl-launch.sh` treated tmux `has-session` as "a pi is running", so quitting pi left no supported way back into the role.
+- The role's liveness fact is its kernel flock (`locks/<role>.lock`, taken by the pane and inherited by pi), which is also what the pane's extension verifies in `/proc/self/fdinfo`. Now: a live lock still refuses (same message, naming the lock); with no session the launcher creates one as before; with a session it adds a DETACHED new window (`tmux new-window -d -P -F '#{window_id}'`), leaving the operator's windows and their current window untouched. It prints `added-window-to-existing-session` or `created-session` on stderr.
+- The readiness loop follows the window id from `-P -F` (`list-panes -t @N`) instead of `has-session`, which with a reused session never goes false: a pane that died would otherwise be reported as a slow start after the full timeout. The two failures now have distinct wording (`exited before signalling extension session_start` vs `did not signal ... within N seconds`), and the saved session id is unchanged in both, so the next launch resumes the same conversation.
+- `tests/test-pi-ctl.sh`: the old "existing tmux session was not refused" assertion is inverted — the fake tmux gains `new-window`, `list-panes` and `-P -F` window ids, and the test pins that a reused session gets a window (not a second session), keeps the saved id, forwards no ambient key, and that a dying pane reports an exit rather than a timeout.
+- Docs: `README.md` (WHAT, in the pi-sub-controller section), `docs/CONSUMERS.md` "Restart a pi sub-controller whose tmux session already exists" (paste-ready recipe, and why the command belongs in the operator's shell rather than in a tool call), `docs/DESIGN-GUIDE.md` "Why the tmux session is not a liveness fact" (WHY).
+
+### The STATE.md cap is 15 kB, the read budget follows it (operator 2026-12-05)
+- The operator asked for a bigger living-state cap after four consecutive trims of a sub-controller STATE.md kept crossing 12,000 B: `RESUME_READ_CAP_STATE` default 12000 -> **15000**.
+- `RESUME_READ_TOTAL` default 24000 -> **26500**, or the widest role's caps no longer fit it and `fit_caps` would scale every slice down — including the STATE slice the raise exists for. Measured worst case (platform: STATE 15000 + HANDOFF block 3000 + updates 1200 + successor 1500 + PRIME 3000 + headings 300 + section 8 2500 = 26,500 B) and it stays under the ~30,000-character inline limit that the budget is derived from.
+- `tests/test-resume-read.sh`: the budget ceiling moves from `< 26000` to `<= 27000` (it now has to admit the default it checks), and the caps-vs-budget checks still derive every number from the script's own text, so a future divergence fails loudly. `bash scripts/controller/tests/test-resume-read.sh` PASS.
+
+### Evidence gathering is a phase, not a question (CTL-50)
+- A tool call costs a round-trip, so the briefs and rules now say to spend it on a phase instead of a question: `BRIEF-TEMPLATE.md` 5a (orientation collects more than the immediate question needs; N variants are one loop with a labelled one-line verdict per case; capture and parse in the same call; only a step whose next command text is unknown is sequential, and that is stated in one line), section 6's repo-reading and Bash-description rules point at it, `rules.md` carries it as a Standing rule, and `implementer-prompt-rules.md` — the paragraph `pi-impl.sh` appends to every implementer prompt — states it first, before the signal rules. No test pins the wording: `test-pi-rpc.sh` matches only the rule file's first line, which is unchanged, so this lands as prose that changes behaviour rather than as a check that cannot fail.
+
+### The compaction readback works on the installed nyxloom 0.13.0 (P-plat-readback)
+- `hooks/ctx-hooks.py` used to always pass `--tail-prose-tokens` (and, when asked, `--goal-file`/`--goal-prompt`) to `nyxloom-harness extract`. The installed 0.13.0 does not have those options and refuses an unknown one with exit 2, so EVERY controller session's automatic readback failed with `extract exited 2`, and the by-hand command the hook then printed failed the same way. The hook now runs `extract --help` once, where a command is built or printed (`pre-compact`/`build_readback`, and `session-start` only when it is about to print the by-hand command; `statusline`, `post-tool-use`, `pre-tool-use` and `stop` start no process), and passes each of the three only when its help lists that exact option name over stdout or stderr. A probe that cannot run, times out or exits non-zero passes none of them; `--preset`, `--budget-tokens`, `--since`, `--no-color` and every `--redact-pattern` are always passed, because a dropped redaction would leave text unredacted and a refused one fails the build instead. The probe and the extract share the ONE build timeout (`CTX_READBACK_TIMEOUT`, 15 s default, 20 s hard cap): the probe gets at most 5 s, the extract what is left, and nothing left stays the existing `timeout` failure. What was left out is recorded as `dropped` (option names only) in the hook log record and in the readback state; the stored, printed and by-hand command shows only what was really used. The hook shows `<REGEX>` in every command it logs, stores or prints. When patterns are configured it also withholds the extract's error text from its records (nyxloom 0.13.0 prints an invalid pattern there) and rewrites the readback's `[redacted paragraph -- matched ...` placeholder lines to `[redacted paragraph]` (0.13.0 names the matching pattern there). A readback built by hand is not rewritten, so never put a literal secret into a pattern. The crash fallback text no longer hard-codes `--tail-prose-tokens 10000` (a newer nyxloom has that default itself). On nyxloom 0.13.0 a readback still builds, but it has no recent-prose tail and no goal anchor: the tool has neither, and a pinned goal file or goal prompt that was asked for is left out (only the hook log and the readback state say so). Its output carries no `[readback marker: ...]` line, so the hook stores no new marker. Without a stored marker each build covers the whole session (a marker stored earlier is still passed as `--since`). Operator turns and answered interviews are always kept, even beyond `CTX_READBACK_BUDGET_TOKENS`, so the file can be larger than the budget (the extract reports the overrun). A newer `nyxloom-harness` that lists the three options gets them as before. Tests: a fake extract whose `--help` lists the options named in `FAKE_EXTRACT_OFFERS` (set but empty = the 0.13.0 shape) and which refuses an unknown newer option with exit 2, plus cases for the old fake (`dropped` and the kept redaction), partial offers, a failing probe, a hanging probe, the four modes starting nothing, and the crash fallback text.
+
+### Pi RPC transport and run control (P-plat-3B(a), CTL-95)
+- `PI_TRANSPORT=rpc` opts a pi implementer or reviewer into pi's RPC mode. `print` stays the default and its argv is unchanged byte for byte; `rpc` replaces only the start of it (`--mode rpc` instead of `-p --mode json`) and runs `pi-rpc-driver.py` between the wrapper and pi. The driver owns the pi child, writes the same `<run>.jsonl` stream and the same `.done` classes, so classification, the empty-completion continuation, retries and the live sidecar are unchanged. Model, thinking, session dir, the namespace and context extensions, the review argv, `PI_EXTRA_ARGS` and the `--session` suffix stay exactly as in print mode. A non-empty caller value beats `controller.local.env` (restored like `PI_THINKING`); any other value, and in `rpc` a missing or unreadable driver, is refused with exit 2 before the run name is claimed.
+- `pi-run-ctl.sh [--from <name>] [--wait <seconds>] <run> state|steer|abort|compact [text|-]` sends one command to a live RPC run: `0` ok, `2` refused before queueing (or a command the driver never executed), `3` rejected or failed, `4` no answer within `--wait` (the message says whether the file is still queued in the inbox or was sent to pi). `state` answers carry only the whitelisted state fields, never the raw `get_state` response, which can carry headers; a `steer` result carries pi's own steer answer (`disposition`) and the log records `delivered` when the text is seen as a user message. `abort` sends `clear_queue` and then `abort` and the run ends `INCOMPLETE`; `compact` interrupts the current tool call (pi aborts first), does not end the run, and the driver resumes it with the compaction's own prompt. An abort during a compaction cycle ends the cycle without a resume prompt once BOTH answers are in (either order, also in one inbox pass), and a later `steer`/`compact` is then rejected `abort requested` until pi answers the abort.
+- The run gains the records `<run>.control.journal` (append-only JSON lines with `ts`, `phase`, `id`, `from`, `action`, `ok`, `detail`, `text`: `received`, `sent`, `result`, `delivered`, `undelivered`, `rejected`, `ui-cancelled`) and the directory `<run>.ctl/` (`inbox/`, `results/<id>.json`, `lock`, `open`); `controller_run_record_extensions` lists both, so a forced name reuse retires them with the rest. The journal is never a `*.jsonl`, so the `runs/*.jsonl` readers (`ctl-status.sh`, `resume-usage-limited.sh`, `pi-impl.sh`'s session scan) keep seeing one stream per run. Every pass takes every command file in the inbox (only `steer`/`compact` are held during a cycle, `abort` while its resume prompt is unanswered); on every end path a queued file is answered `rejected`/`stale` and removed, a taken-but-unanswered command gets `failed`, and a dot-prefixed file is left to its sender. A dialog (`extension_ui_request`) that is not a notify/setStatus/setWidget/setTitle/set_editor_text is answered `cancelled` at once, so an RPC run cannot hang on it.
+- The trust boundary is the runs directory: anyone with the same user identity who can write it can queue a command, the running agent included. That is BY DESIGN, the same boundary as `<run>.done` and the pi-ctl inbox; the journal is an audit trail, not a tamper boundary. In an implementer run a compaction makes the context extension put the agent into its forced yield (`pi-ctx-extension.js`); `CONTEXT-BLOCKED` is the class of a run that ENDED on a blocked tool call, not of every compacted run, and a failed compaction forces nothing. What a fake pi proves is argv and record level only — abort and compaction behaviour included; real steer delivery, a real abort on a running agent, a real abort during a real compaction and a real successful compaction were shown live against real pi on 2026-12-01, while a real dialog and an abort plus a compaction taken in one inbox pass are still owed (CTL-95 stays OPEN, and the tests prove argv and record level against a fake pi only).
+
+### Implementers run and self-check; one Sonnet review per series (P-plat-GUIDE, operator 2026-11-30)
+- The rule that implementers run the registered lanes and self-check their own work, with no per-step reviews and ONE final review per series, lived only in untracked controller files, so a brief written from the committed guidance still carried the older rules. `scripts/controller/implementer-run-and-selfcheck-block.md` is now tracked VERBATIM from the operator's block (placeholders `@PROJECT@`/`@LANES@` unrendered), and `BRIEF-TEMPLATE.md` 9h states that every new pi implementer or fix brief carries it rendered (one `sed` command in the section), replacing for a pi brief any older "git/grep/cat/sed only" or "no tests, no gates" line and the parts of house rules 1-2 that compile/test through `dev` or allow a local `gate-run.sh` lane. What binds: registered lanes through `remote-gate.sh` on v1001 (fallback r1002), red first, green on the final head, DONE only with a PASS bound to that sha else PARTIAL. Every other safety line stays, and the section says plainly that a single ad-hoc command in a capped container has no pi-brief tool yet (the platform builds it after the RPC driver) and that a VM guest needs a lease from the main controller.
+- `BRIEF-TEMPLATE.md` 9i replaces per-step reviews with ONE final review per series before the hand-over to main: a fresh Sonnet agent (Agent tool, model `sonnet`, never a fork), read-only, bound to a head, with the verbatim "Beyond the questions" block; blocking findings go through a fix run and the lanes and are re-checked by the SAME reviewer, other findings to the backlog or the next brief, and main reads any delta after the reviewed head. Test requirements are unchanged. No case-by-case GO, but main gets one line when a review starts and what it covers; one per topic and at most 2 main-wide; Opus still needs main's GO; a pi controller that cannot run Claude sends main the head and the brief. `pi-review.sh` is no longer a required per-step review and stays available for a review a controller orders, under the same no-turn-cap and wall-budget bullets (9i.1).
+- The template's opening paragraph, 9b's budget sentence (now the `[context]` notes) and section 7 (never DONE without a lane PASS bound to the final sha) no longer contradict the self-check; `rules.md`, `README.md` step 4 and the root `AGENTS.md` Reviews section drop the per-step review wording and point a pi brief at 9h/9i, keeping the other routing and safety bullets. A pi brief ALSO carries the six house rules: the block and 9h replace only the compile-and-test parts of rules 1-2 and the matching Standing rules (`dev`, `gate-run.sh`, the shared gate lock), and 9h carries the one-paragraph exception the controller pastes directly after the house rules. `pi-review.sh`/`codex-review.sh` describe only a review the main or topic controller orders IN ADDITION to that series review. 9h also states the exceptions to "no writes outside the worktree" (the report, the yield priming brief, `remote-gate.sh`'s lane logs), and its render command takes the project directory and lane list as variables from the repository root and exits on empty output, a missing `## Running things` heading or a leftover placeholder.
+- Review follow-ups are filed as CTL-92 (a caller's launch variable loses to `controller.local.env`, including the block's `CONTROLLER_REMOTE_GATE_HOSTS` prefix and the documented r1002 fallback) and CTL-93 (the remaining L1-L7 and "Beyond the questions" items, now including the tracked block's host aliases and paths, the missing pi route for a hand-mutated guard, and a tracked pi variant of rules 1-2 as the simpler design), with line numbers re-checked against this head and the CTL-89 table row marked.
+
+### Pi implementer wrapper defaults (P-plat-CTX item 2)
+- The yield block names the run's priming-brief path and its two thresholds, and NO gauge file. It used to tell the agent to read `<runs-dir>/<name>.live` once at each boundary, after each test run and otherwise about every 25 tool calls; context size already arrives as the harness's `[context]` notes added to tool results, so the instruction bought reads and nothing else. `gauge=` in the YIELD line is now the last figure such a note reported, the `Gauge:` paragraph and its two bullets are replaced by a three-line `Context size:` paragraph, and the wrapper renders no `@E021_LIVE@` placeholder. A test asserts the rendered block names no `<run>.live` path.
+- `pi-impl.sh`'s thinking default is `high`, not `max` (`thinking=${PI_THINKING:-high}`): a `max` default spent most of the output on reasoning and ran for hours. What wins over that default, in order, is a `PI_THINKING` exported by the CALLER, a `PI_THINKING` in `controller.local.env`, or the `effort` argument `start_job` passes for that launch. `pi-review.sh` sets only `PI_ROUTE` and `PI_REPORT`, so a review launched without one of those three takes the SAME `high` default: reviews run at `high` too (P-plat-CTX item 2; operator rule of 2026-11-29, implementers and reviewers at high). `controller.local.env.example`, `docs/CONFIGURATION.md`, `README.md`, `pi-review.sh`'s header and the `pi-default-thinking` mutant say `high` where they state the DEFAULT; `tests/test-pi-review.sh` has a case whose `controller.local.env` names no `PI_THINKING` and asserts `--thinking high`.
+
+### Pi implementer yield rule (P-plat-CTX item 1)
+- `pi-impl.sh` appends the tracked `implementer-yield-block.md` (experiment E-021, block v4, rendered for this run) to the first prompt AND to the EMPTY-COMPLETION continuation prompt of every implementer launch; review mode never carries it. The block was an untracked controller file before, so a launch whose controller forgot to paste it had no yield contract (2026-11-29: 538 turns, auto-compaction at 302k of 328k, a third of the reads spent re-reading).
+- `E021_SOFT` and `E021_HARD` are the two rendered thresholds. Their default is not a literal in the wrapper: it is `soft_tokens`/`hard_tokens` from `context-policy.json` beside the script, the one file `pi-ctx-extension.js` also reads, so the prompt and the harness enforcement cannot disagree. Each value must be a positive integer of at most 9 digits and soft must not exceed hard; a bad value, a missing or unusable policy file, or a missing block file refuses the launch with exit 2 before the run name is claimed. A set-but-empty variable is still refused.
+- A prompt that already renders THIS run's block (`Your run name is <name>, your priming-brief path is <runs-dir>/<name>.prime.md`) is not appended twice; a block naming another run is left visible and the wrapper appends its own.
+- An old `<run>.prime.md` is now a run record: `controller_run_record_extensions` lists it, so a new-mode launch of that name refuses it (exit 2) and `CONTROLLER_RUN_FORCE=1` retires it into `retired/` instead of overwriting it.
+- `implementer-successor-block.md` is the tracked successor template (E021-SUCCESSOR of block v4, adjusted for the wrapper-appended block). `BRIEF-TEMPLATE.md` section 9 states how a controller briefs a pi implementer, reads a YIELD line, and starts a successor; `README.md` and `AGENTS.md` point at it.
+- Tests: the rendered block, its absence in review mode, own-run dedupe, the threshold override and each refusal, plus the `.prime.md` record retirement. Mutants: append dropped (both prompts), appended in review mode, continuation dropped, file refusal dropped, threshold guard dropped, soft/hard order dropped, and the own-run dedupe dropped or keyed on the wrong run. See CTL-87.
+- `BRIEF-TEMPLATE.md` section 9 states the rules that bind now: an implementer brief gets no turn or tool-call budget, a review gets no turn cap either (its `PI_REVIEW_MAX_SECONDS` wall budget is only a runaway guard), and the controller runs a start check at about 25 tool calls plus a digest about every 50, on counts from `<run>.live` rather than by reading the session. The review-brief rules name the verbatim "Beyond the questions" block, and the design guide states why the wrapper appends the yield rule and why the start check is cheap.
+
+### Context signals for pi implementers (CTL-88)
+- `pi-impl.sh` implementer runs load `pi-ctx-extension.js`: context-size notes on tool results (no tool call spent), a yield instruction from the soft threshold, and at the hard limit or after a compaction a short grace, then only the calls needed to write the priming brief. Thresholds and texts: `context-policy.json` (`E021_SOFT`/`E021_HARD` override). New outcome `CONTEXT-BLOCKED` when the guard ends a run; `<run>.prime.md` is a name-owned run record. `job-check.sh` reports that outcome red. Starting the successor stays with the controller. Review runs are unchanged. Open remainders: CTL-90. The policy loader refuses `soft_tokens` 0 and a `texts.how` that names `{how}`.
+
+### Pi controller detached jobs (P-plat-CTL84)
+- Added `start_job` for the allowlisted `codex-impl`, `pi-impl`, and `pi-review` launchers. It validates worktree and launcher-specific arguments, resolves controller run/log paths through `lib.sh`, writes a private append-only launch log, and detaches the job from the pi session. Codex runs through `pi-pidns-bash`; pi launchers run directly because the wrapper cannot be nested, while `pi-impl.sh` starts its agent bash calls inside that wrapper. Jobs have no lifetime cap or stop tool; the tool returns after the owner record changes (or reports early exit / ongoing preflight), and one `pi-ctl-job` notice reports completion while the session remains alive. Fake-pi coverage pins validation, argv, environment, stdio, start/exit/preflight, notice, and shutdown behavior.
+- Owner records use the PID and start ticks read from the current shell's visible `/proc/self/stat`, with `CONTROLLER_SELF_STAT` as the test seam. `job-check.sh` treats a recorded owner as gone only when its procfs entry is absent and `kill -0` fails, retaining boot-id, start-ticks and held-lock checks.
+
+### Controller recovery fixes (P-plat-CTL80)
+- `compact-resume.sh` sends `/compact ` before guidance, chunks long UTF-8 text at no more than 400 characters, and sends the resume prompt only after the session's `SessionStart(compact)` hook writes a changed receipt for the canonical pane. When known, the receipt must carry the expected session id (explicit `COMPACT_RESUME_SESSION_ID`, or `CLAUDE_CODE_SESSION_ID` when launched from the target pane); if no id is known, any changed receipt for that pane is accepted, so a different session sharing it can confirm. The hook atomically writes the session id, UTC timestamp and per-write id under `$CONTROLLER_HOME/compact-receipts/` (default `$HOME/controller/compact-receipts/`) and skips spawned sessions; a missing or mismatched receipt after the 120-second window and an idle pane exits 8, while an ongoing busy pane is bounded by `DONE_TRIES` and exits 4. Receipt tests cover instant and delayed writes, stale, foreign-pane and foreign-session receipts, self-launch id derivation, idle/pasted input without a receipt, screen spinner text, and the busy timeout. The pane session must run this checkout's hook; otherwise compaction may finish without a receipt and the helper exits 8.
+- The context-hook tests pin receipt scope (compact only, main session only), atomic replacement with a distinct write id, rejection of invalid pane ids, spawned-session suppression and non-fatal write failure. Mutation checks cover accepting an unchanged receipt, dropping the expected-session comparison, and writing receipts for non-compact SessionStart sources.
+- A `pi-ctl-monitor` notice no longer consumes the new session's original-goal/PRIME slot; the next real prompt receives PRIME once and is saved as the goal. Fake-pi test and mutation cover the monitor-restart case.
+
+### Pi sub-controller smoke findings (P-plat-PICTL-FIX)
+- Delivery dedupes at pi's follow-up queue: once `pi.sendMessage()` accepts a
+  peer message or wake-up id, the claim is never injected again into that
+  session runtime, no attempt is counted and no stall report is written. The
+  durable claim stays until pi persists the matching `custom_message` entry or
+  a fresh session runtime (`startup`, `resume`, `new`, `fork`) re-delivers it
+  exactly once; `/reload` keeps the live agent and re-delivers nothing. Only a
+  synchronous `pi.sendMessage()` refusal counts as a failed attempt and reaches
+  the bounded report path. A queued id absent from persisted entries during two
+  idle/no-pending observations at least 30 seconds apart is reported as an
+  asynchronous rejection; the claim remains for a fresh runtime, with a
+  persisted idle-poll notice and one bounded delivery report. The fake pi API now models the agent-level queue,
+  its persistence on consume and its loss on abort.
+- At each `agent_end` (F1b), unresolved inbox claims are recorded in the event
+  log and get a one-line notice that does not start a turn. The notice cannot
+  redeliver or recursively count itself. Abort can still drop pi's queued copy
+  before persistence; the durable claim is replayed after restart, and this
+  live-runtime uncertainty is documented as CTL-71. The notice may repeat at
+  each later `agent_end` while the claim remains unconfirmed.
+- A session-start marker arms the role's bounded PRIME excerpt and original
+  goal for the first model turn (PRIME/goal): typed input, a peer message or a
+  wake-up can be the original goal. The one-shot persistent context message is
+  added before the turn without starting one, and the goal is saved in the session log for
+  compaction and restart. Resume does not repeat the context.
+- The main bridge (F2) delivers a claim once per watch process: a successful
+  print is the delivery, so the same process never prints the same id again.
+  A restarted watch replays unacknowledged claims once, and the UNACKNOWLEDGED
+  report fires once per message after a real timeout without an ack (30
+  minutes by default, `PI_CTL_BRIDGE_ACK_TIMEOUT_SECONDS`, validated 1..604800
+  seconds, measured from the first print of any process so restarts cannot
+  postpone it). `ack` remains the only thing that ends a claim.
+- Route API keys no longer reach the model (F3): `pi-pidns-bash-worker.sh`
+  unsets every `OPENDESIGN_API_KEY*` variable by prefix before `bwrap` starts,
+  which covers the model-facing bash tool, `!`/`!!` user commands and monitors
+  (implementer runs from `pi-impl.sh` use the same backend). The extension's
+  monitor environment drops the same names instead of a fixed pair, so a new
+  account name cannot silently stay exported. Pi itself keeps its key; reading
+  `$HOME/.env.ai` from a shell stays possible and is documented as the limit.
+- `scripts/controller/pi-ctl-send.sh <role> <text|->` (F4) queues one peer
+  message into a role's inbox from any local shell: the extension's envelope
+  format, atomic publish by rename with temporaries that never end in `.msg`,
+  0700/0600 modes, one printed message id, and a refusal with a reason for an
+  invalid role/sender, an empty or oversized body, or a state root that is
+  relative, inside the checkout or has a symlink in any component through
+  `inbox/<role>`. Components are checked before directory creation and again
+  before publication; a check-then-use swap remains a known race. Sender defaults
+  to `main`.
+
+### Pi sub-controller harness (P-plat-PICTL)
+- Add a dependency-free JavaScript core and explicit pi extension for
+  peer inboxes, bounded loop guards, persistent wake-ups, PID-namespace
+  monitors, event logging and self-compaction recovery.
+- Add `pi-ctl-launch.sh` and its pane script. The launcher supports either
+  Open Design provider, keeps a per-role pi session, and loads only the matching
+  key inside the tmux pane. It does not write project trust settings.
+- Give peer messages and wake-ups stable ids and retain their claims until pi's
+  persisted custom-message entry confirms delivery. Retry unconfirmed delivery
+  with bounded backoff, and use a tested main bridge with explicit id
+  acknowledgments and the same peer-trust header.
+- Wait for a PID-namespace readiness marker before reporting a monitor started,
+  and preserve the last resumable pi session id until a new pane signals
+  `session_start` readiness. Automatic compaction supplies a supported
+  `CompactionResult` summary.
+- Add fake-pi API coverage and four mutation checks to the registered controller
+  suite. Live pi/provider behavior remains for an operator smoke run.
+
+### Parallel controller mutation checks (P-plat-35)
+- `tests/test-mutations.sh` now submits the existing `expect_killed` calls to a
+  bounded pool, defaulting to `nproc` capped at the inherited 3-CPU
+  `tester-unified` environment limit. `CONTROLLER_MUTATION_JOBS=1..3` selects an
+  explicit width; invalid or ineffective values refuse. Worker checks have a
+  600-second wall bound, a 1 GiB virtual-address-space bound, and the suite
+  lane has a 4 GiB memory cap. Timeout, memory/resource-limit and runner errors
+  fail the lane instead of counting as KILLED. The pending dispatcher skips
+  blocked same-suite checks, starts other eligible checks, preserves exclusive
+  groups, and reaps whichever recorded worker finishes first. Missing results,
+  duplicate labels, incomplete counts and survivors still fail closed. The
+  ordinary suite test files remain sequential and unchanged.
+- Fix round 1 adds deterministic two-survivor ordering, per-bound unit cases,
+  effective-width and no-worker wait guards, and reporting that summarizes
+  checks left unstarted after a survivor. It lengthens three pi-impl event and
+  readiness bounds and three wrapper readiness polls to 60 seconds. The round
+  1 work report records the review dispositions and per-file scheduling
+  estimate.
+
+### Added
+- **Per-command PID namespace guard for pi implementer bash (P-plat-26d).** A tracked `pi-pidns-extension.js`, explicitly selected with `--no-extensions -e` on first launches, resumes and automatic continuations, replaces both the built-in bash tool and user `!`/`!!` operations with `pi-pidns-bash`. With the tracked extension, Python bootstrap, worker and launcher unchanged, each command starts in a fresh user and PID namespace; the wrapper hides the tmux socket directory and Docker API socket paths and refuses with exit 125 before running a command if bwrap cannot set it up. The Python bootstrap starts as `/usr/bin/python3 -IS`: interpreter startup ignores `PYTHON*` settings and skips site initialization before bwrap, while the original environment remains available to Bash commands. It restores `SIGPIPE` and `SIGXFSZ` to their default dispositions before execing Bash, and strips `BASH_ENV`, `ENV`, exported Bash functions, `SHELLOPTS` and `BASHOPTS`; `pi-impl.sh` strips child startup hooks before preflight and every Pi invocation. A same-user agent can edit these guard files and change how a later command starts, so the guard prevents accidental signal commands through the current launch path but is not tamper-resistant (CTL-65). `pi-impl.sh` probes the wrapper before claiming the run name and refuses with exit 2 on failure. Worktree settings cannot replace the CLI extension and no settings file is written. With those guard assets unchanged, the namespace blocks the current command's signals to outer PIDs; it does not confine file writes, network access or other Unix sockets, and `/proc` remains the outer procfs (`kill -0 1` succeeds for namespace PID 1). Tests and mutants cover argv, fail-closed behavior, launch refusal, all pi launch paths, review-mode invariance and a live signal-zero isolation probe that skips loudly if the gate forbids user namespaces.
+- **A pi run mode, and review mode is the wrapper's own switch (P-plat-26c).**
+  `pi-impl.sh` takes `PI_RUN_MODE=implementer` (default) or `review`. Review
+  mode puts the read-only set defined ONCE in `scripts/controller/pi-review-argv`
+  (`--tools read,grep,find,ls`, `--exclude-tools mcp__*`, `--no-extensions`,
+  `--no-mcp`) in the wrapper's OWN argv, so the first launch, a manual `resume`
+  and every automatic continuation carry it; the previous seam (a caller
+  exporting the list through `PI_EXTRA_ARGS`) is gone, and `pi-review.sh` sets
+  the mode instead of carrying a second copy of the list. In review mode any
+  non-empty `PI_EXTRA_ARGS` is refused (exit 2) — every spelling pi accepts for
+  tools, extensions, MCP, skills, prompt templates and project trust is named in
+  the message first — so a review cannot be widened back to a shell, and an
+  unclassified spelling takes the same exit rather than slipping through. The
+  mode is recorded by run name (`<runs-dir>/<run>.mode`) and by session
+  (`<runs-dir>/session-modes/<session-id>`): a resume records its known id before
+  invoking pi, and a first launch records it after pi returns with the id.
+  Resumes require an exact id in a session-mode record, `.thread`, or a session
+  event in the bounded 64 KiB head of a run stream. They read the matching
+  names' mode records and review material, so an active or killed first review
+  is found before `.thread` or session-mode state exists. Forced name reuse
+  persists the old session mode before retiring its `.thread` and `.jsonl`.
+  Review is sticky across
+  fresh run names; a CALLER asking for implementer mode on a recorded review is
+  refused before the name is claimed. Session records are locked and monotonic:
+  review can never be replaced with implementer. An implementer name or session
+  resumed as review keeps the stricter mode and records it. An unreadable or
+  invalid record is refused instead of guessed, a missing current-name record
+  with `<run>.review/before-state.txt` beside it is resumed as review, and a
+  pre-existing implementer session without review evidence resumes unchanged.
+  A `PI_RUN_MODE` value supplied only by `controller.local.env` is a default for
+  launches that name none: it never flips a caller's review, and against a
+  record it is printed, not obeyed.
+- **A fixed rule paragraph on every pi prompt.** `<mode>-prompt-rules.md` beside
+  the wrapper is appended to the prompt of every launch and to the automatic
+  continuation; a launch whose file is missing is refused (exit 2). The
+  implementer paragraph bans pattern kills (`pkill`, `killall`, `pgrep`-then-kill,
+  a `/proc` loop, signals to a group or a foreign pid), confines signal and
+  TERM-trap tests to a capped container with a private PID namespace against PIDs
+  the test recorded itself, and forbids shell experiments in the shared
+  devcontainer; the review paragraph says the run executes nothing.
+- Tests: `tests/test-pi-impl.sh` gains the run-mode checks (`review-argv`,
+  `implementer-mode`, `review-argv-definition`, `mode-value`, `mode-extra-args`,
+  `mode-sticky`, `mode-session-thread`, `mode-session-record`,
+  `mode-session-implementer`, `mode-evidence`, `mode-rules-file`, `mode-local-env`,
+  `mode-record`, `mode-prompt`), the fake pi now records one argv element per
+  NUL-terminated record, and `tests/test-mutations.sh`/`mutate-sources.py` carry
+  one hand mutant per new refusal. `tests/test-pi-review.sh` asserts the review
+  launch is in review mode and records its mode.
+
+### Local gate admission on the 60 s window (CTL-57, operator 2026-11-27)
+- `gate-run.sh` now waits while memory PSI `full` **avg60 >= 10** (was avg10 >= 3); avg10 spikes are ignored. The wait,
+  bound, exit 75 and unreadable-file rules are unchanged. `dev` host-admission/1 (`full` avg10 >= 3) and
+  `scripts/netcup/runner/remote-gate.py` (memory `some` / io `full` avg10 > 25) are unchanged and differ; unifying them
+  is open. Tests: `tests/test-gate-slots.sh`; one new hand mutant (`psi-window`).
+
+### Resume and keep-alive pane guards (P-plat-22c)
+- `resume-lib.sh` owns the pane view and shared markers used by both resume helpers and `ctl-keepalive.sh`. `pane_view`
+  trims rows below the mode line only for the unfocused agents-panel hint, so panel rows cannot hide busy markers or
+  dialogs. A resume helper proceeds only when it recognizes a prompt box: the top rule is directly above the live input
+  row, a plain rule is directly below it, the input is empty, and no dialog or busy marker is present. The live main
+  controller's labelled top rule is recognized. Missing boxes, drafts, dialogs, text and busy panes remain not ready;
+  no-box, dialog and spinner refusals log their reason once per wait. Compaction is busy when its marker appears at or below the box's top rule, or
+  when one of `·✢✳✶✻✽*` precedes `Compacting` and an ellipsis within the six non-blank lines above that rule. The
+  keep-alive watcher uses the shared plain/labelled rule matchers and dialog check, while retaining its 80-column and
+  six-line input-box checks. Dash-prefixed draft lines are data to the rule matchers, never command-line switches.
+  Tests: panel heights 1, 3, 6 and 12; another permission mode; empty-first-row drafts including dash-prefixed lines;
+  spinner frames at the scan boundary and `● Compacting now.` prose; and the live labelled top rule, all in the resume
+  tests. Keep-alive draft and pane checks use the shared `tests/pane-frame-lib.sh` and the sanitized real panel capture.
+- The logged footer uses the same trimmed view as the idle check. The helpers still do not impose the watcher's width
+  floor, so a very narrow pane can wrap or truncate a busy marker; the known limits are recorded in
+  `docs/design/agctl/CONTEXT-ECONOMY.md`.
+- `ctl-doctor.sh` compares `CONTROLLER_HOME` against a quoted `"${HOME:-}/controller"` (an unquoted right-hand side is
+  a glob pattern), and the design note describes the shared pane view without treating the focused panel as captured fact.
+
+### Changed
+- **Signal guard for every pi run (P-plat-31).** `pi-impl.sh` now prepends
+  `scripts/controller/pi-shims/` to the agent's `PATH` for the first run, a resume
+  and every automatic continuation (the agent only; the wrapper's own commands
+  keep the caller's `PATH`; `${PATH:+:$PATH}`, so an unset or empty `PATH` never
+  hands the child an empty field, which would mean the current directory). The
+  three POSIX shims refuse a pattern kill: `pkill`
+  and `killall` always (one `pi-shim: refused <name>` stderr line, exit 126), and
+  `pgrep` whenever an argument would signal (`--signal`, `--signal=<sig>`,
+  `--kill`, a `-<SIGNAME>`/`-<number>` spelling), while a plain `pgrep` still
+  execs the real one found on `PATH` (exit 127 when there is none). The launch
+  is refused (exit 2) with a named message when a shim is missing or not
+  executable (that check runs before the run name is claimed, so a refusal leaves
+  no record behind) and when pi's own managed-bin directory
+  (`$PI_CODING_AGENT_DIR/bin`, default `$HOME/.pi/agent/bin`) holds one of the
+  three names: pi prepends that directory to the agent's `PATH`, so it would
+  shadow the shim. The value is resolved as pi resolves it
+  (`dist/utils/paths.js` `normalizePath`: `~` and `~/x` against `$HOME`), and a
+  value that is still not absolute is refused by name instead of guessed at. No
+  environment variable turns the guard off.
+  Covered by `tests/test-pi-impl.sh` (`signal-guard-*`; the fake pi asserts
+  `command -v` resolves inside the shim directory and only then calls the shims
+  on a pattern it made random -- every short signal spelling has its own case,
+  plus two pass-throughs -- and the fail-closed check proves the `~/`
+  expansion, the relative-value refusal and the managed-bin shadow) and by
+  `tests/test-entrypoints.sh`, which now also requires the three shim files to
+  be 100755 in the index. Known limits, recorded in the script header and the
+  README: the bash builtin `kill` (a negative or foreign pid), an absolute path
+  such as `/usr/bin/pkill`, a shell loop over `/proc`, `xargs kill`/
+  `python3 -c 'os.kill(...)'`, and any script that resets `PATH` itself.
+
 ### Added
 - `resume-read.sh <role>` (P-plat-22a): one read-only call prints the slices a restarted
   session needs (main: PRIME, the newest `RESUME HERE #N` block + its `(#N ...)` lines, the
@@ -14,6 +260,34 @@ no separate version number, so entries are grouped by the work that landed.
   PRIME-<topic>, PROGRAM.md sections 1-3 headings + section 8 tail), each under a header with
   size and cap, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an
   unknown role. Test: `tests/test-resume-read.sh` (wired into `run-suite.sh`).
+
+### Pi review launcher (`pi-review.sh`) fix round 2 (P-plat-26b, r2 review)
+- **A report the launcher could not save is never green.** The two post-launch write branches (the report path taken by another writer after the checks, and a `cp` that fails) record `REVIEW-NO-REPORT` in the marker of THIS launch before exiting 2. Without it their line 1 stayed pi-impl's `EXIT=0 OUTCOME=SUCCESS`, so `job-status.sh`, `job-check.sh` and `ctl-status.sh` showed a review the launcher had refused to certify as successful. The containment leg of the L5 check (a symlink into the worktree) now has its own name, and the re-check leg has its own test: the path appears DURING the run, which only the re-check before the write can see.
+- **`job-status.sh` scans the whole marker.** It read lines 2+ only, so the launcher's no-marker fallback (`EXIT=5 OUTCOME=REVIEW-BUDGET` as line 1) was named only because line 1 was printed verbatim. All three readers now apply the one rule — any line that CONTAINS one of the four class words — and the class word leads the row in every case. A verdict on line 1 and a verdict on line 2 are pinned by tests, and a clean marker must stay unprefixed.
+- **The marker records which stop form the budget used.** `REVIEW-BUDGET-STOP=group|pid` is appended beside the verdict. A `pid` stop signalled only the wrapper's child, so it does not confirm that the reviewer's own `pi` stopped; the README says so and tells the controller to read the form before starting a successor review on the same account. The line is a qualifier, not a fifth class word: no reader can treat it as success.
+- **Nits:** the budget message no longer prints `pi-impl exit 0` for a launch that was never reaped (`exit unknown` instead), and the L5 re-check says in place that it is check-then-use — it closes the window between the pre-launch refusal and the write, not the instant between `[[ -e ]]` and `cp`.
+- Tests: the three readers are asserted on the marker the launcher itself wrote (`test-pi-review.sh`); one new pi-review mutant (`pi-review-report-write-failure-silent`) and one job-status mutant (`job-status-verdict-scan-line1`). The re-check branch of the write is pinned by its own test (rc 2, the racing writer's file intact, the marker verdict, all three readers) rather than by a second full-launch mutant.
+
+### Pi review launcher (`pi-review.sh`) fix round 1 (P-plat-26b, r1 review)
+- **A cut-off review no longer certifies itself.** The report is persisted only for a settled success class: `SUCCESS` or `UNCOMMITTED`, read from `<run>.done` line 1. Every other zero-exit class writes no report and exits non-zero — `CONTEXT-FULL`, `TOOL-CALL-NO-TEXT`, `NO-REPORT`, `INCOMPLETE`, `ERROR`, `USAGE-LIMIT` are `REVIEW-NOT-SETTLED` (exit 6), the empty/thinking-only classes stay `REVIEW-NO-REPORT` (exit 2). Text in the final message was never the same thing as a completed review: pi emits partial text on `stopReason=length`. A `USAGE-LIMIT` now says "out of balance" instead of being folded into `REVIEW-NO-REPORT`.
+- **An earlier review's material is never rewritten.** `<run>.review/before-state.txt` is refused up front (same shape as the stale-report refusal), so a retried run name cannot delete the record of what the tree looked like when the earlier review started and then have pi-impl refuse the launch. The budget validation moved before the material is rendered, for the same reason.
+- **The budget stop verifies the process group before using it.** The launch's pgid is read (`ps -o pgid=`); the group is signalled only when it really is the launch's, otherwise the launch pid alone, and the log says which form was used. Liveness is a three-state read (`kill -0` plus `ps` state, so a zombie is `gone`), and an unreadable liveness is `unknown` — never "alive" (which would block forever) and never "gone" (which would certify a stop nobody observed). A launch not confirmed stopped after TERM+KILL+waits is named with its pid and the wrapper exits 5 instead of waiting for it. That last branch is a safety valve the suite cannot construct (a KILL to the wrapper's own child always works here), so it is STATED in the script header and the README and not certified by a test or a mutant; `tests/mutate-sources.py` says the same where its mutant list would otherwise imply it is covered.
+- **`REVIEW-NOT-SETTLED` reaches the `.done` readers** (`job-check.sh`, `job-status.sh`, `ctl-status.sh`), and the three readers now share one rule (the marker line *contains* the verdict — a whole-line test missed the launcher's no-marker fallback, which writes its verdict INTO line 1). `ctl-status.sh` no longer prints such a verdict twice.
+- **`PI_REVIEW_MAX_SECONDS` defaults to 7200**, not 1800: a max-effort review of a ~1200-line diff did not finish inside 3600 s, so the old default stopped real reviews and reported them as budget stops. The effective limits are printed at launch.
+- **Docs say what is enforced and what is not**: the `read` tool is not confined to the worktree (it can read credentials under `$HOME`); exit 0 means exactly one thing; the old "any pi or pi-impl exit status passes through" sentence is gone. `pi-impl.sh` announces every non-empty `PI_EXTRA_ARGS` (L2), `test-pi-impl.sh` and `test-mutations.sh` unset the pi seams (L3), RG-315's test now fails for the plausible wrong glob and `scripts/netcup/CONSUMERS.md` names `*progress*.jsonl` (L4).
+- Tests: `tests/test-pi-review.sh` (`pi-length` fixture writes no report and exits 6; the `pi-402` fixture is `REVIEW-NOT-SETTLED`; the retried name leaves the earlier `before-state.txt` byte-identical; a pgid shim proves the pid-only fallback and its message; a dangling report symlink is refused by the containment check), `tests/test-ctl-status.sh`, `tests/test-job-check.sh`, `tests/test-pi-impl.sh`, and **three** new pi-review mutants (`pi-review-report-on-any-text`, `pi-review-material-overwrite`, `pi-review-group-unverified`; `pi-review-stale-report-overwrite` was retargeted, not added). The unreadable-liveness (`unknown`) branch has no test: the only `ps` shim answers `pgid=` and delegates the rest, so nothing exercises it.
+
+### Pi review launcher (`pi-review.sh`): a reviewer that cannot run anything, and honest coverage (P-plat-26b)
+- **No shell, no writer, enforced before the launch.** `pi-impl.sh` gains the `PI_EXTRA_ARGS` seam (one argv element per LINE, so a tool list stays ONE value; never word-split or `eval`ed) and refuses the launch contract it owns (`-p`, `--mode`, `--model`, `--thinking`, `--session*`, `--continue`, `--resume`, `--fork`, `--`). `pi-review.sh` exports `--tools read,grep,find,ls`, `--exclude-tools mcp__*`, `--no-extensions` and `--no-mcp` through it, so a reviewer has no tool that can run a program (the 3 GB echo-loop class), and no tool that can write. Source: pi 1.6.0's own `--help` and `docs/cli.md` ("Default enabled tools are `read`, `bash`, `edit`, and `write`"; `--tools` replaces the selection). The launcher renders what the reviewer needs instead, into `<runs-dir>/<run>.review/` (outside the worktree): `commits.txt`, `diff.txt`, `files.txt`, `uncommitted.diff`, `status.txt`, a prompt copy naming them, and `before-state.txt`.
+- **The reviewer's final message IS the report.** `--report` is no longer passed to `pi-impl.sh` (its report check would always say NO-REPORT) and `PI_REPORT` is cleared for the child: the launcher copies `<run>.last.txt` to `--report` after the run settles, outside the after-state comparison. A settled run with no text is `REVIEW-NO-REPORT` (exit 2).
+- **A review budget, enforced during the run:** `PI_REVIEW_MAX_SECONDS` (1800), `PI_REVIEW_MAX_STREAM_BYTES` (268435456), `PI_REVIEW_POLL_SECONDS` (15) and `PI_REVIEW_KILL_WAIT_SECONDS` (10). The launch runs in its own process group; over budget it is TERMed (pi-impl, the pi it execs, the liveness sidecar), KILLed after the wait, and the run is marked `REVIEW-BUDGET` (exit 5). A non-integer value is a refusal.
+- **A stale report is refused** (N1): an existing `--report` path exits 2 before anything is rendered or launched, because the reviewer cannot rewrite the file and a retried review that says nothing would otherwise leave the previous one certified.
+- **Worktree-scoped state, five more classes** (N2, N3, N4, N11, r1 #10): the symbolic HEAD (`DETACHED` when detached), `git ls-files -s -v -z` (index entry flags), `git rev-parse --git-path info/exclude` (or `ABSENT`), the content hashes of pre-existing untracked files, and `git diff --no-ext-diff --no-textconv --no-color HEAD --binary`. Whole-repo refs and the common config are deliberately NOT compared (other sessions move them). `realpath -m` failing on the report path is now a refusal instead of a raw-spelling comparison.
+- **A refused launch no longer stamps a foreign marker** (r1 #7): the marker's mtime is captured before the launch, and if the tree changed while no marker of ours appeared, the wrapper exits 2 naming that record instead of appending to it.
+- **The `.done` readers see every review verdict**: `job-check.sh` turns `REVIEW-MODIFIED-TREE`, `REVIEW-BUDGET` and `REVIEW-NO-REPORT` red; `job-status.sh` and `ctl-status.sh` print the verdict beside pi-impl's line (subtask 1 landed the first of the three, this wave completes the set).
+- **README and header say what is enforced and what is only detected**: the tool set and the budget are enforced; the before/after comparison is detection, and the README lists the values it compares, the values it deliberately does not (ignored paths, `.git` beyond those values, the shared checkout, other worktrees) and the kill path (`<run>.lock`, never the launcher pid).
+- **RG-315 (core's item, not filed on main yet)**: `scripts/netcup/runner/remote-gate.py` collected `-name 'progress*.jsonl'`, and `find -name` matches the BASENAME, so a remote r2 lane's `r2-progress.jsonl` never came back in `artifacts.tgz`; the pattern is now `*progress*.jsonl`, with the `.assay`/`.run-gate` path filter and the 50M cap unchanged. Test: `scripts/netcup/tests/test_remote_gate_repos.py`.
+- Tests: `tests/test-pi-review.sh` (the argv is read one-element-per-record, so the tool list is proven to be ONE argv entry and `bash`/`edit`/`write`/`powershell` to be absent; budget kill path with tiny intervals; stale report; branch switch, index flag, exclude, untracked-content and dirty-diff classes; foreign marker; unresolvable report path; the no-text verdict), `tests/test-job-check.sh`, `tests/test-ctl-status.sh`, `tests/test-pi-impl.sh` (`PI_EXTRA_ARGS` contract refusal), the netcup test, and `tests/test-mutations.sh`.
 
 ### Pi review launcher (`pi-review.sh`)
 - `pi-review.sh` (new; `tests/test-pi-review.sh` with the fake `pi` and account seams of `test-pi-impl.sh`): the pi counterpart of `codex-review.sh`, and a thin wrapper over `pi-impl.sh`. It runs the review on the Open Design account the implementer did NOT use, derived from `<implementer-run>.route` when that pins one and otherwise from `<implementer-run>.thread` via `opendesign-accounts.py find-thread-account`; an account it cannot find is refused with exit 2 (never a fallback to the implementer's account), and `--account volker|github2` pins the reviewer directly. Before and after the launch it records `git rev-parse HEAD`, `git status --porcelain=v1 -uall` and a hash of `git diff HEAD`; any difference appends `REVIEW-MODIFIED-TREE` to `<run>.done`, prints it and exits 4 without reverting the change. `--report` is passed through, so a review that writes no review file stays `OUTCOME=NO-REPORT`, and a report path inside the reviewed worktree is refused. `pi --help` can restrict tools (`--tools`, `--exclude-tools`, `--no-tools`) but `pi-impl.sh` has no pass-through for extra pi arguments, so that restriction is a follow-up rather than part of this change.

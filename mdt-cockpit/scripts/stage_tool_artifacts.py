@@ -2003,7 +2003,7 @@ def _stage_tools(resolved: dict[str, str]) -> list[StagedArtifact]:
 # copilot, openclaw and claudelink are NOT user-updatable the way the R16 tools are, so they obey the
 # estate's 14-day rule, and the rule is enforced by `cmru versions`, not by a resolver of our own: the
 # newest version at least `age_window_days` old is recorded by `cmru versions resolve` in
-# cmru.toml and read back here through `cmru versions check`.
+# cmru.toml and read back here as a committed record; `cmru versions preview` explains fresh registry changes.
 AI_CLI_PROJECT = PROJECT_ROOT
 AI_CLI_TARGETS = {
     "COPILOT_VER": ("npm.copilot", "INSTALL_COPILOT", "COPILOT_VERSION"),
@@ -2092,10 +2092,10 @@ def _aider_main_pin(path: Path | None = None, now: datetime | None = None, windo
 def _vetted_ai_cli_versions(load=None, now: datetime | None = None) -> dict[str, str]:
     """{COPILOT_VER: ..., ...} read from the committed `cmru versions` record; any other state fails staging.
 
-    Staging reads the record OFFLINE (`cmru versions check` queries every target of the project, including
+    Staging reads the record OFFLINE (`cmru versions preview` queries every target of the project, including
     rate-limited OCI registries, so a build would fail on an unrelated 429). `missing`, `unresolved` (no
     `resolved` table) and `stale` (older than RECORD_MAX_AGE_DAYS) all fail with a message naming
-    `cmru versions resolve`; whether a newer version is already eligible is `cmru versions check`'s job.
+    `cmru versions resolve`; whether a newer version is already eligible is `cmru versions preview`'s job.
     Environment pins are refused, not ignored: cmru's own override (`version` + `reason` on the target) is the
     one reasoned way to pin.
     """

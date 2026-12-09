@@ -9,7 +9,208 @@ KNOWN_ISSUES_TODO_BACKLOG.md and git history.
 
 ## [Unreleased]
 
+### Added
+- run-gate: paired `--event-file` and `--job-id` flags emit host-owned
+  `lane-started` and `lane-verdict` JSONL events for fleet runners (RG-329,
+  rev 78).
+- run-gate: `--retain-lane-container` keeps the lane's container when all
+  three of the flag, a full 64-hex container id and a nonempty
+  `run-gate.job` label (RUN_GATE_JOB) hold: the in-flight record (schema 2
+  unchanged) keeps a `retained` marker instead of being cleared, `docker rm
+  -f` is skipped, and one line discloses the name, the full id, the owning
+  job and the record path. A retained stalled or budget-expired lane says the
+  container was kept instead of claiming a removal, and a promoted follower
+  of a marked record keeps it too. Without those three facts the container is
+  removed as today and one line names the missing half (no recognised id, or
+  no job label). A failed `docker run` still removes, and its `lane-started`
+  events say `retain: false`; exec, host and bare-host lanes never retain;
+  `--fresh` against a marked record and an adopt of one are refused (exit 2)
+  until the reconciliation of RG-s1 run 3, below (RG-s1).
+- run-gate: a RETAINED in-flight record is reconciled from the RECORD, never
+  from the current invocation's flag (RG-s1 run 3). A live owner is followed
+  as before and nothing is removed. A container present under the recorded
+  name with the recorded full id and no live owner is the job consumer's: the
+  lane refuses (exit 2), names the container, the id, the job and the record
+  path, and starts no second container. A container present under that name
+  wearing another id, or an id docker cannot read, is not proven absent and
+  also refuses. A container that is GONE clears the record silently and runs
+  fresh only when the marker's `recorded` is exactly `true`; otherwise the
+  ordinary gone-container path records the run `aborted` and runs fresh. A
+  marker whose name, id or job is unreadable, or which disagrees with the
+  record's own `container`/`container_id`, refuses rather than acting on half
+  a pair. `recorded: true` is stamped only AFTER this run's history entry was
+  written, so a flag can never claim a result nothing recorded (RG-s1 run 3).
+- run-gate: `--fresh` on a record marked RETAINED now removes the container
+  only when three conditions are proven, in order: the marker is well formed; the
+  record's owner liveness reads exactly `dead` (`unknown`, a foreign pid namespace,
+  another boot or a missing field all refuse); and one inspect BY THE RECORDED FULL
+  ID returns that same id, the recorded name and `State.Running` exactly false.
+  The removal is `docker rm <full id>` — never by name, never `-f`, never
+  `stop`/`kill` — and it names the container, its id, the job and the record path;
+  every unproven condition refuses with exit 2 and keeps the record, and a running
+  container additionally prints `docker stop <id>` and `run-gate <lane> --fresh`.
+  `--dry-run --fresh` runs the same checks and removes and clears nothing; without
+  `--fresh`, and for records without a `retained` key, behaviour is unchanged (RG-s1
+  run 4).
+- run-gate docs: the retained-container contract is stated where a consumer
+  reads it — SPEC `R-04d` (the flag belongs to the event pair and is a
+  request, not a fact) and `R-39c` (when a container is kept, the `retained`
+  marker and `recorded`, the failed-run `retain: false`, every reconcile
+  case, and the `--fresh` escape with its three proven conditions),
+  CONSUMERS (the consumer removes the container by its exact id after
+  reading its facts) and this changelog (RG-s1 run 5).
+- run-gate: RG-s1 review fixes. The retained-container escape is evaluated
+  ONLY under `--fresh`: without it a container present under the recorded name
+  with no live owner is refused (exit 2), and `--fresh`'s three proven
+  conditions are never asked — so an invocation that requested no escape can
+  reach no removal. `--dry-run` removes and clears nothing with or without
+  `--fresh`; its disclosure now sits inside the `--fresh` decision it describes,
+  so it can no longer announce a removal the live run would refuse. A record of
+  an unknown schema that carries a `retained` key is refused with and without
+  `--fresh`: the marker under an unread grammar is unreadable, not absent, and
+  that record never reaches the `--fresh` degradation to its container name —
+  the removal by a name other containers can wear — for any runner; nothing is
+  removed, attached to, collected or cleared for any `fresh` value or runner. And a
+  `retained` value that is not a JSON object is still a retention: the record's
+  KEY, never the parsed marker, now decides in `await_container` and
+  `promote_follower`, so a client finishing or promoting such a run keeps the
+  container and the record, removes and clears nothing, and says the marker is
+  unreadable rather than naming a `None` id or job (RG-s1).
+- run-gate: `retain` on every `lane-started` emitter (RG-s2). With
+  `--retain-lane-container` the event carries the boolean — `true` only on a
+  fresh ephemeral start whose container is kept, `false` on a fresh start that
+  cannot retain, the failed-`docker run` shapes, an adopted in-flight container,
+  every exec-lane shape, a sequence's own start and a host or bare-host lane —
+  and the key is absent without the flag. A native sequence forwards the flag to
+  each member's argv (the member needs no `--event-file`/`--job-id` of its own),
+  the xdist serial recheck is skipped with one line when this run's container is
+  retained, and the follower keep line now follows the promotion's own decision
+  rather than the invocation's flag.
+
+### Fixed
+- fix(run-gate): validate event container identities, protect event files,
+  bind consumer acceptance to lane mode, and close the RG-329 review findings
+  (rev 78).
+- fix(run-gate): keep an unrecognised start line in the re-attach record so the
+  same-name identity check still applies, and publish no image id without a
+  container id (RG-329, rev 78).
+
+### Documentation
+- docs(run-gate): document RG-329's event-file contract and verdict acceptance
+  rule (rev 78).
 <!-- cmru: release history -->
+
+## [25.10.0] - 2026-11-26
+<!-- cmru: generated -->
+<!-- cmru: source-end=be24e4ecca48cccf29b71c6ebd6a117d5afb154d -->
+
+### Added
+- feat(run-gate): a stall watch on every watchable lane kind (RG-320, no-time-budgets P1) (b81c6c2ab)
+
+### Fixed
+- fix(run-gate): close the RG-320 delta review findings (controller fix-forward) (5ea5145d6)
+- fix(run-gate): bound silent command lanes across estate (18b12369d)
+- fix(run-gate): close RG-320 P1 review findings (3b2076056)
+- fix(run-gate): arm container stall watch by runner (2e84cedaf)
+- fix(run-gate): H1 second pass: the seven canary-runner lanes are silent by construction (RG-326, RG-328) (7d2b98142)
+- fix(run-gate): M6/L1-L4/FOLLOW-UP 1 of the RG-320 fix round — correct the toml comment, the STALLED survivor sentence and the docs (cbe231d91)
+- fix(run-gate): M4/M5/L5 of the RG-320 fix round — observe the pressure-pause cap, judge a chatty lane on arrivals, bound the output drain (973d17e60)
+- fix(run-gate): M1/M2/M3 of the RG-320 fix round — one bound per lane, an honest unknown signal, an explicit derived-key set (3cfc12352)
+- fix(run-gate): H1 — declare an explicit silence bound on lanes that are silent by construction (RG-320 fix round 1) (ed9a28248)
+- fix(run-gate): keep run -d --name at the head of the lane argv (ff706061b)
+- fix(run-gate): prefer lane OOM victims and close RG-297 lows (6319d0388)
+
+### Changed
+- docs+test(run-gate): close rg-oom review r1: wall-stop and inventory filings match Assay's decided contract, SPEC argv and refusal quotes complete, tests read the container name by flag (RG-321, RG-322, RG-324, RG-325) (5cb80ae2f)
+- wip(run-gate): no-time-budgets P1, interrupted (ntb-p1-y2) (35d42d535)
+- wip(run-gate): RG-297 fix round 2, interrupted (rg297fix2) (0ecc29f65)
+- run-gate: fix RG-297 review r1 (relative path base, duplicate flags, assay 12.3.0 floor) (1a8217fe9)
+- run-gate: let Assay own carry-over pairing, candidate files and rejudge-outcome (RG-297) (5ae3954f8)
+- run-gate: forward assay lane flags after -- (RG-297) (d42cb0c4a)
+
+### Documentation
+- docs(run-gate): point the RG-320 revision comments at the merged rev 77 (4243f179b)
+- docs(run-gate): RG-297 fix round 2 -- backlog names the duplicate-flag remedy (d81147163)
+- docs(run-gate): RG-297 review r1 docs, RG-317/318 status, RG-319 filed (be4edd980)
+- docs(run-gate): assay flag forwarding (RG-297) and RG-315..318 (b732b8370)
+- docs(run-gate-project): file RG-314 (a {worktree} env value also passed through to Assay breaks seeded resumes; lanes --check lint wanted) (da4e6e616)
+- docs(run-gate): RG-263 addendum, docs-only diff reports FAIL NO_MUTANTS (P-plat-docs2) (d83a34e31)
+
+### Testing
+- test(run-gate): assert exec stream disclosure reliably (8b9f69c55)
+- test(run-gate): accept command_signal in the dry-run print_lane_bounds stub (e2101e00a)
+- test(run-gate): cover the exec lane's output-stream watch arm and the bare-host no-watch wait (92f3f4391)
+- test(run-gate): cover LogStreamWatch's pressure pause and print_lane_bounds' inert/unknown-signal lines (8161238b9)
+- test(run-gate): cover the retained inert-reason helper, the environment stamp guard and OutputTee's on_chunk/join timeout (77a9a1654)
+- test(run-gate): let the print_lane_bounds stubs accept command_signal (RG-320 controller fix-forward) (9fd8c5d0d)
+
+<!-- cmru: pending release notes begin -->
+### Added
+- run-gate: a stall watch on every watchable lane kind (RG-320, P1 of
+  `docs/design/no-time-budgets/DESIGN.md`) — a COMMAND lane declaring no
+  `stall_timeout` is armed with a 300 s bound, and the exec/bare-host command
+  runners get their first liveness signal (`StreamWatch` over their own output
+  stream). An ASSAY lane keeps the auto bound it has had since RG-7
+  (`max(300s, 3x its published cadence)`, 600 s post-command); for it P1 changed
+  what is disclosed and recorded, not the number enforced. The bound, its source
+  (`declared`/`auto`/`auto-derived`) and the signal it judges are disclosed on
+  the line and recorded as `stall_bound`; an AUTO bound (only) pauses when host
+  memory `full avg10` PSI exceeds 5; CPU contention and IO PSI alone never pause
+  the clock. No cap is removed and `budget = "unbounded"` is still
+  refused (that is P2).
+
+### Changed
+- run-gate: a container command lane is watched by `LogStreamWatch` whether or
+  not it declares `stall_timeout` (RG-320); the container runner arms from its
+  known `docker logs -f` path and explicitly discloses and records that signal
+  on start and re-attach, and discloses it to followers, even when
+  environment-mode stamping is absent.
+- run-gate: annotate five additional silent-by-construction command lanes with
+  `stall_timeout` equal to their own budget (`assay` Rust R1/R2 and replay-pilot;
+  `cmru` installed-wheel and installed-wheel-live), following RG-326 pending a
+  real progress signal.
+- run-gate: `cmru` `release-gate` and seven `assay` wrapper lanes now declare
+  budget-length `stall_timeout` values because their nested/captured `assay run`
+  or `installed-wheel-live` steps can be silent; no silence bound is measured
+  yet (RG-320/H1, tracked by RG-326).
+- estate: every `kind = "command"` lane that had no demonstrated output now declares a `stall_timeout` (as a rule its own
+  `budget`) across the estate's `run-gate.toml` files; a new estate-lint check
+  (`estate-lint/tests/test_command_liveness_inventory.py`) fails a command lane that has neither a bound nor progress
+  evidence in `estate-lint/stall-progress-inventory.toml`, a stale evidence entry, a wrapper whose bound is shorter
+  than a member's, and a wrapper whose members cannot be derived or named (RG-320/RG-326; limits: RG-330).
+- run-gate: `OutputTee.join()` now waits at most `OUTPUT_DRAIN_TIMEOUT_SECONDS`
+  (5 s) and DISCLOSES an incomplete drain, instead of blocking until EOF on a
+  lane's output pipe — a grandchild that outlived the terminated process group
+  could hold that pipe open and hang the lane past both its budget and its stall
+  stop (RG-320 fix round 1, L5).
+- run-gate: a `stall_timeout` on a NON-sequence lane can no longer be spelled
+  with an `_`-prefixed key: derived keys are an explicit set
+  (`DERIVED_LANE_KEYS`), accepted only on a lane Run-Gate itself has stamped, so
+  `_stall_timeout` / `_budget` / `_x` in a config are refused BY NAME again
+  (RG-320 fix round 1, M3) — the accepted-and-inert shape RG-32 exists to stop.
+- run-gate: an exec lane's STALLED message now says the in-container command may
+  still be running after the client is stopped (RG-327 tracks ending it); a
+  lane whose liveness signal cannot be resolved is disclosed as UNKNOWN rather
+  than named (`signal not resolvable for this lane`, RG-320 fix round 1, M2).
+- run-gate: RG-58's bare-host "`stall_timeout` is inert" load-time WARN and its
+  matching `doctor` 2d line are RETIRED, not reworded — the bare-host runner has
+  a watch now, so the message had outlived the fact it asserted.
+- run-gate: ephemeral gate lane containers use `--oom-score-adj 500` so host
+  OOM selection favors disposable gate work over the interactive controller
+  (RG-321, rev 76).
+- run-gate: unreadable Assay inventory refusals for forwarded flags give the
+  RG-318 reason and remedy before selective-R2 refusals (RG-322, rev 76).
+
+### Documentation
+- docs(run-gate): README/SPEC/CONSUMERS/LANE-AUTHORING describe the per-kind
+  signal table, the 300 s auto bound with its disclosed source, and the
+  buffered-child caveat (RG-320, rev 77: new `R-40i`, `R-40f` extended).
+- docs(run-gate): reconcile RG-320/RG-326 lane counts, cite stable stall-watch
+  symbols in the no-time-budgets design, and distinguish `auto` from
+  `auto-derived` by lane kind.
+- docs(run-gate): correct the RG-318 refusal quote and file RG-323–RG-325
+  follow-ups for effective CPU-time support.
+<!-- cmru: pending release notes end -->
 
 ## [25.9.0] - 2026-11-24
 <!-- cmru: generated -->

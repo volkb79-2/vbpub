@@ -9,13 +9,24 @@ unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CO
 unset CODEX_ROUTE CODEX_HOME_OVERRIDE CODEX_HOME_LUNA CODEX_HOME_DEEPSEEK_VOLKER CODEX_HOME_DEEPSEEK_GITHUB2 CODEX_HOME_REVIEW CODEX_MODEL CODEX_EFFORT
 unset CODEX_REVIEW_MODEL CODEX_REVIEW_EFFORT CODEX_SQLITE_HOME
 unset PI_TEST_FOCUS
+# Mutant runs pass this seam explicitly; it must not alter the unmutated baseline.
+unset PI_CTL_CORE_MODULE
 unset CONTROLLER_OD_STATE CONTROLLER_OD_PREFER_EXPIRING CONTROLLER_OD_UNKNOWN_BLOCK_SECONDS OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
 unset CONTROLLER_OD_ACCOUNTS_SCRIPT OPENCODE_COMMAND OPENCODE_MODEL OPENCODE_PROVIDER OPENCODE_IMPL_SCRIPT
+unset PI_IMPL_SCRIPT PI_PIDNS_WORKER_SCRIPT PI_PIDNS_WRAPPER_SCRIPT
+# The pi seams pi-review.sh exports for its own child, and the review budget: an
+# ambient PI_EXTRA_ARGS (exactly what a review launcher exports) would refuse or
+# widen every launch these mutants are judged through.
+unset PI_EXTRA_ARGS PI_REVIEW_MAX_SECONDS PI_REVIEW_MAX_STREAM_BYTES PI_REVIEW_POLL_SECONDS PI_REVIEW_KILL_WAIT_SECONDS
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd -P)
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-mutation-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
+# shellcheck source=mutation-runner.sh
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/mutation-runner.sh"
+mutation_runner_init "$ROOT" || exit $?
 python3 "$SCRIPT_DIR/mutate-sources.py" "$ROOT" || exit $?
 if ! CONTROLLER_TEST_PARALLEL_OD_STARTS=0 bash "$SCRIPT_DIR/test-wrappers.sh" > "$ROOT/wrappers-unmutated.log" 2>&1; then
   cat "$ROOT/wrappers-unmutated.log" >&2
@@ -23,26 +34,61 @@ if ! CONTROLLER_TEST_PARALLEL_OD_STARTS=0 bash "$SCRIPT_DIR/test-wrappers.sh" > 
   exit 1
 fi
 echo 'PASS unmutated wrapper tests before wrapper mutation checks'
-for baseline in test-job-check.sh test-hardening-tools.sh test-gate-slots.sh test-pi-impl.sh; do
+for baseline in test-job-check.sh test-hardening-tools.sh test-gate-slots.sh test-pi-impl.sh test-pi-pidns.sh test-pi-review.sh test-pi-ctl.sh test-pi-ctl-send.sh; do
   if ! bash "$SCRIPT_DIR/$baseline" > "$ROOT/${baseline%.sh}-unmutated.log" 2>&1; then
     cat "$ROOT/${baseline%.sh}-unmutated.log" >&2
     echo "FAIL: unmutated $baseline must pass before its mutants are judged" >&2
     exit 1
   fi
 done
-echo 'PASS unmutated job-check and hardening tests before their mutation checks'
+echo 'PASS unmutated job-check, hardening, gate-slot, pi-impl, pi-pidns, pi-review, pi-ctl and pi-ctl-send tests before their mutation checks'
 export CONTROLLER_TEST_PARALLEL_OD_STARTS=0
-expect_killed() {
-  local label=$1; shift
-  if "$@" > "$ROOT/$label.log" 2>&1; then
-    echo "SURVIVED: $label" >&2
-    exit 1
-  fi
-  echo "KILLED: $label"
-  killed_count=$((killed_count + 1))
-}
-killed_count=0
 
+expect_killed mutation-runner-missing-result \
+  env CONTROLLER_MUTATION_RUNNER_SCRIPT="$ROOT/mutants/scripts/controller/mutation-runner-missing-result.sh" \
+    bash "$SCRIPT_DIR/test-mutation-runner.sh"
+expect_killed mutation-runner-spawn-failure \
+  env CONTROLLER_MUTATION_RUNNER_SCRIPT="$ROOT/mutants/scripts/controller/mutation-runner-spawn-failure.sh" \
+    bash "$SCRIPT_DIR/test-mutation-runner.sh"
+expect_killed mutation-runner-duplicate-label \
+  env CONTROLLER_MUTATION_RUNNER_SCRIPT="$ROOT/mutants/scripts/controller/mutation-runner-duplicate-label.sh" \
+    bash "$SCRIPT_DIR/test-mutation-runner.sh"
+expect_killed mutation-runner-invalid-width \
+  env CONTROLLER_MUTATION_RUNNER_SCRIPT="$ROOT/mutants/scripts/controller/mutation-runner-invalid-width.sh" \
+    bash "$SCRIPT_DIR/test-mutation-runner.sh"
+expect_killed mutation-runner-survivor-stop \
+  env CONTROLLER_MUTATION_RUNNER_SCRIPT="$ROOT/mutants/scripts/controller/mutation-runner-survivor-stop.sh" \
+    bash "$SCRIPT_DIR/test-mutation-runner.sh"
+expect_killed mutation-runner-late-wait \
+  env CONTROLLER_MUTATION_RUNNER_SCRIPT="$ROOT/mutants/scripts/controller/mutation-runner-late-wait.sh" \
+    bash "$SCRIPT_DIR/test-mutation-runner.sh"
+expect_killed mutation-runner-override-error-killed \
+  env CONTROLLER_MUTATION_RUNNER_SCRIPT="$ROOT/mutants/scripts/controller/mutation-runner-override-error-killed.sh" \
+    bash "$SCRIPT_DIR/test-mutation-runner.sh"
+
+expect_killed compact-resume-no-changed-receipt \
+  env COMPACT_RESUME_SCRIPT="$ROOT/mutants/scripts/controller/compact-resume-no-changed-receipt" \
+    bash "$SCRIPT_DIR/test-compact-resume.sh"
+expect_killed compact-resume-no-session-id-check \
+  env COMPACT_RESUME_SCRIPT="$ROOT/mutants/scripts/controller/compact-resume-no-session-id-check" \
+    bash "$SCRIPT_DIR/test-compact-resume.sh"
+expect_killed compact-receipt-any-source \
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/compact-receipt-any-source" \
+    bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+
+for pi_review_mutant in \
+  pi-review-account-inverted pi-review-head-only pi-review-index-only \
+  pi-review-exclude-only pi-review-untracked-content-only pi-review-diff-only \
+  pi-review-status-no-uall \
+  pi-review-tools-wide pi-review-budget-off pi-review-budget-bytes-off \
+  pi-review-stale-report-overwrite pi-review-foreign-marker \
+  pi-review-realpath-fallback pi-review-report-on-any-text \
+  pi-review-material-overwrite pi-review-group-unverified \
+  pi-review-report-write-failure-silent; do
+  expect_killed "$pi_review_mutant" \
+    env PI_REVIEW_SCRIPT="$ROOT/mutants/scripts/controller/$pi_review_mutant/pi-review.sh" \
+      bash "$SCRIPT_DIR/test-pi-review.sh"
+done
 expect_killed ctl-infra-attention-threshold \
   env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-infra.sh" bash "$SCRIPT_DIR/test-ctl-status.sh"
 expect_killed ctl-pause-newer-than-pass \
@@ -204,7 +250,7 @@ for pi_case in \
   pi-continue-bound-validation:retry-validation \
   pi-report-unset-skips:report-unset \
   pi-run-name-refusal-overwrites:refusal-own-record \
-  pi-run-name-refusal-overwrites:refusal-keeps-records \
+  pi-run-name-refusal-overwrites-records:refusal-keeps-records \
   pi-record-owner-before-accounts:refusal-keeps-records \
   pi-record-owner-before-credentials:refusal-keeps-records \
   pi-done-removed-before-credentials:refusal-keeps-records \
@@ -212,11 +258,89 @@ for pi_case in \
   pi-force-retire-early:refusal-keeps-records \
   pi-force-retire-before-credentials:refusal-keeps-records \
   pi-resume-block-inverted:accepted-resume-records \
-  pi-record-owner-new-only:accepted-resume-records; do
+  pi-record-owner-new-only:accepted-resume-records \
+  pi-mode-value-guard:mode-value pi-mode-argv-append-dropped:review-argv \
+  pi-mode-jsonl-session-id-allowed:session-id \
+  pi-mode-unknown-session-allowed:mode-resume-exact \
+  pi-mode-stream-session-mismatch-allowed:mode-resume-mismatch \
+  pi-mode-claimed-name-reread-dropped:mode-claimed-name-reread \
+  pi-mode-argv-missing-guard:mode-no-argv-file \
+  pi-mode-argv-empty-guard:mode-empty-argv \
+  pi-mode-record-not-written:mode-record pi-mode-record-written-before-refusal:mode-not-written-on-refusal \
+  pi-mode-sticky-refusal-dropped:mode-sticky \
+  pi-mode-record-ignored:mode-sticky pi-mode-narrow-dropped:mode-sticky \
+  pi-mode-invalid-record-guessed:mode-sticky pi-mode-evidence-dropped:mode-evidence \
+  pi-mode-extra-args-allowed:mode-extra-args \
+  pi-mode-extra-args-list-dropped:mode-extra-args \
+  pi-mode-rules-file-refusal-dropped:mode-rules-file \
+  pi-mode-prompt-dropped:mode-prompt pi-mode-local-env-flip:mode-local-env \
+  pi-yield-block-append-dropped:yield-block-prompt \
+  pi-yield-block-review-mode:yield-block-prompt \
+  pi-yield-block-continuation-dropped:yield-block-prompt \
+  pi-yield-block-file-refusal-dropped:yield-block-refused \
+  pi-yield-block-threshold-guard-dropped:yield-block-refused \
+  pi-yield-block-policy-ignored:yield-block-threshold \
+  pi-yield-block-soft-hard-order-dropped:yield-block-refused \
+  pi-yield-block-own-run-dedupe-dropped:yield-block-dedupe \
+  pi-yield-block-own-run-dedupe-wrong-run:yield-block-dedupe \
+  pi-yield-block-post-claim-mode-dropped:mode-claimed-name-reread \
+  pi-mode-session-thread-ignored:mode-session-thread \
+  pi-mode-thread-evidence-dropped:mode-session-thread \
+  pi-mode-stream-review-ignored:mode-stream-review \
+  pi-mode-review-material-unreadable-allowed:mode-review-material-unreadable \
+  pi-mode-retired-session-not-preserved:mode-stream-review \
+  pi-mode-session-write-dropped:mode-session-thread \
+  pi-mode-session-implementer-refusal-dropped:mode-session-thread \
+  pi-mode-session-thread-invalid-record-guessed:mode-session-thread \
+  pi-mode-session-record-ignored:mode-session-record \
+  pi-mode-session-monotonic-dropped:mode-session-record \
+  pi-mode-session-invalid-record-guessed:mode-session-record \
+  pi-mode-session-implementer-as-review:mode-session-implementer; do
   pi_mutant=${pi_case%%:*}
   pi_focus=${pi_case#*:}
   expect_killed "$pi_mutant" \
     env PI_TEST_FOCUS="$pi_focus" PI_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/$pi_mutant.sh" \
+      bash "$SCRIPT_DIR/test-pi-impl.sh"
+done
+for pi_pidns_case in \
+  pi-pidns-no-user-namespace:argv pi-pidns-no-pid-namespace:argv \
+  pi-pidns-no-die-with-parent:argv pi-pidns-no-root-bind:argv \
+  pi-pidns-tmux-perms-not-private:argv pi-pidns-no-tmux-tmpfs:argv \
+  pi-pidns-no-docker-api-tmpfs:argv pi-pidns-keeps-docker-host:argv \
+  pi-pidns-keeps-tmux:argv pi-pidns-keeps-tmux-pane:argv \
+  pi-pidns-docker-socket-uncovered:docker-socket \
+  pi-pidns-keeps-route-keys:key-strip pi-pidns-strips-one-key-name:key-strip \
+  pi-pidns-fail-open:fail-closed pi-pidns-command-status-zero:command-status; do
+  pi_pidns_mutant=${pi_pidns_case%%:*}
+  pi_pidns_focus=${pi_pidns_case#*:}
+  expect_killed "$pi_pidns_mutant" \
+    env PI_PIDNS_TEST_FOCUS="$pi_pidns_focus" \
+      PI_PIDNS_WORKER_SCRIPT="$ROOT/mutants/scripts/controller/$pi_pidns_mutant" \
+      bash "$SCRIPT_DIR/test-pi-pidns.sh"
+done
+for pi_pidns_wrapper_case in \
+  pi-pidns-signal-dispositions-dropped:signals \
+  pi-pidns-python-startup-unisolated:startup-env; do
+  pi_pidns_wrapper_mutant=${pi_pidns_wrapper_case%%:*}
+  pi_pidns_wrapper_focus=${pi_pidns_wrapper_case#*:}
+  expect_killed "$pi_pidns_wrapper_mutant" \
+    env PI_PIDNS_TEST_FOCUS="$pi_pidns_wrapper_focus" \
+      PI_PIDNS_WRAPPER_SCRIPT="$ROOT/mutants/scripts/controller/$pi_pidns_wrapper_mutant" \
+      bash "$SCRIPT_DIR/test-pi-pidns.sh"
+done
+for pi_launch_case in \
+  pi-pidns-args-dropped:pidns-argv \
+  pi-pidns-project-extensions-enabled:pidns-argv \
+  pi-pidns-preflight-dropped:pidns-preflight \
+  pi-pidns-extension-check-dropped:pidns-preflight \
+  pi-pidns-extension-args-allowed:pidns-extra-args \
+  pi-session-scan-python-not-isolated:pidns-python-stdin \
+  pi-run-inspection-python-not-isolated:pidns-python-stdin; do
+  pi_launch_mutant=${pi_launch_case%%:*}
+  pi_launch_focus=${pi_launch_case#*:}
+  expect_killed "$pi_launch_mutant" \
+    env PI_TEST_FOCUS="$pi_launch_focus" \
+      PI_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/$pi_launch_mutant.sh" \
       bash "$SCRIPT_DIR/test-pi-impl.sh"
 done
 for pi_live_case in \
@@ -247,6 +371,7 @@ for pi_live_case in \
   job-status-tokens-last-report:status-states \
   job-status-default-stall:status-defaults job-status-default-hung:status-defaults \
   job-status-wrapper-dead:status-states job-status-finished:status-states \
+  job-status-verdict-scan-line1:status-states \
   job-status-no-live:status-states; do
   pi_live_mutant=${pi_live_case%%:*}
   pi_live_focus=${pi_live_case#*:}
@@ -335,8 +460,11 @@ expect_killed codex-autoresume-limit-validation \
   env CODEX_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/codex-autoresume-limit-validation.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
 expect_killed controller-runs-dir-environment-override \
   env CONTROLLER_LIB_SCRIPT="$ROOT/mutants/scripts/controller/controller-run-dir-override.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
-expect_killed pi-default-maximum-thinking \
-  env PI_TEST_FOCUS=default-thinking PI_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/pi-default-thinking.sh" \
+# The thinking default lives in the centralised config set now, so this mutant is a
+# VARIANT DIRECTORY (wrapper + lib.sh + .env.controller), addressed as <dir>/pi-impl.sh
+# like the lib-wrapper mutants above -- not a single .sh beside the others.
+expect_killed pi-default-high-thinking \
+  env PI_TEST_FOCUS=default-thinking PI_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/pi-default-thinking/pi-impl.sh" \
     bash "$SCRIPT_DIR/test-pi-impl.sh"
 expect_killed resume-usage-limit-detection \
   env RESUME_USAGE_LIMITED_SCRIPT="$ROOT/mutants/scripts/controller/resume-usage-detection.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
@@ -377,7 +505,7 @@ expect_killed gate-run-refusal-names-example \
 for gate_slots_mutant in slots-range slots-default one-slot-needs-gate2 one-slot-message lock-dir-absolute lock-dir-unused-below-three \
                          distinct-detail two-slot-distinct-oneline first-pass-last-slot poll-last-slot poll-open-last-slot fd-shared fd-first-slots \
                          slot-label lock-held-while-running wait-two wait-many wait-one progress-many progress-two progress-one labels-join exit-code \
-                         psi-threshold psi-unreadable-quiet psi-unreadable-waits psi-unreadable-in-wait psi-timeout-rc psi-bound psi-log-rate psi-first-pass-skip psi-poll-skip; do
+                         psi-threshold psi-window psi-unreadable-quiet psi-unreadable-waits psi-unreadable-in-wait psi-timeout-rc psi-bound psi-log-rate psi-first-pass-skip psi-poll-skip; do
   expect_killed "gate-run-$gate_slots_mutant" \
     env GATE_RUN_SCRIPT="$ROOT/mutants/scripts/controller/gate-run-$gate_slots_mutant.sh" bash "$SCRIPT_DIR/test-gate-slots.sh"
 done
@@ -436,6 +564,21 @@ for ctx_mutant in subagent-path stale-check stale-age urge-wording agent-soft \
 done
 expect_killed resume-read-no-budget \
   env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-no-budget.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
+# CTL-105: both halves of the project-role derivation are scored -- the STATE.md
+# requirement (drop it and a typo becomes a silent empty read) and the PI_CTL_NAME
+# suffix (drop it and a managed pane cannot name its own role).
+expect_killed resume-read-project-role-unguarded \
+  env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-project-role-unguarded.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
+expect_killed resume-read-project-role-nopidns \
+  env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-project-role-nopidns.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
+expect_killed resume-read-block-last-line \
+  env RESUME_READ_SCRIPT="$ROOT/mutants/scripts/controller/resume-read-block-last-line.sh" bash "$SCRIPT_DIR/test-resume-read.sh"
+expect_killed pi-extra-args-not-restored \
+  env PI_TEST_FOCUS=extra-args-empty PI_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/pi-extra-args-not-restored.sh" bash "$SCRIPT_DIR/test-pi-impl.sh"
+# A mistyped PI_CTL_PIDNS must refuse the launch; accepting it would move the
+# sandbox boundary silently in whichever direction the typo resembled.
+expect_killed pi-ctl-pidns-typo-accepted \
+  env PI_CTL_PANE_SCRIPT="$ROOT/mutants/scripts/controller/pi-ctl-pidns-typo-accepted.sh" bash "$SCRIPT_DIR/test-pi-ctl.sh"
 expect_killed push-pipeline-exit-propagation \
   env PUSH_IMAGE_SCRIPT="$ROOT/mutants/scripts/controller/push-image-status.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
 for skills_mutant in skills-stamp-ownership skills-modified-clobber skills-stale-detection \
@@ -530,4 +673,34 @@ for profile_mutant in image-regex work-mount; do
   expect_killed "dev-profile-$profile_mutant" \
     env DEV_PROFILE_SCRIPT="$ROOT/mutants/scripts/controller/dev-profile-$profile_mutant" "${TESTER_VENV:?}/bin/python" -m pytest -x -q -p no:cacheprovider "$SCRIPT_DIR/test_dev.py"
 done
-echo "PASS hand mutations: $killed_count killed"
+# Node 26's process-isolated test runner starts a child process per test file
+# and inherits NODE_OPTIONS into that child. A finite 2 TiB address-space cap
+# leaves about 0.7 TiB beyond V8's optional 1 TiB sandbox region plus roughly
+# 320 GiB of guards, and also covers the pointer-compression cage, code range,
+# external/trusted pointer tables and Wasm guard mappings. NODE_OPTIONS caps
+# each Node process's old space at 256 MiB; the lane's existing cgroup memory
+# ceiling remains the real-memory cap. Only the pi-ctl mutant checks below get the larger cap.
+# See Node's test isolation and CLI docs, and V8's sandbox layout:
+# https://nodejs.org/api/test.html#child-process-option-inheritance
+# https://nodejs.org/api/cli.html#--max-old-space-size-size-in-mib
+# https://github.com/v8/v8/blob/main/src/sandbox/sandbox.h
+# https://github.com/nodejs/node/blob/main/deps/v8/include/v8-internal.h
+for pi_ctl_mutant in claim-before-inject name-validation agent-end-only wrapper-required root-symlink-components inherited-flock-required \
+                     queued-claim-reinjected queued-wakeup-reinjected async-rejection-report-too-late queued-reset-skipped claimed-notice-suppressed prime-context-omitted original-goal-not-persisted monitor-notice-captured-as-goal prime-repeats-on-resume original-goal-cache-not-reset reload-treated-as-fresh monitor-keeps-route-keys; do
+  expect_assertion_killed_with_address_space_limit "pi-ctl-$pi_ctl_mutant" 2147483648 \
+    env NODE_OPTIONS=--max-old-space-size=256 \
+      PI_CTL_CORE_MODULE="$ROOT/mutants/scripts/controller/pi-ctl-$pi_ctl_mutant/core.mjs" \
+      bash "$SCRIPT_DIR/test-pi-ctl.sh"
+done
+for pi_ctl_send_mutant in pi-ctl-send-symlink-ignored pi-ctl-send-not-atomic pi-ctl-send-size-ignored pi-ctl-send-root-check-dropped; do
+  expect_killed "pi-ctl-send-$pi_ctl_send_mutant" \
+    env PI_CTL_SEND_SCRIPT="$ROOT/mutants/scripts/controller/$pi_ctl_send_mutant.sh" \
+      bash "$SCRIPT_DIR/test-pi-ctl-send.sh"
+done
+for pi_ctl_bridge_mutant in bridge-prints-repeatedly bridge-ack-report-not-persisted bridge-ack-timeout-ignored; do
+  expect_assertion_killed_with_address_space_limit "pi-ctl-$pi_ctl_bridge_mutant" 2147483648 \
+    env NODE_OPTIONS=--max-old-space-size=256 \
+      PI_CTL_BRIDGE_MODULE="$ROOT/mutants/scripts/controller/pi-ctl-$pi_ctl_bridge_mutant/bridge.mjs" \
+      bash "$SCRIPT_DIR/test-pi-ctl.sh"
+done
+mutation_runner_finish || exit $?

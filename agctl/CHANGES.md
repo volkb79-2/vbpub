@@ -1,0 +1,116 @@
+# Changelog
+
+All notable changes to `agctl` are recorded here.
+
+## [Unreleased]
+
+### Added
+- The two launch registries of DESIGN §5 and their read-only views:
+  - `agctl/src/agctl/providers.py` loads `$CONTROLLER_HOME/providers.toml` strictly: services
+    and their accounts (`kind`, `api_dialect`, `base_url`, the documentation-only
+    `default_effort`, and per-account `auth_home`/`key_var`/`env_file`, with `~` and relative
+    paths resolved once at load). An unknown key, a bad dialect, a duplicate identity, an
+    invalid effort or a bad `schema_version` refuses the whole file with exit 2 naming the
+    file, table and field; an absent file refuses naming the path instead of reporting "no
+    providers". (Since the schema 2 conversion below, the duplicate identity is the loader's
+    own check rather than `tomllib`'s repeated-key refusal.)
+  - `agctl/src/agctl/routes.py` loads `routes.toml` against that registry: `provider`, `account`,
+    `model`, **`effort`** and `harnesses` are all required, the account is resolved inside the
+    named provider (never a global account namespace), and every listed harness is checked
+    against the provider's dialect. A route's effort is its own stated value; a provider's
+    `default_effort` is documentation and is never inherited (DESIGN §5.4).
+  - `agctl/src/agctl/capability.py` owns the one enabled `(harness, api_dialect)` pair set for
+    this milestone (`pi` with `openai-codex` and `openai-compatible`), the seven-value effort
+    vocabulary (`off, minimal, low, medium, high, xhigh, max`) with `check_effort`, and a
+    refusal that lists the valid pairs.
+  - `agctl/src/agctl/creds.py` resolves one credential value: the inherited environment first,
+    the declared `env_file` only when the name is absent there (an empty value counts as
+    absent), and absence is a refusal naming the variable and the file, never an empty string.
+    The env file is parsed as data (`export KEY=VALUE`, comments, blank lines), never sourced,
+    and a malformed line is refused by its line number, never its content.
+  - `agctl providers` and `agctl routes` print the loaded registries and exit 0, with
+    `--registry PATH` and the built-in `--json` (`agctl-providers/1` / `agctl-routes/1`).
+    `agctl providers` labels each account's credential readiness in its own field
+    (`ready` / `not_ready:<reason>`) and never merges it into a model-availability claim;
+    `agctl routes` marks each effort as the route's own stated choice. An unknown
+    `--provider`/`--route` selector exits 2 naming it and the declared ids. Both verbs are
+    read-only: no file is written, no lock is taken, no host or network is reached and no
+    subprocess runs.
+  - `providers.sample.toml` and `routes.sample.toml` beside the modules are the DESIGN §5.5
+    starter facts (the two subscription agent directories, the two OpenDesign key variables
+    read from `~/.env.ai`, `impl-github2-luna` at `xhigh`, `review-sol` at `medium`, `od-eco`
+    at `high`). They are data, never a default: nothing falls back to them and a missing live
+    file is a refusal naming its path. `README.md`, `docs/DESIGN-GUIDE.md` and
+    `docs/CONSUMERS.md` document them, and a lane test loads every TOML block and every
+    `agctl` command the consumer guide prints, so doc rot is a red lane.
+- New project `agctl` at the repository root (`src/agctl/`): the agent-control package of
+  `docs/design/agctl/DESIGN.md` section 2 (controller state, the run registry, the estate
+  view). Registered in `cmru.orchestration.toml` at L1 (its wheel requires `cli-extended`),
+  with a `cmru.toml` release contract and one gate lane, `tests`.
+- `agctl estate` reads every input of DESIGN section 4a and prints one row per package, each
+  cell with its value, source, state and mtime, in text and in the `agctl-estate/1` schema:
+  git (`git worktree list --porcelain`, `git branch --merged origin/main`, both
+  `--no-optional-locks`), the legacy flat run records (`.done` outcome with the `REVIEW-*`-wins
+  rule, `.live` context, `.wt`/`.route`/`.thread`, the `.last.txt` READY/YIELD position and the
+  `<run>-y<N>` chain), `runs/<id>/run.json` when present and valid, the remote-gate results
+  under `$CONTROLLER_HOME/remote-gates/`, the gate lock files with held/free decided from
+  `/proc/locks` by device and inode, the peer `STATE.md` package lines (marked `unverified`,
+  with the designator as its own cell), the handover's `MERGE QUEUE` line and the own and
+  per-peer handover ages. A source without a reader yet reports a stated `unknown` with its
+  reason instead of a plausible-looking value.
+- `agctl estate --header`: the compact injected block of DESIGN section 8 item 1d (the
+  handover's merge queue, falling back to unmerged worktree branches and their heads; held
+  leases; live runs with a bucketed context figure; per-peer and own handover age buckets),
+  stable order, bucketed ages and context so an unchanged estate prints byte-identical text,
+  each line bounded where it is composed, and a 4096-byte cap with a `[truncated]` marker.
+- `agctl.toml` read model (`[runs].legacy_dirs`) plus the documented `$CONTROLLER_HOME` /
+  `$CONTROLLER_RUNS_DIR` / `$CONTROLLER_REPO` resolution of DESIGN sections 3 and 4.
+- `bounded.py`: every read is bounded by construction — record files by head, `STATE.md` by
+  size, and the files whose answer is their *last* matching line by a streaming scan
+  (`last.txt` position, `lane.log` verdict, `HANDOFF.md` merge queue), never by a tail window.
+
+### Changed
+- **The provider and route registries are `schema_version = 2`: arrays of tables, not root
+  tables.** Every entry is now a `[[provider]]`, `[[provider.account]]` or `[[route]]` element
+  naming itself with `id = "..."`, so an id is a *value* and TOML's dotted-key splitting has
+  nothing to split — the rule that a dotted id had to be quoted (`[provider."gpt-6.2-sol"]`,
+  because `[provider.gpt-6.2-sol]` splits into `provider.gpt-6` + `.2-sol`) is gone, with the
+  guard that enforced it. A `schema_version = 1` document, or one still written as root
+  tables, is **refused** with the file, the version found and the arrays to write instead; it
+  is never translated or auto-migrated. Because `tomllib` accepts two `[[provider]]` elements
+  with one `id`, the loaders now own the duplicate-id checks they used to borrow from the
+  parser: a duplicate provider id, a duplicate account id within one provider and a duplicate
+  route id are refused, the same account id under two different providers stays legal, and an
+  orphaned `[[provider.account]]` is refused by name. `providers.sample.toml`,
+  `routes.sample.toml`, `README.md`, `docs/DESIGN-GUIDE.md` and `docs/CONSUMERS.md` show the
+  new shape; the consumer guide's stale "quoting is mandatory for a dotted id" sentence is
+  replaced, and a lane test loads every TOML block the guide and the README print.
+- `docs/design/agctl/DESIGN.md` is amended from rev 4 to **rev 5** for AGC-6. It records the operator's provider/account/model/effort tuple, split provider and route registries, Pi-first capability matrix, provider/account availability view, effort override, and strict cached-resume / explicit cold-fallback contract. This is a docs-only design gate; no runtime behavior has changed. AGC-6 ownership moves from `platform` to `vbpub-agctl`.
+- **Rev-5 round-1 review applied (2026-12-05), docs only.** One contract changed: `effort` is now a **required** field of every `[route.<id>]` and a provider's `default_effort` is documentation that no launch reads (DESIGN §5.1/§5.4), matching the operator's "Every route fully explicit" answer. Three review questions became recorded decisions with measured sources: OpenDesign usage/reset stays a stated `unknown` for milestone 1 with three delivered facts (credential readiness, per-model effort set, provider-stated resets) and one named phase-1b usage reader; the Codex **adapter** order after Claude Code is deliberate while Codex wrapper parity already stands on `main` (CTL-102 `48a33b676`); and the initial-facts table now names the literal agent directories (`~/.pi-codex-volker`, `~/.pi-codex-github2`) and declares the effort-supported source (pi's own RPC `get_available_thinking_levels`, which was measured to disagree with a `thinkingLevelMap` and therefore outranks it). No code, no test change.
+- **The row key is the whole slug after the stamp** (`core-ciu-r2fix`, `edge-relgate`,
+  `plat-22c-resumebusy`), not the topic: one row is one package, never an aggregate of
+  several. `STATE.md` prose joins on the topic (the only stage a branch slug and a `P-<topic>-
+  <designator>` line share) and reports the designator separately.
+- **Runs with no worktree get a row**, and a run joins its branch's row through its `.wt`
+  path when that path is readable — so the runs are reported whether or not the branch still
+  exists.
+- **A gate result joins a row only on that row's head** (exact or a prefix of ≥7 characters).
+  A project-directory collision is named in the `detail`, never printed as the row's verdict.
+- **A repository that cannot be resolved costs the git cells only**; the run, gate and state
+  rows still render. The root comes from `$CONTROLLER_REPO` then the caller's cwd — the
+  controller home is never asked.
+- **A run's liveness is derived**: a free `.lock` with no `.done` is `DIED`; no lock file at
+  all is `undecided`. Neither is listed as live.
+- **An unreadable directory degrades its own source**: runs, gate locks, gate results and peer
+  state directories are listed through a guarded walk that carries the reason into the cell,
+  the header line and the JSON (`sources.*_detail`).
+- **A peer is a directory holding `STATE.md` or `HANDOFF.md`**; `archive`, `hooks`, `runs`,
+  `e021`, `scratch-*` are no longer printed as controllers with `unknown` state.
+- **Exit codes**: a configuration refusal and the `--header --json` refusal both exit 2, as
+  documented; `ConfigError` carries `exit_code = 2` because cli-extended otherwise reads 1.
+- The merge listing asks for `%(refname)` and strips `refs/heads/`: `%(refname:short)` prints
+  `heads/<name>` when a tag shares the branch name, which would turn a merged branch into a
+  merge candidate.
+- The project starts at cmru template revision 5, the revision `cmru standards` demands today
+  (`cmru/src/cmru/standards.py:29`): a brand-new project has no legacy to migrate, and no lane
+  runs `cmru standards`, so starting at 4 would ship already stale.

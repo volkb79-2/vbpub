@@ -284,6 +284,12 @@ INDEPENDENT_TERMINALS: dict[str, str] = {
     "GIT_FAILED": "the diff R2 resolves targets from",
     "UNREADABLE_ARTIFACT": "the bounded source read during target resolution",
     "EXEC_FAILED": "B145 cgroup counter refusal or resource-limit event",
+    # (B525) A lane that opts into `strict_test_selection` refuses
+    # `ERROR`/`BAD_LANE_CONFIG` AFTER its R0 command passed, so this is the
+    # one BAD_LANE_CONFIG producer whose R2 claim is not a whole-lane refusal
+    # rendered identically on every level.
+    "BAD_LANE_CONFIG": "B525 strict_test_selection refusal beside a PASSing baseline",
+    "LANE_TIMEOUT": "B649 the lane deadline ending in an R2 step beside a PASSing baseline",
 }
 
 
@@ -382,6 +388,19 @@ _POST_BASELINE_ONLY = (
     "BASE_IS_HEAD",
     "UNREADABLE_ARTIFACT",
     "EXEC_FAILED",
+    # (B646) The one-file ingested report the lane's own command wrote is read
+    # only inside the `result.outcome is Outcome.PASS` arm, so the terminal
+    # can only be produced after a passing baseline.
+    "FORMAT_MISMATCH",
+    # (B525) `strict_test_selection` refuses inside the same PASS arm, so an
+    # R2-only refusal is reachable ONLY after a passing baseline. The
+    # equal-pair escape below keeps a whole-lane refusal (which renders the
+    # identical pair on R0 too) accepted.
+    "BAD_LANE_CONFIG",
+    # (B649) An R2-only timeout claim is accepted after a PASSING baseline
+    # only. Beside a failed baseline only the identical pair is accepted; the
+    # cleanup replacement shape stays refused (B652).
+    "LANE_TIMEOUT",
 )
 _BASELINE_INDEPENDENT = ("GIT_FAILED", "DIRTY_TREE", "HEAD_CHANGED")
 
@@ -404,6 +423,15 @@ def test_the_same_terminal_beside_a_passing_baseline_stays_accepted(reason):
     # reason code outright.
     owner = next(o for o, codes in REASON_CODES.items() if ReasonCode(reason) in codes)
     document = _payload_free_r2(owner.value, reason, r0_status="PASS")
+    assert verify.verify_document(document) == []
+
+
+def test_a_whole_lane_timeout_on_every_level_stays_accepted():
+    # (B649) Verbatim propagation: the same pair on R0 and R2.
+    document = _payload_free_r2(
+        "BUDGET_EXCEEDED", "LANE_TIMEOUT", r0_status="BUDGET_EXCEEDED"
+    )
+    document["claims"][0]["reason_code"] = "LANE_TIMEOUT"
     assert verify.verify_document(document) == []
 
 

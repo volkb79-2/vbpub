@@ -1,0 +1,48 @@
+# hostobs release contract. The standard-library client has no first-party wheel dependency.
+schema_version = 1
+
+[runtime]
+kind = "none"
+
+[env]
+HOSTOBS_RELEASE_NOTES = "## hostobs wheel and source archive\n\nThe host-observability probe sources, systemd units and standard-library client. See hostobs/CHANGES.md for the release entry."
+
+[project]
+id = "hostobs"
+description = "Host observability probe and standard-library Python client."
+template_revision = 5
+prefix = "hostobs-v"
+artifacts = ["wheel", "tarball"]
+scm_dist = "hostobs-client"
+wheel_pyprojects = ["python/pyproject.toml"]
+
+[project.version]
+strategy = "scm"
+bump = "conventional"
+
+[project.release]
+git_tag = true
+build_step = "build"
+artifact_dirs = ["python/dist"]
+
+[steps.run-tests]
+quiet = true
+commands = [
+  { label = "hostobs: lint", argv = ["run-gate", "lint"], cwd = "." },
+  { label = "hostobs: selftest", argv = ["run-gate", "selftest"], cwd = "." },
+  { label = "hostobs: conformance", argv = ["run-gate", "conformance"], cwd = "." },
+  { label = "hostobs: assay-r1", argv = ["run-gate", "assay-r1"], cwd = "." },
+]
+
+[steps.build]
+quiet = true
+commands = [
+  { label = "hostobs: build client wheel from python/", argv = ["cmru", "handler", "wheel-build", "--cwd", "python"], cwd = "." },
+  { label = "hostobs: build source tarball with computed pins, version read from the built wheel", argv = ["python3", "tools/build-tarball.py", "--outdir", "python/dist"], cwd = "." },
+]
+
+[steps.push]
+quiet = true
+commands = [
+  { label = "hostobs: publish wheel and attach source tarball", argv = ["cmru", "handler", "wheel-publish", "--prefix", "hostobs", "--cwd", ".", "--glob", "hostobs_client-*.whl", "--notes-env", "HOSTOBS_RELEASE_NOTES", "--extra-asset", "hostobs-v*.tar.gz", "--extra-asset", "hostobs-v*.tar.gz.sha256"], cwd = "." },
+]

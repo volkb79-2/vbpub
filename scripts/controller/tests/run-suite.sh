@@ -6,8 +6,15 @@ set -uo pipefail
 # a check reads or writes. Relying on the caller ("run it with env -u") moved the
 # same defect into the operator's shell, where it read as a product bug.
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
+# PI_CTL_CORE_MODULE and PI_CTL_BRIDGE_MODULE are mutation-test seams, never
+# suite-wide configuration.
+unset PI_CTL_CORE_MODULE PI_CTL_BRIDGE_MODULE
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd -P)
+command -v flock >/dev/null 2>&1 || {
+  echo 'FAIL: tester-unified image must provide util-linux flock for pi controller session locks' >&2
+  exit 2
+}
 queue_test=$REPO_ROOT/scripts/netcup/runner/tests/test-queue.sh
 files=(
   "$SCRIPT_DIR/../ctl-status.sh"
@@ -16,8 +23,13 @@ files=(
   "$SCRIPT_DIR/../hx.sh"
   "$SCRIPT_DIR/../codex-impl.sh"
   "$SCRIPT_DIR/../pi-impl.sh"
+  "$SCRIPT_DIR/../pi-ctl-launch.sh"
+  "$SCRIPT_DIR/../pi-ctl-pane.sh"
+  "$SCRIPT_DIR/../pi-ctl-send.sh"
+  "$SCRIPT_DIR/../pi-pidns-bash-worker.sh"
   "$SCRIPT_DIR/../codex-review.sh"
   "$SCRIPT_DIR/../pi-review.sh"
+  "$SCRIPT_DIR/../pi-run-ctl.sh"
   "$SCRIPT_DIR/../opencode-impl.sh"
   "$SCRIPT_DIR/../resume-usage-limited.sh"
   "$SCRIPT_DIR/../start-after.sh"
@@ -37,6 +49,9 @@ files=(
   "$SCRIPT_DIR/../resume-lib.sh"
   "$SCRIPT_DIR/../resume-read.sh"
   "$SCRIPT_DIR/../ctl-keepalive.sh"
+  "$SCRIPT_DIR/pane-frame-lib.sh"
+  "$SCRIPT_DIR/mutation-runner.sh"
+  "$SCRIPT_DIR/test-mutation-runner.sh"
   "$REPO_ROOT/scripts/netcup/runner/host-sat-queue.sh"
   "$REPO_ROOT/scripts/netcup/runner/remote-gate-cache.sh"
   "$REPO_ROOT/scripts/netcup/runner/tests/test_remote_gate_cache.sh"
@@ -44,6 +59,10 @@ files=(
   "$SCRIPT_DIR/test-job-check.sh"
   "$SCRIPT_DIR/test-wrappers.sh"
   "$SCRIPT_DIR/test-pi-impl.sh"
+  "$SCRIPT_DIR/test-pi-rpc.sh"
+  "$SCRIPT_DIR/test-pi-ctl.sh"
+  "$SCRIPT_DIR/test-pi-ctl-send.sh"
+  "$SCRIPT_DIR/test-pi-pidns.sh"
   "$SCRIPT_DIR/test-pi-review.sh"
   "$SCRIPT_DIR/test-hardening-tools.sh"
   "$SCRIPT_DIR/test-gate-slots.sh"
@@ -64,8 +83,11 @@ files=(
   "$queue_test"
 )
 for file in "${files[@]}"; do bash -n "$file" || exit $?; done
-for file in "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/test_dev.py"; do
-  python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$file" || exit $?
+for file in "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/mutate-sources.py"; do
+  python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$file" || exit $?
+done
+for file in "$SCRIPT_DIR/../pi-ctl/core.mjs" "$SCRIPT_DIR/../pi-ctl/extension.mjs" "$SCRIPT_DIR/../pi-ctl/bridge.mjs" "$SCRIPT_DIR/../pi-ctl/test-core.mjs" "$SCRIPT_DIR/../pi-ctx-extension.js" "$SCRIPT_DIR/test-pi-ctx.mjs"; do
+  node --check "$file" || exit $?
 done
 if command -v shellcheck >/dev/null 2>&1; then
   shellcheck "${files[@]}" || exit $?
@@ -75,10 +97,19 @@ fi
 # the generic remote dev tool: fakes only (no host, docker or ssh); first so a break shows in a minute, not after the long suites
 : "${TESTER_VENV:?run-suite.sh runs in the tester-unified gate container, which sets TESTER_VENV}"
 "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test_dev.py" || exit $?
+# The RPC transport runs right after the generic dev tool: it is the newest pi
+# start path, and a broken driver would otherwise show up only after the long
+# suites of the other tools have already run.
+bash "$SCRIPT_DIR/test-pi-rpc.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-status.sh" || exit $?
 bash "$SCRIPT_DIR/test-job-check.sh" || exit $?
+bash "$SCRIPT_DIR/test-codex-parity.sh" || exit $?
 bash "$SCRIPT_DIR/test-wrappers.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-impl.sh" || exit $?
+bash "$SCRIPT_DIR/test-pi-ctl.sh" || exit $?
+bash "$SCRIPT_DIR/test-pi-ctl-send.sh" || exit $?
+bash "$SCRIPT_DIR/test-pi-pidns.sh" || exit $?
+node --test --test-timeout=60000 --test-reporter=tap "$SCRIPT_DIR/test-pi-ctx.mjs" || exit $?
 bash "$SCRIPT_DIR/test-pi-review.sh" || exit $?
 bash "$SCRIPT_DIR/test-hardening-tools.sh" || exit $?
 bash "$SCRIPT_DIR/test-gate-slots.sh" || exit $?
@@ -94,6 +125,7 @@ bash "$SCRIPT_DIR/test-clear-resume.sh" || exit $?
 bash "$SCRIPT_DIR/test-compact-resume.sh" || exit $?
 bash "$SCRIPT_DIR/test-resume-read.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-keepalive.sh" || exit $?
+bash "$SCRIPT_DIR/test-mutation-runner.sh" || exit $?
 bash "$queue_test" || exit $?
 bash "$REPO_ROOT/scripts/netcup/runner/tests/test_remote_gate_cache.sh" || exit $?
 bash "$SCRIPT_DIR/test-mutations.sh" || exit $?

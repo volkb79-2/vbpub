@@ -19,11 +19,23 @@ The workspace denies unsafe Rust by default. Only `kernel` and `act` declare the
 unsafe-code allowance. Cargo rejects combining a workspace-lint inheritance stanza with a
 package-level override, so those two manifests declare their allowance directly while the
 other eight inherit the workspace lint. Kernel uses its allowance in exactly one audited
-item, `activation::adopt_raw`, which claims a systemd-owned `LISTEN_FDS` descriptor after
-checking that it is an open listening `AF_UNIX` stream socket. The crate carries
+module, the private `activation::raw`, which holds two `unsafe` expressions: `adopt_raw`
+claims a systemd-owned `LISTEN_FDS` descriptor after checking that it is an open listening
+`AF_UNIX` stream socket, and `peer_credentials_raw` reads the raw `SO_PEERCRED` bytes so a
+pid of 0 is rejected before any non-zero pid type exists (`HOB-90`). The crate carries
 `#![deny(unsafe_code)]` and `tools/check-lints.py` permits exactly that one
-`allow(unsafe_code)` occurrence outside `crates/act`. Held-fd adoption is the only raw-fd
-transfer; every ordinary host read remains `File::open`, `read_dir` and `symlink_metadata`.
+`allow(unsafe_code)` occurrence and those two expressions outside `crates/act`. Held-fd
+adoption is the only raw-fd transfer; every ordinary host read remains `File::open`,
+`read_dir` and `symlink_metadata`.
+
+## Wire: cgroup identity selectors
+
+The `cgroup_id` selector resolves through the key index built during the sampler's walk, and the
+serve backend reads only the turn's `Arc<Tick>`. The pair therefore selects a cgroup in the tick
+being served; it is not a durable record key, and hostobs does not guarantee that a key never names
+a later cgroup, including after a reboot or on another host. A record that needs stable identity
+keeps the reply's `inc` with `boot_id` and `epoch` and compares those fields. Because the key index is
+built with the walk, a cgroup not published in that tick cannot be named by `cgroup_id`.
 
 ## Wire: why fixed-width typed columns (D4)
 
@@ -157,6 +169,26 @@ The tiny test-only JSON reader lives in `test-support/json.rs`, outside the work
 members, so the judged codec keeps `model` as its only dependency and its test tree does not
 pull `serde_json` into the workspace lock.
 
+## Query views and snapshot labels
+
+The probe's serving core consumes typed immutable query views through `QueryBackend`; production
+collection and store/procfs adapters live behind that seam. A snapshot view pins the exact entity-label
+bytes selected at open so a delayed read cannot silently change its dictionary. The serving request
+retains only the incarnation and UTF-8 label byte length needed for exact frame preflight. P5c owns the
+source-side pinning and must bound any retained label generations along with its other view state.
+P5b serving tests prove the typed boundary, not the production pinning or collection path; M2 live-data
+exit needs the integrated P5c source.
+
+## Query views and snapshot labels
+
+The probe's serving core consumes typed immutable query views through `QueryBackend`; production
+collection and store/procfs adapters live behind that seam. A snapshot view pins the exact entity-label
+bytes selected at open so a delayed read cannot silently change its dictionary. The serving request
+retains only the incarnation and UTF-8 label byte length needed for exact frame preflight. P5c owns the
+source-side pinning and must bound any retained label generations along with its other view state.
+P5b serving tests prove the typed boundary, not the production pinning or collection path; M2 live-data
+exit needs the integrated P5c source.
+
 ## Collecting the host: what was ported from the sampler, and what was changed
 
 The `kernel` crate is the port of the topos sampler's collectors (tag
@@ -189,6 +221,13 @@ missing optional file is `absent` or `unsupported` according to a code the calle
 (`Absence::Controller` versus `Absence::Feature`). Nothing in a reader writes a zero for a
 failure.
 
+`cgroup.freeze` is the cgroup's own freeze setting; `cgevents.frozen` is its effective
+state, including a frozen ancestor, and `cgevents.populated` says whether the cgroup or any
+descendant has a live process.
+Missing `cgroup.freeze` or `cgroup.events` files are `unsupported`; a missing key in a
+successfully read `cgroup.events` file is `absent`, because the quality vocabulary treats a
+missing key as absent and reserves unsupported for a fact the kernel does not provide.
+
 **Unknown device topology is a state, not a bottom device.** The sampler asked each device
 whether its `/sys/dev/block/<dev>/slaves` listing was non-empty and reused the last answer
 on failure, treating an unclassified device as bottom (`last.get(dev).copied().unwrap_or(true)`);
@@ -213,6 +252,14 @@ contract (`cut_to_word` + `redact`, with the sampler's own test cases), and the 
 wants a pool implements one. What *was* ported is the part that can leak a password: a long
 line is cut at a word boundary so redaction never sees half a secret, and a vanished
 process is a typed `Missing` rather than an empty string.
+
+The production query contract publishes the newest bounded process scan. Acquisition is weakly
+consistent: procfs listing and per-process reads cannot promise that every returned process coexisted
+at one instant. `coverage.complete` describes a complete bounded listing/inspection procedure, not an
+atomic host snapshot. After publication, membership, optional fields and coverage are immutable so
+cursor replay is stable. No or expired scan is a `budget` refusal, not an empty process list. Optional
+fields are captured before publication; the source must keep potentially blocking cmdline reads behind
+a bounded worker policy so one task cannot stall scan publication without bound.
 
 **Clock injection instead of the host clock.** `ManualClock` makes every assertion about a
 wall jump, a monotonic interval or a reboot deterministic; `SystemClock` is the only
@@ -376,6 +423,69 @@ incarnation list. The quality bytes are inside that payload, so nothing is lost.
 still the caller's step; the store now has the dependency needed to join the payload to
 `model` rows, but no such API exists yet. Keeping the current range answer raw also avoids
 making every segment scan decode data the caller may not ask for.
+
+## Why the probe stamps span time
+
+`t_mono_ns` on every event is taken from the server's current turn's monotonic clock, and `real_ns` is
+derived from the wall-clock/monotonic pair read at startup (WIRE §4.12). A wall-clock step after startup
+— an NTP correction, a guest resuming from a save, a container whose clock is set late — therefore cannot
+move an event's time relative to the samples taken around it, because both halves of the join come from
+the same monotonic timeline. The server only converts to wall time at the edge, with a fixed offset.
+
+**Rejected: the client's own timestamp.** A timestamp supplied by the annotating process looks simpler
+(nothing to convert, the emitter knows when it acted), but it is wrong in exactly the cases this join
+exists for: two containers on one host can have skew of seconds, a suspended VM's clock jumps at resume,
+and a client is free to send whatever it likes. Time from the client would also have to be validated
+against a plausible range, which is a check that can only fail while the wrong value still gets stored.
+
+## Why `issuer` is the kernel-reported uid and `peer` is an unverified label
+
+At accept the probe reads `SO_PEERCRED` and records the peer's uid as `issuer`; that is the only credential
+anywhere in `annotate`, and it is the one field a non-root peer cannot forge. The advisory `peer` label —
+the `SO_PEERCRED` pid as seen from the probe's PID namespace, that pid's `comm`, and the cgroup key read
+from `/proc/<pid>/cgroup` afterwards — may describe a different process: a pid can be reused between the
+`connect()` and the read, a containerised probe sees no pid at all, and an unreadable `/proc` simply leaves
+the label null. A connection whose label is entirely null is served normally. Nothing authorizes, dedupes,
+rate-limits or quotas on that label, and no name is authorized by issuer in M3 (`HOB-106`).
+
+**Rejected: trusting the label as identity.** Recording the pid, comm and cgroup and treating them as
+"who sent this" is the attractive shortcut, because they are the names a human recognises. It is a false
+certification: the reader would report a verified subject when it holds an unverified guess, and the same
+pid reused minutes later would silently re-attribute an event. The label stays a debugging aid, and a
+reader that needs authority reads `issuer` and compares it with the uid it expected.
+
+## Why a span belongs to its connection, and closes inferred on disconnect
+
+`end` closes the innermost open span with that `key` on the same connection (WIRE §4.12). A span therefore
+survives a long quiet period: the `idle_ms` deadline is not armed while a connection owns an open span, so
+a run that never annotates again is still an open span rather than an error. When the connection closes,
+each span it left open gets one `end` with `outcome: "abandoned"` and `inferred: true`, stamped at the close; a
+probe that exits without that close (`SIGTERM` keeps its default action, `HOB-92`) leaves those spans open,
+exactly as a crash does. The connection caps — 128 open connections total and 64 per peer uid — are what
+bounds the span bookkeeping: a span that outlives its emitter costs a slot, not memory that grows forever.
+
+**Rejected: a span table keyed by name or by ctx.** Keeping open spans in a server-side map keyed by
+`ctx.run` would let two processes that claim the same run id close each other's spans, and it would need
+its own expiry policy on top of the connection's. Ownership by connection makes the close event
+unambiguous: it happens exactly when the socket does, and a one-shot `hostobs-mark begin` connection is
+recorded `abandoned` for that same reason, not as a special case.
+
+## Why `boot_id`+`seq` dedupes for the emitter while a reader matches intervals
+
+A `point` may carry `attrs.boot_id` and `attrs.seq` together (WIRE §4.12). The probe keeps the reply of each
+keyed event under `(uid, name, boot_id, seq)` for 4,096 entries and 900 s of monotonic time: a retry inside
+that window returns the first reply and records nothing, so an emitter that knows its own counter can
+safely re-send after an ambiguous failure. Outside the window the same key is a second event, and readers
+must dedupe on `(name, boot_id, seq)` themselves.
+
+**Rejected: matching spans to sampled rows by sequence number.** The tempting join is "the span's `seq`
+should line up with the sample's `seq`", but a reader never observes the emitter's counter — the emitter's
+`seq` belongs to that emitter's own boot, not to the probe's sample stream. A reader that joins
+`thrashguard.freeze`/`.thaw` to the cgroup rows must match **intervals** on `boot_id` and `cgroup_id`
+(the window the event covers, against the samples that fall inside it); using the sequence number would
+silently pair a freeze with an unrelated row. The consequence to keep in mind is the one above: a repeated
+point inside the 900 s window returns the first reply, and the same point outside it is a second event
+readers have to dedupe again.
 
 ## Gates and coverage
 

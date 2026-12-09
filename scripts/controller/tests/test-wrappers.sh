@@ -467,10 +467,10 @@ done
 contains "$CODEX_LOG" "HOME=$VOLKER_HOME" 'volker route selects the volker Codex home'
 contains "$CODEX_LOG" "HOME=$GITHUB2_HOME" 'github2 route selects the github2 Codex home'
 contains "$CODEX_LOG" 'deepseek-v4.1-flash-eco' 'DeepSeek route uses the configured default model'
-contains "$CODEX_LOG" 'model_reasoning_effort="max"' 'DeepSeek route uses the catalog maximum effort'
+contains "$CODEX_LOG" 'model_reasoning_effort="high"' 'DeepSeek route uses the high route default'
 for run in od-alternation-1 od-alternation-2 od-alternation-3 od-alternation-4; do
-  contains "$ROOT/controller/runs/$run.done" 'EFFORT=max' \
-    'DeepSeek route records the maximum effort in its done marker'
+  contains "$ROOT/controller/runs/$run.done" 'EFFORT=high' \
+    'DeepSeek route records the high route default in its done marker'
 done
 not_contains "$CODEX_LOG" test-key 'API key values are absent from Codex argv logs'
 not_contains "$OD_STATE" test-key 'Open Design account state contains no key material'
@@ -613,10 +613,10 @@ PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONT
   || fail 'pinned DeepSeek route failed instead of staying on volker'
 [[ $(cat "$ROOT/controller/runs/od-pinned.route") == deepseek-volker ]] || fail 'pinned route changed accounts'
 contains "$ROOT/od-pinned-codex.log" "HOME=$VOLKER_HOME" 'pinned DeepSeek route uses the named account home'
-contains "$ROOT/od-pinned-codex.log" 'model_reasoning_effort="max"' \
-  'pinned DeepSeek route uses the catalog maximum effort'
-contains "$ROOT/controller/runs/od-pinned.done" 'EFFORT=max' \
-  'pinned DeepSeek route records the maximum effort in its done marker'
+contains "$ROOT/od-pinned-codex.log" 'model_reasoning_effort="high"' \
+  'pinned DeepSeek route uses the high route default'
+contains "$ROOT/controller/runs/od-pinned.done" 'EFFORT=high' \
+  'pinned DeepSeek route records the high route default in its done marker'
 python3 - "$ROOT/od-pinned.json" <<'PY' || fail 'pinned DeepSeek start selected the other account in state'
 import json, sys
 state = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -824,14 +824,16 @@ resume_pid=$!
 # Wait for EVIDENCE that this invocation owns the name (its own pid is in the
 # owner record), then for the marker to be gone while its child still works.
 saw_owner=0
-for _ in {1..200}; do
+# Allow a full minute for the owner record under concurrent mutation workers.
+for _ in {1..1200}; do
   recorded=$(sed -n 's/^pid=\([0-9][0-9]*\).*/\1/p' "$ROOT/controller/runs/manual-resume.lock" 2>/dev/null | head -n 1)
   if [[ $recorded == "$resume_pid" ]]; then saw_owner=1; break; fi
   sleep 0.05
 done
 (( saw_owner == 1 )) || fail 'the resumed invocation never recorded itself as the run owner'
 saw_absence=0
-for _ in {1..200}; do
+# Allow a full minute for the resumed child to clear its old marker.
+for _ in {1..1200}; do
   if [[ ! -e $ROOT/controller/runs/manual-resume.done ]]; then saw_absence=1; break; fi
   sleep 0.05
 done
@@ -860,7 +862,8 @@ FAKE_CODEX_HOLD_UNTIL="$ROOT/owned-codex-run.release" PATH="$ROOT/bin:$PATH" HOM
   "$CODEX_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" owned-codex-run \
   > "$ROOT/owned-codex-run.out" 2>&1 &
 owned_pid=$!
-for _ in {1..100}; do [[ -e $ROOT/controller/runs/owned-codex-run.lock ]] && break; sleep 0.1; done
+# Allow a full minute for the run lock to appear under concurrent mutation workers.
+for _ in {1..600}; do [[ -e $ROOT/controller/runs/owned-codex-run.lock ]] && break; sleep 0.1; done
 if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
   CODEX_ROUTE=luna CODEX_HOME_LUNA="$ROOT/codex-luna" CODEX_SQLITE_HOME="$ROOT/sqlite" CODEX_LOG="$ROOT/owned2.log" \
   "$CODEX_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" owned-codex-run \
@@ -1234,5 +1237,39 @@ contains "$ROOT/push-fail.out" 'PUSH-EXIT=0/0/8' 'pipeline captures the remote l
 if "$PUSH_IMAGE_SCRIPT" runner-a 'image with spaces' > "$ROOT/push-invalid.out" 2>&1; then
   fail 'invalid image reference was accepted'
 fi
+
+# The run owner must come from the procfs visible to this shell, not its
+# namespace-local $$ value. CONTROLLER_SELF_STAT is the test seam for that fact.
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/../lib.sh"
+token_home=$ROOT/token-home
+mkdir -p "$token_home"
+printf 'CONTROLLER_RUN_TOKEN=config-token\n' > "$token_home/controller.local.env"
+HOME=$ROOT/home CONTROLLER_HOME=$token_home CONTROLLER_RUN_TOKEN=caller-token
+export HOME CONTROLLER_HOME CONTROLLER_RUN_TOKEN
+controller_init || fail 'controller init failed with a configured launch token'
+[[ $CONTROLLER_RUN_TOKEN == caller-token ]] || fail 'controller init replaced the caller launch token'
+case $(declare -p CONTROLLER_RUN_TOKEN) in
+  'declare -x CONTROLLER_RUN_TOKEN='*) ;;
+  *) fail 'controller init removed the launch token export attribute' ;;
+esac
+unset CONTROLLER_RUN_TOKEN
+controller_init || fail 'controller init failed with no caller launch token'
+[[ ! ${CONTROLLER_RUN_TOKEN+x} ]] || fail 'controller init introduced a configured launch token'
+
+printf '424242 (fake (pi) shell) S' > "$ROOT/self-stat"
+for ((owner_field = 0; owner_field < 18; owner_field++)); do printf ' 0' >> "$ROOT/self-stat"; done
+printf ' 777\n' >> "$ROOT/self-stat"
+# shellcheck disable=SC2034 # consumed by controller_run_record_owner from the sourced library
+CONTROLLER_RUN_LOCK_PATH=$ROOT/self-stat-owner.lock
+# shellcheck disable=SC2034 # consumed by controller_run_record_owner from the sourced library
+CONTROLLER_SELF_STAT=$ROOT/self-stat
+# shellcheck disable=SC2034 # consumed by controller_run_record_owner from the sourced library
+CONTROLLER_RUN_TOKEN=launch-token-42
+controller_run_record_owner || fail 'owner record seam failed'
+contains "$ROOT/self-stat-owner.lock" 'pid=424242' 'owner record uses the procfs-visible pid'
+contains "$ROOT/self-stat-owner.lock" 'pid_start_ticks=777' 'owner record uses procfs start ticks'
+contains "$ROOT/self-stat-owner.lock" 'launch_token=launch-token-42' 'owner record binds the launch token'
+[[ ! ${CONTROLLER_RUN_TOKEN+x} ]] || fail 'owner record library leaves no launch token for nested launches'
 
 echo 'PASS wrappers: identity SSH, route handling, child exit markers, release archive, pipeline status'

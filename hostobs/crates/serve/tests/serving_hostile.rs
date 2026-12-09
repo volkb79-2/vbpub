@@ -14,7 +14,9 @@ use hostobs_proto::frame::{decode_block_with, FrameType};
 use hostobs_proto::stream_dicts::StreamDicts;
 use hostobs_serve::args;
 use hostobs_serve::backend::{BackendError, FixedBackend, TickData};
-use hostobs_serve::classify::{classify, Call, Dispatch, Mode, Phase, Prefix, Query, Refusal};
+use hostobs_serve::classify::{
+    classify, classify_with, Call, ConnFacts, Dispatch, Mode, Phase, Prefix, Query, Refusal,
+};
 use hostobs_serve::codes::{Code, Detail};
 use hostobs_serve::conn::Peer;
 use hostobs_serve::encode::{
@@ -29,18 +31,19 @@ use hostobs_serve::server::{Accept, Server, ServerLimits};
 const RUNS: usize = 2_000;
 const MS: u64 = 1_000_000;
 const LINE_MAX: u32 = 64;
-const HELLO_ARGS: &str = "{\"client\":\"c\",\"proto\":{\"major\":1,\"minor\":1}}";
+const HELLO_ARGS: &str = "{\"client\":\"c\",\"proto\":{\"major\":1,\"minor\":2}}";
 const CURRENT_ARGS: &str = "{\"selection\":{\"entities\":[{\"inc\":1}],\"metrics\":[\"m\"]}}";
 const VERBS: [&str; 5] = ["hello", "status", "current", "events", "annotate"];
 
 /// The codes `classify` may refuse with.
-const REFUSALS: [Code; 6] = [
+const REFUSALS: [Code; 7] = [
     Code::BadFrame,
     Code::HelloRequired,
     Code::UnknownVerb,
     Code::Forbidden,
     Code::BadRequest,
     Code::UnsupportedVersion,
+    Code::UnsupportedFeature,
 ];
 
 const FATAL: [Code; 10] = [
@@ -279,7 +282,12 @@ fn check_refusal(query: &Query<'_>, refusal: &Refusal) {
             assert_eq!(refusal.code, Code::BadRequest);
             assert!(key_is_schema_text(path), "{path:?}");
         }
+        Detail::Feature(feature) => {
+            assert_eq!(refusal.code, Code::UnsupportedFeature);
+            assert!(matches!(*feature, "cgroup_id" | "subject"), "{feature:?}");
+        }
         Detail::Pool(_) => assert_eq!(refusal.code, Code::Budget),
+        Detail::RetryAfterMs(_) => assert_eq!(refusal.code, Code::RateLimited),
     }
     check_error_encodings(refusal.code, refusal.corr, &refusal.detail);
 }
@@ -408,7 +416,7 @@ fn a_valid_hello_and_status_dispatch_in_their_contexts() {
         mode: Mode::Binary,
         phase: Phase::BeforeHello,
         level: Level::Observe,
-        prefix: Prefix { major: 1, minor: 1 },
+        prefix: Prefix { major: 1, minor: 2 },
         payload: hello.as_bytes(),
     };
     let done = classify(&query).expect("hello");
@@ -474,6 +482,7 @@ fn every_code_and_detail_encodes_and_parses_back() {
         Detail::Empty,
         Detail::Key(String::new()),
         Detail::Key("proto.minor".to_string()),
+        Detail::Feature("cgroup_id"),
     ];
     for code in Code::ALL {
         for detail in &details {
@@ -577,11 +586,12 @@ struct Case {
     corr: u32,
 }
 
-const GRID_VERBS: [&str; 7] = [
+const GRID_VERBS: [&str; 8] = [
     "hello",
     "status",
     "current",
     "snapshot_at",
+    "series_batch",
     "procs",
     "events",
     "bogus",
@@ -595,13 +605,13 @@ fn knows(level: Level, verb: &str) -> bool {
     match verb {
         "hello" => true,
         "status" | "events" => WITH_CONTROL.contains(&level),
-        "current" | "snapshot_at" | "procs" => TELEMETRY.contains(&level),
+        "current" | "snapshot_at" | "series_batch" | "procs" => TELEMETRY.contains(&level),
         _ => false,
     }
 }
 
 /// The expected `(refusal code or None for a dispatch, corr)` of a valid-args request, derived
-/// by hand from the R11 table (not by calling `classify`).
+/// by hand from the R11 table and the P5b-3 query rows (not by calling `classify`).
 fn expected(case: &Case) -> (Option<Code>, u32) {
     let corr = case.corr;
     let binary = case.mode == Mode::Binary;
@@ -629,6 +639,15 @@ fn expected(case: &Case) -> (Option<Code>, u32) {
     if hello && case.phase == Phase::Ready {
         return (Some(Code::BadRequest), corr);
     }
+    // The P5b-3 query verbs are served at the telemetry levels; the grid's fixed `{}` arguments
+    // fail their schema after resolution, which is `bad-request` and never backend work.
+    if matches!(case.verb, "snapshot_at" | "series_batch" | "procs") {
+        return (Some(Code::BadRequest), corr);
+    }
+    // `events` is served at the telemetry levels only; its served mask excludes `control`.
+    if case.verb == "events" && TELEMETRY.contains(&case.level) {
+        return (None, corr);
+    }
     if !matches!(case.verb, "hello" | "status" | "current") {
         return (Some(Code::UnknownVerb), corr);
     }
@@ -639,6 +658,7 @@ fn payload_of(case: &Case) -> String {
     let args = match case.verb {
         "hello" => HELLO_ARGS,
         "current" => CURRENT_ARGS,
+        "events" => r#"{"from_real_ns":0,"to_real_ns":1,"names":[],"limit":1,"cursor":null}"#,
         _ => "{}",
     };
     let verb = case.verb;
@@ -675,7 +695,7 @@ fn the_grid_of_valid_requests_matches_the_hand_derived_r11_table() {
                             mode,
                             phase,
                             level,
-                            prefix: Prefix { major: 1, minor: 1 },
+                            prefix: Prefix { major: 1, minor: 2 },
                             payload: text.as_bytes(),
                         };
                         let (code, want_corr) = expected(&case);
@@ -698,7 +718,7 @@ fn the_grid_of_valid_requests_matches_the_hand_derived_r11_table() {
             }
         }
     }
-    assert_eq!(runs, 252);
+    assert_eq!(runs, 288);
 }
 
 #[test]
@@ -1085,6 +1105,89 @@ fn run_final(
     server.finish(id);
 }
 
+/// The P5b-3 query verbs keep the WIRE precedence: the level gate, the mode gate and the
+/// argument schema are judged before any backend work, and the minor-0 `subject` section is
+/// refused at the response step with `unsupported-feature`.
+#[test]
+fn p5b3_query_refusals_keep_the_wire_precedence() {
+    let series = "{\"verb\":\"series_batch\",\"args\":{\"selection\":\
+        {\"entities\":[{\"inc\":7}],\"metrics\":[\"m\"]},\"from_real_ns\":0,\
+        \"to_real_ns\":1000000000,\"step_ms\":1000,\"aggs\":[\"last\"],\
+        \"cursor\":null,\"max_blocks\":1}}";
+
+    let wrong_level = Query {
+        frame_type: FrameType::Req,
+        corr: 2,
+        mode: Mode::Binary,
+        phase: Phase::Ready,
+        level: Level::Observer,
+        prefix: Prefix { major: 1, minor: 1 },
+        payload: b"{\"verb\":\"snapshot_at\",\"args\":{}}",
+    };
+    assert_eq!(
+        classify(&wrong_level).expect_err("wrong level").code,
+        Code::Forbidden
+    );
+
+    // A JSON line at a block level never reaches `classify` (D-W51 mode detection): the
+    // connection refuses it with `binary-required` before classification (conn.rs), and
+    // `classify_with` asserts that in debug builds.
+
+    let minor_zero = Query {
+        frame_type: FrameType::Req,
+        corr: 3,
+        mode: Mode::Binary,
+        phase: Phase::Ready,
+        level: Level::Observe,
+        prefix: Prefix { major: 1, minor: 0 },
+        payload: series.as_bytes(),
+    };
+    let refusal = classify(&minor_zero).expect_err("minor zero");
+    assert_eq!(refusal.code, Code::UnsupportedFeature);
+    assert_eq!(refusal.detail, Detail::Feature("subject"));
+
+    let observe_cmdline = Query {
+        frame_type: FrameType::Req,
+        corr: 4,
+        mode: Mode::Binary,
+        phase: Phase::Ready,
+        level: Level::Observe,
+        prefix: Prefix { major: 1, minor: 1 },
+        payload: b"{\"verb\":\"procs\",\"args\":{\"subject\":{\"inc\":7},\
+            \"descendants\":true,\"fields\":[\"cmdline\"],\"limit\":1,\"cursor\":null}}",
+    };
+    assert_eq!(
+        classify(&observe_cmdline)
+            .expect_err("observe cannot request cmdline")
+            .code,
+        Code::Forbidden
+    );
+
+    let operator = Query {
+        frame_type: FrameType::Req,
+        corr: 5,
+        mode: Mode::Binary,
+        phase: Phase::Ready,
+        level: Level::Operator,
+        prefix: Prefix { major: 1, minor: 1 },
+        payload: b"{\"verb\":\"procs\",\"args\":{\"subject\":{\"inc\":7},\
+            \"descendants\":true,\"fields\":[\"comm\",\"cmdline\"],\"limit\":1,\
+            \"cursor\":null}}",
+    };
+    let facts = ConnFacts {
+        minor: 1,
+        operator: true,
+        ..ConnFacts::default()
+    };
+    assert!(matches!(
+        classify_with(&operator, &facts).expect("operator procs"),
+        Dispatch {
+            call: Call::Procs(_),
+            ..
+        }
+    ));
+}
+
 /// P5b-2d hostile run: 2,000 fixed-seed server turns over four slots and two uids. Valid
 /// binary `current`, `subscribe` and `unsubscribe` requests mix with random bytes, partial
 /// writes, polls, sampler ticks and EOF. The model client decodes every complete BLOCK under its
@@ -1111,13 +1214,18 @@ fn server_hostile_2000_steps_with_block_verbs() {
             Level::Operator
         };
         let uid = 1 + u32::try_from(slot % 2).expect("uid");
-        let peer = Peer { uid, pid: 7 };
+        let peer = Peer {
+            uid,
+            pid: Some(7),
+            comm: None,
+            cgroup: None,
+        };
         let Accept::Accepted(id) = server.accept(level, Some(peer), now) else {
             panic!("prelude accept");
         };
         slots[slot] = Some(id);
         model.insert(id, ObservedConnection::new());
-        let mut hello = server_prefix(1, 1).to_vec();
+        let mut hello = server_prefix(1, 2).to_vec();
         hello.extend(server_request(1, "hello", HELLO_ARGS));
         send_plain_request_with_expected_reply(
             &mut server,
@@ -1219,12 +1327,17 @@ fn server_hostile_2000_steps_with_block_verbs() {
                 Level::Operator
             };
             let uid = 1 + u32::try_from(slot % 2).expect("uid");
-            let peer = Peer { uid, pid: 7 };
+            let peer = Peer {
+                uid,
+                pid: Some(7),
+                comm: None,
+                cgroup: None,
+            };
             if let Accept::Accepted(id) = server.accept(level, Some(peer), now) {
                 slots[slot] = Some(id);
                 subscriptions[slot].clear();
                 model.insert(id, ObservedConnection::new());
-                let mut hello = server_prefix(1, 1).to_vec();
+                let mut hello = server_prefix(1, 2).to_vec();
                 hello.extend(server_request(1, "hello", HELLO_ARGS));
                 send_plain_request_with_expected_reply(
                     &mut server,

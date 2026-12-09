@@ -61,14 +61,18 @@ use hostobs_proto::frame::{FrameType, FRAME_HEADER_LEN, PROTO_MINOR};
 use hostobs_proto::quality;
 use hostobs_proto::stream::{ConnTimers, Detect, Feed, FrameReader, ModeDetect, RawFrame, Timer};
 
-use crate::backend::{Backend, Identity, StatusInfo};
+use crate::backend::{
+    AnnotateKind, AnnotateRefusal, Backend, EventWindow, EventsArgs, Identity, PageRefusal,
+    SpanItem, SpanWindow, SpansArgs, StatusInfo,
+};
 use crate::classify::{
     classify_with, Call, ConnFacts, Dispatch, Mode, Phase, Prefix, Query, Refusal, SERVER_MAJOR,
 };
 use crate::codes::{Code, Detail, Pool};
 use crate::encode::{
-    closing_evt, current_result, end_error, end_ok, error_line, push_string, rep_error, rep_ok,
-    rep_ok_line, server_prefix, subscribe_result, unknown_mode_line, EndReason, UNSUBSCRIBE_RESULT,
+    annotate_result, closing_evt, current_result, end_error, end_ok, error_line, push_event_item,
+    push_span_item, push_string, rep_error, rep_ok, rep_ok_line, server_prefix, subscribe_result,
+    unknown_mode_line, EndReason, UNSUBSCRIBE_RESULT,
 };
 use crate::limits::{ConnLimits, Level};
 use crate::lines::{LineError, LineFeed, LineReader};
@@ -80,13 +84,45 @@ use crate::verbs::served_at;
 /// The highest protocol minor the probe serves.
 pub const SERVER_MINOR: u16 = PROTO_MINOR;
 
-/// The peer credentials captured once at accept (R23: `pid` is unused in P5b-1).
+/// A cgroup identity label captured from the peer's `/proc` entry.
+///
+/// This is the same `(st_dev, inode)` pair stored by the model cgroup identity and used by the
+/// `cgroup_id` selector, read from the peer's unverified `/proc` entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CgroupKey {
+    /// The `st_dev` device number of the cgroup directory.
+    pub dev: u64,
+    /// The inode number of the cgroup directory.
+    pub inode: u64,
+}
+
+/// The peer credentials and advisory process label captured once at accept.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Peer {
     /// The peer's uid.
     pub uid: u32,
-    /// The peer's pid.
-    pub pid: u32,
+    /// The pid reported by `SO_PEERCRED` at connect time, in the probe's PID namespace,
+    /// if visible.
+    /// A `/proc` label read later for this pid can describe another process.
+    pub pid: Option<u32>,
+    /// The unverified process name when valid UTF-8 and free of control characters.
+    pub comm: Option<String>,
+    /// The peer's cgroup device and inode for a directory joined under the configured root and
+    /// found on that root's device.
+    pub cgroup: Option<CgroupKey>,
+}
+
+/// A query request the connection accepted in this serving turn. The server answers every
+/// entry immediately after the input is dispatched and none survives that turn (WIRE.md D-W49);
+/// the entry carries only the checked arguments, never a view or encoded block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum QueryPending {
+    /// A new `snapshot_at` request.
+    Snapshot(Box<crate::query::SnapshotArgs>),
+    /// A new `series_batch` page request.
+    Series(Box<crate::query::SeriesArgs>),
+    /// A synchronous `procs` request.
+    Procs(Box<crate::query::ProcsArgs>),
 }
 
 /// The connection states of WIRE.md section 5.4. `Closing` is not a state: it is the moment
@@ -166,6 +202,215 @@ fn push_array<'a>(out: &mut String, items: impl Iterator<Item = &'a str>) {
         push_string(out, item);
     }
     out.push(']');
+}
+
+fn fnv1a_extend(mut hash: u64, bytes: &[u8]) -> u64 {
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn page_digest(
+    verb: &str,
+    from_real_ns: i64,
+    to_real_ns: i64,
+    names: &[String],
+    ctx: impl Iterator<Item = (crate::backend::EventCtxKeyView, String)>,
+) -> u64 {
+    let mut digest = 0xcbf29ce484222325u64;
+    digest = fnv1a_extend(digest, verb.as_bytes());
+    digest = fnv1a_extend(digest, &from_real_ns.to_le_bytes());
+    digest = fnv1a_extend(digest, &to_real_ns.to_le_bytes());
+    digest = fnv1a_extend(
+        digest,
+        &u32::try_from(names.len()).unwrap_or(u32::MAX).to_le_bytes(),
+    );
+    for name in names {
+        digest = fnv1a_extend(
+            digest,
+            &u32::try_from(name.len()).unwrap_or(u32::MAX).to_le_bytes(),
+        );
+        digest = fnv1a_extend(digest, name.as_bytes());
+    }
+    let context = ctx.collect::<Vec<_>>();
+    digest = fnv1a_extend(
+        digest,
+        &u32::try_from(context.len())
+            .unwrap_or(u32::MAX)
+            .to_le_bytes(),
+    );
+    for (key, value) in context {
+        digest = fnv1a_extend(digest, key.name().as_bytes());
+        digest = fnv1a_extend(
+            digest,
+            &u32::try_from(value.len()).unwrap_or(u32::MAX).to_le_bytes(),
+        );
+        digest = fnv1a_extend(digest, value.as_bytes());
+    }
+    digest
+}
+
+fn events_digest(args: &EventsArgs) -> u64 {
+    page_digest(
+        "events",
+        args.from_real_ns,
+        args.to_real_ns,
+        &args.names,
+        core::iter::empty(),
+    )
+}
+
+fn spans_digest(args: &SpansArgs) -> u64 {
+    page_digest(
+        "spans",
+        args.from_real_ns,
+        args.to_real_ns,
+        &args.names,
+        args.ctx.iter().map(|(key, value)| (*key, value.clone())),
+    )
+}
+
+fn parse_cursor(cursor: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = cursor.split(':');
+    if parts.next()? != "v1" {
+        return None;
+    }
+    let epoch = parts.next()?.parse().ok()?;
+    let digest = parts.next()?.parse().ok()?;
+    let ordinal = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((epoch, digest, ordinal))
+}
+
+fn page_cursor_valid(cursor: &str, epoch: u64, digest: u64, displaced: u64) -> bool {
+    parse_cursor(cursor).is_some_and(|(found_epoch, found_digest, ordinal)| {
+        found_epoch == epoch && found_digest == digest && ordinal >= displaced
+    })
+}
+
+const fn page_refusal_code(refusal: PageRefusal) -> Code {
+    match refusal {
+        PageRefusal::CursorInvalid => Code::CursorInvalid,
+        PageRefusal::Internal => Code::Internal,
+    }
+}
+
+fn page_cursor(epoch: u64, digest: u64, ordinal: u64) -> String {
+    format!("v1:{epoch}:{digest}:{ordinal}")
+}
+
+fn page_suffix(
+    displaced: u64,
+    oldest_real_ns: Option<i64>,
+    started_real_ns: i64,
+    next: Option<&str>,
+) -> String {
+    let mut suffix = String::from("],\"next\":");
+    if let Some(cursor) = next {
+        push_string(&mut suffix, cursor);
+    } else {
+        suffix.push_str("null");
+    }
+    suffix.push_str(&format!(",\"displaced\":{displaced}"));
+    suffix.push_str(",\"oldest_real_ns\":");
+    if let Some(oldest) = oldest_real_ns {
+        suffix.push_str(&oldest.to_string());
+    } else {
+        suffix.push_str("null");
+    }
+    suffix.push_str(&format!(",\"started_real_ns\":{}}}", started_real_ns));
+    suffix
+}
+
+fn page_reply_len(result_len: usize, corr: u32, json: bool) -> usize {
+    if json {
+        "{\"ok\":true,\"corr\":"
+            .len()
+            .saturating_add(corr.to_string().len())
+            .saturating_add(",\"result\":".len())
+            .saturating_add(result_len)
+            .saturating_add(1)
+    } else {
+        "{\"ok\":true,\"result\":"
+            .len()
+            .saturating_add(result_len)
+            .saturating_add(1)
+    }
+}
+
+struct PageMeta<'a> {
+    key: &'a str,
+    limit: u32,
+    corr: u32,
+    json: bool,
+    max_reply_bytes: u32,
+    epoch: u64,
+    digest: u64,
+    displaced: u64,
+    oldest_real_ns: Option<i64>,
+    started_real_ns: i64,
+}
+
+fn paged_result<T>(
+    page: &PageMeta<'_>,
+    items: &[T],
+    ordinal: impl Fn(&T) -> u64,
+    encode: impl Fn(&mut String, &T),
+) -> String {
+    let count = usize::try_from(page.limit)
+        .unwrap_or(usize::MAX)
+        .min(items.len());
+    let mut encoded_items = String::new();
+    let mut next = None;
+    for index in 0..count {
+        let item = &items[index];
+        let cursor = items
+            .get(index + 1)
+            .map(|item| page_cursor(page.epoch, page.digest, ordinal(item)));
+        let mut encoded = String::new();
+        encode(&mut encoded, item);
+        let comma = usize::from(!encoded_items.is_empty());
+        let suffix = page_suffix(
+            page.displaced,
+            page.oldest_real_ns,
+            page.started_real_ns,
+            cursor.as_deref(),
+        );
+        let result_len = format!("{{\"{}\":[", page.key)
+            .len()
+            .saturating_add(encoded_items.len())
+            .saturating_add(comma)
+            .saturating_add(encoded.len())
+            .saturating_add(suffix.len());
+        if page_reply_len(result_len, page.corr, page.json)
+            > usize::try_from(page.max_reply_bytes).unwrap_or(usize::MAX)
+        {
+            next = Some(page_cursor(page.epoch, page.digest, ordinal(item)));
+            break;
+        }
+        if comma != 0 {
+            encoded_items.push(',');
+        }
+        encoded_items.push_str(&encoded);
+        next = cursor;
+    }
+    if count == 0 && items.is_empty() {
+        next = None;
+    }
+    let suffix = page_suffix(
+        page.displaced,
+        page.oldest_real_ns,
+        page.started_real_ns,
+        next.as_deref(),
+    );
+    let mut result = format!("{{\"{}\":[", page.key);
+    result.push_str(&encoded_items);
+    result.push_str(&suffix);
+    result
 }
 
 /// The `hello` result of WIRE.md section 4.4: `minor` is the negotiated N.
@@ -259,6 +504,8 @@ pub struct Conn {
     close_code: Option<Code>,
     final_bytes: Option<Vec<u8>>,
     subs: BTreeMap<u32, SelId>,
+    open_spans: usize,
+    pending: Vec<(u32, QueryPending)>,
 }
 
 impl Conn {
@@ -285,6 +532,8 @@ impl Conn {
             close_code: None,
             final_bytes: None,
             subs: BTreeMap::new(),
+            open_spans: 0,
+            pending: Vec::new(),
         }
     }
 
@@ -302,8 +551,124 @@ impl Conn {
 
     /// The peer credentials captured at accept.
     #[must_use]
-    pub fn peer(&self) -> Peer {
-        self.peer
+    pub fn peer(&self) -> &Peer {
+        &self.peer
+    }
+
+    /// The per-level bounds copied at accept.
+    #[must_use]
+    pub(crate) fn limits(&self) -> ConnLimits {
+        self.limits
+    }
+
+    /// Whether this connection uses the JSON line mode.
+    #[must_use]
+    pub(crate) fn json_mode(&self) -> bool {
+        self.is_json()
+    }
+
+    /// The reply byte cap of this level.
+    #[must_use]
+    pub(crate) fn reply_cap(&self) -> u32 {
+        self.limits.level.max_reply_bytes
+    }
+
+    /// Take the query requests this turn accepted, in arrival order. The server answers each
+    /// of them before the turn ends.
+    pub(crate) fn take_queries(&mut self) -> Vec<(u32, QueryPending)> {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// Whether a query request waits for this turn's serving pass.
+    #[must_use]
+    pub(crate) fn has_queries(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Queue one query success REP.
+    pub(crate) fn push_query_rep(
+        &mut self,
+        corr: u32,
+        result: &str,
+        now_ns: u64,
+        hub: &mut SendHub,
+    ) {
+        let bytes = self.reply_bytes(corr, result);
+        self.push(hub, bytes, now_ns);
+    }
+
+    /// Queue one query error REP.
+    pub(crate) fn push_query_error(
+        &mut self,
+        corr: u32,
+        code: Code,
+        detail: &Detail,
+        now_ns: u64,
+        hub: &mut SendHub,
+    ) {
+        let bytes = self.error_bytes(corr, code, detail);
+        self.push(hub, bytes, now_ns);
+    }
+
+    /// Push one already exact-preflighted Query BLOCK.
+    pub(crate) fn push_query_block(
+        &mut self,
+        corr: u32,
+        block: Arc<[u8]>,
+        now_ns: u64,
+        hub: &mut SendHub,
+    ) -> QueryOutcome {
+        self.timers.on_enqueue();
+        hub.push_query(self.id, corr, block, now_ns)
+    }
+
+    /// Push one already exact-preflighted `series_batch` BLOCK.
+    pub(crate) fn push_series_block(
+        &mut self,
+        corr: u32,
+        block: Arc<[u8]>,
+        now_ns: u64,
+        hub: &mut SendHub,
+    ) -> QueryOutcome {
+        self.timers.on_enqueue();
+        hub.push_query_history(self.id, corr, block, now_ns)
+    }
+
+    /// Queue the terminal query END.
+    pub(crate) fn push_query_end(
+        &mut self,
+        corr: u32,
+        reason: EndReason,
+        next: Option<&str>,
+        now_ns: u64,
+        hub: &mut SendHub,
+    ) {
+        let counts = hub.end_stream(self.id, corr);
+        let bytes = if let Some(next) = next {
+            crate::encode::end_ok_next(corr, counts.blocks, counts.dropped, next)
+        } else {
+            end_ok(corr, counts.blocks, counts.dropped, reason)
+        };
+        self.push(hub, bytes, now_ns);
+    }
+
+    /// Queue a post-REP query error END, preserving queued BLOCKs.
+    pub(crate) fn push_query_end_error(
+        &mut self,
+        corr: u32,
+        code: Code,
+        detail: &Detail,
+        now_ns: u64,
+        hub: &mut SendHub,
+    ) {
+        let counts = hub.end_stream(self.id, corr);
+        let bytes = end_error(corr, counts.blocks, counts.dropped, code, detail);
+        self.push(hub, bytes, now_ns);
+    }
+
+    /// Finish the serving turn of one answered query request.
+    pub(crate) fn finish_query(&mut self, hub: &mut SendHub) {
+        self.complete_draining(hub);
     }
 
     /// The current state.
@@ -355,7 +720,7 @@ impl Conn {
         bytes: &[u8],
         now_ns: u64,
         hub: &mut SendHub,
-        backend: &dyn Backend,
+        backend: &mut dyn Backend,
         streams: &mut SelectionStreams,
     ) {
         if bytes.is_empty() || self.state == State::Closed {
@@ -534,7 +899,8 @@ impl Conn {
         let idle = self.state == State::Ready
             && self.at_boundary()
             && hub.queued(self.id) == Pools::default()
-            && self.subs.is_empty();
+            && self.subs.is_empty()
+            && self.open_spans == 0;
         self.timers.on_idle_condition(idle, now_ns);
     }
 
@@ -570,6 +936,52 @@ impl Conn {
         } else {
             rep_ok(corr, result, cap)
         }
+    }
+
+    fn events_result(
+        &self,
+        corr: u32,
+        args: &EventsArgs,
+        window: &EventWindow,
+        epoch: u64,
+    ) -> String {
+        paged_result(
+            &PageMeta {
+                key: "events",
+                limit: args.limit,
+                corr,
+                json: self.is_json(),
+                max_reply_bytes: self.limits.level.max_reply_bytes,
+                epoch,
+                digest: events_digest(args),
+                displaced: window.displaced,
+                oldest_real_ns: window.oldest_real_ns,
+                started_real_ns: window.started_real_ns,
+            },
+            &window.items,
+            |item| item.ordinal,
+            push_event_item,
+        )
+    }
+
+    fn spans_result(&self, corr: u32, args: &SpansArgs, window: &SpanWindow, epoch: u64) -> String {
+        paged_result(
+            &PageMeta {
+                key: "spans",
+                limit: args.limit,
+                corr,
+                json: self.is_json(),
+                max_reply_bytes: self.limits.level.max_reply_bytes,
+                epoch,
+                digest: spans_digest(args),
+                displaced: window.displaced,
+                oldest_real_ns: window.oldest_real_ns,
+                started_real_ns: window.started_real_ns,
+            },
+            &window.items,
+            |item: &SpanItem| item.ordinal,
+            push_span_item,
+        )
     }
 
     /// A fatal outcome that answers a request or a reader error: the final frame is the REP (or
@@ -615,7 +1027,7 @@ impl Conn {
         bytes: &[u8],
         now_ns: u64,
         hub: &mut SendHub,
-        backend: &dyn Backend,
+        backend: &mut dyn Backend,
         streams: &mut SelectionStreams,
     ) {
         match self.detect.feed(bytes) {
@@ -652,7 +1064,7 @@ impl Conn {
         rest: &[u8],
         now_ns: u64,
         hub: &mut SendHub,
-        backend: &dyn Backend,
+        backend: &mut dyn Backend,
         streams: &mut SelectionStreams,
     ) {
         let [_, _, _, _, a0, a1, b0, b1] = prefix;
@@ -680,7 +1092,7 @@ impl Conn {
         bytes: &[u8],
         now_ns: u64,
         hub: &mut SendHub,
-        backend: &dyn Backend,
+        backend: &mut dyn Backend,
         streams: &mut SelectionStreams,
     ) {
         if bytes.is_empty() || self.state == State::Closed {
@@ -707,13 +1119,27 @@ impl Conn {
 
     fn classify_input(&self, input: &Input, hub: &SendHub) -> Result<Dispatch, Refusal> {
         let corr_in_use = match input {
-            Input::Frame(frame) => self.subs.contains_key(&frame.header.corr),
+            Input::Frame(frame) => {
+                let corr = frame.header.corr;
+                self.subs.contains_key(&corr)
+                    || self
+                        .pending
+                        .iter()
+                        .any(|(pending_corr, _)| *pending_corr == corr)
+                    || hub.query_stream_queued(self.id, corr)
+            }
             Input::Line(_) => false,
         };
         let facts = ConnFacts {
             corr_in_use,
-            query_occupied: hub.queued(self.id).query != 0,
+            query_occupied: hub.queued(self.id).query != 0
+                || self.pending.iter().any(|(_, query)| {
+                    matches!(query, QueryPending::Snapshot(_) | QueryPending::Series(_))
+                }),
             interval: self.limits.interval_rule(),
+            minor: self.minor,
+            max_page_blocks: self.limits.level.max_page_blocks,
+            operator: self.level == Level::Operator,
         };
         match input {
             Input::Frame(frame) => {
@@ -752,7 +1178,7 @@ impl Conn {
         input: &Input,
         now_ns: u64,
         hub: &mut SendHub,
-        backend: &dyn Backend,
+        backend: &mut dyn Backend,
         streams: &mut SelectionStreams,
     ) {
         let first_line = self.state == State::JsonNoHello;
@@ -780,7 +1206,7 @@ impl Conn {
         dispatch: &Dispatch,
         now_ns: u64,
         hub: &mut SendHub,
-        backend: &dyn Backend,
+        backend: &mut dyn Backend,
         streams: &mut SelectionStreams,
     ) {
         if self.is_closed() {
@@ -904,6 +1330,106 @@ impl Conn {
                 self.push(hub, bytes, now_ns);
                 return;
             }
+            Call::Annotate(args) => match backend.annotate(self.id, &self.peer, args) {
+                Ok(reply) => {
+                    match args.kind {
+                        AnnotateKind::Begin => {
+                            self.open_spans = self.open_spans.saturating_add(1);
+                        }
+                        AnnotateKind::End => {
+                            self.open_spans = self.open_spans.saturating_sub(1);
+                        }
+                        AnnotateKind::Point => {}
+                    }
+                    annotate_result(reply.t_mono_ns, reply.span)
+                }
+                Err(refusal) => {
+                    let (code, detail) = match refusal {
+                        AnnotateRefusal::RateLimited { retry_after_ms } => {
+                            (Code::RateLimited, Detail::RetryAfterMs(retry_after_ms))
+                        }
+                        AnnotateRefusal::Budget => (Code::Budget, Detail::Pool(Pool::Spans)),
+                        AnnotateRefusal::SpanUnknown => (Code::SpanUnknown, Detail::Empty),
+                        AnnotateRefusal::Internal => (Code::Internal, Detail::Empty),
+                    };
+                    let bytes = self.error_bytes(dispatch.corr, code, &detail);
+                    self.push(hub, bytes, now_ns);
+                    return;
+                }
+            },
+            Call::Snapshot(args) => {
+                self.pending.push((
+                    dispatch.corr,
+                    QueryPending::Snapshot(Box::new(args.clone())),
+                ));
+                return;
+            }
+            Call::Series(args) => {
+                self.pending
+                    .push((dispatch.corr, QueryPending::Series(Box::new(args.clone()))));
+                return;
+            }
+            Call::Procs(args) => {
+                self.pending
+                    .push((dispatch.corr, QueryPending::Procs(Box::new(args.clone()))));
+                return;
+            }
+            Call::Events(args) => {
+                let identity = backend.identity();
+                let digest = events_digest(args);
+                let window = match backend.events(args) {
+                    Ok(window) => window,
+                    Err(refusal) => {
+                        let bytes = self.error_bytes(
+                            dispatch.corr,
+                            page_refusal_code(refusal),
+                            &Detail::Empty,
+                        );
+                        self.push(hub, bytes, now_ns);
+                        return;
+                    }
+                };
+                if args.cursor.as_deref().is_some_and(|cursor| {
+                    !page_cursor_valid(cursor, identity.epoch, digest, window.displaced)
+                }) {
+                    let bytes =
+                        self.error_bytes(dispatch.corr, Code::CursorInvalid, &Detail::Empty);
+                    self.push(hub, bytes, now_ns);
+                    return;
+                }
+                let result = self.events_result(dispatch.corr, args, &window, identity.epoch);
+                let bytes = self.reply_bytes(dispatch.corr, &result);
+                self.push(hub, bytes, now_ns);
+                return;
+            }
+            Call::Spans(args) => {
+                let identity = backend.identity();
+                let digest = spans_digest(args);
+                let window = match backend.spans(args) {
+                    Ok(window) => window,
+                    Err(refusal) => {
+                        let bytes = self.error_bytes(
+                            dispatch.corr,
+                            page_refusal_code(refusal),
+                            &Detail::Empty,
+                        );
+                        self.push(hub, bytes, now_ns);
+                        return;
+                    }
+                };
+                if args.cursor.as_deref().is_some_and(|cursor| {
+                    !page_cursor_valid(cursor, identity.epoch, digest, window.displaced)
+                }) {
+                    let bytes =
+                        self.error_bytes(dispatch.corr, Code::CursorInvalid, &Detail::Empty);
+                    self.push(hub, bytes, now_ns);
+                    return;
+                }
+                let result = self.spans_result(dispatch.corr, args, &window, identity.epoch);
+                let bytes = self.reply_bytes(dispatch.corr, &result);
+                self.push(hub, bytes, now_ns);
+                return;
+            }
         };
         let bytes = self.reply_bytes(dispatch.corr, &result);
         self.push(hub, bytes, now_ns);
@@ -922,7 +1448,7 @@ impl Conn {
         selection: Selection,
         now_ns: u64,
         hub: &mut SendHub,
-        backend: &dyn Backend,
+        backend: &mut dyn Backend,
         streams: &mut SelectionStreams,
     ) {
         self.execute(
@@ -970,6 +1496,7 @@ impl Conn {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::collections::{BTreeMap, VecDeque};
     use std::sync::Arc;
 
     use crate::hub::{ConnId, LiveOutcome, QueryOutcome, QueueLimits, SendHub, TickForms};
@@ -978,14 +1505,19 @@ mod tests {
     use hostobs_proto::quality;
     use hostobs_proto::stream_dicts::StreamDicts;
 
-    use super::{Call, Conn, Dispatch, Peer, Pools, Reader, State, SERVER_MINOR};
+    use super::{
+        events_digest, spans_digest, Call, Conn, Dispatch, Peer, Pools, Reader, State, SERVER_MINOR,
+    };
     use crate::args::SubscribeArgs;
     use crate::backend::{
-        Backend, BackendError, FixedBackend, Identity, StatusInfo, TickData, TickInfo, TierInfo,
+        AnnotateRefusal, AnnotateReply, Backend, BackendError, EventCtxKeyView, EventItem,
+        EventKindView, EventOutcomeView, EventPeerView, EventWindow, FixedBackend, Identity,
+        SpanEnd, SpanItem, SpanWindow, StatusInfo, TickData, TickInfo, TierInfo,
     };
     use crate::codes::{Code, Detail};
     use crate::encode::{
         closing_evt, control_frame, error_line, rep_error, server_prefix, unknown_mode_line,
+        EndReason,
     };
     use crate::limits::{ConnLimits, Level, LevelLimits, ProbeLimits};
     use crate::registry::{Delivery, SelectionStreams, StreamLimits};
@@ -993,7 +1525,15 @@ mod tests {
     use crate::tick::BlockBounds;
 
     const MS: u64 = 1_000_000;
-    const HELLO_ARGS: &str = r#"{"client":"t","proto":{"major":1,"minor":1}}"#;
+    const HELLO_ARGS: &str = r#"{"client":"t","proto":{"major":1,"minor":2}}"#;
+    const BEGIN_ARGS: &str = concat!(
+        r#"{"kind":"begin","name":"run","key":null,"ctx":{},"#,
+        r#""outcome":null,"code":null,"attrs":{}}"#,
+    );
+    const END_ARGS: &str = concat!(
+        r#"{"kind":"end","name":"run","key":null,"ctx":{},"#,
+        r#""outcome":"ok","code":null,"attrs":{}}"#,
+    );
 
     fn req(corr: u32, verb: &str) -> Vec<u8> {
         let args = if verb == "hello" { HELLO_ARGS } else { "{}" };
@@ -1106,6 +1646,10 @@ mod tests {
     struct CountingBackend {
         inner: FixedBackend,
         current_calls: Cell<usize>,
+        /// `annotate` answers in order; the fixed backend answers once this is empty.
+        annotate_script: VecDeque<Result<AnnotateReply, AnnotateRefusal>>,
+        events_refusal: Option<crate::backend::PageRefusal>,
+        spans_refusal: Option<crate::backend::PageRefusal>,
     }
 
     impl CountingBackend {
@@ -1113,6 +1657,9 @@ mod tests {
             CountingBackend {
                 inner: FixedBackend::new(),
                 current_calls: Cell::new(0),
+                annotate_script: VecDeque::new(),
+                events_refusal: None,
+                spans_refusal: None,
             }
         }
     }
@@ -1130,6 +1677,98 @@ mod tests {
             self.current_calls
                 .set(self.current_calls.get().saturating_add(1));
             self.inner.current(selection, max_rows)
+        }
+
+        fn annotate(
+            &mut self,
+            conn: ConnId,
+            peer: &Peer,
+            args: &crate::backend::AnnotateArgs,
+        ) -> Result<AnnotateReply, AnnotateRefusal> {
+            match self.annotate_script.pop_front() {
+                Some(answer) => answer,
+                None => self.inner.annotate(conn, peer, args),
+            }
+        }
+
+        fn events(
+            &mut self,
+            args: &crate::backend::EventsArgs,
+        ) -> Result<crate::backend::EventWindow, crate::backend::PageRefusal> {
+            match self.events_refusal {
+                Some(refusal) => Err(refusal),
+                None => self.inner.events(args),
+            }
+        }
+
+        fn spans(
+            &mut self,
+            args: &crate::backend::SpansArgs,
+        ) -> Result<crate::backend::SpanWindow, crate::backend::PageRefusal> {
+            match self.spans_refusal {
+                Some(refusal) => Err(refusal),
+                None => self.inner.spans(args),
+            }
+        }
+
+        fn connection_closed(&mut self, conn: ConnId) {
+            self.inner.connection_closed(conn);
+        }
+    }
+
+    fn send_annotate(rig: &mut Rig, backend: &mut CountingBackend, corr: u32, args: &str) {
+        let input = line(corr, "annotate", args);
+        rig.conn
+            .on_bytes(&input, rig.now, &mut rig.hub, backend, &mut rig.streams);
+        rig.pump(usize::MAX);
+    }
+
+    #[test]
+    fn annotate_replies_with_the_stamp_and_maps_every_refusal_to_its_wire_error() {
+        let args = r#"{"kind":"point","name":"run","key":null,"ctx":{},"outcome":null,"code":null,"attrs":{}}"#;
+        let mut rig = ready_json(Level::Observer);
+        let mut backend = CountingBackend::new();
+        backend.annotate_script.extend([
+            Ok(AnnotateReply {
+                t_mono_ns: 41,
+                span: Some(3),
+            }),
+            Ok(AnnotateReply {
+                t_mono_ns: 42,
+                span: None,
+            }),
+            Err(AnnotateRefusal::RateLimited { retry_after_ms: 20 }),
+            Err(AnnotateRefusal::Budget),
+            Err(AnnotateRefusal::SpanUnknown),
+        ]);
+        // The sixth request finds the script empty and the fixed backend refuses it.
+        let expected: [&[&str]; 6] = [
+            &[r#""t_mono_ns":41,"span":3"#],
+            &[r#""t_mono_ns":42,"span":null"#],
+            &[r#""code":"rate-limited""#, r#""retry_after_ms":20"#],
+            &[r#""code":"budget""#, r#""pool":"spans""#],
+            &[r#""code":"span-unknown""#],
+            &[r#""code":"internal""#],
+        ];
+        for (corr, _) in (2_u32..).zip(expected) {
+            rig.conn.on_bytes(
+                &line(corr, "annotate", args),
+                rig.now,
+                &mut rig.hub,
+                &mut backend,
+                &mut rig.streams,
+            );
+            rig.pump(usize::MAX);
+        }
+        assert_eq!(rig.conn.state(), State::Ready);
+        let out = text(&rig.finish());
+        let replies: Vec<&str> = out.lines().collect();
+        assert_eq!(replies.len(), expected.len(), "{out}");
+        for ((corr, reply), needles) in (2_u32..).zip(replies).zip(expected) {
+            assert!(reply.contains(&format!("\"corr\":{corr},")), "{reply}");
+            for needle in needles {
+                assert!(reply.contains(needle), "{needle} in {reply}");
+            }
         }
     }
 
@@ -1154,7 +1793,12 @@ mod tests {
         fn with(level: Level, limits: ConnLimits) -> Rig {
             let mut hub = SendHub::new(queue_limits(&limits));
             let id = hub.add(0);
-            let peer = Peer { uid: 1000, pid: 7 };
+            let peer = Peer {
+                uid: 1000,
+                pid: Some(7),
+                comm: None,
+                cgroup: None,
+            };
             let conn = Conn::new(id, level, peer, &limits, 0);
             let streams = SelectionStreams::new(StreamLimits {
                 bounds: limits.probe.block_bounds(),
@@ -1175,7 +1819,7 @@ mod tests {
                 bytes,
                 self.now,
                 &mut self.hub,
-                &self.backend,
+                &mut self.backend,
                 &mut self.streams,
             );
         }
@@ -1185,7 +1829,7 @@ mod tests {
         }
 
         fn ready(&mut self) {
-            let mut input = client_prefix(1);
+            let mut input = client_prefix(2);
             input.extend_from_slice(&req(1, "hello"));
             self.send(&input);
             self.pump(usize::MAX);
@@ -1199,7 +1843,7 @@ mod tests {
                 &dispatch,
                 self.now,
                 &mut self.hub,
-                &self.backend,
+                &mut self.backend,
                 &mut self.streams,
             );
         }
@@ -1291,7 +1935,7 @@ mod tests {
 
     fn ready_bin(level: Level) -> Rig {
         let mut rig = Rig::new(level);
-        let mut input = client_prefix(1);
+        let mut input = client_prefix(2);
         input.extend_from_slice(&req(1, "hello"));
         rig.send(&input);
         rig.pump(usize::MAX);
@@ -1304,14 +1948,906 @@ mod tests {
         let mut rig = Rig::new(level);
         rig.send(&line(1, "hello", HELLO_ARGS));
         rig.pump(usize::MAX);
+        assert_eq!(
+            rig.conn.state(),
+            State::Ready,
+            "out={} close={:?} final={:?}",
+            text(&rig.out),
+            rig.conn.close_code(),
+            rig.conn.take_final()
+        );
         rig.out.clear();
-        assert_eq!(rig.conn.state(), State::Ready);
         rig
+    }
+
+    fn event_item(ordinal: u64, name: &str, t_mono_ns: u64, real_ns: i64) -> EventItem {
+        EventItem {
+            ordinal,
+            kind: EventKindView::Point,
+            name: name.to_owned(),
+            key: name.to_owned(),
+            ctx: BTreeMap::from([(EventCtxKeyView::Run, String::from("r"))]),
+            outcome: Some(EventOutcomeView::Ok),
+            code: None,
+            attrs: BTreeMap::new(),
+            t_mono_ns,
+            real_ns,
+            issuer: String::from("uid:1000"),
+            peer: EventPeerView::default(),
+            span: None,
+            inferred: false,
+        }
+    }
+
+    fn events_req(corr: u32, from: i64, to: i64, limit: u32, cursor: &str) -> Vec<u8> {
+        raw_req(
+            corr,
+            &format!(
+                r#"{{"verb":"events","args":{{"from_real_ns":{from},"to_real_ns":{to},"names":[],"limit":{limit},"cursor":{cursor}}}}}"#
+            ),
+        )
+    }
+
+    fn spans_req(
+        corr: u32,
+        from: i64,
+        to: i64,
+        names: &str,
+        ctx: &str,
+        limit: u32,
+        cursor: &str,
+    ) -> Vec<u8> {
+        raw_req(
+            corr,
+            &format!(
+                r#"{{"verb":"spans","args":{{"from_real_ns":{from},"to_real_ns":{to},"names":{names},"ctx":{ctx},"limit":{limit},"cursor":{cursor}}}}}"#
+            ),
+        )
+    }
+
+    fn span_item(ordinal: u64, name: &str, t_mono_ns: u64, real_ns: i64, run: &str) -> SpanItem {
+        SpanItem {
+            ordinal,
+            span: ordinal + 100,
+            name: name.to_owned(),
+            key: name.to_owned(),
+            issuer: String::from("uid:1000"),
+            peer: EventPeerView::default(),
+            ctx: BTreeMap::from([(EventCtxKeyView::Run, run.to_owned())]),
+            attrs: BTreeMap::new(),
+            t_mono_ns,
+            real_ns,
+            end: Some(SpanEnd {
+                t_mono_ns: t_mono_ns + 5,
+                real_ns: real_ns + 5,
+                outcome: EventOutcomeView::Ok,
+                code: None,
+                attrs: BTreeMap::new(),
+                inferred: false,
+            }),
+            duration_ns: Some(5),
+        }
+    }
+
+    fn worst_span_item(ordinal: u64) -> SpanItem {
+        let attrs: BTreeMap<String, String> = (0..8)
+            .map(|index| (format!("a{index:02}{}", "b".repeat(61)), "\"".repeat(256)))
+            .collect();
+        SpanItem {
+            ordinal,
+            span: u64::MAX - 1 - ordinal,
+            name: "n".repeat(64),
+            key: "\"".repeat(64),
+            issuer: "uid:4294967295".to_owned(),
+            peer: EventPeerView {
+                pid: Some(u32::MAX),
+                comm: Some("\"".repeat(15)),
+                cgroup: Some((u64::MAX, u64::MAX)),
+            },
+            ctx: [
+                EventCtxKeyView::Run,
+                EventCtxKeyView::Lane,
+                EventCtxKeyView::Candidate,
+                EventCtxKeyView::Txn,
+                EventCtxKeyView::Session,
+            ]
+            .into_iter()
+            .map(|key| (key, "\"".repeat(128)))
+            .collect(),
+            attrs: attrs.clone(),
+            t_mono_ns: (i64::MAX / 2) as u64,
+            real_ns: i64::MAX / 2,
+            end: Some(SpanEnd {
+                t_mono_ns: i64::MAX as u64,
+                real_ns: i64::MAX,
+                outcome: EventOutcomeView::Abandoned,
+                code: Some("\"".repeat(64)),
+                attrs,
+                inferred: false,
+            }),
+            duration_ns: Some(u64::try_from(i64::MAX - i64::MAX / 2).expect("positive duration")),
+        }
+    }
+
+    fn event_reply(rig: &mut Rig) -> String {
+        let replies = frames(&rig.finish());
+        replies
+            .into_iter()
+            .find(|(kind, _, _)| *kind == FrameType::Rep as u8)
+            .map(|(_, _, payload)| payload)
+            .expect("events REP")
+    }
+
+    fn page_cursor(reply: &str) -> Option<String> {
+        let start = reply.find("\"next\":\"")? + "\"next\":\"".len();
+        let end = reply[start..].find('"')? + start;
+        Some(reply[start..end].to_owned())
+    }
+
+    #[test]
+    fn events_pages_are_ordered_and_bind_cursors_to_epoch_and_window() {
+        let mut rig = ready_bin(Level::Observe);
+        rig.backend.event_window = EventWindow {
+            items: vec![
+                event_item(1, "second", 7, 11),
+                event_item(0, "first", 7, 10),
+                event_item(2, "third", 6, 12),
+            ],
+            oldest_real_ns: Some(10),
+            displaced: 0,
+            started_real_ns: 9,
+        };
+        rig.send(&events_req(2, 0, 20, 3, "null"));
+        let first = event_reply(&mut rig);
+        assert!(
+            first.find("\"name\":\"third\"").unwrap() < first.find("\"name\":\"first\"").unwrap()
+        );
+        assert!(
+            first.find("\"name\":\"first\"").unwrap() < first.find("\"name\":\"second\"").unwrap()
+        );
+        assert!(first.contains("\"next\":null"), "{first}");
+        assert!(first.contains("\"oldest_real_ns\":10"), "{first}");
+        assert!(first.contains("\"displaced\":0"), "{first}");
+        assert!(first.contains("\"started_real_ns\":9"), "{first}");
+
+        rig.send(&events_req(3, 0, 20, 1, "null"));
+        let page_one = event_reply(&mut rig);
+        let cursor = page_cursor(&page_one).expect("page cursor");
+        assert!(cursor.ends_with(":0"), "{cursor}");
+
+        rig.send(&events_req(4, 0, 20, 2, &format!("\"{cursor}\"")));
+        let continued = event_reply(&mut rig);
+        assert!(continued.contains("\"name\":\"first\""), "{continued}");
+        assert!(continued.contains("\"name\":\"second\""), "{continued}");
+        assert!(!continued.contains("\"name\":\"third\""), "{continued}");
+        assert!(continued.contains("\"next\":null"), "{continued}");
+
+        rig.send(&events_req(5, 1, 20, 2, &format!("\"{cursor}\"")));
+        assert!(event_reply(&mut rig).contains("\"code\":\"cursor-invalid\""));
+
+        let other_epoch = cursor.replacen("v1:1:", "v1:2:", 1);
+        rig.send(&events_req(6, 0, 20, 2, &format!("\"{other_epoch}\"")));
+        let wrong_epoch = event_reply(&mut rig);
+        assert!(
+            wrong_epoch.contains("\"code\":\"cursor-invalid\""),
+            "{wrong_epoch}"
+        );
+        assert!(wrong_epoch.contains("\"detail\":{}"), "{wrong_epoch}");
+    }
+
+    #[test]
+    fn spans_pages_filter_context_order_ties_and_bind_every_cursor_fact() {
+        let mut rig = ready_bin(Level::Observe);
+        rig.backend.span_window = SpanWindow {
+            items: vec![
+                span_item(3, "last", 12, 13, "wanted"),
+                span_item(1, "first", 7, 11, "wanted"),
+                span_item(2, "other", 7, 12, "else"),
+            ],
+            oldest_real_ns: Some(10),
+            displaced: 0,
+            started_real_ns: 9,
+        };
+        rig.send(&spans_req(2, 0, 20, "[]", "{}", 1, "null"));
+        let first = event_reply(&mut rig);
+        assert!(first.contains("\"spans\":[{\"span\":101"), "{first}");
+        assert_eq!(first.matches("\"span\":").count(), 1, "{first}");
+        let cursor = page_cursor(&first).expect("continuation cursor");
+        rig.send(&spans_req(
+            3,
+            0,
+            20,
+            "[]",
+            "{}",
+            2,
+            &format!("\"{cursor}\""),
+        ));
+        let second = event_reply(&mut rig);
+        assert!(second.contains("\"span\":102"), "{second}");
+        assert!(second.contains("\"span\":103"), "{second}");
+        assert!(second.contains("\"next\":null"), "{second}");
+        rig.send(&events_req(8, 0, 20, 1, &format!("\"{cursor}\"")));
+        assert!(event_reply(&mut rig).contains("\"code\":\"cursor-invalid\""));
+
+        for (from, names, ctx) in [
+            (1, "[]", "{}"),
+            (0, "[\"different\"]", "{}"),
+            (0, "[]", "{\"run\":\"wanted\"}"),
+        ] {
+            rig.send(&spans_req(
+                4,
+                from,
+                20,
+                names,
+                ctx,
+                2,
+                &format!("\"{cursor}\""),
+            ));
+            let reply = event_reply(&mut rig);
+            assert!(reply.contains("\"code\":\"cursor-invalid\""), "{reply}");
+        }
+        rig.backend.identity.epoch += 1;
+        rig.send(&spans_req(
+            5,
+            0,
+            20,
+            "[]",
+            "{}",
+            1,
+            &format!("\"{cursor}\""),
+        ));
+        assert!(event_reply(&mut rig).contains("\"code\":\"cursor-invalid\""));
+
+        rig.backend.event_window.items = vec![
+            event_item(0, "event.a", 1, 10),
+            event_item(1, "event.b", 2, 11),
+        ];
+        rig.send(&events_req(6, 0, 20, 1, "null"));
+        let event_cursor = page_cursor(&event_reply(&mut rig)).expect("events cursor");
+        rig.send(&spans_req(
+            7,
+            0,
+            20,
+            "[]",
+            "{}",
+            1,
+            &format!("\"{event_cursor}\""),
+        ));
+        assert!(event_reply(&mut rig).contains("\"code\":\"cursor-invalid\""));
+        let span_digest = spans_digest(&crate::args::SpansArgs {
+            from_real_ns: 0,
+            to_real_ns: 20,
+            names: Vec::new(),
+            ctx: BTreeMap::new(),
+            limit: 1,
+            cursor: None,
+        });
+        assert_ne!(
+            span_digest,
+            events_digest(&crate::args::EventsArgs {
+                from_real_ns: 0,
+                to_real_ns: 20,
+                names: Vec::new(),
+                limit: 1,
+                cursor: None,
+            })
+        );
+    }
+
+    #[test]
+    fn spans_context_filter_and_window_facts_are_returned() {
+        let mut rig = ready_bin(Level::Observe);
+        rig.backend.span_window = SpanWindow {
+            items: vec![
+                span_item(0, "wanted", 3, 11, "yes"),
+                span_item(1, "wanted", 4, 12, "no"),
+                span_item(2, "else", 5, 13, "yes"),
+            ],
+            oldest_real_ns: Some(10),
+            displaced: 7,
+            started_real_ns: 9,
+        };
+        rig.backend.span_window.items[0]
+            .ctx
+            .insert(EventCtxKeyView::Lane, String::from("build"));
+        rig.backend.span_window.items[1]
+            .ctx
+            .insert(EventCtxKeyView::Lane, String::from("test"));
+        rig.backend.span_window.items[2]
+            .ctx
+            .insert(EventCtxKeyView::Lane, String::from("build"));
+        rig.send(&spans_req(
+            2,
+            0,
+            20,
+            "[\"wanted\"]",
+            "{\"run\":\"yes\",\"lane\":\"build\"}",
+            5,
+            "null",
+        ));
+        let reply = event_reply(&mut rig);
+        assert_eq!(reply.matches("\"span\":").count(), 1, "{reply}");
+        assert!(reply.contains("\"span\":100"), "{reply}");
+        assert!(reply.contains("\"displaced\":7"), "{reply}");
+        assert!(reply.contains("\"oldest_real_ns\":10"), "{reply}");
+        assert!(reply.contains("\"started_real_ns\":9"), "{reply}");
+        rig.send(&spans_req(
+            3,
+            0,
+            20,
+            "[]",
+            "{\"run\":\"absent\"}",
+            5,
+            "null",
+        ));
+        assert!(event_reply(&mut rig).contains("\"spans\":[]"));
+        rig.send(&spans_req(
+            4,
+            0,
+            20,
+            "[]",
+            "{\"run\":\"yes\",\"lane\":\"wrong\"}",
+            5,
+            "null",
+        ));
+        assert!(event_reply(&mut rig).contains("\"spans\":[]"));
+    }
+
+    #[test]
+    fn worst_legal_span_item_density_is_capped_at_its_measured_worst_case() {
+        let item = worst_span_item(0);
+        let mut encoded = String::new();
+        crate::encode::push_span_item(&mut encoded, &item);
+        assert_eq!(encoded.len(), 11_418, "measured legal worst-case fixture");
+        assert!(
+            encoded.len() > 10_000,
+            "fixture only encoded to {} bytes",
+            encoded.len()
+        );
+        assert_eq!(448 * 1024 / encoded.len(), 40);
+
+        let mut inferred = item.clone();
+        let end = inferred.end.as_mut().expect("inferred end shape");
+        end.code = None;
+        end.inferred = true;
+        let mut inferred_encoded = String::new();
+        crate::encode::push_span_item(&mut inferred_encoded, &inferred);
+        assert_eq!(
+            inferred_encoded.len(),
+            11_291,
+            "measured inferred-end shape"
+        );
+        assert!(inferred_encoded.len() < encoded.len());
+
+        let items = || (0..50).map(worst_span_item).collect::<Vec<_>>();
+
+        let mut binary = ready_bin(Level::Observe);
+        binary.conn.limits.level.max_reply_bytes = 448 * 1024;
+        binary.backend.span_window = SpanWindow {
+            items: items(),
+            oldest_real_ns: Some(1),
+            displaced: 0,
+            started_real_ns: 0,
+        };
+        binary.send(&spans_req(
+            2,
+            i64::MAX / 2,
+            i64::MAX,
+            "[]",
+            "{}",
+            1000,
+            "null",
+        ));
+        let binary_reply = event_reply(&mut binary);
+        let binary_count = binary_reply.matches("\"span\":").count();
+        assert_eq!(binary_count, 40, "{binary_reply}");
+        assert!(
+            binary_reply.len() <= 448 * 1024,
+            "{} bytes",
+            binary_reply.len()
+        );
+        assert!(binary_reply.contains("\"next\":\"v1:1:"), "{binary_reply}");
+        assert!(
+            !binary_reply.contains("\"code\":\"internal\""),
+            "{binary_reply}"
+        );
+        assert_eq!(binary.conn.state(), State::Ready);
+
+        let mut json = ready_json(Level::Control);
+        // Telemetry levels require binary negotiation; this exercises the shared line encoder
+        // after negotiation so the JSON page bound is checked independently of that policy.
+        json.conn.level = Level::Observe;
+        json.conn.limits.level.max_reply_bytes = 448 * 1024;
+        json.backend.span_window = SpanWindow {
+            items: items(),
+            oldest_real_ns: Some(1),
+            displaced: 0,
+            started_real_ns: 0,
+        };
+        json.execute(
+            2,
+            Call::Spans(crate::args::SpansArgs {
+                from_real_ns: i64::MAX / 2,
+                to_real_ns: i64::MAX,
+                names: Vec::new(),
+                ctx: BTreeMap::new(),
+                limit: 1000,
+                cursor: None,
+            }),
+        );
+        let json_reply = text(&json.finish());
+        let json_count = json_reply.matches("\"span\":").count();
+        assert_eq!(json_count, 40, "{json_reply}");
+        assert!(json_reply.contains("\"next\":\"v1:1:"), "{json_reply}");
+        assert!(
+            !json_reply.contains("\"code\":\"internal\""),
+            "{json_reply}"
+        );
+        assert!(json_reply.len() <= 448 * 1024, "{} bytes", json_reply.len());
+        assert_eq!(json.conn.state(), State::Ready);
+    }
+
+    #[test]
+    fn a_span_larger_than_the_reply_budget_is_left_for_the_next_page() {
+        let mut rig = ready_bin(Level::Observe);
+        rig.conn.limits.level.max_reply_bytes = 512;
+        let mut item = worst_span_item(9);
+        item.real_ns = 9;
+        rig.backend.span_window = SpanWindow {
+            items: vec![item],
+            oldest_real_ns: Some(1),
+            displaced: 0,
+            started_real_ns: 0,
+        };
+        rig.execute(
+            2,
+            Call::Spans(crate::args::SpansArgs {
+                from_real_ns: 0,
+                to_real_ns: 10,
+                names: Vec::new(),
+                ctx: BTreeMap::new(),
+                limit: 1,
+                cursor: None,
+            }),
+        );
+        let reply = text(&rig.finish());
+        assert!(reply.contains("\"spans\":[]"), "{reply}");
+        assert!(reply.contains("\"next\":\"v1:1:"), "{reply}");
+        assert!(reply.contains(":9\",\"displaced\""), "{reply}");
+        assert_eq!(rig.conn.state(), State::Ready);
+    }
+
+    #[test]
+    fn events_empty_window_has_ring_facts_and_null_oldest() {
+        let mut rig = ready_bin(Level::Observe);
+        rig.backend.event_window = EventWindow {
+            items: vec![event_item(0, "outside", 1, 10)],
+            oldest_real_ns: Some(10),
+            displaced: 0,
+            started_real_ns: 9,
+        };
+        rig.send(&events_req(2, 10, 10, 1, "null"));
+        let equal = event_reply(&mut rig);
+        assert!(equal.contains("\"events\":[]"), "{equal}");
+        assert!(equal.contains("\"next\":null"), "{equal}");
+        assert!(equal.contains("\"started_real_ns\":9"), "{equal}");
+
+        rig.backend.event_window = EventWindow {
+            oldest_real_ns: None,
+            started_real_ns: 9,
+            ..EventWindow::default()
+        };
+        rig.send(&events_req(3, 0, 20, 1, "null"));
+        let empty = event_reply(&mut rig);
+        assert!(empty.contains("\"oldest_real_ns\":null"), "{empty}");
+        assert!(empty.contains("\"displaced\":0"), "{empty}");
+    }
+
+    #[test]
+    fn events_rejects_a_continuation_ordinal_below_displaced_floor() {
+        let mut rig = ready_bin(Level::Observe);
+        rig.backend.event_window = EventWindow {
+            items: vec![
+                event_item(0, "first", 1, 10),
+                event_item(1, "second", 2, 11),
+            ],
+            oldest_real_ns: Some(10),
+            displaced: 0,
+            started_real_ns: 9,
+        };
+        rig.send(&events_req(2, 0, 20, 1, "null"));
+        let first = event_reply(&mut rig);
+        let cursor = page_cursor(&first).expect("page cursor");
+        assert!(cursor.ends_with(":1"), "{cursor}");
+        rig.backend.event_window.displaced = 2;
+        rig.send(&events_req(3, 0, 20, 1, &format!("\"{cursor}\"")));
+        assert!(event_reply(&mut rig).contains("\"code\":\"cursor-invalid\""));
+    }
+
+    #[test]
+    fn events_continuation_uses_stable_ordinal_after_ring_displacement() {
+        let mut rig = ready_bin(Level::Observe);
+        rig.backend.event_window = EventWindow {
+            items: vec![
+                event_item(0, "first", 1, 10),
+                event_item(1, "second", 2, 11),
+                event_item(2, "third", 3, 12),
+            ],
+            oldest_real_ns: Some(10),
+            displaced: 0,
+            started_real_ns: 9,
+        };
+        rig.send(&events_req(2, 0, 20, 1, "null"));
+        let first = event_reply(&mut rig);
+        let cursor = page_cursor(&first).expect("page cursor");
+        assert!(cursor.ends_with(":1"), "{cursor}");
+
+        rig.backend.event_window.items = vec![
+            event_item(1, "second", 2, 11),
+            event_item(2, "third", 3, 12),
+        ];
+        rig.backend.event_window.displaced = 1;
+        rig.backend.event_window.oldest_real_ns = Some(11);
+        rig.send(&events_req(3, 0, 20, 1, &format!("\"{cursor}\"")));
+        let continued = event_reply(&mut rig);
+        assert!(continued.contains("\"name\":\"second\""), "{continued}");
+        assert!(!continued.contains("\"name\":\"first\""), "{continued}");
+        assert!(!continued.contains("\"name\":\"third\""), "{continued}");
+    }
+
+    #[test]
+    fn events_reply_reports_cumulative_displacement_and_backend_start_time() {
+        let mut rig = ready_bin(Level::Observe);
+        rig.backend.event_window = EventWindow {
+            items: vec![event_item(7, "survivor", 1, 10)],
+            oldest_real_ns: Some(10),
+            displaced: 7,
+            started_real_ns: 9,
+        };
+        rig.send(&events_req(2, 0, 20, 10, "null"));
+        let reply = event_reply(&mut rig);
+        assert!(reply.contains("\"displaced\":7"), "{reply}");
+        assert!(reply.contains("\"oldest_real_ns\":10"), "{reply}");
+        assert!(reply.contains("\"started_real_ns\":9"), "{reply}");
+    }
+
+    #[test]
+    fn events_page_trims_before_reply_cap_and_keeps_connection_open() {
+        let mut rig = ready_bin(Level::Observe);
+        rig.backend.event_window = EventWindow {
+            items: (0..60)
+                .map(|ordinal| {
+                    let mut item = event_item(ordinal, "worst", ordinal, 10 + ordinal as i64);
+                    item.attrs
+                        .insert(String::from("payload"), "x".repeat(9_400));
+                    item
+                })
+                .collect(),
+            oldest_real_ns: Some(10),
+            displaced: 0,
+            started_real_ns: 9,
+        };
+        rig.send(&events_req(2, 0, 100, 1_000, "null"));
+        let reply = event_reply(&mut rig);
+        assert_eq!(rig.conn.state(), State::Ready);
+        assert!(reply.len() <= 448 * 1024, "reply is {} bytes", reply.len());
+        assert!(reply.contains("\"next\":\"v1:1:"), "{reply}");
+        assert!(reply.contains("\"name\":\"worst\""), "{reply}");
+        assert!(reply.matches("\"kind\":").count() >= 46);
+    }
+
+    #[test]
+    fn events_rejects_each_malformed_cursor_with_empty_detail() {
+        let mut rig = ready_bin(Level::Observe);
+        let digest = events_digest(&crate::args::EventsArgs {
+            from_real_ns: 0,
+            to_real_ns: 20,
+            names: Vec::new(),
+            limit: 1,
+            cursor: None,
+        });
+        let malformed = [
+            "v2:1:2:3",                    // wrong version prefix
+            "v1:1:2",                      // wrong field count
+            "v1:1:2:three",                // non-numeric ordinal
+            "v1:1:2:18446744073709551616", // ordinal overflow
+            "v1:1:2:3:4",                  // extra field
+        ];
+        for (index, cursor) in malformed.into_iter().enumerate() {
+            rig.send(&events_req(
+                2 + u32::try_from(index).expect("test case index"),
+                0,
+                20,
+                1,
+                &format!("\"{cursor}\""),
+            ));
+            let reply = event_reply(&mut rig);
+            assert!(reply.contains("\"code\":\"cursor-invalid\""), "{reply}");
+            assert!(reply.contains("\"detail\":{}"), "{reply}");
+        }
+        let wrong_digest = format!("v1:1:{}:0", digest.wrapping_add(1));
+        rig.send(&events_req(8, 0, 20, 1, &format!("\"{wrong_digest}\"")));
+        let reply = event_reply(&mut rig);
+        assert!(reply.contains("\"code\":\"cursor-invalid\""), "{reply}");
+        assert!(reply.contains("\"detail\":{}"), "{reply}");
+    }
+
+    #[test]
+    fn spans_rejects_malformed_and_displaced_cursors_like_events() {
+        let mut rig = ready_bin(Level::Observe);
+        let malformed = ["v2:1:2:3", "v1:1:2", "v1:1:2:three", "v1:1:2:3:4"];
+        for (index, cursor) in malformed.into_iter().enumerate() {
+            rig.send(&spans_req(
+                2 + u32::try_from(index).expect("case index"),
+                0,
+                20,
+                "[]",
+                "{}",
+                1,
+                &format!("\"{cursor}\""),
+            ));
+            let reply = event_reply(&mut rig);
+            assert!(reply.contains("\"code\":\"cursor-invalid\""), "{reply}");
+            assert!(reply.contains("\"detail\":{}"), "{reply}");
+        }
+        rig.backend.span_window = SpanWindow {
+            items: vec![
+                span_item(0, "first", 1, 1, "run"),
+                span_item(1, "second", 2, 2, "run"),
+            ],
+            oldest_real_ns: Some(1),
+            displaced: 0,
+            started_real_ns: 0,
+        };
+        rig.send(&spans_req(8, 0, 20, "[]", "{}", 1, "null"));
+        let cursor = page_cursor(&event_reply(&mut rig)).expect("spans cursor");
+        rig.backend.span_window.displaced = 2;
+        rig.send(&spans_req(
+            9,
+            0,
+            20,
+            "[]",
+            "{}",
+            1,
+            &format!("\"{cursor}\""),
+        ));
+        assert!(event_reply(&mut rig).contains("\"code\":\"cursor-invalid\""));
+    }
+
+    #[test]
+    fn events_single_oversized_item_is_not_emitted_and_cursor_keeps_its_ordinal() {
+        let mut rig = ready_bin(Level::Observe);
+        let mut item = event_item(41, "oversized", 1, 10);
+        item.attrs
+            .insert(String::from("payload"), "x".repeat(500_000));
+        rig.backend.event_window = EventWindow {
+            items: vec![item],
+            oldest_real_ns: Some(10),
+            displaced: 0,
+            started_real_ns: 9,
+        };
+        rig.send(&events_req(2, 0, 20, 1, "null"));
+        let reply = event_reply(&mut rig);
+        // WIRE §4.10 requires ending before an item that would exceed the cap. It does not
+        // permit dropping that item, so the continuation remains positioned at ordinal 41.
+        assert!(reply.contains("\"events\":[]"), "{reply}");
+        assert!(reply.contains("\"next\":\"v1:1:"), "{reply}");
+        assert!(
+            page_cursor(&reply).is_some_and(|cursor| cursor.ends_with(":41")),
+            "{reply}"
+        );
+        assert!(reply.contains("\"displaced\":0"), "{reply}");
+        assert!(reply.contains("\"oldest_real_ns\":10"), "{reply}");
+        assert!(reply.contains("\"started_real_ns\":9"), "{reply}");
+        assert_eq!(rig.conn.state(), State::Ready);
+    }
+
+    #[test]
+    fn events_backend_refusals_preserve_their_wire_code_and_empty_detail() {
+        for (refusal, code) in [
+            (crate::backend::PageRefusal::Internal, "internal"),
+            (crate::backend::PageRefusal::CursorInvalid, "cursor-invalid"),
+        ] {
+            let mut rig = ready_bin(Level::Observe);
+            let mut backend = CountingBackend::new();
+            backend.events_refusal = Some(refusal);
+            rig.conn.on_bytes(
+                &events_req(2, 0, 20, 1, "null"),
+                rig.now,
+                &mut rig.hub,
+                &mut backend,
+                &mut rig.streams,
+            );
+            rig.pump(usize::MAX);
+            let reply = text(&rig.finish());
+            assert!(reply.contains(&format!("\"code\":\"{code}\"")), "{reply}");
+            assert!(reply.contains("\"detail\":{}"), "{reply}");
+        }
+    }
+
+    #[test]
+    fn spans_backend_refusals_preserve_their_wire_code_and_empty_detail() {
+        for (refusal, code) in [
+            (crate::backend::PageRefusal::Internal, "internal"),
+            (crate::backend::PageRefusal::CursorInvalid, "cursor-invalid"),
+        ] {
+            let mut rig = ready_bin(Level::Observe);
+            let mut backend = CountingBackend::new();
+            backend.spans_refusal = Some(refusal);
+            rig.conn.on_bytes(
+                &spans_req(2, 0, 20, "[]", "{}", 1, "null"),
+                rig.now,
+                &mut rig.hub,
+                &mut backend,
+                &mut rig.streams,
+            );
+            rig.pump(usize::MAX);
+            let reply = text(&rig.finish());
+            assert!(reply.contains(&format!("\"code\":\"{code}\"")), "{reply}");
+            assert!(reply.contains("\"detail\":{}"), "{reply}");
+            assert_eq!(rig.conn.state(), State::Ready);
+        }
+    }
+
+    #[test]
+    fn events_json_trim_and_binary_trim_return_only_real_items() {
+        for mut rig in [ready_bin(Level::Observe), ready_json(Level::Control)] {
+            let json = matches!(rig.conn.reader, Reader::Lines(_));
+            rig.backend.event_window = EventWindow {
+                items: (0..60)
+                    .map(|ordinal| {
+                        let mut item = event_item(ordinal, "bounded", ordinal, 10 + ordinal as i64);
+                        item.attrs
+                            .insert(String::from("payload"), "x".repeat(9_400));
+                        item
+                    })
+                    .collect(),
+                oldest_real_ns: Some(10),
+                displaced: 0,
+                started_real_ns: 9,
+            };
+            if json {
+                rig.execute(
+                    2,
+                    Call::Events(crate::args::EventsArgs {
+                        from_real_ns: 0,
+                        to_real_ns: 100,
+                        names: Vec::new(),
+                        limit: 1000,
+                        cursor: None,
+                    }),
+                );
+            } else {
+                rig.send(&events_req(2, 0, 100, 1000, "null"));
+            }
+            let out = text(&rig.finish());
+            assert!(out.len() <= 448 * 1024, "{} bytes", out.len());
+            assert!(out.contains("\"next\":\"v1:1:"), "{out}");
+            assert!(out.contains("\"name\":\"bounded\""), "{out}");
+            assert!(out.matches("\"kind\":").count() >= 46, "{out}");
+            assert_eq!(rig.conn.state(), State::Ready);
+        }
+    }
+
+    #[test]
+    fn legal_worst_case_annotation_item_fits_9800_bytes_and_ring_holds_46() {
+        let mut item = event_item(0, &"n".repeat(64), 1, 10);
+        item.kind = EventKindView::End;
+        item.name = "n".repeat(64);
+        item.key = "k".repeat(64);
+        item.ctx = BTreeMap::from([
+            (EventCtxKeyView::Run, "r".repeat(128)),
+            (EventCtxKeyView::Lane, "l".repeat(128)),
+            (EventCtxKeyView::Candidate, "c".repeat(128)),
+            (EventCtxKeyView::Txn, "t".repeat(128)),
+            (EventCtxKeyView::Session, "s".repeat(128)),
+        ]);
+        item.outcome = Some(EventOutcomeView::Fail);
+        item.code = Some("c".repeat(64));
+        item.attrs = (0..8)
+            .map(|index| (format!("a{index:02}{}", "b".repeat(61)), "v".repeat(256)))
+            .collect();
+        item.span = Some(1);
+        let mut encoded = String::new();
+        crate::encode::push_event_item(&mut encoded, &item);
+        assert!(encoded.len() < 9_800, "item is {} bytes", encoded.len());
+        assert!(
+            448 * 1024 / encoded.len() >= 46,
+            "item is {} bytes",
+            encoded.len()
+        );
+
+        let mut rig = ready_bin(Level::Observe);
+        rig.backend.event_window = EventWindow {
+            items: (0..60)
+                .map(|ordinal| {
+                    let mut page_item = item.clone();
+                    page_item.ordinal = ordinal;
+                    page_item.t_mono_ns = ordinal;
+                    page_item.real_ns = 10 + i64::try_from(ordinal).expect("ordinal");
+                    page_item
+                })
+                .collect(),
+            oldest_real_ns: Some(10),
+            displaced: 0,
+            started_real_ns: 9,
+        };
+        rig.send(&events_req(2, 0, 100, 1000, "null"));
+        let reply = event_reply(&mut rig);
+        assert!(reply.len() <= 448 * 1024, "reply is {} bytes", reply.len());
+        assert!(
+            reply.matches("\"kind\":").count() >= 46,
+            "{} items",
+            reply.matches("\"kind\":").count()
+        );
+    }
+
+    #[test]
+    fn events_limit_one_never_exposes_the_backend_sentinel_and_limit_can_change() {
+        let mut rig = ready_bin(Level::Observe);
+        rig.backend.event_window = EventWindow {
+            items: vec![
+                event_item(4, "first", 1, 10),
+                event_item(5, "second", 2, 11),
+                event_item(6, "third", 3, 12),
+                event_item(7, "fourth", 4, 13),
+            ],
+            oldest_real_ns: Some(10),
+            displaced: 0,
+            started_real_ns: 9,
+        };
+        rig.send(&events_req(2, 0, 20, 1, "null"));
+        let first = event_reply(&mut rig);
+        assert!(first.contains("\"name\":\"first\""), "{first}");
+        assert!(!first.contains("\"name\":\"second\""), "{first}");
+        let cursor = page_cursor(&first).expect("continuation");
+        rig.send(&events_req(3, 0, 20, 9, &format!("\"{cursor}\"")));
+        let continued = event_reply(&mut rig);
+        assert!(continued.contains("\"name\":\"second\""), "{continued}");
+        assert!(continued.contains("\"next\":null"), "{continued}");
+        rig.send(&events_req(4, 0, 20, 3, "null"));
+        let larger_page = event_reply(&mut rig);
+        assert!(larger_page.contains("\"name\":\"third\""), "{larger_page}");
+        let smaller_page_cursor = page_cursor(&larger_page).expect("third item continuation");
+        rig.send(&events_req(
+            5,
+            0,
+            20,
+            1,
+            &format!("\"{smaller_page_cursor}\""),
+        ));
+        let smaller_page = event_reply(&mut rig);
+        assert!(
+            smaller_page.contains("\"name\":\"fourth\""),
+            "{smaller_page}"
+        );
+        assert!(
+            !smaller_page.contains("\"name\":\"third\""),
+            "{smaller_page}"
+        );
+        assert!(smaller_page.contains("\"next\":null"), "{smaller_page}");
+        rig.send(&events_req(4, 0, 20, 1, "null"));
+        let _first_page = event_reply(&mut rig);
+        rig.send(&events_req(6, 0, 12, 10, "null"));
+        let at_window_end = event_reply(&mut rig);
+        assert!(
+            at_window_end.contains("\"name\":\"second\""),
+            "{at_window_end}"
+        );
+        assert!(
+            !at_window_end.contains("\"name\":\"third\""),
+            "{at_window_end}"
+        );
+        assert!(at_window_end.contains("\"next\":null"), "{at_window_end}");
+        rig.backend.event_window.items = vec![event_item(4, "first", 1, 10)];
+        rig.send(&events_req(7, 0, 20, 2, "null"));
+        let at_ring_end = event_reply(&mut rig);
+        assert!(at_ring_end.contains("\"next\":null"), "{at_ring_end}");
     }
 
     fn await_rig() -> Rig {
         let mut rig = Rig::new(Level::Observe);
-        rig.send(&client_prefix(1));
+        rig.send(&client_prefix(2));
         rig.pump(usize::MAX);
         rig.out.clear();
         assert_eq!(rig.conn.state(), State::AwaitHello);
@@ -1322,7 +2858,15 @@ mod tests {
     fn conn_row_1_accept_arms_the_hello_deadline_and_starts_undecided() {
         let rig = Rig::new(Level::Observe);
         assert_eq!(rig.conn.state(), State::Undecided);
-        assert_eq!(rig.conn.peer(), Peer { uid: 1000, pid: 7 });
+        assert_eq!(
+            rig.conn.peer(),
+            &Peer {
+                uid: 1000,
+                pid: Some(7),
+                comm: None,
+                cgroup: None,
+            }
+        );
         assert_eq!(rig.conn.level(), Level::Observe);
         assert_eq!(rig.conn.id(), ConnId(1));
         assert_eq!(rig.conn.bytes_written(), 0);
@@ -1339,8 +2883,8 @@ mod tests {
         let out = text(&rig.finish());
         let head = "{\"ok\":true,\"corr\":1,\"result\":{\"proto\":{\"major\":1";
         assert!(out.starts_with(head));
-        assert!(out.contains("\"minor\":1}") && out.ends_with("}\n"));
-        assert_eq!(rig.conn.minor(), 1);
+        assert!(out.contains("\"minor\":2}") && out.ends_with("}\n"));
+        assert_eq!(rig.conn.minor(), 2);
     }
 
     #[test]
@@ -1372,7 +2916,7 @@ mod tests {
 
     #[test]
     fn conn_row_3_prefix_progression_and_the_negotiated_minor() {
-        for (client, negotiated) in [(0u16, 0u16), (1, 1), (5, 1)] {
+        for (client, negotiated) in [(0u16, 0u16), (1, 1), (5, 2)] {
             let mut rig = Rig::new(Level::Observe);
             let prefix = client_prefix(client);
             for byte in &prefix[..7] {
@@ -1414,9 +2958,9 @@ mod tests {
         assert_eq!(rig.conn.close_code(), Some(Code::Deadline));
         assert_eq!(rig.conn.take_final(), Some(expected.clone()));
         let mut unwritten = Rig::new(Level::Observe);
-        unwritten.send(&client_prefix(1));
+        unwritten.send(&client_prefix(2));
         unwritten.tick(deadline + 1);
-        let mut both = server_prefix(1, 1).to_vec();
+        let mut both = server_prefix(1, 2).to_vec();
         both.extend_from_slice(&expected);
         assert_eq!(unwritten.conn.close_code(), Some(Code::Deadline));
         assert_eq!(unwritten.conn.take_final(), Some(both));
@@ -1431,32 +2975,33 @@ mod tests {
     #[test]
     fn conn_row_6_hello_in_await_hello_answers_and_becomes_ready() {
         let mut rig = Rig::new(Level::Observe);
-        let mut input = client_prefix(1);
+        let mut input = client_prefix(2);
         input.extend_from_slice(&req(1, "hello"));
         rig.send(&input);
         assert_eq!(rig.conn.state(), State::Ready);
         let out = rig.finish();
         let len = u64::try_from(out.len()).unwrap_or(0);
         assert_eq!(rig.conn.bytes_written(), len);
-        assert_eq!(out[..8], server_prefix(1, 1));
+        assert_eq!(out[..8], server_prefix(1, 2));
         let parsed = frames(&out[8..]);
         assert_eq!((parsed[0].0, parsed[0].1), (FrameType::Rep.code(), 1));
         let body = &parsed[0].2;
         assert!(body.contains("\"level\":\"observe\""));
         assert!(body.contains("\"epoch\":1"));
-        let verbs = "\"verbs\":[\"hello\",\"status\",\"current\",\"subscribe\",\"unsubscribe\"]";
+        let verbs =
+            "\"verbs\":[\"hello\",\"status\",\"current\",\"subscribe\",\"unsubscribe\",\"snapshot_at\",\"series_batch\",\"events\",\"spans\",\"procs\"]";
         assert!(body.contains(verbs));
         let codes = "\"quality_codes\":[{\"code\":0,\"name\":\"ok\"}";
         assert!(body.contains(codes));
         assert!(body.contains("\"limits\":{\"max_frame_bytes\":16777216,"));
         let observer = text(&ready_hello_body(Level::Observer));
-        assert!(observer.contains("\"verbs\":[\"hello\"]"));
+        assert!(observer.contains("\"verbs\":[\"hello\",\"annotate\"]"));
         assert!(observer.contains("\"max_subscriptions\":0"));
     }
 
     fn ready_hello_body(level: Level) -> Vec<u8> {
         let mut rig = Rig::new(level);
-        let mut input = client_prefix(1);
+        let mut input = client_prefix(2);
         input.extend_from_slice(&req(1, "hello"));
         rig.send(&input);
         rig.finish()
@@ -1521,7 +3066,7 @@ mod tests {
         let key = "\"corr\":0,\"error\":{\"code\":\"bad-request\"";
         assert!(reply.contains(key));
         let mut major = Rig::new(Level::Control);
-        let skew = r#"{"client":"t","proto":{"major":2,"minor":1}}"#;
+        let skew = r#"{"client":"t","proto":{"major":2,"minor":2}}"#;
         major.send(&line(1, "hello", skew));
         let expected = error_line(1, Code::UnsupportedVersion, &Detail::Empty);
         assert_eq!(major.conn.close_code(), Some(Code::UnsupportedVersion));
@@ -1577,6 +3122,80 @@ mod tests {
         assert_eq!(json.conn.close_code(), Some(Code::Idle));
         let expected = error_line(0, Code::Idle, &Detail::Empty);
         assert_eq!(json.conn.take_final(), Some(expected));
+    }
+
+    #[test]
+    fn conn_idle_stays_disarmed_while_a_span_is_open() {
+        let mut rig = ready_json(Level::Observer);
+        let mut backend = CountingBackend::new();
+        backend.annotate_script.push_back(Ok(AnnotateReply {
+            t_mono_ns: 1,
+            span: Some(1),
+        }));
+        send_annotate(&mut rig, &mut backend, 2, BEGIN_ARGS);
+        rig.tick(400_000 * MS);
+        assert_eq!(rig.conn.state(), State::Ready);
+        assert_eq!(rig.conn.close_code(), None);
+    }
+
+    #[test]
+    fn conn_idle_rearms_after_the_last_span_ends() {
+        let mut rig = ready_json(Level::Observer);
+        let mut backend = CountingBackend::new();
+        backend.annotate_script.extend([
+            Ok(AnnotateReply {
+                t_mono_ns: 1,
+                span: Some(1),
+            }),
+            Ok(AnnotateReply {
+                t_mono_ns: 2,
+                span: Some(1),
+            }),
+        ]);
+        send_annotate(&mut rig, &mut backend, 2, BEGIN_ARGS);
+        send_annotate(&mut rig, &mut backend, 3, END_ARGS);
+        rig.tick(300_000 * MS);
+        assert_eq!(rig.conn.state(), State::Ready);
+        rig.tick(1);
+        assert_eq!(rig.conn.close_code(), Some(Code::Idle));
+    }
+
+    #[test]
+    fn conn_refused_begin_does_not_hold_the_idle_slot() {
+        let mut rig = ready_json(Level::Observer);
+        let mut backend = CountingBackend::new();
+        backend
+            .annotate_script
+            .push_back(Err(AnnotateRefusal::Internal));
+        send_annotate(&mut rig, &mut backend, 2, BEGIN_ARGS);
+        rig.tick(300_000 * MS + 1);
+        assert_eq!(rig.conn.close_code(), Some(Code::Idle));
+    }
+
+    #[test]
+    fn conn_one_ended_span_keeps_idle_disarmed_while_another_remains_open() {
+        let mut rig = ready_json(Level::Observer);
+        let mut backend = CountingBackend::new();
+        backend.annotate_script.extend([
+            Ok(AnnotateReply {
+                t_mono_ns: 1,
+                span: Some(1),
+            }),
+            Ok(AnnotateReply {
+                t_mono_ns: 2,
+                span: Some(2),
+            }),
+            Ok(AnnotateReply {
+                t_mono_ns: 3,
+                span: Some(2),
+            }),
+        ]);
+        send_annotate(&mut rig, &mut backend, 2, BEGIN_ARGS);
+        send_annotate(&mut rig, &mut backend, 3, BEGIN_ARGS);
+        send_annotate(&mut rig, &mut backend, 4, END_ARGS);
+        rig.tick(400_000 * MS);
+        assert_eq!(rig.conn.state(), State::Ready);
+        assert_eq!(rig.conn.close_code(), None);
     }
 
     #[test]
@@ -1690,15 +3309,15 @@ mod tests {
     #[test]
     fn conn_a_head_pinned_with_nothing_written_then_a_fatal_outcome_repeats_the_prefix() {
         let mut rig = Rig::new(Level::Observe);
-        rig.send(&client_prefix(1));
+        rig.send(&client_prefix(2));
         let id = rig.conn.id();
         let pinned = rig.hub.head(id, rig.now).map(|[a, b]| [a, b].concat());
-        assert_eq!(pinned, Some(server_prefix(1, 1).to_vec()));
+        assert_eq!(pinned, Some(server_prefix(1, 2).to_vec()));
         assert!(!rig.hub.head_partial(id));
         rig.send(&[12, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0]);
         assert!(rig.conn.is_closed());
         assert_eq!(rig.conn.bytes_written(), 0);
-        let mut expected = server_prefix(1, 1).to_vec();
+        let mut expected = server_prefix(1, 2).to_vec();
         expected.extend_from_slice(&rep_error(0, Code::BadFrame, &Detail::Empty));
         assert_eq!(rig.conn.take_final(), Some(expected));
         // The hub still holds the pinned prefix: the final bytes carry it, so a driver that wrote
@@ -1713,23 +3332,23 @@ mod tests {
     #[test]
     fn conn_r2_prefix_and_a_bad_request_in_one_read_keep_the_handshake_whole() {
         let mut rig = Rig::new(Level::Observe);
-        let mut input = client_prefix(1);
+        let mut input = client_prefix(2);
         input.extend_from_slice(&[12, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0]);
         rig.send(&input);
         assert!(rig.conn.is_closed() && rig.queue_empty());
-        let mut expected = server_prefix(1, 1).to_vec();
+        let mut expected = server_prefix(1, 2).to_vec();
         expected.extend_from_slice(&rep_error(0, Code::BadFrame, &Detail::Empty));
         assert_eq!(rig.conn.close_code(), Some(Code::BadFrame));
         assert_eq!(rig.conn.take_final(), Some(expected));
         let mut half = Rig::new(Level::Observe);
-        half.send(&client_prefix(1));
+        half.send(&client_prefix(2));
         half.pump(3);
         assert_eq!(half.conn.bytes_written(), 3);
         half.send(&[12, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0]);
         assert!(half.conn.is_closed());
         assert_eq!(half.conn.close_code(), Some(Code::BadFrame));
         assert_eq!(half.conn.take_final(), None);
-        assert_eq!(half.out, server_prefix(1, 1)[..3].to_vec());
+        assert_eq!(half.out, server_prefix(1, 2)[..3].to_vec());
     }
 
     #[test]
@@ -1739,7 +3358,7 @@ mod tests {
         rig.send(&wrong);
         assert!(rig.conn.is_closed() && rig.queue_empty());
         assert_eq!(rig.conn.close_code(), Some(Code::UnsupportedVersion));
-        assert_eq!(rig.conn.take_final(), Some(server_prefix(1, 1).to_vec()));
+        assert_eq!(rig.conn.take_final(), Some(server_prefix(1, 2).to_vec()));
     }
 
     #[test]
@@ -1791,19 +3410,19 @@ mod tests {
         let mut limits = limits(Level::Observe);
         limits.level.control_queue_bytes = 600;
         let mut rig = Rig::with(Level::Observe, limits);
-        let mut input = client_prefix(1);
+        let mut input = client_prefix(2);
         input.extend_from_slice(&req(1, "hello"));
         rig.send(&input);
         assert!(rig.conn.is_closed());
         assert_eq!(rig.conn.close_code(), Some(Code::SlowClient));
-        let mut expected = server_prefix(1, 1).to_vec();
+        let mut expected = server_prefix(1, 2).to_vec();
         expected.extend_from_slice(&closing_evt(Code::SlowClient));
         assert_eq!(rig.conn.take_final(), Some(expected));
     }
 
     #[test]
     fn conn_bytewise_delivery_gives_the_one_shot_reply_in_both_modes() {
-        let mut binary = client_prefix(1);
+        let mut binary = client_prefix(2);
         binary.extend_from_slice(&req(1, "hello"));
         binary.extend_from_slice(&req(2, "status"));
         let mut json = line(1, "hello", HELLO_ARGS);
@@ -1970,7 +3589,7 @@ mod tests {
 
     #[test]
     fn conn_hello_negotiates_the_minor_in_both_modes() {
-        assert_eq!(SERVER_MINOR, 1);
+        assert_eq!(SERVER_MINOR, 2);
         for client in [0u16, 1, 5] {
             let negotiated = client.min(SERVER_MINOR);
             let proto = format!("{{\"major\":1,\"minor\":{negotiated}}}");
@@ -2196,18 +3815,23 @@ mod tests {
         let limits = limits(Level::Observe);
         let mut hub = SendHub::new(queue_limits(&limits));
         let id = hub.add(0);
-        let peer = Peer { uid: 1000, pid: 7 };
+        let peer = Peer {
+            uid: 1000,
+            pid: Some(7),
+            comm: None,
+            cgroup: None,
+        };
         let mut conn = Conn::new(id, Level::Observe, peer, &limits, 0);
-        let backend = CountingBackend::new();
+        let mut backend = CountingBackend::new();
         let mut streams = SelectionStreams::new(StreamLimits {
             bounds: BlockBounds {
                 max_rows: limits.probe.max_rows,
                 max_block_bytes: limits.probe.max_block_bytes,
             },
         });
-        let mut input = client_prefix(1);
+        let mut input = client_prefix(2);
         input.extend_from_slice(&req(1, "hello"));
-        conn.on_bytes(&input, 0, &mut hub, &backend, &mut streams);
+        conn.on_bytes(&input, 0, &mut hub, &mut backend, &mut streams);
         let _ = drain_hub(&mut hub, id, 0);
         assert_eq!(conn.state(), State::Ready);
 
@@ -2221,7 +3845,7 @@ mod tests {
             },
             0,
             &mut hub,
-            &backend,
+            &mut backend,
             &mut streams,
         );
         assert_eq!(backend.current_calls.get(), 0);
@@ -2420,7 +4044,7 @@ mod tests {
         limits.level.control_queue_bytes = 1;
         let mut rig = Rig::with(Level::Observe, limits);
         let sub_selection = selection(1);
-        rig.send(&client_prefix(1));
+        rig.send(&client_prefix(2));
         rig.pump(usize::MAX);
         rig.out.clear();
         rig.send(&req(1, "hello"));
@@ -2577,7 +4201,7 @@ mod tests {
     fn conn_hello_result_pins_every_field_and_the_key_order() {
         let mut rig = Rig::new(Level::Observe);
         rig.backend = rich_backend();
-        let mut input = client_prefix(1);
+        let mut input = client_prefix(2);
         input.extend_from_slice(&req(1, "hello"));
         rig.send(&input);
         let out = rig.finish();
@@ -2601,7 +4225,7 @@ mod tests {
             ("features", r#"["peak_reset","damon"]"#),
             (
                 "verbs",
-                r#"["hello","status","current","subscribe","unsubscribe"]"#,
+                r#"["hello","status","current","subscribe","unsubscribe","snapshot_at","series_batch","events","spans","procs"]"#,
             ),
             ("quality_codes", codes.as_str()),
         ];
@@ -2610,7 +4234,7 @@ mod tests {
         }
         assert!(codes.starts_with(r#"[{"code":0,"name":"ok"}"#));
         let proto = member(&result, "proto");
-        let expected = want(&[("major", "1"), ("minor", "1")]);
+        let expected = want(&[("major", "1"), ("minor", "2")]);
         assert_eq!(pairs(&proto), expected);
         let announced_limits = member(&result, "limits");
         let announced = limits(Level::Observe).hello_json();
@@ -2754,7 +4378,7 @@ mod tests {
         }
         {
             let mut owed = Rig::new(Level::Observe);
-            let mut input = client_prefix(1);
+            let mut input = client_prefix(2);
             input.extend_from_slice(&[12, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0]);
             owed.send(&input);
             closed_oracle(&mut owed, 0, 0, &mut coverage);
@@ -2940,5 +4564,101 @@ mod tests {
         assert_eq!(rig.conn.bytes_written(), written, "run {run}");
         assert_eq!(rig.conn.close_code(), code, "run {run}");
         assert!(!rig.conn.has_final(), "run {run}");
+    }
+
+    fn query_block(rig: &Rig) -> Arc<[u8]> {
+        crate::tick::query_block(
+            current_data(5),
+            BlockBounds {
+                max_rows: rig.limits.probe.max_rows,
+                max_block_bytes: rig.limits.probe.max_block_bytes,
+            },
+        )
+        .expect("query block")
+    }
+
+    /// A query's REP, BLOCK and END reach the client in that order: the END counts the block it
+    /// follows and echoes the cursor the server reserved for the page after it.
+    #[test]
+    fn conn_query_block_then_end_echoes_the_cursor_and_counts_the_block() {
+        let mut rig = Rig::new(Level::Observe);
+        let block = query_block(&rig);
+        rig.conn
+            .push_query_rep(2, "{\"result\":{}}", 0, &mut rig.hub);
+        assert_eq!(
+            rig.conn.push_query_block(2, block, 0, &mut rig.hub),
+            QueryOutcome::Queued
+        );
+        rig.conn.push_query_end(
+            2,
+            EndReason::Complete,
+            Some("c0000000000000001"),
+            0,
+            &mut rig.hub,
+        );
+        let out = drain_hub(&mut rig.hub, rig.conn.id(), 0);
+        let raw = raw_frames(&out);
+        assert_eq!(raw.len(), 3);
+        assert_eq!((raw[0].0, raw[0].1), (FrameType::Rep.code(), 2));
+        assert_eq!((raw[1].0, raw[1].1), (FrameType::Block.code(), 2));
+        assert_eq!((raw[2].0, raw[2].1), (FrameType::End.code(), 2));
+        assert!(text(payload(&raw[0].2)).contains("\"result\""));
+        let (ok, blocks, dropped, _) = end_info(&raw[2].2);
+        assert!(ok);
+        assert_eq!((blocks, dropped), (1, 0));
+        assert!(text(payload(&raw[2].2)).contains("\"next\":\"c0000000000000001\""));
+    }
+
+    /// A failure after the page body is an error END that still counts the queued BLOCK: the
+    /// client keeps the block it received and learns the page will not finish cleanly.
+    #[test]
+    fn conn_query_end_error_after_block_keeps_the_block_count() {
+        let mut rig = Rig::new(Level::Observe);
+        let block = query_block(&rig);
+        rig.conn
+            .push_query_rep(3, "{\"result\":{}}", 0, &mut rig.hub);
+        assert_eq!(
+            rig.conn.push_query_block(3, block, 0, &mut rig.hub),
+            QueryOutcome::Queued
+        );
+        rig.conn
+            .push_query_end_error(3, Code::Internal, &Detail::Empty, 0, &mut rig.hub);
+        let out = drain_hub(&mut rig.hub, rig.conn.id(), 0);
+        let raw = raw_frames(&out);
+        assert_eq!(raw.len(), 3);
+        assert_end_error(&raw[2].2, 1, 0, Code::Internal);
+    }
+
+    /// A BLOCK the Query pool refuses is not counted by the END that follows it: backpressure
+    /// refuses the body and the terminal END reports the blocks that were actually queued.
+    #[test]
+    fn conn_query_refused_block_is_not_counted_by_the_end() {
+        let mut limits = limits(Level::Observe);
+        limits.probe.query_queue_bytes = 512;
+        limits.probe.client_queue_bytes = 512;
+        let mut rig = Rig::with(Level::Observe, limits);
+        let block = query_block(&rig);
+        rig.conn
+            .push_query_rep(4, "{\"result\":{}}", 0, &mut rig.hub);
+        let mut queued: u32 = 0;
+        let mut refused = false;
+        for _ in 0..64 {
+            match rig.conn.push_query_block(4, block.clone(), 0, &mut rig.hub) {
+                QueryOutcome::Queued => queued += 1,
+                QueryOutcome::Backpressure(bytes) => {
+                    assert!(!bytes.is_empty(), "a refused block is returned intact");
+                    refused = true;
+                    break;
+                }
+            }
+        }
+        assert!(refused, "the connection's query pool eventually refuses");
+        rig.conn
+            .push_query_end(4, EndReason::Complete, None, 0, &mut rig.hub);
+        let out = drain_hub(&mut rig.hub, rig.conn.id(), 0);
+        let raw = raw_frames(&out);
+        let last = raw.last().expect("END");
+        assert_eq!(last.0, FrameType::End.code());
+        assert_end_ok(&last.2, queued, 0, "complete");
     }
 }

@@ -1,7 +1,7 @@
-# OpenDesign DeepSeek in Codex, OpenCode, and Pi
+# OpenDesign DeepSeek in Claude Code, Codex, OpenCode, and Pi
 
-This guide configures the two OpenDesign account routes for `deepseek-v4.1-flash-eco` and shows
-how to change reasoning effort for one invocation. Both routes default to `max`; `low` and `high`
+This guide configures the two OpenDesign account routes (Github2 and Volker) for
+`deepseek-v4.1-flash-eco` and shows how to change reasoning effort for one invocation. Both routes default to `max`; `low` and `high`
 remain available as per-call choices. The harnesses translate those settings to DeepSeek's
 thinking-mode request fields ([provider reference](https://api-docs.deepseek.com/guides/thinking_mode/)).
 
@@ -16,7 +16,7 @@ private file and register it in `~/.config/mdt-cockpit/shell-start.d/`. Add the 
 - `OPENDESIGN_API_KEY_VOLKER`
 
 Keep the values in `.env.ai`, not in harness config files. Shells export the registered file's
-variables to child processes. The local `opencode-od` and `pi-od` launchers load
+variables to child processes. The local `claude-od`, `opencode-od` and `pi-od` launchers load
 `${OPENDESIGN_ENV_FILE:-$HOME/.env.ai}` directly. Codex reads the selected profile's `env_key` from
 the shell environment. These are user-level launchers in this workspace; the cockpit image does
 not install them. If they are absent, run raw `opencode` or `pi` from a shell where the key was
@@ -24,10 +24,65 @@ exported by `shell-start.d/`.
 
 The route identifiers are:
 
-| Account route | Codex `CODEX_HOME` | OpenCode provider | Pi provider | Key |
-|---|---|---|---|---|
-| Github2 | `~/.codex-opendesign-github2` | `opendesign_github2` | `opendesign_github2` | `OPENDESIGN_API_KEY_GITHUB2` |
-| Volker | `~/.codex-opendesign-volker` | `opendesign_volker` | `opendesign_volker` | `OPENDESIGN_API_KEY_VOLKER` |
+| Account route | Claude Code (`claude-od`) | Codex `CODEX_HOME` | OpenCode provider | Pi provider | Key |
+|---|---|---|---|---|---|
+| Github2 | `CLAUDE_OD_ACCOUNT=github2` (default) | `~/.codex-opendesign-github2` | `opendesign_github2` | `opendesign_github2` | `OPENDESIGN_API_KEY_GITHUB2` |
+| Volker | `CLAUDE_OD_ACCOUNT=volker` | `~/.codex-opendesign-volker` | `opendesign_volker` | `opendesign_volker` | `OPENDESIGN_API_KEY_VOLKER` |
+
+### The base URL is per protocol family, and Claude Code is the exception
+
+The gateway serves three protocol families from one host, each at its native root. Codex,
+OpenCode and Pi all speak OpenAI (Responses or Chat Completions), so **they** take the
+OpenAI-compatible base with `/v1`. Claude Code is an Anthropic client and appends `/v1/messages`
+to the base itself, so **its** base is the host root — the `/v1` form makes it request
+`/v1/v1/messages`, which the gateway answers with a 404 that Claude reports as "the selected
+model may not exist or you may not have access to it", a message that names everything except
+the actual cause. `claude-od` refuses a base ending in `/v1` instead of letting that happen.
+
+| Harness | Base setting | Value |
+|---|---|---|
+| Claude Code | `ANTHROPIC_BASE_URL` | `https://amr-link.open-design.ai` (no `/v1`) |
+| Codex | `base_url` in the provider block | `https://amr-link.open-design.ai/v1` |
+| OpenCode / Pi | `baseURL` / `baseUrl` | `https://amr-link.open-design.ai/v1` |
+
+## Claude Code
+
+One `claude-od` launcher selects the account; there is no second config directory and no second
+instance. The launcher itself pins the base URL (`ANTHROPIC_BASE_URL=https://amr-link.open-design.ai`)
+and refuses any other value from the environment or from the settings file, so the route cannot
+silently become `api.anthropic.com`. The other route facts — the model aliases — live in
+`~/.config/claude-od/settings.json`, the image's copy is
+`/usr/local/share/mdt-cockpit/claude-od.d/settings.json` (copy it to that home path with
+`cp .../claude-od.d/settings.json ~/.config/claude-od/settings.json`), and the key stays in
+`.env.ai`. Sessions are deliberately **not** redirected: the launcher sets no
+`CLAUDE_CONFIG_DIR`, so an OpenDesign run writes to the same `~/.claude` store as a subscription
+run and `--resume` works across both routes in either direction.
+
+```bash
+claude-od                              # Github2, deepseek-v4.1-flash-eco, effort high
+claude-od --model opus --effort max     # deepseek-v4-pro
+CLAUDE_OD_ACCOUNT=volker claude-od      # the Volker account, same models
+claude-od --resume <session-id>         # any session, whichever route wrote it
+```
+
+The model aliases in the settings file map Claude Code's own names onto OpenDesign models:
+`sonnet` → `deepseek-v4.1-flash-eco` (`ANTHROPIC_DEFAULT_SONNET_MODEL`), `opus` →
+`deepseek-v4-pro` (`ANTHROPIC_DEFAULT_OPUS_MODEL`), `haiku` → `deepseek-v4-flash`
+(`ANTHROPIC_DEFAULT_HAIKU_MODEL`). Effort travels as `--effort` (or `--effort low|high|max|xhigh`
+per invocation) and reaches the gateway as Anthropic's thinking/effort fields. The settings
+file sets `autoCompactWindow` to 200000 on purpose: Claude Code assumes a 1M-token window for a
+model it does not know, while the gateway's budget for these models is 328000, so the default
+would let a session grow past what the route accepts.
+
+Overrides that must survive a route change are refused rather than ignored: `ANTHROPIC_API_KEY`
+would be sent as `x-api-key` and shadow the bearer token, and `CLAUDE_CODE_OAUTH_TOKEN` or
+`ANTHROPIC_PROFILE` would bind the session to a claude.ai sign-in, so the launcher clears all
+three for the process it starts. `CLAUDE_OD_SETTINGS` selects another settings file,
+`CLAUDE_OD_PYTHON` the interpreter that reads its env block (the read sets `-I`, so no
+`PYTHONPATH` or user site can change it).
+
+Anthropic's token-count endpoint is not implemented by the gateway; Claude Code proceeds without
+it, so the context estimate comes from the request payloads themselves.
 
 ## Codex
 
@@ -211,3 +266,10 @@ the 18 account/harness/effort combinations, all three harnesses sent `max` by de
 the effort in the Responses `reasoning.effort` field. OpenCode and Pi sent the account-specific key,
 enabled DeepSeek thinking, and sent `reasoning_effort` in Chat Completions. No OpenDesign API call
 was made; this checks the harness request payloads, not live gateway acceptance.
+
+Claude Code was measured against the live gateway on 2026-12-03 with `claude 2.1.335`: both
+accounts answered a one-turn `-p` run, the interactive TUI ran a session with tool calls, the
+aliases above resolved to the models named, `--effort low|high|max|xhigh` reached the request as
+`output_config.effort` (captured with a local recording proxy), and a session written under one
+route resumed under the other without an auth error. `POST /v1/messages/count_tokens` answered
+404, and `/v1/v1/messages` (the `/v1` base mistake) answered 404 — hence the base rule above.

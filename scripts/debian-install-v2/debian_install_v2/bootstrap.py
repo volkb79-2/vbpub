@@ -21,7 +21,7 @@ from .config import (
     Config, ConfigError, load_config, persisted_config_data, require_notify_credentials, save_config,
 )
 from .customscript import build_customscript_bundle, describe_fetch_source, validate_repo_commit
-from .installer import Installer, InstallerError
+from .installer import Installer, InstallerError, _swap_total_clause
 from .plan_preview import PlanPreviewError, format_table, resolve_plan
 from .notify import NotifyConfigError, validate_host_label, validate_webhook_url
 from .state import StateError, StateStore
@@ -238,35 +238,37 @@ def _render_plan(plan: dict[str, Any]) -> str:
             "Assumptions:",
             *(f"  - {item}" for item in plan["assumptions"]),
         ))
-    if plan.get("root_fs") == "btrfs":
-        lines = [
-            f"Release: {plan['release']}",
-            f"Root device: {plan['root_device']} (btrfs, ISO layout retained)",
-            "Root policy: untouched; no partition table, root growth or root shrink",
-            "Swap policy: off; btrfs swap is deferred to WP-10 P3",
-            "Data subvolumes:",
-        ]
-        lines.extend(
-            f"  {volume['name']} -> {volume['mount']} (nocow={'yes' if volume['nocow'] else 'no'})"
-            for volume in plan["data_subvolumes"]
-        )
-        if not plan["data_subvolumes"]:
-            lines.append("  none")
-        return "\n".join(lines)
     lines = [
         f"Release: {plan['release']}",
-        f"Root device: {plan['root_device']}",
+        f"Root device: {plan['root_device']}"
+        + (" (btrfs)" if plan.get("root_fs") == "btrfs" else ""),
         f"New root size: {plan['new_root_size_sectors']} sectors",
         f"Root-shrink safety: {plan['root_shrink_check']}",
         "Swap partitions:",
     ]
+    base_lines = list(lines)
+    if plan.get("root_fs") == "btrfs":
+        subvolumes = plan.get("data_subvolumes") or []
+        lines = [
+            f"Root filesystem: btrfs ({len(subvolumes)} configured data subvolume(s))",
+            *(
+                f"  {volume['name']} -> {volume['mount']}"
+                f" (nocow={'yes' if volume['nocow'] else 'no'})"
+                for volume in subvolumes
+            ),
+            *base_lines,
+        ]
+    else:
+        lines = base_lines
     if plan["swap_policy"] == "on":
+        achieved = _swap_total_clause(plan["swap_total_gb"], plan.get("swap_achieved_mib"))
         lines.insert(
             3,
             "Swap capacity: "
             f"{plan['swap_total_gb']} GiB target; "
             f"{plan['swap_retained_before_root_gb']:.2f} GiB retained before root; "
-            f"{plan['swap_after_root_gb']:.2f} GiB planned after root",
+            f"{plan['swap_after_root_gb']:.2f} GiB planned after root"
+            + (f"; {achieved}" if achieved else ""),
         )
     for swap in plan["swap_partitions"]:
         lines.append(
@@ -285,9 +287,9 @@ def _planned_actions(actions: HostActions) -> list[dict[str, Any]]:
 def _install_intro(plan: dict[str, Any]) -> str:
     if plan.get("root_fs") == "btrfs":
         return (
-            "This fresh install will configure data subvolumes on the existing "
-            "btrfs root. It will not write a partition table, resize the root, "
-            "or change the swap layout.\n"
+            "This fresh install owns the disk plan on the btrfs root: it grows the "
+            "root partition and filesystem, lays out the configured swap partitions "
+            "and data area, and creates the configured data subvolumes.\n"
             + _render_plan(plan)
         )
     return (
@@ -417,6 +419,16 @@ def _plan(args: Any, runtime: Any) -> int:
     try:
         plan = installer.show_plan()
     except InstallerError as exc:
+        if "btrfs_plan_requires_real_geometry" in str(exc):
+            # The refusal IS the answer: a btrfs root plan is built from the
+            # live partition table, and no fallback table may be invented for
+            # it (that was the B1 defect this refusal replaced). Reporting it
+            # as "the config is invalid" would be a wrong repair instruction.
+            raise CliFailure(
+                f"{exc}\nRun `plan` against the host itself (without --dry-run or "
+                "--disk-size) to read the resolved btrfs table.",
+                exit_code=2,
+            ) from exc
         try:
             disk_sectors, root_start, root_current = installer._disk_facts()
             preview = resolve_plan(
