@@ -254,6 +254,10 @@ def _list_pi_directory(
                 if not pi.sniff(session_path, strict=True):
                     continue
                 records = pi.records(session_path)
+            except FileNotFoundError:
+                # The candidate can vanish after resolution but before the
+                # adapter reads it. It no longer contributes a session.
+                continue
             except OSError as exc:
                 raise ValueError(
                     f"session lookup is indeterminate; could not read {session_path}: "

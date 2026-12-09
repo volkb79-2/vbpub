@@ -672,6 +672,9 @@ def _walk_files(root: Path, *, progress: Progress | None = None) -> Iterator[Pat
                 _report(progress, f"Walking {root}: {entries_seen:,} entries")
             try:
                 mode = path.lstat().st_mode
+            except FileNotFoundError:
+                # A candidate may disappear after its directory was scanned.
+                continue
             except OSError as exc:
                 raise SearchError(
                     f"session search is indeterminate; could not inspect {path}: "
@@ -755,6 +758,8 @@ def _claude_sessions(
             # Report the target's real filename and ID when discovery first
             # encounters a symlink alias (including a symlinked parent root).
             source = path.resolve(strict=True)
+        except FileNotFoundError:
+            continue
         except (OSError, RuntimeError) as exc:
             raise SearchError(
                 f"session search is indeterminate; could not resolve Claude Code "
@@ -793,6 +798,8 @@ def _claude_transcript_metadata(path: Path) -> tuple[bool, str | None]:
                 ):
                     session_id = record["sessionId"]
                     return True, session_id if isinstance(session_id, str) else None
+    except FileNotFoundError:
+        return False, None
     except OSError as exc:
         raise SearchError(f"could not inspect Claude Code session {path}: {exc}") from exc
     return False, None
@@ -874,6 +881,8 @@ def _codex_metadata(path: Path) -> dict[str, Any] | None:
                     supported = True
                 if seen_session_meta and supported:
                     break
+    except FileNotFoundError:
+        return None
     except OSError as exc:
         raise SearchError(f"could not inspect Codex session {path}: {exc}") from exc
     return first_payload if supported else None
