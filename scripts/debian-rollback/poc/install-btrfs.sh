@@ -528,7 +528,7 @@ install_network_boot_policy() { # install_network_boot_policy TARGET
       rm -f -- "$dhclient_cfg_tmp"
       die "cannot parse the existing /$DHCP_CLIENT_CFG while preserving its unrelated directives"
     fi
-    if ! printf '\n%s\n%s\n%s\n%s\n' '# BEGIN install-btrfs.sh dhclient timers' \
+    if ! printf '%s\n%s\n%s\n%s\n' '# BEGIN install-btrfs.sh dhclient timers' \
       "timeout ${dhcp_window};" "retry ${dhcp_window};" '# END install-btrfs.sh dhclient timers' >>"$dhclient_cfg_tmp"; then
       rm -f -- "$dhclient_cfg_tmp"
       die "cannot append the managed timers to /$DHCP_CLIENT_CFG"
