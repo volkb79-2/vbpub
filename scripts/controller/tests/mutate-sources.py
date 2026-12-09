@@ -19,6 +19,22 @@ shutil.copy2(repo / "scripts/controller/pi-live.py", controller / "pi-live.py")
 shutil.copy2(repo / "scripts/controller/job-status.sh", controller / "job-status.sh")
 shutil.copy2(repo / "scripts/controller/resume-lib.sh", controller / "resume-lib.sh")
 
+
+# Every controller script reads its defaults from `.env.controller` with `${KEY:?}`
+# (see tests/test-config-centralized.sh), so the committed default set and the
+# context policy travel WITH the scripts. A variant without them would be judged
+# on a missing configuration instead of on the change it carries -- the wrapper
+# would refuse at launch rather than run with the value under test.
+CONFIG_SIBLINGS = (".env.controller", "context-policy.json")
+
+
+def copy_config(destination: Path) -> None:
+    for name in CONFIG_SIBLINGS:
+        shutil.copy2(repo / "scripts/controller" / name, destination / name)
+
+
+copy_config(controller)
+
 # A mutant wrapper must be judged on the change it carries, not on a missing
 # sibling file: the continuation prompt and the run-mode rule files are read from
 # SCRIPT_DIR, and review mode reads the one read-only argv definition.
@@ -43,6 +59,7 @@ def account_helper_mutant(name: str, before: str, after: str) -> Path:
                      "continue-empty-completion.md", "implementer-prompt-rules.md",
                      "implementer-yield-block.md"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
+    copy_config(variant)
     target = variant / "opendesign-accounts.py"
     target.write_text(original.replace(before, after, 1), encoding="utf-8")
     target.chmod(0o755)
@@ -170,6 +187,7 @@ def pi_review_mutant(name: str, before: str, after: str) -> Path:
                      "continue-empty-completion.md", "review-prompt-rules.md",
                      "implementer-prompt-rules.md", "implementer-yield-block.md", "pi-review-argv"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
+    copy_config(variant)
     # pi-impl.sh refuses to launch without its signal-guard shims beside it.
     shutil.copytree(repo / "scripts/controller/pi-shims", variant / "pi-shims")
     target = variant / "pi-review.sh"
@@ -207,6 +225,7 @@ def pi_review_argv_mutant(name: str, before: str, after: str) -> Path:
                      "review-prompt-rules.md", "implementer-prompt-rules.md",
                      "implementer-yield-block.md"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
+    copy_config(variant)
     shutil.copytree(repo / "scripts/controller/pi-shims", variant / "pi-shims")
     original = (repo / "scripts/controller/pi-review-argv").read_text(encoding="utf-8")
     if original.count(before) != 1:
@@ -463,6 +482,7 @@ def codex_wrapper_with_lib_mutant(name: str, before: str, after: str) -> Path:
     shutil.copy2(repo / "scripts/controller/continue-empty-completion.md", variant / "continue-empty-completion.md")
     shutil.copy2(repo / "scripts/controller/implementer-prompt-rules.md", variant / "implementer-prompt-rules.md")
     shutil.copy2(repo / "scripts/controller/implementer-yield-block.md", variant / "implementer-yield-block.md")
+    copy_config(variant)
     mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
     return variant / "codex-impl.sh"
 
@@ -676,6 +696,7 @@ def gate_with_lib_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
     variant.mkdir(parents=True, exist_ok=True)
     shutil.copy2(repo / "scripts/controller/gate-run.sh", variant / "gate-run.sh")
+    copy_config(variant)
     mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
     return variant / "gate-run.sh"
 
@@ -928,6 +949,7 @@ def pi_wrapper_with_lib_mutant(name: str, before: str, after: str) -> Path:
                     "implementer-prompt-rules.md", "implementer-yield-block.md", "review-prompt-rules.md",
                     "pi-review-argv"):
         shutil.copy2(repo / "scripts/controller" / sibling, variant / sibling)
+    copy_config(variant)
     mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
     return variant / "pi-impl.sh"
 
@@ -1940,6 +1962,7 @@ def doctor_with_lib_mutant(name: str, before: str, after: str) -> Path:
     variant.mkdir(parents=True, exist_ok=True)
     shutil.copy2(repo / "scripts/controller/ctl-doctor.sh", variant / "ctl-doctor.sh")
     shutil.copy2(repo / "scripts/controller/ctl-hygiene.sh", variant / "ctl-hygiene.sh")
+    copy_config(variant)
     mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
     return variant / "ctl-doctor.sh"
 
