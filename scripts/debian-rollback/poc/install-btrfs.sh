@@ -477,8 +477,10 @@ printf '127.0.0.1 localhost\n127.0.1.1 %s\n' "$HOSTNAME_" | write_file "$T/etc/h
 printf 'deb %s %s-updates main\ndeb %s %s-security main\n' "$MIRROR" "$SUITE" "$SECURITY_MIRROR" "$SUITE" \
   | write_file "$T/etc/apt/sources.list.d/dr-updates.list"
 # DHCP on the first NIC through ifupdown + isc-dhcp-client (dhclient writes resolv.conf). The menu passes
-# net.ifnames=0 so the NIC is always eth0. (systemd-resolved failed to configure inside the debootstrap chroot
-# in run 2a, see RESULTS; networkd/resolved is the better product answer and stays an open item.)
+# net.ifnames=0 so the NIC is always eth0. `auto` makes networking.service own interface startup rather than launching
+# a second ifup from a hotplug unit. Cloud-init user-data remains enabled, but ifupdown owns network configuration.
+# (systemd-resolved failed to configure inside the debootstrap chroot in run 2a, see RESULTS; networkd/resolved is the
+# better product answer and stays an open item.)
 # BEGIN network boot policy
 DHCP_INTERFACES=etc/network/interfaces.d/eth0
 DHCP_CLIENT_CFG=etc/dhcp/dhclient.conf
@@ -487,7 +489,7 @@ install_network_boot_policy() { # install_network_boot_policy TARGET
   local target=$1
   run mkdir -p "$target/$(dirname "$DHCP_INTERFACES")" "$target/$(dirname "$DHCP_CLIENT_CFG")" \
     "$target/$(dirname "$NETWORKING_DROPIN")"
-  printf 'allow-hotplug eth0\niface eth0 inet dhcp\n' | write_file "$target/$DHCP_INTERFACES"
+  printf 'auto eth0\niface eth0 inet dhcp\n' | write_file "$target/$DHCP_INTERFACES"
   run chmod 644 "$target/$DHCP_INTERFACES"
   run own_target "$target/$DHCP_INTERFACES"
   write_file "$target/$DHCP_CLIENT_CFG" <<'DR_DHCLIENT_CONF_HEREDOC'
@@ -497,7 +499,7 @@ retry 10;
 DR_DHCLIENT_CONF_HEREDOC
   run chmod 644 "$target/$DHCP_CLIENT_CFG"
   run own_target "$target/$DHCP_CLIENT_CFG"
-  printf '%s\n' '[Service]' 'TimeoutStartSec=20s' | write_file "$target/$NETWORKING_DROPIN"
+  printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' | write_file "$target/$NETWORKING_DROPIN"
   run chmod 644 "$target/$NETWORKING_DROPIN"
   run own_target "$target/$NETWORKING_DROPIN"
 }
@@ -761,12 +763,14 @@ DR_FIRSTBOOT_SCRIPT_HEREDOC
 # cloud-init's defaults, and the datasources are narrowed to the one a USB stick can serve.
 CLOUD_CFG=etc/cloud/cloud.cfg.d/99-dr.cfg
 CLOUD_CONFIG_DROPIN=etc/systemd/system/cloud-config.service.d/10-dr-no-network-online.conf
+CLOUD_INIT_NETWORK_DROPIN=etc/systemd/system/cloud-init-network.service.d/10-dr-network-timeout.conf
 CLOUD_REPORT_SCRIPT=usr/local/sbin/dr-cloud-init-seed-report
 CLOUD_REPORT_UNIT=etc/systemd/system/dr-cloud-init-seed-report.service
 install_cloud_init_identity() { # install_cloud_init_identity TARGET
   local target=$1
   run mkdir -p "$target/etc/cloud/cloud.cfg.d" "$target/$(dirname "$CLOUD_REPORT_SCRIPT")" \
-    "$target/$(dirname "$CLOUD_REPORT_UNIT")" "$target/$(dirname "$CLOUD_CONFIG_DROPIN")"
+    "$target/$(dirname "$CLOUD_REPORT_UNIT")" "$target/$(dirname "$CLOUD_CONFIG_DROPIN")" \
+    "$target/$(dirname "$CLOUD_INIT_NETWORK_DROPIN")"
   # Why each value is what it is. A value left out here is cloud-init's default, and that default is the defect DR-154
   # exists to prevent:
   #   ssh_deletekeys: false  the host public keys were printed at the end of this install and pinned beside the image
@@ -800,9 +804,10 @@ install_cloud_init_identity() { # install_cloud_init_identity TARGET
   #                          over the network; `None` last ends the search after it, so a seedless boot records "no
   #                          datasource" instead of walking to EC2/OpenStack with their timeouts. `bootcmd` is the
   #                          cloud-init-local stage (`cloud-init-local.service`, before network-pre.target). The
-  #                          cloud-config drop-in below
-  #                          removes the packaged direct network-online ordering while retaining cloud-config.target,
-  #                          so a seed's config stage and runcmd remain reachable without a DHCP lease.
+  #                          cloud-init's network configuration is disabled because this image configures eth0 through
+  #                          ifupdown; it does not disable datasource discovery or user-data. The config unit's direct
+  #                          network-online ordering is removed below, while cloud-config.target stays in the pipeline
+  #                          and cloud-init-network.service receives a bounded fallback timeout.
   #   growpart/resize_rootfs  the root's size is this installer's and later debian-install-v2's decision. v2 writes its
   #                          own stricter 99-debian-install-v2-root-cap.cfg on a capped root; these two keys agree.
   #   manual_cache_clean     after v2's stage2 runs `cloud-init clean` the cache is gone; a medium still attached is a
@@ -832,9 +837,12 @@ system_info:
     shell: /bin/bash
 # NoCloud is a LABEL on a local medium: no metadata service is searched over the network, and None last stops the search
 # and records the miss. `bootcmd` is the cloud-init-local stage (`cloud-init-local.service`, before network-pre.target).
-# The cloud-config.service drop-in removes its direct network-online ordering while retaining cloud-config.target, so
-# the config stage and seed runcmd stay reachable without a DHCP lease.
+# Cloud-init leaves interface configuration to ifupdown; datasource discovery and seed user-data remain enabled. The
+# cloud-config.service drop-in removes its direct network-online ordering while retaining cloud-config.target, and
+# cloud-init-network.service has a finite fallback timeout. A seed's config stage and runcmd stay in the pipeline.
 datasource_list: [ NoCloud, None ]
+# Network configuration belongs to ifupdown (auto eth0 plus isc-dhcp-client), not cloud-init's fallback activator.
+network: {config: disabled}
 # The root partition is sized by this installer and later by debian-install-v2, never grown on a boot.
 growpart: {mode: off}
 resize_rootfs: false
@@ -843,12 +851,18 @@ manual_cache_clean: true
 DR_CLOUD_CFG_HEREDOC
   run chmod 644 "$target/$CLOUD_CFG"
   run own_target "$target/$CLOUD_CFG"
-  # The packaged cloud-config.service wants and follows network-online.target. Reset those two unit lists, then retain
-  # cloud-config.target so the NoCloud config stage (and a seed's runcmd) stays in cloud-init's stage pipeline.
+  # The installed Trixie cloud-config.service wants and follows network-online.target directly. Reset those lists but
+  # retain its stage target, so NoCloud user-data reaches cloud-config.service without waiting on that target directly.
   printf '%s\n' '[Unit]' 'After=' 'After=cloud-config.target' 'Wants=' 'Wants=cloud-config.target' \
     | write_file "$target/$CLOUD_CONFIG_DROPIN"
   run chmod 644 "$target/$CLOUD_CONFIG_DROPIN"
   run own_target "$target/$CLOUD_CONFIG_DROPIN"
+  # The installed cloud-config.target also wants and follows cloud-init-network.service. This second bound prevents
+  # that stage from holding cloud-config.target open; its failure does not disable cloud-init or skip local seed data.
+  printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' \
+    | write_file "$target/$CLOUD_INIT_NETWORK_DROPIN"
+  run chmod 644 "$target/$CLOUD_INIT_NETWORK_DROPIN"
+  run own_target "$target/$CLOUD_INIT_NETWORK_DROPIN"
   # The no-seed line is one sentence from one place: cloud-init's own journal lines differ per version and are not a
   # console contract, a one-shot unit is. It reports three DIFFERENT states, because "no stick" and "still searching"
   # must be distinguishable in that single line.

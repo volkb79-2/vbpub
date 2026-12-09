@@ -113,13 +113,8 @@ printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' >"$WORK/want
 ok_case
 cmp -s "$WORK/want-networking-dropin" "$NETWORKING_DROPIN_PATH" \
   || bad "/etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf does not cap startup and shutdown at 12 and 2 seconds"
-printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' >"$WORK/want-cloud-init-network-dropin"
-ok_case
-cmp -s "$WORK/want-cloud-init-network-dropin" "$CLOUD_INIT_NETWORK_DROPIN_PATH" \
-  || bad "/etc/systemd/system/cloud-init-network.service.d/10-dr-network-timeout.conf does not cap startup and shutdown at 12 and 2 seconds"
 for path in etc/network/interfaces.d/eth0 etc/dhcp/dhclient.conf \
-    etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf \
-    etc/systemd/system/cloud-init-network.service.d/10-dr-network-timeout.conf; do
+    etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf; do
   ok_case
   grep -Fqx "$TARGET/$path" "$OWN_LOG" || bad "the installer does not assert root ownership of /$path"
 done
@@ -151,12 +146,20 @@ printf '%s\n' '[Unit]' 'After=' 'After=cloud-config.target' 'Wants=' 'Wants=clou
 ok_case
 cmp -s "$WORK/want-cloud-config-dropin" "$CLOUD_CONFIG_DROPIN_PATH" \
   || bad "/etc/systemd/system/cloud-config.service.d/10-dr-no-network-online.conf does not clear only network-online and retain cloud-config.target"
+printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' >"$WORK/want-cloud-init-network-dropin"
+ok_case
+cmp -s "$WORK/want-cloud-init-network-dropin" "$CLOUD_INIT_NETWORK_DROPIN_PATH" \
+  || bad "/etc/systemd/system/cloud-init-network.service.d/10-dr-network-timeout.conf does not cap startup and shutdown at 12 and 2 seconds"
 ok_case
 grep -Fqx 'network: {config: disabled}' "$CFG" \
   || bad "/$CLOUD_CFG does not leave interface configuration to ifupdown while keeping cloud-init user-data enabled"
 ok_case
 [ ! -e "$TARGET/etc/cloud/cloud-init.disabled" ] \
   || bad "the installer disables cloud-init, so a NoCloud seed runcmd cannot run"
+ok_case
+if grep -Eq '^cloud_config_modules:' "$CFG"; then
+  bad "/$CLOUD_CFG overrides cloud-init's cloud_config_modules list, so the packaged runcmd module may no longer run"
+fi
 # The values cloud-init would use instead must not appear: ssh_deletekeys true would regenerate the host keys every pin
 # recorded beside the image (DR-147) names, and ssh_pwauth true / disable_root false would reopen password login.
 for wrong in 'ssh_deletekeys: true' 'ssh_pwauth: true' 'disable_root: false'; do
@@ -214,6 +217,8 @@ ok_case
 owned "$CLOUD_CFG" || bad "the installer did not own /$CLOUD_CFG"
 ok_case
 owned "$CLOUD_CONFIG_DROPIN" || bad "the installer did not own /$CLOUD_CONFIG_DROPIN"
+ok_case
+owned "$CLOUD_INIT_NETWORK_DROPIN" || bad "the installer did not own /$CLOUD_INIT_NETWORK_DROPIN"
 ok_case
 owned "$CLOUD_REPORT_SCRIPT" || bad "the installer did not own /$CLOUD_REPORT_SCRIPT"
 ok_case
