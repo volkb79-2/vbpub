@@ -3970,6 +3970,11 @@ def test_manifest_identity_target_id_and_native_dependency_readers(tmp_path):
     assert versions._go_required_modules(tmp_path) == {"example.com/direct", "example.com/block"}
 
 
+@pytest.mark.cli_case("case:route:entrypoint:cmru/versions/resolve/minimum")
+@pytest.mark.cli_case(
+    "case:route:entrypoint:cmru/versions/resolve/option-spelling/"
+    "option:route:entrypoint:cmru/versions/resolve/--dev-build/--dev-build"
+)
 def test_root_and_project_resolved_records_have_their_selected_policy(tmp_path, monkeypatch, capsys):
     now = datetime(2026, 9, 24, tzinfo=timezone.utc)
     root_config, project_root = _estate(
@@ -4031,6 +4036,17 @@ def test_root_and_project_resolved_records_have_their_selected_policy(tmp_path, 
     assert len(report["targets"]) == 2
     after = (root_config.read_bytes(), (project_root / "cmru.toml").read_bytes(), (project_root / "constraints" / "constraints.txt").read_bytes())
     assert before == after
+
+    assert versions.main([
+        "resolve", "all", "--config", str(root_config), "--dev-build",
+    ]) == 0
+    capsys.readouterr()
+    root_dev_build = tomllib.loads(root_config.read_text(encoding="utf-8"))
+    project_dev_build = tomllib.loads((project_root / "cmru.toml").read_text(encoding="utf-8"))
+    root_record = root_dev_build["versions"]["targets"]["pypi.requests"]["resolved"]
+    project_record = project_dev_build["versions"]["targets"]["pypi.requests"]["resolved"]
+    assert root_record["resolved_regime"] == "dev-build"
+    assert project_record["resolved_regime"] == "dev-build"
 
 
 def test_adopt_skips_shared_root_target_and_adds_local_manifest_target(tmp_path, monkeypatch, capsys):

@@ -4409,14 +4409,14 @@ test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve
 id = "case:route:entrypoint:cmru/versions/resolve/minimum"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:2a3f8047042880168c12b521147b5186471c4974e0fa0a7f60107b8028e9891b"
-rationale = "Nothing is required; resolution is never implicit in build or release."
+reviewed_signature = "sha256:44b0f238dabe43fa0fe8030cbffc9b419f41b732a6248d36e0f412cea7ef2e9e"
+rationale = "No argument or option is required; omitting the optional --dev-build selector resolves in the released regime, and resolution is never implicit in build or release."
 invocation = ["versions", "resolve"]
 expected_exit_status = 2
 expected_stdout_contains = ""
 expected_stderr_contains = "config file not found"
-effects = ["Stops at configuration discovery (exit 2); nothing is written."]
-test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/minimum]"]
+effects = ["Stops at configuration discovery (exit 2); with a valid config, omission of --dev-build writes resolved_regime = \"released\"."]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/minimum]", "tests/test_versions.py::test_root_and_project_resolved_records_have_their_selected_policy"]
 
 [[cases]]
 id = "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--config/--config"
@@ -4443,6 +4443,19 @@ expected_stdout_contains = ""
 expected_stderr_contains = "--debug-raw is active"
 effects = ["Prints the warning, then stops at configuration discovery (exit 2)."]
 test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--debug-raw/--debug-raw]"]
+
+[[cases]]
+id = "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--dev-build/--dev-build"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:d4e7a95aae20325dfa5512893f87e74963c26ec9698a1bbadcd3d4c4cdc308dc"
+rationale = "--dev-build selects the dev-build resolution regime; omitting it keeps the released regime."
+invocation = ["versions", "resolve", "--dev-build"]
+expected_exit_status = 2
+expected_stdout_contains = ""
+expected_stderr_contains = "config file not found"
+effects = ["Stops at configuration discovery (exit 2); with a valid config, writes resolved_regime = \"dev-build\" to each resolved record."]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--dev-build/--dev-build]", "tests/test_versions.py::test_root_and_project_resolved_records_have_their_selected_policy"]
 
 [[cases]]
 id = "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--dry-run/--dry-run"
