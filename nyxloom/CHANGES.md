@@ -69,15 +69,18 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   When no store can be searched, it reports that fact and exits 1 instead of
   presenting an empty result as a successful search.
 - Search excludes its invocation and paired tool result from record counts,
-  excludes the current session by default with `--include-current` as an opt-in,
+  excludes the current session by default where its identity is available with
+  `--include-current` as an opt-in,
   and prints match/store totals even for zero hits (NL-80). Best ranking now
   uses distinct matching records and length-normalized BM25, with a 2,000-record
   per-term ceiling only as a scan-cost bound (NL-81 P0).
-- Current-session exclusion recognizes `OPENCODE_SESSION_ID`; its fallback
-  selects the newest transcript modified in the previous five minutes that
-  contains this command. That fallback can hide a neighboring recent session;
-  `--include-current` disables the exclusion. OpenCode shell calls stored as
-  `type: "tool"` with `callID` are filtered with their paired result.
+- When no session ID is available, the five-minute modification-time fallback
+  applies to Claude Code and Codex JSONL transcripts; it can hide a neighboring
+  recent session. OpenCode rows have no per-session file mtime, so without an
+  ID the matching search call/result is filtered but other records from that
+  session may still match. A fixture-backed OpenCode shell-call shape
+  (`type: "tool"` with `callID`) is filtered with its paired result; its use in
+  a real store has not been verified.
 - Pi lossless output now handles string-form message content and includes the
   adapter's deliberate/unknown skip counts. Pi report output keeps only known,
   finite numeric ledger dimensions; it leaves generic `cost_usd` blank because

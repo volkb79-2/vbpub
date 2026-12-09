@@ -3175,7 +3175,7 @@ def test_opencode_targeted_counts_skip_raw_misses_and_report_large_result_sets(t
     assert any("5,000 records" in event[0] for event in progress)
 
 
-def test_opencode_counts_record_totals_and_filter_the_search_call_pair(tmp_path):
+def test_opencode_counts_and_filters_search_pair_independent_of_row_order(tmp_path):
     command = {
         "type": "tool", "callID": "call-10", "tool": "bash", "state": {
             "status": "completed",
@@ -3186,9 +3186,11 @@ def test_opencode_counts_record_totals_and_filter_the_search_call_pair(tmp_path)
     result = {"type": "tool_result", "callID": "call-10",
               "content": "debian rollback result"}
     records = (
-        ("call", "s", json.dumps({"content": [command]})),
         ("result", "s", json.dumps({"content": [result]})),
+        ("call", "s", json.dumps({"content": [command]})),
         ("real", "s", json.dumps({"content": "debian rollback discussion"})),
+        ("old-call", "older", json.dumps({"content": [command]})),
+        ("malformed", "s", "{ malformed nyxloom-harness search"),
     )
     database = _opencode_db(
         tmp_path / "opencode.db",
@@ -3201,8 +3203,11 @@ def test_opencode_counts_record_totals_and_filter_the_search_call_pair(tmp_path)
         database, ("debian", "rollback"),
         search_filters={"s": state}, record_counts=record_counts,
     )
-    assert counts == {"s": Counter(debian=1, rollback=1)}
-    assert record_counts == {"s": 4}
+    assert counts == {
+        "s": Counter(debian=1, rollback=1),
+        "older": Counter(debian=1, rollback=1),
+    }
+    assert record_counts == {"s": 5, "older": 1}
     assert state.current_invocation_seen
 
     whole_counts = search._opencode_term_counts(database)

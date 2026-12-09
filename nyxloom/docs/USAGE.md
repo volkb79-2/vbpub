@@ -251,14 +251,19 @@ for source selection and progress controls. Exact word matching and any query
 word are the defaults; `prefix` matches `qcow` in `qcow2`, and `all` requires
 every query word. Best order uses length-normalized BM25 over distinct matching
 records, with a 2,000-record per-term ceiling for scan work. The current
-session is excluded by a session ID when available; the five-minute fallback
-can hide a neighboring transcript containing the same search command. Use
-`--include-current` to include all sessions; the search call and paired result
-remain filtered.
+session is excluded when a selected client provides its ID through a
+recognized environment variable. Without an ID, the five-minute
+modification-time fallback applies to Claude Code and Codex JSONL transcripts.
+OpenCode rows have no per-session file mtime; without an ID, search may still
+return other matching records from that session. Recognized search-call/result
+pairs are filtered separately. The JSONL fallback can hide a neighboring
+transcript containing the same search command. Use `--include-current` to
+include all sessions.
 For approximate raw matching, `--fast` requires ripgrep, ASCII query words, and
-explicit Codex and/or Claude selection. It scans serialized JSON tokens (so
-metadata can match), skips candidate-record parsing for matching and activity-
-tail reads, and sorts by filesystem mtime as a labeled proxy. See the
+explicit Codex and/or Claude selection. It counts tokens from matching
+serialized records (so metadata can match), parses candidates only to filter
+the search call/result pair, makes a record-count pass for ranking, skips
+activity-tail reads, and sorts by filesystem mtime as a labeled proxy. See the
 [search design](DESIGN-GUIDE.md#local-session-search) and
 [consumer recipe](CONSUMERS.md#search-local-session-history) for its scope.
 

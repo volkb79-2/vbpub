@@ -161,18 +161,23 @@ never transcript text. It uses ripgrep when available and keeps no index.
 Clients and source roots can be limited; any/all query words and exact/prefix
 matching are selectable. Best order scores distinct matching records with
 length-normalized BM25; the 2,000-record per-term ceiling bounds scan work.
-The current session is excluded by a client session ID when available, or by
-the newest recent transcript containing this search command. That fallback can
-exclude a neighboring transcript when several recent sessions contain the same
-command; pass `--include-current` to include all sessions. The search command
-and paired tool result are still omitted from counts.
+The current session is excluded when a selected client provides its ID through
+a recognized environment variable. Without an ID, the five-minute
+modification-time fallback applies to Claude Code and Codex JSONL transcripts.
+OpenCode rows have no per-session file mtime, so without an ID search may
+return other matching records from that session. Recognized search-call/result
+pairs are filtered separately. The JSONL fallback can exclude a neighboring
+transcript when several recent sessions contain the same command; pass
+`--include-current` to include all sessions.
 For a quicker approximate search of Codex or Claude JSONL stores, `--fast`
-counts raw tokens emitted by ripgrep without parsing candidate records for
-matching or reading activity tails. It requires ASCII query words and an
-explicit `--client` selection that excludes OpenCode; its date column is
-filesystem modification time, and serialized metadata or escaped text can
-affect matches. If all stores are unavailable, search exits 1; if only some
-stores are unavailable it reports the skipped stores and exits 3. Example:
+counts raw tokens in matching serialized records emitted by ripgrep. It parses
+candidate records only to filter the search call/result pair, and makes a
+separate record-count pass for ranking; it does not read activity tails. It
+requires ASCII query words and an explicit `--client` selection that excludes
+OpenCode; its date column is filesystem modification time, and serialized
+metadata or escaped text can affect matches. If all stores are unavailable,
+search exits 1; if only some stores are unavailable it reports the skipped
+stores and exits 3. Example:
 `nyxloom-harness search debian iso cloud qcow --fast --client codex`.
 See the
 [search design](docs/DESIGN-GUIDE.md#local-session-search) and
@@ -369,6 +374,8 @@ verbatim and rejects `--redact-pattern`.
 
 - [Primary CLI reference](docs/CLI-REFERENCE.md) — complete installed-command
   grammar, behavior, side effects, and cli-extended adoption findings.
+- [Harness CLI specification](docs/HARNESS-CLI-SPEC.md) — generated grammar and
+  option contract for `nyxloom-harness`.
 - [Architecture](docs/ARCHITECTURE.md) — file layout, tick engine, wrapper,
   leases, routes, cost capture, dashboard, notifications/decision loop,
   daemon graduation criteria. (§1's storage claim is superseded — see
