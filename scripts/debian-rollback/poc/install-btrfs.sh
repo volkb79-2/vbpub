@@ -498,16 +498,50 @@ install_network_boot_policy() { # install_network_boot_policy TARGET
   printf 'auto eth0\niface eth0 inet dhcp\n' | write_file "$target/$DHCP_INTERFACES"
   run chmod 644 "$target/$DHCP_INTERFACES"
   run own_target "$target/$DHCP_INTERFACES"
-  # ISC dhclient gets a deliberate 15-second acquisition window for slow physical-host DHCP. Give ifupdown five
-  # additional seconds to finish its startup and cleanup, so networking.service's cap cannot cut that window short.
-  printf '%s\n' \
-    "# written by install-btrfs.sh (debian-rollback): allow a delayed DHCP lease, but bound acquisition to ${dhcp_window} seconds." \
-    "timeout ${dhcp_window};" "retry ${dhcp_window};" | write_file "$target/$DHCP_CLIENT_CFG"
+  # Trixie's isc-dhcp-client reads /etc/dhcp/dhclient.conf directly; it has no conf.d include. Preserve the package's
+  # hostname, request, route and other directives, replacing only active timeout/retry statements with this policy.
+  # The 15-second client values and 20-second networking.service TimeoutStartSec form a foreground boot budget, not a
+  # guarantee that DHCP will continue retrying if systemd hits the service timeout.
+  if [ "$DRY" = 1 ]; then
+    printf '%s\n' '# BEGIN install-btrfs.sh dhclient timers' "timeout ${dhcp_window};" "retry ${dhcp_window};" \
+      '# END install-btrfs.sh dhclient timers' | write_file "$target/$DHCP_CLIENT_CFG"
+  else
+    [ -f "$target/$DHCP_CLIENT_CFG" ] \
+      || die "Debian did not install /$DHCP_CLIENT_CFG with isc-dhcp-client; refusing to replace the package configuration"
+    local dhclient_cfg_tmp
+    dhclient_cfg_tmp=$(mktemp "$target/$(dirname "$DHCP_CLIENT_CFG")/.dr189-dhclient.conf.XXXXXX") \
+      || die "cannot prepare a preserved /$DHCP_CLIENT_CFG update"
+    if ! awk '
+      /^[[:space:]]*# BEGIN install-btrfs.sh dhclient timers[[:space:]]*$/ { managed = 1; next }
+      managed {
+        if ($0 ~ /^[[:space:]]*# END install-btrfs.sh dhclient timers[[:space:]]*$/) managed = 0
+        next
+      }
+      {
+        line = $0
+        sub(/^[[:space:]]*/, "", line)
+        if (line ~ /^(timeout|retry)[[:space:]]/) next
+        print
+      }
+      END { if (managed) exit 2 }
+    ' "$target/$DHCP_CLIENT_CFG" >"$dhclient_cfg_tmp"; then
+      rm -f -- "$dhclient_cfg_tmp"
+      die "cannot parse the existing /$DHCP_CLIENT_CFG while preserving its unrelated directives"
+    fi
+    if ! printf '\n%s\n%s\n%s\n%s\n' '# BEGIN install-btrfs.sh dhclient timers' \
+      "timeout ${dhcp_window};" "retry ${dhcp_window};" '# END install-btrfs.sh dhclient timers' >>"$dhclient_cfg_tmp"; then
+      rm -f -- "$dhclient_cfg_tmp"
+      die "cannot append the managed timers to /$DHCP_CLIENT_CFG"
+    fi
+    if ! mv -- "$dhclient_cfg_tmp" "$target/$DHCP_CLIENT_CFG"; then
+      rm -f -- "$dhclient_cfg_tmp"
+      die "cannot install the preserved /$DHCP_CLIENT_CFG update"
+    fi
+  fi
   run chmod 644 "$target/$DHCP_CLIENT_CFG"
   run own_target "$target/$DHCP_CLIENT_CFG"
   # The provider polls ifquery --state, so it checks whether ifupdown configured the interface, not whether a route
-  # exists or how long DHCP may take. Start it after networking.service; five seconds bounds this post-configuration
-  # readiness check and tolerates a slow ifquery without delaying a successful interface.
+  # exists or how long DHCP may take. This is five poll iterations, not a wall-clock limit if ifquery itself blocks.
   printf '%s\n' '# written by install-btrfs.sh (debian-rollback): bound ifupdown network-online waiting.' \
     "WAIT_ONLINE_TIMEOUT=${wait_online_timeout}" | write_file "$target/$DHCP_WAIT_ONLINE_CFG"
   run chmod 644 "$target/$DHCP_WAIT_ONLINE_CFG"
@@ -516,8 +550,8 @@ install_network_boot_policy() { # install_network_boot_policy TARGET
     | write_file "$target/$NETWORKING_DROPIN"
   run chmod 644 "$target/$NETWORKING_DROPIN"
   run own_target "$target/$NETWORKING_DROPIN"
-  # This is deliberately an ordering drop-in: ifupdown-wait-online only checks ifquery state after interface
-  # configuration has finished. It then succeeds promptly with a lease and fails boundedly when no interface came up.
+  # After= waits for networking.service to finish, including when it failed; it does not require success. The provider
+  # therefore checks ifquery state only after the foreground startup attempt completed.
   printf '%s\n' '[Unit]' 'After=networking.service' | write_file "$target/$WAIT_ONLINE_DROPIN"
   run chmod 644 "$target/$WAIT_ONLINE_DROPIN"
   run own_target "$target/$WAIT_ONLINE_DROPIN"
@@ -824,8 +858,9 @@ install_cloud_init_identity() { # install_cloud_init_identity TARGET
   #                          cloud-init-local stage (`cloud-init-local.service`, before network-pre.target). The
   #                          cloud-init's network configuration is disabled because this image configures eth0 through
   #                          ifupdown; it does not disable datasource discovery or user-data. ifupdown's
-  #                          network-online provider is enabled with a bounded wait, and cloud-init-network.service
-  #                          receives its own finite fallback timeout.
+  #                          network-online provider is enabled, and cloud-init-network.service receives its own finite
+  #                          fallback timeout. Local NoCloud steps can run offline; a network-dependent seed step must
+  #                          implement its own readiness and retry contract rather than assuming an IPv4 lease.
   #   growpart/resize_rootfs  the root's size is this installer's and later debian-install-v2's decision. v2 writes its
   #                          own stricter 99-debian-install-v2-root-cap.cfg on a capped root; these two keys agree.
   #   manual_cache_clean     after v2's stage2 runs `cloud-init clean` the cache is gone; a medium still attached is a
@@ -870,17 +905,17 @@ manual_cache_clean: true
 DR_CLOUD_CFG_HEREDOC
   run chmod 644 "$target/$CLOUD_CFG"
   run own_target "$target/$CLOUD_CFG"
-  # network-online.target still gates cloud-config.service; install_network_boot_policy orders
-  # ifupdown-wait-online.service after networking.service and sets a five-second interface-state check. This separate limit also prevents cloud-config.target's
-  # cloud-init-network dependency from holding the seed pipeline open. A failure does not disable cloud-init or skip
-  # local seed data.
+  # network-online.target still gates cloud-config.service. The networking.service cap is 20 seconds; after it
+  # completes, the five-iteration ifupdown provider poll and the 12-second cloud-init-network.service start timer can
+  # overlap. The nominal foreground boot budget on these paths is about 20 + max(5,12) = 32 seconds, before other boot
+  # work. After= waits for completion, not success. The cloud-init-network timer starts only when that unit starts and
+  # can interrupt seed processing if it expires; it does not administratively disable cloud-init.
   printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' \
     | write_file "$target/$CLOUD_INIT_NETWORK_DROPIN"
   run chmod 644 "$target/$CLOUD_INIT_NETWORK_DROPIN"
   run own_target "$target/$CLOUD_INIT_NETWORK_DROPIN"
-  # The no-seed line is one sentence from one place: cloud-init's own journal lines differ per version and are not a
-  # console contract, a one-shot unit is. It reports three DIFFERENT states, because "no stick" and "still searching"
-  # must be distinguishable in that single line.
+  # This one-shot reports the datasource decision after cloud-init-local publishes it. A seedless boot may not run that
+  # producer at all; the report still starts and emits a truthful "no result published" line rather than staying silent.
   write_file "$target/$CLOUD_REPORT_SCRIPT" <<'DR_CLOUD_REPORT_HEREDOC'
 #!/bin/sh
 # dr-cloud-init-seed-report: print ONE line saying what cloud-init did with this boot's seed, or that it found none.
@@ -890,11 +925,12 @@ DR_CLOUD_CFG_HEREDOC
 # that here instead of waiting at a bare prompt, and a slow boot must not read as a missing stick. Three states:
 #   * cloud-id names a datasource: it was used, and the seed's own output is the interesting one;
 #   * cloud-id says none (or is empty): cloud-init searched and found no seed;
-#   * no result file at all: cloud-init has recorded nothing yet (still running, or did not start). That case must NOT
-#     read as "no seed found", and it exits 0 too, because a report must never fail a boot.
+#   * no result file at all: cloud-init-local did not publish a datasource decision. This can happen when the
+#     seedless-boot generator omits that producer; it is not reported as a successful datasource search.
 #
-# This report is wanted by multi-user.target and deliberately has no cloud-final dependency: cloud-final runs after
-# multi-user.target, so depending on it here creates an ordering cycle and can suppress the console line.
+# The report is ordered after cloud-init-local.service, the stage that publishes cloud-id, and is wanted by
+# multi-user.target. It has no cloud-final dependency: cloud-final runs after multi-user.target and may contain a long
+# runcmd, so ordering on it would hold the prompt back and create a cycle.
 #
 # Offline test hook: DR_CLOUD_INIT_ROOT prefixes every path this script reads (the shape the first-boot generator's
 # DR_FIRSTBOOT_ROOT has), so a test runs it against a temporary tree. Unset (every installed system) means the running
@@ -915,7 +951,7 @@ if [ -f "$CLOUD_ID" ]; then
   exit 0
 fi
 
-echo "dr-cloud-init: cloud-init recorded no datasource (still searching, still running, or did not start), so a seed attached now is not seen by this boot: 'cloud-init status --long' follows it"
+echo "dr-cloud-init: cloud-init-local did not publish a datasource decision for this boot; no seed result is available, check 'cloud-init status --long'"
 exit 0
 DR_CLOUD_REPORT_HEREDOC
   run chmod 755 "$target/$CLOUD_REPORT_SCRIPT" \
@@ -924,6 +960,7 @@ DR_CLOUD_REPORT_HEREDOC
   printf '%s\n' \
     '[Unit]' \
     'Description=debian-rollback: report in one console line what cloud-init did with this boot' \
+    'After=cloud-init-local.service' \
     '' \
     '[Service]' \
     'Type=oneshot' \
