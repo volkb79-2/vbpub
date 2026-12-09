@@ -27,11 +27,14 @@ _LOADER.exec_module(mdt_tmux)
 class FakeTmux:
     """Answers tmux's own -F queries, and records every other invocation."""
 
-    def __init__(self, sessions=(), panes=(), clients=(), listening=True):
+    def __init__(self, sessions=(), panes=(), clients=(), listening=True,
+                 windows=None, fail_kill=False):
         self.sessions = list(sessions)
         self.panes = list(panes)
         self.clients = list(clients)
         self.listening = listening
+        self.windows = dict(windows or {})
+        self.fail_kill = fail_kill
         self.calls: list[list[str]] = []
 
     def __call__(self, args):
@@ -45,6 +48,9 @@ class FakeTmux:
             return _Result(0, _lines(self.panes), "")
         if cmd == "list-clients":
             return _Result(0, _lines(self.clients), "")
+        if cmd == "list-windows" and "-t" in args:
+            target = args[args.index("-t") + 1]
+            return _Result(0, _lines(self.windows.get(target, ())), "")
         if cmd == "switch-client" and "-t" in args:
             target = args[args.index("-t") + 1]
             self.sessions = [(sid, name, created, activity,
@@ -52,6 +58,8 @@ class FakeTmux:
                              for sid, name, created, activity, _a, windows, path in self.sessions]
             return _Result(0, "", "")
         if cmd == "kill-session" and "-t" in args:
+            if self.fail_kill:
+                return _Result(1, "", "session could not be ended")
             target = args[args.index("-t") + 1]
             self.sessions = [s for s in self.sessions if s[0] != target]
             return _Result(0, "", "")
@@ -72,8 +80,8 @@ SESSION = ("$1", "vscode-20261204T101010Z-777", 1700000000, 1700000100, 0, 1, "/
 @pytest.fixture()
 def fake(monkeypatch):
     def _make(sessions=(SESSION,), panes=(), clients=(), listening=True,
-              procs=None, history=None, keep=()):
-        tm = FakeTmux(sessions, panes, clients, listening)
+              procs=None, history=None, keep=(), windows=None, fail_kill=False):
+        tm = FakeTmux(sessions, panes, clients, listening, windows, fail_kill)
         monkeypatch.setattr(mdt_tmux, "tmux_run", tm)
         monkeypatch.setattr(mdt_tmux, "snapshot", lambda: dict(procs or {}))
         monkeypatch.setattr(mdt_tmux, "read_history", lambda: dict(history or {}))
@@ -227,6 +235,18 @@ def test_clean_keeps_a_session_a_keep_entry_names(fake):
     assert ["kill-session", "-t", "$1"] not in tm.calls
 
 
+def test_clean_reports_a_failed_session_end(fake, monkeypatch, capsys):
+    tm = fake(panes=[PANE_SHELL], fail_kill=True)
+    monkeypatch.setattr(mdt_tmux, "caller_session_id", lambda: None)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
+
+    assert mdt_tmux.main(["clean"]) == 1
+    assert ["kill-session", "-t", "$1"] in tm.calls
+    error = capsys.readouterr().err
+    assert "failed" in error
+    assert "session could not be ended" in error
+
+
 def test_caller_session_id_matches_by_address_suffix(fake, monkeypatch):
     fake(clients=[("/dev/pts/38", "vscode-20261204T101010Z-777")])
     monkeypatch.setenv("TMUX", "/tmp/tmux-100/default,1,38")
@@ -243,6 +263,13 @@ def test_a_missing_server_is_reported_not_crash(fake, capsys):
     fake(listening=False)
     assert mdt_tmux.main(["list"]) == 0
     assert "no tmux server" in capsys.readouterr().out
+
+
+def test_json_list_returns_an_empty_array_when_no_server_exists(fake, capsys):
+    fake(listening=False)
+
+    assert mdt_tmux.main(["list", "--json"]) == 0
+    assert capsys.readouterr().out.strip() == "[]"
 
 
 def test_the_hook_helper_quotes_its_path_in_the_hook_command():
@@ -382,6 +409,66 @@ def test_a_missing_tmux_binary_is_a_clear_error_not_a_crash(capsys, monkeypatch)
 def test_list_asks_for_one_output_format(fake, capsys):
     assert mdt_tmux.main(["list", "--json", "--all"]) == 2
     assert "--json and --all" in capsys.readouterr().err
+
+
+def _gather_sessions(source_attached=0):
+    return [
+        ("$1", "vscode-20261204T101010Z-777", 1700000000, 0, 0, 1, "/workspaces/x"),
+        ("$2", "vscode-20261204T101011Z-778", 1700000001, 0, source_attached, 1, "/workspaces/x"),
+    ]
+
+
+def _gather_panes():
+    return [PANE_SHELL,
+            ("$2", 1, 1, "%2", 7001, "zsh", "/workspaces/x", 1, "x:~/x", 0)]
+
+
+def _gather_windows():
+    return {"$1": [("@1", 1)], "$2": [("@2", 2)]}
+
+
+def test_gather_dry_run_previews_windows_without_moving_them(fake, monkeypatch, capsys):
+    tm = fake(sessions=_gather_sessions(), panes=_gather_panes(), windows=_gather_windows())
+    monkeypatch.setattr(mdt_tmux, "inside_a_session", lambda: (True, "$1"))
+
+    assert mdt_tmux.main(["gather", "$1", "--dry-run"]) == 0
+
+    out = capsys.readouterr().out
+    assert "Destination: $1" in out
+    assert "1 window moved" in out
+    assert "dry run" in out
+    assert not any(call[0] in {"move-window", "link-window"} for call in tm.calls)
+
+
+def test_gather_skips_attached_sources_by_default(fake, monkeypatch, capsys):
+    tm = fake(sessions=_gather_sessions(source_attached=1), panes=_gather_panes(),
+              windows=_gather_windows())
+    monkeypatch.setattr(mdt_tmux, "inside_a_session", lambda: (True, "$1"))
+
+    assert mdt_tmux.main(["gather", "$1", "--dry-run"]) == 0
+
+    out = capsys.readouterr().out
+    assert "attached; pass --include-attached to opt in" in out
+    assert not any(call[0] in {"move-window", "link-window"} for call in tm.calls)
+
+
+def test_gather_moves_confirmed_detached_windows_to_destination(fake, monkeypatch):
+    tm = fake(sessions=_gather_sessions(), panes=_gather_panes(), windows=_gather_windows())
+    monkeypatch.setattr(mdt_tmux, "inside_a_session", lambda: (True, "$1"))
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
+
+    assert mdt_tmux.main(["gather", "$1"]) == 0
+    assert ["move-window", "-d", "-s", "$2:@2", "-t", "$1:"] in tm.calls
+
+
+def test_gather_includes_attached_sources_only_when_requested(fake, monkeypatch):
+    tm = fake(sessions=_gather_sessions(source_attached=1), panes=_gather_panes(),
+              windows=_gather_windows())
+    monkeypatch.setattr(mdt_tmux, "inside_a_session", lambda: (True, "$1"))
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
+
+    assert mdt_tmux.main(["gather", "$1", "--include-attached"]) == 0
+    assert ["move-window", "-d", "-s", "$2:@2", "-t", "$1:"] in tm.calls
 
 
 def test_go_names_its_candidates_by_name_and_time(fake):
