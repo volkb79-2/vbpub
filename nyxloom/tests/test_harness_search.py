@@ -23,7 +23,11 @@ def home(tmp_path, monkeypatch):
     path = tmp_path / "home"
     path.mkdir()
     monkeypatch.setenv("HOME", str(path))
-    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_DB", "XDG_DATA_HOME"):
+    for name in (
+        "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID",
+        "CODEX_HOME", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "OPENCODE_DB",
+        "XDG_DATA_HOME",
+    ):
         monkeypatch.delenv(name, raising=False)
     return path
 
@@ -904,13 +908,41 @@ def test_streaming_record_filter_skips_exact_misses_and_keeps_unicode_matches(tm
 def test_streaming_record_filter_counts_repeated_query_words_in_a_candidate_record(tmp_path):
     path = tmp_path / "candidate.jsonl"
     path.write_text('{"content":"qcow qcow qcow2"}\n', encoding="utf-8")
-    assert search._filtered_jsonl_counts(path, ("qcow",), "prefix") == Counter(qcow=3)
+    assert search._filtered_jsonl_counts(path, ("qcow",), "prefix") == Counter(qcow=1)
+
+
+def test_search_counting_excludes_invocation_and_its_tool_result_at_record_level(tmp_path):
+    path = _write_jsonl(
+        tmp_path / "self-search.jsonl",
+        {"type": "user", "message": {"content": "debian rollback discussed"}},
+        {
+            "type": "assistant",
+            "message": {"content": [{
+                "type": "tool_use",
+                "id": "search-call",
+                "name": "Bash",
+                "input": {"command": "nyxloom-harness search debian rollback --client claude"},
+            }]},
+        },
+        {
+            "type": "user",
+            "message": {"content": [{
+                "type": "tool_result",
+                "tool_use_id": "search-call",
+                "content": "debian rollback matching session output",
+            }]},
+        },
+    )
+
+    assert search._filtered_jsonl_counts(
+        path, ("debian", "rollback"), "exact",
+    ) == Counter(debian=1, rollback=1)
 
 
 def test_streaming_record_filter_keeps_unsaturated_terms_after_one_term_caps(
     tmp_path, monkeypatch,
 ):
-    monkeypatch.setattr(search, "_TERM_FREQUENCY_CAP", 3)
+    monkeypatch.setattr(search, "_RECORD_FREQUENCY_CAP", 3)
     path = tmp_path / "saturated-term.jsonl"
     path.write_text(
         ''.join('{"content":"qcow"}\n' for _ in range(8))
@@ -976,7 +1008,7 @@ def test_ripgrep_candidate_stream_parses_records_and_preserves_exact_path(
         (path,), ("qcow",), "prefix", client="codex",
     )
 
-    assert result == {str(path): Counter(qcow=2)}
+    assert result == {str(path): Counter(qcow=1)}
     assert "--null" in calls[0][0]
     assert calls[0][0][-1] == str(path)
 
@@ -1010,7 +1042,7 @@ def test_fast_ripgrep_counts_only_returned_tokens_and_caps_each_term(
 
     monkeypatch.setattr(search.shutil, "which", lambda _name: "/usr/bin/rg")
     monkeypatch.setattr(search.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(search, "_TERM_FREQUENCY_CAP", 2)
+    monkeypatch.setattr(search, "_RECORD_FREQUENCY_CAP", 2)
     monkeypatch.setattr(
         search.json, "loads", lambda *_args, **_kwargs: pytest.fail("fast mode parsed source JSON"),
     )
@@ -1019,7 +1051,7 @@ def test_fast_ripgrep_counts_only_returned_tokens_and_caps_each_term(
         (path,), ("qcow", "qc", "cloud"), "prefix", client="codex",
     )
     assert prefix == {str(path): Counter(qcow=2, qc=2, cloud=1)}
-    assert "--only-matching" in calls[0]
+    assert "--only-matching" not in calls[0]
     assert "--json" not in calls[0]
     assert calls[0][-1] == str(path)
 
@@ -1078,8 +1110,8 @@ def test_fast_ripgrep_reports_many_matches_and_refuses_bad_exit_status(
         (path,), ("qcow",), "exact", client="codex",
         progress=lambda message, current, total: progress.append((message, current, total)),
     )
-    assert result == {str(path): Counter(qcow=64)}
-    assert any("4,096 tokens" in message for message, _, _ in progress)
+    assert result == {str(path): Counter(qcow=search._RECORD_FREQUENCY_CAP)}
+    assert any("4,096 records" in message for message, _, _ in progress)
 
     def fail_exit(_args, **kwargs):
         kwargs["stderr"].write(b"forced rg failure")
@@ -1175,7 +1207,7 @@ def test_ripgrep_candidate_stream_uses_bounded_process_workers(
     monkeypatch.setattr(search, "_RIPGREP_BATCH_RECORD_LIMIT", 2)
     monkeypatch.setattr(search, "_RIPGREP_MAX_PENDING_PER_WORKER", 1)
     monkeypatch.setattr(search, "_search_process_worker_count", lambda: 2)
-    monkeypatch.setattr(search, "_TERM_FREQUENCY_CAP", 3)
+    monkeypatch.setattr(search, "_RECORD_FREQUENCY_CAP", 3)
 
     result = search._ripgrep_jsonl_counts(
         (path,), ("qcow", "cloud"), "exact", client="codex",
@@ -1368,7 +1400,7 @@ def test_documents_uses_ripgrep_counts_for_supported_transcripts(tmp_path, monke
 
     def counts(paths, terms, term_match, **kwargs):
         calls.append((paths, terms, term_match, kwargs))
-        return {str(path): Counter(cli=2)}
+        return {str(path): Counter(cli=1)}
 
     monkeypatch.setattr(search, "_ripgrep_jsonl_counts", counts)
     monkeypatch.setattr(
@@ -1380,7 +1412,7 @@ def test_documents_uses_ripgrep_counts_for_supported_transcripts(tmp_path, monke
     assert len(calls) == 1
     assert calls[0][0] == (path,)
     assert documents == [
-        search._Document("codex", "session", str(path), "2026-01-01", Counter(cli=2)),
+        search._Document("codex", "session", str(path), "2026-01-01", Counter(cli=1)),
     ]
 
 
@@ -1436,7 +1468,7 @@ def test_opencode_targeted_counts_cap_two_terms_and_omit_empty_sessions(
             ("m3", "metadata-only", json.dumps({"timestamp": "qcow"})),
         ),
     )
-    monkeypatch.setattr(search, "_TERM_FREQUENCY_CAP", 1)
+    monkeypatch.setattr(search, "_RECORD_FREQUENCY_CAP", 1)
 
     assert search._opencode_term_counts(
         database, ("qcow", "cloud"),
@@ -1530,9 +1562,10 @@ def test_search_best_and_date_orders_use_match_count_relevance_and_activity(monk
         seen.append(client)
         return documents[client]
 
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
     monkeypatch.setattr(search, "_documents", get_documents)
     best = search.search_sessions("CLI gate backlog cli", sort_by="best")
-    assert [row.session_id for row in best] == ["two-terms", "many-repeats", "rare-term"]
+    assert [row.session_id for row in best] == ["two-terms", "rare-term", "many-repeats"]
     assert best[0].matched_terms == ("cli", "gate")
     assert len({row.session_id for row in best}) == 3
     assert seen == ["codex", "claude", "opencode"]
@@ -1577,9 +1610,178 @@ def test_search_client_filter_and_no_matches(monkeypatch):
             return [search._Document("codex", "session", "source", None, Counter(unrelated=1))]
         return []
 
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
     monkeypatch.setattr(search, "_documents", documents)
     assert search.search_sessions("needle", client="codex") == []
     assert calls == ["codex"]
+
+
+def test_search_default_clients_returns_partial_hits_when_one_store_fails(monkeypatch):
+    def probe(client, **_kwargs):
+        if client == "claude":
+            raise search.SearchError("Claude store is unreadable")
+        return (client == "codex", ())
+
+    monkeypatch.setattr(search, "_probe_store", probe)
+    monkeypatch.setattr(
+        search,
+        "_documents",
+        lambda client, *_args, **_kwargs: (
+            [search._Document("codex", "hit", "codex.jsonl", None, Counter(needle=1))]
+            if client == "codex"
+            else []
+        ),
+    )
+
+    results = search.search_sessions("needle")
+
+    assert [row.session_id for row in results] == ["hit"]
+    assert results.searched_clients == ("codex",)
+    assert [(item.client, item.reason) for item in results.skipped] == [
+        ("claude", "Claude store is unreadable"),
+    ]
+
+
+def test_search_explicit_broken_store_remains_strict(monkeypatch):
+    monkeypatch.setattr(
+        search, "_probe_store",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(search.SearchError("broken")),
+    )
+
+    with pytest.raises(search.SearchError, match="broken"):
+        search.search_sessions("needle", client="claude")
+
+
+def test_search_excludes_explicit_current_session_unless_requested(monkeypatch):
+    documents = [
+        search._Document("codex", "current", "current.jsonl", None, Counter(needle=1)),
+        search._Document("codex", "other", "other.jsonl", None, Counter(needle=1)),
+    ]
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CODEX_SESSION_ID", "current")
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
+    monkeypatch.setattr(search, "_documents", lambda *_args, **_kwargs: documents)
+
+    default = search.search_sessions("needle", client="codex")
+    included = search.search_sessions("needle", client="codex", include_current=True)
+
+    assert [row.session_id for row in default] == ["other"]
+    assert {row.session_id for row in included} == {"current", "other"}
+
+
+def test_search_heuristic_excludes_newest_recent_transcript_with_this_invocation(
+    monkeypatch,
+):
+    documents = [
+        search._Document(
+            "claude", "older-invocation", "older.jsonl", None,
+            Counter(needle=1), current_search_invocation=True, modified_epoch=950,
+        ),
+        search._Document(
+            "claude", "current", "current.jsonl", None,
+            Counter(needle=1), current_search_invocation=True, modified_epoch=990,
+        ),
+        search._Document(
+            "claude", "old-session", "old.jsonl", None,
+            Counter(needle=1), current_search_invocation=False, modified_epoch=900,
+        ),
+    ]
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(search.time, "time", lambda: 1_000)
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
+    monkeypatch.setattr(search, "_documents", lambda *_args, **_kwargs: documents)
+
+    results = search.search_sessions("needle", client="claude")
+
+    assert {row.session_id for row in results} == {"older-invocation", "old-session"}
+
+
+def test_search_best_order_uses_score_then_match_count_then_recency(monkeypatch):
+    documents = [
+        search._Document("codex", "both-old", "both", "2025-01-01", Counter(one=1, two=1)),
+        search._Document("codex", "single-recent", "single", "2027-01-01", Counter(one=1)),
+        search._Document("codex", "single-newest", "newest", "2028-01-01", Counter(one=1)),
+    ]
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
+    monkeypatch.setattr(search, "_documents", lambda *_args, **_kwargs: documents)
+    monkeypatch.setattr(search.math, "log", lambda *_args: 0.0)
+
+    results = search.search_sessions("one two", client="codex")
+
+    assert [row.session_id for row in results] == [
+        "both-old", "single-newest", "single-recent",
+    ]
+    assert {row.score for row in results} == {0.0}
+
+
+def test_search_bm25_ranks_discussion_turns_above_a_newer_pasted_log(tmp_path, monkeypatch):
+    root = tmp_path / "claude-projects"
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    discussion_records = [
+        {
+            "type": "user",
+            "sessionId": "discussion",
+            "parentUuid": None,
+            "timestamp": f"2026-01-01T00:{index:02d}:00Z",
+            "message": {"content": "debian rollback"},
+        }
+        for index in range(10)
+    ]
+    discussion_records.extend(
+        {
+            "type": "assistant",
+            "timestamp": f"2026-01-01T01:{index:02d}:00Z",
+            "message": {"content": "ordinary maintenance note"},
+        }
+        for index in range(15)
+    )
+    pasted_records = [{
+        "type": "user",
+        "sessionId": "pasted-log",
+        "parentUuid": None,
+        "timestamp": "2026-02-01T00:00:00Z",
+        "message": {"content": "debian rollback " * 500},
+    }]
+    pasted_records.extend(
+        {
+            "type": "assistant",
+            "timestamp": f"2026-02-01T01:{index:02d}:00Z",
+            "message": {"content": "ordinary maintenance note"},
+        }
+        for index in range(14)
+    )
+    _write_jsonl(root / "discussion.jsonl", *discussion_records)
+    _write_jsonl(root / "pasted-log.jsonl", *pasted_records)
+
+    documents = search._documents(
+        "claude", ("debian", "rollback"), source_roots=(root,),
+    )
+    by_id = {document.session_id: document for document in documents}
+    assert by_id["discussion"].term_counts == Counter(debian=10, rollback=10)
+    assert by_id["pasted-log"].term_counts == Counter(debian=1, rollback=1)
+    assert by_id["discussion"].record_count == 25
+    assert by_id["pasted-log"].record_count == 15
+
+    results = search.search_sessions(
+        "debian rollback", client="claude", word_match="all", source_roots=(root,),
+    )
+    assert [row.session_id for row in results] == ["discussion", "pasted-log"]
+    assert results[0].score > results[1].score
+
+
+def test_ripgrep_record_count_counts_complete_lines(tmp_path):
+    path = tmp_path / "records.jsonl"
+    path.write_bytes(b'{"a":1}\n{"b":2}\n{"c":3}')
+    empty = tmp_path / "empty.jsonl"
+    empty.touch()
+
+    assert search._ripgrep_record_counts((path, empty), client="codex") == {
+        str(path): 3,
+        str(empty): 0,
+    }
 
 
 def test_search_any_all_and_prefix_modes(monkeypatch):
@@ -1587,6 +1789,7 @@ def test_search_any_all_and_prefix_modes(monkeypatch):
         search._Document("codex", "prefix-only", "a", None, Counter(qcow=1)),
         search._Document("codex", "both", "b", None, Counter(debian=1, qcow=2)),
     ]
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
     monkeypatch.setattr(search, "_documents", lambda *_args, **_kwargs: docs)
     assert {row.session_id for row in search.search_sessions("debian qcow", client="codex")} == {
         "both", "prefix-only",
@@ -1671,7 +1874,7 @@ def test_search_rejects_source_roots_incompatible_with_selected_client(tmp_path)
             [search.SearchResult("codex", "session-123", "/store/session.jsonl", "2026-01-02", ("cli", "gate"), 1.25)],
             "session-123",
         ),
-        ([], "No matching sessions."),
+        ([], "0 sessions matched"),
     ],
 )
 def test_search_cli_routes_query_options_and_prints_only_result_metadata(
@@ -1682,7 +1885,7 @@ def test_search_cli_routes_query_options_and_prints_only_result_metadata(
     def fake_search(query, **kwargs):
         calls.append((query, kwargs))
         kwargs["progress"]("Fixture progress", 1, 1)
-        return results
+        return search.SearchResults(results, searched_clients=("claude",))
 
     monkeypatch.setattr(search, "search_sessions", fake_search)
     status = harness_cli().run(
@@ -1690,7 +1893,7 @@ def test_search_cli_routes_query_options_and_prints_only_result_metadata(
             "search", "cli-extended", "gate", "backlog",
             "--sort-by", "date", "--client", "codex", "--client", "claude",
             "--word-match", "all", "--term-match", "prefix",
-            "--fast",
+            "--fast", "--include-current",
             "--source-root", str(tmp_path),
         ],
         interactive_extra="nyxloom[interactive]",
@@ -1704,10 +1907,13 @@ def test_search_cli_routes_query_options_and_prints_only_result_metadata(
     assert calls[0][1]["word_match"] == "all"
     assert calls[0][1]["term_match"] == "prefix"
     assert calls[0][1]["fast"] is True
+    assert calls[0][1]["include_current"] is True
     assert calls[0][1]["source_roots"] == [str(tmp_path)]
     assert callable(calls[0][1]["progress"])
     assert "Fixture progress (1/1)" in captured.err
     assert expected_text in output
+    assert "subagent rows hidden" in output
+    assert "searched stores: claude" in output
     if results:
         assert "FILE MTIME (UTC)" in output
     assert "confidential transcript body" not in output
@@ -1737,9 +1943,60 @@ def test_cmd_search_without_a_progress_renderer_keeps_search_options(
         {
             "client": ["codex"], "sort_by": "best", "source_roots": [str(tmp_path)],
             "word_match": "all", "term_match": "prefix", "fast": False,
+            "include_current": False,
         },
     )]
     assert "id" in capsys.readouterr().out
+
+
+def test_cmd_search_partial_exit_keeps_hits_and_reports_skipped_store(
+    monkeypatch, capsys,
+):
+    from nyxloom.cli import cmd_search
+
+    result = search.SearchResults(
+        [search.SearchResult("codex", "hit-id", "/store/session.jsonl", None, ("needle",), 1.0)],
+        skipped=(search.SkippedStore("claude", "permission denied"),),
+        searched_clients=("codex",),
+    )
+    monkeypatch.setattr(search, "search_sessions", lambda *_args, **_kwargs: result)
+    args = SimpleNamespace(
+        words=["needle"], client=None, sort_by="best", source_root=None,
+        word_match="any", term_match="exact", fast=False, include_current=False,
+        runtime=None,
+    )
+
+    assert cmd_search(args) == search.SEARCH_PARTIAL_EXIT
+    output = capsys.readouterr()
+    assert "hit-id" in output.out
+    assert "1 sessions matched" in output.out
+    assert "searched stores: codex" in output.out
+    assert "skipped stores: claude" in output.out
+    assert "skipped claude: permission denied" in output.err
+
+
+def test_cmd_search_fails_when_no_store_was_searchable(monkeypatch, capsys):
+    from nyxloom.cli import cmd_search
+
+    results = search.SearchResults(
+        skipped=(
+            search.SkippedStore("claude", "permission denied"),
+            search.SkippedStore("codex", "store missing"),
+        ),
+    )
+    monkeypatch.setattr(search, "search_sessions", lambda *_args, **_kwargs: results)
+    args = SimpleNamespace(
+        words=["needle"], client=None, sort_by="best", source_root=None,
+        word_match="any", term_match="exact", fast=False, include_current=False,
+        runtime=None,
+    )
+
+    assert cmd_search(args) == 1
+    output = capsys.readouterr()
+    assert "0 sessions matched" in output.out
+    assert "searched stores: none" in output.out
+    assert "skipped stores: claude, codex" in output.out
+    assert "no session stores could be searched" in output.err
 
 
 def test_cmd_search_finishes_progress_inside_its_context(monkeypatch):
@@ -2035,7 +2292,7 @@ def test_filtered_jsonl_handles_empty_invalid_incomplete_and_large_progress_file
     progress.clear()
     assert search._filtered_jsonl_counts(
         path, ("qcow",), "exact", progress=lambda *event: progress.append(event),
-    ) == Counter(qcow=search._TERM_FREQUENCY_CAP)
+    ) == Counter(qcow=search._RECORD_FREQUENCY_CAP)
     assert any("candidate records" in event[0] for event in progress)
 
     monkeypatch.setattr(search, "_PROGRESS_FILE_THRESHOLD", 8)
@@ -2149,7 +2406,7 @@ def test_ripgrep_candidate_stream_skips_nonmatching_and_bad_records_and_reports_
         progress=lambda *event: progress.append(event),
     )
     assert result == {
-        str(path): Counter(qcow=search._TERM_FREQUENCY_CAP),
+        str(path): Counter(qcow=search._RECORD_FREQUENCY_CAP),
     }
     assert any("candidate records" in event[0] for event in progress)
 

@@ -472,6 +472,18 @@ def test_duplicate_candidate_paths_are_deduplicated(home, monkeypatch):
     assert resolve_session_ref(_UUID, Path("/workspaces/vbpub")).path == candidate
 
 
+def test_claude_lookup_ignores_dangling_session_and_subagent_aliases(home):
+    expected = _claude_session(home, "-workspaces-vbpub", _UUID)
+    project = home / ".claude" / "projects" / "-workspaces-stale"
+    project.mkdir(parents=True)
+    (project / f"{_UUID}.jsonl").symlink_to(project / "removed-session.jsonl")
+    stale_subagent = project / "parent" / "subagents" / f"agent-{_UUID}.jsonl"
+    stale_subagent.parent.mkdir(parents=True)
+    stale_subagent.symlink_to(stale_subagent.parent / "removed-agent.jsonl")
+
+    assert resolve_session_ref(_UUID, Path("/workspaces/vbpub")).path == expected
+
+
 def test_scan_directory_distinguishes_missing_non_directory_and_scan_errors(tmp_path, monkeypatch):
     with pytest.raises(LocateError, match="could not inspect"):
         locate._scan_directory(tmp_path / "missing")
@@ -515,19 +527,38 @@ def test_entry_mode_reports_metadata_failure(tmp_path):
         locate._entry_mode(tmp_path / "missing")
 
 
+def test_optional_entry_mode_skips_missing_targets_but_reports_permission_errors(
+    tmp_path, monkeypatch,
+):
+    missing = tmp_path / "missing.jsonl"
+    assert locate._entry_mode_if_present(missing) is None
+    denied = tmp_path / "denied.jsonl"
+    denied.touch()
+    original_stat = Path.stat
+
+    def fail_stat(path, *args, **kwargs):
+        if path == denied:
+            raise PermissionError("metadata denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(locate.Path, "stat", fail_stat)
+    with pytest.raises(LocateError, match="could not inspect.*PermissionError"):
+        locate._entry_mode_if_present(denied)
+
+
 def test_claude_match_scan_ignores_a_non_directory_non_file_entry(tmp_path, monkeypatch):
     project = tmp_path / "project"
     project.mkdir()
     odd = project / f"{_UUID}.jsonl"
     odd.write_text("not a session", encoding="utf-8")
-    original_entry_mode = locate._entry_mode
+    original_entry_mode = locate._entry_mode_if_present
 
     def fake_entry_mode(path):
         if path == odd:
             return stat.S_IFIFO
         return original_entry_mode(path)
 
-    monkeypatch.setattr(locate, "_entry_mode", fake_entry_mode)
+    monkeypatch.setattr(locate, "_entry_mode_if_present", fake_entry_mode)
     assert locate._claude_matches_in(project, _UUID) == []
 
 
@@ -539,14 +570,14 @@ def test_claude_match_scan_ignores_a_non_directory_non_file_nested_entry(
     nested.mkdir(parents=True)
     odd = nested / "socket-like"
     odd.write_text("not a session", encoding="utf-8")
-    original_entry_mode = locate._entry_mode
+    original_entry_mode = locate._entry_mode_if_present
 
     def fake_entry_mode(path):
         if path == odd:
             return stat.S_IFIFO
         return original_entry_mode(path)
 
-    monkeypatch.setattr(locate, "_entry_mode", fake_entry_mode)
+    monkeypatch.setattr(locate, "_entry_mode_if_present", fake_entry_mode)
     assert locate._claude_matches_in(project, _AGENT_ID) == []
 
 
@@ -1005,4 +1036,3 @@ def test_a_pi_store_symlink_cycle_neither_recurses_forever_nor_double_reports(ho
     # so it is reported once and the walk terminates.
     assert len(matches) == 1
     assert matches[0].stat().st_ino == real.stat().st_ino
-
