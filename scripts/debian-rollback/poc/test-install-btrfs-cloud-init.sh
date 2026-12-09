@@ -122,12 +122,11 @@ printf '%s\n' 'timeout 15;' 'retry 15;' >"$WORK/want-dhclient"
 ok_case
 cmp -s "$WORK/want-dhclient" "$WORK/got-dhclient" \
   || bad "/etc/dhcp/dhclient.conf does not set only the 15-second ISC DHCP acquisition timeout and retry"
-ok_case
-grep -Fqx 'send host-name = gethostname();' "$DHCLIENT_CFG_PATH" \
-  && grep -Fq 'rfc3442-classless-static-routes' "$DHCLIENT_CFG_PATH" \
-  && grep -Fq 'domain-name-servers' "$DHCLIENT_CFG_PATH" \
-  || bad "/etc/dhcp/dhclient.conf lost packaged hostname, classless-route, or DNS directives"
-ok_case
+for directive in 'send host-name = gethostname();' 'rfc3442-classless-static-routes' 'domain-name-servers'; do
+  ok_case
+  grep -Fq -- "$directive" "$DHCLIENT_CFG_PATH" \
+    || bad "/etc/dhcp/dhclient.conf lost packaged directive '$directive'"
+done
 [ "$(grep -Fc '# BEGIN install-btrfs.sh dhclient timers' "$DHCLIENT_CFG_PATH")" = 1 ] \
   || bad "/etc/dhcp/dhclient.conf does not carry exactly one managed timer block"
 for path in etc/network/interfaces.d/eth0 etc/dhcp/dhclient.conf etc/default/networking \
