@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn served_at_lists_the_p5b_verbs_events_and_spans_where_known() {
-        let block = [
+        let served = [
             "hello",
             "status",
             "current",
@@ -288,16 +288,12 @@ mod tests {
             "unsubscribe",
             "snapshot_at",
             "series_batch",
+            "events",
+            "spans",
             "procs",
         ];
-        assert_eq!(
-            served_at(Level::Observe),
-            [block.as_slice(), &["events", "spans"]].concat()
-        );
-        assert_eq!(
-            served_at(Level::Operator),
-            [block.as_slice(), &["events", "spans"]].concat()
-        );
+        assert_eq!(served_at(Level::Observe), served);
+        assert_eq!(served_at(Level::Operator), served);
         assert_eq!(served_at(Level::Observer), ["hello", "annotate"]);
         assert_eq!(served_at(Level::Control), ["hello", "status"]);
     }
