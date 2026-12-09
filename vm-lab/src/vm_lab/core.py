@@ -293,6 +293,7 @@ MAX_MEMORY_PSI_FULL_AVG10 = 1.0
 MAX_EXTRA_DISKS = 8
 INSPECTOR_CGROUP_MOUNT = "/sys/fs/cgroup"
 INSPECTOR_DBUS_MOUNT = "/run/dbus/system_bus_socket"
+INSPECTOR_LABEL = "io.vbpub.hostctx"
 HOST_CGROUP_ROOT = Path("/sys/fs/cgroup")
 HOST_PROC_ROOT = Path("/proc")
 SYSTEMD_UNREADABLE_UINT64 = 2**64 - 1  # systemd reports an unreadable counter as UINT64_MAX.
@@ -797,11 +798,17 @@ def _read_only_mount_problem(mounts: list[dict[str, Any]], source: str, descript
 
 
 def find_cgroup_inspector() -> str:
-    ids = docker_run(["docker", "ps", "-q", "--no-trunc"]).stdout.splitlines()
+    ids = docker_run(
+        ["docker", "ps", "-q", "--no-trunc", "--filter", f"label={INSPECTOR_LABEL}=1"]
+    ).stdout.splitlines()
     matches: list[str] = []
+    matched_names: list[str] = []
     rejected: list[str] = []
     for container_id in ids:
         inspected = docker_inspect(container_id)
+        labels = inspected.get("Config", {}).get("Labels") or {}
+        if labels.get(INSPECTOR_LABEL) != "1":
+            continue
         mounts = inspected.get("Mounts", [])
         problems = [
             problem
@@ -811,15 +818,28 @@ def find_cgroup_inspector() -> str:
             )
             if problem is not None
         ]
+        name = (inspected.get("Name") or container_id).lstrip("/")
         if not problems:
             matches.append(container_id)
-        elif _has_mount(mounts, INSPECTOR_CGROUP_MOUNT) or _has_mount(mounts, INSPECTOR_DBUS_MOUNT):
-            rejected.append(f"{container_id}: {'; '.join(problems)}")
-    if len(matches) != 1:
-        detail = f" Rejected candidates: {'; '.join(rejected)}." if rejected else ""
+            matched_names.append(name)
+        else:
+            rejected.append(f"{name}: {'; '.join(problems)}")
+    labelled_count = len(matches) + len(rejected)
+    if labelled_count != 1 or rejected:
+        details = []
+        if len(matched_names) > 1:
+            details.append(f" Labelled containers: {', '.join(matched_names)}.")
+        if rejected:
+            details.append(f" Invalid labelled containers: {'; '.join(rejected)}.")
+        detail = "".join(details)
+        remedy = (
+            f" Start exactly one host cgroup inspector with Docker label {INSPECTOR_LABEL}=1."
+            if labelled_count == 0
+            else " Keep exactly one labelled inspector and make its cgroup and system D-Bus mounts read-only."
+        )
         raise RunnerError(
-            "expected one running Docker container with read-only host /sys/fs/cgroup and system D-Bus mounts; "
-            f"found {len(matches)}.{detail} Start the host cgroup inspector before launching a VM."
+            f"expected one running Docker container labelled {INSPECTOR_LABEL}=1 with read-only host "
+            f"/sys/fs/cgroup and system D-Bus mounts; found {labelled_count}.{detail}{remedy}"
         )
     return matches[0]
 
