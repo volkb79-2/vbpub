@@ -684,8 +684,8 @@ no production source behind them yet: no history store, `/proc` reader, cgroup-m
 provenance reader exists (P5c, `HOB-62`), so on a live probe they answer `budget`
 (`{"pool":"rows"}` for `snapshot_at` and `series_batch`, `{"pool":"procs"}` for `procs`), not data.
 `procs` accepts the field `cmdline` only at operator; observe refuses it as `forbidden`.
-`hostobs-operator` is the level that will carry command-line details, and until P5c lands it
-returns the same data as `hostobs-observe`.
+`hostobs-operator` is the level that serves `procs` with `cmdline`; until P5c lands it returns
+the same data as `hostobs-observe`.
 
 **Not available yet:** the control level and sessions; the install CLI. Version 0.1.0 follows after M3, once the release
 packages are in.
