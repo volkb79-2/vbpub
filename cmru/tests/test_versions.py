@@ -413,6 +413,7 @@ def test_versions_config_validates_recorded_state_and_custom_output_paths():
             parse_versions_section({"targets": {"node": target_config}}, "root")
 
     bad_records = (
+        {"resolved_regime": "released"},
         {"resolved_at": "2026-09-24", "age_cutoff": "2026-09-10T00:00:00Z"},
         {"resolved_at": "2026-09-24T00:00:00Z", "age_cutoff": "bad"},
         {
@@ -4135,7 +4136,7 @@ def test_versions_adopt_standalone_writes_and_validates_the_project_config(tmp_p
     assert validated == [config]
     loaded = tomllib.loads(config.read_text(encoding="utf-8"))["versions"]["targets"]["pypi.requests"]
     assert loaded["constraint"] == ">=2.31.0,<3.0.0"
-    assert loaded["resolved"] == {"resolved_regime": "released"}
+    assert "resolved" not in loaded
 
     no_op = versions._versions_adopt(forge, ["demo"], dry_run=False)
     assert any("no new targets derived" in line for line in no_op)

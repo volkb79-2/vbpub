@@ -2269,7 +2269,6 @@ def _versions_adopt(forge: ForgeConfig, projects: list[str], *, dry_run: bool) -
             targets[target_id] = {
                 "mode": "single",
                 "constraint": constraint,
-                "resolved": {"resolved_regime": "released"},
                 family: source,
             }
             added.append(target_id)
