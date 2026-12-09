@@ -586,7 +586,13 @@ impl Conn {
     }
 
     /// Queue one query success REP.
-    pub(crate) fn push_query_rep(&mut self, corr: u32, result: &str, now_ns: u64, hub: &mut SendHub) {
+    pub(crate) fn push_query_rep(
+        &mut self,
+        corr: u32,
+        result: &str,
+        now_ns: u64,
+        hub: &mut SendHub,
+    ) {
         let bytes = self.reply_bytes(corr, result);
         self.push(hub, bytes, now_ns);
     }
@@ -1329,8 +1335,10 @@ impl Conn {
                 }
             },
             Call::Snapshot(args) => {
-                self.pending
-                    .push((dispatch.corr, QueryPending::Snapshot(Box::new(args.clone()))));
+                self.pending.push((
+                    dispatch.corr,
+                    QueryPending::Snapshot(Box::new(args.clone())),
+                ));
                 return;
             }
             Call::Series(args) => {

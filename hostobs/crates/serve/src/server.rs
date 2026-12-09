@@ -80,8 +80,8 @@ use crate::query::{
     SnapshotArgs, TierCatalog, TierChoice,
 };
 use crate::registry::{Delivery, SelectionStreams, StreamLimits};
-use crate::tick::{query_block, BlockBounds};
 use crate::selection::Selection;
+use crate::tick::{query_block, BlockBounds};
 
 /// The levels the probe serves, in the order `status.clients` lists them.
 const SERVED: [Level; 3] = [Level::Observe, Level::Operator, Level::Observer];
@@ -641,7 +641,6 @@ impl<B: Backend + QueryBackend> Server<B> {
         }
     }
 
-
     /// Release every cursor-payload view whose token lifetime ended (no request waits, so this
     /// is the only housekeeping the cursor table needs).
     fn expire_cursors(&mut self, now_ns: u64) {
@@ -699,7 +698,9 @@ impl<B: Backend + QueryBackend> Server<B> {
                     break;
                 }
                 match query {
-                    QueryPending::Snapshot(args) => self.serve_snapshot(&mut conn, corr, *args, now_ns),
+                    QueryPending::Snapshot(args) => {
+                        self.serve_snapshot(&mut conn, corr, *args, now_ns)
+                    }
                     QueryPending::Series(args) => self.serve_series(&mut conn, corr, *args, now_ns),
                     QueryPending::Procs(args) => self.serve_procs(&mut conn, corr, *args, now_ns),
                 }
@@ -900,7 +901,8 @@ impl<B: Backend + QueryBackend> Server<B> {
             (std::sync::Arc::new(view), start, true)
         };
         let max_rows = conn.limits().probe.max_rows;
-        if let Err(error) = query::validate_series_view(&view, &args.request, &self.catalog, max_rows)
+        if let Err(error) =
+            query::validate_series_view(&view, &args.request, &self.catalog, max_rows)
         {
             if owns_active_ref {
                 self.release_view(QueryViewId::Series(view.id));
@@ -974,13 +976,7 @@ impl<B: Backend + QueryBackend> Server<B> {
                 if owns_active_ref {
                     self.release_view(QueryViewId::Series(view.id));
                 }
-                conn.push_query_error(
-                    corr,
-                    Code::Internal,
-                    &Detail::Empty,
-                    now_ns,
-                    &mut self.hub,
-                );
+                conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
                 return;
             };
             if index == 0 && !self.hub.query_room(conn.id(), exact) {
@@ -991,7 +987,10 @@ impl<B: Backend + QueryBackend> Server<B> {
                 conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
                 return;
             }
-            if !self.hub.query_room(conn.id(), occupied.saturating_add(exact)) {
+            if !self
+                .hub
+                .query_room(conn.id(), occupied.saturating_add(exact))
+            {
                 take = index;
                 break;
             }
@@ -1093,7 +1092,10 @@ impl<B: Backend + QueryBackend> Server<B> {
                 self.fail_series(conn, corr, &mut state, QuerySourceError::Internal, now_ns);
                 return;
             }
-            let data = match self.backend.series_read(state.view.id, plan.start, plan.buckets) {
+            let data = match self
+                .backend
+                .series_read(state.view.id, plan.start, plan.buckets)
+            {
                 Ok(data) => data,
                 Err(error) => {
                     self.fail_series(conn, corr, &mut state, error, now_ns);
@@ -1267,15 +1269,25 @@ impl<B: Backend + QueryBackend> Server<B> {
         }
         let mut rows = Vec::new();
         let mut terminal = index >= view.row_count;
-        while index < view.row_count && rows.len() < usize::try_from(args.limit).unwrap_or(usize::MAX)
+        while index < view.row_count
+            && rows.len() < usize::try_from(args.limit).unwrap_or(usize::MAX)
         {
-            let row = match self.backend.procs_read(view.id, index, &args.request.fields) {
+            let row = match self
+                .backend
+                .procs_read(view.id, index, &args.request.fields)
+            {
                 Ok(Some(row)) => row,
                 Ok(None) => {
                     if owns_active_ref {
                         self.release_view(QueryViewId::Procs(view.id));
                     }
-                    conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+                    conn.push_query_error(
+                        corr,
+                        Code::Internal,
+                        &Detail::Empty,
+                        now_ns,
+                        &mut self.hub,
+                    );
                     return;
                 }
                 Err(error) => {
@@ -1316,7 +1328,13 @@ impl<B: Backend + QueryBackend> Server<B> {
                     if owns_active_ref {
                         self.release_view(QueryViewId::Procs(view.id));
                     }
-                    conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+                    conn.push_query_error(
+                        corr,
+                        Code::Internal,
+                        &Detail::Empty,
+                        now_ns,
+                        &mut self.hub,
+                    );
                     return;
                 }
                 rows.pop();

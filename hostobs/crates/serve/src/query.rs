@@ -22,9 +22,9 @@ use hostobs_proto::quality::Quality;
 use crate::backend::{Identity, StatusInfo, TickData};
 use crate::codes::{Code, Detail, Pool};
 use crate::encode::push_string;
+use crate::hub::ConnId;
 use crate::selection::{Sel, Selection};
 use crate::tick;
-use crate::hub::ConnId;
 
 /// Longest canonical cursor token.
 pub const MAX_CURSOR_BYTES: usize = 256;
@@ -2708,9 +2708,9 @@ mod tests {
     };
     use crate::backend::{FixedBackend, Identity, TickData};
     use crate::codes::{Code, Detail, Pool};
+    use crate::hub::ConnId;
     use crate::limits::Level;
     use crate::selection::{Sel, Selection};
-    use crate::hub::ConnId;
 
     const STEP_NS: i64 = 1_000_000_000;
 
