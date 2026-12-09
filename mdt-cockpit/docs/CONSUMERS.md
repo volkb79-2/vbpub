@@ -756,10 +756,12 @@ reconnect cleans up after itself. `mdt-tmux prune --dry-run` prints that set wit
 
 The optional MDT Cockpit Companion restores detached sessions into VS Code
 terminals, provides a session picker, and starts the guarded gather and clean
-flows. It is installed as a remote workspace extension and currently uses a
-local VSIX for trials; there is no Marketplace release yet. See the
-[user guide](../vsc-extension/docs/USER-GUIDE.md),
-[developer and maintainer guide](../vsc-extension/docs/DEVELOPER-GUIDE.md).
+flows. It is installed as a remote workspace extension and is configured as a
+separate CMRU project that publishes a VSIX to GitHub Releases. Its first
+release has not been published yet, and it is not listed in the Marketplace.
+See the
+[user guide](../../mdt-vsc-companion/docs/USER-GUIDE.md),
+[developer and maintainer guide](../../mdt-vsc-companion/docs/DEVELOPER-GUIDE.md).
 Restore remains an explicit command so it can skip sessions whose clients VS
 Code has already restored.
 

@@ -17,10 +17,12 @@ flowchart LR
 Keep `mdt-tmux` as the owner of session classification, keep-list semantics,
 and safeguards. The extension should present choices and start the existing
 CLI; it should not duplicate process inspection or cleanup policy.
+The `mdt-cockpit` project owns the CLI implementation and its Python gate;
+this project's unit tests check the extension against controlled CLI responses.
 
 ## Source map
 
-Paths in the table are relative to `mdt-cockpit/vsc-extension/`; Markdown
+Paths in the table are relative to `mdt-vsc-companion/`; Markdown
 links elsewhere in this guide resolve from this file.
 
 | Path | Responsibility |
@@ -30,7 +32,9 @@ links elsewhere in this guide resolve from this file.
 | `src/sessionActions.ts` | Pure planning for detached restore and CLI arguments. Keep decision logic here when it can be expressed without VS Code APIs. |
 | `test/` | Node built-in tests for JSON parsing, error reporting, restore selection, and command arguments. |
 | `package.json` | Extension metadata, command contributions, configuration, dependency pins, and VSIX packaging command. |
-| `../run-gate.toml` | Registered `vsc-extension` lane that compiles, tests, packages the VSIX, and exercises the `mdt-tmux` Python tests in `tester-unified`. |
+| `run-gate.toml` | Registered `release` lane that compiles and tests this extension in `tester-unified`. |
+| `cmru.toml` | CMRU project contract: derives the release version from `package.json`, gates, packages the VSIX, and publishes it as a GitHub Release asset. |
+| `scripts/resolve-version.cjs` | Supplies CMRU with the extension version read from the package manifest. |
 
 ## Behavioral contracts
 
@@ -61,7 +65,7 @@ links elsewhere in this guide resolve from this file.
 
 The extension's terminal navigation is separate from tmux window navigation.
 Client-side keybindings and tmux bindings are documented in
-[`templates/vscode/README.md`](../../templates/vscode/README.md).
+[`templates/vscode/README.md`](../../mdt-cockpit/templates/vscode/README.md).
 
 ## Modify the extension
 
@@ -79,93 +83,95 @@ API.
 ## Compile, test, and package
 
 Do not compile or run tests in the cockpit devcontainer. The registered
-`vsc-extension` lane is the test environment: `tester-unified` supplies the
-Node/npm toolchain and Python test environment, and the lane produces the
-collected VSIX artifact.
+`release` lane is the test environment: `tester-unified` supplies the Node/npm
+toolchain and Python test environment. CMRU then packages the VSIX in its
+`build` step and publishes it in its `push` step.
 
 The lane requires a committed revision. From the repository root, run the
 project lane through the remote gate, using an approved host and the full
 40-character commit SHA:
 
 ```sh
-scripts/controller/remote-gate.sh <host-alias> mdt-cockpit vsc-extension <full-commit-sha>
+scripts/controller/remote-gate.sh <host-alias> mdt-vsc-companion release <full-commit-sha>
 ```
 
 The lane performs `npm ci --ignore-scripts`, TypeScript compilation, Node
-behavioral tests, VSIX packaging, and the Python `scripts/test_mdt_tmux.py`
-suite. Do not treat compilation or tests in a developer's cockpit shell as a
-gate result. The repository's
-[agent infrastructure facts](../../../docs/AGENT-INFRA-FACTS.md) describe
+behavioral tests, and the Python `mdt-cockpit/scripts/test_mdt_tmux.py` suite.
+Do not treat compilation or tests in a developer's cockpit shell as a gate
+result. The repository's
+[agent infrastructure facts](../../docs/AGENT-INFRA-FACTS.md) describe
 remote-gate invocation and how to read its commit binding and artifact.
 
-The lane collects a base64-encoded artifact named
-`vsc-extension-vsix.log`. From the repository root, decode the collected
-artifact to obtain the `.vsix` for a local VS Code trial:
+Build the VSIX through CMRU so the package version and published asset name
+come from the same manifest version:
 
 ```sh
-base64 --decode <path-to-collected-vsc-extension-vsix.log> \
-  > mdt-cockpit/vsc-extension/mdt-cockpit-companion-0.1.0.vsix
+cmru build mdt-vsc-companion
 ```
 
-The `.vsix` is a generated artifact and should not be committed.
+The retained build output contains
+`mdt-vsc-companion-v<version>-vscode.vsix`. CMRU release publication attaches
+that file and its SHA-256 sidecar to the versioned GitHub Release. Do not
+commit the generated `.vsix`.
 
-The package script currently names the artifact using version `0.1.0`, and
-the lane reads that exact filename. When changing `package.json`'s version,
-update the lane's package filename in the same change.
+`package.json` is the authoritative extension version. CMRU's external version
+prepare step reads it and owns the annotated project release tag.
 
 ## Template integration and distribution
 
 The extension ID is `vbpub.mdt-cockpit-companion`, derived from the package's
 publisher and name. The template's extension list is in
-[`templates/devcontainer.json`](../../templates/devcontainer.json), under
+[`mdt-cockpit/templates/devcontainer.json`](../../mdt-cockpit/templates/devcontainer.json), under
 `customizations.vscode.extensions`. Its entry for this extension is commented
-out because V1 is a local VSIX and has not been published to a Marketplace.
+out because this VSIX is configured for GitHub Release distribution, not the
+Marketplace; the first release has not been published yet.
 
 Dev Container extension lists take extension identifiers, not local file
-paths. For a local trial, install the VSIX manually in a connected devcontainer
-window; do not put a host- or container-specific VSIX path in the template. The
-[user guide](USER-GUIDE.md#install-a-local-vsix-trial) covers that install.
+paths. Install the published VSIX manually in a connected devcontainer window;
+do not put a host- or container-specific VSIX path in the template. The
+[user guide](USER-GUIDE.md#install-a-vsix-from-github-releases) covers that install.
 
 The current template deliberately has no Dev Container `features` block. Its
 VS Code tools come from the image, the extension list, and host integrations.
 The built-in MDT image does not bake this extension into the image. Keep the
-commented extension ID as the only template integration until publication.
+commented extension ID until Marketplace publication.
 
 When changing the template extension list, validate it through the registered
 `mdt-cockpit:smoke` lane, which runs the `scripts` test suite, including
 `test_devcontainer_template.py` and related devcontainer checks. When changing
-the extension or its VSIX,
-`mdt-cockpit:vsc-extension` is the package and behavior lane described above.
-Install the resulting VSIX into a connected remote window for a manual trial.
-These existing template checks cover the shared devcontainer contract; the
-fresh-window publication check below verifies this extension's Marketplace ID.
+the extension or its VSIX, `mdt-vsc-companion:release` is the package behavior
+lane described above. Install the resulting VSIX into a connected remote
+window for a manual trial.
+These existing template checks cover the shared devcontainer contract. A
+fresh-window manual trial verifies installation from the GitHub Release VSIX.
 
 The templates also provide persistent VS Code terminals. Keep extension
 restore explicit so it can skip sessions whose clients VS Code already
-restored; see [Persistent VS Code terminals](../../docs/CONSUMERS.md#persistent-vs-code-terminals).
+restored; see [Persistent VS Code terminals](../../mdt-cockpit/docs/CONSUMERS.md#persistent-vs-code-terminals).
 
 Before publishing to the Marketplace:
 
-1. Select and add a license. The current package command uses `--skip-license`
-   for the local trial because the project has no chosen license.
+1. Select and add a license before Marketplace publishing. The GitHub Release
+   artifact currently uses `--skip-license` because the project has no chosen license.
 2. Confirm the publisher account, extension ID, release version, and
    Marketplace publisher workflow.
-3. Update the package version and the filename expected by the
-   `vsc-extension` lane together.
-4. Run the registered `vsc-extension` lane on the release commit and install
-   its VSIX into a connected remote window for a manual trial.
+3. Update `package.json`'s version; CMRU derives the tag and release asset
+   filename from it.
+4. Run the registered `mdt-vsc-companion:release` lane on the release commit,
+   then run `cmru build mdt-vsc-companion` and install the staged VSIX from
+   `mdt-vsc-companion/dist/` into a connected remote window for a manual trial.
 
 After the Marketplace release:
 
 1. Confirm the published listing uses the expected extension ID.
-2. Update the local-only distribution statements in the extension
+2. Update the GitHub-only distribution statements in the extension
    [README](../README.md), the [user guide](USER-GUIDE.md), and the
-   [cockpit consumer guide](../../docs/CONSUMERS.md).
+   [cockpit consumer guide](../../mdt-cockpit/docs/CONSUMERS.md).
 3. Uncomment the template extension entry, run `mdt-cockpit:smoke`, then open
    a fresh devcontainer window and verify that the template installs the
    extension and it runs in the remote extension host.
 
-An extension installed from a local VSIX does not auto-update. A Marketplace
+An extension installed from a VSIX does not auto-update. A Marketplace
 release would change its distribution and update path, but must preserve the
 same remote-host requirement and explicit restore behavior.
 

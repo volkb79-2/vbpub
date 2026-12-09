@@ -4,15 +4,17 @@ The MDT Cockpit Companion is a VS Code workspace extension for reconnecting to
 tmux sessions that are still running in the `mdt-cockpit` devcontainer. It
 calls the existing `mdt-tmux` CLI for session discovery and guarded actions.
 
-The current V1 is distributed as a local VSIX for trial. It is not published
-to the Visual Studio Marketplace. Restore is always explicit; installing the
-extension does not automatically attach terminals when VS Code reconnects.
+CMRU is configured to publish the extension as a VSIX asset in the vbpub
+GitHub Releases; its first release has not been published yet. It is not
+listed in the Visual Studio Marketplace. Restore is always explicit;
+installing the extension does not automatically attach terminals when VS Code
+reconnects.
 
 ## Guides
 
 | Audience | Guide |
 |---|---|
-| VS Code users | [Install and use the extension](docs/USER-GUIDE.md) |
+| VS Code users | [Install from GitHub Releases and use the extension](docs/USER-GUIDE.md) |
 | Extension contributors and devcontainer maintainers | [Develop, integrate, and distribute it](docs/DEVELOPER-GUIDE.md) |
 
 ## V1 commands
@@ -31,7 +33,7 @@ extension does not automatically attach terminals when VS Code reconnects.
   interactive cleanup before a manually requested restore.
 
 Classification, keep-list handling, and cleanup safeguards belong to
-[`scripts/mdt-tmux`](../scripts/mdt-tmux). The extension does not duplicate
+[`scripts/mdt-tmux`](../mdt-cockpit/scripts/mdt-tmux). The extension does not duplicate
 those rules. It runs in VS Code's remote workspace extension host so the CLI
 and the tmux server are reached from the devcontainer.
 
@@ -39,9 +41,9 @@ and the tmux server are reached from the devcontainer.
 
 The extension manifest currently requires VS Code 1.93 or later. The optional
 **Clean Before Restore** setting also needs terminal shell integration. The
-devcontainer template has a commented Marketplace extension ID for a future
-published build; local VSIX installs are described in the [user guide](docs/USER-GUIDE.md).
+devcontainer template keeps the Marketplace extension ID commented until it
+is listed there; GitHub Release VSIX installation is in the [user guide](docs/USER-GUIDE.md).
 
-- [Persistent terminal and tmux behavior](../docs/CONSUMERS.md#persistent-vs-code-terminals)
-- [VS Code template and client-side tmux keybindings](../templates/vscode/README.md)
-- [Devcontainer template](../templates/devcontainer.json)
+- [Persistent terminal and tmux behavior](../mdt-cockpit/docs/CONSUMERS.md#persistent-vs-code-terminals)
+- [VS Code template and client-side tmux keybindings](../mdt-cockpit/templates/vscode/README.md)
+- [Devcontainer template](../mdt-cockpit/templates/devcontainer.json)
