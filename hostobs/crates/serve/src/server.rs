@@ -6238,6 +6238,7 @@ mod tests {
                 .view_references(QueryViewId::Series(SeriesViewId(11))),
             0
         );
+        d.server.finish(id);
         assert_clean(&d, "empty series page");
     }
 
@@ -6372,6 +6373,7 @@ mod tests {
             d.server.backend().released.borrow().as_slice(),
             &[QueryViewId::Procs(view.id)]
         );
+        d.server.finish(id);
         assert_clean(&d, "oversized procs reply");
     }
 
@@ -6399,6 +6401,7 @@ mod tests {
             d.server.backend().released.borrow().as_slice(),
             &[QueryViewId::Procs(view.id)]
         );
+        d.server.finish(id);
         assert_clean(&d, "procs read budget");
     }
 
@@ -6437,6 +6440,7 @@ mod tests {
             &[QueryViewId::Procs(view.id)]
         );
         assert_eq!(d.server.cursor_count(), MAX_CURSOR_ENTRIES);
+        d.server.finish(id);
         clear_cursor_slots(&mut d);
         assert_clean(&d, "full cursor table on a fresh procs page");
     }
