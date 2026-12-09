@@ -2678,9 +2678,10 @@ impl CursorTable {
         }
         let mut release = Vec::new();
         if let Some(count) = self.refs.remove(&view) {
-            if count > tokens.len() as u32 {
+            let revoked = u32::try_from(tokens.len()).unwrap_or(u32::MAX);
+            if count > revoked {
                 // One active request still owns the view; it will observe ViewInvalid.
-                self.refs.insert(view, count - tokens.len() as u32);
+                self.refs.insert(view, count - revoked);
             } else {
                 release.push(view);
             }
