@@ -1145,6 +1145,9 @@ def _result_from_record(record: Mapping[str, Any]) -> TargetResult:
     resolved_regime = record.get("resolved_regime")
     if resolved_regime is not None and resolved_regime not in {"dev-build", "released"}:
         raise ValueError("resolved_regime must be one of: dev-build, released")
+    internal = record.get("internal", False)
+    if type(internal) is not bool:
+        raise ValueError("internal must be a boolean")
     return TargetResult(
         target_id=record["target_id"], version=record["version"],
         resolved_at=_parse_timestamp(record["resolved_at"]),
@@ -1154,7 +1157,7 @@ def _result_from_record(record: Mapping[str, Any]) -> TargetResult:
         age_window_days=int(record.get("age_window_days", DEFAULT_AGE_WINDOW_DAYS)),
         record_digest=record.get("record_digest"),
         digest_reason=record.get("digest_reason"),
-        internal=bool(record.get("internal", False)),
+        internal=internal,
         resolved_regime=resolved_regime,
         sources={
             source_type: Candidate(
@@ -1391,9 +1394,14 @@ def _resolve_targets(
                 str(oci_declaration["reason"])
                 if isinstance(oci_declaration, dict) and expected_record_digest is False else None
             )
+            expected_internal = (
+                isinstance(oci_declaration, dict)
+                and oci_declaration.get("internal", False) is True
+            )
             if cached is not None and (
                 cached.record_digest != expected_record_digest
                 or cached.digest_reason != expected_digest_reason
+                or cached.internal != expected_internal
                 or cached.resolved_regime != resolved_regime
             ):
                 # Resume records written before digest recording was added do not
