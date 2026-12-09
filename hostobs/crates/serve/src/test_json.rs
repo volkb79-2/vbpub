@@ -38,15 +38,6 @@ impl Value {
         }
     }
 
-    /// This number as an `i64`, or `None` when it is not an integer.
-    #[must_use]
-    pub fn as_i64(&self) -> Option<i64> {
-        match self {
-            Value::Number(text) => text.parse().ok(),
-            _ => None,
-        }
-    }
-
     /// This string's body.
     #[must_use]
     pub fn as_str(&self) -> Option<&str> {
@@ -63,21 +54,6 @@ impl Value {
             Value::Arr(items) => Some(items),
             _ => None,
         }
-    }
-
-    /// This value's boolean.
-    #[must_use]
-    pub fn as_bool(&self) -> Option<bool> {
-        match self {
-            Value::Bool(flag) => Some(*flag),
-            _ => None,
-        }
-    }
-
-    /// Whether this value is `null`.
-    #[must_use]
-    pub fn is_null(&self) -> bool {
-        matches!(self, Value::Null)
     }
 }
 
