@@ -668,7 +668,18 @@ def suggested_views(include_review: bool) -> list[View]:
     views = build_views(list_sessions())
     targets = [v for v in views if v.suggested]
     if include_review:
-        targets += [v for v in views if v.cls == "REVIEW" and v.id not in {t.id for t in targets}]
+        # REVIEW expands the cleanup set, but does not override clean's
+        # attached, current-session, or tmux-keep protections.
+        target_ids = {view.id for view in targets}
+        caller = caller_session_id()
+        targets += [
+            view for view in views
+            if view.cls == "REVIEW"
+            and view.id not in target_ids
+            and not view.attached
+            and not view.keep
+            and view.id != caller
+        ]
     return targets
 
 

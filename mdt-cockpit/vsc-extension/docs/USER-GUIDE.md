@@ -64,9 +64,13 @@ chooses among separate tmux sessions.
 Cleanup before restore runs only when you invoke **Restore Detached tmux
 Sessions**. It is interactive, and each candidate still requires a decision.
 Attached, current, and kept sessions remain protected by `mdt-tmux`. Enable
-terminal shell integration in VS Code to use this option. If shell integration
-is disabled or cleanup does not complete, restore stops and the extension
-shows an error; turn the option off to restore without cleanup.
+terminal shell integration in VS Code to use this option. If that setting is
+disabled, restore stops with an error before cleanup starts. If shell
+integration is enabled but never becomes available, the cleanup terminal stays
+open while the extension waits; close that terminal to cancel. Restore does
+not start, and the extension reports the cancellation. If a cleanup command
+fails, its terminal stays open for inspection. Turn off the option to restore
+without cleanup.
 
 ## What survives
 
@@ -87,7 +91,7 @@ deliberately want another client attached to that same session.
 | `Cannot find 'mdt-tmux' in the remote extension host` | Confirm the command is installed in the devcontainer and available to the remote extension host. If it is only added by an interactive shell startup file, set `mdtCockpit.tmuxCommand` to the executable path. |
 | `list --json` returns invalid or unexpected data | Run `mdt-tmux list --json` in a terminal in the devcontainer. Confirm the cockpit image and CLI have the extension's expected JSON output. |
 | Restore reports that there are no detached sessions | The sessions may already have clients, including terminals restored by VS Code. Use the picker to inspect them. |
-| Cleanup-before-restore does not proceed | Enable `terminal.integrated.shellIntegration.enabled`, or disable `mdtCockpit.cleanBeforeRestore`. Restore does not begin after interrupted or failed cleanup. |
+| Cleanup-before-restore stays waiting | If shell integration is enabled but does not arrive, close the `MDT tmux cleanup` terminal to cancel. Restore does not begin after cancellation or failed cleanup. Then enable `terminal.integrated.shellIntegration.enabled`, or disable `mdtCockpit.cleanBeforeRestore`. |
 | A gathered session's other client changes or detaches | This can happen when explicitly including an attached source and moving its last window. Let `mdt-tmux` show its plan; cancel at a prompt if the move is not wanted. |
 
 For CLI-level classification, keep rules, and safeguards, see the

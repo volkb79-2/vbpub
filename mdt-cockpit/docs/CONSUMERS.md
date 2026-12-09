@@ -754,8 +754,7 @@ terminals, provides a session picker, and starts the guarded gather and clean
 flows. It is installed as a remote workspace extension and currently uses a
 local VSIX for trials; there is no Marketplace release yet. See the
 [user guide](../vsc-extension/docs/USER-GUIDE.md),
-[developer guide](../vsc-extension/docs/DEVELOPER-GUIDE.md), and
-[template integration guide](../vsc-extension/docs/DEVCONTAINER-INTEGRATION.md).
+[developer and maintainer guide](../vsc-extension/docs/DEVELOPER-GUIDE.md).
 Restore remains an explicit command so it can skip sessions whose clients VS
 Code has already restored.
 
