@@ -4792,7 +4792,7 @@ mod render_tests {
 #[cfg(test)]
 mod validation_tests {
     use super::{
-        series_plan_frame_len, validate_provenance, validate_snapshot_data, validate_series_view,
+        series_plan_frame_len, validate_provenance, validate_series_view, validate_snapshot_data,
         CellProvenance, ConstraintFact, ConstraintValue, MonoInterval, QueryColumnMeta,
         QuerySourceError, RawInput, RawNumber, SeriesRequest, SeriesView, SeriesViewId,
         SnapshotData, SnapshotMeta, SnapshotRequest, SnapshotSubjectMeta, Tier, TierCatalog,
@@ -4921,89 +4921,122 @@ mod validation_tests {
 
         let mut header = tick.clone();
         header.header.real_ns = 1;
-        refuse(&meta, SnapshotData {
-            tick: header,
-            provenance: None,
-        });
+        refuse(
+            &meta,
+            SnapshotData {
+                tick: header,
+                provenance: None,
+            },
+        );
 
         let mut rows = tick.clone();
         rows.rows.pop();
-        refuse(&meta, SnapshotData {
-            tick: rows,
-            provenance: None,
-        });
+        refuse(
+            &meta,
+            SnapshotData {
+                tick: rows,
+                provenance: None,
+            },
+        );
 
         let mut label = tick.clone();
         label.entries[0] = Entry::Entity {
             inc: 7,
             label: "x".to_string(),
         };
-        refuse(&meta, SnapshotData {
-            tick: label,
-            provenance: None,
-        });
+        refuse(
+            &meta,
+            SnapshotData {
+                tick: label,
+                provenance: None,
+            },
+        );
 
         let mut incarnation = tick.clone();
         incarnation.entries[0] = Entry::Entity {
             inc: 8,
             label: String::new(),
         };
-        refuse(&meta, SnapshotData {
-            tick: incarnation,
-            provenance: None,
-        });
+        refuse(
+            &meta,
+            SnapshotData {
+                tick: incarnation,
+                provenance: None,
+            },
+        );
 
         let mut row_entity = tick.clone();
         row_entity.rows[0].ent = 5;
-        refuse(&meta, SnapshotData {
-            tick: row_entity,
-            provenance: None,
-        });
+        refuse(
+            &meta,
+            SnapshotData {
+                tick: row_entity,
+                provenance: None,
+            },
+        );
 
         let mut row_time = tick.clone();
         row_time.rows[0].t_off_us = 1;
-        refuse(&meta, SnapshotData {
-            tick: row_time,
-            provenance: None,
-        });
+        refuse(
+            &meta,
+            SnapshotData {
+                tick: row_time,
+                provenance: None,
+            },
+        );
 
         let mut metric = tick.clone();
         metric.entries[1] = Entry::Metric {
             facts: meta.columns[0].facts,
             name: "other".to_string(),
         };
-        refuse(&meta, SnapshotData {
-            tick: metric,
-            provenance: None,
-        });
+        refuse(
+            &meta,
+            SnapshotData {
+                tick: metric,
+                provenance: None,
+            },
+        );
 
         let mut column_index = tick.clone();
         column_index.columns[0].metric = 0;
-        refuse(&meta, SnapshotData {
-            tick: column_index,
-            provenance: None,
-        });
+        refuse(
+            &meta,
+            SnapshotData {
+                tick: column_index,
+                provenance: None,
+            },
+        );
 
         let mut values = tick.clone();
         values.columns[0].values.push(2);
-        refuse(&meta, SnapshotData {
-            tick: values,
-            provenance: None,
-        });
+        refuse(
+            &meta,
+            SnapshotData {
+                tick: values,
+                provenance: None,
+            },
+        );
 
         let mut quality = tick.clone();
         quality.columns[0].quality.push(0);
-        refuse(&meta, SnapshotData {
-            tick: quality,
-            provenance: None,
-        });
+        refuse(
+            &meta,
+            SnapshotData {
+                tick: quality,
+                provenance: None,
+            },
+        );
 
         let mut columns = tick.clone();
         columns.columns.pop();
-        refuse(&meta, SnapshotData {
-            tick: columns,
-            provenance: None,
-        });
+        refuse(
+            &meta,
+            SnapshotData {
+                tick: columns,
+                provenance: None,
+            },
+        );
 
         // The request did not ask for provenance, so a candidate that carries it is refused
         // rather than silently trimmed.
@@ -5014,10 +5047,7 @@ mod validation_tests {
             provenance: Some(vec![cell()]),
         };
         refuse(&meta, data.clone());
-        assert_eq!(
-            validate_snapshot_data(&meta, &data, &requested, 10),
-            Ok(())
-        );
+        assert_eq!(validate_snapshot_data(&meta, &data, &requested, 10), Ok(()));
     }
 
     /// Every malformed member of one provenance cell is refused on its own: a raw input's
@@ -5091,7 +5121,11 @@ mod validation_tests {
             ..good.clone()
         }]);
         refuse(vec![CellProvenance {
-            constraints: Some((0..5).map(|_| constraint("mode", ConstraintValue::U64(1))).collect()),
+            constraints: Some(
+                (0..5)
+                    .map(|_| constraint("mode", ConstraintValue::U64(1)))
+                    .collect(),
+            ),
             ..good.clone()
         }]);
 
