@@ -45,7 +45,10 @@ defaults are in `scripts/controller/.env.controller` (committed, versioned) and 
 read first, so a key you do not set there is already configured. Precedence is
 caller environment > `controller.local.env` > `.env.controller`; the full table,
 including the keys that deliberately live elsewhere (per-route Codex values, the
-gate profile, the gate host pool), is in `docs/CONFIGURATION.md`.
+gate profile, the gate slots, the gate host pool, the context-policy thresholds),
+is in `docs/CONFIGURATION.md`. `tests/test-config-centralized.sh` fails the suite
+when a script invents an inline default again, and when a key in
+`.env.controller` is named by no script and marked `# @external` by nobody.
 remote guard, and queue lane assignments. These local files are ignored by
 Git. Never put a credential value in a command line, report, or tracked file.
 Set `CONTROLLER_REPO` in the local environment file before installing the

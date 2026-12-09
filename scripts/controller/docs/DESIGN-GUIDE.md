@@ -255,6 +255,46 @@ The mode is therefore `pi-impl.sh`'s own switch:
   local value (it breaks hosts that put their default there) and letting it
   override a record (a silent widening of a review).
 
+### Where a default may live, and what is NOT configuration (2026-12-09)
+
+The rule is one file: `.env.controller` holds every default this kit owns, so a
+reviewer reads one place and a host overrides one file. `codex-impl.sh` had
+already proved the alternative expensive — it rendered `120000`/`250000` while
+`context-policy.json` said `220000`/`252000`, and nothing failed loudly.
+
+Four classes were deliberately kept OUT of that file, and each is a decision
+rather than an oversight:
+
+- **Owner-derived values are DERIVATIONS, not defaults.** `RUN_GATE_PROFILE`
+  (`controller_run_gate_profile_default`), `CONTROLLER_GATE_SLOTS`
+  (`controller_gate_slots_default`) and the two E-021 thresholds
+  (`controller_policy_threshold`) live in `lib.sh`/`context-policy.json` behind a
+  named accessor. Rejected: committing `export RUN_GATE_PROFILE=off`, which
+  would export `off` into every child of every controller command and turn
+  "nobody set it" into "off was set" for a lane (test-chain-run.sh refuses that),
+  and committing `CONTROLLER_GATE_SLOTS=2`, which would hide from `ctl-doctor.sh`
+  that a HOST owns the number.
+- **Platform variables stay inline** (`TMPDIR`, `TMUX_TMPDIR`, `TERM`): their
+  absence has a defined meaning (POSIX `/tmp`, a terminal type), so a committed
+  value is not estate policy but a value pushed into every child of every
+  controller command. Rejected: putting them in the file for uniformity — the
+  uniformity would be a lie about who owns the value.
+- **Test seams stay inline** (the fake `/proc` and clock paths named by the check):
+  every test sets them itself, so their literal is only what a HAND run gets. A
+  key in the committed file would read as host policy and could not be told apart
+  from one.
+- **Shell LOCALS are not findings at all.** A small-letter default
+  (`${label:-no recorded base}`, `${exit_line:-RUNNING}`) is message wording or
+  control flow: no configuration layer can set it, so moving it into the file
+  would document a knob that does not exist.
+
+The enforcement is a check that can go red in both directions
+(`tests/test-config-centralized.sh`): a literal fallback on an environment name
+fails, and so does a key no script names (dead config) and an exception that no
+longer matches (a permanent loophole). Rejected: extending
+`tests/test-controller-config.sh`'s fixed key list, which is why 55 defaults
+were invisible until this sweep.
+
 ### Why every pi prompt carries a rule paragraph, and where enforcement applies
 
 Both modes append a fixed paragraph to every prompt: the implementer one names

@@ -28,19 +28,50 @@ exactly as sourcing it always did.
 entrypoint refuses with `${KEY:?}` rather than falling back to a literal. That is
 the rule this layer exists to enforce: the same setting used to be spelled as
 `max` in one launcher and `high` in another, and the first anyone noticed was a
-test disagreeing with the code. `tests/test-controller-config.sh` reads the
-entrypoints and fails if an inline `KEY=${KEY:-literal}` comes back.
+test disagreeing with the code.
+
+Two checks read the code for it. `tests/test-controller-config.sh` states the
+rule NARROWLY (five entrypoints, a fixed key list);
+`tests/test-config-centralized.sh` states it for EVERY executable under
+`scripts/controller/` (tests excluded). A literal fallback on an environment name
+is a finding in all three shapes the kit writes:
+`KEY=${KEY:-literal}` / `${KEY:=...}` / `${KEY-...}`,
+`os.environ.get("KEY", "literal")`, and `env.KEY ?? "literal"`.
+`${KEY:?message}` (a loud refusal) and `${KEY:-$derived}` (a DERIVATION) are not
+findings — which is how a value whose owner is elsewhere (a route table, the
+gate profile, `context-policy.json`) stays out of this file.
+
+Two classes are allowlisted BY CLASS rather than by exception, because they are
+not configuration: **platform** variables (`TMPDIR`, `TMUX_TMPDIR`, `TERM`), whose
+absence has a defined meaning and whose committed value would be exported into
+every child of every controller command, and **test seams** (the fake `/proc` and
+clock paths), whose literal is only the value of a hand run because every test
+sets the key itself. A small-letter shell LOCAL is not a finding either: no config
+layer can set one, so moving it into this file would be a lie.
+
+The check also fails in the other direction: a key declared here that NO
+controller file names is dead configuration (a knob that does nothing but reads as
+policy), unless the key carries a `# @external <why>` comment line saying its
+consumer lives outside these scripts. And an entry in
+`tests/config-centralized-exceptions.txt` (path, reason, owner) that matches no
+finding is a failure too: a stale exception must not become a permanent loophole.
 
 **What is deliberately NOT in `.env.controller`**, because each one has an owner
 that derives it or validates it elsewhere:
 
 - `CODEX_MODEL`, `CODEX_EFFORT`, `CODEX_AUTO_CONTINUE` — per-route in `codex-impl.sh`
-- `RUN_GATE_PROFILE` — owned by `gate-run.sh`; `chain-run.sh` must pass its
-  environment through untouched
+- `RUN_GATE_PROFILE` — owned by `gate-run.sh` (`controller_run_gate_profile_default`
+  in `lib.sh`); `chain-run.sh` must pass its environment through untouched, so this
+  key must stay UNSET rather than carry a committed `off`
+- `CONTROLLER_GATE_SLOTS` — a host-owned resource limit; the shipped value is
+  `controller_gate_slots_default` in `lib.sh`, read by `gate-run.sh` and
+  `ctl-doctor.sh`, and a host sets the key in `controller.local.env`
 - `CONTROLLER_REMOTE_GATE_HOSTS` — owned by the host table, which `ctl-doctor.sh`
   validates it against
-- the implementer context thresholds — `context-policy.json`, read by BOTH
-  `pi-impl.sh` and `pi-ctx-extension.js`
+- `E021_SOFT` / `E021_HARD` — caller overrides of the implementer context thresholds;
+  their default is `context-policy.json`, read through `controller_policy_threshold`
+  (`lib.sh`) by BOTH bash launchers and directly by `pi-ctx-extension.js`
+- platform variables and test seams — the two classes above
 
 ## `controller.local.env`
 
@@ -62,7 +93,7 @@ Useful settings:
 | `CONTROLLER_LOGS_DIR` | Gate-log search directory for `job-check.sh`; defaults to `$CONTROLLER_HOME/logs`. |
 | `CONTROLLER_RUNS_DIR` | Optional run-record directory for Codex, `job-check.sh`, and `resume-usage-limited.sh`; defaults to `$CONTROLLER_HOME/runs`. Relative configured paths resolve under `CONTROLLER_HOME`; an environment override takes precedence over the local file. |
 | `CONTROLLER_QUEUE` | Installed controller-side queue path; defaults to `$CONTROLLER_HOME/bin/host-sat-queue.sh`. |
-| `CONTROLLER_GATE_SLOTS` | Number of local gate slots, an integer from 1 to 8; unset or empty means 2. The default stays 2 because the local slots guard the controller devcontainer, which has an 8 GiB memory cap and was OOM-killed once when too much ran at once. Anything else is refused with exit 2. |
+| `CONTROLLER_GATE_SLOTS` | Number of local gate slots, an integer from 1 to 8; unset or empty means 2 (`controller_gate_slots_default` in `lib.sh`, shared with `ctl-doctor.sh`). The default stays 2 because the local slots guard the controller devcontainer, which has an 8 GiB memory cap and was OOM-killed once when too much ran at once. Anything else is refused with exit 2. |
 | `CONTROLLER_GATE_LOCK` | Absolute path for the first gate slot (always required); read it from host policy before running `gate-run.sh`. |
 | `CONTROLLER_GATE2_LOCK` | Distinct absolute path for the second gate slot; required by `gate-run.sh` from two slots on, not read with `CONTROLLER_GATE_SLOTS=1`. |
 | `CONTROLLER_GATE_LOCK_DIR` | Optional absolute directory for the lock files of slots 3 to 8, which are `gate3.lock` ... `gate8.lock` there; without it they sit beside `CONTROLLER_GATE_LOCK`. Only read from three slots on. Every slot lock path must differ. |
@@ -131,6 +162,41 @@ Useful settings:
 | `CTX_READBACK_TIMEOUT` | Seconds allowed for the readback build; defaults to `15` and is capped at the hard 20 s limit. The `extract --help` probe and the extract share this ONE budget: the probe gets at most `5` s (or all of it, if smaller), the extract what is left; nothing left is the existing `timeout` failure. |
 | `CTX_HOOK_LOG` | Hook log path; defaults to `<state dir>/hooks/hook-log.jsonl`. |
 | `CTX_SESSION_KIND` | `controller` or `spawned`; selects the pressure-note wording (persist and continue / handover at the soft threshold, vs finish or PARTIAL). Default: `spawned` inside an Agent-tool subagent (hook input has `agent_id`), otherwise `controller`. |
+
+### Keys centralised by the 2026-12-09 sweep
+
+Every row below was a literal fallback inside the script named, and is now a key
+in `.env.controller` with the SAME value and the same meaning; the script reads
+it with `${KEY:?}` and refuses loudly when the configuration did not load. Each
+key carries an `@source <file>:<line>` comment there, and the sweep's report
+(`.controller-state/agctl/reports/controller-config-sweep-20261209.md`) has the
+full old-literal → key → line mapping.
+
+| Key | Default | Script that used to carry it inline |
+|---|---|---|
+| `CODEX_RUN_MODE` | `implementer` | `codex-impl.sh` |
+| `CONTROLLER_RUN_FORCE` | `0` | `codex-impl.sh`, `pi-impl.sh` |
+| `OPENCODE_COMMAND`, `OPENCODE_PROVIDER` | `opencode`, `opendesign_github2` | `opencode-impl.sh` |
+| `PI_CTL_BIN`, `PI_CTL_STARTUP_TIMEOUT_SECONDS` | `pi`, `30` | `pi-ctl-launch.sh` |
+| `PI_CTL_SEND_FROM`, `PI_CTL_MAX_SEND_BYTES` | `main`, `65536` | `pi-ctl-send.sh` (which now loads this configuration too) |
+| `PI_REVIEW_POLL_SECONDS`, `PI_REVIEW_KILL_WAIT_SECONDS` | `15`, `10` | `pi-review.sh` |
+| `PI_RUN_CTL_FROM` | `controller` | `pi-run-ctl.sh` |
+| `CONTROLLER_BASE_REF` | `origin/main` | `job-check.sh`, `job-status.sh` |
+| `JOB_STATUS_STALL_SECONDS`, `JOB_STATUS_HUNG_TOOL_SECONDS` | `600`, `1800` | `job-status.sh` |
+| `RESUME_MAX_AGE_MINUTES` | `180` | `resume-usage-limited.sh` |
+| `CONTROLLER_GATE_PSI_WAIT_S` | `1800` | `gate-run.sh` |
+| `CONTROLLER_REMOTE_PYTHON`, `_SLOTS`, `_BUDGET_MB`, `_SLOT_WAIT_S`, `_DRY_HOLD`, `_GATE_PY_REF`, `_REPO_NAME`, `_WAIT_PSI` | `python3`, `4`, `5120`, `7200`, `0`, `origin/main`, `vbpub`, `120` | `remote-gate.sh` |
+| `RELEASE_PSI_LIMIT`, `RELEASE_PSI_POLL_SECONDS`, `BUILDX_BUILDER` | `25`, `20`, `default` | `release-from-wt.sh` |
+| `RESUME_READ_PROGRAM`, `RESUME_READ_TOTAL`, `RESUME_READ_CAP_<SLICE>` | `PROGRAM-2026-11-24`, `26500`, the nine caps | `resume-read.sh` (which now loads this configuration too) |
+| `AGENT_DEV_HOST`, `AGENT_DEV_WAIT_S` | `v1001`, `900` | `dev` |
+| `CONTROLLER_OD_PREFER_EXPIRING` | `0` | `opendesign-accounts.py` |
+
+Two of those totals were not a plain move. `codex-impl.sh` rendered
+`E021_SOFT=120000`/`E021_HARD=250000` inline while `context-policy.json` had already
+moved to `220000`/`252000`, i.e. the Codex route yielded at sizes the pi harness
+did not agree with; it now reads the policy through `controller_policy_threshold`.
+And `CONTROLLER_GATE_SLOTS`/`RUN_GATE_PROFILE` stay OUT of this file, as the list
+above says: both are read through a named accessor in `lib.sh` instead.
 
 ## `context-policy.json` (pi implementer context signals)
 
