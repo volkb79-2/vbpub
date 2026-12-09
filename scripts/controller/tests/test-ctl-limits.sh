@@ -655,7 +655,7 @@ ENV_EXAMPLE=${ENV_EXAMPLE:-$SCRIPT_DIR/../controller.local.env.example}
 contains "$ENV_EXAMPLE" 'CODEX_HOME_LUNA="$HOME/.codex2"' \
   'the local environment example follows the Luna CODEX_HOME_LUNA default'
 CONFIGURATION_SOURCE=${CONFIGURATION_SOURCE:-$SCRIPT_DIR/../docs/CONFIGURATION.md}
-contains "$CONFIGURATION_SOURCE" 'honoured by `codex-impl.sh` on Luna and an explicit Sol route' \
+contains "$CONFIGURATION_SOURCE" "honoured by \`codex-impl.sh\` on Luna and an explicit Sol route" \
   'CONFIGURATION documents CODEX_HOME_OVERRIDE for both Codex routes'
 CHANGES_SOURCE=${CHANGES_SOURCE:-$SCRIPT_DIR/../CHANGES.md}
 contains "$CHANGES_SOURCE" 'best-effort detached background job' \
