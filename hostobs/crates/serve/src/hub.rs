@@ -27,7 +27,7 @@
 //!   is a no-op that reports the safest outcome; a stamped field that does not fit inside a
 //!   block shorter than its own header is not written.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use hostobs_proto::frame::{HEADER_BODY_LEN, SECTION_DIR_ENTRY_LEN};
@@ -135,14 +135,15 @@ enum Kind {
 }
 
 /// One queued frame. `stream` is 0 for a control frame; `dict` marks a dictionary-bearing
-/// Live entry with the `generation` of its tick (0 for the other kinds); `seq` orders the
-/// queue and is kept when a tick is replaced in place.
+/// Live entry with the `generation` of its tick (0 for the other kinds); `history` identifies a
+/// series BLOCK; `seq` orders the queue and is kept when a tick is replaced in place.
 #[derive(Debug)]
 struct Item {
     kind: Kind,
     stream: u32,
     bytes: Arc<[u8]>,
     dict: bool,
+    history: bool,
     generation: u32,
     seq: u64,
 }
@@ -472,6 +473,7 @@ impl SendHub {
             stream: 0,
             bytes,
             dict: false,
+            history: false,
             generation: 0,
             seq,
         };
@@ -515,6 +517,7 @@ impl SendHub {
             stream,
             bytes,
             dict,
+            history: false,
             generation,
             seq,
         };
@@ -534,6 +537,28 @@ impl SendHub {
         block: Arc<[u8]>,
         now_ns: u64,
     ) -> QueryOutcome {
+        self.push_query_kind(id, stream, block, now_ns, false)
+    }
+
+    /// Queue a BLOCK belonging to a `series_batch` stream.
+    pub fn push_query_history(
+        &mut self,
+        id: ConnId,
+        stream: u32,
+        block: Arc<[u8]>,
+        now_ns: u64,
+    ) -> QueryOutcome {
+        self.push_query_kind(id, stream, block, now_ns, true)
+    }
+
+    fn push_query_kind(
+        &mut self,
+        id: ConnId,
+        stream: u32,
+        block: Arc<[u8]>,
+        now_ns: u64,
+        history: bool,
+    ) -> QueryOutcome {
         self.arrive(id, now_ns);
         let Some(conn) = self.conns.get_mut(&id) else {
             return QueryOutcome::Queued;
@@ -548,11 +573,51 @@ impl SendHub {
             stream,
             bytes: block,
             dict: false,
+            history,
             generation: 0,
             seq,
         };
         self.insert(id, item);
         QueryOutcome::Queued
+    }
+
+    /// Distinct queued `series_batch` BLOCK streams on one connection.
+    #[must_use]
+    pub fn queued_history_streams(&self, id: ConnId) -> usize {
+        self.conns
+            .get(&id)
+            .into_iter()
+            .flat_map(|conn| &conn.queue)
+            .filter(|item| item.kind == Kind::Query && item.history)
+            .map(|item| item.stream)
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    /// Distinct queued `series_batch` BLOCK streams across the probe. Correlation ids are
+    /// connection-local, so each stream key includes its owning connection.
+    #[must_use]
+    pub fn global_queued_history_streams(&self) -> usize {
+        self.conns
+            .iter()
+            .flat_map(|(id, conn)| {
+                conn.queue
+                    .iter()
+                    .filter(|item| item.kind == Kind::Query && item.history)
+                    .map(|item| (*id, item.stream))
+            })
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    /// Whether this connection still has any queued Query BLOCK for `stream`.
+    #[must_use]
+    pub fn query_stream_queued(&self, id: ConnId, stream: u32) -> bool {
+        self.conns.get(&id).is_some_and(|conn| {
+            conn.queue
+                .iter()
+                .any(|item| item.kind == Kind::Query && item.stream == stream)
+        })
     }
 
     /// Every counted drop since [`SendHub::new`]: each increment of any stream's
@@ -570,6 +635,16 @@ impl SendHub {
     pub fn query_room(&self, id: ConnId, len: usize) -> bool {
         match self.conns.get(&id) {
             Some(conn) => query_fits(&self.limits, &self.global, conn, len),
+            None => true,
+        }
+    }
+
+    /// Whether the connection's own Query pool (not the shared one) has room for `len` more
+    /// bytes. An unknown connection answers `true`, because its push is discarded as `Queued`.
+    #[must_use]
+    pub fn conn_query_room(&self, id: ConnId, len: usize) -> bool {
+        match self.conns.get(&id) {
+            Some(conn) => conn.totals.query.saturating_add(len) <= self.limits.query_queue_bytes,
             None => true,
         }
     }

@@ -13,6 +13,8 @@ filed_by: "vbpub maintenance"
 spec_owner: "cgroup-profiler daemon"
 priority: 3
 filed_date: "2026-10-27"
+closed_date: "2026-11-04"
+closed_reason: "FIXED 2026-11-04 (05ea66bda). Daemon side: the accept loop verifies every `SOCKET_CHECK_INTERVAL_SECONDS` (5 s) that the control path is a socket with the inode this process bound, rebinds when it is missing or replaced, and when it cannot …"
 ---
 
 ## Observed

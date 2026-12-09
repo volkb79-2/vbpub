@@ -94,11 +94,11 @@ pub static VERBS: [Verb; VERB_COUNT] = [
     row("current", TELEMETRY, Shape::Block, TELEMETRY, false),
     row("subscribe", TELEMETRY, Shape::Block, TELEMETRY, false),
     row("unsubscribe", TELEMETRY, Shape::Json, TELEMETRY, false),
-    row("snapshot_at", TELEMETRY, Shape::Block, 0, false),
-    row("series_batch", TELEMETRY, Shape::Block, 0, false),
+    row("snapshot_at", TELEMETRY, Shape::Block, TELEMETRY, false),
+    row("series_batch", TELEMETRY, Shape::Block, TELEMETRY, false),
     row("events", TELEMETRY | CONTROL, Shape::Json, TELEMETRY, false),
     row("spans", TELEMETRY | CONTROL, Shape::Json, TELEMETRY, false),
-    row("procs", TELEMETRY, Shape::Json, 0, false),
+    row("procs", TELEMETRY, Shape::Json, TELEMETRY, false),
     row("annotate", OBSERVER | CONTROL, Shape::Json, OBSERVER, false),
     row("export", OPERATOR, Shape::Block, 0, true),
     row("resource-limits", OBSERVER, Shape::Json, 0, true),
@@ -160,11 +160,11 @@ mod tests {
             ("current", TEL, Shape::Block, TEL, false),
             ("subscribe", TEL, Shape::Block, TEL, false),
             ("unsubscribe", TEL, Shape::Json, TEL, false),
-            ("snapshot_at", TEL, Shape::Block, 0, false),
-            ("series_batch", TEL, Shape::Block, 0, false),
+            ("snapshot_at", TEL, Shape::Block, TEL, false),
+            ("series_batch", TEL, Shape::Block, TEL, false),
             ("events", TEL | CTL, Shape::Json, TEL, false),
             ("spans", TEL | CTL, Shape::Json, TEL, false),
-            ("procs", TEL, Shape::Json, 0, false),
+            ("procs", TEL, Shape::Json, TEL, false),
             ("annotate", OBR | CTL, Shape::Json, OBR, false),
             ("export", OPR, Shape::Block, 0, true),
             ("resource-limits", OBR, Shape::Json, 0, true),
@@ -267,6 +267,9 @@ mod tests {
                     | "annotate"
                     | "events"
                     | "spans"
+                    | "snapshot_at"
+                    | "series_batch"
+                    | "procs"
             );
             assert_eq!(verb.served != 0, served, "{}", verb.name);
             assert!(!(verb.served != 0 && verb.reserved));
@@ -277,15 +280,20 @@ mod tests {
 
     #[test]
     fn served_at_lists_the_p5b_verbs_events_and_spans_where_known() {
-        let block = ["hello", "status", "current", "subscribe", "unsubscribe"];
-        assert_eq!(
-            served_at(Level::Observe),
-            [block.as_slice(), &["events", "spans"]].concat()
-        );
-        assert_eq!(
-            served_at(Level::Operator),
-            [block.as_slice(), &["events", "spans"]].concat()
-        );
+        let served = [
+            "hello",
+            "status",
+            "current",
+            "subscribe",
+            "unsubscribe",
+            "snapshot_at",
+            "series_batch",
+            "events",
+            "spans",
+            "procs",
+        ];
+        assert_eq!(served_at(Level::Observe), served);
+        assert_eq!(served_at(Level::Operator), served);
         assert_eq!(served_at(Level::Observer), ["hello", "annotate"]);
         assert_eq!(served_at(Level::Control), ["hello", "status"]);
     }

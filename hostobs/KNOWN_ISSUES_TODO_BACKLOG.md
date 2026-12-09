@@ -53,7 +53,7 @@ holds the full bodies.
 | HOB-59 | `Tier::append` and `Store::evict` drop the partial `Evicted` (counts and notes) when an eviction fails after a partial pass | Minor | OPEN |
 | HOB-60 | `Store::notes` visibility is decided by name, not by directory, and the store's eviction-notes ring is redundant with the tiers' `scan.notes` through the public API | Minor | OPEN |
 | HOB-61 | `json.rs` `skip_ws` / `string_end` `+=` to `*=` are pure infinite loops: suite-level TIMEOUT under `assay-r2` by nature (accepted known limit; expected 0 MISSED + 2 TIMEOUT) | Minor | OPEN (accepted; moot after HOB-68) |
-| HOB-62 | No production history, process or provenance source | Major | OPEN (2026-11-24 Opus design review) |
+| HOB-62 | P5b-3 supplies typed injected history/process serving over the existing socket driver, but there is no production store, `/proc`, cgroup-membership or provenance reader; P5c must also pin and bound snapshot label facts and immutable history views; M2 must not claim a live exit demo until those bounded sources exist | Major | OPEN (P5b-3 typed serving exists; P5c production source package required before M2 live-exit claim) |
 | HOB-63 | M2 ordered consumer-first: P5-live slice before P5b-3 merges | Major | OPEN (live half closed by P-11; history half awaits P-17) |
 | HOB-64 | Workspace unification (crate half of plan P4) | Major | OPEN (2026-11-24 Opus design review) |
 | HOB-65 | No server-side pending requests | Major | OPEN (2026-11-24 Opus design review) |
@@ -815,17 +815,33 @@ not a regression from the floor. The 25 s itself is assay's consumer template fl
 two mutants are listed as accepted timeouts in the lane's mutation policy so that the lane
 verdict does not count them.
 
-## HOB-62 — No production history, process or provenance source
+## HOB-62 — The serving core has no production history, process or provenance sources
 
-**Where:** `crates/store/src/store.rs` (`Store::range`), `crates/kernel/src/procfs.rs`, and the
-M2 history and process serving surface.
+**Where:** `crates/serve/src/query.rs` (the `QueryBackend` seam), `crates/store/src/store.rs`
+(`Store::range`), `crates/kernel/src/procfs.rs`, and the production backend in `bins/probe/`.
 
 The store lacks a committed watermark, an immutable read index and decoded values; there are no
 published `/proc` scans. Numeric ceilings are re-derived in `docs/HISTORY-READ-VIEW.md` (P-15),
 and no M2 history claim is made until then.
 
+**What P5b-3 delivered.** A typed injected source for `snapshot_at`, `series_batch` and `procs`
+(typed views, exact admission and packing, cursor lifecycle, snapshot label pinning) and nothing
+more: the live and test backends declare the explicit no-source-yet seam, so these three verbs
+answer `budget` `{"pool":"rows"}` / `{"pool":"procs"}` today. A committed watermark alone
+would not make a series cursor immutable either: values, quality, coverage, samples, group
+ordinals, subjects, columns and dictionary facts must stay byte-stable across later writes to the
+same bucket, so P5c must provide an immutable or versioned read index and prove it. Process scans
+are deliberately weak during acquisition (the listing plus per-PID identity/membership checks do
+not claim every returned process coexisted at one instant) and immutable after publication, with no
+scan and an expired scan both refused as `budget {"pool":"procs"}`; potentially blocking
+`cmdline` reads need a bounded source-worker policy. Query-view descriptors are reference-only and
+at most 512 B each (`CURSOR_STATE_BYTES`); the cursor table holds at most 256 entries
+(`MAX_CURSOR_ENTRIES`), a cursor lives at most 60 s (`CURSOR_LIFETIME_NS`), and an unreferenced
+descriptor is released at once; descriptors never copy history rows or process scan data.
+
 **Exit criteria.** P-16 implements the bounded history read view and P-17 serves it through the
-P5b-3 surface after reconciling the parked branch with D5 applied.
+P5b-3 surface; the parked branch is now reconciled onto current `main`, so P-17 carries only the
+producer work and the `D5` source rules.
 
 Source: .controller-state/design-review-2026-11-24/hostobs.md F1 (The plan builds three protocol packages against a fake before any real source or socket exists)
 
@@ -1907,3 +1923,56 @@ where it does, not as an available exit path.
 
 Source: M3 B560 closure review finding L1 (`.controller-state/hostobs/reviews/m3b560-pirev-r2.md`);
 `assay/docs/CONSUMERS.md:3336-3341` for the `10 x baseline, at least 25 s` rule.
+
+## HOB-124 — Host facts for containerised consumers: the requirement is hostobs's, `resource-limits` is the delivery, vm-lab is the first consumer
+
+**Where:** `docs/WIRE.md` §4.3 (verb table: `resource-limits` is *reserved for M5* at the observer
+level); `deploy/systemd/hostobs-observe.socket` (`0660 root:hostobs-observe`); consumers: `vm-lab`
+(containerised inspector and its `hostctx-bridge`, deployed from `mdt-cockpit/host-setup`) and, today,
+`cgprofile`'s `host` verb (`cgprofilectl host`).
+
+**IDs 121–123** are held for the three parked drafts in `.controller-state/hostobs/prompts/` (see the
+topic state); this entry therefore starts at 124.
+
+A containerised consumer cannot read the host's cgroup tree, `/proc/<pid>/cgroup`, or systemd's loaded
+state: a private cgroupns renders relative paths, and a bare cgroup directory does not prove an authored
+unit — a typo'd slice name produces an unlimited *transient* slice that looks identical from inside. The
+facts such a consumer needs are slice memory `current`/`max`/`high`, `cpu.max`, cpu and memory PSI
+(`some`/`full` × `avg10`/`avg60`/`avg300`), at the slice and its ancestors; and, for any unit it is told
+to use, `unit → ControlGroup` with `LoadState` (fail-closed: not `loaded` from an authored fragment root
+means refuse).
+
+Measured 2026-12-09: **two privileged readers of the same facts already exist.** `cgpd` answers the
+memory/PSI half — `cgprofilectl host` returns `dev.slice` plus every `.slice` child discovered
+dynamically (including `dev-background.slice`) with `memory_current/max/high`, swap and both pressure
+domains — while its `cpu.max` field is missing from `_slice_snapshot` even though
+`cgprofile/limits.py:128` already parses it; and the systemd resolution is implemented
+(`cgprofile/access.py:168 verify_systemd_slice`, `busctl --system GetUnit` + `LoadState`, `FragmentPath`,
+`ControlGroup`) but **pinned to cgprofile's own gates slice** (`serve.py:1769`). The second reader is the
+vm-lab inspector/bridge: a container holding a system-bus socket and a read-only `/hostproc`, with uid
+predicated config and a hand-rolled D-Bus verb list. Two permission models, two release trains, one set of
+facts.
+
+hostobs itself serves none of this yet: no slice or systemd verb exists in the shipped table; the live
+backends deliberately declare `unavailable_query_backend!` (HOB-62); and `/run/hostobs` exists on no host.
+
+**Impact.** A requirement with no owner is met twice, by paths that cannot see each other's contract: the
+bridge is undeclared and unreviewed as an interface, cgpd's `host` verb is a profiler's convenience rather
+than a consumer contract, and hostobs — which owns exactly this surface — declares nothing. That duplicates
+privilege (root socket + bus socket) for one answer and leaves the exactly-one rule to be enforced by
+whoever notices.
+
+**Exit criteria.** (1) hostobs states the requirement as a **consumer contract** in its own docs — which
+facts, at which level, with which refusal — so it no longer depends on any implementation;
+(2) `resource-limits` ships at **M5** at the observer level, group-gated by `hostobs-observe.sock`, a verb
+at the wrong level answered `forbidden`, covering the limits, `cpu.max`, both PSI domains and the
+fail-closed `unit → ControlGroup`/`LoadState` resolution;
+(3) **the interim is cgpd, extended, not a new collector**: `cpu.max` added to the slice payload and one
+generic unit/pid fact verb in `cgprofilectl` — operator preference 2026-12-09 — so vm-lab drops the
+bridge's D-Bus mount and `/hostproc` rather than keeping a second privileged path alive;
+(4) `vm-lab` retargets at one of them and the other is deleted from the design, never both;
+(5) the docs trio (README, `docs/DESIGN-GUIDE.md`, `docs/CONSUMERS.md`) states the closed vocabulary and
+cross-links the rationale, per the estate docs rule.
+
+Source: operator directive 2026-12-09 (hostctx-bridge position and measurements,
+`.controller-state/hostobs/hostctx-bridge-position-20261209.md` and its Rev 2; WIRE §4.3; HOB-62).

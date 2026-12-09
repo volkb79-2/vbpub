@@ -10,6 +10,7 @@ priority: 2
 provenance: "cgp2 package 2 (cgpctl), 2026-11-04: wire verification against serve.py handle_gc and docs/PROTOCOL.md section 10"
 filed_by: "cgp2-pkg2"
 filed_date: "2026-11-04"
+closed_reason: "FIXED in 1c7df3d53 / d9347fe21 (cgp2 package 3): contract-2 `gc` takes `dry_run`, `keep`, `keep_days`, is owner-scoped, and rejects over-maximum arguments with `bad-argument`."
 ---
 
 ## Problem

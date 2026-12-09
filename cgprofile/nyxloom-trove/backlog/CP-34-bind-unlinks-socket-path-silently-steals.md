@@ -13,6 +13,8 @@ filed_by: "Claude (cgprofile 1.1.0 pre-release review)"
 spec_owner: "cgroup-profiler daemon"
 priority: 3
 filed_date: "2026-10-27"
+closed_date: "2026-11-04"
+closed_reason: "FIXED 2026-11-04 (05ea66bda). `SessionServer._clear_control_socket_path` lstat-checks the path (non-socket: `ControlSocketError`, type named, node untouched), makes one bounded `connect()` (a peer that answers: refuse; ECONNREFUSED: remove …"
 ---
 
 ## Observed (code reading)

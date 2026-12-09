@@ -66,7 +66,7 @@ of a small set of named `PROFILES`, if an extraction had been triggered at
 that exact point -- so the timeline doubles as a "what would our extractor
 have produced here" simulator (`_simulate_profile`), not just a usage log.
 
-Claude Code, Codex, and opencode are all supported today. Each format's
+Claude Code, Codex, Pi, and opencode are supported today. Each format's
 usage ledger has a genuinely different shape -- not just different field
 names -- verified against real local files, not guessed:
 
@@ -81,6 +81,11 @@ names -- verified against real local files, not guessed:
   real compaction summary text" holds for only ~9% of real compaction
   records; the other ~91% -- ordinary auto-compactions -- carry an EMPTY
   `message`, with the real replacement content genuinely encrypted).
+- Pi: usage and a cost block live directly on the assistant message. Pi's
+  `input`/`output`/`cacheRead`/`cacheWrite`/`reasoning`/`totalTokens` and
+  known numeric cost dimensions are kept by their source names. Unknown fields
+  are discarded; missing fields remain unknown. The source schema does not
+  establish cost currency, so Pi totals do not populate generic USD columns.
 - opencode: usage lives DIRECTLY on the `assistant` message's own `data`
   (`tokens`/`cost`/`time`), like Claude Code, but ADDITIVELY decomposed
   (input/cache.read/cache.write/output/reasoning all sum to `tokens.total`)
@@ -111,18 +116,20 @@ Known gaps, left honest rather than guessed:
   `compactMetadata` does -- `compact_trigger`/`compact_pre_tokens`/
   `compact_post_tokens`/`compact_duration_ms` are therefore always None on
   Codex rows.
-- `cost_usd` is populated only for opencode (the one format with a
-  precomputed price-table cost already in the record) -- Claude Code and
-  Codex leave it None rather than reverse-engineering a price table here.
+- `cost_usd` is populated only when the source establishes USD units:
+  opencode's precomputed cost. Pi's ledger dimensions stay in Pi-specific
+  columns because this reader does not establish their currency.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from . import classifier
 from .adapters import claude_code, detect
@@ -151,14 +158,14 @@ class CallRow:
     kind: str  # "operator" | "qa" | "lifecycle" | "checkpoint" | "assistant_minor" | "thinking_only" | "api_call"
     text_preview: str  # first 80 chars of whatever text this row carries, for a human-readable view
     words: int
-    input_tokens: int
-    cache_creation_tokens: int
-    cache_creation_1h_tokens: int
-    cache_creation_5m_tokens: int
-    cache_read_tokens: int
-    output_tokens: int
-    thinking_tokens: int
-    cost_usd: float | None = None  # opencode only today -- see module docstring
+    input_tokens: int | None
+    cache_creation_tokens: int | None
+    cache_creation_1h_tokens: int | None
+    cache_creation_5m_tokens: int | None
+    cache_read_tokens: int | None
+    output_tokens: int | None
+    thinking_tokens: int | None
+    cost_usd: float | None = None  # recorded USD cost only; never price tokens here
     model: str | None = None
     effort: str | None = None
     tools_called: list[str] = field(default_factory=list)
@@ -175,8 +182,19 @@ class CallRow:
     profile_running_words: dict[str, int | None] = field(default_factory=dict)
 
     @property
-    def context_size(self) -> int:
-        return self.input_tokens + self.cache_creation_tokens + self.cache_read_tokens
+    def context_size(self) -> int | None:
+        values = (self.input_tokens, self.cache_creation_tokens, self.cache_read_tokens)
+        return None if any(value is None for value in values) else sum(values)
+
+
+@dataclass
+class PiCallRow(CallRow):
+    """Call/timeline row that retains Pi's original ledger blocks."""
+
+    pi_usage: dict[str, int] | None = None
+    pi_cost: dict[str, int | float] | None = None
+    pi_is_assistant: bool = False
+    pi_total_tokens: int | None = None
 
 
 def extract_compaction_metadata(record: dict) -> dict[str, int | str | None] | None:
@@ -240,11 +258,11 @@ class Block:
     trigger_text_preview: str  # verbatim preview of whatever opened this block -- see module docstring
     trigger_timestamp: str
     has_response: bool  # False for a block with no real call at all (e.g. the session's very last operator turn)
-    first_response_input_tokens: int
-    first_response_cache_creation_tokens: int
-    first_response_cache_read_tokens: int
-    first_response_output_tokens: int
-    first_response_context_size: int
+    first_response_input_tokens: int | None
+    first_response_cache_creation_tokens: int | None
+    first_response_cache_read_tokens: int | None
+    first_response_output_tokens: int | None
+    first_response_context_size: int | None
     # This block's OWN duration, not a gap to some other block (2026-09-10,
     # operator correction of the first cut's "+prev" column, which measured
     # wall-clock gap to the PREVIOUS block's trigger -- that mixes in
@@ -262,12 +280,12 @@ class Block:
     n_checkpoints: int
     n_minor_updates: int  # non-checkpoint ASSISTANT_TEXT rows -- "mini prose status updates"
     tool_call_counts: dict[str, int]
-    sum_input_tokens: int  # trailing calls only -- excludes the trigger AND the first response
-    sum_cache_creation_tokens: int
-    sum_cache_read_tokens: int
-    sum_output_tokens: int
-    sum_cost_usd: float  # opencode only today -- 0.0 for formats with no precomputed cost; whole block
-    peak_context_size: int  # max over EVERY row in the block -- a true peak, not trailing-only
+    sum_input_tokens: int | None  # trailing calls only -- excludes the trigger AND the first response
+    sum_cache_creation_tokens: int | None
+    sum_cache_read_tokens: int | None
+    sum_output_tokens: int | None
+    sum_cost_usd: float | None  # None for Pi because its cost currency is unverified
+    peak_context_size: int | None  # max over EVERY row in the block -- a true peak, not trailing-only
     contains_real_lifecycle_marker: bool
     # Only meaningful when contains_real_lifecycle_marker -- see
     # render_condensed's bracketed compaction trigger-text.
@@ -383,7 +401,7 @@ def _simulate_profile(events: list[NormalizedEvent], config: ExtractConfig) -> d
 
 
 def build_call_rows(path: Path, fmt: str | None = None, session_id: str | None = None) -> list[CallRow]:
-    """Claude Code, Codex, and opencode -- see module docstring for the real
+    """Claude Code, Codex, Pi, and opencode -- see module docstring for the real
     per-format usage-ledger shape each dispatches to. Raises
     NotImplementedError for any other detected format rather than silently
     returning nothing.
@@ -395,11 +413,218 @@ def build_call_rows(path: Path, fmt: str | None = None, session_id: str | None =
         return _build_call_rows_claude_code(path, session_id)
     if resolved_fmt == "codex":
         return _build_call_rows_codex(path, session_id)
+    if resolved_fmt == "pi":
+        return _build_call_rows_pi(path)
     if resolved_fmt == "opencode":
         return _build_call_rows_opencode(path, session_id)
     raise NotImplementedError(
         f"extract-report does not support {resolved_fmt!r} -- see stats.py's module docstring"
     )
+
+
+def _pi_count(usage: dict[str, Any] | None, key: str) -> int | None:
+    """One recorded Pi token dimension, with absence left unknown."""
+    if usage is None:
+        return None
+    value = usage.get(key)
+    return value if type(value) is int and value >= 0 else None
+
+
+def _pi_cost_value(cost: dict[str, Any] | None, key: str) -> float | None:
+    if cost is None:
+        return None
+    value = cost.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
+_PI_USAGE_DIMENSIONS = (
+    "input", "cacheRead", "cacheWrite", "output", "reasoning", "totalTokens",
+)
+_PI_COST_DIMENSIONS = ("input", "output", "cacheRead", "cacheWrite", "total")
+
+
+def _pi_usage_dimensions(usage: dict[str, Any] | None) -> dict[str, int] | None:
+    if usage is None:
+        return None
+    return {
+        key: value for key in _PI_USAGE_DIMENSIONS
+        if (value := _pi_count(usage, key)) is not None
+    }
+
+
+def _pi_cost_dimensions(
+    cost: dict[str, Any] | None,
+) -> dict[str, int | float] | None:
+    if cost is None:
+        return None
+    return {
+        key: value for key in _PI_COST_DIMENSIONS
+        if (value := _pi_cost_value(cost, key)) is not None
+    }
+
+
+def _pi_dimension_keys(
+    rows: list[CallRow], field_name: str, preferred: tuple[str, ...],
+) -> list[str]:
+    keys = [
+        key for key in preferred
+        if any(
+            isinstance(row, PiCallRow)
+            and (value := getattr(row, field_name)) is not None
+            and key in value
+            for row in rows
+        )
+    ]
+    return keys
+
+
+def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
+    """Build one row per Pi conversation record, with its own usage block.
+
+    Pi attaches the API ledger to the assistant message itself. Grouping by
+    source record avoids duplicating usage when a message has several text or
+    tool-call blocks. Missing usage dimensions and cost fields remain None in
+    the generic columns and absent in the retained source dictionaries.
+    """
+    from .adapters import pi
+
+    config = ExtractConfig()
+    events, _report = pi.parse_with_stats(path, str(path), config)
+    classifier.score_events(events)
+    checkpoint_threshold = config.checkpoint_score_threshold
+    profile_running = {name: _simulate_profile(events, cfg) for name, cfg in PROFILES.items()}
+    events_by_marker: dict[str, list[NormalizedEvent]] = {}
+    for event in events:
+        events_by_marker.setdefault(event.marker, []).append(event)
+
+    rows: list[PiCallRow] = []
+    previous_timestamp: datetime | None = None
+    for line_index, rec in pi.records(path):
+        marker = f"line{line_index}"
+        message = pi.message_of(rec)
+        role = message.get("role") if message is not None else None
+        source_events = events_by_marker.get(marker, [])
+        if role != "assistant" and not source_events:
+            continue
+
+        if message is not None:
+            usage_value = message.get("usage")
+            usage = _pi_usage_dimensions(
+                usage_value if isinstance(usage_value, dict) else None,
+            )
+            cost_value = message.get("cost")
+            cost = _pi_cost_dimensions(
+                cost_value if isinstance(cost_value, dict) else None,
+            )
+            content_blocks = pi.blocks(message)
+            tools_called = [
+                block["name"] for block in content_blocks
+                if block.get("type") == "toolCall"
+                and isinstance(block.get("name"), str)
+            ]
+            text_parts = [
+                block["text"] for block in content_blocks
+                if block.get("type") == "text" and isinstance(block.get("text"), str)
+                and block["text"]
+            ]
+            thinking_parts = [
+                block["thinking"] for block in content_blocks
+                if block.get("type") == "thinking"
+                and isinstance(block.get("thinking"), str) and block["thinking"]
+            ]
+            if role == "custom":
+                text_parts = [pi.custom_message_text(message.get("content"))]
+            elif role in ("branchSummary", "compactionSummary"):
+                summary = message.get("summary")
+                text_parts = [summary] if isinstance(summary, str) and summary else []
+            model_value = message.get("model")
+            model = model_value if isinstance(model_value, str) else None
+            is_assistant = role == "assistant"
+        else:
+            usage = None
+            cost = None
+            tools_called = []
+            if pi.record_type(rec) == "custom_message":
+                text_parts = [pi.custom_message_text(rec.get("content"))]
+            else:
+                summary = pi.compaction_summary(rec) if pi.record_type(rec) in (
+                    "compaction", "compaction_end",
+                ) else rec.get("summary")
+                text_parts = [summary] if isinstance(summary, str) and summary else []
+            thinking_parts = []
+            model = None
+            is_assistant = False
+
+        text = "\n".join(text_parts or thinking_parts)
+        primary_event = next((
+            event for event in source_events
+            if event.kind in (EventKind.ASSISTANT_TEXT, EventKind.OPERATOR_TEXT,
+                              EventKind.QA_PAIR, EventKind.LIFECYCLE_MARKER,
+                              EventKind.THINKING)
+        ), source_events[0] if source_events else None)
+        if primary_event is None:
+            kind = "api_call"
+            checkpoint_score = None
+        else:
+            kind = _event_kind_str(primary_event, checkpoint_threshold)
+            checkpoint_score = primary_event.checkpoint_score
+        if is_assistant and not text:
+            kind = "api_call"
+
+        timestamp = pi.record_timestamp(rec, message or {})
+        parsed_ts = _parse_ts(timestamp)
+        elapsed = (parsed_ts - previous_timestamp).total_seconds() \
+            if parsed_ts is not None and previous_timestamp is not None else None
+        if parsed_ts is not None:
+            previous_timestamp = parsed_ts
+
+        if is_assistant:
+            input_tokens = _pi_count(usage, "input")
+            cache_write = _pi_count(usage, "cacheWrite")
+            cache_read = _pi_count(usage, "cacheRead")
+            output_tokens = _pi_count(usage, "output")
+            reasoning_tokens = _pi_count(usage, "reasoning")
+        else:
+            # Prompt and lifecycle rows are not API calls; zero here means
+            # this source row did not make a model call, not missing usage.
+            input_tokens = cache_write = cache_read = output_tokens = reasoning_tokens = 0
+
+        lifecycle = next((event for event in source_events
+                          if event.kind is EventKind.LIFECYCLE_MARKER), None)
+        rows.append(PiCallRow(
+            marker=marker,
+            timestamp=timestamp,
+            elapsed_since_prev_s=elapsed,
+            kind=kind,
+            text_preview=text[:80].replace("\n", " "),
+            words=len(text.split()),
+            input_tokens=input_tokens,
+            cache_creation_tokens=cache_write,
+            cache_creation_1h_tokens=None if is_assistant else 0,
+            cache_creation_5m_tokens=None if is_assistant else 0,
+            cache_read_tokens=cache_read,
+            output_tokens=output_tokens,
+            thinking_tokens=reasoning_tokens,
+            cost_usd=None,
+            model=model,
+            effort=None,
+            tools_called=tools_called,
+            checkpoint_score=checkpoint_score,
+            is_real_lifecycle=(lifecycle is not None and lifecycle.meta.get("boundary_type") == "compaction"),
+            profile_running_words={name: profile_running[name].get(marker) for name in PROFILES},
+            pi_usage=usage,
+            pi_cost=cost,
+            pi_is_assistant=is_assistant,
+            pi_total_tokens=_pi_count(usage, "totalTokens") if is_assistant else None,
+        ))
+
+    return rows
 
 
 def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[CallRow]:
@@ -845,6 +1070,40 @@ def _build_call_rows_opencode(path: Path, session_id: str | None) -> list[CallRo
 _BOUNDARY_KINDS = {"operator", "qa", "lifecycle"}
 
 
+def _sum_recorded(values: list[int | None]) -> int | None:
+    """Sum a dimension only when every contributing value was recorded."""
+    return None if any(value is None for value in values) else sum(values)
+
+
+def _block_cost(rows: list[CallRow]) -> float | None:
+    pi_rows = [row for row in rows if isinstance(row, PiCallRow)]
+    if pi_rows:
+        # Pi records a numeric total but the schema does not establish units;
+        # retain it in the Pi ledger and leave the generic USD aggregate blank.
+        return None
+    cost_rows = [
+        row for row in rows
+        if row.kind in {"api_call", "checkpoint", "assistant_minor", "thinking_only", "qa"}
+    ]
+    costs = [row.cost_usd for row in cost_rows]
+    if not costs or any(cost is None for cost in costs):
+        return None
+    return sum(cost for cost in costs if cost is not None)
+
+
+def _peak_context(rows: list[CallRow]) -> int | None:
+    sizes = [row.context_size for row in rows]
+    return None if any(size is None for size in sizes) else max(sizes, default=0)
+
+
+def _add_recorded(left: int | None, right: int | None) -> int | None:
+    return None if left is None or right is None else left + right
+
+
+def _display_count(value: int | None) -> str:
+    return str(value) if value is not None else "—"
+
+
 def build_blocks(rows: list[CallRow]) -> list[Block]:
     """Groups rows into spans between prompt boundaries. A block always
     STARTS at a boundary row (operator/qa/lifecycle) and runs through every
@@ -889,12 +1148,12 @@ def build_blocks(rows: list[CallRow]) -> list[Block]:
             n_checkpoints=sum(1 for r in current if r.kind == "checkpoint"),
             n_minor_updates=sum(1 for r in current if r.kind == "assistant_minor"),
             tool_call_counts=tool_counts,
-            sum_input_tokens=sum(r.input_tokens for r in trailing),
-            sum_cache_creation_tokens=sum(r.cache_creation_tokens for r in trailing),
-            sum_cache_read_tokens=sum(r.cache_read_tokens for r in trailing),
-            sum_output_tokens=sum(r.output_tokens for r in trailing),
-            sum_cost_usd=sum((r.cost_usd or 0.0) for r in current),
-            peak_context_size=max((r.context_size for r in current), default=0),
+            sum_input_tokens=_sum_recorded([r.input_tokens for r in trailing]),
+            sum_cache_creation_tokens=_sum_recorded([r.cache_creation_tokens for r in trailing]),
+            sum_cache_read_tokens=_sum_recorded([r.cache_read_tokens for r in trailing]),
+            sum_output_tokens=_sum_recorded([r.output_tokens for r in trailing]),
+            sum_cost_usd=_block_cost(current),
+            peak_context_size=_peak_context(current),
             contains_real_lifecycle_marker=is_real,
             compact_trigger=trigger.compact_trigger if is_real else None,
             compact_pre_tokens=trigger.compact_pre_tokens if is_real else None,
@@ -1034,18 +1293,28 @@ def render_detailed_csv(rows: list[CallRow]) -> str:
     import io
 
     profile_names = sorted(PROFILES)
+    pi_rows = [row for row in rows if isinstance(row, PiCallRow)]
+    pi_usage_keys = _pi_dimension_keys(
+        rows, "pi_usage", ("input", "cacheRead", "cacheWrite", "output", "reasoning", "totalTokens"),
+    )
+    pi_cost_order = ("input", "output", "cacheRead", "cacheWrite", "total")
+    pi_cost_keys = _pi_dimension_keys(rows, "pi_cost", pi_cost_order)
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow([
+    headers = [
         "marker", "timestamp", "elapsed_since_prev_s", "kind", "text_preview", "words",
         "input_tokens", "cache_creation_tokens", "cache_creation_1h_tokens",
         "cache_creation_5m_tokens", "cache_read_tokens", "output_tokens", "thinking_tokens",
         "cost_usd", "context_size", "model", "effort", "tools_called", "checkpoint_score",
         "is_real_lifecycle", "compact_trigger", "compact_pre_tokens", "compact_post_tokens",
         "compact_duration_ms",
-    ] + [f"profile_{p}_words" for p in profile_names])
+    ]
+    if pi_rows:
+        headers.extend(f"pi_usage_{key}" for key in pi_usage_keys)
+        headers.extend(f"pi_cost_{key}" for key in pi_cost_keys)
+    w.writerow(headers + [f"profile_{p}_words" for p in profile_names])
     for r in rows:
-        w.writerow([
+        values = [
             r.marker, r.timestamp,
             f"{r.elapsed_since_prev_s:.1f}" if r.elapsed_since_prev_s is not None else "",
             r.kind, r.text_preview, r.words,
@@ -1056,7 +1325,15 @@ def render_detailed_csv(rows: list[CallRow]) -> str:
             f"{r.checkpoint_score:.2f}" if r.checkpoint_score is not None else "",
             r.is_real_lifecycle, r.compact_trigger or "", r.compact_pre_tokens or "",
             r.compact_post_tokens or "", r.compact_duration_ms or "",
-        ] + [
+        ]
+        if pi_rows:
+            pi_usage = r.pi_usage if isinstance(r, PiCallRow) and r.pi_usage is not None else {}
+            pi_cost = r.pi_cost if isinstance(r, PiCallRow) and r.pi_cost is not None else {}
+            values.extend(pi_usage.get(key, "") if pi_usage.get(key) is not None else ""
+                          for key in pi_usage_keys)
+            values.extend(pi_cost.get(key, "") if pi_cost.get(key) is not None else ""
+                          for key in pi_cost_keys)
+        w.writerow(["" if value is None else value for value in values] + [
             r.profile_running_words.get(p) if r.profile_running_words.get(p) is not None else ""
             for p in profile_names
         ])
@@ -1067,16 +1344,38 @@ def render_detailed_text(rows: list[CallRow]) -> str:
     """Human-readable one-row-per-call report; use render_detailed_csv for
     spreadsheet/import workflows where stable columns matter more than width.
     """
-    headers = ("#", "TIME", "KIND", "DURATION", "IN", "CACHE_W", "CACHE_R", "OUT", "COST", "MODEL", "TOOLS", "TEXT")
+    pi_rows = [row for row in rows if isinstance(row, PiCallRow)]
+    pi_usage_keys = _pi_dimension_keys(
+        rows, "pi_usage", ("input", "cacheRead", "cacheWrite", "output", "reasoning", "totalTokens"),
+    )
+    pi_cost_keys = _pi_dimension_keys(
+        rows, "pi_cost", ("input", "output", "cacheRead", "cacheWrite", "total"),
+    )
+    headers = ("#", "TIME", "KIND", "DURATION", "IN", "CACHE_W", "CACHE_R", "OUT",
+               "COST", "MODEL", "TOOLS", "TEXT")
+    if pi_rows:
+        headers += tuple(f"PI_USAGE_{key}" for key in pi_usage_keys)
+        headers += tuple(f"PI_COST_{key}" for key in pi_cost_keys)
     table_rows = []
     for index, row in enumerate(rows, 1):
-        table_rows.append((
+        values = (
             str(index), _fmt_time(row.timestamp), row.kind,
             _fmt_elapsed(row.elapsed_since_prev_s),
-            str(row.input_tokens), str(row.cache_creation_tokens), str(row.cache_read_tokens),
-            str(row.output_tokens), f"{row.cost_usd:.6f}" if row.cost_usd is not None else "",
+            _display_count(row.input_tokens) if row.input_tokens is not None else "",
+            _display_count(row.cache_creation_tokens) if row.cache_creation_tokens is not None else "",
+            _display_count(row.cache_read_tokens) if row.cache_read_tokens is not None else "",
+            _display_count(row.output_tokens) if row.output_tokens is not None else "",
+            f"{row.cost_usd:.6f}" if row.cost_usd is not None else "",
             (row.model or "")[:24], ",".join(row.tools_called)[:24], row.text_preview.replace("\n", " ")[:72],
-        ))
+        )
+        if pi_rows:
+            usage = row.pi_usage if isinstance(row, PiCallRow) and row.pi_usage is not None else {}
+            cost = row.pi_cost if isinstance(row, PiCallRow) and row.pi_cost is not None else {}
+            values += tuple(str(usage[key]) if key in usage and usage[key] is not None else ""
+                            for key in pi_usage_keys)
+            values += tuple(str(cost[key]) if key in cost and cost[key] is not None else ""
+                            for key in pi_cost_keys)
+        table_rows.append(values)
     widths = [max(len(header), *(len(row[i]) for row in table_rows)) if table_rows else len(header)
               for i, header in enumerate(headers)]
     lines = ["  ".join(header.ljust(widths[i]) for i, header in enumerate(headers)),
@@ -1196,18 +1495,32 @@ def render_condensed(blocks: list[Block]) -> str:
     shown = 0
     line_no = 0  # every PRINTED row's own number, trigger and ↳agents alike
     total_calls = total_cp = total_minor = 0
-    total_in = total_cache_w = total_cache_r = total_out = 0
-    total_peak_ctx = 0
+    total_in: int | None = 0
+    total_cache_w: int | None = 0
+    total_cache_r: int | None = 0
+    total_out: int | None = 0
+    total_peak_ctx: int | None = 0
 
     for b in blocks:
         total_calls += (1 if b.has_response else 0) + b.n_trailing_calls
         total_cp += b.n_checkpoints
         total_minor += b.n_minor_updates
-        total_in += b.first_response_input_tokens + b.sum_input_tokens
-        total_cache_w += b.first_response_cache_creation_tokens + b.sum_cache_creation_tokens
-        total_cache_r += b.first_response_cache_read_tokens + b.sum_cache_read_tokens
-        total_out += b.first_response_output_tokens + b.sum_output_tokens
-        total_peak_ctx = max(total_peak_ctx, b.peak_context_size)
+        total_in = _add_recorded(total_in, _add_recorded(
+            b.first_response_input_tokens, b.sum_input_tokens,
+        ))
+        total_cache_w = _add_recorded(total_cache_w, _add_recorded(
+            b.first_response_cache_creation_tokens, b.sum_cache_creation_tokens,
+        ))
+        total_cache_r = _add_recorded(total_cache_r, _add_recorded(
+            b.first_response_cache_read_tokens, b.sum_cache_read_tokens,
+        ))
+        total_out = _add_recorded(total_out, _add_recorded(
+            b.first_response_output_tokens, b.sum_output_tokens,
+        ))
+        if total_peak_ctx is None or b.peak_context_size is None:
+            total_peak_ctx = None
+        else:
+            total_peak_ctx = max(total_peak_ctx, b.peak_context_size)
 
         if _is_suppressed(b):
             continue
@@ -1217,9 +1530,11 @@ def render_condensed(blocks: list[Block]) -> str:
         lines.append(
             f"{line_no:>3} {b.trigger_kind:<11} {_fmt_time(b.trigger_timestamp):<8} "
             f"{_fmt_elapsed(own_dur):>7} {(1 if b.has_response else 0):>5} {0:>3} {0:>5} "
-            f"{b.first_response_input_tokens:>8} {b.first_response_cache_creation_tokens:>8} "
-            f"{b.first_response_cache_read_tokens:>8} {b.first_response_output_tokens:>7} "
-            f"{b.first_response_context_size:>9}  {b.trigger_text_preview}"
+            f"{_display_count(b.first_response_input_tokens):>8} "
+            f"{_display_count(b.first_response_cache_creation_tokens):>8} "
+            f"{_display_count(b.first_response_cache_read_tokens):>8} "
+            f"{_display_count(b.first_response_output_tokens):>7} "
+            f"{_display_count(b.first_response_context_size):>9}  {b.trigger_text_preview}"
         )
         if b.n_trailing_calls:
             line_no += 1
@@ -1228,15 +1543,43 @@ def render_condensed(blocks: list[Block]) -> str:
             tool_summary = ", ".join(f"{t}×{n}" for t, n in top_tools)
             lines.append(
                 f"{line_no:>3} {'  ↳agents':<11} {'':<8} {_fmt_elapsed(trailing_dur):>7} {b.n_trailing_calls:>5} "
-                f"{b.n_checkpoints:>3} {b.n_minor_updates:>5} {b.sum_input_tokens:>8} "
-                f"{b.sum_cache_creation_tokens:>8} {b.sum_cache_read_tokens:>8} {b.sum_output_tokens:>7} "
-                f"{b.peak_context_size:>9}  {tool_summary}"
+                f"{b.n_checkpoints:>3} {b.n_minor_updates:>5} "
+                f"{_display_count(b.sum_input_tokens):>8} "
+                f"{_display_count(b.sum_cache_creation_tokens):>8} "
+                f"{_display_count(b.sum_cache_read_tokens):>8} "
+                f"{_display_count(b.sum_output_tokens):>7} "
+                f"{_display_count(b.peak_context_size):>9}  {tool_summary}"
             )
 
     lines.append("-" * _TABLE_WIDTH)
     lines.append(
         f"{'':>3} {'':<11} {'':<8} {'':>7} {total_calls:>5} {total_cp:>3} {total_minor:>5} "
-        f"{total_in:>8} {total_cache_w:>8} {total_cache_r:>8} {total_out:>7} {total_peak_ctx:>9}  "
+        f"{_display_count(total_in):>8} {_display_count(total_cache_w):>8} "
+        f"{_display_count(total_cache_r):>8} {_display_count(total_out):>7} "
+        f"{_display_count(total_peak_ctx):>9}  "
         f"({shown} rows shown, {len(blocks)} blocks total)"
     )
+    return "\n".join(lines) + "\n"
+
+
+def pi_call_ledger(rows: list[CallRow]) -> list[dict[str, Any]]:
+    """The exact recorded Pi usage/cost blocks, one entry per assistant row."""
+    return [
+        {"marker": row.marker, "usage": row.pi_usage, "cost": row.pi_cost}
+        for row in rows
+        if isinstance(row, PiCallRow) and row.pi_is_assistant
+    ]
+
+
+def render_pi_call_ledger(rows: list[CallRow]) -> str:
+    """Readable source ledger for Pi report-sheet's compact overview."""
+    ledger = pi_call_ledger(rows)
+    if not ledger:
+        return ""
+    lines = ["Pi recorded per-call usage and cost (source dimensions; null means absent):"]
+    for call in ledger:
+        lines.append(
+            f"  {call['marker']} usage={json.dumps(call['usage'], sort_keys=True, separators=(',', ':'))} "
+            f"cost={json.dumps(call['cost'], sort_keys=True, separators=(',', ':'))}"
+        )
     return "\n".join(lines) + "\n"

@@ -13,6 +13,8 @@ filed_by: "Claude (cgprofile 1.1.0 pre-release review)"
 spec_owner: "cgroup-profiler sampler"
 priority: 3
 filed_date: "2026-10-27"
+closed_date: "2026-11-04"
+closed_reason: "FIXED 2026-11-04 (2d639675d). `util._kernel_int` pins the three readers to ASCII `[0-9]+` (signed only for `read_int`/`read_kv`); `read_flat_keyed` drops a line with a repeated key. Tests: `tests/test_util.py` …"
 ---
 
 ## Observed (probe, 2026-10-27)
