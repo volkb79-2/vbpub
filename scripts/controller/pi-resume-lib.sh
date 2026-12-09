@@ -45,7 +45,7 @@ pi_parse() { # one capture (no -e needed: pi's chrome carries no SGR in a plain 
   local i f=-1 b=-1 t=-1
   mapfile -t PI_LINES < <(pi_capture)
   for ((i = ${#PI_LINES[@]} - 1; i >= 0; i--)); do
-    [[ ${PI_LINES[i]} =~ ([0-9?]+(?:\.[0-9]+)?)%/([0-9]+)k ]] || continue
+    [[ ${PI_LINES[i]} =~ ([0-9?]+(\.[0-9]+)?)%/([0-9]+)k ]] || continue
     f=$i
     break
   done
@@ -61,7 +61,7 @@ pi_parse() { # one capture (no -e needed: pi's chrome carries no SGR in a plain 
   PI_FOOT_IDX=$f; PI_TOP=$t; PI_BOT=$b
   PI_FOOT_LINE=${PI_LINES[f]}
   PI_PERCENT=
-  [[ ${PI_LINES[f]} =~ ([0-9]+(?:\.[0-9]+)?)%/([0-9]+)k ]] && PI_PERCENT=${BASH_REMATCH[1]}
+  [[ ${PI_LINES[f]} =~ ([0-9]+(\.[0-9]+)?)%/([0-9]+)k ]] && PI_PERCENT=${BASH_REMATCH[1]}
   return 0
 }
 
