@@ -5,15 +5,12 @@ All notable changes to vm-lab are recorded here.
 ## [Unreleased]
 
 ### Added
-- **A "Secure Boot firmware" section in the README.** `start` passes the caller's
-  `--ovmf-code` / `--ovmf-vars` through unchanged and does not pick a firmware
-  build. The README documented only the plain OVMF pair, which boots with Secure
-  Boot OFF, so a guest meant to prove a signed chain could silently run non-SB
-  and prove nothing. The new section names the SB pair from the same Debian
-  `ovmf` package (`OVMF_CODE_4M.secboot.fd` + `OVMF_VARS_4M.ms.fd`, the latter
-  carrying Microsoft's enrolled PK/KEK/db), shows how to verify the VARS file
-  really carries those keys before a run, and how to read the firmware's own SB
-  state after boot (`mokutil --sb-state`). No code change.
+- **Explicit Secure Boot intent on `start` (VML-BL-33).** `--secure-boot`
+  requires `--ovmf-code` to resolve to `OVMF_CODE_4M.secboot.fd` and `--ovmf-vars`
+  to contain Microsoft's enrolled PK/KEK/db marker. A mismatch refuses before
+  the start lock, any Docker call, or guest-state write, and names the plain
+  pair as the alternative. Without the flag, plain firmware remains legal. The
+  README documents the option and the Debian firmware pair.
 
 ### Changed
 - **Cockpit collector discovery uses its Docker label.** `start` classifies the
