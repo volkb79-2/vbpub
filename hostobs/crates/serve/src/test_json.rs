@@ -182,7 +182,11 @@ impl Parser<'_> {
             self.at += text.len();
             Ok(())
         } else {
-            Err(format!("expected `{}` at offset {}", String::from_utf8_lossy(text), self.at))
+            Err(format!(
+                "expected `{}` at offset {}",
+                String::from_utf8_lossy(text),
+                self.at
+            ))
         }
     }
 
@@ -295,8 +299,7 @@ impl Parser<'_> {
     fn number(&mut self) -> Result<Value, String> {
         let start = self.at;
         while let Some(&byte) = self.bytes.get(self.at) {
-            let numeric = byte.is_ascii_digit()
-                || matches!(byte, b'-' | b'+' | b'.' | b'e' | b'E');
+            let numeric = byte.is_ascii_digit() || matches!(byte, b'-' | b'+' | b'.' | b'e' | b'E');
             if numeric {
                 self.at += 1;
             } else {
