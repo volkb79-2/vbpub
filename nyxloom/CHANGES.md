@@ -52,7 +52,27 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   reader who only skims the trailers. Harness-independent: the file belongs to
   the agent, not to a CLI's storage format.
 
+- NL-75 completes Pi's neighboring session-extract surfaces: `extract --follow`
+  parses each completed JSONL record incrementally while leaving an incomplete
+  final line for the next poll; `extract-lossless` emits only stored text,
+  thinking, and summaries; and `extract-report` retains Pi's recorded usage
+  dimensions and cost fields, leaving absent values unknown and applying no
+  prices. `extract-sessions pi` and `--format pi` list one-file-per-session
+  records from configured roots, a session file/store, or a project's recorded
+  cwd; the output is flat because Pi stores no parent/child agent lineage.
+
 ### Fixed
+- `nyxloom-harness search` probes stores before transcript scanning and isolates
+  unusable clients. Default searches keep hits from usable stores, report each
+  skipped store, and return status 3 for a partial search; an explicit
+  `--client` selection still fails when its selected store is unusable (NL-79).
+- Search excludes its invocation and paired tool result from record counts,
+  excludes the current session by default with `--include-current` as an opt-in,
+  and prints match/store totals even for zero hits (NL-80). Best ranking now
+  uses distinct matching records and length-normalized BM25, with a 2,000-record
+  per-term ceiling only as a scan-cost bound (NL-81 P0).
+- Claude session lookup skips vanished and dangling transcript aliases rather
+  than letting an unrelated stale symlink make a UUID lookup indeterminate.
 - The pi adapter's `parentId` "tree break" count no longer compares a
   record's parent with the PREVIOUS record's id. pi's own session files
   interleave `compaction`/`context_edit`/`model_change` entries into that

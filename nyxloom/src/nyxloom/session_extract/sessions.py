@@ -5,14 +5,17 @@ Answers a different question than everything else in this package: not
 they relate" -- the thing you need before you can point `extract` /
 `extract-lossless` / `extract-report` at a specific one. Identified as a
 real, adapter-generic gap while redesigning Claude Code sub-agent
-targeting (docs/design-context-lifecycle-experiments.md E-015): all three
+targeting (docs/design-context-lifecycle-experiments.md E-015): several
 CLIs support some form of parent/child session structure, but nothing
-listed it without already knowing a child id.
+listed it without already knowing a child id. Pi is different: its store
+has one file per session and no parent/child agent records, so discovery
+can list its sessions but cannot claim a family structure.
 
 Each discovery-capable adapter's own `list_agents(path)` returns the real,
 format-specific answer (see adapters/claude_code.py, adapters/codex.py,
 adapters/opencode.py for how each CLI actually stores this -- verified against
-real local data, not guessed); Reasonix is intentionally extraction-only here
+real local data, not guessed); Pi contributes a flat session listing, and
+Reasonix is intentionally extraction-only here
 because its supplied chat-file shape does not establish parent/child lineage.
 This module only defines the shared SessionNode shape and
 renders it. `path` for Claude Code or Codex may be a top-level session
@@ -30,6 +33,7 @@ descendants) is shown -- there is no single-file scoping concept there.
 
 from __future__ import annotations
 
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -75,7 +79,11 @@ def list_agents(
 
     opencode's SQLite store already accepts a directory (`_db_path()`
     looks for an `opencode.db` inside it) -- that case is dispatched
-    exactly as before. Any OTHER directory is treated as a project/
+    exactly as before. With ``fmt="pi"``, a directory is scanned for Pi
+    session files; if it is a project working directory, configured Pi
+    session roots are searched for headers whose recorded ``cwd`` matches.
+    Pi still has no parent/child lineage, so each returned node is a root.
+    Any OTHER directory is treated as a project/
     sessions root: every top-level Claude Code *.jsonl file found directly
     in it, or (if none) every Codex rollout-*.jsonl found anywhere under
     it, contributes its own family to one combined forest.
@@ -87,14 +95,190 @@ def list_agents(
 
         if fmt in (None, "opencode") and opencode_adapter._db_path(path) is not None:
             return opencode_adapter.list_agents(path)
+        if fmt == "pi":
+            nodes = _list_pi_directory(path, recurse=recurse)
+            if nodes:
+                return nodes
+            from .locate import _pi_sessions_roots
+
+            return list_pi_sessions_from_roots(
+                _pi_sessions_roots(), project=path, recurse=recurse,
+            )
         if fmt in (None, "claude-code", "codex"):
             return _list_agents_in_directory(path, fmt, recurse=recurse)
         raise ValueError(f"extract-sessions does not support {fmt!r} for a directory")
 
     adapter = get_adapter(fmt) if fmt else detect(path)
+    if adapter.name == "pi":
+        node = _pi_session_file(path)
+        if node is None:
+            raise ValueError(
+                f"{path} is not a Pi session file with a session header; "
+                "Pi stores one file per session and records no parent/child agent lineage."
+            )
+        return [node]
     if not hasattr(adapter, "list_agents"):
         raise ValueError(f"extract-sessions does not support {adapter.name!r} yet")
     return adapter.list_agents(path)
+
+
+def list_pi_sessions_from_roots(
+    roots: list[Path], *, project: Path | None = None, recurse: bool = True,
+) -> list[SessionNode]:
+    """List Pi session files under roots, optionally matching recorded cwd.
+
+    Pi records a session id and project cwd in each file's session header,
+    but no parent/child agent identifiers. Nodes therefore remain flat with
+    ``parent_id=None`` and ``depth=0``.
+    """
+    from .adapters import pi
+
+    project_identity = project.resolve(strict=False) if project is not None else None
+    nodes: list[SessionNode] = []
+    seen_paths: set[Path] = set()
+    for root in roots:
+        nodes.extend(_list_pi_directory(
+            root, recurse=recurse, project_identity=project_identity,
+            seen_paths=seen_paths,
+        ))
+    if not nodes:
+        if project is not None:
+            searched = ", ".join(str(root) for root in roots)
+            raise ValueError(
+                f"no Pi sessions for project directory {project}; searched {searched or 'no configured Pi session roots'}. "
+                "Pi stores one file per session and records no parent/child agent lineage."
+            )
+        searched = ", ".join(str(root) for root in roots)
+        raise ValueError(
+            f"no Pi sessions found under {searched or 'the supplied Pi session roots'}; "
+            "Pi stores one file per session and records no parent/child agent lineage."
+        )
+    return nodes
+
+
+def _list_pi_directory(
+    path: Path, *, recurse: bool, project_identity: Path | None = None,
+    seen_paths: set[Path] | None = None,
+) -> list[SessionNode]:
+    from .adapters import pi
+    from .locate import LocateError, _entry_mode_if_present, _scan_directory
+
+    path = Path(path).expanduser()
+    try:
+        root_mode = _entry_mode_if_present(path)
+    except LocateError as exc:
+        raise ValueError(str(exc)) from exc
+    if root_mode is None or not stat.S_ISDIR(root_mode):
+        return []
+    nodes: list[SessionNode] = []
+    if seen_paths is None:
+        seen_paths = set()
+
+    visited_directories: set[tuple[int, int]] = set()
+    pending = [path]
+    while pending:
+        directory = pending.pop()
+        try:
+            directory_stat = directory.stat()
+        except OSError as exc:
+            raise ValueError(
+                f"session lookup is indeterminate; could not inspect {directory}: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+        if not stat.S_ISDIR(directory_stat.st_mode):
+            continue
+        identity = (directory_stat.st_dev, directory_stat.st_ino)
+        if identity in visited_directories:
+            continue
+        visited_directories.add(identity)
+        try:
+            entries = _scan_directory(directory)
+        except LocateError as exc:
+            raise ValueError(str(exc)) from exc
+
+        for session_path in entries:
+            try:
+                mode = _entry_mode_if_present(session_path)
+            except LocateError as exc:
+                raise ValueError(str(exc)) from exc
+            if mode is None:
+                continue
+            if stat.S_ISDIR(mode):
+                if recurse:
+                    pending.append(session_path)
+                continue
+            if not stat.S_ISREG(mode) or session_path.suffix != ".jsonl":
+                continue
+            try:
+                physical_path = session_path.resolve(strict=True)
+            except FileNotFoundError:
+                continue
+            except (OSError, RuntimeError) as exc:
+                raise ValueError(
+                    f"session lookup is indeterminate; could not resolve {session_path}: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+            if physical_path in seen_paths:
+                continue
+            try:
+                if not pi.sniff(session_path, strict=True):
+                    continue
+                records = pi.records(session_path)
+            except OSError as exc:
+                raise ValueError(
+                    f"session lookup is indeterminate; could not read {session_path}: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+            node = _pi_session_file(session_path, records=records)
+            if node is None:
+                continue
+            if project_identity is not None:
+                header_cwd = next((
+                    rec.get("cwd") for _index, rec in records
+                    if pi.record_type(rec) == "session"
+                ), None)
+                if not isinstance(header_cwd, str):
+                    continue
+                recorded_project = Path(header_cwd).expanduser().resolve(strict=False)
+                if recorded_project != project_identity:
+                    continue
+            seen_paths.add(physical_path)
+            nodes.append(node)
+    return sorted(nodes, key=lambda node: node.path)
+
+
+def _pi_session_file(
+    path: Path, *, records: list[tuple[int, dict]] | None = None,
+) -> SessionNode | None:
+    """Build the flat session node from one Pi file's recorded header."""
+    from .adapters import pi
+
+    path = Path(path).expanduser()
+    if records is None and not pi.sniff(path):
+        return None
+    records = records if records is not None else pi.records(path)
+    header = next((rec for _index, rec in records if pi.record_type(rec) == "session"), None)
+    if header is None:
+        return None
+    session_id = header.get("id")
+    cwd = header.get("cwd")
+    if not isinstance(session_id, str) or not session_id or not isinstance(cwd, str):
+        return None
+    timestamps = [
+        timestamp for _index, rec in records
+        if (timestamp := pi.record_timestamp(rec, pi.message_of(rec) or {}))
+    ]
+    project_name = Path(cwd).name or cwd
+    return SessionNode(
+        id=session_id,
+        parent_id=None,
+        depth=0,
+        label=f"{project_name} Pi session",
+        path=str(path),
+        record_count=len(records),
+        first_ts=timestamps[0] if timestamps else None,
+        last_ts=timestamps[-1] if timestamps else None,
+    )
 
 
 def _list_agents_in_directory(

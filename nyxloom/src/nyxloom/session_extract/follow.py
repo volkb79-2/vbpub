@@ -125,7 +125,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import classifier, mangle, render
-from .adapters import claude_code, codex, opencode, reasonix
+from .adapters import claude_code, codex, opencode, pi, reasonix
 from .config import ExtractConfig
 from .events import EventKind, NormalizedEvent
 from .lossless import (
@@ -134,6 +134,7 @@ from .lossless import (
     codex_blocks,
     opencode_block_for_texts,
     opencode_blocks,
+    pi_blocks,
     reasonix_blocks,
 )
 from .select import decide
@@ -362,7 +363,7 @@ def _prime_interview_pending(
 
 
 class JsonlSource:
-    """New Claude Code / Codex / Reasonix records, byte-offset tailed.
+    """New Claude Code / Codex / Pi / Reasonix records, byte-offset tailed.
 
     `seq` and a uuid-less/ordinal-less record's fallback marker are
     STREAM-LOCAL here (`follow<n>`), deliberately distinct from phase 1's
@@ -384,6 +385,7 @@ class JsonlSource:
         self._seq = 0
         self._state = claude_code.StreamState(has_primary_thread=has_primary_thread)
         self._codex_state = codex.StreamState()
+        self._pi_state = pi.PiStreamState()
         self.initial_interview_pending: dict[str, str] = {}
         if self._fmt == "claude-code":
             # The first live answer may refer to an AskUserQuestion whose
@@ -397,6 +399,8 @@ class JsonlSource:
             codex.prime_stream_state(
                 path, self._codex_state, offset, since_marker=config.since_marker,
             )
+        elif self._fmt == "pi":
+            pi.prime_stream_state(path, self._pi_state, offset, config)
 
     def close(self) -> None:
         self.tailer.close()
@@ -417,6 +421,12 @@ class JsonlSource:
             elif self._fmt == "reasonix":
                 if not reasonix.is_chat_record(rec):
                     continue
+            elif self._fmt == "pi":
+                # Pi's own parser classifies all other complete records as
+                # deliberate or unknown skips. Keeping them here preserves
+                # its per-record dispatch and leaves partial JSON lines to
+                # JsonlTailer's newline boundary.
+                pass
             else:
                 continue
             records.append(rec)
@@ -444,6 +454,8 @@ class JsonlSource:
                     blocks = codex_blocks(
                         rec, str(rec.get("ordinal", marker)), state=self._codex_state,
                     )
+                elif self._fmt == "pi":
+                    blocks = pi_blocks(rec, marker)
                 else:
                     blocks = reasonix_blocks(rec, marker)
                 arrivals.append(Arrival(blocks=blocks, raw=rec))
@@ -452,6 +464,8 @@ class JsonlSource:
                     events = claude_code.parse_record(rec, self._seq, marker, self._config, self._state)
                 elif self._fmt == "codex":
                     events = codex.parse_record(rec, self._seq, marker, self._config, self._codex_state)
+                elif self._fmt == "pi":
+                    events = pi.parse_record(rec, self._seq, marker, self._config, self._pi_state)
                 else:
                     events = reasonix.parse_record(rec, self._seq, marker, self._config)
                 arrivals.append(Arrival(events=events, raw=rec))

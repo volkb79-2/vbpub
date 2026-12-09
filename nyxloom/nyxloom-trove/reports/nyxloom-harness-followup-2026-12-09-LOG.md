@@ -1,0 +1,51 @@
+# Nyxloom harness follow-up — work log
+
+Date: 2026-12-09
+Worktree: `/workspaces/vbpub/.worktrees/nyxloom-fix-dangling-session-link`
+Branch: `nyxloom-fix-dangling-session-link`
+
+## Objective
+
+Fix the indeterminate Claude session lookup caused by dangling aliases, complete
+the selected NL-79/NL-80/NL-81 P0 search work, and finish the delegated Pi
+session-extract surfaces (NL-75). Add behavioral tests, run the registered
+`tester-unified` gate, then review and integrate the resulting commits.
+
+## Actions
+
+- Confirmed the feature worktree is based on `180dc0046a9853a0d2800e09345e403a8def755a`; the shared main checkout was clean and at the same commit.
+- Read Nyxloom's implementation standing rules, gate facts, operational doctrine, and merge procedure.
+- Inspected both NL-80 and NL-81 backlog entries and the harness search plan. Implemented the P0 record-counting/BM25 scope; field weighting, subagent family roll-up, and `--explain` remain later backlog work.
+- Added tests for dangling direct/subagent aliases, Pi follow/lossless/list/report surfaces, current-session exclusion, invocation/result filtering, partial store search, distinct-record counts, BM25 ranking, and CLI footer behavior.
+- Static checks so far: `git diff --check` and `python3 -m py_compile` on changed Python modules passed. No test suite has been run in the cockpit.
+
+## Gate and integration record
+
+### Red-first gate
+
+- Tests-only commit `5b791f02378063b129a065af7ba6ff21d11f9fca` was judged on
+  `v1001` by `tester-unified` and failed as `FAIL/COMMAND_FAILED` with 34
+  failing tests in the tests-first tree. Its first behavioral failure was
+  OpenCode counting `qcow` twice in one message record (`3` instead of `2`).
+  The remaining failures exercised the not-yet-implemented search and Pi
+  surfaces; some of the new orchestration tests also patched the
+  `_probe_store` seam before it existed. The final implementation gate must
+  pass all of these. Gate receipt:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T103110-v1001.log`;
+  verdict JSON is beside it.
+
+### Real-store acceptance measurement
+
+- `nyxloom-harness search debian rollback --client claude --word-match all`
+  exited 0 and matched 910 sessions. The first run took 29 s; after scanning
+  record counts and query candidates concurrently, a second run with
+  `--progress quiet` took 24 s (the plan budget is 25 s).
+- The named session `30cb3a5f-61a6-42f1-8f1c-07b095dc7506` ranked 22nd with
+  subagent transcripts included and 3rd when result rows under `subagents/`
+  are omitted from the captured output. Two newer root sessions scored ahead
+  of it on the current store. The plan's rank-1-or-2 oracle is not met; NL-81
+  stays open pending field/family ranking work. No transcript content was
+  printed or copied into this report.
+
+Pending: final `tester-unified` verdict, independent review, merge commit, and
+post-merge verification.

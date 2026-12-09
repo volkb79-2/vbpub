@@ -327,6 +327,22 @@ def _entry_mode(path: Path) -> int:
         raise _scan_indeterminate(path, "inspect", exc) from exc
 
 
+def _entry_mode_if_present(path: Path) -> int | None:
+    """Inspect a listed candidate, skipping entries that vanished or dangle.
+
+    Claude session stores can contain symlink aliases to transcripts in another
+    project directory. A stale alias is not a transcript candidate; it must not
+    make an otherwise complete UUID lookup indeterminate. Other inspection
+    failures still refuse the lookup.
+    """
+    try:
+        return path.stat().st_mode
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise _scan_indeterminate(path, "inspect", exc) from exc
+
+
 def _unique_physical_paths(paths: list[Path]) -> list[Path]:
     """Collapse lexical aliases to one local file, preserving first-seen order."""
     seen: set[tuple[int, int] | Path] = set()
@@ -355,7 +371,9 @@ def _claude_matches_in(project_dir: Path, ref: str) -> list[Path]:
     wanted = ref.lower()
     matches: list[Path] = []
     for path in _scan_directory(project_dir):
-        mode = _entry_mode(path)
+        mode = _entry_mode_if_present(path)
+        if mode is None:
+            continue
         if stat.S_ISREG(mode) and path.name.endswith(".jsonl"):
             if path.stem.lower() == wanted:
                 matches.append(path)
@@ -364,12 +382,16 @@ def _claude_matches_in(project_dir: Path, ref: str) -> list[Path]:
             continue
         subagents = path / "subagents"
         for nested_path in _scan_directory(subagents, missing_ok=True):
-            nested_mode = _entry_mode(nested_path)
-            if (
-                stat.S_ISREG(nested_mode)
-                and nested_path.name.startswith("agent-")
+            if not (
+                nested_path.name.startswith("agent-")
                 and nested_path.name.endswith(".jsonl")
                 and nested_path.stem.lower() == f"agent-{wanted}"
+            ):
+                continue
+            nested_mode = _entry_mode_if_present(nested_path)
+            if (
+                nested_mode is not None
+                and stat.S_ISREG(nested_mode)
             ):
                 matches.append(nested_path)
     return _unique_physical_paths(matches)
