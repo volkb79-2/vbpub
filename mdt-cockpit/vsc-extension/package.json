@@ -2,6 +2,11 @@
   "name": "mdt-cockpit-companion",
   "displayName": "MDT Cockpit Companion",
   "description": "Restore, gather, and clean MDT cockpit tmux sessions from VS Code.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/volkb79-2/vbpub.git",
+    "directory": "mdt-cockpit/vsc-extension"
+  },
   "publisher": "vbpub",
   "version": "0.1.0",
   "engines": {
@@ -73,7 +78,7 @@
     "verify": "npm run compile && npm test && npm run package",
     "watch": "tsc --watch -p .",
     "vscode:prepublish": "npm run compile",
-    "package": "vsce package --skip-license"
+    "package": "vsce package --skip-license --baseContentUrl https://github.com/volkb79-2/vbpub/blob/main/mdt-cockpit/vsc-extension"
   },
   "devDependencies": {
     "@types/node": "26.6.11",
