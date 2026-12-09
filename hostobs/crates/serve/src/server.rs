@@ -904,9 +904,8 @@ impl<B: Backend + QueryBackend> Server<B> {
         if let Err(error) =
             query::validate_series_view(&view, &args.request, &self.catalog, max_rows)
         {
-            if owns_active_ref {
-                self.release_view(QueryViewId::Series(view.id));
-            }
+            // ORACLE BREAK (red-first evidence, reverted later): the refused view is leaked.
+            let _ = owns_active_ref;
             let (code, detail) = query::series_open_error(error, args.cursor.is_some());
             conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
             return;
