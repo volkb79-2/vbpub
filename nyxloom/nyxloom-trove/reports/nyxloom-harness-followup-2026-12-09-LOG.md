@@ -135,12 +135,32 @@ session-extract surfaces (NL-75). Add behavioral tests, run the registered
   test delta and closed N2; report:
   `nyxloom-trove/reports/nyxloom-pi-review-2026-12-09-harness-reader-contract-follow-up.md`.
 - The earlier record-fix head `dc1789189d70d21879113c7676a094240d0aa6c4`
-  also passed `tester-unified` on `v1001` at receipt `T173523`; that exact-head
-  receipt remains part of the final merge record as requested by Volker's
-  prior verification report.
+  also passed `tester-unified` on `v1001` at receipt `T173523`:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T173523-v1001.log`;
+  verdict JSON is beside it. This exact-head receipt is included as requested
+  by Volker's prior verification report.
 
-Pending: final Codex2 GPT-6-Sol medium series review on the evidence-complete
-head, local merge, and post-merge verification.
+### Final review and integration
+
+- The Codex2 GPT-6-Sol medium final series review approved exact feature head
+  `4c914b2348d1dca4b4a4bbabefc38f78d84474df` with no blocking or minor
+  findings. The earlier review was ephemeral and could not be resumed, so the
+  final check used a fresh ephemeral run on the same Codex2 Sol medium route.
+  Invocation audit:
+  `/tmp/nyxloom-codex2-sol-medium-final-series-20261209.audit`; final report:
+  `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-final-codex2-sol-medium-series-20261209.last.txt`.
+- Merged the reviewed feature head into local `main` at
+  `eb028411f7162a13da1159d982ec657e3db20f7c`, with parents
+  `5cb0fd217e1909074d693a69151dfb745e4ed54f` and
+  `4c914b2348d1dca4b4a4bbabefc38f78d84474df`. No files changed by local `main`
+  since the feature branch's merge base overlapped the Nyxloom series. No push
+  was performed.
+- The post-merge `tester-unified` gate passed on `v1001` for the exact merge
+  commit with R0/R1 PASS, 1702/1702 changed executable lines, and 476/476
+  branches; the resolved base is the current local `main` parent `5cb0fd21`.
+  Receipt:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T190106-v1001.log`;
+  verdict JSON is beside it.
 
 ### First implementation gate
 
