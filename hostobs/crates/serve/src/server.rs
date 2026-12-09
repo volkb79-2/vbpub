@@ -5292,7 +5292,10 @@ mod tests {
         let replay_one = raw_frames(&d.take_out(id));
         let replay_one_value = procs_reply(&replay_one);
         let replay_one_body = frame_payload(&replay_one[0].2).to_vec();
-        assert_eq!(replay_one_value["result"]["procs"][0]["pid"].as_u64(), Some(20));
+        assert_eq!(
+            replay_one_value["result"]["procs"][0]["pid"].as_u64(),
+            Some(20)
+        );
         assert_eq!(replay_one_value["result"]["procs"][0]["comm"], Value::Null);
 
         d.send(
