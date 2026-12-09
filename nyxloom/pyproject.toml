@@ -12,11 +12,12 @@ dependencies = [
   # its released project config, semantic review catalog, surface workflow,
   # and pytest marker contract are used by Nyxloom. These APIs arrived in
   # cli-extended 0.4.0 (2026-10-07), over 14 days before this change.
-  # nyxloom imports only package-root names (ArgumentSpec, CliFailure,
+  # runtime code imports package-root names (ArgumentSpec, CliFailure,
   # CliIdentity, CliRegistry, OptionSpec, PromptCancelled, VerbGroup,
-  # VerbSpec); all eight also exist in 0.2.0 (checked against the
-  # cli-extended-v0.2.0 tag), but 0.2.0 was never tested here, so the floor
-  # is not lowered to it. Published to GitHub Releases only;
+  # VerbSpec); the CLI-surface tests also use cli_extended.parser.UsageError
+  # and cli_extended.review.check_cli_surface. The declared 0.4.0 floor
+  # supports the project config, semantic review catalog, surface workflow,
+  # and pytest marker contract. Published to GitHub Releases only;
   # the bare name is unclaimed on PyPI, so install the cli-extended wheel
   # first / alongside with `--no-index` or `--find-links` (CX-D2). When
   # upgrading from nyxloom 0.10.0, reinstall the official cli-extended wheel

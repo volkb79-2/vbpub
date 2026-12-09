@@ -1221,7 +1221,7 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
             _opt("--sort-by", "Result order", group="RESULT ORDER", choices=("best", "date"), default="best"),
             _opt("--word-match", "Require any or all query words", group="WORD MATCH", choices=("any", "all"), default="any"),
             _opt("--term-match", "Match exact words or words beginning with each query word", group="WORD MATCH", choices=("exact", "prefix"), default="exact"),
-            _opt("--fast", "Use approximate raw ripgrep tokens; requires ASCII queries and explicit Codex/Claude selection", group="SEARCH MODE", action="store_true"),
+            _opt("--fast", "Decode and tokenize candidate serialized records; metadata can match. Requires ASCII queries and explicit Codex/Claude selection.", group="SEARCH MODE", action="store_true"),
             _opt("--include-current", "Include the session running this search", group="SESSION SOURCE", action="store_true"),
             _opt("--client", "Limit search to a harness client; repeat to select several", group="SESSION SOURCE", choices=("codex", "claude", "opencode"), action="append", default=None),
             _opt("--source-root", "Search this harness data directory or OpenCode database; repeat to add roots", group="SESSION SOURCE", metavar="PATH", action="append", default=None),

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import math
+import multiprocessing
 import os
 import re
 import select
@@ -1083,6 +1084,8 @@ def _filtered_jsonl_counts(
                     if pending:
                         count_record(pending, 0, len(pending))
                     break
+    except FileNotFoundError:
+        raise
     except OSError as exc:
         raise SearchError(f"could not scan session transcript {path}: {exc}") from exc
     return counts
@@ -1675,7 +1678,10 @@ def _ripgrep_jsonl_counts(
                             )
                             continue
                         if executor is None:
-                            executor = ProcessPoolExecutor(max_workers=parallel_workers)
+                            executor = ProcessPoolExecutor(
+                                max_workers=parallel_workers,
+                                mp_context=multiprocessing.get_context("spawn"),
+                            )
                             _report(
                                 progress,
                                 f"Counting {client} candidates with {parallel_workers} workers",
@@ -1916,6 +1922,8 @@ def _jsonl_content(
                         index,
                         total,
                     )
+    except FileNotFoundError:
+        raise
     except OSError as exc:
         raise SearchError(f"could not read session transcript {path}: {exc}") from exc
     if terms is not None and counts:
@@ -1996,6 +2004,8 @@ def _jsonl_last_activity(
                         return None
                     if isinstance(record, dict) and isinstance(record.get("timestamp"), str):
                         return record["timestamp"]
+    except FileNotFoundError:
+        raise
     except OSError as exc:
         raise SearchError(f"could not read session activity from {path}: {exc}") from exc
     return None
@@ -2019,10 +2029,9 @@ def _opencode_term_counts(
         connection = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
         with closing(connection):
             query = (
-                "SELECT session_id, data FROM message "
-                "UNION ALL "
-                "SELECT m.session_id, p.data FROM part AS p "
-                "JOIN message AS m ON m.id = p.message_id "
+                "SELECT m.id, m.session_id, m.data, p.data "
+                "FROM message AS m LEFT JOIN part AS p ON p.message_id = m.id "
+                "ORDER BY m.session_id, m.id, p.id"
             )
             if search_filters:
                 # SQLite does not promise a useful order for this UNION. Find
@@ -2047,15 +2056,34 @@ def _opencode_term_counts(
                     _search_record_is_self(record, search_filter)
 
             rows = connection.execute(query)
-            for row_index, (session_id, raw_data) in enumerate(rows, 1):
+            current_key: tuple[str, str] | None = None
+            current_records: list[Any] = []
+            current_session = ""
+            message_count = 0
+
+            def count_message() -> None:
+                nonlocal message_count
+                if current_key is None:
+                    return
+                message_count += 1
                 if record_counts is not None:
-                    record_counts[session_id] = record_counts.get(session_id, 0) + 1
-                if progress is not None and row_index == 1:
-                    _report(progress, f"Searching OpenCode messages and parts in {store}")
-                if progress is not None and row_index % 5000 == 0:
-                    _report(progress, f"Searching OpenCode messages and parts: {row_index:,} records")
-                raw_text = raw_data if isinstance(raw_data, str) else ""
-                session_counts = counts_by_session.get(session_id, Counter())
+                    record_counts[current_session] = (
+                        record_counts.get(current_session, 0) + 1
+                    )
+                if progress is not None and message_count == 1:
+                    _report(progress, f"Searching OpenCode messages in {store}")
+                if progress is not None and message_count % 5000 == 0:
+                    _report(
+                        progress,
+                        f"Searching OpenCode messages: {message_count:,} records",
+                    )
+
+                search_filter = (
+                    search_filters.get(current_session)
+                    if search_filters is not None
+                    else None
+                )
+                session_counts = counts_by_session.get(current_session, Counter())
                 active_terms = (
                     _active_query_terms(
                         session_counts, terms, _RECORD_FREQUENCY_CAP,
@@ -2064,31 +2092,55 @@ def _opencode_term_counts(
                     else None
                 )
                 if terms is not None and not active_terms:
-                    continue
-                if (
-                    terms is not None
-                    and active_terms is not None
-                    and raw_text
-                    and not _raw_may_match(raw_text, active_terms, term_match)
-                ):
-                    continue
-                try:
-                    record = json.loads(raw_data)
-                except (TypeError, json.JSONDecodeError):
-                    continue
-                search_filter = (
-                    search_filters.get(session_id)
-                    if search_filters is not None
-                    else None
-                )
-                if search_filter is not None and _search_record_is_self(record, search_filter):
-                    continue
+                    return
+                records: list[Any] = []
+                for raw_data in current_records:
+                    if (
+                        terms is not None
+                        and active_terms is not None
+                        and isinstance(raw_data, str)
+                        and raw_data
+                        and not _raw_may_match(raw_data, active_terms, term_match)
+                    ):
+                        continue
+                    try:
+                        record = json.loads(raw_data)
+                    except (TypeError, json.JSONDecodeError):
+                        continue
+                    if search_filter is not None and _search_record_is_self(
+                        record, search_filter,
+                    ):
+                        continue
+                    records.append(record)
+
                 if terms is None:
-                    _add_text(session_counts, record)
-                else:
-                    _add_record_text(session_counts, record, active_terms or (), term_match)
+                    for record in records:
+                        _add_text(session_counts, record)
+                elif active_terms:
+                    message_hits: Counter[str] = Counter()
+                    _add_record_text(
+                        message_hits, records, active_terms, term_match,
+                    )
+                    for term in active_terms:
+                        if (
+                            message_hits.get(term, 0)
+                            and session_counts[term] < _RECORD_FREQUENCY_CAP
+                        ):
+                            session_counts[term] += 1
                 if session_counts:
-                    counts_by_session[session_id] = session_counts
+                    counts_by_session[current_session] = session_counts
+
+            for message_id, session_id, message_data, part_data in rows:
+                key = (session_id, message_id)
+                if current_key is not None and key != current_key:
+                    count_message()
+                if key != current_key:
+                    current_key = key
+                    current_session = session_id
+                    current_records = [message_data]
+                if part_data is not None:
+                    current_records.append(part_data)
+            count_message()
     except sqlite3.Error as exc:
         raise SearchError(f"could not search OpenCode store {store}: {exc}") from exc
     return counts_by_session
@@ -2374,13 +2426,16 @@ def _documents(
                 elif fast:
                     activity_by_identity[file_identity] = _path_modified_utc(source)
                 else:
-                    activity_by_identity[file_identity] = _jsonl_last_activity(
-                        source,
-                        progress=progress,
-                        client=client,
-                        index=index,
-                        total=len(unique_sessions),
-                    )
+                    try:
+                        activity_by_identity[file_identity] = _jsonl_last_activity(
+                            source,
+                            progress=progress,
+                            client=client,
+                            index=index,
+                            total=len(unique_sessions),
+                        )
+                    except FileNotFoundError:
+                        continue
             last_activity = activity_by_identity[file_identity]
             record_count = record_counts_by_identity.get(file_identity, 0)
             search_filter = search_filters_by_path.get(str(source))
@@ -2389,16 +2444,19 @@ def _documents(
             )
             modified_epoch = modified_by_identity.get(file_identity)
         else:
-            counts, last_activity = _jsonl_content(
-                source,
-                terms,
-                term_match=term_match,
-                progress=progress,
-                client=client,
-                index=index,
-                total=len(found),
-                search_filter=search_filters_by_path.get(str(source)),
-            )
+            try:
+                counts, last_activity = _jsonl_content(
+                    source,
+                    terms,
+                    term_match=term_match,
+                    progress=progress,
+                    client=client,
+                    index=index,
+                    total=len(found),
+                    search_filter=search_filters_by_path.get(str(source)),
+                )
+            except FileNotFoundError:
+                continue
             record_count = record_counts_by_identity.get(file_identity, 0)
             search_filter = search_filters_by_path.get(str(source))
             current_invocation = bool(

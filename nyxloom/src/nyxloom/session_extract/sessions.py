@@ -96,9 +96,17 @@ def list_agents(
         if fmt in (None, "opencode") and opencode_adapter._db_path(path) is not None:
             return opencode_adapter.list_agents(path)
         if fmt == "pi":
-            nodes = _list_pi_directory(path, recurse=recurse)
+            saw_jsonl: list[bool] = []
+            nodes = _list_pi_directory(
+                path, recurse=recurse, candidate_jsonl_seen=saw_jsonl,
+            )
             if nodes:
                 return nodes
+            if saw_jsonl and saw_jsonl[0]:
+                raise ValueError(
+                    f"no valid Pi session files found under {path}; "
+                    "Pi files must contain a session header and record no parent/child agent lineage."
+                )
             from .locate import _pi_sessions_roots
 
             return list_pi_sessions_from_roots(
@@ -159,6 +167,7 @@ def list_pi_sessions_from_roots(
 def _list_pi_directory(
     path: Path, *, recurse: bool, project_identity: Path | None = None,
     seen_paths: set[Path] | None = None,
+    candidate_jsonl_seen: list[bool] | None = None,
 ) -> list[SessionNode]:
     from .adapters import pi
     from .locate import LocateError, _entry_mode_if_present, _scan_directory
@@ -196,7 +205,7 @@ def _list_pi_directory(
             continue
         visited_directories.add(identity)
         try:
-            entries = _scan_directory(directory)
+            entries = _scan_directory(directory, missing_ok=True)
         except LocateError as exc:
             raise ValueError(str(exc)) from exc
 
@@ -213,6 +222,11 @@ def _list_pi_directory(
                 continue
             if not stat.S_ISREG(mode) or session_path.suffix != ".jsonl":
                 continue
+            if candidate_jsonl_seen is not None:
+                if candidate_jsonl_seen:
+                    candidate_jsonl_seen[0] = True
+                else:
+                    candidate_jsonl_seen.append(True)
             try:
                 physical_path = session_path.resolve(strict=True)
             except FileNotFoundError:

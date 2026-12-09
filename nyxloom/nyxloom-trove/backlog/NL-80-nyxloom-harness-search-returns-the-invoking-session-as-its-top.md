@@ -9,7 +9,7 @@ severity: "medium"
 provenance: "vbpub session a8193e5d, 2026-11-17: finding the debian-rollback session"
 filed_date: "2026-11-17"
 closed_date: "2026-12-09"
-closed_reason: "Search filters its invocation and paired result, excludes the current session by ID or documented fallback unless --include-current is set, and always prints match and store counts; subagent family roll-up remains tracked separately by NL-48 and is identified as unimplemented in the footer."
+closed_reason: "Search filters recognized invocation/result pairs, excludes the current session by ID or a unique recent-transcript fallback unless --include-current is set, reports ambiguous fallback matches, and prints match and store counts. Subagent family roll-up remains tracked separately by NL-48 and is not included in the summary line."
 ---
 
 ## Observed mechanism and reproduction

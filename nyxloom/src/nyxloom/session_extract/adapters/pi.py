@@ -748,7 +748,8 @@ def parse_record(
 def prime_stream_state(
     path: Path, state: PiStreamState, upto_bytes: int, config: ExtractConfig,
 ) -> None:
-    """Rebuild cross-record state from the complete prefix before a follow anchor."""
+    """Rebuild call-id state without recounting skips from the initial parse."""
+    primed = PiStreamState()
     consumed = 0
     with Path(path).open("rb") as handle:
         for raw_line in handle:
@@ -761,11 +762,10 @@ def prime_stream_state(
             except json.JSONDecodeError:
                 continue
             if isinstance(rec, dict):
-                # Events and skip counts from phase one were already printed.
-                # Only this parser's call-id map is needed for a later failed
-                # toolResult, but parse_record reconstructs that state using
-                # the same schema rules as the live path.
-                parse_record(rec, 0, f"prime{consumed}", config, state)
+                # The initial extraction already counted these records. Keep
+                # priming's report separate and transfer only the call IDs.
+                parse_record(rec, 0, f"prime{consumed}", config, primed)
+    state.calls.update(primed.calls)
 
 
 def _record_events(

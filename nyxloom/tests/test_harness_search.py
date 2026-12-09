@@ -1596,7 +1596,9 @@ def test_ripgrep_reuses_one_process_pool_across_path_batches(
     executor_creations = []
 
     def record_executor_creation(**kwargs):
-        executor_creations.append(kwargs["max_workers"])
+        executor_creations.append((
+            kwargs["max_workers"], kwargs["mp_context"].get_start_method(),
+        ))
         return original_executor(**kwargs)
 
     monkeypatch.setattr(search, "ProcessPoolExecutor", record_executor_creation)
@@ -1609,7 +1611,7 @@ def test_ripgrep_reuses_one_process_pool_across_path_batches(
         str(first): Counter(qcow=1),
         str(second): Counter(cloud=1),
     }
-    assert executor_creations == [2]
+    assert executor_creations == [(2, "spawn")]
 
 
 def test_ripgrep_flushes_byte_limited_batches_and_counts_oversized_records_inline(
@@ -1646,8 +1648,9 @@ def test_ripgrep_flushes_byte_limited_batches_and_counts_oversized_records_inlin
     submitted_batches = []
 
     class RecordingExecutor:
-        def __init__(self, *, max_workers):
+        def __init__(self, *, max_workers, mp_context):
             assert max_workers == 2
+            assert mp_context.get_start_method() == "spawn"
 
         def submit(self, function, records, *args):
             submitted_batches.append(records)
@@ -1728,6 +1731,66 @@ def test_documents_uses_ripgrep_counts_for_supported_transcripts(tmp_path, monke
     assert document.modified_epoch == path.stat().st_mtime
 
 
+def test_documents_skips_only_transcript_that_disappears_during_fallback_read(
+    tmp_path, monkeypatch,
+):
+    missing = _write_jsonl(tmp_path / "vanished.jsonl", {"content": "needle"})
+    survivor = _write_jsonl(tmp_path / "survivor.jsonl", {"content": "needle"})
+    sessions = [
+        search._DiscoveredSession("codex", path.stem, str(path))
+        for path in (missing, survivor)
+    ]
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: sessions)
+    monkeypatch.setattr(search, "_ripgrep_record_counts", lambda paths, **_kwargs: {
+        str(path): 1 for path in paths
+    })
+    monkeypatch.setattr(search, "_ripgrep_jsonl_counts", lambda *_args, **_kwargs: None)
+    original_open = Path.open
+
+    def disappear_on_read(path, *args, **kwargs):
+        if path == missing and args and args[0] == "rb":
+            raise FileNotFoundError("fixture transcript disappeared")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear_on_read)
+
+    documents = search._documents("codex", ("needle",))
+
+    assert [document.session_id for document in documents] == ["survivor"]
+    assert documents[0].term_counts == Counter(needle=1)
+
+
+def test_documents_skips_transcript_that_disappears_during_activity_read(
+    tmp_path, monkeypatch,
+):
+    missing = _write_jsonl(tmp_path / "vanished-activity.jsonl", {"content": "needle"})
+    survivor = _write_jsonl(tmp_path / "survivor-activity.jsonl", {"content": "needle"})
+    sessions = [
+        search._DiscoveredSession("codex", path.stem, str(path))
+        for path in (missing, survivor)
+    ]
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: sessions)
+    monkeypatch.setattr(search, "_ripgrep_record_counts", lambda paths, **_kwargs: {
+        str(path): 1 for path in paths
+    })
+    monkeypatch.setattr(search, "_ripgrep_jsonl_counts", lambda paths, *_args, **_kwargs: {
+        str(path): Counter(needle=1) for path in paths
+    })
+    original_open = Path.open
+
+    def disappear_on_read(path, *args, **kwargs):
+        if path == missing and args and args[0] == "rb":
+            raise FileNotFoundError("fixture activity transcript disappeared")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear_on_read)
+
+    documents = search._documents("codex", ("needle",))
+
+    assert [document.session_id for document in documents] == ["survivor-activity"]
+    assert documents[0].term_counts == Counter(needle=1)
+
+
 def test_documents_runs_process_pool_capable_count_scan_on_calling_thread(
     tmp_path, monkeypatch,
 ):
@@ -1804,6 +1867,31 @@ def test_opencode_targeted_counts_distinct_records_and_omits_empty_sessions(tmp_
     assert search._opencode_term_counts(
         database, ("qcow", "cloud"),
     ) == {"matched": Counter(qcow=2, cloud=2)}
+
+
+def test_opencode_counts_messages_once_and_handles_empty_and_saturated_stores(
+    tmp_path, monkeypatch,
+):
+    empty = _opencode_db(tmp_path / "empty-opencode.db")
+    assert search._opencode_term_counts(empty, ("needle",)) == {}
+
+    database = _opencode_db(
+        tmp_path / "saturated-opencode.db",
+        messages=(
+            ("m1", "s", json.dumps({"content": "needle"})),
+            ("m2", "s", json.dumps({"content": "needle"})),
+        ),
+        parts=(("p1", "m1", "s", json.dumps({"content": "needle"})),),
+    )
+    monkeypatch.setattr(search, "_RECORD_FREQUENCY_CAP", 1)
+    record_counts = {}
+
+    counts = search._opencode_term_counts(
+        database, ("needle",), record_counts=record_counts,
+    )
+
+    assert counts == {"s": Counter(needle=1)}
+    assert record_counts == {"s": 2}
 
 
 def test_opencode_term_counts_rejects_non_store_and_database_errors(tmp_path):
@@ -3275,7 +3363,7 @@ def test_opencode_counts_and_filters_search_pair_independent_of_row_order(tmp_pa
     records = (
         ("result", "s", json.dumps({"content": [result]})),
         ("call", "s", json.dumps({"content": [command]})),
-        ("real", "s", json.dumps({"content": "debian rollback discussion"})),
+        ("real", "s", json.dumps({"content": "debian discussion"})),
         ("older-result", "older", json.dumps({"content": [older_result]})),
         ("old-call", "older", json.dumps({"content": [older_command]})),
         ("older-real", "older", json.dumps({"content": "debian rollback discussion"})),
@@ -3289,6 +3377,8 @@ def test_opencode_counts_and_filters_search_pair_independent_of_row_order(tmp_pa
             ("p1", "call", "s", json.dumps(command)),
             ("p2", "old-call", "older", json.dumps(older_command)),
             ("p3", "unfiltered", "unfiltered", json.dumps({"command": "nyxloom-harness other"})),
+            ("p4", "real", "s", json.dumps({"content": "rollback"})),
+            ("p5", "real", "s", json.dumps({"content": "debian"})),
         ),
     )
     state = search._SearchRecordFilter(("debian", "rollback"), set())
@@ -3303,7 +3393,7 @@ def test_opencode_counts_and_filters_search_pair_independent_of_row_order(tmp_pa
         "s": Counter(debian=1, rollback=1),
         "older": Counter(debian=1, rollback=1),
     }
-    assert record_counts == {"s": 5, "older": 4, "unfiltered": 2}
+    assert record_counts == {"s": 4, "older": 3, "unfiltered": 1}
     assert state.current_invocation_seen
     assert older_state.current_invocation_seen
 

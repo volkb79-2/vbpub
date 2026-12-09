@@ -73,14 +73,15 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   `--include-current` as an opt-in,
   and prints match/store totals even for zero hits (NL-80). Best ranking now
   uses distinct matching records and length-normalized BM25, with a 2,000-record
-  per-term ceiling only as a scan-cost bound (NL-81 P0).
+  per-term cap on ranking contribution. Selected stores are still scanned (NL-81 P0).
 - When no session ID is available, the five-minute modification-time fallback
-  applies to Claude Code and Codex JSONL transcripts; it can hide a neighboring
-  recent session. OpenCode rows have no per-session file mtime, so without an
-  ID the matching search call/result is filtered but other records from that
-  session may still match. A fixture-backed OpenCode shell-call shape
-  (`type: "tool"` with `callID`) is filtered with its paired result; its use in
-  a real store has not been verified.
+  applies to Claude Code and Codex JSONL transcripts. It excludes only a unique
+  recent transcript containing the search invocation; multiple candidates are
+  left in the results and reported as ambiguous. A unique historical invocation
+  can still be mistaken for the current session, so an exported ID is the
+  reliable choice. OpenCode rows have no per-session file mtime; without an ID
+  its other matching records may still appear. The fixture-backed OpenCode
+  self-call shape and ID variable remain unverified against a real store (NL-86).
 - Pi lossless output now handles string-form message content and includes the
   adapter's deliberate/unknown skip counts. Pi report output keeps only known,
   finite numeric ledger dimensions; it leaves generic `cost_usd` blank because

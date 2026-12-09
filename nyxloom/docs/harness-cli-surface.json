@@ -9179,7 +9179,7 @@
           "const": true,
           "default": false,
           "default_present": true,
-          "description": "Use approximate raw ripgrep tokens; requires ASCII queries and explicit Codex/Claude selection",
+          "description": "Decode and tokenize candidate serialized records; metadata can match. Requires ASCII queries and explicit Codex/Claude selection.",
           "dest": "fast",
           "effective_default": false,
           "exclusive_group": null,
