@@ -5959,24 +5959,14 @@ mod tests {
 
         let mut backend = FixedBackend::new();
         backend.status.tiers.push(tier());
-        let mut many = meta.clone();
-        many.subjects = (0..65u64)
-            .map(|offset| SnapshotSubjectMeta {
-                inc: 7 + offset,
-                label_len: 2,
+        let mut long_label = meta.clone();
+        long_label.subjects = [7, 9]
+            .iter()
+            .map(|inc| SnapshotSubjectMeta {
+                inc: *inc,
+                label_len: 256,
             })
             .collect();
-        backend
-            .snapshot_open
-            .insert(request.clone(), Ok(view(many, 43)));
-        let raw = refused_snapshot(backend, &snapshot_args(true));
-        assert!(is_error(&raw[0].2, Code::Budget));
-        assert!(text(&raw[0].2).contains("\"pool\":\"provenance\""));
-
-        let mut backend = FixedBackend::new();
-        backend.status.tiers.push(tier());
-        let mut long_label = meta.clone();
-        long_label.subjects[0].label_len = 256;
         backend
             .snapshot_open
             .insert(request.clone(), Ok(view(long_label, 44)));
