@@ -2305,6 +2305,11 @@ resolution instant itself, so no candidate is too young and the cutoff compariso
 the SemVer, rolling and override paths alike; the record keeps a real timestamp and a real digest.
 The applied window is recorded per target (`resolved.age_window_days`) and printed in the resolve
 report's `AGE WINDOW` column and in `preview --json`, so a `0` is visible in review.
+Resolved records also record `internal` and MAY record `resolved_regime`, whose only values are
+`dev-build` and `released`; an unknown value is a configuration error (exit 2). A legacy record
+without `resolved_regime` remains absent when loaded. When `versions adopt` adds a new target, its
+`resolved` table contains only `resolved_regime = "released"` until `versions resolve` selects and
+writes a version. This marker is not a selected version or registry result.
 
 Every age-window refusal MUST state, in the one message it prints, the cutoff date and the
 remedies CMRU itself would honour, each with the value to write — a literal versioned tag
@@ -2346,6 +2351,11 @@ contract, not a target's property.
 | Registry lookup for version selection | none for internal targets | required, per the rules above |
 | History artifact | none | the commit it built from |
 | A dev version may ship | n/a | only behind an explicit override |
+
+Each resolved result records its regime. `versions resolve` and new targets created by
+`versions adopt` record `resolved_regime = "released"`; a resolution performed in the build
+context records `resolved_regime = "dev-build"`. Readers preserve a legacy record's missing field
+as absent rather than assigning a regime.
 
 Consequences this fixes, each of which the older per-target `age_window_days = 0` convention
 addressed only by hand:

@@ -32,9 +32,13 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
      the `fix(cmru): ...` commit subject. -->
 
 <!-- cmru: pending release notes begin -->
-- feat(cmru): OCI source tables may declare `internal = true`; an internal target defaults to a
+- feat(cmru) [BREAKING]: OCI source tables may declare `internal = true`; an internal target defaults to a
   zero-day age window unless it declares an explicit target window. The fact is recorded with each
-  resolved result and is never inferred from the image name.
+  resolved result and is never inferred from the image name; older CMRU readers reject the new key.
+- feat(cmru) [BREAKING]: resolved results record `resolved_regime` as `dev-build` or `released`;
+  `versions adopt` marks newly created targets as released until a version is selected. Legacy
+  records without the field remain unclassified, and unknown values are refused as configuration
+  errors.
 - feat(cmru): `versions resolve` accepts repeatable target-ID filters and a
   per-run registry request budget; when a budget stops resolution, the command
   exits 5 with per-target progress and preserves a resume file (KI-122).

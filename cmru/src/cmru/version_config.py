@@ -30,6 +30,7 @@ _PACKAGE_NAME = re.compile(r"^(?:@[a-z0-9._-]+/)?[a-z0-9][a-z0-9._-]*$", re.IGNO
 _GO_MODULE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~/-]*$")
 _IMAGE = re.compile(r"^[a-z0-9.-]+(?::[0-9]+)?/[a-z0-9._/-]+$", re.IGNORECASE)
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_RESOLVED_REGIMES = {"dev-build", "released"}
 
 
 def _fail(message: str) -> None:
@@ -220,10 +221,19 @@ def _resolved(raw: object, where: str) -> dict:
         raw,
         {
             "version", "resolved_at", "age_cutoff", "age_window_days", "record_digest",
-            "digest_reason", "internal", "sources", "provenance",
+            "digest_reason", "internal", "resolved_regime", "sources", "provenance",
         },
         where,
     )
+    if "resolved_regime" in raw and (
+        not isinstance(raw["resolved_regime"], str)
+        or raw["resolved_regime"] not in _RESOLVED_REGIMES
+    ):
+        _fail(f"{where}.resolved_regime must be one of: dev-build, released")
+    # `versions adopt` creates a target declaration without selecting a version.
+    # This marker records its regime until `versions resolve` writes the full state.
+    if set(raw) == {"resolved_regime"}:
+        return copy.deepcopy(raw)
     version = _nonempty(raw.get("version"), f"{where}.version")
     resolved_at = _nonempty(raw.get("resolved_at"), f"{where}.resolved_at")
     age_cutoff = _nonempty(raw.get("age_cutoff"), f"{where}.age_cutoff")
