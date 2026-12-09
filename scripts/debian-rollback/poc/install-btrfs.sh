@@ -542,8 +542,37 @@ install_network_boot_policy() { # install_network_boot_policy TARGET
   run own_target "$target/$DHCP_CLIENT_CFG"
   # The provider polls ifquery --state, so it checks whether ifupdown configured the interface, not whether a route
   # exists or how long DHCP may take. This is five poll iterations, not a wall-clock limit if ifquery itself blocks.
-  printf '%s\n' '# written by install-btrfs.sh (debian-rollback): bound ifupdown network-online waiting.' \
-    "WAIT_ONLINE_TIMEOUT=${wait_online_timeout}" | write_file "$target/$DHCP_WAIT_ONLINE_CFG"
+  if [ "$DRY" = 1 ]; then
+    printf '%s\n' '# BEGIN install-btrfs.sh wait-online' "WAIT_ONLINE_TIMEOUT=${wait_online_timeout}" \
+      '# END install-btrfs.sh wait-online' | write_file "$target/$DHCP_WAIT_ONLINE_CFG"
+  else
+    [ -f "$target/$DHCP_WAIT_ONLINE_CFG" ] \
+      || die "Debian did not install /$DHCP_WAIT_ONLINE_CFG with ifupdown; refusing to replace the package configuration"
+    local wait_online_cfg_tmp
+    wait_online_cfg_tmp=$(mktemp "$target/$(dirname "$DHCP_WAIT_ONLINE_CFG")/.dr189-networking.XXXXXX") \
+      || die "cannot prepare a preserved /$DHCP_WAIT_ONLINE_CFG update"
+    if ! awk '
+      /^[[:space:]]*# BEGIN install-btrfs.sh wait-online[[:space:]]*$/ { managed = 1; next }
+      managed {
+        if ($0 ~ /^[[:space:]]*# END install-btrfs.sh wait-online[[:space:]]*$/) managed = 0
+        next
+      }
+      { print }
+      END { if (managed) exit 2 }
+    ' "$target/$DHCP_WAIT_ONLINE_CFG" >"$wait_online_cfg_tmp"; then
+      rm -f -- "$wait_online_cfg_tmp"
+      die "cannot parse the existing /$DHCP_WAIT_ONLINE_CFG while preserving its unrelated directives"
+    fi
+    if ! printf '%s\n%s\n%s\n' '# BEGIN install-btrfs.sh wait-online' \
+      "WAIT_ONLINE_TIMEOUT=${wait_online_timeout}" '# END install-btrfs.sh wait-online' >>"$wait_online_cfg_tmp"; then
+      rm -f -- "$wait_online_cfg_tmp"
+      die "cannot append the managed timeout to /$DHCP_WAIT_ONLINE_CFG"
+    fi
+    if ! mv -- "$wait_online_cfg_tmp" "$target/$DHCP_WAIT_ONLINE_CFG"; then
+      rm -f -- "$wait_online_cfg_tmp"
+      die "cannot install the preserved /$DHCP_WAIT_ONLINE_CFG update"
+    fi
+  fi
   run chmod 644 "$target/$DHCP_WAIT_ONLINE_CFG"
   run own_target "$target/$DHCP_WAIT_ONLINE_CFG"
   printf '%s\n' '[Service]' "TimeoutStartSec=${networking_timeout}s" 'TimeoutStopSec=2s' \

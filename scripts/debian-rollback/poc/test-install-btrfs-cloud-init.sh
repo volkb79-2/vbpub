@@ -85,6 +85,12 @@ source "$WORK/firstboot.sh"
 TARGET=$WORK/target
 mkdir -p "$TARGET"
 mkdir -p "$TARGET/etc/dhcp"
+mkdir -p "$TARGET/etc/default"
+cat >"$TARGET/etc/default/networking" <<'NETWORKING_PACKAGE_CONFIG'
+# Debian ifupdown package configuration fixture.
+CONFIGURE_INTERFACES=yes
+WAIT_ONLINE_METHOD=ifup
+NETWORKING_PACKAGE_CONFIG
 cat >"$TARGET/etc/dhcp/dhclient.conf" <<'DHCLIENT_PACKAGE_CONFIG'
 # Debian isc-dhcp-client package configuration fixture.
 option rfc3442-classless-static-routes code 121 = array of unsigned integer 8;
@@ -142,11 +148,26 @@ for path in etc/network/interfaces.d/eth0 etc/dhcp/dhclient.conf etc/default/net
   cmp -s "$WORK/first-${path//\//_}" "$TARGET/$path" \
     || bad "reapplying network boot policy changes /$path"
 done
-sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$WAIT_ONLINE_CFG_PATH" >"$WORK/got-wait-online"
-printf '%s\n' 'WAIT_ONLINE_TIMEOUT=5' >"$WORK/want-wait-online"
+for directive in 'CONFIGURE_INTERFACES=yes' 'WAIT_ONLINE_METHOD=ifup'; do
+  ok_case
+  grep -Fqx -- "$directive" "$WAIT_ONLINE_CFG_PATH" \
+    || bad "/etc/default/networking lost packaged directive '$directive'"
+done
 ok_case
-cmp -s "$WORK/want-wait-online" "$WORK/got-wait-online" \
-  || bad "/etc/default/networking does not set the five-second configured-interface wait-online bound"
+[ "$(grep -Fc '# BEGIN install-btrfs.sh wait-online' "$WAIT_ONLINE_CFG_PATH")" = 1 ] \
+  || bad "/etc/default/networking does not carry exactly one managed wait-online block"
+ok_case
+[ "$(grep -Fc '# END install-btrfs.sh wait-online' "$WAIT_ONLINE_CFG_PATH")" = 1 ] \
+  || bad "/etc/default/networking does not close exactly one managed wait-online block"
+awk '
+  /^# BEGIN install-btrfs.sh wait-online$/ { managed = 1; next }
+  managed && /^# END install-btrfs.sh wait-online$/ { managed = 0; next }
+  managed { print }
+' "$WAIT_ONLINE_CFG_PATH" >"$WORK/got-managed-wait-online"
+printf '%s\n' 'WAIT_ONLINE_TIMEOUT=5' >"$WORK/want-managed-wait-online"
+ok_case
+cmp -s "$WORK/want-managed-wait-online" "$WORK/got-managed-wait-online" \
+  || bad "/etc/default/networking managed block does not set only the five-second configured-interface wait-online bound"
 printf '%s\n' '[Service]' 'TimeoutStartSec=20s' 'TimeoutStopSec=2s' >"$WORK/want-networking-dropin"
 ok_case
 cmp -s "$WORK/want-networking-dropin" "$NETWORKING_DROPIN_PATH" \
