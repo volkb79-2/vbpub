@@ -26,6 +26,13 @@
 - **Production sources (P5c, `HOB-62`).** The live and test backends declare
   `unavailable_query_backend!`: no production store, `/proc`, cgroup-membership or provenance
   reader exists yet, so these three verbs answer `budget` (rows/procs) until P5c lands.
+- **Ported package.** The sans-IO core lives in the `hostobs-serve` crate
+  (`crates/serve/src/{query,server,conn,classify,args}.rs`) and `bins/probe` is the driver over it
+  (`main.rs`/`driver.rs`/`live.rs`). `docs/WIRE.md` §4.3/§5.1 now state the served verb table (in
+  `crates/serve/src/verbs.rs` order) and the Query/`procs` refusal rules;
+  `docs/P5B-SERVER-DESIGN.md` names the crate paths and records that socket transport ships while
+  `HOB-54` stays open; `docs/CONSUMERS.md` and `docs/LIVE-DEMO.md` say `procs` is served at
+  operator while its production source is not.
 
 - **Changed (assay B560):** the hand-run `assay-r2` lane's cargo-mutants timeout floor is 25 s (multiplier 10 unchanged), so a hung mutant costs seconds; assay's consumer template landed the same floor (q399 `3eec6a78b`).
 - Added the CMRU release contract and a source tarball builder that computes its Cargo.lock pin; `steps.build` builds the release wheel with CMRU's `wheel-build` handler from `python/`.
