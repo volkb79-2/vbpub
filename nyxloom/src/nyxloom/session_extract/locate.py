@@ -225,13 +225,11 @@ def _pi_matches(ref: str) -> list[Path]:
     visited: set[tuple[int, int]] = set()
     seen_files: set[tuple[int, int]] = set()
 
-    def visit(directory: Path, *, missing_ok: bool = False) -> None:
+    def visit(directory: Path) -> None:
         try:
             metadata = directory.stat()
-        except FileNotFoundError as exc:
-            if missing_ok:
-                return
-            raise _scan_indeterminate(directory, "inspect", exc) from exc
+        except FileNotFoundError:
+            return
         except OSError as exc:
             raise _scan_indeterminate(directory, "inspect", exc) from exc
         if not stat.S_ISDIR(metadata.st_mode):
@@ -240,12 +238,12 @@ def _pi_matches(ref: str) -> list[Path]:
         if identity in visited:
             return
         visited.add(identity)
-        for path in _scan_directory(directory, missing_ok=missing_ok):
+        for path in _scan_directory(directory, missing_ok=True):
             mode = _entry_mode_if_present(path)
             if mode is None:
                 continue
             if stat.S_ISDIR(mode):
-                visit(path, missing_ok=True)
+                visit(path)
             elif stat.S_ISREG(mode) and path.name.lower().endswith(suffix):
                 try:
                     file_stat = path.stat()
@@ -259,8 +257,8 @@ def _pi_matches(ref: str) -> list[Path]:
                     matches.append(path)
 
     for root in _pi_sessions_roots():
-        visit(root, missing_ok=True)
-    return sorted(_unique_physical_paths(matches))
+        visit(root)
+    return sorted(_unique_physical_paths(matches, missing_ok=True))
 
 
 def _reasonix_projects_root() -> Path:
@@ -353,15 +351,24 @@ def _entry_mode_if_present(path: Path) -> int | None:
         raise _scan_indeterminate(path, "inspect", exc) from exc
 
 
-def _unique_physical_paths(paths: list[Path]) -> list[Path]:
-    """Collapse lexical aliases to one local file, preserving first-seen order."""
+def _unique_physical_paths(
+    paths: list[Path], *, missing_ok: bool = False
+) -> list[Path]:
+    """Collapse lexical aliases, preserving first-seen order.
+
+    Missing paths are retained by default so callers can report the roots they
+    searched. Candidate discovery passes ``missing_ok=True`` because a match
+    can disappear between enumeration and de-duplication.
+    """
     seen: set[tuple[int, int] | Path] = set()
     unique: list[Path] = []
     for path in paths:
         try:
             metadata = path.stat()
         except FileNotFoundError:
-            continue
+            if missing_ok:
+                continue
+            key: tuple[int, int] | Path = path
         except OSError as exc:
             raise _scan_indeterminate(path, "inspect", exc) from exc
         else:
@@ -404,7 +411,7 @@ def _claude_matches_in(project_dir: Path, ref: str) -> list[Path]:
                 and stat.S_ISREG(nested_mode)
             ):
                 matches.append(nested_path)
-    return _unique_physical_paths(matches)
+    return _unique_physical_paths(matches, missing_ok=True)
 
 
 def _codex_matches(ref: str) -> list[Path]:
@@ -413,13 +420,11 @@ def _codex_matches(ref: str) -> list[Path]:
     visited_directories: set[tuple[int, int]] = set()
     seen_files: set[tuple[int, int]] = set()
 
-    def visit(directory: Path, *, missing_ok: bool = False) -> None:
+    def visit(directory: Path) -> None:
         try:
             directory_stat = directory.stat()
-        except FileNotFoundError as exc:
-            if missing_ok:
-                return
-            raise _scan_indeterminate(directory, "inspect", exc) from exc
+        except FileNotFoundError:
+            return
         except OSError as exc:
             raise _scan_indeterminate(directory, "inspect", exc) from exc
         if not stat.S_ISDIR(directory_stat.st_mode):
@@ -428,12 +433,12 @@ def _codex_matches(ref: str) -> list[Path]:
         if directory_identity in visited_directories:
             return
         visited_directories.add(directory_identity)
-        for path in _scan_directory(directory, missing_ok=missing_ok):
+        for path in _scan_directory(directory, missing_ok=True):
             mode = _entry_mode_if_present(path)
             if mode is None:
                 continue
             if stat.S_ISDIR(mode):
-                visit(path, missing_ok=True)
+                visit(path)
             elif (
                 stat.S_ISREG(mode)
                 and path.name.startswith("rollout-")
@@ -452,8 +457,8 @@ def _codex_matches(ref: str) -> list[Path]:
                     matches.append(path)
 
     for root in _codex_sessions_roots():
-        visit(root, missing_ok=True)
-    return sorted(_unique_physical_paths(matches))
+        visit(root)
+    return sorted(_unique_physical_paths(matches, missing_ok=True))
 
 
 def _reasonix_matches(ref: str) -> list[Path]:
@@ -486,7 +491,7 @@ def _reasonix_matches(ref: str) -> list[Path]:
                 if (subagent_mode is not None and stat.S_ISREG(subagent_mode)
                         and subagent_path.name == wanted_name):
                     matches.append(subagent_path)
-    return sorted(_unique_physical_paths(matches))
+    return sorted(_unique_physical_paths(matches, missing_ok=True))
 
 
 def _opencode_matches(ref: str) -> list[Path]:
@@ -551,7 +556,7 @@ def _opencode_matches(ref: str) -> list[Path]:
             f"opencode lookup for session {ref!r} is indeterminate; a known store "
             f"could not be inspected:\n{details}"
         )
-    return _unique_physical_paths(found)
+    return _unique_physical_paths(found, missing_ok=True)
 
 
 def _sqlite_read_probe_error(db: Path) -> str | None:
@@ -617,7 +622,9 @@ def resolve_session_ref(ref: str, cwd: Path | None = None) -> SessionRef:
         raise _ambiguous(ref, [f"{db} --opencode-session {ref}" for db in dbs])
 
     if _REASONIX_SESSION_RE.match(ref):
-        candidates = _unique_physical_paths(_reasonix_matches(ref))
+        candidates = _unique_physical_paths(
+            _reasonix_matches(ref), missing_ok=True
+        )
         if len(candidates) == 1:
             return SessionRef(path=candidates[0])
         if not candidates:
@@ -649,7 +656,7 @@ def resolve_session_ref(ref: str, cwd: Path | None = None) -> SessionRef:
             candidates += _codex_matches(ref)
             candidates += _pi_matches(ref)
 
-        unique = _unique_physical_paths(candidates)
+        unique = _unique_physical_paths(candidates, missing_ok=True)
         if len(unique) == 1:
             return SessionRef(path=unique[0])
         if not unique:

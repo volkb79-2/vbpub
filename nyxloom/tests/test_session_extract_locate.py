@@ -619,7 +619,9 @@ def test_physical_path_dedupe_skips_missing_and_refuses_indeterminate_paths(
     tmp_path, monkeypatch,
 ):
     missing = tmp_path / "missing.jsonl"
-    assert locate._unique_physical_paths([missing, missing]) == []
+    assert locate._unique_physical_paths(
+        [missing, missing], missing_ok=True
+    ) == []
 
     original_stat = Path.stat
 
@@ -1035,6 +1037,60 @@ def test_a_pi_store_directory_metadata_failure_is_indeterminate(home, monkeypatc
     monkeypatch.setattr(locate, "_pi_sessions_roots", lambda: [denied])
     monkeypatch.setattr(locate.Path, "stat", fail_stat)
     with pytest.raises(LocateError, match="indeterminate"):
+        locate._pi_matches(_PI_UUID)
+
+
+def test_a_pi_store_walk_skips_children_and_transcripts_that_disappear(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "sessions"
+    root.mkdir()
+    vanished_entry = root / "a-vanished-entry"
+    vanished_entry.mkdir()
+    vanished_directory = root / "b-vanished-directory"
+    vanished_directory.mkdir()
+    transcript = root / f"2026-01-01T00-00-00-000Z_{_PI_UUID}.jsonl"
+    transcript.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(locate, "_pi_sessions_roots", lambda: [root])
+
+    original_stat = Path.stat
+    stat_calls = {vanished_entry: 0, vanished_directory: 0, transcript: 0}
+
+    def disappear_during_walk(path, *args, **kwargs):
+        if path in stat_calls:
+            stat_calls[path] += 1
+            if path == vanished_entry and stat_calls[path] == 1:
+                raise FileNotFoundError("entry vanished before inspection")
+            if path == vanished_directory and stat_calls[path] == 2:
+                raise FileNotFoundError("directory vanished before descent")
+            if path == transcript and stat_calls[path] == 2:
+                raise FileNotFoundError("transcript vanished before identity")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(locate.Path, "stat", disappear_during_walk)
+    assert locate._pi_matches(_PI_UUID) == []
+
+
+def test_a_pi_transcript_stat_error_is_indeterminate(tmp_path, monkeypatch):
+    root = tmp_path / "sessions"
+    root.mkdir()
+    transcript = root / f"2026-01-01T00-00-00-000Z_{_PI_UUID}.jsonl"
+    transcript.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(locate, "_pi_sessions_roots", lambda: [root])
+
+    original_stat = Path.stat
+    transcript_calls = 0
+
+    def fail_identity_stat(path, *args, **kwargs):
+        nonlocal transcript_calls
+        if path == transcript:
+            transcript_calls += 1
+            if transcript_calls == 2:
+                raise PermissionError("transcript metadata denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(locate.Path, "stat", fail_identity_stat)
+    with pytest.raises(LocateError, match="transcript metadata denied"):
         locate._pi_matches(_PI_UUID)
 
 
