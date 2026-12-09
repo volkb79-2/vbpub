@@ -48,7 +48,7 @@ refuse_usage() {
   exit 2
 }
 
-sender=${PI_RUN_CTL_FROM:-controller}
+sender=${PI_RUN_CTL_FROM:?PI_RUN_CTL_FROM is not set: it comes from scripts/controller/.env.controller (controller in the shipped default)}
 wait_seconds=120
 run=''
 action=''

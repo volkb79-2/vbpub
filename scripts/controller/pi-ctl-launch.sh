@@ -110,10 +110,10 @@ for checked_path in "$root/locks" "$root/locks/$role.lock" "$root/sessions" "$ro
 done
 prime=${PI_CTL_PRIME:-$MAIN_ROOT/.controller-state/PROGRAM-2026-11-24/PRIME-$role.md}
 [[ $prime == /* ]] || { echo 'ERROR: PI_CTL_PRIME must be an absolute path' >&2; exit 2; }
-pi_bin=${PI_CTL_BIN:-pi}
+pi_bin=${PI_CTL_BIN:?PI_CTL_BIN is not set: it comes from scripts/controller/.env.controller (pi in the shipped default)}
 session_dir=${PI_CTL_SESSION_DIR:-$HOME/.pi/agent/sessions}
 [[ $session_dir == /* ]] || { echo 'ERROR: PI_CTL_SESSION_DIR must be an absolute path' >&2; exit 2; }
-ready_timeout=${PI_CTL_STARTUP_TIMEOUT_SECONDS:-30}
+ready_timeout=${PI_CTL_STARTUP_TIMEOUT_SECONDS:?PI_CTL_STARTUP_TIMEOUT_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 30 in the shipped default)}
 [[ $ready_timeout =~ ^[0-9]+$ && $ready_timeout -ge 1 && $ready_timeout -le 120 ]] || {
   echo 'ERROR: PI_CTL_STARTUP_TIMEOUT_SECONDS must be from 1 to 120' >&2
   exit 2
