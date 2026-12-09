@@ -5676,12 +5676,12 @@ mod tests {
     }
 
     /// The package held a waiting snapshot and a waiting series page and released both once on
-    /// close. Main refuses a page that cannot be queued in its turn (D-W49) and keeps a served
-    /// page's cursor until the connection goes, so this drives both paths: the refused snapshot
-    /// is released once at the refusal, and `shutdown` + `close_out` release the served page
-    /// once.
+    /// close. Main refuses a page that cannot be queued in its turn (D-W49) and an exposed
+    /// `next` cursor outlives its connection, so this drives both main-truth paths: the refused
+    /// snapshot is released once at the refusal, and server shutdown keeps the exposed series
+    /// cursor until it expires, which releases the view once.
     #[test]
-    fn refused_snapshot_and_shutdown_series_release_state_once() {
+    fn refused_snapshot_releases_once_and_shutdown_keeps_the_exposed_series_cursor() {
         let mut backend = FixedBackend::new();
         backend.status.tiers.push(TierInfo {
             name: "hot".to_string(),
@@ -5715,10 +5715,12 @@ mod tests {
         let snapshot = d.open(Level::Observe, 1);
         d.ready(snapshot);
         let snapshot_frame = crate::query::snapshot_frame_len(&meta).expect("snapshot frame");
-        fill_query_short_of_frame(&mut d, snapshot, snapshot_frame);
+        let filler = fill_query_short_of_frame(&mut d, snapshot, snapshot_frame);
         d.send(snapshot, &request(2, "snapshot_at", &snapshot_args(false)));
         d.pump(snapshot, usize::MAX);
-        let raw = raw_frames(&d.take_out(snapshot));
+        // The synthetic filler is written ahead of the reply and carries no frame header.
+        let out = d.take_out(snapshot);
+        let raw = raw_frames(&out[filler..]);
         assert_eq!(raw.len(), 1);
         assert!(text(&raw[0].2).contains("\"code\":\"too-many-requests\""));
         assert_eq!(d.server.view_references(snapshot_view), 0);
@@ -5744,10 +5746,16 @@ mod tests {
         assert_eq!(d.server.cursor_count(), 1);
         d.server.shutdown();
         d.close_out(series);
+        assert_eq!(d.server.view_references(series_view), 1);
+        assert_eq!(d.server.cursor_count(), 1);
+        assert_series_release_count(&d, series_view, 0);
+
+        d.tick(CURSOR_LIFETIME_NS);
         assert_eq!(d.server.view_references(series_view), 0);
         assert_eq!(d.server.cursor_count(), 0);
         assert_series_release_count(&d, series_view, 1);
         d.server.finish(snapshot);
+        d.settle_all();
         assert_clean(&d, "shutdown release");
     }
 
