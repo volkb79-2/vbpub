@@ -70,14 +70,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 
 use crate::backend::{Backend, BackendError, Identity, StatusInfo, TickData};
-use crate::codes::Code;
-use crate::conn::{Conn, Peer};
+use crate::codes::{Code, Detail, Pool};
+use crate::conn::{Conn, Peer, QueryPending};
 use crate::hub::{ConnId, QueryOutcome, QueueLimits, SendHub};
 use crate::limits::{ConnLimits, Level, LevelLimits, ProbeLimits};
 use crate::query::{
-    self, CursorBinding, CursorTable, CursorTarget, PendingSeries, PendingSnapshot, ProcsArgs,
-    QueryBackend, QueryBounds, QuerySourceError, QueryViewId, SeriesArgs, SeriesPosition,
-    SnapshotArgs, TierCatalog, TierChoice,
+    self, CursorBinding, CursorTable, CursorTarget, PendingSeries, ProcsArgs, QueryBackend,
+    QueryBounds, QuerySourceError, QueryViewId, SeriesArgs, SeriesPosition, SnapshotArgs,
+    TierCatalog, TierChoice,
 };
 use crate::registry::{Delivery, SelectionStreams, StreamLimits};
 use crate::selection::Selection;

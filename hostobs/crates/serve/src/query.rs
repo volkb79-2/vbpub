@@ -333,15 +333,20 @@ fn push_selection(out: &mut Vec<u8>, selection: &Selection) -> Option<()> {
                 out.push(0);
                 out.extend_from_slice(&inc.to_le_bytes());
             }
-            Sel::Path(path) => {
+            Sel::CgroupId { dev, inode } => {
                 out.push(1);
+                out.extend_from_slice(&dev.to_le_bytes());
+                out.extend_from_slice(&inode.to_le_bytes());
+            }
+            Sel::Path(path) => {
+                out.push(2);
                 push_name(out, path)?;
             }
             Sel::Prefix(prefix) => {
-                out.push(2);
+                out.push(3);
                 push_name(out, prefix)?;
             }
-            Sel::All => out.push(3),
+            Sel::All => out.push(4),
         }
     }
     push_len(out, selection.metrics().len())?;
