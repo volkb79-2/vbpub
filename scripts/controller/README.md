@@ -1163,10 +1163,14 @@ not, and ssh is the transport.
 **The sandbox around a controller's tool shells is OFF by default.** The
 namespace extension is optional, and its committed default is `PI_CTL_PIDNS=off`
 in `.env.controller` (operator decision 2026-12-05: *"bwrap should be off by
-default"*). Both launch paths honour the value (`pi-ctl-pane.sh` and the launcher's
-own `pi_args`), it is forwarded across the pane boundary like the other
+default"*). The same value decides the controller pane (`pi-ctl-pane.sh` and the
+launcher's own `pi_args`) AND the implementer path (`pi-impl.sh`: off loads no
+wrapper extension and runs no probe; on keeps the sandbox and refuses when the
+probe fails). It is forwarded across the pane boundary like the other
 `PI_CTL_*` settings, and an unrecognised value is a launch refusal — so a typo
-can move the boundary in neither direction silently.
+can move the boundary in neither direction silently. The pi-ctl **monitor** path
+is still its own containment (`pi-ctl/core.mjs`); whether it joins this switch is
+an open operator question (CTL-109).
 
 Why the default is off: with the sandbox on, `bwrap` puts an ephemeral tmpfs over
 the container's tmux socket directory, so no tmux client can reach the server;
