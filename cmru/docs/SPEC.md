@@ -2251,7 +2251,11 @@ filter a prerelease or variant of an intermediate version inside the range (`26.
 needs no such spelling because it already excludes the prereleases below `X`.
 A single target has exactly one source; an aligned target has
 at least two and CMRU MUST find the same version in every source whose timestamp is at or before
-the target's cutoff. OCI source tables name a fully-qualified image. Their `selection` field is
+the target's cutoff. OCI source tables name a fully-qualified image and MAY declare
+`internal = true` (boolean, default false). This key is valid only in `.oci`; CMRU MUST NOT infer
+internal status from the image name. When an internal target omits its own `age_window_days`, its
+effective window is `0`; an explicitly declared target window still wins. The resolved state MUST
+record the `internal` fact alongside its effective `age_window_days`. Their `selection` field is
 `selection = "semver"` by default or `selection = "rolling"`. SemVer selection uses a tag template with exactly one
 `{version}` placeholder; every other tag character is literal. Rolling selection uses one
 literal OCI tag, requires `mode = "single"` and `constraint = "*"`, and MUST NOT be aligned with
@@ -2293,9 +2297,10 @@ declared version's publication time, the cutoff, its eligibility and the remedie
 CMRU selects the highest SemVer-compatible, age-eligible
 version. The cutoff is `resolve time - age_window_days`, and releases exactly at the cutoff are
 eligible for every source family, including literal rolling OCI tags. A target's effective window
-is its own `age_window_days` when it declares one, else the window of the project that owns it,
-else the root default; a target in a project uses the project's effective window, and a root
-target stays on the root's. For a target whose effective window is `0` the cutoff is the
+is its own `age_window_days` when it declares one, else `0` for an OCI target declared
+`.oci.internal = true`, else the window of the project that owns it, else the root default; a
+target in a project uses the project's effective window, and a root target stays on the root's.
+For a target whose effective window is `0` the cutoff is the
 resolution instant itself, so no candidate is too young and the cutoff comparison is skipped in
 the SemVer, rolling and override paths alike; the record keeps a real timestamp and a real digest.
 The applied window is recorded per target (`resolved.age_window_days`) and printed in the resolve

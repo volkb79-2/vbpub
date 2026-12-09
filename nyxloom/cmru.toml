@@ -206,19 +206,17 @@ released_at = "2026-11-05T10:16:12Z"
 age_source = "oci-image-created-fallback"
 tag = "26.13.0-slim"
 
-# This estate's OWN devcontainer image (ghcr, published by mdt-cockpit), so the
-# 14-day external-vetting window does not apply: it is adopted at its release.
-# `age_window_days = 0` is a TARGET key (a sibling of `mode`), NEVER a `.oci`
-# sub-table key -- under `.oci` cmru exits 2.
+# This estate's own devcontainer image. Declare that fact under `.oci`; its target
+# uses a zero-day window by default, while an explicit target window can still override it.
 [versions.targets."oci.mdt-base"]
 mode = "single"
 constraint = "*"
-age_window_days = 0
 
 [versions.targets."oci.mdt-base".oci]
 image = "ghcr.io/volkb79-2/mdt-cockpit-devcontainer"
 tag = "trixie-py3.14-php8.5-latest"
 selection = "rolling"
+internal = true
 
 [versions.targets."oci.mdt-base".resolved]
 version = "trixie-py3.14-php8.5-latest"
@@ -283,18 +281,16 @@ tag = "v2.38.1"
 # owns both image pins (voice-screen-share/mattermost-server/ciu.defaults.toml.j2); re-declare the two
 # targets in that project's cmru.toml when it gets one (later package).
 
-# OUR OWN artifact: `ghcr.io/volkb79-2/pwmcp` is published out of this estate, so the
-# 14-day window is hedging against our own release. It opts out with an explicit 0, the same
-# way `oci.mdt-base` below does. Omitting this line made a just-published pwmcp invisible to
-# nyxloom for the full window (see docs/SPEC.md S-VER.7 and docs/DESIGN-GUIDE.md).
+# Our own pwmcp release. The `.oci.internal` declaration supplies a zero-day default;
+# only declared internal targets receive it, never targets inferred from their image names.
 [versions.targets."oci.pwmcp"]
 mode = "single"
 constraint = ">=1.61.0-r6,<2.0.0"
-age_window_days = 0
 
 [versions.targets."oci.pwmcp".oci]
 image = "ghcr.io/volkb79-2/pwmcp"
 tag = "{version}"
+internal = true
 
 [versions.targets."oci.pwmcp".resolved]
 version = "1.64.1"

@@ -357,7 +357,10 @@ timestamps are refused. Go `.info` times are VCS commit times, and OCI image-cre
 are publisher supplied; CMRU calls both out in warnings and the report. For multi-platform OCI
 indexes, known Docker attestation manifests are excluded from runtime age calculation. Go targets
 also check a constrained pseudo-version and use
-the proxy's `@latest` fallback when no listed version matches. A resolve inside a Go workspace can
+the proxy's `@latest` fallback when no listed version matches. An OCI target may declare
+`.oci.internal = true` when the estate publishes that image. This defaults its target age window to
+zero; an explicit target `age_window_days` still wins. CMRU never infers internal status from an
+image name. A resolve inside a Go workspace can
 update `go.work` and `go.work.sum` along with module files; inconsistent Go timestamps fail closed.
 These commands do not run as part of
 build, release, gate, or a schedule. An age-window refusal (a target whose only candidates are

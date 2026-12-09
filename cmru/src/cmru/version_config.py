@@ -19,7 +19,10 @@ SOURCE_FIELDS = {
     "npm": {"name", "registry", "token_env", "username_env", "password_env"},
     "pypi": {"name", "registry", "token_env", "username_env", "password_env"},
     "go": {"module", "proxy", "token_env", "username_env", "password_env"},
-    "oci": {"image", "tag", "selection", "digest", "reason", "token_env", "username_env", "password_env"},
+    "oci": {
+        "image", "tag", "selection", "digest", "reason", "internal",
+        "token_env", "username_env", "password_env",
+    },
 }
 
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -152,6 +155,9 @@ def _source(raw: object, source_type: str, where: str, *, allow_partial: bool) -
         selection = raw.get("selection", "semver")
         if not isinstance(selection, str) or selection not in {"semver", "rolling"}:
             _fail(f"{where}.selection must be one of: semver, rolling")
+        internal = raw.get("internal", False)
+        if not isinstance(internal, bool):
+            _fail(f"{where}.internal must be a boolean")
         digest = raw.get("digest", True)
         if not isinstance(digest, bool):
             _fail(f"{where}.digest must be a boolean")
@@ -214,7 +220,7 @@ def _resolved(raw: object, where: str) -> dict:
         raw,
         {
             "version", "resolved_at", "age_cutoff", "age_window_days", "record_digest",
-            "digest_reason", "sources", "provenance",
+            "digest_reason", "internal", "sources", "provenance",
         },
         where,
     )
@@ -264,6 +270,9 @@ def _resolved(raw: object, where: str) -> dict:
         not isinstance(window, int) or isinstance(window, bool) or window < 0
     ):
         _fail(f"{where}.age_window_days must be an integer >= 0 (0 = no minimum age)")
+    internal = raw.get("internal")
+    if internal is not None and not isinstance(internal, bool):
+        _fail(f"{where}.internal must be a boolean")
     record_digest = raw.get("record_digest")
     digest_reason = raw.get("digest_reason")
     if record_digest is not None and not isinstance(record_digest, bool):
