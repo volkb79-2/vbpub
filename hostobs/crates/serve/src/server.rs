@@ -4602,16 +4602,27 @@ mod tests {
 
         let replay = d.open(Level::Observe, 1);
         d.ready(replay);
+        d.send(replay, &request(4, "procs", &proc_args(Some(&token))));
+        d.pump(replay, usize::MAX);
+        let mismatch = raw_frames(&d.take_out(replay));
+        assert_eq!(mismatch.len(), 1);
+        assert_eq!(mismatch[0].0, FrameType::Rep.code());
+        assert_eq!(mismatch[0].1, 4);
+        assert!(is_error(&mismatch[0].2, Code::CursorInvalid));
+
         d.send(
             replay,
-            &request(4, "series_batch", &series_args(Some(&token), 1)),
+            &request(5, "series_batch", &series_args(Some(&token), 1)),
         );
         d.pump(replay, usize::MAX);
         let out = d.take_out(replay);
         let raw = raw_frames(&out);
         assert_eq!(raw.len(), 3);
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert_eq!(raw[1].0, FrameType::Block.code());
+        assert_eq!(raw[2].0, FrameType::End.code());
         assert_eq!((raw[1].2.len(), end_next(&raw[2].2).is_some()), (264, true));
-        let first = accept_block(&mut dicts, 4, &raw[1].2);
+        let first = accept_block(&mut dicts, 5, &raw[1].2);
         assert_eq!(first.subject, Some(0));
         assert_eq!(first.time[0].real_ns, 0);
         assert_eq!(first.columns.len(), 1);
@@ -4620,7 +4631,7 @@ mod tests {
         d.ready(replay_two);
         d.send(
             replay_two,
-            &request(5, "series_batch", &series_args(Some(&token), 2)),
+            &request(6, "series_batch", &series_args(Some(&token), 2)),
         );
         d.pump(replay_two, usize::MAX);
         let out = d.take_out(replay_two);
