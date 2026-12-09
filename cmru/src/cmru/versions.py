@@ -153,7 +153,10 @@ class TargetResult:
             # (no minimum age) and an inherited window are both reviewable from
             # the committed record instead of only from the printed report.
             "age_window_days": self.age_window_days,
-            "internal": self.internal,
+            # Only the declared internal fact is worth recording: false is the
+            # silent default, so absence means false. This is intentionally the
+            # opposite of record_digest, where the unusual opt-out is recorded.
+            **({"internal": True} if self.internal else {}),
             **({"resolved_regime": self.resolved_regime} if self.resolved_regime is not None else {}),
             **({"record_digest": self.record_digest} if self.record_digest is not None else {}),
             **({"digest_reason": self.digest_reason} if self.digest_reason else {}),
@@ -1113,7 +1116,7 @@ def _result_record(result: TargetResult) -> dict[str, object]:
         "resolved_at": _timestamp(result.resolved_at),
         "age_cutoff": _timestamp(result.age_cutoff),
         "age_window_days": result.age_window_days,
-        "internal": result.internal,
+        **({"internal": True} if result.internal else {}),
         **({"resolved_regime": result.resolved_regime} if result.resolved_regime is not None else {}),
         **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
         **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
