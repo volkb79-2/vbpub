@@ -29,6 +29,8 @@ case $1 in
     echo "capture $phase" >>"$s/calls.log"
     cat -- "$f" ;;
   send-keys)
+    # send-keys -t <pane> -l [--] <text>   OR   send-keys -t <pane> <word…> (e.g. '/new' Enter): tmux
+    # takes each remaining argument as a key; the helpers use -l for text and a bare Enter for submit.
     if [[ $4 == -l ]]; then
       [[ -e $s/sendfail ]] && exit 1
       if [[ $5 == -- ]]; then t=$6; else t=$5; fi
@@ -36,8 +38,16 @@ case $1 in
       printf '%s' "$t" >"$s/raw.$n"
       echo "TEXT $n" >>"$s/calls.log"
     else
-      echo ENTER >>"$s/calls.log"
-      [[ $(<"$s/phase") == start ]] && echo "${STUB_NEXT_PHASE:-compact}" >"$s/phase"
+      for k in "${@:4}"; do
+        if [[ $k == Enter ]]; then
+          echo ENTER >>"$s/calls.log"
+          [[ $(<"$s/phase") == start ]] && echo "${STUB_NEXT_PHASE:-compact}" >"$s/phase"
+        else
+          n=$(( $(cat "$s/nsent" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$s/nsent"
+          printf '%s' "$k" >"$s/raw.$n"
+          echo "TEXT $n" >>"$s/calls.log"
+        fi
+      done
     fi ;;
 esac
 exit 0
