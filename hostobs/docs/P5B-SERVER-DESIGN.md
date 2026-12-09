@@ -6,20 +6,22 @@ findings are folded in below as rules R1..R28). Author: session vbpub-cb. Normat
 packages, and how it RESOLVES the places where WIRE.md is silent or contradicts itself. A rule here
 that needs a WIRE.md edit lists that edit in §6; the package that implements the rule makes the edit.
 
-P5b-3 implementation status (2026-11-22): the sans-IO cut is implemented by
-`bins/probe/src/query.rs` plus the query paths in `server.rs`, `conn.rs`, `classify.rs` and `args.rs`.
+P5b-3 implementation status (2026-11-22, ported onto current `main`): the sans-IO cut is implemented
+in the `hostobs-serve` crate — `crates/serve/src/query.rs` plus the query paths in that crate's
+`server.rs`, `conn.rs`, `classify.rs` and `args.rs`; `bins/probe` is the driver over it
+(`bins/probe/src/{main,driver,live}.rs`), and the port is what moved the core out of `bins/probe`.
 The fixed backend is test/bring-up data only. It proves typed serving, admission, packing, refusal
 precedence, cursor replay/lifecycle and process page bounds; it does not prove production store,
 `/proc`, cgroup-membership, cmdline privacy or provenance acquisition, which remain P5c/`HOB-62`.
-P5b-4 remains responsible for socket transport and accepted-peer incarnation resolution, so
-`HOB-54` stays open.
+Socket transport ships with `main` now; what P5b-4 still owns is accepted-peer incarnation
+resolution (`HOB-54` stays open).
 
 ## 1. Shape: a sans-IO core, injected backend, thin drivers
 
-`bins/probe/src/` library modules (no new crate; `main.rs` stays a thin entry until P5b-4; the
-probe serves levels observe, operator and observer; `control` belongs to `act`: `Server::accept(Control)`
-refuses uncounted. A serving core inside `bins/probe` is not reusable by `bins/act`: backlog item for
-a later move into a crate).
+`crates/serve/src/` library modules (the crate exists: the sans-IO core is `hostobs-serve`, and
+`bins/probe/src/main.rs` is a thin driver over `driver.rs`/`live.rs`; the probe serves levels
+observe, operator and observer; `control` belongs to `act`: `Server::accept(Control)` refuses
+uncounted).
 
 - **`Conn`**: one per accepted connection, a pure state machine. No sockets, threads or clock reads,
   no allocation by an untrusted length.
@@ -118,7 +120,8 @@ connection is `Ready` (either mode): `bad-request` `{"key":"verb"}` (R8); (8) JS
 `forbidden`, the second-hello check and `binary-required` still come from the full table); (10) (P5b-2)
 `max_outstanding`: `too-many-requests` *(historical: WIRE.md §4.2 step 10 now rules)*; (11) args schema: `bad-request`; (12) (P5b-3) verb-level feature
 `unsupported-feature`; (13) execute. So duplicate keys inside an UNKNOWN verb's args are never inspected
-(state it in §4.2). Known M2 verbs not served yet answer `unknown-verb` and are absent from
+(state it in §4.2). A reserved verb (`export`, `resource-limits`, `window-*`, `version`, `host`,
+`session.*`, `gc`, `reload`; §4.13) answers `unknown-verb` and is absent from
 `hello.verbs`; `forbidden` and `binary-required` stay testable. Never `internal` for them.
 **R12 JSON-mode `corr`:** echoed only if `members()` succeeds and `corr` is one exact u32 != 0, else 0;
 a JSON-mode `corr` of 0 is `bad-request` `{"key":"corr"}`, non-fatal; binary `corr` 0 is `bad-frame`, fatal.

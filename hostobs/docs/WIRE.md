@@ -430,9 +430,16 @@ value must fit the field's own type (`proto.minor` is a `u16`: 65,536 is `bad-re
 4.3 **Verbs by level** (✓ = served; JSON = REP only; BLK = REP + BLOCK* + END; JSON mode exists only
 at observer and control, which serve no BLK verb, §1.3):
 
-P5b-2d serves `current`, `subscribe` and `unsubscribe` at observe and operator. M3 B6 also serves
-`events` at observe and operator. The `hello.verbs` array at those levels lists exactly `hello`,
-`status`, `current`, `subscribe`, `unsubscribe`, `events`; observer lists `hello`, `annotate`.
+The `hello.verbs` array at a level lists exactly the verbs that level serves, in the order of the
+server's verb table (`crates/serve/src/verbs.rs`, which is this table's order): observe and operator
+list `hello`, `status`, `current`, `subscribe`, `unsubscribe`, `snapshot_at`, `series_batch`,
+`events`, `spans`, `procs`; observer lists `hello`, `annotate`. M3 B6 serves `events`, M3 B7
+`spans`, and P5b-3 serves the three query verbs `snapshot_at`, `series_batch` and `procs` at
+observe and operator. The three are served, but the probe's live and test backends still declare
+`unavailable_query_backend!`: no production history store, `/proc` reader, cgroup-membership or
+provenance reader exists yet (P5c, `HOB-62`), so on a live probe they answer `budget`
+(`{"pool":"rows"}` for `snapshot_at` and `series_batch`, `{"pool":"procs"}` for `procs`) rather
+than data, and the fixed backend behind the unit tests is bring-up data only.
 
 | Verb | observe | operator | observer | control | Shape | Since |
 |---|---|---|---|---|---|---|
@@ -440,18 +447,19 @@ P5b-2d serves `current`, `subscribe` and `unsubscribe` at observe and operator. 
 | status | ✓ | ✓ | | ✓ (relayed) | JSON | M2 |
 | current | ✓ | ✓ | | | BLK | M2 |
 | subscribe / unsubscribe | ✓ | ✓ | | | BLK / JSON | M2 |
-| snapshot_at | reserved for M2 | reserved for M2 | | | BLK | M2 |
-| series_batch | reserved for M4 | reserved for M4 | | | BLK | M2 |
+| snapshot_at | ✓ | ✓ | | | BLK | P5b-3 |
+| series_batch | ✓ | ✓ | | | BLK | P5b-3 |
 | events | ✓ | ✓ | | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
 | spans | ✓ | ✓ | | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
-| procs | reserved for M5 (no cmdline) | reserved for M5 (+cmdline) | | | JSON | M2 |
+| procs | ✓ (no cmdline) | ✓ (+cmdline) | | | JSON | P5b-3 |
 | annotate | | | ✓ | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
 | export | reserved for M6 | reserved for M6 | | | BLK | M6 reserved |
 | resource-limits, window-open, window-close | | | reserved for M5 | | JSON | M5 reserved |
 | version, host, session.start/stop/status/watch/list/spans, gc, reload | | | | reserved for M6 | JSON (`watch`: REP + EVT* + END) | M6 reserved |
 
 A known verb at the wrong level is `forbidden`; an unknown verb is `unknown-verb`. Observe and
-operator serve `events` and `spans`; observer keeps `hello, annotate`.
+operator serve `events`, `spans`, `snapshot_at`, `series_batch` and `procs`; observer keeps
+`hello, annotate`.
 
 4.4 **hello** — args `{"client": str ≤ 64, "proto": {"major": 1, "minor": u16}}` (binary: `proto` MUST
 equal the client's own prefix, major 1 and its highest minor C, not the negotiated N, else `bad-request`
@@ -793,7 +801,7 @@ the connection and global Query pools (`query_room`, §5.3). Refusals:
 - one-block verbs (`current`, `snapshot_at`): `too-many-requests` while the connection's Query pool is
   not empty (unwritten query blocks; §4.2 step 10); else, after resolution and the size check,
   `budget {"pool":"query"}` when the global pool lacks room for the block;
-- `series_batch` (applied when history is served): `too-many-requests` at 2 streams with queued blocks
+- `series_batch`: `too-many-requests` at 2 streams with queued blocks
   on the connection (step 10) or when its first block does not fit the connection pool; `budget`
   `{"pool":"query"}` at 8 per probe or when it does not fit the global pool; a page ends early (§4.9).
 The client retries, after reading its queued blocks (`too-many-requests`) or later (`budget`); each
@@ -1710,7 +1718,7 @@ clock; the §5.1 reply-size bounds for every paged verb. Closes `HOB-54`.
 | D-W49 | No request waits: every request is answered (REP, every BLOCK, END queued) or refused before its REP in the server turn that reads it; no request record survives the turn; a connection's only request state is its live subscriptions, so "in use" (§2.3) and the idle and Draining conditions (§5.4) count subscriptions only; there is no retry pass. Scope: the observe and operator request verbs of this document; later stream verbs (control relays, `session.watch`, `export`) state their own rule when they are specified | the pending machinery (request records, retry pass, re-resolution, uid rotation, exactly-once cleanup on every close path) was the complexity centre and held most P5b-3 defects, for a local daemon with ≤ 16 clients; a client can retry, and a cursor already is a backpressure mechanism (review F3) |
 | D-W50 | Refusals (§5.1): a one-block verb (`current`, `snapshot_at`) is `too-many-requests` while the connection's Query pool is not empty (step 10), else `budget {"pool":"query"}` when the global pool has no room for its block; `series_batch` is `too-many-requests` at 2 streams with queued blocks per connection (or when its first block does not fit the connection pool) and `budget {"pool":"query"}` at 8 per probe (or when its first block does not fit the global pool), and ends its page early with END `page` + `next` when the next block does not fit; `max_outstanding` stays in `hello` as the reply-bound factor only | a refusal before the REP keeps §2.4's shapes (no `END ok:false` for a query that never started); `too-many-requests` names the connection's own unwritten query blocks (the pool empties as bytes reach the socket), `budget` the shared pool; every page carries a block, so each continuation progresses |
 | D-W51 | JSON mode is served at observer and control only; at observe and operator a `{` first byte is answered with one `binary-required` line (`corr` 0) and the connection closes, at mode detection (§1.3); `binary-required` becomes connection-fatal and §4.2 step 8 is retired | the JSON consumers (`hostobs-mark`, run-gate control, assay observer) live at observer and control, and JSON mode at block levels could only do `hello`, `status`, `unsubscribe` (review F11); refusing at the first byte needs no line reader or parse there and reuses the `unknown-mode` one-line path; `hello` is optional in JSON mode, so it cannot be the point, and waiting for the first line would parse a request only to refuse it; `binary-required` was otherwise unreachable (BLK verbs are `forbidden` at JSON levels) and tells the client what to do |
-| D-W52 | `tick_ms`, `max_rows`, `max_block_bytes`, `client_queue_bytes`, `query_queue_bytes` and the history caps are probe-wide keys (the `hello` ones announced equally at observe and operator); defaults `max_rows` 1,024, `query_queue_bytes` 1 MiB (global Query 4 MiB), `max_block_bytes` 1 MiB, history concurrency 2 per connection / 8 per probe (applied when history is served); Live defaults unchanged | the per-level values were min/max-unified across observe and operator, so a per-level setting could not take effect (review F7); sized to the workload (≤ 500 cgroups, 5k PIDs, ≤ 16 telemetry clients): 1,024 rows is 2× the cgroup count, not 8×; worst-case query RAM including queued Query bytes is 6 MiB ≤ 9 MiB, and the widest 1,024-row block (890,624 B) still fits `max_block_bytes` (§5.1 "Query RAM") |
+| D-W52 | `tick_ms`, `max_rows`, `max_block_bytes`, `client_queue_bytes`, `query_queue_bytes` and the history caps are probe-wide keys (the `hello` ones announced equally at observe and operator); defaults `max_rows` 1,024, `query_queue_bytes` 1 MiB (global Query 4 MiB), `max_block_bytes` 1 MiB, history concurrency 2 per connection / 8 per probe (served since P5b-3, §5.1); Live defaults unchanged | the per-level values were min/max-unified across observe and operator, so a per-level setting could not take effect (review F7); sized to the workload (≤ 500 cgroups, 5k PIDs, ≤ 16 telemetry clients): 1,024 rows is 2× the cgroup count, not 8×; worst-case query RAM including queued Query bytes is 6 MiB ≤ 9 MiB, and the widest 1,024-row block (890,624 B) still fits `max_block_bytes` (§5.1 "Query RAM") |
 | D-W53 | No per-uid Live or Query pools; the per-uid connection and selection caps stay (D-W20) but never bind below the level caps at observe: per-uid connections 16 = the observe level cap, per-uid selections 8 = the level's selection cap (operator's per-uid connection cap 4 of 8 stays: operator clients are interactive tools, not shared-uid telemetry) | the Live victim rule already sheds the largest holder, so a uid's many connections shed themselves first; a per-uid Query pool equal to one connection's (×1) would serialize every client of one service uid, the expected case for ≤ 16 estate clients under a few uids, and leave the global pool unreachable; for the same reason the per-uid caps must not refuse those clients before the level is full; global caps keep the memory bound unchanged. Residual: any few slowly reading connections, of one uid or several, can keep the global Query pool full; other clients get `budget {"pool":"query"}` and retry. Each pinned block must complete within `frame_completion_ms`, so the hold lasts only while those clients keep reading |
 | D-W54 | A process epoch is the `CLOCK_BOOTTIME` nanosecond value at process start; nothing is persisted | monotonic within a boot, so greater than every earlier epoch of that boot; BOOTTIME so it matches the header's `boot_ns` timeline |
 | D-W55 | A live block has one row per published cgroup incarnation and the live-block contents paragraph's dense, quality-bearing columns; only registered non-derived metrics are published, and host and daemon metrics are root-row only | absence is a quality, never zero; a bounded tick makes a cut walk visible and gives `current {"all":true}` a truthful `max_rows + 1` refusal |
