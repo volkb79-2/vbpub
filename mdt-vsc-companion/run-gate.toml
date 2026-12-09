@@ -1,0 +1,12 @@
+schema_version = 1
+
+[lanes.release]
+kind = "command"
+environment = "tester-unified"
+argv = ["bash", "-lc", "cd {worktree}/mdt-vsc-companion && npm ci --no-audit --no-fund --no-progress --ignore-scripts && npm run compile && npm test"]
+budget = "15m"
+stall_timeout = "15m"
+
+[lanes.release.resources]
+memory = "1g"
+memory_swap = "2g"

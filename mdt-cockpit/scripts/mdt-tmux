@@ -11,11 +11,13 @@ the disconnect), and one that holds only an empty shell is a remnant.
 Commands (default: list):
   list [--all] [--json]   every session: class, reason, label, panes, clients.
                           --all adds each pane's process tree; --json prints
-                          the same data machine-readable.
+                          the same data machine-readable (an empty array when
+                          no tmux server or sessions exist).
   clean [--all] [--yes] [--dry-run]
                           the suggested sessions. Per-session question unless
                           --yes; --dry-run prints the questions without acting;
-                          --all also offers the REVIEW group. A session
+                          --all also offers the REVIEW group; returns non-zero
+                          if any selected session could not be ended. A session
                           `tmux-keep` names is never suggested.
   go TARGET               attach this terminal to TARGET (a session name or id,
                           a prefix of either, an agent label, or a project
@@ -618,6 +620,9 @@ def cmd_list(args) -> int:
         return 2
     sessions = list_sessions()
     if not sessions:
+        if args.json:
+            print("[]")
+            return 0
         print("mdt-tmux: no tmux server, or no sessions. A VS Code terminal makes its own session.")
         return 0
     views = build_views(sessions)
@@ -663,7 +668,18 @@ def suggested_views(include_review: bool) -> list[View]:
     views = build_views(list_sessions())
     targets = [v for v in views if v.suggested]
     if include_review:
-        targets += [v for v in views if v.cls == "REVIEW" and v.id not in {t.id for t in targets}]
+        # REVIEW expands the cleanup set, but does not override clean's
+        # attached, current-session, or tmux-keep protections.
+        target_ids = {view.id for view in targets}
+        caller = caller_session_id()
+        targets += [
+            view for view in views
+            if view.cls == "REVIEW"
+            and view.id not in target_ids
+            and not view.attached
+            and not view.keep
+            and view.id != caller
+        ]
     return targets
 
 
@@ -700,6 +716,7 @@ def cmd_clean(args) -> int:
     yes = args.yes
     entries = read_keep()
     ended: list[View] = []
+    failed = 0
     try:
         for view in targets:
             if not yes:
@@ -716,11 +733,26 @@ def cmd_clean(args) -> int:
                     yes = True
                 elif answer != "y":
                     continue
+            # The preview and confirmations may take long enough for a client
+            # to attach or for a keep entry to change. Rebuild the eligible
+            # set immediately before each destructive action and skip stale
+            # candidates rather than ending them from the original snapshot.
+            current = next(
+                (candidate for candidate in suggested_views(args.all)
+                 if candidate.id == view.id),
+                None,
+            )
+            if current is None:
+                print(f"skipped  {view.id} {session_label(view)}: no longer eligible "
+                      "(it may be attached, current, kept, or active)")
+                continue
+            view = current
             result = tmux_run(["kill-session", "-t", view.id])
             if result.returncode == 0:
                 ended.append(view)
                 print(f"ended   {view.id} {session_label(view)}")
             else:
+                failed += 1
                 print(f"failed  {view.id} {session_label(view)}: {result.stderr.strip()} "
                       "(a window killed it at the same time, most likely)", file=sys.stderr)
     finally:
@@ -728,7 +760,7 @@ def cmd_clean(args) -> int:
             written = drop_keep(entries, ended)
             if written:
                 print(f"tmux-keep: dropped {', '.join(written)}")
-    return 0
+    return 1 if failed else 0
 
 
 def drop_keep(entries: list[str], ended: list[View]) -> list[str]:
