@@ -292,7 +292,7 @@ The enforcement is a check that can go red in both directions
 (`tests/test-config-centralized.sh`): a literal fallback on an environment name
 fails, and so does a key no script names (dead config) and an exception that no
 longer matches (a permanent loophole). Rejected: extending
-`tests/test-controller-config.sh`'s fixed key list, which is why 55 defaults
+`tests/test-controller-config.sh`'s fixed key list, which is why 53 defaults
 were invisible until this sweep.
 
 ### Why every pi prompt carries a rule paragraph, and where enforcement applies

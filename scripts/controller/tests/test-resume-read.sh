@@ -242,6 +242,14 @@ contains "$O" "RESUME HERE #2 block" 'a capped block keeps its header'
 contains "$O" 'TRUNCATED' 'a capped block is marked'
 rr main RESUME_READ_CAP_PRIME=100000
 [[ $(grep -c 'TAILPART' "$O") == 1 ]] || fail 'a slice under its cap is not printed whole'
+# The caps are CONFIGURATION, so a host sets them in controller.local.env instead
+# of exporting them: this read loads the layered config (it used to read literals
+# inline). Without the load the cap stayed 3000 and the slice was not cut at 50.
+mkdir -p "$ROOT/host"
+printf 'RESUME_READ_CAP_PRIME=50\n' > "$ROOT/host/controller.local.env"
+rr main CONTROLLER_HOME="$ROOT/host"
+contains "$O" "[PRIME] ($size B, cap 50 B) ==" 'a cap from controller.local.env is applied'
+not_contains "$O" 'TAILPART' 'the host-configured cap cuts the slice'
 
 # --- 5. programme directory override, exit 2, read-only ----------------------------------------------
 mkdir -p "$STATE/PROGRAM-OTHER"
