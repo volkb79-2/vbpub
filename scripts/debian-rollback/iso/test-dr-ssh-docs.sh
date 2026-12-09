@@ -656,23 +656,24 @@ for wrong in \
   [ -z "$hit" ] || bad "the wrong claim '$wrong' is still stated as live prose in: $hit (Debian's packaged cloud.cfg already names the account 'debian' with the gecos 'Debian', so no template inserts cloud-init's own 'ubuntu' account or gecos; DR-183)"
 done
 # --- the installer explains the cloud-init stage and boot policy accurately (DR-183's neighbour, L1) ------------------
-# The bootcmd stage runs before network-pre.target. The packaged cloud-config.service direct network-online ordering is
-# removed by a drop-in, while cloud-config.target stays in place so a seed's config stage and runcmd remain reachable.
-# The generated unit files themselves are asserted by test-install-btrfs-cloud-init.sh; this checks the explanation.
+# The bootcmd stage runs before network-pre.target. ifupdown owns interface configuration, cloud-init's network stage
+# has a systemd bound, and cloud-config.target stays in place for a seed's config stage and runcmd. The generated unit
+# files themselves are asserted by test-install-btrfs-cloud-init.sh; this checks the explanation.
 for pair in \
   'cloud-init-local.service:the cloud-init-local stage (which carries bootcmd)' \
   'network-pre.target:the stage before the network exists' \
   'cloud-config.service:the config stage (which carries runcmd)' \
   'network-online.target:the packaged direct dependency that the drop-in clears' \
-  'cloud-config.target:the stage target retained for runcmd'; do
+  'cloud-config.target:the stage target retained for runcmd' \
+  'cloud-init-network.service:the bounded stage target that can otherwise hold cloud-config.target open'; do
   term=${pair%%:*}; what=${pair#*:}
   cases=$((cases + 1))
   grep -Fq -- "$term" "$ROOT/poc/install-btrfs.sh" \
     || bad "poc/install-btrfs.sh does not name '$term', so it does not say which unit runs $what"
 done
 for statement in \
-  'removes the packaged direct network-online ordering while retaining cloud-config.target' \
-  'seed runcmd stay reachable without a DHCP lease'; do
+  'removes its direct network-online ordering while retaining cloud-config.target' \
+  'A seed'\''s config stage and runcmd stay in the pipeline'; do
   cases=$((cases + 1))
   grep -Fq -- "$statement" "$ROOT/poc/install-btrfs.sh" \
     || bad "poc/install-btrfs.sh does not explain that it $statement"
