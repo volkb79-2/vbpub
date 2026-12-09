@@ -463,9 +463,14 @@ for reader_case in missing crash malformed hang; do
   fi
   [[ ! -s $ROOT/reader-$reader_case.out ]] || fail "$reader_case reader leaked to stdout"
   if [[ -s $ROOT/reader-$reader_case.err ]]; then
-    printf '%s\n' "--- $reader_case launcher stderr ---" >&2
-    sed -n '1,20p' -- "$ROOT/reader-$reader_case.err" >&2
-    fail "$reader_case reader error was not discarded"
+    # The wrapper's own informational lines (the `codex-impl:` prefix) are expected; a
+    # reader error is not. Nothing else may reach the launcher's stderr.
+    grep -v '^codex-impl: ' -- "$ROOT/reader-$reader_case.err" > "$ROOT/reader-$reader_case.err.other" || :
+    if [[ -s $ROOT/reader-$reader_case.err.other ]]; then
+      printf '%s\n' "--- $reader_case launcher stderr (reader-owned lines) ---" >&2
+      sed -n '1,20p' -- "$ROOT/reader-$reader_case.err.other" >&2
+      fail "$reader_case reader error was not discarded"
+    fi
   fi
   contains "$READER_RUNS/reader-$reader_case.done" 'EXIT=0' \
     "$reader_case reader did not leave the normal launch outcome"
