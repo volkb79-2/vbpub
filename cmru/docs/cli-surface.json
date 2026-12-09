@@ -3328,6 +3328,7 @@
         "option:route:entrypoint:cmru/release/--minor",
         "option:route:entrypoint:cmru/release/--major",
         "option:route:entrypoint:cmru/release/--resolve-versions",
+        "option:route:entrypoint:cmru/release/--allow-dev-versions",
         "option:route:entrypoint:cmru/release/--no-build",
         "option:route:entrypoint:cmru/release/--from-worktree",
         "option:route:entrypoint:cmru/release/--allow-uncommitted",
@@ -3343,6 +3344,7 @@
           "option:route:entrypoint:cmru/release/--minor",
           "option:route:entrypoint:cmru/release/--major",
           "option:route:entrypoint:cmru/release/--resolve-versions",
+          "option:route:entrypoint:cmru/release/--allow-dev-versions",
           "option:route:entrypoint:cmru/release/--no-build",
           "option:route:entrypoint:cmru/release/--from-worktree",
           "option:route:entrypoint:cmru/release/--allow-uncommitted",
@@ -3356,7 +3358,7 @@
         "required_exclusive_groups": {},
         "required_options": []
       },
-      "signature": "sha256:2cf05e8d211874abdbd2eac976fe90f2d0d93e60a0d9c2d815ec3bcf2f63d76a"
+      "signature": "sha256:7e9fcc507321fde34557c6849167d0d935251343850f39d6542605b494ed8d72"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-choice/option:route:entrypoint:cmru/release/--discard/6f1976ed2d",
@@ -3409,6 +3411,19 @@
         "spelling": "--ahead-check-ref"
       },
       "signature": "sha256:77755f0fcd493499ea5c5ca78dd665b4d47aefbfaeb69b58394740693becc57e"
+    },
+    {
+      "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--allow-dev-versions/--allow-dev-versions",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:cmru/release/--allow-dev-versions"
+      ],
+      "route_id": "route:entrypoint:cmru/release",
+      "shape": {
+        "option_id": "option:route:entrypoint:cmru/release/--allow-dev-versions",
+        "spelling": "--allow-dev-versions"
+      },
+      "signature": "sha256:2cf3e6304df3300d758639f967bb6e285ea81cc7b310ef53b001942de2c29c5c"
     },
     {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--allow-stale-tool-deps/--allow-stale-tool-deps",
@@ -12798,6 +12813,45 @@
           "help_group": "OPTIONS",
           "hidden": false,
           "id": "option:route:entrypoint:cmru/release/--resolve-versions",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 0,
+          "nargs": 0,
+          "parser_kwargs": {
+            "action": "store_true",
+            "default": false
+          },
+          "parser_path": [
+            "release"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreTrueAction",
+          "before_nested_subcommand": false,
+          "canonical": "--allow-dev-versions",
+          "choices": null,
+          "const": true,
+          "default": false,
+          "default_present": true,
+          "description": "allow internal targets recorded with resolved_regime=dev-build and print each exception",
+          "dest": "allow_dev_versions",
+          "effective_default": false,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--allow-dev-versions"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:cmru/release/--allow-dev-versions",
           "kind": "option",
           "metavar": null,
           "minimum_values": 0,

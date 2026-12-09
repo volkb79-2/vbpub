@@ -2784,7 +2784,7 @@ test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[release/exclusiv
 id = "case:route:entrypoint:cmru/release/minimum"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:2cf05e8d211874abdbd2eac976fe90f2d0d93e60a0d9c2d815ec3bcf2f63d76a"
+reviewed_signature = "sha256:7e9fcc507321fde34557c6849167d0d935251343850f39d6542605b494ed8d72"
 rationale = "Nothing is required: `release` selects changed projects and derives versions. It uses origin/main by default; `--from-worktree` explicitly selects a matching pushed feature branch, while version refresh remains opt-in."
 invocation = ["release"]
 expected_exit_status = 2
@@ -2805,6 +2805,19 @@ expected_stdout_contains = ""
 expected_stderr_contains = "config file not found"
 effects = ["The option is accepted, then configuration discovery refuses (exit 2); no transaction or resolver runs."]
 test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--resolve-versions/--resolve-versions]"]
+
+[[cases]]
+id = "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--allow-dev-versions/--allow-dev-versions"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:2cf3e6304df3300d758639f967bb6e285ea81cc7b310ef53b001942de2c29c5c"
+rationale = "--allow-dev-versions explicitly accepts internal dev-build version records and prints each target and reason; it does not change the record."
+invocation = ["release", "--allow-dev-versions"]
+expected_exit_status = 2
+expected_stdout_contains = ""
+expected_stderr_contains = "config file not found"
+effects = ["The option is accepted, then configuration discovery refuses (exit 2); no release or override occurs."]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--allow-dev-versions/--allow-dev-versions]"]
 
 [[cases]]
 id = "case:route:entrypoint:cmru/release/constraint-conflict/1"

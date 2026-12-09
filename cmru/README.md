@@ -185,6 +185,7 @@ cmru status                       # preview changed projects + next versions (re
 cmru release                      # isolated: prepare → gate → tag → build → publish → promote
 cmru release --dry-run            # preview release plan and known gate preconditions
 cmru release --resolve-versions   # explicitly refresh selected version pins in the transaction
+cmru release --allow-dev-versions # explicitly accept and print internal dev-build pins
 cmru release ciu                  # one project
 cmru changelog assay --backfill-tag assay-v0.1.0  # catalog a pre-history release
 cmru standards                    # strict config + project-framework conformance
@@ -729,6 +730,11 @@ commit its generated inputs before preparation and build. The refresh is refused
 commit. A dry run performs resolver reads without writing the candidate.
 The selected config must be tracked inside the candidate; resolve external CMRU config before
 launching release so the refresh stays in the committed transaction.
+An internal target whose committed record says `resolved_regime = "dev-build"` is refused and
+named with the remedies `cmru versions resolve` or `--resolve-versions`. Use
+`--allow-dev-versions` to accept the exception; CMRU prints each target, its regime and the
+reason, and leaves the record unchanged. External dev-build records remain protected by the
+age window and need no override.
 
 cmru ignores every uncommitted caller path, including a selected project's files: none can
 enter the remote snapshot. It instead rejects only committed local `main` changes not yet on
