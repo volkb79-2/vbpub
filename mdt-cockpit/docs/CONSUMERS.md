@@ -747,6 +747,18 @@ of the session name, or an agent label. `mdt-tmux init` records client attach/de
 terminal shows any more — never an agent, a job, a keep entry or a named controller session — so a
 reconnect cleans up after itself. `mdt-tmux prune --dry-run` prints that set without ending anything.
 
+#### VS Code companion extension
+
+The optional MDT Cockpit Companion restores detached sessions into VS Code
+terminals, provides a session picker, and starts the guarded gather and clean
+flows. It is installed as a remote workspace extension and currently uses a
+local VSIX for trials; there is no Marketplace release yet. See the
+[user guide](../vsc-extension/docs/USER-GUIDE.md),
+[developer guide](../vsc-extension/docs/DEVELOPER-GUIDE.md), and
+[template integration guide](../vsc-extension/docs/DEVCONTAINER-INTEGRATION.md).
+Restore remains an explicit command so it can skip sessions whose clients VS
+Code has already restored.
+
 Before a planned VS Code server restart, move already-running terminal sessions with `reptyr -T`. Run
 the process inventory first and confirm each Claude PID and terminal before moving it:
 [the migration recipe](move-running-VSC-terminal-session-to-tmux-reptyr.md) has the list, process tree,
