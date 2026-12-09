@@ -23,11 +23,14 @@ set -u
 #                        slices as a topic, except PRIME is read from <project>/PRIME.md when
 #                        the programme directory has no PRIME-<project>.md. The STATE.md must
 #                        exist, so a mistyped role is refused (exit 2), never an empty read.
-# Settings (environment; defaults in brackets): RESUME_READ_STATE [nearest .controller-state above
-# the current directory, else the one of the checkout holding this script], RESUME_READ_REPO [the
-# checkout holding this script; where git runs], RESUME_READ_PROGRAM [PROGRAM-2026-11-24: the
-# programme directory under the state directory], RESUME_READ_CAP_<SLICE> overrides a cap below,
-# RESUME_READ_TOTAL [26500 B] the budget the caps are scaled to fit.
+# Settings: RESUME_READ_STATE and RESUME_READ_REPO are DERIVED here (nearest
+# .controller-state above the current directory, else the one of the checkout holding
+# this script; and that checkout, where git runs). Everything else is configuration and
+# lives in scripts/controller/.env.controller, which this script loads through
+# `controller_load_config` (lib.sh) like every other controller entrypoint: a host may
+# override it in controller.local.env and the caller's environment always wins. The
+# keys there are RESUME_READ_PROGRAM, RESUME_READ_TOTAL and RESUME_READ_CAP_<SLICE>
+# (PRIME, BLOCK, UPDATES, SECTION8, DECISIONS, GIT, STATE, SUCCESSOR, HEADINGS).
 # OUTPUT BUDGET: the Bash tool turns output above about 30,000 characters into a persisted file with
 # a 2 KB preview, so ONE call must stay under it. RESUME_READ_TOTAL is that budget: each cap below is
 # scaled down, proportionally and in whole bytes, when the number of slices a role prints times their
@@ -37,8 +40,14 @@ set -u
 # keep the newest end. A cap cuts bytes, so a multi-byte character at the cut can be split.
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=lib.sh
+. "$SCRIPT_DIR/lib.sh"
+# Configuration only (not controller_init): this read is offline and must create no
+# directory. The caps below are config, not literals, so a host can tune one read's
+# budget without editing this script.
+controller_load_config
 REPO=${RESUME_READ_REPO:-$(cd -- "$SCRIPT_DIR/../.." && pwd -P)}
-PROGRAM=${RESUME_READ_PROGRAM:-PROGRAM-2026-11-24}
+PROGRAM=${RESUME_READ_PROGRAM:?RESUME_READ_PROGRAM is not set: it comes from scripts/controller/.env.controller}
 TOPICS="platform core assay hostobs edge rollback"
 # Which topics print a HANDOFF block is decided by the FILE, not by a list: a topic
 # that keeps a HANDOFF.md with a `## RESUME HERE #N` block gets it, and one without
@@ -50,19 +59,19 @@ TAIL_LINES=40
 # larger (2 KB preview), which turns the "ONE call" orientation into a second Read. 26.5 kB leaves room
 # for the headers and the truncation markers under that limit (measured 2026-12-05: the worst-case role,
 # platform, now sums to 26,500 B with the 15,000 B STATE cap the operator asked for).
-TOTAL=${RESUME_READ_TOTAL:-26500}
+TOTAL=${RESUME_READ_TOTAL:?RESUME_READ_TOTAL is not set: it comes from scripts/controller/.env.controller (bytes, 26500 in the shipped default)}
 # Caps in bytes per slice (about 4 bytes per token: the whole main read stays near 15k tokens).
 # STATE.md is the living state of a topic, so it keeps the largest share; the worst-case role
 # (platform, which also prints a HANDOFF block and update lines) sums to 26500 B, under the budget.
-CAP_PRIME=${RESUME_READ_CAP_PRIME:-3000}
-CAP_BLOCK=${RESUME_READ_CAP_BLOCK:-3000}
-CAP_UPDATES=${RESUME_READ_CAP_UPDATES:-1200}
-CAP_SECTION8=${RESUME_READ_CAP_SECTION8:-2500}
-CAP_DECISIONS=${RESUME_READ_CAP_DECISIONS:-4000}
-CAP_GIT=${RESUME_READ_CAP_GIT:-1500}
-CAP_STATE=${RESUME_READ_CAP_STATE:-15000}
-CAP_SUCCESSOR=${RESUME_READ_CAP_SUCCESSOR:-1500}
-CAP_HEADINGS=${RESUME_READ_CAP_HEADINGS:-300}
+CAP_PRIME=${RESUME_READ_CAP_PRIME:?RESUME_READ_CAP_PRIME is not set: it comes from scripts/controller/.env.controller}
+CAP_BLOCK=${RESUME_READ_CAP_BLOCK:?RESUME_READ_CAP_BLOCK is not set: it comes from scripts/controller/.env.controller}
+CAP_UPDATES=${RESUME_READ_CAP_UPDATES:?RESUME_READ_CAP_UPDATES is not set: it comes from scripts/controller/.env.controller}
+CAP_SECTION8=${RESUME_READ_CAP_SECTION8:?RESUME_READ_CAP_SECTION8 is not set: it comes from scripts/controller/.env.controller}
+CAP_DECISIONS=${RESUME_READ_CAP_DECISIONS:?RESUME_READ_CAP_DECISIONS is not set: it comes from scripts/controller/.env.controller}
+CAP_GIT=${RESUME_READ_CAP_GIT:?RESUME_READ_CAP_GIT is not set: it comes from scripts/controller/.env.controller}
+CAP_STATE=${RESUME_READ_CAP_STATE:?RESUME_READ_CAP_STATE is not set: it comes from scripts/controller/.env.controller}
+CAP_SUCCESSOR=${RESUME_READ_CAP_SUCCESSOR:?RESUME_READ_CAP_SUCCESSOR is not set: it comes from scripts/controller/.env.controller}
+CAP_HEADINGS=${RESUME_READ_CAP_HEADINGS:?RESUME_READ_CAP_HEADINGS is not set: it comes from scripts/controller/.env.controller}
 
 # The caps a role's slices are printed under, scaled to fit the output budget: main prints PRIME,
 # block, update lines, section 8, the last decision sections and the git log; a topic prints STATE,
