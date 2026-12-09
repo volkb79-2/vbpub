@@ -83,7 +83,10 @@ test("listSessions identifies malformed entries", async () => {
 test("listSessions reports a missing remote command with a configuration hint", async () => {
   await assert.rejects(
     listSessions(join(tmpdir(), "missing-mdt-tmux-command")),
-    (error) => error instanceof MdtTmuxError && /Cannot find/.test(error.message) && /Settings/.test(error.message),
+    (error) =>
+      error instanceof MdtTmuxError &&
+      /Cannot find/.test(error.message) &&
+      /tmux Command/.test(error.message),
   );
 });
 
