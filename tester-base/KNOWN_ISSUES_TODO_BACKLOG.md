@@ -324,6 +324,10 @@ message that names an image rather than the condition: a rebuild trigger is miss
 cleanup, restart or disk-pressure prune silently disarms the whole gate estate. The failure is
 4 seconds long and looks like a lane error in the log tail.
 
+**Where the keep-set question lives.** DIV2-BL-27 in `scripts/debian-install-v2/TODO.md` (the unit that
+performs the prune): it records why an exemption must be per-image and derived, and why the durable answer is a
+published family rather than a longer age bound.
+
 **CAUSE FOUND (2026-12-09, measured — it was intended, not sabotage).** `v1001` runs
 `vbpub-docker-cleanup.timer` (installed by `scripts/debian-install-v2`; the unit text is not
 carried in the repo, see DIV2-BL-14 there). Its ExecStart legs are
