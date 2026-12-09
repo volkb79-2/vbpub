@@ -168,6 +168,32 @@ unchanged, the namespace blocks the current command's signal attempts to outer
 PIDs; it does not stop a same-user agent from changing those assets for a later
 command (CTL-65).
 
+### Restart a pi sub-controller whose tmux session already exists
+
+Quit pi in its pane (Ctrl-D, or `/quit`), then start it again from the operator's own shell —
+the session name is NOT a refusal any more:
+
+```bash
+scripts/controller/pi-ctl-launch.sh hostobs                 # a new window in the existing session
+tmux kill-session -t vbpub-hostobs                          # only if you want the old windows gone first
+PI_CTL_PIDNS=off scripts/controller/pi-ctl-launch.sh hostobs # same, with model bash unsandboxed
+```
+
+The launcher prints one of two lines on stderr — `added-window-to-existing-session` (the role's
+windows and your current window stay where they are, pi runs in a new detached window) or
+`created-session`. A running pi is still refused, by its kernel lock, and the message names the
+lock: `controller <role> already has a live session lock`. That line means a pi is alive for the
+role, not that a window exists — `tmux kill-session` while a pi holds the lock does not make a
+second launch possible; quit the pi first.
+
+The commands above belong in the operator's shell, never in an agent's Bash tool: the controller
+sandbox puts an ephemeral tmpfs over the tmux socket directory, so no tmux client inside a tool
+call can reach the server that owns `vbpub-<role>`. A pi window that exits before the extension
+signals `session_start` is reported as `exited before signalling extension session_start` (a
+pane error, look at its output) and is distinct from `did not signal ... within N seconds` (a
+slow provider handshake, raise `PI_CTL_STARTUP_TIMEOUT_SECONDS`). Either way the saved session id
+is left unchanged, so the next launch resumes the same conversation.
+
 ### Yielding a pi implementer to a successor
 
 The prompt of every `deepseek-pi` implementer already carries the voluntary-yield

@@ -103,6 +103,7 @@ together.
 | CTL-108 | `PI_CTL_PIDNS` typo refusal was correct and tested but unscoreable: `test-pi-ctl.sh` derived the script path, so no mutant could be injected | Minor | FIXED 2026-12-05 |
 | CTL-109 | the bwrap sandbox is still unconditional on the implementer path: `pi-impl.sh` loads `pi-pidns-extension.js` for every implementer run and refuses a launch whose wrapper probe fails, while the controller pane already defaults `PI_CTL_PIDNS=off`; every implementer's bash therefore runs sandboxed regardless of the configured value, and the pi-ctl monitor path uses the same wrapper | High | OPEN 2026-12-09 |
 | CTL-110 | the wrapper's bare `umask 077` (`pi-pidns-bash-worker.sh:87`) protects last-mile-only status storage but applies to EVERY tool-shell command: all 1489 dirs and 9955 of 10366 files of a fresh worktree are 0700/0600 and not one is 0644, so a checkout copied by `docker build`/an image build lands `root 0600` and dies with `Permission denied` -- worked around twice already (`mdt-cockpit/Dockerfile:48 chmod -R a+rX`, `local_dev.py:205,216 chmod 0644`), and silent because it only bites after a COPY | Major | OPEN 2026-12-09 |
+| CTL-111 | the codex REVIEW path is blind, dead or mis-scaffolded by four separate defects: `review-prompt-rules.md` asserts a tool surface codex lacks (so an obedient review cannot read the files it must cite), `codex-review.sh:12` defaults `CODEX_HOME_REVIEW` to the dead `~/.codex` while overriding an exported `CODEX_HOME`, the same script never sets `CODEX_RUN_MODE=review` so the brief is scaffolded with implementer rules, and `AGENTS.md` (84,823 B) exceeds codex's 32,768 B prompt budget so every agent silently reads the first 38 % | High | OPEN 2026-12-09 |
 
 ---
 
@@ -2971,3 +2972,70 @@ via `scripts/controller/remote-gate.sh v1001 scripts/controller suite <full-sha>
 **See also.** `scripts/controller/reports/umask-scope-investigation-2026-12-09.md` (the full evidence: every
 command, its output, the `stat` samples, the CIU verdict and the consumer table). Related: `MDT-118`
 (`mdt-cockpit`, the daemonless build route the incident had to invent).
+
+## CTL-111 — the codex review path is blind, dead or mis-scaffolded: four defects that each break a review on its own
+
+**State:** OPEN 2026-12-09 · **Severity:** High (a review is the estate's only independent check before a merge; three of
+these make it not happen, and the fourth makes a review that does happen silently uninformed) · **Found by:** the
+P5b-3 port review, which took three dead launches and a by-hand invocation before it produced a verdict
+
+**Problem.** A codex review runs through `codex-review.sh` → `codex-impl.sh` → `codex exec`, and every one of the four
+defects below was measured on that path on 2026-12-09. They are independent: fixing one does not reveal the next.
+
+**(1) The review prompt asserts a tool surface codex does not have.** `review-prompt-rules.md:1-2` opens with
+"This run is a REVIEW: execute nothing. Run no command, no script … the launch carries no tool that could (`read`,
+`grep`, `find` and `ls` …)". The launch is `codex exec -s danger-full-access`, which exposes **one** tool, `shell`:
+codex has no separate read/grep/find/ls tools, and the sandbox is full access, not a read-only file surface. So the
+sentence is false in both halves, and its consequence is the opposite of what it intends: a codex reviewer that obeys
+"execute nothing" cannot open a file, and a review whose contract is "substantiate every finding at a file:line" is
+therefore impossible. That is what the first P5b-3 review reported — it could not check the anchors — and it only
+resumed reading after the brief was given an explicit "you may read, you may not modify" paragraph. Every codex review
+in the estate is blind this way. `CTL-102` records the *restriction* gap for implementers; this records the false
+claim, which is worse, because a reader trusts it.
+
+**(2) The default review home is dead, and it overrides the caller's choice.** `codex-review.sh:12` sets
+`CODEX_HOME_OVERRIDE=${CODEX_HOME_REVIEW:-"$HOME/.codex"}`, and `codex-impl.sh:255` prefers `CODEX_HOME_OVERRIDE` for
+the `sol` route. `$HOME/.codex` holds a chatgpt session whose refresh token was already used (2026-11-26, dead);
+`$HOME/.codex2` refreshes normally. A caller who exports the codex-native `CODEX_HOME=$HOME/.codex2` — which is what
+the working invocation does — is silently overridden by the dead default, so the launch dies
+`401 Unauthorized — refresh token was already used`. Measured: two review launches, 25 retries each, no verdict, no
+codex record; the run only started after `CODEX_HOME_REVIEW=$HOME/.codex2` was passed explicitly. This is the
+estate's shadowing-default shape exactly: a literal stands in for a fact (which home is live) that has an
+authoritative source, and nothing fails loudly enough to say so — the 401 is retried, and a retry of a dying 401 looks
+like throttling.
+
+**(3) A review is scaffolded with implementer rules.** `codex-review.sh` exports the route, model and effort and then
+`exec`s `codex-impl.sh`, but never `CODEX_RUN_MODE=review`. `codex-impl.sh:87` defaults to `implementer`, which loads
+the implementer scaffolding: the E-021 yield block with a successor instruction, commit orientation, per-commit checks.
+A read-only review brief and implementer rules contradict each other on the two things a review must never do —
+commit, and yield — and the reviewer has to resolve that conflict itself.
+
+**(4) `AGENTS.md` is 2.6x the codex prompt budget.** `AGENTS.md` is 84,823 B; codex loads 32,768 B and says so in one
+`item.completed` line that scrolls past. Every codex agent in this repository therefore works from the first 38 % of the
+project instructions, and the sections it never sees are the later ones (the gate, worktree, commit and review rules) —
+the ones this file's own incidents are about. Claude and pi readers get the whole file, so a rule can be obeyed by one
+harness and invisible to another.
+
+**Proposed minimal solution.** (1) replace the false sentence with the true surface and the rule that actually applies:
+"the only tool is `shell`; read freely, write and execute nothing that changes the tree", and, if a read-only sandbox
+is wanted, pass one (`codex exec --sandbox read-only` — which is why `AGENTS.md` records that it cannot start in this
+devcontainer; so the rule must name the working form, not an unreachable one). (2) Derive the home instead of
+defaulting it: refuse to launch when no live home is identifiable, and never let a default outrank an exported
+`CODEX_HOME` (`CODEX_HOME_OVERRIDE` should be the *override*, not the only path). A bad home must be a named refusal,
+not a 401 retry. (3) `codex-review.sh` sets `CODEX_RUN_MODE=review` explicitly. (4) Split `AGENTS.md` so the part a
+codex agent must have (contract, gates, commit rules) is inside 32 KiB, or state in one line at the top which sections
+codex truncates — a size check that fails the build is the durable form, and it is the estate's own docs-test rule.
+
+**Tests.** (1) a test that greps the rules file for claims about the tool surface and fails when the claim names tools
+the invocation does not provide (a fixture invocation argv is the comparison, not the prose). (2) a launcher test with
+a fake `CODEX_HOME` that holds no live token: the launch must refuse with a message naming the home, and an exported
+`CODEX_HOME` must win over the default. (3) an assertion that a review launch passes `CODEX_RUN_MODE=review` into the
+child argv (the existing wrapper tests already pin the argv, so this is one more element, not a new harness).
+(4) a size test: `AGENTS.md` under codex's budget, or a declared truncation map checked against the budget.
+
+**Where.** `scripts/controller/review-prompt-rules.md`; `scripts/controller/codex-review.sh`;
+`scripts/controller/codex-impl.sh:249-255,349-353`; `AGENTS.md`; tests under `scripts/controller/tests/`.
+
+**Not filed here:** the review that produced the P5b-3 verdict was run with the working invocation recorded in
+`.controller-state/hostobs/STATE.md` (`CODEX_HOME=~/.codex2 codex exec … --json -` in a monitor, final
+`agent_message` extracted). That invocation is a caller-side workaround, not a fix; this entry is the fix.
