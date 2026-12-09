@@ -4,6 +4,11 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+### Changed
+- Widen managed backlog entry `type` choices to `feature`, `bugfix`, `docs`,
+  `cleanup`, `decision`, and `enhancement`. This is backwards compatible:
+  every previously valid value remains valid.
+
 ### Added
 - `nyxloom-harness extract --format pi` reads both pi session shapes with one
   adapter (`session_extract/adapters/pi.py`): the durable stored session under
