@@ -68,7 +68,7 @@ printf '%s\0' "$@" >> "$PI_CTL_TEST_TMUX_ARGV"
 } > "$PI_CTL_TEST_TMUX_KEYS"
 case ${1-} in
   has-session) exit "${PI_CTL_TEST_HAS_SESSION_RC:-1}" ;;
-  new-session)
+  new-session|new-window)
     : > "$PI_CTL_TEST_TMUX_STATE"
     pane_command=${!#}
     if [[ ${PI_CTL_TEST_READY_MODE:-ready} == ready ]]; then
@@ -79,8 +79,14 @@ case ${1-} in
       mkdir -p "$(dirname -- "$ready_file")"
       printf '%s\n' "$ready_token" > "$ready_file"
     fi
+    # `-P -F '#{window_id}'`: the launcher reads this line as its pane handle.
+    printf '@%s\n' "${PI_CTL_TEST_WINDOW_ID:-1}"
+    # A pane that dies must make the handle unreachable, not look like a slow
+    # start: that is the difference the readiness loop has to report.
+    [[ ${PI_CTL_TEST_PANE_DIES:-0} == 1 ]] && rm -f -- "$PI_CTL_TEST_TMUX_STATE"
     exit 0
     ;;
+  list-panes) [[ -e $PI_CTL_TEST_TMUX_STATE ]] && exit 0 || exit 1 ;;
   *) exit 2 ;;
 esac
 TMUX
@@ -124,6 +130,7 @@ run_launcher() {
     PI_CTL_TEST_TMUX_KEYS="$ROOT/tmux.keys" PI_CTL_TEST_TMUX_STATE="$TMUX_STATE" \
     PI_CTL_TEST_READY_MODE="${PI_CTL_TEST_READY_MODE:-ready}" \
     PI_CTL_TEST_HAS_SESSION_RC="${PI_CTL_TEST_HAS_SESSION_RC:-1}" \
+    PI_CTL_TEST_PANE_DIES="${PI_CTL_TEST_PANE_DIES:-0}" \
     OPENDESIGN_API_KEY_VOLKER='ambient-volker-secret-marker' \
     OPENDESIGN_API_KEY_GITHUB2='ambient-github2-secret-marker' \
     "${configured[@]}" "${routing[@]}" \
@@ -227,8 +234,37 @@ fi
   || fail 'failed pane startup replaced the last resumable session id'
 
 : > "$TMUX_ARGV"
-if PI_CTL_TEST_HAS_SESSION_RC=0 run_launcher hostobs > "$ROOT/existing.out" 2>&1; then fail 'existing tmux session was not refused'; fi
-if grep -aFq 'test-volker-secret-marker' "$ROOT/existing.out"; then fail 'key appeared in existing-session refusal'; fi
+# Operator 2026-12-09: a tmux session that already exists — the operator's own
+# windows, or a window whose pane ran and exited — must not make a restart
+# impossible. The role flock, not the session, says whether a pi is live, so the
+# launcher adds a NEW window to the session it finds.
+PI_CTL_TEST_HAS_SESSION_RC=0 run_launcher hostobs > "$ROOT/existing.out" 2>&1
+mapfile -d '' -t tmux_args < "$TMUX_ARGV"
+contains_arg 'has-session' "${tmux_args[@]}"
+contains_arg 'new-window' "${tmux_args[@]}"
+if has_arg 'new-session' "${tmux_args[@]}"; then
+  fail 'launcher created a second tmux session instead of reusing the existing one'
+fi
+contains_arg 'vbpub-hostobs' "${tmux_args[@]}"
+pane_command=${tmux_args[-1]}
+command_contains_word 'opendesign_volker' "$pane_command" \
+  || fail 'reused-session pane command was not the resolved provider'
+[[ $(<"$STATE_ROOT/sessions/hostobs.session") == "$fresh_id" ]] \
+  || fail 'reusing an existing session changed the saved session id'
+grep -Fq 'added-window-to-existing-session' "$ROOT/existing.out" \
+  || fail 'launcher did not say it added a window to the existing session'
+if grep -aFq 'test-volker-secret-marker' "$ROOT/existing.out"; then fail 'key appeared in existing-session launch output'; fi
+[[ $(<"$ROOT/tmux.keys") == $'VOLKER=unset\nGITHUB2=unset' ]] \
+  || fail 'reused-session launch forwarded an ambient API key to tmux'
+
+: > "$TMUX_ARGV"
+if PI_CTL_TEST_PANE_DIES=1 PI_CTL_STARTUP_TIMEOUT_SECONDS=1 run_launcher hostobs > "$ROOT/pane-died.out" 2>&1; then
+  fail 'launcher reported success when the pane window died before readiness'
+fi
+grep -Fq 'exited before signalling extension session_start' "$ROOT/pane-died.out" \
+  || fail 'a pane that died was reported as a slow start instead of an exit'
+[[ $(<"$STATE_ROOT/sessions/hostobs.session") == "$fresh_id" ]] \
+  || fail 'a pane that died before readiness replaced the saved session id'
 
 mkdir -p "$STATE_ROOT/locks"
 : > "$TMUX_ARGV"
