@@ -849,7 +849,7 @@ source that publishes no candidate satisfying the `constraint` at all, and an al
 sources share no version at all. Treat 4 as "retry later", 5 as "retry after the registry's
 rate-limit window", and 2 as "a declaration has to change".
 
-One `versions resolve` does not stop at the first blocker (`versions check` shares that sweep).
+One `versions resolve` does not stop at the first blocker (`versions preview` shares that sweep).
 It resolves every selected target, then prints one report listing each blocker it found, in
 declaration order, as `<owner>/<target>: ` followed by that target's own refusal — its cutoff,
 its `eligible from` stamp and its remedies — so a second too-young target no longer costs you a
@@ -861,7 +861,7 @@ exit is 2 — the same rule as a single target, taken over the whole report. A r
 writes no `cmru.toml`, no lock or constraint output; the targets it did resolve are kept only in
 the resume cache under `$XDG_CACHE_HOME` and reused by the next run.
 
-For `cmru versions init`, package names and ranges come from the project's declared discovery
+For `cmru versions adopt`, package names and ranges come from the project's declared discovery
 scope. `scope = "shipped"` is the default: it includes `requirements.in`, Python
 `project.dependencies`, the Python extras listed in the project's `pypi_extras`, npm
 `dependencies`/`optionalDependencies`/`peerDependencies`, and Go `go.mod` requirements. Add
@@ -876,7 +876,7 @@ files below `requirements/`, and npm `devDependencies`. Go module requirements a
 both scopes because `go.mod` does not distinguish runtime and test-only modules reliably. `all`
 means all supported declarations in these manifests; it does not cover apt packages, GitHub
 release assets, dynamic installer scripts, or image tags that cannot be represented by CMRU's
-version grammar. Unsupported syntax is still reported by `init`.
+version grammar. Unsupported syntax is still reported by `adopt`.
 
 For example, `example-wheel/requirements.in` can contain:
 
@@ -887,14 +887,14 @@ requests>=2.31.0,<3.0.0
 Then preview and apply the explicit refresh:
 
 ```bash
-cmru versions init all --dry-run
-cmru versions init all
+cmru versions adopt all --dry-run
+cmru versions adopt all
 cmru versions resolve all --dry-run
 cmru versions resolve all
-cmru versions check all --json
+cmru versions preview all --json
 ```
 
-`init` derives targets from the selected requirements files, `pyproject.toml` dependencies,
+`adopt` derives targets from the selected requirements files, `pyproject.toml` dependencies,
 `package.json` dependency tables, and `go.mod` require entries. Go entries marked `// indirect`
 are included because they are explicit module graph requirements too. CMRU reports manifest
 entries whose syntax, shape, or source cannot be resolved (including Python environment markers)
@@ -974,7 +974,7 @@ its own tags has no Docker Hub variant list to protect against.
 For a private source, add either `token_env` or the pair `username_env` and `password_env` to that
 source table. These values name environment variables; the credentials themselves stay outside
 the config. Registry and Go proxy URLs must use HTTPS and must not include credentials, a query, or a
-fragment. CMRU exits 3 when a named variable is unset or empty. `cmru versions init` uses the
+fragment. CMRU exits 3 when a named variable is unset or empty. `cmru versions adopt` uses the
 public default registries and does not infer private credentials.
 
 Release timestamp evidence depends on the source. PyPI uses release-file upload time; npm uses
@@ -1044,7 +1044,7 @@ committed manifest pins, one run lists all of them with the exact `package.json`
 rerun after the window reuses those targets (unchanged declaration, same age window, saved within 24 h) and resolves only
 the rest; a completed full resolve deletes the file, while a narrowed resolve removes only entries for targets it
 resolved and keeps progress for unselected targets. Rolling-tag targets and overrides whose `expires` falls within
-the 24 h window are never saved or reused (re-resolved every run), and `--dry-run` never writes the file. `versions check`
+the 24 h window are never saved or reused (re-resolved every run), and `--dry-run` never writes the file. `versions preview`
 never reads it.
 
 Optional Jinja2 outputs let a project render another format from the same resolution. Each

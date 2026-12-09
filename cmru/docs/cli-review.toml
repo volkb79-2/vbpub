@@ -4198,160 +4198,160 @@ effects = ["Stops at configuration discovery (exit 2); no network request."]
 test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[tool-deps/option-spelling/--timeout/--timeout]"]
 
 [[cases]]
-id = "case:route:entrypoint:cmru/versions/check/argument-shape/argument:route:entrypoint:cmru/versions/check/target"
+id = "case:route:entrypoint:cmru/versions/preview/argument-shape/argument:route:entrypoint:cmru/versions/preview/target"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:a26f1787cbe214df745ef2d4049a7c828a35b53b7182a45d8ebf798a3d1d57ce"
+reviewed_signature = "sha256:590d8bcd24aa6fed9f0bce9a78c0201fed40c1c9a39f9144c8fa0b67272927b7"
 rationale = "The optional target selects the recorded target set; registry reads are fresh and read-only."
-invocation = ["versions", "check", "demo"]
+invocation = ["versions", "preview", "demo"]
 expected_exit_status = 2
 expected_stdout_contains = ""
 expected_stderr_contains = "config file not found"
 effects = ["Stops at configuration discovery (exit 2); read-only."]
-test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/check/argument-shape/target]"]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/preview/argument-shape/target]"]
 
 [[cases]]
-id = "case:route:entrypoint:cmru/versions/check/minimum"
+id = "case:route:entrypoint:cmru/versions/preview/minimum"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:9dd473f15bb09dfd7d6ce94e822700fd04103539acf871fad1392bb723a1686e"
-rationale = "Nothing is required; `versions check` is read-only (no --dry-run offered)."
-invocation = ["versions", "check"]
+reviewed_signature = "sha256:c49dcf7165b46ed9a4dae86fe501cb1490d2c8abfba2b66cda1070c9f2692d2c"
+rationale = "Nothing is required; `versions preview` is read-only and explains age-cutoff declines (no --dry-run offered)."
+invocation = ["versions", "preview"]
 expected_exit_status = 2
 expected_stdout_contains = ""
 expected_stderr_contains = "config file not found"
 effects = ["Stops at configuration discovery (exit 2); read-only."]
-test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/check/minimum]"]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/preview/minimum]"]
 
 [[cases]]
-id = "case:route:entrypoint:cmru/versions/check/option-spelling/option:route:entrypoint:cmru/versions/check/--config/--config"
+id = "case:route:entrypoint:cmru/versions/preview/option-spelling/option:route:entrypoint:cmru/versions/preview/--config/--config"
 state = "active"
 decision = "refuse"
-reviewed_signature = "sha256:20ff48d1eb8ba56eff4407add7fd9b4eed04da33391358defa7e15e34cd5a25d"
+reviewed_signature = "sha256:11094f1c03024aaf4857f303c32a3c73ce2db26a24bb5a2f1e1f99c4dd3c092b"
 rationale = "--config selects the target set's contract; only the two canonical names are accepted."
-invocation = ["versions", "check", "--config", "missing.toml"]
+invocation = ["versions", "preview", "--config", "missing.toml"]
 expected_exit_status = 2
 expected_stdout_contains = ""
 expected_stderr_contains = "must be named cmru.toml or cmru.orchestration.toml"
 effects = ["Refuses on the file name (exit 2); read-only."]
-test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/check/option-spelling/--config/--config]"]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/preview/option-spelling/--config/--config]"]
 
 [[cases]]
-id = "case:route:entrypoint:cmru/versions/check/option-spelling/option:route:entrypoint:cmru/versions/check/--debug-raw/--debug-raw"
+id = "case:route:entrypoint:cmru/versions/preview/option-spelling/option:route:entrypoint:cmru/versions/preview/--debug-raw/--debug-raw"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:aa8922f9f4785388950cddfabe2e6982141088cf3a82dcf6d53b72b22908c325"
+reviewed_signature = "sha256:e152e062f69b15f6b37783c0d8ff5ae157685846842d9cc5fd3c8c25e8ab9531"
 rationale = "Library control: --debug-raw lifts diagnostic redaction and warns."
-invocation = ["versions", "check", "--debug-raw"]
+invocation = ["versions", "preview", "--debug-raw"]
 expected_exit_status = 2
 expected_stdout_contains = ""
 expected_stderr_contains = "--debug-raw is active"
 effects = ["Prints the warning, then stops at configuration discovery (exit 2); read-only."]
-test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/check/option-spelling/--debug-raw/--debug-raw]"]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/preview/option-spelling/--debug-raw/--debug-raw]"]
 
 [[cases]]
-id = "case:route:entrypoint:cmru/versions/check/option-spelling/option:route:entrypoint:cmru/versions/check/--json/--json"
+id = "case:route:entrypoint:cmru/versions/preview/option-spelling/option:route:entrypoint:cmru/versions/preview/--json/--json"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:b971695adf9d02990cdbe0e9e7d4a08da5d4c06e1878a76a8f2cf1c2048fdcee"
+reviewed_signature = "sha256:e46439ab3c303a7e15e3ddf90417d7e409dbdba97ece4bc9f5561e65572f55b6"
 rationale = "--json is a real read mode (machine output), not a dry-run substitute."
-invocation = ["versions", "check", "--json"]
+invocation = ["versions", "preview", "--json"]
 expected_exit_status = 2
 expected_stdout_contains = ""
 expected_stderr_contains = "config file not found"
 effects = ["Stops at configuration discovery (exit 2); read-only."]
-test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/check/option-spelling/--json/--json]"]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/preview/option-spelling/--json/--json]"]
 
 [[cases]]
-id = "case:route:entrypoint:cmru/versions/check/option-spelling/option:route:entrypoint:cmru/versions/check/--log-prefix-time-short/--log-prefix-time-short"
+id = "case:route:entrypoint:cmru/versions/preview/option-spelling/option:route:entrypoint:cmru/versions/preview/--log-prefix-time-short/--log-prefix-time-short"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:9708c4fdcc1b1328186bd07ccfba03eaaf134c5b1e94dcfce0cdfa6235b50f23"
+reviewed_signature = "sha256:de595616ba0f62a78ee651974f9c36ec6ef146425f0610919eb856bc4ac0f358"
 rationale = "Consumer-global presentation option; output only."
-invocation = ["versions", "check", "--log-prefix-time-short"]
+invocation = ["versions", "preview", "--log-prefix-time-short"]
 expected_exit_status = 2
 expected_stdout_contains = ""
 expected_stderr_contains = "config file not found"
 effects = ["Presentation only; stops at configuration discovery (exit 2); read-only."]
-test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/check/option-spelling/--log-prefix-time-short/--log-prefix-time-short]"]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/preview/option-spelling/--log-prefix-time-short/--log-prefix-time-short]"]
 
 [[cases]]
-id = "case:route:entrypoint:cmru/versions/init/argument-shape/argument:route:entrypoint:cmru/versions/init/target"
+id = "case:route:entrypoint:cmru/versions/adopt/argument-shape/argument:route:entrypoint:cmru/versions/adopt/target"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:80112e23d3e8a46cf5eb6ceee7d5c5d9af4abd5f76c2f61d038f823619a9d0b9"
+reviewed_signature = "sha256:4e956798ae195616ee4488089f0a628c0f44b72d68a609a7d115bd055e558e29"
 rationale = "The optional target selects manifests from which version targets are derived."
-invocation = ["versions", "init", "demo"]
+invocation = ["versions", "adopt", "demo"]
 expected_exit_status = 2
 expected_stdout_contains = ""
 expected_stderr_contains = "config file not found"
 effects = ["Stops at configuration discovery (exit 2); nothing is written."]
-test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/init/argument-shape/target]"]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/adopt/argument-shape/target]"]
 
 [[cases]]
-id = "case:route:entrypoint:cmru/versions/init/minimum"
+id = "case:route:entrypoint:cmru/versions/adopt/minimum"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:2ba15a46684bd5ca1d016e24602a7ac4365a257312b5a6ddafa483b09f6a0343"
-rationale = "Nothing is required; init is the explicit target-creation operation (never implicit in build or release)."
-invocation = ["versions", "init"]
+reviewed_signature = "sha256:9dbb7f505ce67f288d489667c370f271592e215e3b2375d6efe3386809e0cf6f"
+rationale = "Nothing is required; adopt is the explicit target-creation operation (never implicit in build or release)."
+invocation = ["versions", "adopt"]
 expected_exit_status = 2
 expected_stdout_contains = ""
 expected_stderr_contains = "config file not found"
 effects = ["Stops at configuration discovery (exit 2); nothing is written."]
-test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/init/minimum]"]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/adopt/minimum]"]
 
 [[cases]]
-id = "case:route:entrypoint:cmru/versions/init/option-spelling/option:route:entrypoint:cmru/versions/init/--config/--config"
+id = "case:route:entrypoint:cmru/versions/adopt/option-spelling/option:route:entrypoint:cmru/versions/adopt/--config/--config"
 state = "active"
 decision = "refuse"
-reviewed_signature = "sha256:d96688d5a1e231d65bebd8e592759c5960b8923b8407e77bf72357dc9695f497"
+reviewed_signature = "sha256:2b764c5a5f58093e5c1e431dcd2789018318f748e7e778dee8688f591abda08e"
 rationale = "--config selects the manifests' contract; only the two canonical names are accepted."
-invocation = ["versions", "init", "--config", "missing.toml"]
+invocation = ["versions", "adopt", "--config", "missing.toml"]
 expected_exit_status = 2
 expected_stdout_contains = ""
 expected_stderr_contains = "must be named cmru.toml or cmru.orchestration.toml"
 effects = ["Refuses on the file name (exit 2); nothing is written."]
-test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/init/option-spelling/--config/--config]"]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/adopt/option-spelling/--config/--config]"]
 
 [[cases]]
-id = "case:route:entrypoint:cmru/versions/init/option-spelling/option:route:entrypoint:cmru/versions/init/--debug-raw/--debug-raw"
+id = "case:route:entrypoint:cmru/versions/adopt/option-spelling/option:route:entrypoint:cmru/versions/adopt/--debug-raw/--debug-raw"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:363abf96e532709eb2c1f9258dd9275e90ee85c71cee32e6fbfb4d2a9d11b0e5"
+reviewed_signature = "sha256:87c88fafc18a4185c47fdd0aaf3cdc31bef377b859bc5d3a0729dddd3ff84748"
 rationale = "Library control: --debug-raw lifts diagnostic redaction and warns."
-invocation = ["versions", "init", "--debug-raw"]
+invocation = ["versions", "adopt", "--debug-raw"]
 expected_exit_status = 2
 expected_stdout_contains = ""
 expected_stderr_contains = "--debug-raw is active"
 effects = ["Prints the warning, then stops at configuration discovery (exit 2)."]
-test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/init/option-spelling/--debug-raw/--debug-raw]"]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/adopt/option-spelling/--debug-raw/--debug-raw]"]
 
 [[cases]]
-id = "case:route:entrypoint:cmru/versions/init/option-spelling/option:route:entrypoint:cmru/versions/init/--dry-run/--dry-run"
+id = "case:route:entrypoint:cmru/versions/adopt/option-spelling/option:route:entrypoint:cmru/versions/adopt/--dry-run/--dry-run"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:bdf5d74f52fb84c9287c1fe73dbf580d3d1fd3a21d439b9ae3b6ba3dad244e90"
+reviewed_signature = "sha256:45f9c382da3f16d25fee46dbdde48c7c8271d943524a6b135fc380433f0fde64"
 rationale = "--dry-run reports the prospective target changes without writing."
-invocation = ["versions", "init", "--dry-run"]
+invocation = ["versions", "adopt", "--dry-run"]
 expected_exit_status = 2
 expected_stdout_contains = ""
 expected_stderr_contains = "config file not found"
 effects = ["Stops at configuration discovery (exit 2); with a config the preview writes nothing."]
-test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/init/option-spelling/--dry-run/--dry-run]"]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/adopt/option-spelling/--dry-run/--dry-run]"]
 
 [[cases]]
-id = "case:route:entrypoint:cmru/versions/init/option-spelling/option:route:entrypoint:cmru/versions/init/--log-prefix-time-short/--log-prefix-time-short"
+id = "case:route:entrypoint:cmru/versions/adopt/option-spelling/option:route:entrypoint:cmru/versions/adopt/--log-prefix-time-short/--log-prefix-time-short"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:a9c87b3f38a30e6167aeb593453a8d87a1746fb9c6e43a6cb3aec04a56334079"
+reviewed_signature = "sha256:a9e594a93f8b56b93247072bb61983f31e7abbbfcc67dbad880c054784aa10db"
 rationale = "Consumer-global presentation option; output only."
-invocation = ["versions", "init", "--log-prefix-time-short"]
+invocation = ["versions", "adopt", "--log-prefix-time-short"]
 expected_exit_status = 2
 expected_stdout_contains = ""
 expected_stderr_contains = "config file not found"
 effects = ["Presentation only; stops at configuration discovery (exit 2)."]
-test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/init/option-spelling/--log-prefix-time-short/--log-prefix-time-short]"]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/adopt/option-spelling/--log-prefix-time-short/--log-prefix-time-short]"]
 
 [[cases]]
 id = "case:route:entrypoint:cmru/versions/resolve/argument-shape/argument:route:entrypoint:cmru/versions/resolve/target"
