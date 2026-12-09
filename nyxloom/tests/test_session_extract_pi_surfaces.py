@@ -521,7 +521,7 @@ def test_pi_directory_walk_skips_a_disappeared_pending_directory(tmp_path, monke
         locate, "_entry_mode_if_present", lambda _path: stat.S_IFDIR,
     )
     monkeypatch.setattr(
-        sessions, "_scan_directory",
+        locate, "_scan_directory",
         lambda path: [disappearing] if path == root else [],
     )
     original_stat = Path.stat
