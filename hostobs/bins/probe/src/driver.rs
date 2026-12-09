@@ -71,7 +71,11 @@ pub(crate) fn signal_fd() -> io::Result<OwnedFd> {
     // number directly, and signalfd returns either a new fd or -1 with errno set.
     let (empty_result, add_result, mask_result, fd) = unsafe {
         let empty = sigemptyset(&mut set);
-        let add = if empty == 0 { sigaddset(&mut set, SIGTERM) } else { -1 };
+        let add = if empty == 0 {
+            sigaddset(&mut set, SIGTERM)
+        } else {
+            -1
+        };
         let mask = if empty == 0 && add == 0 {
             pthread_sigmask(SIG_BLOCK, &set, std::ptr::null_mut())
         } else {
@@ -583,9 +587,9 @@ pub(crate) fn run<B: Turn + QueryBackend>(
                                 }
                             }
                             PollKey::Signal => {
-                                if revents.intersects(
-                                    PollFlags::IN | PollFlags::HUP | PollFlags::ERR,
-                                ) {
+                                if revents
+                                    .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
+                                {
                                     ready.signal = true;
                                 }
                             }
