@@ -682,6 +682,15 @@ def test_claude_transcript_read_error_is_indeterminate(tmp_path, monkeypatch):
     with pytest.raises(search.SearchError, match="could not inspect Claude Code session"):
         search._is_claude_transcript(path)
 
+    def disappear(candidate, *args, **kwargs):
+        if candidate == path:
+            raise FileNotFoundError("forced Claude candidate disappearance")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear)
+    with pytest.raises(FileNotFoundError, match="Claude candidate disappearance"):
+        search._is_claude_transcript(path)
+
 
 def test_claude_transcript_path_resolution_error_is_indeterminate(tmp_path, monkeypatch):
     root = tmp_path / "projects"
@@ -900,6 +909,15 @@ def test_codex_metadata_handles_bad_records_and_refuses_read_errors(tmp_path, mo
 
     monkeypatch.setattr(Path, "open", fail_open)
     with pytest.raises(search.SearchError, match="could not inspect Codex session"):
+        search._codex_metadata(path)
+
+    def disappear(candidate, *args, **kwargs):
+        if candidate == path:
+            raise FileNotFoundError("forced Codex candidate disappearance")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear)
+    with pytest.raises(FileNotFoundError, match="Codex candidate disappearance"):
         search._codex_metadata(path)
 
 
