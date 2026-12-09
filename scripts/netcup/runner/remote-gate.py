@@ -496,13 +496,15 @@ store_window_left() {
   STORE_WINDOW_LEFT=$(( STORE_DEADLINE - SECONDS ))
   (( STORE_WINDOW_LEFT > 0 ))
 }
-# store_run <argv...>: the command as it is, or bounded by what is left of the window. SIGKILL, because a bound a command can
-# ignore is no bound, and nothing here has state to flush (the archive is only renamed into place after a complete pack).
+# store_run <argv...>: the command as it is, or bounded by what is left of the window. No `--` separator: timeout does not consume
+# it (getopt stops at the DURATION argument, so `--` became the command and every bounded step failed with "failed to run command
+# '--'"), and every caller here starts with a command name. SIGKILL, because a bound a command can ignore is no bound, and nothing
+# here has state to flush (the archive is only renamed into place after a complete pack).
 # 124 means the command was not run (no window left), the same status `timeout` uses.
 store_run() {
   (( STORE_DEADLINE )) || { "$@"; return; }
   store_window_left || return 124
-  timeout -s KILL "$STORE_WINDOW_LEFT" -- "$@"
+  timeout -s KILL "$STORE_WINDOW_LEFT" "$@"
 }
 # store_cut: 1 when the WINDOW (not the command) is what stopped the last step, so a report never blames the store for it.
 store_cut() {
