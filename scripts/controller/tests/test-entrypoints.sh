@@ -7,7 +7,7 @@ set -uo pipefail
 # shell wrapper are executable entry points too: otherwise the guard is unusable.
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd -P)
-NON_ENTRYPOINTS=(lib.sh resume-lib.sh pi-pidns-bash-worker.sh)
+NON_ENTRYPOINTS=(lib.sh resume-lib.sh pi-resume-lib.sh pi-pidns-bash-worker.sh)
 bad=()
 rows=0
 while read -r mode _ _ path; do
