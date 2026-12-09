@@ -719,7 +719,8 @@ reads every session's processes to say which is which:
 ```bash
 mdt-tmux list                 # AGENT / LIVE / REVIEW / IDLE / OTHER, * = suggested for cleanup
 mdt-tmux clean --dry-run      # what `clean` would offer; nothing ends
-mdt-tmux clean                # per session: y / N / a (rest) / q
+mdt-tmux clean                # y / N per session; a approves the rest; q stops
+mdt-tmux clean --yes          # end all selected sessions without questions
 mdt-tmux go vbpub-core        # switch this terminal to that session; ends this tab's empty one
 mdt-tmux gather --dry-run     # preview moving detached session windows here
 mdt-tmux gather               # ask per source session, then gather into this session
@@ -727,21 +728,42 @@ mdt-tmux prune --dry-run      # the orphaned tab sessions the attach hook would 
 mdt-tmux help                 # the classification rules and the Ctrl+Space keys
 ```
 
+For scripts and extensions, `mdt-tmux list --json` returns a JSON array; it
+returns `[]` when the tmux server has no sessions.
+
 `gather [TARGET]` moves each source session's tmux windows into the current session, or into
 `TARGET` by name or id, then switches or attaches this terminal to an explicit target. Panes, layouts,
 and running processes stay intact. Attached source sessions are skipped unless `--include-attached`
 is passed; doing so can detach other clients when their source session loses its last window. Sessions
 in `tmux-keep` are always skipped.
 
-`clean` never offers the session this terminal is on, an attached one, or one named in
-`~/.config/mdt-tmux/tmux-keep` (one session name, id, agent label or prefix per line). REVIEW
-(an empty shell that still holds a background job, typically a stopped `claude -p`) is offered only
-with `clean --all`. `go` takes a session name, its id (`$6`), a prefix, the `18:17` / `pid 9812` part
+`clean` excludes the session this terminal is on, attached sessions, and sessions named in
+`~/.config/mdt-tmux/tmux-keep` (one session name, id, agent label or prefix per line) when it selects
+candidates. It refreshes eligibility before each end and skips a candidate that no longer qualifies
+at that check.
+REVIEW (an empty shell that still holds a background job, typically a stopped `claude -p`) is offered
+only with `clean --all`. By default, `y` ends one candidate, `N` skips it, `a` ends it and approves
+the remaining candidates, and `q` stops while keeping the remainder; `--yes` ends all selected
+candidates without questions. It returns non-zero if a selected session could not be ended. `go` takes a
+session name, its id (`$6`), a prefix, the `18:17` / `pid 9812` part
 of the session name, or an agent label. `mdt-tmux init` records client attach/detach events so
 `list` can tell a reattached tab from a live session after a reconnect, and the same attach hook runs
 `mdt-tmux prune`: it ends only an empty tab session (`vscode-<UTC>-<pid>`) that the record proves no
 terminal shows any more — never an agent, a job, a keep entry or a named controller session — so a
 reconnect cleans up after itself. `mdt-tmux prune --dry-run` prints that set without ending anything.
+
+#### VS Code companion extension
+
+The optional MDT Cockpit Companion restores detached sessions into VS Code
+terminals, provides a session picker, and starts the guarded gather and clean
+flows. It is installed as a remote workspace extension and is configured as a
+separate CMRU project that publishes a VSIX to GitHub Releases. Its first
+release has not been published yet, and it is not listed in the Marketplace.
+See the
+[user guide](../../mdt-vsc-companion/docs/USER-GUIDE.md),
+[developer and maintainer guide](../../mdt-vsc-companion/docs/DEVELOPER-GUIDE.md).
+Restore remains an explicit command so it can skip sessions whose clients VS
+Code has already restored.
 
 Before a planned VS Code server restart, move already-running terminal sessions with `reptyr -T`. Run
 the process inventory first and confirm each Claude PID and terminal before moving it:
