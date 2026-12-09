@@ -10,6 +10,7 @@ import pytest
 from cmru import cli
 from cmru.version import ReleasePlanRefused
 from cmru import version_registry, versions
+from cmru import version_config
 
 
 def _record_block(*, internal: bool) -> str:
@@ -243,6 +244,144 @@ def test_root_internal_dev_build_record_is_reported_once(tmp_path):
     assert findings == [("root:oci.private", findings[0][1])]
     assert "does not prove a released artifact" in findings[0][1]
 
+
+def test_root_dev_build_record_is_not_duplicated_for_an_inheriting_project_overlay(tmp_path):
+    repo = tmp_path / "repo"
+    project_root = repo / "demo"
+    project_root.mkdir(parents=True)
+    orchestration = repo / "cmru.orchestration.toml"
+    orchestration.write_text(
+        "[versions]\n" + _record_block(internal=True), encoding="utf-8",
+    )
+    (project_root / "cmru.toml").write_text(
+        '''[project]
+id = "demo"
+
+[versions.targets."oci.private"]
+mode = "single"
+constraint = "*"
+
+[versions.targets."oci.private".oci]
+image = "registry.example.test/team/tool"
+tag = "v{version}"
+internal = true
+''',
+        encoding="utf-8",
+    )
+    configs = {"demo": SimpleNamespace(project_root=project_root)}
+
+    findings = cli._release_dev_build_internal_targets(
+        orchestration, repo, configs, ["demo"],
+    )
+
+    assert [name for name, _reason in findings] == ["root:oci.private"]
+
+
+def test_version_record_scan_refuses_an_os_read_error(tmp_path, monkeypatch):
+    repo, config_path, configs = _project_config(tmp_path, internal=True)
+    original_read_text = Path.read_text
+
+    def fail_project_read(path, *args, **kwargs):
+        if path == config_path:
+            raise PermissionError("fixture access denied")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_project_read)
+    with pytest.raises(ReleasePlanRefused, match="cannot read release version records.*fixture access denied"):
+        cli._release_dev_build_internal_targets(config_path, repo, configs, ["demo"])
+
+
+def test_version_record_scan_handles_invalid_parser_target_shapes(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    project_root = repo / "demo"
+    project_root.mkdir(parents=True)
+    orchestration = repo / "cmru.orchestration.toml"
+    orchestration.write_text("[versions]\n", encoding="utf-8")
+    (project_root / "cmru.toml").write_text("[project]\nid = \"demo\"\n", encoding="utf-8")
+
+    responses = iter(({"targets": []}, {"targets": []}))
+    monkeypatch.setattr(version_config, "parse_versions_section", lambda *_args: next(responses))
+    assert cli._release_dev_build_internal_targets(
+        orchestration, repo, {}, ["demo"],
+    ) == []
+
+    responses = iter((
+        {"targets": {"malformed": None}},
+        {"targets": {}},
+    ))
+    monkeypatch.setattr(version_config, "parse_versions_section", lambda *_args: next(responses))
+    assert cli._release_dev_build_internal_targets(
+        orchestration, repo, {}, ["demo"],
+    ) == []
+
+
+def _stub_dry_release_child(monkeypatch, repo: Path, changed):
+    workspace = SimpleNamespace(path=repo, base="fixture-base")
+    monkeypatch.setattr(cli, "_transaction_workspace_from_env", lambda _root: workspace)
+    monkeypatch.setattr(cli, "_validate_release_body_handlers", lambda *_args: None)
+    monkeypatch.setattr(cli, "_prepare_dry_run_external_versions", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("cmru.version.detect_changed_projects", lambda *_args, **_kwargs: changed)
+    monkeypatch.setattr(cli, "_known_project_scope_names", lambda _configs: frozenset())
+    monkeypatch.setattr(cli, "_check_release_tool_dependencies", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cli, "_release_version_plan", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cli, "_refuse_existing_release_targets", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cli, "_release_gates_plan", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cli, "_announce_gates_skipped", lambda *_args: None)
+    monkeypatch.setattr(cli, "_preview_release_bodies", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("cmru.version.release_cmd", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cli.transaction, "mark_plan_refused", lambda *_args: None)
+    return workspace
+
+
+def test_dry_release_child_resolves_requested_versions_only_once(monkeypatch, tmp_path):
+    configs = {"demo": SimpleNamespace(name="demo")}
+    workspace = _stub_dry_release_child(monkeypatch, tmp_path, changed=[])
+    calls = []
+
+    def mark_resolved(_repo, _candidate, vargs, _names, *, expected_base):
+        calls.append(expected_base)
+        vargs._release_versions_resolved = True
+        return True
+
+    monkeypatch.setattr(cli, "_resolve_versions_for_release", mark_resolved)
+    vargs = SimpleNamespace(
+        dry_run=True, resolve_versions=True, from_worktree=False,
+        allow_tag_ahead_of_head=False, allow_stale_tool_deps=False,
+        minor=False, major=False, set_version=None, no_build=False,
+        config="demo/cmru.toml", allow_dev_versions=False,
+    )
+
+    cli._release_child(
+        vargs, tmp_path, configs, configs, ["demo"], ["demo"],
+        SimpleNamespace(), SimpleNamespace(), None,
+    )
+
+    assert workspace.path == tmp_path
+    assert calls == ["fixture-base"]
+
+
+def test_release_child_converts_dev_build_record_to_typed_plan_refusal(
+    monkeypatch, tmp_path,
+):
+    repo, _config_path, configs = _project_config(tmp_path, internal=True)
+    workspace = _stub_dry_release_child(
+        monkeypatch, repo, changed=[("demo", configs["demo"], "demo-v1.2.3", "patch")],
+    )
+    vargs = SimpleNamespace(
+        dry_run=True, resolve_versions=False, from_worktree=False,
+        allow_tag_ahead_of_head=False, allow_stale_tool_deps=False,
+        minor=False, major=False, set_version=None, no_build=False,
+        config="demo/cmru.toml", allow_dev_versions=False,
+    )
+
+    with pytest.raises(SystemExit) as exited:
+        cli._release_child(
+            vargs, repo, configs, configs, ["demo"], ["demo"],
+            SimpleNamespace(), SimpleNamespace(), None,
+        )
+
+    assert workspace.path == repo
+    assert exited.value.code == cli.exit_codes.REFUSED == 4
 
 def test_missing_project_config_has_no_dev_build_records(tmp_path):
     repo = tmp_path / "repo"

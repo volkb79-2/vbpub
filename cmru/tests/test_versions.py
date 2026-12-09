@@ -4337,6 +4337,82 @@ def test_legacy_record_round_trips_without_inventing_a_resolved_regime():
     assert "resolved_regime" not in versions._result_record(loaded)
 
 
+@pytest.mark.parametrize(
+    ("record_update", "message"),
+    [
+        ({"internal": "true"}, "internal must be a boolean"),
+        ({"record_digest": "true"}, "record_digest must be a boolean"),
+        ({"record_digest": True}, "record_digest is supported only for OCI sources"),
+        ({"digest_reason": "fixture"}, "digest_reason requires record_digest = false"),
+    ],
+)
+def test_resolved_record_rejects_malformed_internal_and_digest_metadata(record_update, message):
+    record = {
+        "version": "2.32.0",
+        "resolved_at": "2026-09-24T00:00:00Z",
+        "age_cutoff": "2026-09-10T00:00:00Z",
+        "sources": {"pypi": {
+            "version": "2.32.0",
+            "released_at": "2026-09-01T00:00:00Z",
+            "age_source": "fixture",
+        }},
+        **record_update,
+    }
+
+    with pytest.raises(ValueError, match=message):
+        parse_versions_section({"targets": {"pypi.requests": {
+            **_pypi_target(), "resolved": record,
+        }}}, "project")
+
+
+def test_oci_digest_validation_and_partial_reason_fallbacks():
+    bad_digest = {
+        "mode": "single", "constraint": "*",
+        "oci": {
+            "image": "registry.example.test/tool", "tag": "v{version}",
+            "digest": "true",
+        },
+    }
+    with pytest.raises(ValueError, match="digest must be a boolean"):
+        parse_versions_section({"targets": {"oci.tool": bad_digest}}, "project")
+
+    partial = parse_versions_section(
+        {"targets": {"oci.tool": {"oci": {"reason": "legacy partial"}}}},
+        "project", allow_partial=True,
+    )
+    assert partial["targets"]["oci.tool"]["oci"]["reason"] == "legacy partial"
+
+    with pytest.raises(ValueError, match="reason requires digest = false"):
+        parse_versions_section({"targets": {"oci.tool": {
+            "mode": "single", "constraint": "*",
+            "oci": {
+                "image": "registry.example.test/tool", "tag": "v{version}",
+                "reason": "not an opt-out",
+            },
+        }}}, "project")
+
+
+def test_runtime_resolver_refuses_invalid_regimes_and_rolling_digest_opt_out():
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    with pytest.raises(versions.VersionsError, match="resolved_regime must be"):
+        versions._resolve_target(
+            "pypi.demo", {}, age_window_days=14, resolved_at=now,
+            owner="demo", resolved_regime="future",
+        )
+
+    rolling = {
+        "mode": "single", "constraint": "*",
+        "oci": {
+            "image": "registry.example.test/tool", "tag": "latest",
+            "selection": "rolling", "digest": False, "reason": "fixture opt-out",
+        },
+    }
+    with pytest.raises(versions.VersionsError, match="rolling OCI selection cannot opt out"):
+        versions._resolve_target(
+            "oci.tool", rolling, age_window_days=14, resolved_at=now, owner="demo",
+        )
+
+
 def test_resume_record_internal_requires_a_json_boolean():
     record = versions._result_record(_result(
         "oci.demo", "oci", "1.2.3", datetime(2026, 9, 1, tzinfo=timezone.utc),
@@ -4352,6 +4428,13 @@ def test_resume_record_internal_requires_a_json_boolean():
         "result": record,
     }
     assert store.get("demo", "oci.demo", "current") is None
+
+    invalid_regime = versions._result_record(_result(
+        "oci.demo", "oci", "1.2.3", datetime(2026, 9, 1, tzinfo=timezone.utc),
+    ))
+    invalid_regime["resolved_regime"] = "future"
+    with pytest.raises(ValueError, match="resolved_regime must be one of"):
+        versions._result_from_record(invalid_regime)
 
 
 def test_resume_re_resolves_internal_mismatch_and_reuses_matching_result(
