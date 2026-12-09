@@ -83,7 +83,7 @@ holds the full bodies.
 | HOB-89 | The conformance lane's 10-minute budget was never measured on a complete cold run | Minor | OPEN (P-hostobs-09 r1/r2) |
 | HOB-90 | rustix 1.1.6 `socket_peercred` has undefined behavior when the peer pid is invisible | Major | RESOLVED (M3 B1 raw `SO_PEERCRED` guard) |
 | HOB-91 | `max_rows` up to 4,096 is accepted but the default `max_block_bytes` fits only about 1,200 rows | Minor | OPEN (P-hostobs-09 report) |
-| HOB-92 | `SIGTERM` keeps its default action; only the internal stop path writes inferred span ends | Major | OPEN (P-hostobs-09 decision) |
+| HOB-92 | `SIGTERM` keeps its default action; only the internal stop path writes inferred span ends | Major | CLOSED (S3 graceful signalfd path) |
 | HOB-93 | P-hostobs-09 residual doc and test nits | Minor | OPEN (P-hostobs-09 r2) |
 | HOB-94 | `current` before the first tick answers `internal`, but WIRE §4.7's live-block rule names `unavailable` | Major | OPEN (P-hostobs-11(a) r1 candidate 3) |
 | HOB-95 | The `selftest` lane never builds or runs the example tests | Minor | OPEN (P-hostobs-11(a) r1/r2) |
@@ -1184,16 +1184,6 @@ Source: `runs/p09-driver.report.md` Backlog candidates 1; `reviews/p09-r1-26c204
 **Exit criteria.** The relation is enforced at start-up: a configuration whose `max_rows` worst-case block exceeds `max_block_bytes` exits 2 with one line naming both keys, using the same encoder helpers as the limits test, or the allowed `max_rows` range is derived from `max_block_bytes`. WIRE or the config docs state the relation. Tests: `max_rows = 4096` with the default block size is refused at start-up, and `max_rows = 1024` is accepted.
 
 Source: `runs/p09-driver.report.md` Backlog candidates 2.
-
-## HOB-92 — `SIGTERM` keeps its default action; only the internal stop path writes inferred span ends
-
-**Where:** `bins/probe/src/main.rs` and `bins/probe/src/driver.rs` (the stop flag and `Server::shutdown`), `docs/PROBE-PROCESS.md` §(f).
-
-By decision the probe installs no signal handler. `SIGTERM` keeps its default action, kills the process, closes every socket, and makes clients see EOF or `ECONNRESET`. A stopped probe writes no inferred span ends; its open spans stay open, as after a crash. The internal stop path (a drop guard sets the stop flag, the loop calls `Server::shutdown()`, and each client gets `closing shutting-down`) closes each connection through `finish`, which writes inferred abandoned ends for spans it left open. That internal path is the only shutdown path that writes those ends. Nothing connects `SIGTERM` to it. HOB-92 remains outside M3 B5. A future graceful signal path needs an audited signal-mask call or another crate; rustix 1.1.6 has no safe `sigprocmask` or `signalfd`.
-
-**Exit criteria.** `SIGTERM` is wired to the internal stop path through a signalfd (or equivalent) in the existing poll loop. A real-process Python test sends `SIGTERM` to an activated probe with a connected client. The client reads `closing shutting-down`, and the process exits 0 within 2 × `tick_ms` of the signal. The conformance case that asserts the default `SIGTERM` action is replaced by it. The new `unsafe` sites are audited in `check-lints.py` (`expected_uses`) and in PROBE-PROCESS §(e). This lands before any P-16 writer thread.
-
-Source: `runs/p09-driver.report.md` Backlog candidates 3; `docs/PROBE-PROCESS.md` §(f); `STATE.md` accepted design decisions.
 
 ## HOB-93 — P-hostobs-09 residual doc and test nits
 

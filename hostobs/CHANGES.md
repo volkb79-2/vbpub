@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- **Changed (HOB-92):** `hostobs-probe` blocks `SIGTERM` before starting the sampler, watches it
+  through a signalfd in the existing poll loop, and runs the same graceful close path as an
+  internal stop. Connected clients receive `closing shutting-down`; the probe exits 0 within
+  2 × `tick_ms`, closing open spans with inferred abandoned ends.
+
 ### Added (P5b-3 bounded history and process query serving; `HOB-54` stays open)
 
 - **`crates/serve/src/query.rs`**: the independent `QueryBackend` source seam and the normative
