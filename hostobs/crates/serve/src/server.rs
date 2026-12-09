@@ -6089,4 +6089,363 @@ mod tests {
         let raw = refused_procs(backend, &proc_args(None));
         assert!(is_error(&raw[0].2, Code::NotFound));
     }
+
+    fn tier_backend() -> FixedBackend {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        backend
+    }
+
+    fn driver_with(limits: ServerLimits, backend: FixedBackend) -> Driver {
+        Driver {
+            server: Server::new(limits, backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        }
+    }
+
+    fn series_driver(backend: FixedBackend) -> Driver {
+        driver_with(query_limits(), backend)
+    }
+
+    /// One refused `series_batch` request: exactly one error REP and no BLOCK.
+    fn refuse_series(
+        mut d: Driver,
+        corr: u32,
+        args: &str,
+    ) -> (Driver, Vec<(u8, u32, Vec<u8>)>) {
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(corr, "series_batch", args));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1, "a refused series request answers one REP, no BLOCK");
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert!(!check_rep(frame_payload(&raw[0].2), false).expect("REP").ok);
+        d.server.finish(id);
+        (d, raw)
+    }
+
+    /// The open and view-validation seams keep their own wire codes: an unknown source answer
+    /// is `not_found`, an exhausted row budget is the `rows` pool, and a view that disagrees
+    /// with the request (order, step or width) is internal before any block is planned. No
+    /// refusal leaves a cursor or a view reference behind.
+    #[test]
+    fn series_open_refusals_are_distinct_wire_codes() {
+        let (d, raw) = refuse_series(series_driver(tier_backend()), 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::NotFound));
+        assert_clean(&d, "unknown series");
+
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        d.server
+            .backend_mut()
+            .series_open
+            .insert(series_request(), Err(QuerySourceError::Budget(Pool::Rows)));
+        let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"rows\""));
+        assert_clean(&d, "series row budget");
+
+        let mut d = series_driver(tier_backend());
+        let mut reversed = series_view();
+        reversed.subjects = vec![9, 7];
+        d.server
+            .backend_mut()
+            .series_open
+            .insert(series_request(), Ok(reversed));
+        let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Internal));
+        assert_eq!(
+            d.server
+                .backend()
+                .released
+                .borrow()
+                .as_slice(),
+            &[QueryViewId::Series(SeriesViewId(11))]
+        );
+        assert_clean(&d, "series unordered view");
+
+        let mut d = series_driver(tier_backend());
+        let mut wrong_step = series_view();
+        wrong_step.step_ms = 2_000;
+        d.server
+            .backend_mut()
+            .series_open
+            .insert(series_request(), Ok(wrong_step));
+        let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Internal));
+        assert_clean(&d, "series wrong step");
+
+        let mut d = series_driver(tier_backend());
+        let mut wide = series_view();
+        wide.subjects = (0..1_025u64).collect();
+        d.server
+            .backend_mut()
+            .series_open
+            .insert(series_request(), Ok(wide));
+        let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"rows\""));
+        assert_clean(&d, "series wide view");
+    }
+
+    /// An unknown cursor is refused before the source is asked, so it opens no view and
+    /// leaves no reservation: the answer is one `cursor_invalid` REP.
+    #[test]
+    fn series_unknown_cursor_opens_no_view() {
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        let (d, raw) = refuse_series(d, 3, &series_args(Some("c00000000000000ff"), 1));
+        assert!(is_error(&raw[0].2, Code::CursorInvalid));
+        assert_eq!(d.server.cursor_count(), 0);
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Series(SeriesViewId(11))),
+            0
+        );
+        assert!(d.server.backend().released.borrow().is_empty());
+        assert_clean(&d, "unknown series cursor");
+    }
+
+    /// A view with no first position is an empty page, not a refusal: the reply is one REP and
+    /// a complete END with no BLOCK, and the view is released at the end of the turn.
+    #[test]
+    fn series_empty_view_serves_an_empty_complete_page() {
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        let mut empty = series_view();
+        empty.first = None;
+        d.server
+            .backend_mut()
+            .series_open
+            .insert(series_request(), Ok(empty));
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "series_batch", &series_args(None, 1)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 2, "an empty page is REP then END with no BLOCK");
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert_eq!(raw[1].0, FrameType::End.code());
+        assert_end_ok(&raw[1].2, 0, 0, "complete");
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Series(SeriesViewId(11))),
+            0
+        );
+        assert_clean(&d, "empty series page");
+    }
+
+    /// The page planner's refusals keep their own codes: a block bound too small for one
+    /// bucket is the `block` pool, an exhausted row budget is the `rows` pool, and a group
+    /// the source no longer holds is internal *and* invalidates the pinned view.
+    #[test]
+    fn series_planner_refusals_keep_their_pool_and_leave_no_view() {
+        let mut limits = query_limits();
+        limits.probe.max_block_bytes = 1;
+        let mut d = driver_with(limits, tier_backend());
+        install_series(&mut d);
+        let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"block\""));
+        assert_clean(&d, "series block budget");
+
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        d.server.backend_mut().series_group.insert(
+            (SeriesViewId(11), SeriesPosition(0)),
+            Err(QuerySourceError::Budget(Pool::Rows)),
+        );
+        let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"rows\""));
+        assert_clean(&d, "series group rows");
+
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        d.server.backend_mut().series_group.insert(
+            (SeriesViewId(11), SeriesPosition(0)),
+            Err(QuerySourceError::ViewInvalid),
+        );
+        let (d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Internal));
+        assert_eq!(
+            d.server
+                .backend()
+                .released
+                .borrow()
+                .as_slice(),
+            &[QueryViewId::Series(SeriesViewId(11))]
+        );
+        assert_eq!(d.server.cursor_count(), 0);
+        assert_clean(&d, "series lost group");
+    }
+
+    /// A history block whose data contradicts its plan is refused after the REP, so the caller
+    /// sees a clean error END and no BLOCK; the pinned view is released exactly once.
+    #[test]
+    fn series_block_disagreeing_with_its_plan_ends_with_an_error_after_the_rep() {
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        let view = series_view();
+        d.server.backend_mut().series_read.insert(
+            (view.id, SeriesPosition(0), 1),
+            Ok(history_data(&view, 9, Aggregation::Last, &[0])),
+        );
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "series_batch", &series_args(None, 1)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 2, "REP then an error END, and no BLOCK");
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert_eq!(raw[1].0, FrameType::End.code());
+        assert!(!check_end(frame_payload(&raw[1].2)).expect("END").ok);
+        assert!(text(&raw[1].2).contains("\"code\":\"internal\""));
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Series(SeriesViewId(11))),
+            0
+        );
+        assert_eq!(
+            d.server
+                .backend()
+                .released
+                .borrow()
+                .as_slice(),
+            &[QueryViewId::Series(SeriesViewId(11))]
+        );
+        assert_clean(&d, "series block contradiction");
+    }
+
+    /// A fresh page that needs a continuation cursor while the table is full is refused with
+    /// the `cursors` pool and releases the view it opened.
+    #[test]
+    fn series_fresh_page_with_a_full_cursor_table_releases_its_view() {
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        fill_cursor_slots(&mut d, 0);
+        let (mut d, raw) = refuse_series(d, 3, &series_args(None, 1));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"cursors\""));
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Series(SeriesViewId(11))),
+            0
+        );
+        assert_eq!(
+            d.server
+                .backend()
+                .released
+                .borrow()
+                .as_slice(),
+            &[QueryViewId::Series(SeriesViewId(11))]
+        );
+        assert_eq!(d.server.cursor_count(), MAX_CURSOR_ENTRIES);
+        clear_cursor_slots(&mut d);
+        assert_clean(&d, "full cursor table on a fresh page");
+    }
+
+    /// One row whose reply exceeds the connection's reply bound is an internal refusal: the
+    /// page is all-or-nothing, so the probe never truncates the first row silently.
+    #[test]
+    fn procs_reply_above_the_bound_is_internal_without_a_block() {
+        let source = procs_source();
+        let view = procs_view(43, 2);
+        let mut backend = FixedBackend::new();
+        backend.procs_open.insert(source, Ok(view.clone()));
+        let mut row = proc_row(10, 10, 1);
+        row.cmdline = Some("x".repeat(300));
+        backend.procs_read.insert((view.id, 0), Ok(Some(row)));
+        let mut limits = ServerLimits::new();
+        limits.operator.max_reply_bytes = 256;
+        let mut d = driver_with(limits, backend);
+        let id = d.open(Level::Operator, 1);
+        d.ready(id);
+        d.send(
+            id,
+            &request(3, "procs", &proc_args_page(None, 1, 1, true, &["cmdline"])),
+        );
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1, "an oversized first row answers one REP, no BLOCK");
+        assert!(is_error(&raw[0].2, Code::Internal));
+        assert_eq!(d.server.view_references(QueryViewId::Procs(view.id)), 0);
+        assert_eq!(
+            d.server.backend().released.borrow().as_slice(),
+            &[QueryViewId::Procs(view.id)]
+        );
+        assert_clean(&d, "oversized procs reply");
+    }
+
+    /// A read seam that fails after the open releases the pinned view and reports internal; a
+    /// `ViewInvalid` answer would have invalidated it instead.
+    #[test]
+    fn procs_read_budget_after_open_is_internal_and_releases_the_view() {
+        let source = procs_source();
+        let view = procs_view(44, 3);
+        let mut backend = FixedBackend::new();
+        backend.procs_open.insert(source, Ok(view.clone()));
+        backend
+            .procs_read
+            .insert((view.id, 0), Err(QuerySourceError::Budget(Pool::Rows)));
+        let mut d = driver_with(ServerLimits::new(), backend);
+        let id = d.open(Level::Operator, 1);
+        d.ready(id);
+        d.send(id, &request(3, "procs", &proc_args(None)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1);
+        assert!(is_error(&raw[0].2, Code::Internal));
+        assert_eq!(d.server.view_references(QueryViewId::Procs(view.id)), 0);
+        assert_eq!(
+            d.server.backend().released.borrow().as_slice(),
+            &[QueryViewId::Procs(view.id)]
+        );
+        assert_clean(&d, "procs read budget");
+    }
+
+    /// A fresh `procs` page that needs a continuation cursor while the table is full is
+    /// refused with the `cursors` pool and releases the view it opened.
+    #[test]
+    fn procs_fresh_page_with_a_full_cursor_table_releases_its_view() {
+        let source = procs_source();
+        let view = procs_view(45, 3);
+        let mut backend = FixedBackend::new();
+        backend.procs_open.insert(source, Ok(view.clone()));
+        for index in 0..2u32 {
+            let row = proc_row(10 + index, 10, 1);
+            backend.procs_read.insert((view.id, index), Ok(Some(row)));
+        }
+        let mut d = driver_with(ServerLimits::new(), backend);
+        fill_cursor_slots(&mut d, 0);
+        let id = d.open(Level::Operator, 1);
+        d.ready(id);
+        d.send(
+            id,
+            &request(3, "procs", &proc_args_page(None, 2, 1, true, &["cmdline"])),
+        );
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1, "a full cursor table answers one REP, no BLOCK");
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"cursors\""));
+        assert_eq!(d.server.view_references(QueryViewId::Procs(view.id)), 0);
+        assert_eq!(
+            d.server.backend().released.borrow().as_slice(),
+            &[QueryViewId::Procs(view.id)]
+        );
+        assert_eq!(d.server.cursor_count(), MAX_CURSOR_ENTRIES);
+        clear_cursor_slots(&mut d);
+        assert_clean(&d, "full cursor table on a fresh procs page");
+    }
 }
