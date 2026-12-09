@@ -14,21 +14,6 @@
 # =============================================================================
 schema_version = 1
 
-# Re-resolve the VS Code API type pin with the tester's Node/npm toolchain and
-# collect the lockfile as a base64 log artifact. This temporary lane is removed
-# after the generated lock is copied into the worktree and committed.
-[lanes.vsc-extension-lock]
-kind = "command"
-environment = "tester-unified"
-argv = ["bash", "-lc", "cd {worktree}/mdt-cockpit/vsc-extension && npm install --package-lock-only --no-audit --no-fund --no-progress --ignore-scripts && mkdir -p ../.run-gate && base64 -w0 package-lock.json > ../.run-gate/vsc-extension-package-lock.log"]
-artifacts = [".run-gate/vsc-extension-package-lock.log"]
-budget = "5m"
-stall_timeout = "5m"
-
-[lanes.vsc-extension-lock.resources]
-memory = "1g"
-memory_swap = "2g"
-
 # The VS Code companion is a workspace extension. Compile, exercise its pure
 # action/session logic, and build the local VSIX inside the existing tester-
 # unified image, which supplies the pinned Node/npm toolchain. npm lifecycle
