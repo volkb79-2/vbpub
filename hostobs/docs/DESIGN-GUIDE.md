@@ -8,6 +8,43 @@ adoption steps live in [`CONSUMERS.md`](CONSUMERS.md); open items live in
 
 The probe's process and thread model (threads, the non-blocking backend rule, activation, shutdown, config, test harness) is decided in [`PROBE-PROCESS.md`](PROBE-PROCESS.md).
 
+## Observer host facts (HOB-124)
+
+`resource-limits/1` is one privileged host-fact reader owned by hostobs. The same slice memory,
+`cpu.max`, PSI and systemd facts are currently read through two privileged paths: cgpd and vm-lab's
+`hostctx-bridge` (a system-bus socket plus read-only `/hostproc` mounted into a container). Keeping
+both means two permission models and two interfaces for one answer. The accepted direction is one
+hostobs observer socket contract. The interim remains cgpd extended with `cpu.max` and one generic
+unit/pid fact verb; when `resource-limits` ships, vm-lab drops its D-Bus mount and `/hostproc`. The
+paths are not retained together. HOB-124 records the evidence and delivery criteria.
+
+The observer-level request uses `HOSTOBS_OBSERVER_SOCKET`. Trusted systemd fragment roots come
+from the required, nonempty `[resource_limits].authored_fragment_roots` list in
+`/etc/hostobs/hostobsd.toml` when this verb ships; the reader will have no inline fallback. It is an annotation-grade host fact: a
+caller reads a current answer and writes its own annotation. The result carries facts directly, not
+as a metric column, a sample or a time window. Sampling would attach an age and tick boundary to
+host policy that the caller needs at the time it acts; a window would attribute facts over an
+interval when these values describe the current limits and pressure only. Effective CPU-time
+attribution belongs to HOB-103's separate `window/1` work.
+
+Unit resolution fails closed. A systemd unit name and a cgroup directory alone do not prove an
+authored unit: inside a container, a transient slice can look the same and may be unlimited. The
+estate's documented typo'd-slice hazard is why the reader requires `LoadState = loaded`, a
+`FragmentPath` under an authored fragment root, and an absolute `ControlGroup`. It refuses the
+request if any part of that chain cannot be established.
+
+`cpu.max` stays as quota and period. Dividing them into one derived number would lose the kernel's
+inputs, make `max` look numeric, and hide how callers should compare a child with its ancestors. A
+quota of `max` is no quota, not a very large quota; period remains its own value. PSI `avg10`,
+`avg60` and `avg300` remain their kernel-provided windows at the slice and each ancestor.
+
+The public refusal vocabulary is closed: `unit-unresolvable` (systemd cannot resolve the unit),
+`unit-not-loaded` (not loaded from an authored fragment root, including transient or typo-created
+slices), `cgroup-path-not-absolute` (resolved `ControlGroup` is not absolute), `unsupported` (the
+kernel does not provide a fact), `unavailable` (this build does not read a fact), and `unknown` (the
+fact could not be determined). The last three are fact states; they are not interchangeable, and
+`budget` is never used for them. The current build still reserves and does not serve the verb.
+
 ## Package boundaries
 
 `proto`, `serve` and `model` are pure libraries: no I/O, no clock reads, no threads and no
