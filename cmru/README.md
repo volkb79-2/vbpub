@@ -208,7 +208,7 @@ cmru tool-deps --allow-stale-tool-deps   # proceed despite a stale (behind-lates
 cmru tool-deps --refresh <provider-project>  # deliberate external/copy artifact re-vendor + pin/hash update
 cmru versions adopt [all|P[,P...]] [--dry-run]   # derive registry targets from manifests
 cmru versions resolve [all|P[,P...]] [--target ID ...] [--request-budget N] [--dry-run] # resolve eligible versions and write native artifacts
-cmru versions preview [all|P[,P...]] [--json]    # compare fresh state and explain declined candidates
+cmru versions preview [all|P[,P...]] [--json]    # fresh state: declines, and stale records (exit 4)
 cmru publish <name> --from-checkout    # explicit: caller-worktree push step
 cmru publish <name> --build-output ID  # publish exact retained build bytes
 cmru resolve <name>               # resolve the current "latest" (version/tag/url/sha256)
