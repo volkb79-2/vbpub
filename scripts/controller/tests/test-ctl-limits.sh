@@ -665,8 +665,7 @@ contains "$CHANGES_SOURCE" 'five-second timeout with a one-second' \
 not_contains "$CHANGES_SOURCE" 'reader runs with a five-second timeout' \
   'CHANGES does not retain the old synchronous-reader wording'
 AGENTS_SOURCE=${AGENTS_SOURCE:-$SCRIPT_DIR/../../../AGENTS.md}
-# shellcheck disable=SC2016
-contains "$AGENTS_SOURCE" 'They must NEVER export `CODEX_HOME` by hand' \
+contains "$AGENTS_SOURCE" 'Do not export a Codex home by hand' \
   'AGENTS requires wrapper-owned Codex homes'
 contains "$AGENTS_SOURCE" "until the provider's limit actually hits" \
   'AGENTS states that usage notes never throttle a launch'
