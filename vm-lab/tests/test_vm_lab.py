@@ -622,7 +622,11 @@ def test_secure_boot_accepts_the_debian_secboot_pair_fixture(monkeypatch, tmp_pa
     assert args.secure_boot is True
     assert vm_lab.cmd_start(GENERIC_PROFILE, args) == 0
     assert lock_calls == [("vm_lab.py", str(tmp_path / "locks"))]
-    assert starts == [(GENERIC_PROFILE, args)]
+    assert len(starts) == 1
+    started_profile, started_args = starts[0]
+    assert started_args is args
+    assert (started_profile.guest_memory_mib, started_profile.cpus) == (2048, 2)
+    assert [(forward.host_port, forward.guest_port) for forward in started_profile.forwards] == [(2222, 22)]
 
 
 def test_plain_pair_stays_legal_without_secure_boot_intent(monkeypatch, tmp_path, ovmf_firmware_pairs):
@@ -639,7 +643,11 @@ def test_plain_pair_stays_legal_without_secure_boot_intent(monkeypatch, tmp_path
 
     assert args.secure_boot is False
     assert vm_lab.cmd_start(GENERIC_PROFILE, args) == 0
-    assert starts == [(GENERIC_PROFILE, args)]
+    assert len(starts) == 1
+    started_profile, started_args = starts[0]
+    assert started_args is args
+    assert (started_profile.guest_memory_mib, started_profile.cpus) == (2048, 2)
+    assert [(forward.host_port, forward.guest_port) for forward in started_profile.forwards] == [(2222, 22)]
 
 
 def test_admission_with_no_running_guests_lists_none(monkeypatch):
