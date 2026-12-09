@@ -279,9 +279,14 @@ tag = "v2.38.1"
 # owns both image pins (voice-screen-share/mattermost-server/ciu.defaults.toml.j2); re-declare the two
 # targets in that project's cmru.toml when it gets one (later package).
 
+# OUR OWN artifact: `ghcr.io/volkb79-2/pwmcp` is published out of this estate, so the
+# 14-day window is hedging against our own release. It opts out with an explicit 0, the same
+# way `oci.mdt-base` below does. Omitting this line made a just-published pwmcp invisible to
+# nyxloom for the full window (see docs/SPEC.md S-VER.7 and docs/DESIGN-GUIDE.md).
 [versions.targets."oci.pwmcp"]
 mode = "single"
 constraint = ">=1.61.0-r6,<2.0.0"
+age_window_days = 0
 
 [versions.targets."oci.pwmcp".oci]
 image = "ghcr.io/volkb79-2/pwmcp"

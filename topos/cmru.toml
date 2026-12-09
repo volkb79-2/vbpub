@@ -73,9 +73,13 @@ constraint = ">=1.28.0,<2.0.0"
 name = "mcp"
 registry = "https://pypi.org"
 
+# OUR OWN artifact (`ghcr.io/volkb79-2/pwmcp`, published out of this estate). topos sets no
+# project-level age window, so without this line the target inherits the root default and a
+# just-published pwmcp is unusable here for the full window.
 [versions.targets."oci.pwmcp"]
 mode = "single"
 constraint = ">=1.61.0-r6,<2.0.0"
+age_window_days = 0
 
 [versions.targets."oci.pwmcp".oci]
 image = "ghcr.io/volkb79-2/pwmcp"
