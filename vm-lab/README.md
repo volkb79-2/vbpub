@@ -168,16 +168,20 @@ as a virtio disk.
 ### Secure Boot firmware
 
 The OVMF pair above (`OVMF_CODE_4M.fd` + `OVMF_VARS_4M.fd`) is the **plain**
-build: it boots with Secure Boot OFF. To boot with Secure Boot ON you pass a
-different pair — vm-lab `start` takes whatever `--ovmf-code` / `--ovmf-vars`
-you give it and stages them into the guest state directory unchanged
-(`OVMF_CODE_4M.fd` / `OVMF_VARS_4M.fd`); it does not choose a build for you.
+build: it boots with Secure Boot OFF. `start` still takes the pair you supply
+and stages it into the guest state directory unchanged. Add `--secure-boot` when
+the guest is meant to boot with Secure Boot ON: before taking the start lock or
+calling Docker, vm-lab checks that `--ovmf-code` resolves to the `.secboot.fd`
+build and that `--ovmf-vars` contains Microsoft's enrolled PK/KEK/db entries.
+It refuses if either check fails and names the plain pair as the alternative.
+Without `--secure-boot`, plain firmware remains legal.
 
 The same Debian package `ovmf` ships the SB pair beside the plain one:
 
 ```sh
 --ovmf-code /usr/share/OVMF/OVMF_CODE_4M.secboot.fd \
---ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.ms.fd
+--ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.ms.fd \
+--secure-boot
 ```
 
 - `OVMF_CODE_4M.secboot.fd` is the Secure Boot-capable firmware binary. The
@@ -553,11 +557,14 @@ anything is written: the container runs as the invoking UID, so a root start
 would run QEMU as container UID 0. There is no override flag; run vm-lab as an
 unprivileged user in the `docker` group.
 
-In cockpit mode the host cgroup inspector mounts the host cgroup v2 filesystem
-and system D-Bus socket read-only. It can keep private PID and cgroup namespaces:
-vm-lab resolves the Docker container's systemd scope and checks that it is
-loaded, active, and has tasks before reading the scope's resource limits. That
-path does not need a host PID namespace or writable access to host cgroups.
+In cockpit mode vm-lab discovers exactly one running host cgroup inspector by
+the Docker label `io.vbpub.hostctx=1`; the inspector mounts the host cgroup v2
+filesystem and system D-Bus socket read-only. A missing, duplicate, or
+read-write labelled inspector is refused. It can keep private PID and cgroup
+namespaces: vm-lab resolves the Docker container's systemd scope and checks
+that it is loaded, active, and has tasks before reading the scope's resource
+limits. That path does not need a host PID namespace or writable access to host
+cgroups.
 `--plain-host` instead checks the loaded slice with the local systemd manager,
 reads `/sys/fs/cgroup` directly, and verifies the launched container through
 `/proc/<pid>/cgroup`. The TrueNAS live gate still resolves guest placement with
