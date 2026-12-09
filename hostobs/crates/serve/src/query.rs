@@ -2694,10 +2694,10 @@ impl CursorTable {
 mod tests {
     use std::sync::Arc;
 
+    use crate::test_json::Value;
     use hostobs_proto::dict::{
         Entry, MetricFacts, MetricKind, MetricScope, MetricSource, MetricUnit, MetricValueType,
     };
-    use crate::test_json::Value;
 
     use super::{
         bucket_floor, canonical_procs_arguments, canonical_series_arguments, plan_series_page,

@@ -1457,9 +1457,9 @@ mod tests {
         SeriesView, SeriesViewId, SnapshotData, SnapshotMeta, SnapshotRequest, SnapshotSubjectMeta,
         SnapshotView, SnapshotViewId, Tier, TierChoice, CURSOR_LIFETIME_NS, MAX_CURSOR_ENTRIES,
     };
-    use crate::test_json::Value;
     use crate::registry::{Delivery, SelectionCaps, SubKey};
     use crate::selection::{Sel, Selection};
+    use crate::test_json::Value;
     use crate::tick::BlockBounds;
 
     const MS: u64 = 1_000_000;
