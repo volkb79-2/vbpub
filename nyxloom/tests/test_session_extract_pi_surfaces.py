@@ -182,7 +182,10 @@ def test_pi_sessions_report_unreadable_session_files(tmp_path, monkeypatch):
         raise PermissionError("fixture denied read")
 
     monkeypatch.setattr(pi, "sniff", unreadable)
-    with pytest.raises(ValueError, match="could not read candidate.jsonl.*fixture denied read"):
+    with pytest.raises(
+        ValueError,
+        match=r"could not read .*/candidate\.jsonl.*fixture denied read",
+    ):
         sessions.list_agents(root, fmt="pi")
 
 

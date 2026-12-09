@@ -49,3 +49,15 @@ session-extract surfaces (NL-75). Add behavioral tests, run the registered
 
 Pending: final `tester-unified` verdict, independent review, merge commit, and
 post-merge verification.
+
+### First implementation gate
+
+- Commit `234d9ca6e942446e7d9f93a724c8142444019244` was judged on `v1001` by
+  `tester-unified`; the run exited 1 with three failing assertions:
+  `test_documents_uses_ripgrep_counts_for_supported_transcripts` still expected
+  no mtime metadata, the partial-search test mock did not accept the new
+  positional roots argument, and the Pi unreadable-file regex omitted the
+  absolute path. These are test expectation defects; they are corrected in the
+  following test-fix commit. Gate receipt:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T105627-v1001.log`;
+  verdict JSON is beside it.

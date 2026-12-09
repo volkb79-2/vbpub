@@ -1411,9 +1411,15 @@ def test_documents_uses_ripgrep_counts_for_supported_transcripts(tmp_path, monke
 
     assert len(calls) == 1
     assert calls[0][0] == (path,)
-    assert documents == [
-        search._Document("codex", "session", str(path), "2026-01-01", Counter(cli=1)),
-    ]
+    assert len(documents) == 1
+    document = documents[0]
+    assert (
+        document.client, document.session_id, document.source,
+        document.last_activity, document.term_counts, document.record_count,
+    ) == (
+        "codex", "session", str(path), "2026-01-01", Counter(cli=1), 1,
+    )
+    assert document.modified_epoch == path.stat().st_mtime
 
 
 def test_targeted_jsonl_search_does_not_decode_noncandidate_records(tmp_path, monkeypatch):
@@ -1613,7 +1619,7 @@ def test_search_client_filter_and_no_matches(monkeypatch):
 
 
 def test_search_default_clients_returns_partial_hits_when_one_store_fails(monkeypatch):
-    def probe(client, **_kwargs):
+    def probe(client, _source_roots=None, **_kwargs):
         if client == "claude":
             raise search.SearchError("Claude store is unreadable")
         return (client == "codex", ())
