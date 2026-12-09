@@ -494,14 +494,18 @@ def test_pi_session_listing_skips_child_directory_that_disappears_before_visit(
     disappearing = root / "2026-12-09"
     _write(disappearing / "session.jsonl", _header())
     original_stat = Path.stat
+    disappearing_stat_calls = 0
 
     def disappear(candidate, *args, **kwargs):
+        nonlocal disappearing_stat_calls
         if candidate == disappearing:
+            disappearing_stat_calls += 1
             raise FileNotFoundError("fixture directory disappeared before visit")
         return original_stat(candidate, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", disappear)
     nodes = sessions._list_pi_directory(root, recurse=True)
+    assert disappearing_stat_calls == 1
     assert [node.id for node in nodes] == [SESSION_ID]
     assert nodes[0].path == str(survivor)
 
