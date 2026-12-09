@@ -4639,8 +4639,7 @@ mod tests {
         // connection's own pool stays empty: `classify`'s connection rule passes, so
         // `serve_snapshot` opens the view, is refused by `query_room` and releases it.
         let pool = usize::try_from(d.server.limits().probe.query_queue_bytes).expect("query pool");
-        let shared = usize::try_from(d.server.limits().queue_limits().global_query_bytes)
-            .expect("shared query pool");
+        let shared = d.server.limits().queue_limits().global_query_bytes;
         let target = shared.saturating_sub(snapshot_frame.saturating_sub(1));
         let mut blockers = Vec::new();
         let mut chunks = Vec::new();
