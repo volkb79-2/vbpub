@@ -4138,7 +4138,11 @@ mod tests {
 
         d.send(id, &request(2, "series_batch", &series_args(None, 1)));
         d.pump(id, usize::MAX);
-        let raw = raw_frames(&d.take_out(id));
+        // `fill_query` queued a raw zero-byte block ahead of the reply; it is written first and
+        // is not a frame, so the reply starts after exactly `pool` bytes.
+        let out = d.take_out(id);
+        assert!(out.get(..pool).is_some_and(|head| head.iter().all(|byte| *byte == 0)));
+        let raw = raw_frames(&out[pool..]);
         assert_eq!(raw.len(), 1, "a refused page sends one REP and no BLOCK");
         assert_eq!((raw[0].0, raw[0].1), (FrameType::Rep.code(), 2));
         assert!(!check_rep(frame_payload(&raw[0].2), false).expect("REP").ok);
@@ -5738,6 +5742,13 @@ mod tests {
         d.send(id, &request(3, "series_batch", &series_args(None, 1)));
         d.pump(id, usize::MAX);
         let raw = raw_frames(&d.take_out(id));
+        assert!(
+            raw.len() >= 3,
+            "page frames: {:?}",
+            raw.iter()
+                .map(|frame| (frame.0, text(frame_payload(&frame.2))))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(raw[0].0, FrameType::Rep.code());
         assert_eq!(raw.last().map(|frame| frame.0), Some(FrameType::End.code()));
         assert_eq!(
