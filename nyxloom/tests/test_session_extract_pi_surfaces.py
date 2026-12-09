@@ -98,6 +98,40 @@ def test_pi_follow_rehydrates_tool_call_state_before_follow_offset(tmp_path):
     assert "Synthetic command failure." in events[0].text
 
 
+def test_pi_follow_lossless_emits_new_source_blocks(tmp_path):
+    path = _write(tmp_path / "session.jsonl", _header())
+    source = JsonlSource(path, "pi", path.stat().st_size, ExtractConfig(), True)
+    _append(path, {"type": "branch_summary", "summary": "Synthetic new summary."})
+
+    arrivals = source.poll()
+    source.close()
+
+    assert len(arrivals) == 1
+    assert [block.text for block in arrivals[0].blocks] == ["Synthetic new summary."]
+
+
+def test_pi_prime_state_skips_bad_lines_and_stops_before_partial_record(tmp_path):
+    first = json.dumps(_message("assistant", [{
+        "type": "toolCall", "id": "primed-call", "name": "bash",
+        "arguments": {"command": "echo primed"},
+    }])) + "\n"
+    malformed = "{not-json\n"
+    later = json.dumps(_message("assistant", [{
+        "type": "toolCall", "id": "not-primed", "name": "bash",
+        "arguments": {"command": "echo later"},
+    }])) + "\n"
+    path = tmp_path / "stream.jsonl"
+    path.write_text(first + malformed + later, encoding="utf-8")
+    state = pi.PiStreamState()
+
+    pi.prime_stream_state(
+        path, state, len(first.encode()) + len(malformed.encode()), ExtractConfig(),
+    )
+
+    assert "primed-call" in state.calls
+    assert "not-primed" not in state.calls
+
+
 def test_pi_lossless_dump_keeps_source_prose_and_summaries_with_line_bounds(tmp_path):
     path = _write(
         tmp_path / "session.jsonl",
@@ -125,6 +159,57 @@ def test_pi_lossless_dump_keeps_source_prose_and_summaries_with_line_bounds(tmp_
     assert "Synthetic thought." in bounded
     assert "Synthetic answer." in bounded
     assert "Synthetic branch summary." not in bounded
+
+
+def test_pi_lossless_supports_custom_and_summary_message_roles_and_invalid_markers(tmp_path):
+    path = _write(
+        tmp_path / "session.jsonl",
+        _header(),
+        {"type": "message", "message": {
+            "role": "custom", "content": "Synthetic extension context.",
+        }},
+        {"type": "message", "message": {
+            "role": "branchSummary", "summary": "Synthetic branch role.",
+        }},
+        {"type": "message", "message": {
+            "role": "compactionSummary", "summary": "Synthetic compaction role.",
+        }},
+        {"type": "custom_message", "content": [{
+            "type": "text", "text": "Synthetic custom record.",
+        }]},
+        {"type": "branch_summary", "summary": 42},
+        {"type": "compaction", "summary": "Synthetic compaction record."},
+        {"type": "compaction_end", "result": {"summary": "Synthetic run summary."}},
+    )
+
+    rendered = lossless.dump_pi(path)
+
+    for expected in (
+        "Synthetic extension context.", "Synthetic branch role.",
+        "Synthetic compaction role.", "Synthetic custom record.",
+        "Synthetic compaction record.", "Synthetic run summary.",
+    ):
+        assert expected in rendered
+    with pytest.raises(ValueError, match="--since marker 'missing'"):
+        lossless.dump_pi(path, since_marker="missing")
+    with pytest.raises(ValueError, match="--until marker 'missing'"):
+        lossless.dump_pi(path, until_marker="missing")
+
+
+def test_pi_sniff_non_strict_ignores_read_error_but_strict_propagates(tmp_path, monkeypatch):
+    path = tmp_path / "unreadable.jsonl"
+    path.touch()
+    original_open = Path.open
+
+    def fail_open(candidate, *args, **kwargs):
+        if candidate == path:
+            raise PermissionError("fixture denied read")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_open)
+    assert pi.sniff(path) is False
+    with pytest.raises(PermissionError, match="fixture denied read"):
+        pi.sniff(path, strict=True)
 
 
 def test_pi_sessions_are_flat_and_can_be_selected_by_recorded_project(tmp_path, monkeypatch):
@@ -171,6 +256,132 @@ def test_pi_sessions_skip_dangling_aliases_and_refuse_incomplete_directory_scans
         assert "could not scan" in str(exc)
     else:
         raise AssertionError("an incomplete Pi directory scan must be reported")
+
+
+def test_pi_session_listing_handles_non_directories_recursion_aliases_and_project_filter(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "sessions"
+    project = tmp_path / "wanted-project"
+    project.mkdir()
+    other_project = tmp_path / "other-project"
+    other_project.mkdir()
+    header = _header()
+    header["cwd"] = str(project)
+    session_file = _write(root / "nested" / "session.jsonl", header)
+    (session_file.parent / "alias.jsonl").symlink_to(session_file)
+    other = _header()
+    other["id"] = "other-session"
+    other["cwd"] = str(other_project)
+    _write(root / "other.jsonl", other)
+    (root / "nested" / "back-to-root").symlink_to(root, target_is_directory=True)
+
+    nodes = sessions.list_pi_sessions_from_roots([root], project=project)
+    assert [node.id for node in nodes] == [SESSION_ID]
+    assert sessions._list_pi_directory(root / "absent", recurse=True) == []
+    regular = tmp_path / "not-a-directory"
+    regular.touch()
+    assert sessions._list_pi_directory(regular, recurse=True) == []
+    assert [node.id for node in sessions._list_pi_directory(root, recurse=False)] == [
+        "other-session",
+    ]
+    with pytest.raises(ValueError, match="no Pi sessions for project directory"):
+        sessions.list_pi_sessions_from_roots([root], project=tmp_path / "missing-project")
+
+
+def test_pi_session_file_rejects_missing_header_and_invalid_fields(tmp_path):
+    assert sessions._pi_session_file(tmp_path / "not-pi.jsonl", records=[]) is None
+    assert sessions._pi_session_file(
+        tmp_path / "bad-header.jsonl",
+        records=[(0, {"type": "session", "id": "", "cwd": "/tmp"})],
+    ) is None
+    assert sessions._pi_session_file(
+        tmp_path / "bad-cwd.jsonl",
+        records=[(0, {"type": "session", "id": "id", "cwd": None})],
+    ) is None
+    with pytest.raises(ValueError, match="not a Pi session file"):
+        sessions.list_agents(tmp_path / "not-pi.jsonl", fmt="pi")
+
+
+def test_pi_session_listing_translates_root_entry_and_file_resolution_errors(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "sessions"
+    root.mkdir()
+    path = _write(root / "candidate.jsonl", _header())
+    from nyxloom.session_extract import locate
+
+    original_entry_mode = locate._entry_mode_if_present
+
+    def fail_root_mode(candidate):
+        if candidate == root:
+            raise LocateError("root mode is indeterminate")
+        return original_entry_mode(candidate)
+
+    monkeypatch.setattr(locate, "_entry_mode_if_present", fail_root_mode)
+    with pytest.raises(ValueError, match="root mode is indeterminate"):
+        sessions._list_pi_directory(root, recurse=True)
+    monkeypatch.setattr(locate, "_entry_mode_if_present", original_entry_mode)
+
+    original_resolve = Path.resolve
+
+    def fail_file_resolve(candidate, *args, **kwargs):
+        if candidate == path:
+            raise PermissionError("fixture denied resolve")
+        return original_resolve(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", fail_file_resolve)
+    with pytest.raises(ValueError, match="could not resolve .*fixture denied resolve"):
+        sessions._list_pi_directory(root, recurse=True)
+
+
+def test_pi_session_listing_reports_root_stat_and_record_read_failures(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "sessions"
+    root.mkdir()
+    path = _write(root / "candidate.jsonl", _header())
+    original_stat = Path.stat
+
+    def fail_root_stat(candidate, *args, **kwargs):
+        if candidate == root:
+            raise PermissionError("fixture denied root stat")
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_root_stat)
+    with pytest.raises(ValueError, match="could not inspect .*fixture denied root stat"):
+        sessions._list_pi_directory(root, recurse=True)
+    monkeypatch.setattr(Path, "stat", original_stat)
+
+    monkeypatch.setattr(pi, "sniff", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(pi, "records", lambda _path: (_ for _ in ()).throw(
+        PermissionError("fixture denied records"),
+    ))
+    with pytest.raises(ValueError, match="could not read .*fixture denied records"):
+        sessions._list_pi_directory(root, recurse=True)
+
+
+def test_pi_session_listing_skips_non_pi_files_and_reports_incomplete_entry_reads(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "sessions"
+    root.mkdir()
+    path = _write(root / "candidate.jsonl", _header())
+    monkeypatch.setattr(pi, "sniff", lambda *_args, **_kwargs: False)
+    assert sessions._list_pi_directory(root, recurse=True) == []
+
+    from nyxloom.session_extract import locate
+
+    original_entry_mode = locate._entry_mode_if_present
+
+    def fail_file_mode(candidate):
+        if candidate == path:
+            raise LocateError("file metadata is indeterminate")
+        return original_entry_mode(candidate)
+
+    monkeypatch.setattr(locate, "_entry_mode_if_present", fail_file_mode)
+    with pytest.raises(ValueError, match="file metadata is indeterminate"):
+        sessions._list_pi_directory(root, recurse=True)
 
 
 def test_pi_sessions_report_unreadable_session_files(tmp_path, monkeypatch):
@@ -224,6 +435,106 @@ def test_pi_report_preserves_source_dimensions_and_unknown_values(tmp_path):
     csv_by_marker = {row["marker"]: row for row in csv_rows}
     assert csv_by_marker[zero_cost.marker]["pi_usage_output"] == "0"
     assert csv_by_marker[missing_cost.marker]["pi_cost_total"] == ""
+
+
+def test_pi_report_handles_record_and_message_summary_rows_and_renders_all_views(tmp_path):
+    path = _write(
+        tmp_path / "session.jsonl",
+        _header(),
+        _message("user", [{"type": "text", "text": "Synthetic prompt."}]),
+        _message("custom", [{"type": "text", "text": "Synthetic custom role."}]),
+        {"type": "message", "message": {
+            "role": "branchSummary", "summary": "Synthetic branch role.",
+        }},
+        {"type": "message", "message": {
+            "role": "compactionSummary", "summary": 9,
+        }},
+        {"type": "custom_message", "content": [{
+            "type": "text", "text": "Synthetic custom record.",
+        }]},
+        {"type": "branch_summary", "summary": "Synthetic branch record."},
+        {"type": "compaction_end", "result": {"summary": "Synthetic compaction record."}},
+        _message("assistant", [{"type": "thinking", "thinking": "Synthetic thought."}],
+                 timestamp="2026-01-01T00:00:01Z",
+                 usage={"input": True, "cacheWrite": -2, "cacheRead": 3,
+                        "output": "4", "reasoning": 1, "totalTokens": 8},
+                 cost={"input": False, "output": 0.02, "total": 0.02, "extraCost": 0.03}),
+        _message("assistant", [{"type": "toolCall", "id": "call", "name": "bash",
+                                "arguments": {"command": "echo done"}}],
+                 timestamp="2026-01-01T00:00:02Z", usage="invalid", cost="invalid"),
+    )
+
+    rows = stats.build_call_rows(path, fmt="pi")
+    assistants = [row for row in rows if isinstance(row, stats.PiCallRow) and row.pi_is_assistant]
+    assert len(assistants) == 2
+    assert assistants[0].input_tokens is None
+    assert assistants[0].cache_read_tokens == 3
+    assert assistants[0].output_tokens is None
+    assert assistants[0].thinking_tokens == 1
+    assert assistants[0].pi_total_tokens == 8
+    assert assistants[0].cost_usd == 0.02
+    assert assistants[1].pi_usage is None and assistants[1].pi_cost is None
+    assert assistants[1].tools_called == ["bash"]
+    assert any("Synthetic custom role" in row.text_preview for row in rows)
+    assert any("Synthetic custom record" in row.text_preview for row in rows)
+    assert any("Synthetic branch role" in row.text_preview for row in rows)
+    assert any("Synthetic branch record" in row.text_preview for row in rows)
+    assert any("Synthetic compaction record" in row.text_preview for row in rows)
+
+    blocks = stats.build_blocks(rows)
+    assert blocks
+    assert "PI_USAGE_totalTokens" in stats.render_detailed_text(rows)
+    assert "PI_COST_extraCost" in stats.render_detailed_text(rows)
+    assert "Pi recorded per-call usage and cost" in stats.render_pi_call_ledger(rows)
+    assert "rows shown" in stats.render_condensed(blocks)
+    assert stats.render_pi_call_ledger([row for row in rows if not row.pi_is_assistant]) == ""
+
+
+@pytest.mark.parametrize(
+    ("usage", "key", "expected"),
+    [
+        (None, "input", None),
+        ({"input": 0}, "input", 0),
+        ({"input": True}, "input", None),
+        ({"input": -1}, "input", None),
+        ({"input": "3"}, "input", None),
+        ({}, "missing", None),
+    ],
+)
+def test_pi_token_dimension_accepts_only_nonnegative_integers(usage, key, expected):
+    assert stats._pi_count(usage, key) == expected
+
+
+@pytest.mark.parametrize(
+    ("cost", "key", "expected"),
+    [
+        (None, "total", None),
+        ({"total": True}, "total", None),
+        ({"total": "0.1"}, "total", None),
+        ({"total": float("nan")}, "total", None),
+        ({"total": float("inf")}, "total", None),
+        ({"input": 0.25}, "input", 0.25),
+    ],
+)
+def test_pi_cost_dimensions_keep_only_finite_numeric_values(cost, key, expected):
+    assert stats._pi_cost_value(cost, key) == expected
+
+
+def test_pi_block_cost_needs_known_cost_for_every_assistant_call(tmp_path):
+    path = _write(
+        tmp_path / "session.jsonl",
+        _header(),
+        _message("user", [{"type": "text", "text": "Synthetic prompt."}]),
+        _message("assistant", [{"type": "text", "text": "Synthetic answer."}],
+                 cost={"total": 0.125}),
+        _message("user", [{"type": "text", "text": "Second prompt."}]),
+        _message("assistant", [{"type": "text", "text": "Second answer."}]),
+    )
+    rows = stats.build_call_rows(path, fmt="pi")
+    assistants = [row for row in rows if isinstance(row, stats.PiCallRow) and row.pi_is_assistant]
+    assert stats._block_cost(assistants[:1]) == 0.125
+    assert stats._block_cost(assistants) is None
+    assert stats._block_cost([row for row in rows if not row.pi_is_assistant]) is None
 
 
 def test_pi_cost_overflow_is_reported_as_unknown():

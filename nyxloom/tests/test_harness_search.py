@@ -67,6 +67,70 @@ def test_query_without_word_characters_is_rejected():
         search._terms("--- !!!")
 
 
+def test_search_self_record_detection_reads_nested_command_shapes_and_paired_results():
+    state = search._SearchRecordFilter(("debian", "rollback"), set())
+    assert list(search._command_values({
+        "input": {
+            "argv": ["nyxloom-harness", "search", "debian", "rollback"],
+            "arguments": '{"command":"nyxloom-harness search debian rollback"}',
+            "state": {"script": ["nyxloom-harness", "search"]},
+        },
+        "cmd": ["echo", "hello"],
+        "command": 42,
+    })) == [
+        "nyxloom-harness search debian rollback",
+        '{"command":"nyxloom-harness search debian rollback"}',
+        "nyxloom-harness search debian rollback",
+        "nyxloom-harness search",
+        "echo hello",
+    ]
+    assert list(search._command_values('[{"command":"run"}]')) == [
+        '[{"command":"run"}]', "run",
+    ]
+    assert list(search._command_values("{broken")) == ["{broken"]
+
+    call = {"type": "assistant", "message": {"content": [{
+        "type": "tool_use", "id": "call-7", "input": {
+            "command": "nyxloom-harness search DEBIAN rollback",
+        },
+    }]}}
+    assert search._search_record_is_self(call, state)
+    assert state.tool_call_ids == {"call-7"}
+    assert state.current_invocation_seen is True
+    assert search._search_record_is_self({
+        "type": "tool_output", "call_id": "call-7",
+    }, state)
+    assert not search._search_record_is_self({
+        "type": "tool_output", "call_id": "unrelated",
+    }, state)
+    assert not search._search_record_is_self([], state)
+
+
+def test_search_self_record_command_without_matching_query_does_not_mark_current():
+    state = search._SearchRecordFilter(("debian", "rollback"), set())
+    assert search._search_record_is_self({
+        "type": "tool_call", "id": "call-8",
+        "arguments": {"cmd": "nyxloom-harness search debian backup"},
+    }, state)
+    assert state.tool_call_ids == {"call-8"}
+    assert not state.current_invocation_seen
+
+
+def test_path_modified_epoch_reports_metadata_errors(tmp_path, monkeypatch):
+    path = tmp_path / "session.jsonl"
+    path.touch()
+    original_stat = Path.stat
+
+    def fail_stat(candidate, *args, **kwargs):
+        if candidate == path:
+            raise PermissionError("forced mtime failure")
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_stat)
+    with pytest.raises(search.SearchError, match="file metadata.*PermissionError"):
+        search._path_modified_epoch(path)
+
+
 def test_root_availability_distinguishes_missing_non_directory_and_scan_failure(
     tmp_path, monkeypatch,
 ):
@@ -99,6 +163,87 @@ def test_root_stat_error_refuses_to_claim_an_empty_store(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "stat", fail_stat)
     with pytest.raises(search.SearchError, match="indeterminate.*PermissionError"):
         search._root_is_available(root)
+
+
+def test_store_preflight_handles_missing_incompatible_and_unreadable_roots(
+    tmp_path, monkeypatch,
+):
+    missing = tmp_path / "missing"
+    assert search._probe_store(
+        "claude", (missing,), require_compatible_roots=False,
+    ) == (False, None)
+    with pytest.raises(search.SearchError, match="claude requires.*directory"):
+        search._probe_store("claude", (missing,), require_compatible_roots=True)
+
+    file_path = tmp_path / "session.jsonl"
+    file_path.touch()
+    assert search._probe_store(
+        "codex", (file_path,), require_compatible_roots=False,
+    ) == (False, None)
+    with pytest.raises(search.SearchError, match="codex requires.*directory"):
+        search._probe_store("codex", (file_path,), require_compatible_roots=True)
+
+    root = tmp_path / "projects"
+    root.mkdir()
+    original_stat = Path.stat
+
+    def fail_stat(candidate, *args, **kwargs):
+        if candidate == root:
+            raise PermissionError("forced preflight stat failure")
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_stat)
+    with pytest.raises(search.SearchError, match="explicit source root.*PermissionError"):
+        search._probe_store("claude", (root,), require_compatible_roots=True)
+
+
+def test_store_preflight_translates_codex_and_directory_scan_errors(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "codex"
+    root.mkdir()
+    monkeypatch.setattr(search, "_codex_sessions_roots", lambda: (_ for _ in ()).throw(
+        LocateError("cannot enumerate profiles"),
+    ))
+    with pytest.raises(search.SearchError, match="cannot enumerate profiles"):
+        search._probe_store("codex", None, require_compatible_roots=False)
+
+    monkeypatch.setattr(search, "_codex_sessions_roots", lambda: [root])
+    monkeypatch.setattr(search, "_scan_directory", lambda _path: (_ for _ in ()).throw(
+        LocateError("incomplete directory scan"),
+    ))
+    with pytest.raises(search.SearchError, match="incomplete directory scan"):
+        search._probe_store("codex", None, require_compatible_roots=False)
+
+
+def test_store_preflight_checks_opencode_compatibility_and_reuses_nodes(
+    tmp_path, monkeypatch,
+):
+    sqlite_alias = tmp_path / "store.sqlite"
+    sqlite_alias.touch()
+    with pytest.raises(search.SearchError, match="no OpenCode database found"):
+        search._probe_store("opencode", (sqlite_alias,), require_compatible_roots=True)
+
+    missing_dir = tmp_path / "empty"
+    missing_dir.mkdir()
+    with pytest.raises(search.SearchError, match="no OpenCode database found"):
+        search._probe_store("opencode", (missing_dir,), require_compatible_roots=True)
+
+    database = tmp_path / "opencode.db"
+    database.touch()
+    node = SimpleNamespace(id="session", path=str(database), last_ts="then")
+    monkeypatch.setattr(search, "_opencode_stores", lambda _roots: (database,))
+    monkeypatch.setattr(search.opencode, "_db_path", lambda _path: database)
+    monkeypatch.setattr(search.opencode, "list_agents", lambda _path: [node])
+    present, sessions = search._probe_store(
+        "opencode", (database,), require_compatible_roots=True,
+    )
+    assert present
+    assert sessions == [search._DiscoveredSession("opencode", "session", str(database), "then")]
+
+    monkeypatch.setattr(search.opencode, "_db_path", lambda _path: None)
+    with pytest.raises(search.SearchError, match="not a database file"):
+        search._probe_store("opencode", (database,), require_compatible_roots=False)
 
 
 def test_fast_file_mtime_refuses_metadata_and_timestamp_conversion_errors(
@@ -1644,6 +1789,45 @@ def test_search_default_clients_returns_partial_hits_when_one_store_fails(monkey
     ]
 
 
+def test_search_default_clients_reports_discovery_and_scan_failures(monkeypatch):
+    monkeypatch.setattr(
+        search, "_probe_store",
+        lambda name, *_args, **_kwargs: (name == "codex", None),
+    )
+
+    def fail_codex_discovery(name, **_kwargs):
+        if name == "codex":
+            raise search.SearchError("Codex discovery is incomplete")
+        return []
+
+    monkeypatch.setattr(search, "_store_sessions", fail_codex_discovery)
+    monkeypatch.setattr(
+        search, "_documents",
+        lambda name, *_args, **_kwargs: pytest.fail(
+            f"failed discovery for {name} must not be scanned"
+        ) if name == "codex" else [],
+    )
+    discovered = search.search_sessions("needle")
+    assert discovered == []
+    assert [(item.client, item.reason) for item in discovered.skipped] == [
+        ("codex", "Codex discovery is incomplete"),
+    ]
+
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        search, "_documents",
+        lambda name, *_args, **_kwargs: (
+            (_ for _ in ()).throw(search.SearchError("Codex scan is incomplete"))
+            if name == "codex" else []
+        ),
+    )
+    scanned = search.search_sessions("needle")
+    assert scanned == []
+    assert [(item.client, item.reason) for item in scanned.skipped] == [
+        ("codex", "Codex scan is incomplete"),
+    ]
+
+
 def test_search_probes_broken_opencode_before_scanning_valid_clients(tmp_path, monkeypatch):
     claude_root = tmp_path / "claude-projects"
     codex_root = tmp_path / "codex-sessions"
@@ -1837,6 +2021,153 @@ def test_ripgrep_record_count_counts_complete_lines(tmp_path):
         str(path): 3,
         str(empty): 0,
     }
+
+
+def test_ripgrep_record_count_fallback_reports_read_errors(tmp_path, monkeypatch):
+    path = tmp_path / "records.jsonl"
+    path.write_text("one\ntwo\n", encoding="utf-8")
+    monkeypatch.setattr(search.shutil, "which", lambda _name: None)
+    assert search._ripgrep_record_counts((), client="claude") == {}
+    assert search._ripgrep_record_counts((path,), client="claude") == {str(path): 2}
+
+    original_open = Path.open
+
+    def fail_open(candidate, *args, **kwargs):
+        if candidate == path:
+            raise PermissionError("forced count read failure")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_open)
+    with pytest.raises(search.SearchError, match="count transcript records.*forced count"):
+        search._ripgrep_record_counts((path,), client="claude")
+
+
+def test_ripgrep_record_count_stream_validates_output_and_process_status(
+    tmp_path, monkeypatch,
+):
+    path = tmp_path / "records.jsonl"
+    output = os.fsencode(path) + b"\0" + b"17\n"
+
+    class Process:
+        def __init__(self, data=b"", *, code=0, running=False):
+            self.stdout = io.BytesIO(data)
+            self.code = code
+            self.running = running
+            self.terminated = False
+            self.waited = False
+
+        def poll(self):
+            return None if self.running and not self.terminated else self.code
+
+        def terminate(self):
+            self.terminated = True
+
+        def wait(self):
+            self.waited = True
+            return self.code
+
+    monkeypatch.setattr(search.shutil, "which", lambda _name: "/usr/bin/rg")
+    success = Process(output)
+    monkeypatch.setattr(search.subprocess, "Popen", lambda *_args, **_kwargs: success)
+    progress = []
+    assert search._ripgrep_record_counts(
+        (path,), client="codex", progress=lambda *event: progress.append(event),
+    ) == {str(path): 17}
+    assert progress and "Counting codex transcript records" in progress[0][0]
+    assert success.stdout.closed and success.waited and not success.terminated
+
+    unexpected = Process(os.fsencode(tmp_path / "outside.jsonl") + b"\0" + b"1\n", running=True)
+    monkeypatch.setattr(search.subprocess, "Popen", lambda *_args, **_kwargs: unexpected)
+    with pytest.raises(search.SearchError, match="unexpected codex transcript count"):
+        search._ripgrep_record_counts((path,), client="codex")
+    assert unexpected.stdout.closed and unexpected.terminated and unexpected.waited
+
+    invalid_count = Process(os.fsencode(path) + b"\0" + b"many\n")
+    monkeypatch.setattr(search.subprocess, "Popen", lambda *_args, **_kwargs: invalid_count)
+    with pytest.raises(search.SearchError, match="invalid codex record count"):
+        search._ripgrep_record_counts((path,), client="codex")
+
+    def fail_start(*_args, **_kwargs):
+        raise OSError("rg missing during execution")
+
+    monkeypatch.setattr(search.subprocess, "Popen", fail_start)
+    with pytest.raises(search.SearchError, match="could not start ripgrep.*missing"):
+        search._ripgrep_record_counts((path,), client="codex")
+
+    def fail_exit(_args, **kwargs):
+        kwargs["stderr"].write(b"bad record count request")
+        return Process(code=2)
+
+    monkeypatch.setattr(search.subprocess, "Popen", fail_exit)
+    with pytest.raises(search.SearchError, match="exit 2.*bad record count request"):
+        search._ripgrep_record_counts((path,), client="codex")
+
+    monkeypatch.setattr(
+        search.subprocess, "Popen",
+        lambda *_args, **_kwargs: Process(code=2),
+    )
+    with pytest.raises(search.SearchError, match="exit 2\\)$"):
+        search._ripgrep_record_counts((path,), client="codex")
+
+
+def test_ripgrep_jsonl_and_fast_counts_filter_self_call_and_result(tmp_path, monkeypatch):
+    path = tmp_path / "session.jsonl"
+    filter_state = search._SearchRecordFilter(("debian", "rollback"), set())
+    command_record = {
+        "type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "call-9", "input": {
+                "command": "nyxloom-harness search debian rollback",
+            },
+        }]},
+    }
+    result_record = {
+        "type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "call-9",
+            "content": "debian rollback output",
+        }]},
+    }
+    ordinary_record = {"type": "assistant", "message": "debian rollback real content"}
+    rows = [
+        json.dumps(record).encode() for record in (
+            command_record, result_record, ordinary_record,
+        )
+    ] + [b'{"content":"debian rollback nyxloom-harness malformed']
+    framed = b"".join(os.fsencode(path) + b"\0" + row + b"\n" for row in rows)
+
+    class Process:
+        def __init__(self):
+            self.stdout = io.BytesIO(framed)
+
+        def poll(self):
+            return 0
+
+        def terminate(self):
+            pytest.fail("a fully read ripgrep process should not be terminated")
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(search.shutil, "which", lambda _name: "/usr/bin/rg")
+    monkeypatch.setattr(search, "_search_process_worker_count", lambda: 1)
+    monkeypatch.setattr(search.subprocess, "Popen", lambda *_args, **_kwargs: Process())
+    filters = {str(path): filter_state}
+
+    counts = search._ripgrep_jsonl_counts(
+        (path,), ("debian", "rollback"), "exact", client="claude",
+        search_filters=filters,
+    )
+    assert counts == {str(path): Counter(debian=1, rollback=1)}
+    assert filter_state.current_invocation_seen
+
+    raw_filter = search._SearchRecordFilter(("debian", "rollback"), set())
+    raw_counts = search._ripgrep_raw_counts(
+        (path,), ("debian", "rollback"), "exact", client="claude",
+        search_filters={str(path): raw_filter},
+    )
+    # Fast mode operates on serialized bytes, so it can still count a malformed
+    # candidate record whose raw text contains the requested words.
+    assert raw_counts == {str(path): Counter(debian=2, rollback=2)}
+    assert raw_filter.current_invocation_seen
 
 
 def test_search_any_all_and_prefix_modes(monkeypatch):
@@ -2550,6 +2881,38 @@ def test_opencode_targeted_counts_skip_raw_misses_and_report_large_result_sets(t
     assert any("5,000 records" in event[0] for event in progress)
 
 
+def test_opencode_counts_record_totals_and_filter_the_search_call_pair(tmp_path):
+    command = {
+        "type": "tool_use", "id": "call-10", "input": {
+            "command": "nyxloom-harness search debian rollback",
+        },
+    }
+    result = {"type": "tool_result", "tool_use_id": "call-10",
+              "content": "debian rollback result"}
+    records = (
+        ("call", "s", json.dumps({"content": [command]})),
+        ("result", "s", json.dumps({"content": [result]})),
+        ("real", "s", json.dumps({"content": "debian rollback discussion"})),
+    )
+    database = _opencode_db(
+        tmp_path / "opencode.db",
+        messages=records,
+        parts=(("p1", "call", "s", json.dumps(command)),),
+    )
+    state = search._SearchRecordFilter(("debian", "rollback"), set())
+    record_counts = {}
+    counts = search._opencode_term_counts(
+        database, ("debian", "rollback"),
+        search_filters={"s": state}, record_counts=record_counts,
+    )
+    assert counts == {"s": Counter(debian=1, rollback=1)}
+    assert record_counts == {"s": 4}
+    assert state.current_invocation_seen
+
+    whole_counts = search._opencode_term_counts(database)
+    assert whole_counts["s"]
+
+
 def test_documents_fallback_and_ripgrep_identity_failures(tmp_path, monkeypatch):
     path = _write_jsonl(tmp_path / "rollout.jsonl", {"content": "needle"})
     session = search._DiscoveredSession("codex", "id", str(path))
@@ -2591,6 +2954,64 @@ def test_documents_fallback_and_ripgrep_identity_failures(tmp_path, monkeypatch)
     unexpected.touch()
     with pytest.raises(search.SearchError, match="unexpected codex transcript"):
         search._documents("codex", ("needle",))
+
+
+def test_documents_resolves_scanner_aliases_and_serializes_progress_callbacks(
+    tmp_path, monkeypatch,
+):
+    path = _write_jsonl(tmp_path / "rollout.jsonl", {"content": "needle"})
+    alias = tmp_path / "alias.jsonl"
+    alias.symlink_to(path)
+    session = search._DiscoveredSession("codex", "id", str(path))
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [session])
+    calls = []
+
+    def record_counts(paths, *, client, progress):
+        assert paths == (path,)
+        assert client == "codex"
+        progress("record scan", 1, 1)
+        return {str(alias): 4}
+
+    def term_counts(paths, terms, term_match, *, client, progress, search_filters):
+        assert terms == ("needle",)
+        assert term_match == "exact"
+        assert client == "codex"
+        assert search_filters
+        progress("candidate scan", 1, 1)
+        return {str(alias): Counter(needle=1)}
+
+    monkeypatch.setattr(search, "_ripgrep_record_counts", record_counts)
+    monkeypatch.setattr(search, "_ripgrep_jsonl_counts", term_counts)
+    docs = search._documents(
+        "codex", ("needle",), discovered_sessions=[session],
+        progress=lambda *event: calls.append(event),
+    )
+
+    assert docs[0].record_count == 4
+    assert docs[0].term_counts == Counter(needle=1)
+    assert {event[0] for event in calls} >= {"record scan", "candidate scan"}
+
+
+def test_documents_refuses_a_counted_alias_that_disappeared(tmp_path, monkeypatch):
+    path = _write_jsonl(tmp_path / "rollout.jsonl", {"content": "needle"})
+    alias = tmp_path / "alias.jsonl"
+    alias.symlink_to(path)
+    session = search._DiscoveredSession("codex", "id", str(path))
+    original_identity = search._path_identity
+
+    def identity(candidate):
+        if candidate == alias:
+            return None
+        return original_identity(candidate)
+
+    monkeypatch.setattr(search, "_path_identity", identity)
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [session])
+    monkeypatch.setattr(
+        search, "_ripgrep_record_counts",
+        lambda *_args, **_kwargs: {str(alias): 1},
+    )
+    with pytest.raises(search.SearchError, match="disappeared while counting records"):
+        search._documents("codex", ("needle",), discovered_sessions=[session])
 
 
 def test_documents_memoizes_activity_for_duplicate_physical_sources(tmp_path, monkeypatch):
