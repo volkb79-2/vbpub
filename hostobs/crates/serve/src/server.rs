@@ -5793,28 +5793,38 @@ mod tests {
         );
     }
 
+    /// A served page's `next` cursor is exposed, not request-pending (D-W49): it is bound to
+    /// `(boot_id, epoch, verb, args-hash)` and deliberately survives the connection that
+    /// received it (another connection may replay it), so `finish` releases nothing and the
+    /// view reference lives until the cursor expires, which releases it exactly once.
     #[test]
-    fn direct_finish_releases_the_paged_series_once() {
+    fn finish_keeps_the_exposed_series_cursor_until_expiry() {
         let (mut d, id, series_view) = paged_series_fixture();
         d.server.finish(id);
+        assert_eq!(d.server.view_references(series_view), 1);
+        assert_eq!(d.server.cursor_count(), 1);
+        assert_series_release_count(&d, series_view, 0);
+
+        d.tick(CURSOR_LIFETIME_NS);
         assert_eq!(d.server.view_references(series_view), 0);
         assert_eq!(d.server.cursor_count(), 0);
         assert_series_release_count(&d, series_view, 1);
-        assert_clean(&d, "direct finish");
+        assert_clean(&d, "finished connection");
     }
 
     #[test]
-    fn fatal_close_keeps_the_paged_series_until_close_out_finishes_once() {
+    fn fatal_close_out_keeps_the_exposed_series_cursor_until_expiry() {
         let (mut d, id, series_view) = paged_series_fixture();
         d.send(id, &[0, 0, 0, 0]);
         d.tick(5_000_000_001);
         assert_eq!(d.close_code(id), Some(Code::Deadline));
         assert!(d.server.conn(id).is_some_and(|conn| conn.has_final()));
+        d.close_out(id);
         assert_eq!(d.server.view_references(series_view), 1);
         assert_eq!(d.server.cursor_count(), 1);
         assert_series_release_count(&d, series_view, 0);
 
-        d.close_out(id);
+        d.tick(CURSOR_LIFETIME_NS);
         assert_eq!(d.server.view_references(series_view), 0);
         assert_eq!(d.server.cursor_count(), 0);
         assert_series_release_count(&d, series_view, 1);
