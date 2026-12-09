@@ -1119,12 +1119,23 @@ impl Conn {
 
     fn classify_input(&self, input: &Input, hub: &SendHub) -> Result<Dispatch, Refusal> {
         let corr_in_use = match input {
-            Input::Frame(frame) => self.subs.contains_key(&frame.header.corr),
+            Input::Frame(frame) => {
+                let corr = frame.header.corr;
+                self.subs.contains_key(&corr)
+                    || self
+                        .pending
+                        .iter()
+                        .any(|(pending_corr, _)| *pending_corr == corr)
+                    || hub.query_stream_queued(self.id, corr)
+            }
             Input::Line(_) => false,
         };
         let facts = ConnFacts {
             corr_in_use,
-            query_occupied: hub.queued(self.id).query != 0,
+            query_occupied: hub.queued(self.id).query != 0
+                || self.pending.iter().any(|(_, query)| {
+                    matches!(query, QueryPending::Snapshot(_) | QueryPending::Series(_))
+                }),
             interval: self.limits.interval_rule(),
             minor: self.minor,
             max_page_blocks: self.limits.level.max_page_blocks,

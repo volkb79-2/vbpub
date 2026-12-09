@@ -610,6 +610,16 @@ impl SendHub {
             .len()
     }
 
+    /// Whether this connection still has any queued Query BLOCK for `stream`.
+    #[must_use]
+    pub fn query_stream_queued(&self, id: ConnId, stream: u32) -> bool {
+        self.conns.get(&id).is_some_and(|conn| {
+            conn.queue
+                .iter()
+                .any(|item| item.kind == Kind::Query && item.stream == stream)
+        })
+    }
+
     /// Every counted drop since [`SendHub::new`]: each increment of any stream's
     /// `pending_drops` (coalesce, shed, a dropped incoming tick, and the unpinned tick that
     /// [`SendHub::end_stream`] removes). `drain_unpinned` and `remove` count none.
