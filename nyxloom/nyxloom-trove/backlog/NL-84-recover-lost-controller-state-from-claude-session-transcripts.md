@@ -4,7 +4,7 @@ schema_version: 1
 id: NL-84
 title: "Recover lost controller state (HANDOFF/STATE blocks) from Claude Code session transcripts"
 status: open
-type: feature
+type: "feature"
 severity: "medium"
 component: "successor-recovery"
 provenance: "vbpub-cmru, 2026-12-05, after a peer session overwrote .controller-state/HANDOFF.md"

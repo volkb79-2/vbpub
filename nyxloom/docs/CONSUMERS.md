@@ -559,9 +559,9 @@ matching records from that session. Recognized search-call/result pairs are
 filtered in every session when their records match Nyxloom's search signature,
 including historical invocations. `--include-current` disables session
 exclusion but keeps the call/result-pair filter. Search exits 1 if no stores
-are searchable and 3 if it can search only some selected stores. Search words
-are case-insensitive and
-punctuation-delimited, so a hyphenated term contributes each component word.
+are searchable and 3 if it can search only some selected stores. Search words are
+case-insensitive and punctuation-delimited, so a hyphenated term contributes
+each component word.
 Search reports progress on stderr and creates no index; when ripgrep is
 installed, it uses ripgrep to stream candidate records, and otherwise uses a
 bounded-memory Python scan. `--progress quiet` suppresses progress. Pass a
