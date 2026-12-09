@@ -454,7 +454,7 @@ than data, and the fixed backend behind the unit tests is bring-up data only.
 | procs | ✓ (no cmdline) | ✓ (+cmdline) | | | JSON | P5b-3 |
 | annotate | | | ✓ | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
 | export | reserved for M6 | reserved for M6 | | | BLK | M6 reserved |
-| resource-limits, window-open, window-close | | | reserved for M5 | | JSON | M5 reserved |
+| resource-limits, window-open, window-close | | | reserved for M5 | | JSON | `resource-limits/1`: observer-only when served; reserved/unserved now |
 | version, host, session.start/stop/status/watch/list/spans, gc, reload | | | | reserved for M6 | JSON (`watch`: REP + EVT* + END) | M6 reserved |
 
 A known verb at the wrong level is `forbidden`; an unknown verb is `unknown-verb`. Observe and
@@ -744,6 +744,41 @@ stall lets the sampler publish several ticks and the server delivers only the ne
 their `args`/`result` keys are fixed by the M5/M6 packages (`resource-limits/1`, `window/1`, `summary/2`,
 `spans/1`, `host/1`), which MUST add them here before code lands. Until then the server answers
 `unknown-verb`. `session.watch` streams EVT frames with its corr and ends with END.
+
+`resource-limits` is reserved for M5: its declared `resource-limits/1` contract serves observer-level
+host facts (memory limits, `cpu.max` quota/period, cpu and memory PSI for the slice and ancestors, plus
+fail-closed systemd unit resolution); it is unserved in this build. It is not a metric column, sample
+or window. Its closed refusal vocabulary is `unit-unresolvable`, `unit-not-loaded`,
+`cgroup-path-not-absolute`, `unsupported`, `unavailable`, `unknown`; `budget` is not used. Once served,
+a request at `observe` or `operator` is `forbidden`; while this build reserves it, the classifier
+returns `unknown-verb` before the level check at every level.
+
+**`resource-limits/1` — declared consumer contract, unserved in this build.** It is an annotation-grade
+host-fact surface, not a metric column: one request reads a fact set and is neither sampled nor a window.
+The request is `{"verb":"resource-limits","args":{"unit":<systemd-unit-name>}}` on the observer
+socket selected by `HOSTOBS_OBSERVER_SOCKET`. The exact result keys are `unit`, `load_state`,
+`control_group` and `slices`. `unit` is the requested systemd unit; `load_state` is `"loaded"`;
+`control_group` is its absolute `ControlGroup`; `slices` contains the nearest slice containing the requested
+unit's cgroup (or the requested unit itself when it is a slice), followed by each ancestor, nearest first. Each `slices` item has `unit`, `control_group`, `memory` (`current`, `max`, `high`), `cpu`
+(`max.quota`, `max.period`) and `psi` (`cpu` and `memory`, each with `some` and `full`, each with
+`avg10`, `avg60`, `avg300`). Each leaf fact is `{"value":<u64|f64|"max"|null>,"state":<state>}`;
+`state` is `"value"` for a readable value, or one of `unsupported`, `unavailable`, `unknown` when
+`value` is null. For `cpu.max`, quota and period remain separate: quota `"max"` means no quota and is
+never converted to a large number. A returned unit must resolve through systemd to `LoadState =
+loaded`, with a `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`; it
+must not be inferred from a name or cgroup directory alone. The allowed roots come from the required,
+nonempty `[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml` when the verb
+is served; there is no code fallback for an absent list.
+
+The refusal vocabulary is closed: `unit-unresolvable` means systemd cannot resolve the named unit;
+`unit-not-loaded` means it is not `loaded` from an authored fragment root (including a transient or
+typo-created slice); `cgroup-path-not-absolute` means the resolved `ControlGroup` is not absolute.
+For an individual fact, `unsupported` means the kernel does not provide it, `unavailable` means this
+build does not read it, and `unknown` means it could not be determined. These meanings are distinct;
+`budget` MUST NOT stand for any of them. Once served, the verb is served at `observer`; asking for it
+at `observe` or `operator` is `forbidden`. In this build it remains reserved and unserved, so the
+classifier answers `unknown-verb` before the level check at every level. This is not a metric column,
+a sample, or a time window.
 
 ## 5. Budgets, streams and state machines
 

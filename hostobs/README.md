@@ -47,6 +47,7 @@ functional:
   **Every write goes through one module**, `crates/store/src/fsio.rs`, and the `lint` lane
   refuses a write anywhere else (plan v4 §A.3). The byte layout is specified in
   [`docs/SEGMENT-FORMAT.md`](docs/SEGMENT-FORMAT.md).
+- **Observer host facts (planned, HOB-124):** `resource-limits/1` will answer slice and ancestor memory limits, `cpu.max` quota/period, PSI and authored-unit resolution via `HOSTOBS_OBSERVER_SOCKET`, with trusted roots from `[resource_limits].authored_fragment_roots`; refusals are `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`, `unsupported`, `unavailable` or `unknown` ([design rationale](docs/DESIGN-GUIDE.md#observer-host-facts-hob-124)).
 
 The three crates are pure in the sense that matters: facts in, typed answers out, and every
 refusal is a typed error rather than a panic or an invented zero. The codec's refusals cover

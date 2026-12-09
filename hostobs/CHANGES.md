@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Declared (HOB-124):** `resource-limits/1` now has an observer-level consumer contract in WIRE; the verb remains reserved and unserved in this build.
+
 ### Added (P5b-3 bounded history and process query serving; `HOB-54` stays open)
 
 - **`crates/serve/src/query.rs`**: the independent `QueryBackend` source seam and the normative
