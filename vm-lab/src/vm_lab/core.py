@@ -294,6 +294,8 @@ MAX_EXTRA_DISKS = 8
 INSPECTOR_CGROUP_MOUNT = "/sys/fs/cgroup"
 INSPECTOR_DBUS_MOUNT = "/run/dbus/system_bus_socket"
 INSPECTOR_LABEL = "io.vbpub.hostctx"
+SECURE_BOOT_CODE_FILENAME = "OVMF_CODE_4M.secboot.fd"
+SECURE_BOOT_VARS_MARKER = b"Microsoft Corporation"
 HOST_CGROUP_ROOT = Path("/sys/fs/cgroup")
 HOST_PROC_ROOT = Path("/proc")
 SYSTEMD_UNREADABLE_UINT64 = 2**64 - 1  # systemd reports an unreadable counter as UINT64_MAX.
@@ -2251,10 +2253,58 @@ def validate_readonly_media_value(value: str | None) -> None:
     raise RunnerError("--readonly-media needs a path; omit the option for a start without media")
 
 
+def validate_secure_boot_firmware(code_source: str, vars_source: str) -> None:
+    """Require the enrolled Debian OVMF pair when `start --secure-boot` is requested."""
+    plain_pair = "OVMF_CODE_4M.fd + OVMF_VARS_4M.fd (omit --secure-boot for a plain guest)"
+    try:
+        code = Path(code_source).resolve(strict=True)
+    except OSError as exc:
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-code is unavailable at {code_source!r}: {exc}; "
+            f"plain firmware alternative: {plain_pair}"
+        ) from exc
+    if not code.is_file():
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-code is not a regular firmware file: {code}; "
+            f"plain firmware alternative: {plain_pair}"
+        )
+    if code.name != SECURE_BOOT_CODE_FILENAME:
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-code resolves to {code.name!r}, not "
+            f"{SECURE_BOOT_CODE_FILENAME}; plain firmware alternative: {plain_pair}"
+        )
+    try:
+        variables = Path(vars_source).resolve(strict=True)
+    except OSError as exc:
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-vars is unavailable at {vars_source!r}: {exc}; "
+            f"plain firmware alternative: {plain_pair}"
+        ) from exc
+    if not variables.is_file():
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-vars is not a regular variable-store file: {variables}; "
+            f"plain firmware alternative: {plain_pair}"
+        )
+    try:
+        enrolled_variables = variables.read_bytes()
+    except OSError as exc:
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-vars cannot be read at {variables}: {exc}; "
+            f"plain firmware alternative: {plain_pair}"
+        ) from exc
+    if SECURE_BOOT_VARS_MARKER not in enrolled_variables:
+        raise RunnerError(
+            "Secure Boot requested but --ovmf-vars has no Microsoft-enrolled PK/KEK/db entries; "
+            f"plain firmware alternative: {plain_pair}"
+        )
+
+
 def cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
     require_unprivileged_start()
     validate_readonly_media_value(getattr(args, "readonly_media", None))
     profile = resolve_profile(profile, args)
+    if getattr(args, "secure_boot", False):
+        validate_secure_boot_firmware(args.ovmf_code, args.ovmf_vars)
     with vm_start_admission_lock(profile.program, getattr(args, "lock_dir", None)):
         return _cmd_start(profile, args)
 
@@ -3028,6 +3078,14 @@ def build_parser(
     )
     start.add_argument("--ovmf-code", required=True, help="local OVMF_CODE_4M.fd source file")
     start.add_argument("--ovmf-vars", required=True, help="local OVMF_VARS_4M.fd template file")
+    start.add_argument(
+        "--secure-boot",
+        action="store_true",
+        help=(
+            f"require --ovmf-code to resolve to {SECURE_BOOT_CODE_FILENAME} and --ovmf-vars to contain "
+            "Microsoft-enrolled PK/KEK/db entries; otherwise start refuses before Docker or guest-state writes"
+        ),
+    )
     add_state_dir(start, starting=True)
     if profile.sizing_from_cli:
         start.add_argument(
