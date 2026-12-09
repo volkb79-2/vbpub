@@ -1361,7 +1361,10 @@ mod tests {
         let before = overfull.fixed.clone();
         overfull.connection_closed(ConnId(2));
         overfull.fixed.connection_closed(ConnId(2));
-        assert_eq!(overfull.fixed, before, "connection_closed touched no answer");
+        assert_eq!(
+            overfull.fixed, before,
+            "connection_closed touched no answer"
+        );
     }
 
     fn selection_inc(selection: &Selection) -> u64 {
