@@ -255,7 +255,7 @@ release flow, so `cmru release` does not run it against the images it publishes.
 
 ## MDT-012 - run `image-runtime` as part of the release flow
 
-**FIXED 2026-11-04 (fix-mdt-1-20261104).** New lane `image-runtime-built` (`scripts/run_image_runtime_lane.py`): it takes the native
+**FIXED 2026-11-04 (fix-mdt-1-20261104).** New lane `image-runtime-built` (`scripts/run_image_runtime_lane (`mdt-cockpit/run-gate.toml` `[lanes.smoke]` and `[lanes.release]`).py`): it takes the native
 and VS Code layouts the `prepare` step left (bound to the build by `transaction.json`, the `oci-push` rules), imports them under
 private tags, runs `tests/runtime` on them and removes the tags by exact name. `cmru.toml` `run-tests` runs it after `oci-push`.
 `image-runtime` itself stays the manual lane with explicit refs. Not yet exercised by a real release (needs a full build).
@@ -1950,7 +1950,7 @@ the first-party CLIs" section.
 
 **Acceptance.** A fake bake that exits non-zero while a background child holds stdout open makes `build-push.py --build` return that exit code within the drain period and log the holder.
 
-**Audit (same finding).** Review the other pipe readers in this project for the same wait-for-EOF shape and bound each one or record why it cannot hang: `scripts/run_oci_push_lane.py` (two `Popen(stdout=PIPE)` tar/export pipelines), `host-setup/scripts/mdt-io-baseline.py`, `host-setup/estate_doctor.py`, `host-setup/mdt-host-setup-wizard.py`, `host-setup/scripts/mdt-buildkit-guard.py`, `scripts/install_ai_cli_tools.py`, `scripts/iomon_bpf.py`.
+**Audit (same finding).** Review the other pipe readers in this project for the same wait-for-EOF shape and bound each one or record why it cannot hang: `scripts/run_oci_push_lane (`mdt-cockpit/run-gate.toml` `[lanes.smoke]` and `[lanes.release]`).py` (two `Popen(stdout=PIPE)` tar/export pipelines), `host-setup/scripts/mdt-io-baseline.py`, `host-setup/estate_doctor.py`, `host-setup/mdt-host-setup-wizard.py`, `host-setup/scripts/mdt-buildkit-guard.py`, `scripts/install_ai_cli_tools.py`, `scripts/iomon_bpf.py`.
 
 ## MDT-105 - the image build installs codex at the registry's `latest` with no retry, so a release right after a codex publish fails with ETARGET (2026-11-17)
 
@@ -2172,8 +2172,8 @@ wrapper covers the relay socket with a private tmpfs (`scripts/controller/pi-pid
 and `scripts/controller/README.md:570-573` states the hiding as intended. Measured from a tool shell here:
 `/var/run/docker.sock` absent, `/run/docker-api` an empty 0700 tmpfs, `docker info` -> "failed to connect to
 the docker API at unix:///var/run/docker.sock", while `/run/mdt-buildkitd/buildkitd.sock` is reachable and
-`BUILDKIT_HOST` is set. Every path-A/B/C row above therefore starts from a capability that shell does not have,
-and the route it actually needs -- `--output type=docker,dest=<tar>` in the cockpit, then `docker load` on a
+`BUILDKIT_HOST` is set. Path C above therefore starts from a capability that shell does not have (paths A and B need only
+buildkitd and the registry, which it does have), and the route it actually needs -- `--output type=docker,dest=<tar>` in the cockpit, then `docker load` on a
 host whose daemon does have the tar -- appears in **no** document (`grep -rn 'type=docker,dest'` finds only
 `plan-image-info-do-not-use-home.md:74`, an argument for `type=oci` instead). The 2026-12-09 gate-image build
 had to derive it from `docker buildx build --help`.
@@ -2182,9 +2182,11 @@ Credential side, **not restated here**: `~/.docker/config.json`'s `credsStore` f
 `error getting credentials - err: exit status 255` is **MDT-117** above (one entry per defect).
 
 **Wanted.**
-1. `docs/BUILDKITD-FLOWS.md` section 1: name the tool-shell profile beside the two existing ones -- "profile
-   C (no Docker endpoint): an agent tool shell behind `pi-pidns-bash` gets buildkitd only; the relay socket is
-   covered by design" -- and say that only path B (`--output type=oci`) is directly usable there.
+1. `docs/BUILDKITD-FLOWS.md` section 1: name the tool-shell profile beside the existing ones -- "no Docker
+   endpoint: an agent tool shell behind `pi-pidns-bash` gets buildkitd only; the relay socket is covered by
+   design" -- and say that paths A and B are usable there and path C (`--load`) is not. Do not label it
+   "profile C": the same document already uses `C` for the `--load` path, and that collision is exactly the
+   kind of ambiguity this entry is about.
 2. A row in the section 2 table for `--output type=docker,dest=<file>` -> "a Docker-format tar on the client;
    `docker load` on any host with a daemon" with its cost (one tar on the client, then one import on the
    target host, no dockerd in the cockpit), and one sentence in the `--load` row that it presupposes a
@@ -2195,4 +2197,4 @@ Credential side, **not restated here**: `~/.docker/config.json`'s `credsStore` f
 **Acceptance.** A reader who has only the documents can build an image from an agent's tool shell without
 running `buildx --help`: every command in the new row is a copy-paste sequence, and the `--load` row names its
 precondition. No lane is needed for a docs-only row; if item 3 becomes code, it takes `mdt-cockpit`'s own suite
-lane.
+lane (`mdt-cockpit/run-gate.toml` `[lanes.smoke]` and `[lanes.release]`).

@@ -2858,9 +2858,9 @@ mutant reach it.
 
 **State:** OPEN 2026-12-09 · **Severity:** Major (recurring, silent, and already paid for twice; it does not crash anything, it makes a checkout silently unusable after a copy) · **Found by:** `hostobs-umask-inv`, investigating a gate-image build that died on a `COPY`ed script
 
-**Problem.** `scripts/controller/pi-pidns-bash-worker.sh:87` is a bare `umask 077`, four lines above
+**Problem.** `scripts/controller/pi-pidns-bash-worker.sh:87` is a bare `umask 077`, on the line above
 `scratch_dir=$(mktemp -d /tmp/pi-pidns-bash.XXXXXXXX)` (`:88`) and the `status_file=$scratch_dir/status.jsonl`
-it creates (`:95-97`), and nothing restores it. The one reason the source states is that private status
+it creates (`:95-97`), and nothing restores it. The only reason the source states is private status
 storage (`:89`, `cannot create private namespace status storage`); but `mktemp -d` already returns **0700 under
 any umask** (measured: 700 at umask 022 and at 077), the status file is inside that 0700 directory, and it has
 no explicit mode because this line supplies one. In return the umask applies to every single command the
@@ -2932,7 +2932,7 @@ any current reader.
    (`:570-573`), which today names what the wrapper hides but not the mode it imposes.
 
 **The lane a fix must pass:** the project's own `[lanes.suite]` in `scripts/controller/run-gate.toml`
-(`environment = "tester-unified"`, `argv = bash -c 'cd {worktree}/scripts/controller && bash tests/run-suite.sh'`,
+(`environment = "tester-unified"`, `argv = ["bash", "-c", "cd {worktree}/scripts/controller && bash tests/run-suite.sh"]`,
 budget 90m -- it is the mutation suite and `test-pi-pidns.sh` runs inside it at `tests/run-suite.sh:65,111`),
 via `scripts/controller/remote-gate.sh v1001 scripts/controller suite <full-sha>`. Not run by this filing.
 
