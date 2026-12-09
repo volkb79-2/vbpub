@@ -103,6 +103,7 @@ together.
 | CTL-108 | `PI_CTL_PIDNS` typo refusal was correct and tested but unscoreable: `test-pi-ctl.sh` derived the script path, so no mutant could be injected | Minor | FIXED 2026-12-05 |
 | CTL-109 | the bwrap sandbox is still unconditional on the implementer path: `pi-impl.sh` loads `pi-pidns-extension.js` for every implementer run and refuses a launch whose wrapper probe fails, while the controller pane already defaults `PI_CTL_PIDNS=off`; every implementer's bash therefore runs sandboxed regardless of the configured value, and the pi-ctl monitor path uses the same wrapper | High | OPEN 2026-12-09 |
 | CTL-110 | the wrapper's bare `umask 077` (`pi-pidns-bash-worker.sh:87`) protects last-mile-only status storage but applies to EVERY tool-shell command: all 1489 dirs and 9955 of 10366 files of a fresh worktree are 0700/0600 and not one is 0644, so a checkout copied by `docker build`/an image build lands `root 0600` and dies with `Permission denied` -- worked around twice already (`mdt-cockpit/Dockerfile:48 chmod -R a+rX`, `local_dev.py:205,216 chmod 0644`), and silent because it only bites after a COPY | Major | OPEN 2026-12-09 |
+| CTL-112 | `controller-policy.toml` is a second config system: the parked `plat-27-policy` branch (`28542e26c`, 7 commits, suite FAIL at its head) adds `controller-policy.toml` + `policy.py` and wires every knob through it, competing with `.env.controller`, the estate's one committed source (and with the config sweep in flight). Decision: do not merge as a second source; salvage the bounded run-stream scans and the ctx-hooks session-naming fixes only | Medium | OPEN 2026-12-09 (decision recorded) |
 | CTL-111 | the codex REVIEW path is blind, dead or mis-scaffolded by four separate defects: `review-prompt-rules.md` asserts a tool surface codex lacks (so an obedient review cannot read the files it must cite), `codex-review.sh:12` defaults `CODEX_HOME_REVIEW` to the dead `~/.codex` while overriding an exported `CODEX_HOME`, the same script never sets `CODEX_RUN_MODE=review` so the brief is scaffolded with implementer rules, and `AGENTS.md` (84,823 B) exceeds codex's 32,768 B prompt budget so every agent silently reads the first 38 % | High | OPEN 2026-12-09 |
 
 ---
@@ -3039,3 +3040,23 @@ child argv (the existing wrapper tests already pin the argv, so this is one more
 **Not filed here:** the review that produced the P5b-3 verdict was run with the working invocation recorded in
 `.controller-state/hostobs/STATE.md` (`CODEX_HOME=~/.codex2 codex exec … --json -` in a monitor, final
 `agent_message` extracted). That invocation is a caller-side workaround, not a fix; this entry is the fix.
+
+## CTL-112 — `controller-policy.toml` is a second config system; the plat-27 branch stays parked
+
+**State:** open (decision recorded) · **Branch:** `plat-27-policy-20261125_080842` @ `28542e26c`, clean, 7 commits, suite FAIL at its head (test-ctx-hooks fallback)
+
+**Problem.** The branch adds `scripts/controller/controller-policy.toml` and `scripts/controller/policy.py` (301 lines), and wires "every knob" through them. But the estate's one committed config source is
+`.env.controller` (operator 2026-12-05) and the in-flight config sweep is moving every literal default
+into it behind a check that can go red. Two files that both claim to hold defaults means the next agent
+cannot tell which wins — the "one setting split across several scripts" failure AGENTS.md records.
+
+**Decision (2026-12-09, this role owns controller work).** Do not merge the policy file or `policy.py`
+as a second source. Salvage candidates, each re-verified against main before porting:
+(a) the bounded run-stream scans (review 1b, HIGH); (b) `ctx-hooks` per-session compaction file names and
+the missing-pane hint (review N1/N5); (c) the `test-ctx-hooks` fail-open assertion fixes (N6) only if the
+same defect still exists; (d) any genuinely policy-shaped knob becomes a `.env.controller` key that the
+sweep's check can see. Everything else is superseded by the sweep and `tests/test-config-centralized.sh`.
+
+**Neighbours.** CTL-96/CTL-97 (the parked pi command guard, branch `plat-guard-20261130_071834` @
+`78973ab95`) are a separate line: the review's D-1..D-5 stand, runs are 14/15 used, and it stays parked
+until a fix decision is taken; do not fold it into this entry.
