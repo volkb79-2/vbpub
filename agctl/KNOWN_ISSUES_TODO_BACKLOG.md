@@ -67,13 +67,16 @@ surface) and a canary lane that proves the gate rejects a seeded defect.
 
 **State:** open (phase 1 partly landed) · **Severity:** low · **Owner:** vbpub-agctl · **Links:** docs/design/agctl/DESIGN.md sections 4-9
 
-**Landed (P01, 2026-12-05).** The Phase-1 configuration half: `agctl/src/agctl/providers.py`,
+**Landed (P01 and P02, 2026-12-05).** The Phase-1 configuration half: `agctl/src/agctl/providers.py`,
 `routes.py`, `capability.py` and `creds.py` load `$CONTROLLER_HOME/providers.toml` and
 `routes.toml` strictly (required per-route `effort`, no `default_effort` inheritance, per-pair
 capability refusals, env-first credential resolution with the declared file as a fallback), and
 `agctl providers` / `agctl routes` render both registries read-only (`--registry`, `--json`,
 `--provider`/`--route`). Committed samples ship beside the modules; a lane test loads every TOML
-block and command the consumer guide prints.
+block and command the consumer guide prints. P02 then converted both registries to `schema_version = 2`
+as arrays of tables (merge `5c5a3d203`, gated at `454299171`): no id needs quoting, an account attaches to
+the provider declared directly above it, and schema 1 is refused by naming the arrays to write instead of
+being translated. Decision record: `.controller-state/agctl/DECISION-rev6-array-of-tables.md`.
 
 **Still open (the rest of Phase 1).** The Pi harness launch/resume with strict cached-resume
 semantics and the explicit cold-fallback opt-in; the live read-only provider availability view
