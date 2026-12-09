@@ -76,8 +76,117 @@ not_contains "$ROOT/status-fresh.out" '--- recent host queue results' 'fresh sta
 printf '{"type":"session","id":"pi-session-fixture"}\n' > "$HOME_ROOT/runs/pi-stalled.jsonl"
 printf 'deepseek-pi-github2\n' > "$HOME_ROOT/runs/pi-stalled.route"
 touch -d '@0' "$HOME_ROOT/runs/pi-stalled.jsonl"
+# pi-review.sh APPENDS REVIEW-MODIFIED-TREE after pi-impl.sh's own line 1, which
+# can read `EXIT=0 OUTCOME=SUCCESS` for a reviewer commit: the run row must
+# carry the flag, or ctl-status shows a tampered review as green.
+printf '{"type":"session","id":"pi-session-fixture"}\n' > "$HOME_ROOT/runs/pi-review-flagged.jsonl"
+printf 'deepseek-pi-github2\n' > "$HOME_ROOT/runs/pi-review-flagged.route"
+printf 'EXIT=0 OUTCOME=SUCCESS\nREVIEW-MODIFIED-TREE\n' > "$HOME_ROOT/runs/pi-review-flagged.done"
+printf '{"type":"session","id":"pi-session-fixture"}\n' > "$HOME_ROOT/runs/pi-review-clean.jsonl"
+printf 'deepseek-pi-volker\n' > "$HOME_ROOT/runs/pi-review-clean.route"
+printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$HOME_ROOT/runs/pi-review-clean.done"
 CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO "$SRC" > "$ROOT/status-pi.out" 2>&1
 contains "$ROOT/status-pi.out" 'pi-stalled route=deepseek-pi-github2 RUNNING' 'status lists a pi run and its selected route'
 contains "$ROOT/status-pi.out" 'STALLED?' 'a pi stream with an old last event receives the normal stall warning'
+contains "$ROOT/status-pi.out" 'REVIEW-MODIFIED-TREE EXIT=0 OUTCOME=SUCCESS' \
+  'status prints the modified-tree flag beside the pi-impl line instead of hiding it'
+contains "$ROOT/status-pi.out" 'pi-review-clean route=deepseek-pi-volker EXIT=0 OUTCOME=SUCCESS' \
+  'status keeps an unflagged review row unmarked'
 
-echo 'PASS ctl-status: repo snapshot, queue liveness, streak, pause metadata, attention, pi run stalls, missing config'
+printf 'EXIT=0 OUTCOME=SUCCESS\nREVIEW-BUDGET\n' > "$HOME_ROOT/runs/pi-review-budget.done"
+printf '{"type":"session","id":"pi-session-fixture"}\n' > "$HOME_ROOT/runs/pi-review-budget.jsonl"
+printf 'deepseek-pi-github2\n' > "$HOME_ROOT/runs/pi-review-budget.route"
+printf 'EXIT=0 OUTCOME=SUCCESS\nREVIEW-NO-REPORT\n' > "$HOME_ROOT/runs/pi-review-notext.done"
+printf '{"type":"session","id":"pi-session-fixture"}\n' > "$HOME_ROOT/runs/pi-review-notext.jsonl"
+printf 'deepseek-pi-github2\n' > "$HOME_ROOT/runs/pi-review-notext.route"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO "$SRC" > "$ROOT/status-pi-verdicts.out" 2>&1
+contains "$ROOT/status-pi-verdicts.out" 'REVIEW-BUDGET EXIT=0 OUTCOME=SUCCESS' \
+  'status prints a budget-stopped review as stopped'
+contains "$ROOT/status-pi-verdicts.out" 'REVIEW-NO-REPORT EXIT=0 OUTCOME=SUCCESS' \
+  'status prints a text-less review beside its pi-impl line'
+
+# The fourth verdict, and the no-marker fallback shape: pi-review.sh writes
+# `EXIT=5 OUTCOME=REVIEW-BUDGET` as line 1 when the launch left no marker. The
+# verdict is then already IN line 1, and the row must not print it twice.
+printf 'EXIT=5 OUTCOME=REVIEW-BUDGET\nREVIEW-NOT-SETTLED\n' > "$HOME_ROOT/runs/pi-review-notsettled.done"
+printf '{"type":"session","id":"pi-session-fixture"}\n' > "$HOME_ROOT/runs/pi-review-notsettled.jsonl"
+printf 'deepseek-pi-github2\n' > "$HOME_ROOT/runs/pi-review-notsettled.route"
+printf 'EXIT=5 OUTCOME=REVIEW-BUDGET\n' > "$HOME_ROOT/runs/pi-review-line1-verdict.done"
+printf '{"type":"session","id":"pi-session-fixture"}\n' > "$HOME_ROOT/runs/pi-review-line1-verdict.jsonl"
+printf 'deepseek-pi-github2\n' > "$HOME_ROOT/runs/pi-review-line1-verdict.route"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO "$SRC" > "$ROOT/status-pi-more.out" 2>&1
+contains "$ROOT/status-pi-more.out" 'REVIEW-NOT-SETTLED EXIT=5 OUTCOME=REVIEW-BUDGET' \
+  'status prints the not-settled verdict beside its pi-impl line'
+contains "$ROOT/status-pi-more.out" 'pi-review-line1-verdict route=deepseek-pi-github2 EXIT=5 OUTCOME=REVIEW-BUDGET' \
+  'status does not print a verdict twice when the marker line 1 already carries it'
+! grep -qF 'REVIEW-BUDGET REVIEW-BUDGET' "$ROOT/status-pi-more.out" \
+  || fail 'status printed the same verdict twice for one run'
+rm -f -- "$HOME_ROOT/runs/pi-review-notsettled."* "$HOME_ROOT/runs/pi-review-line1-verdict."*
+
+rm -f -- "$HOME_ROOT/runs/pi-review-flagged."* "$HOME_ROOT/runs/pi-review-clean."* \
+  "$HOME_ROOT/runs/pi-review-budget."* "$HOME_ROOT/runs/pi-review-notext."*
+
+# Queue liveness must survive a pid namespace. The check above wrote `$$` as the
+# queue pid, which is in the CALLER's namespace, so `kill -0` answered it and the
+# namespace blindness stayed invisible for the whole life of this test. The real
+# shape is a host pid seen from inside a sandbox: a procfs entry exists (the
+# procfs is the host's) while `kill(2)`, which resolves in the CALLER's namespace,
+# answers ESRCH. "I could not signal it" must not be reported as "it is gone".
+#
+# This is checked on the helper directly, with a constructed seam, rather than by
+# hunting for a real un-signalable host pid: the gate container has no pid
+# namespace at all, so a host-dependent witness would pass for the wrong reason
+# there -- which is exactly how the defect survived. lib.sh is unit-checked the
+# same way the rest of the controller kit is (test-lib.sh).
+CTL_LIB=$SCRIPT_DIR/../lib.sh
+[[ -r $CTL_LIB ]] || fail 'lib.sh is missing; cannot check the liveness helper'
+(
+  # shellcheck source=/dev/null
+  . "$CTL_LIB" || exit 1
+  seam=$ROOT/proc-seam
+  mkdir -p "$seam"
+
+  # (a) procfs lists it, kill cannot reach it -> ALIVE (the namespace case).
+  mkdir -p "$seam/924001"
+  printf '%s (%s) S 1 2 3 4 5
+' 924001 fake > "$seam/924001/stat"
+  CONTROLLER_PROC_ROOT=$seam controller_pid_alive 924001 \
+    || { echo 'FAIL: a pid procfs lists was reported DEAD when kill could not reach it'; exit 1; }
+
+  # (b) neither procfs nor kill knows it -> DEAD (must not always say alive).
+  CONTROLLER_PROC_ROOT=$seam controller_pid_alive 924002 \
+    && { echo 'FAIL: an absent pid was reported alive'; exit 1; }
+
+  # (c) a zombie has ended -> DEAD, even though its procfs entry exists.
+  mkdir -p "$seam/924003"
+  printf '%s (%s) Z 1 2 3 4 5
+' 924003 fake > "$seam/924003/stat"
+  CONTROLLER_PROC_ROOT=$seam controller_pid_alive 924003 \
+    && { echo 'FAIL: a zombie was reported alive'; exit 1; }
+
+  # (d) a live pid in the caller's own namespace -> ALIVE (the ordinary case).
+  controller_pid_alive $$ \
+    || { echo 'FAIL: a live same-namespace pid was reported DEAD'; exit 1; }
+) || fail 'the liveness helper does not answer the four states correctly'
+
+# The integration point: the status report must route through that helper, so a
+# queue pid the caller cannot signal still reads alive. The seam is how that is
+# made observable here.
+printf '%s\n' 924001 > "$HOME_ROOT/logs/host-sat-queue/runner-a.pid"
+mkdir -p "$ROOT/proc-seam-integration/924001"
+printf '%s (%s) S 1 2 3 4 5\n' 924001 fake > "$ROOT/proc-seam-integration/924001/stat"
+CONTROLLER_PROC_ROOT=$ROOT/proc-seam-integration CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO \
+  "$SRC" > "$ROOT/status-unsignalable.out" 2>&1
+contains "$ROOT/status-unsignalable.out" 'runner-a: loop alive pid=924001' \
+  'status reports a queue pid alive from procfs even when kill cannot reach it'
+
+# And an absent pid is still DEAD through the same path.
+printf '%s\n' 924002 > "$HOME_ROOT/logs/host-sat-queue/runner-a.pid"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO "$SRC" > "$ROOT/status-absent.out" 2>&1
+contains "$ROOT/status-absent.out" 'runner-a: loop DEAD' \
+  'an absent queue pid is still reported DEAD'
+
+# Restore a live queue pid for any later section.
+printf '%s\n' "$$" > "$HOME_ROOT/logs/host-sat-queue/runner-a.pid"
+
+echo 'PASS ctl-status: repo snapshot, queue liveness, streak, pause metadata, attention, pi run stalls, review verdicts, missing config'

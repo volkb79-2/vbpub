@@ -11,10 +11,10 @@ Offsets are bytes from the start of the named structure. `align8(x)` = smallest 
 
 1.1 **Transport.** `AF_UNIX` `SOCK_STREAM` sockets from systemd `.socket` units (plan §A.2): observe,
 operator, observer (served by the probe) and control (served by act). Access is the socket's file
-permission; issuer identity and peer binding come from `SO_PEERCRED`/`SO_PEERPIDFD` on the
-**server** side only; a client never sends a uid, pid or cgroup and a request key naming one is
-`bad-request`. Because the listening socket is held by systemd, a probe restart does not refuse new
-connections; it closes every accepted connection (EOF or `ECONNRESET` for the client).
+permission; issuer identity comes from `SO_PEERCRED` on the **server** side only (§4.12); a client
+never claims its own uid, pid or cgroup (§4.4). Because the listening socket is held by systemd, a
+probe restart does not refuse new connections; it closes every accepted connection (EOF or
+`ECONNRESET` for the client).
 
 1.2 **Who speaks first.** The client. The server sends nothing before the client's first byte; a
 connection over a cap is closed without a byte (§5.4 `refuse`), and one that sends nothing is closed
@@ -24,7 +24,7 @@ silently at its hello deadline (§5.1).
 
 | First bytes from the client | Mode | Server action |
 |---|---|---|
-| `0x7B` (`{`) | JSON lines (§8) for the whole connection | read lines |
+| `0x7B` (`{`) | JSON lines (§8) for the whole connection, observer and control only | read lines; at observe and operator write one line `{"ok":false,"corr":0,"error":{"code":"binary-required","message":"...","detail":{}}}\n`, close (D-W51) |
 | `48 4F 42 01` (`HOB\x01`) `u16 major` `u16 minor` (8 B) | binary | §1.4 |
 | 1-7 bytes whose first `min(have, 4)` match `HOB\x01` (bytes 5-8 are the version, any value) | undecided | wait until the hello deadline (§5.1), then close silently |
 | any other byte, or a byte that diverges from `HOB\x01` | refused | write one line `{"ok":false,"corr":0,"error":{"code":"unknown-mode","message":"...","detail":{}}}\n`, close |
@@ -43,9 +43,9 @@ silently at its hello deadline (§5.1).
 
 The prefix is 8 bytes; every later byte belongs to a 12-byte-header frame (§2).
 
-1.5 **Half-close.** A client `shutdown(SHUT_WR)` means "no further requests": the server finishes every
-outstanding request (final `REP` or `END`), ends every live subscription with
-`END` reason `client-eof` (§2.2) and then closes. A server that closes for a code writes the `closing`
+1.5 **Half-close.** A client `shutdown(SHUT_WR)` means "no further requests": every request is already
+answered (§5.1, no request waits); the server ends every live subscription with `END` reason
+`client-eof` (§2.2) and closes once its queue is written. A server that closes for a code writes the `closing`
 EVT under the conditions of §5.4 `Closing`; a client MUST NOT depend on receiving it.
 
 ## 2. Frames
@@ -78,21 +78,20 @@ block counted when pinned, a query block when queued, so query blocks still queu
 are included), all of which precede the END; `dropped` = blocks of the stream dropped after the last pinned one (always 0 for query
 streams); `next` = continuation cursor (`series_batch` `page` only, else `null`); `reason` is one of
 `complete` (`current`, `snapshot_at`, `export`, last `series_batch` page), `page` (`series_batch` with
-`next`), `unsubscribed`, `client-eof`. `END ok:false` carries any non-fatal §10 code. For P5b query streams, a source failure after success REP
-maps by the operation/phase table in `P5B-SERVER-DESIGN.md`; `ViewInvalid` is `cursor-invalid`, an
-expected source `Budget(pool)` keeps that exact pool detail, and malformed or operation-inapplicable
-source outcomes are `internal`. Queued BLOCKs remain before END and an unexposed successor reservation
-is released. A server shutdown ends no stream: it closes the connection (§5.4).
+`next`), `unsubscribed`, `client-eof`. `END ok:false` carries any non-fatal §10 code; in M2 the server
+produces `internal` or `budget {"pool":"rows"}` there. A server shutdown ends no stream: it closes the
+connection (§5.4).
 
 A frame type sent in the wrong direction is `bad-frame`. JSON payloads carry no BOM and no trailing
 bytes after the object; integers follow §8.3.
 
-2.3 **`corr`.** The client allocates `corr` for each REQ: non-zero, unique among its outstanding
-requests and live subscriptions, and SHOULD increase by one per request. Every REP, BLOCK and END
-answering a request carries its `corr`; every live BLOCK of a subscription carries the `subscribe`
-request's `corr` until that subscription's END. `corr = 0` is reserved for server-originated EVT and
-for the connection-fatal REP of a frame whose own `corr` cannot be trusted. A REQ with `corr = 0` or a
-`corr` already in use is `bad-frame` (REP `corr = 0`, close).
+2.3 **`corr`.** The client allocates `corr` for each REQ: non-zero, unique among its unanswered requests
+(final REP or END not yet read) and live subscriptions, and SHOULD increase by one per request. Every
+REP, BLOCK and END answering a request carries its `corr`; every live BLOCK of a subscription carries
+the `subscribe` request's `corr` until that subscription's END. `corr = 0` is reserved for
+server-originated EVT and for the connection-fatal REP of a frame whose own `corr` cannot be trusted.
+A REQ with `corr = 0` or the `corr` of a live subscription (the only `corr` the server holds, D-W49) is
+`bad-frame` (REP `corr = 0`, close).
 
 2.4 **Reply shapes.** A JSON verb answers with exactly one REP. A block verb answers
 `REP ok:true` (stream header), then 0..n BLOCK, then exactly one END. A block verb that fails before
@@ -176,33 +175,6 @@ by every column's metric mask (§3.7) — counters raw/last/delta, gauges last/m
 dictionary: it runs for an in-frame dictionary, a held one and none at all, and the encoders refuse
 it too. Gauge min/max/mean are separate history blocks of the same
 subject, one aggregation per block, packed by §4.9 (this is how `HOB-5` is served, no wire change).
-`covered_ms` is the floor of the duration in milliseconds of the union of observation intervals for
-the cells represented by that history block whose quality is `ok`. For `snapshot_at`, this is every
-selected cell; for `series_batch`, it is the block's one subject and its columns. Each interval is
-between consecutive observations of one cell
-in the same `(boot, epoch, clock_segment)` and is eligible only when both paired wall-clock readings
-fall inside the same bucket and monotonic time advances. An interval crossing a wall bucket boundary
-or a `clock_segment` boundary contributes no coverage; it is discarded whole, never interpolated or
-split. This conservative rule avoids converting wall boundaries into monotonic time. A discontinuous
-`CLOCK_REALTIME` step starts a new segment; the P5c clock adapter detects it with an absolute
-`CLOCK_REALTIME` timerfd armed with `TFD_TIMER_CANCEL_ON_SET`, increments the segment, discards any
-sample pair racing the cancellation, and rearms before accepting another pair. A source that cannot
-arm or read that watcher contributes no intervals until it has established a new segment.
-
-The source merges eligible monotonic intervals across those cells and exposes only the resulting
-union duration in the immutable typed bucket view; P5b serving code neither retains nor unions
-interval lists. `covered_ms` is that union duration floored to milliseconds and is in
-`0..=step_ms`. Gaps and nominal bucket width do not add coverage. A non-`ok` cell contributes no
-interval and its value remains unusable. P5b tests transfer and range validation of the typed
-coverage fact; P5c/HOB-62 tests bucket assignment, segment changes, interval union, and floor
-conversion against fake clock/source fixtures.
-
-`samples` is the exact count of source observations represented by the bucket, independent of
-`covered_ms` and of per-cell quality. A bucket may have samples but zero covered time, or zero samples
-and zero coverage. Tier rollups preserve the source sample count used for sample-weighted aggregates;
-the source never saturates or wraps this count. P5c must prove the configured sampling and tier bounds
-keep each bucket's count within `u16`; if that invariant cannot be established, the source refuses
-the affected view as `internal` rather than publishing a false count.
 
 3.7 **Dictionary body (kind 5)** (`dict.rs` `encode`/`decode`): u32 `generation`@0, u32 `count`@4
 (≤ 65,536, `dictionary-too-large`), then `count` packed entries, then zero pad to 8. Entry: u8 `kind`
@@ -248,7 +220,8 @@ is a measurement. Codes are append-only and announced in `hello.quality_codes`.
 
 3.10 **Decoder error kinds** are the `ProtoError::kind()` names (`ProtoError::kind`), e.g.
 `truncated`, `oversized-frame`, `section-order`, `stale-dictionary-generation`,
-`aggregation-not-permitted`, `subject-without-time` (46 kinds in all: `deadline` is the reader's
+`aggregation-not-permitted`, `subject-without-time`, `event-unknown-code`, `event-field-bound`,
+`event-text`, `event-order` (50 kinds in all: `deadline` is the reader's
 completion-age kind, `generation-regressed` the stream layer's, §6.2). They are local outcomes
 (fixtures `expect_error.kind`), never sent on the wire; §5.2 maps the reader's ones to wire codes.
 There are exactly two vocabularies: wire codes (§10, sent) and decoder kinds (local). Client APIs
@@ -302,60 +275,107 @@ rules (passes 1 to 8) and by pass 10, whose mask is the column's own kind's. It 
 reference judgement: that belongs to the stream layer, which always has a held dictionary or knows it
 has none (`HOB-54`, §6.1).
 
+3.11 **Event payload (stored only).** The events corpus stores each event as one frame: header
+`type 3`, `flags 0x01`, reserved 0, `corr 0`, `len` a multiple of 8, then the §3.1 directory with
+`n_sec 1`: kind 7, ver 1, flags `0x01` (required). It never crosses a socket (§2.1 keeps
+EVT+SECTIONED `unknown-frame-flags`). Section kind codes share one registry across frame types:
+7 is event/1 and MUST NOT be used for a BLOCK section (§3.2). Under D-W17, an event-body extension
+uses a new section kind; a v1 event reader refuses that required kind as
+`unsupported-required-section`.
+
+Body, LE:
+- @0 i64 `t_mono_ns` ≥ 0; @8 u64 `span` (0 iff `point`); @16 u64 `peer_dev`, @24 u64
+  `peer_inode` (both 0 = `null`, else both ≠ 0); @32 u32 `uid`; @36 u32 `peer_pid` (0 = `null`).
+- @40 u8 `kind`; @41 u8 `outcome`; @42 u8 flags (bit0 `inferred`, bits 1-7 zero); @43 u8
+  `n_ctx` 0..5; @44 u8 `n_attrs` 0..8; @45 u8 and @46 u16 reserved 0.
+- @48 four strings, each `u16 len` + UTF-8: `name` 1..64 (grammar), `key` 1..64, `code` 0..64
+  (0 = `null`), `comm` 0..15 (0 = `null`).
+- API note: an empty `code` or `comm` is wire-null. Rust refuses `Some("")` so
+  `decode(encode(value))` preserves the `Option` value.
+- Then `n_ctx` × (u8 key, u16 len 1..128, text), with keys strictly ascending.
+- Then `n_attrs` × (u16 klen 1..64 name-grammar key, key, u16 vlen 0..256, value), with bytewise
+  keys strictly ascending.
+- Then zero pad under 8 B. Text is valid UTF-8 without U+0000-U+001F or U+007F. `issuer` renders
+  as `uid:<uid>`; it is derived and not stored.
+
+The closed event/1 code tables are:
+
+| kind code | name |
+|---:|---|
+| 1 | `begin` |
+| 2 | `end` |
+| 3 | `point` |
+
+| outcome code | name |
+|---:|---|
+| 0 | none (kind is not `end`) |
+| 1 | `ok` |
+| 2 | `fail` |
+| 3 | `error` |
+| 4 | `skipped` |
+| 5 | `cancelled` |
+| 6 | `timeout` |
+| 7 | `abandoned` |
+
+| context key | name |
+|---:|---|
+| 0 | `run` |
+| 1 | `lane` |
+| 2 | `candidate` |
+| 3 | `txn` |
+| 4 | `session` |
+
+The context names follow §4.10. These are event/1 codes: the `code()` bytes for kind and outcome
+in `crates/store/src/events.rs` are separate store codes and MUST NOT be used as event/1 codes.
+In particular, event/1 outcome 0 means none, while the store's outcome code 0 means `ok`.
+`inferred` MAY be set only when kind is `end`; setting it for `begin` or `point` is
+`event-unknown-code` (`inferred/kind`).
+
+The stored frame wrapper is judged before its body in this order: `truncated` if fewer than 24
+actual bytes; `unknown-frame-type`; `unknown-frame-flags`; `non-zero-reserved` for the header
+reserved field or non-zero `corr`; `oversized-frame`; `truncated` if declared and actual lengths
+differ (including trailing bytes); `section-length` if the actual frame length is not a multiple
+of 8; `section-reserved`; `section-length` if `n_sec` is not 1; `unsupported-required-section`;
+`unsupported-section-version`; `unknown-section-flags`; then `section-length` if the declared body
+length differs from the actual body length. Event frame `section-length` details use section kind 7.
+
+The event body decoder judges kinds in this order: `truncated` (context "event body");
+`section-length` (fields end past the section length, or padding is 8 B or more);
+`non-zero-reserved` (reserved bytes or padding); `event-unknown-code` (`kind`, `outcome`, context
+key, outcome/kind pairing, or inferred/kind pairing); `event-field-bound` (negative `t_mono_ns`,
+count, length, span/kind, or half-null peer); `event-text` (UTF-8, control character, or name
+grammar); `event-order` (unsorted or duplicate context or attribute keys). These four `event-*`
+kinds are decoder outcomes local to §3.10 and are never wire error codes (§10).
+The stored event fixture set lives in `fixtures/event/`: `event-minimal`, `event-full`,
+`event-point-ctx`, `event-unknown-code`, `event-overflow`, `event-unsorted-attrs`, and
+`event-control-text`.
+
 ## 4. Requests and replies
 
 4.1 **Error envelope**: `{"ok": false, "error": {"code": str, "message": str, "detail": object}}`;
 `detail` is always present (`{}` when empty). In JSON mode both envelopes also carry `"corr"`.
 
 4.2 **Common types.** `u64`/`i64`/`u32` = JSON integers in range; `name` = `^[a-z][a-z0-9_.-]{0,63}$`;
-`cursor` = opaque ASCII string ≤ 256 B issued by the server. For P5b-3 `series_batch` and `procs`,
-the server binds a cursor to `(boot_id, epoch, level, peer uid, verb, canonical args, source view,
-position)` and expires it 60 s after its first issuance. A next position has its own token. Replaying
-the same token with identical arguments, including page size, returns the same ordered page and
-`next` token; `procs.scan_age_ms` is recomputed at each REP. `limit` on `procs` and `max_blocks` on
-`series_batch` may change between requests using a token; this may change only the page boundary, not
-the ordered position from which that page starts. All other arguments are bound.
-Tokens may be reused on another connection only at the same level and peer uid. Closing a connection
-does not release its tokens. Expiry is fixed at first issuance and is not extended by replay. A source
-view eviction or expiry invalidates every token bound to that view. A source-view id is not reused while
-an active request or cursor can name it. The Server releases a source view only after its last active
-request and cursor reference is gone; the backend exposes one typed `release_view` operation for that
-lifecycle. A source view expires no later than 60 s after open and may be evicted sooner.
-
-The server keeps at most 256 cursor entries. Each entry accounts for at most 16,384 B of canonical
-binding and 512 B of fixed state, for at most 4,325,376 B (4.125 MiB) of cursor payload. The binding
-budget uses canonical internal binary form with decoded path bytes, not JSON-escaped text; it covers
-the maximum `Selection` (16 entities × (tag + length + 512 B path) = 8,240 B; 64 metrics × (length +
-64 B name) = 4,160 B), plus fixed query fields and a source-view position; the maximum is below
-16,384 B. The 256 entries cover the 96 simultaneously outstanding requests allowed
-by 24 observe/operator connections × 4, plus bounded replay positions; at capacity, new continuations
-are refused with `budget {"pool":"cursors"}`. This accounts for stored binding/state bytes; the
-fixed-capacity table's allocator and index overhead is a separate bounded implementation cost. This
-4.125 MiB is only cursor binding and fixed-state payload; it does not include source-view descriptors,
-active request plans, a candidate BLOCK, or its encoded bytes. Those have separate §5.3 bounds.
-
-Before a successful REP, the server determines whether the page has a continuation. If not, it needs
-no cursor slot and succeeds even when the table is full. If a continuation exists, it reserves a slot
-before REP. A successor position already issued for the same binding reuses its token; otherwise a
-full table returns the cursor-budget error before REP. Using a token does not consume it: the entry
-remains available for replay until its original expiry or source-view invalidation. If a response
-errors after REP but before returning its reserved successor, that unexposed reservation is released;
-the input token remains replayable unless its source view was invalidated. A bad, expired, evicted,
-cross-epoch, cross-level, cross-uid, or argument-mismatched token is `cursor-invalid` before a
-successful REP. If the bound source view becomes invalid after REP, END is `ok:false` with
-`cursor-invalid`; queued BLOCKs stay before END. Other cursor-bearing verbs must specify any
-additional binding before they are served.
+`cursor` = opaque string ≤ 256 B issued by the server, bound to `(boot_id, epoch, verb, args-hash)`.
 `agg-name` = `raw|last|delta|mean|min|max` (the §3.6 codes 0-5). String bounds are on the decoded
 UTF-8 length.
 **Selection**: `{"entities": [sel, ...] (1..16), "metrics": [metric-name, ...] (1..64)}`, `sel` is
-exactly one of `{"inc": u64}`, `{"path": str ≤ 512}`, `{"prefix": str ≤ 512}`, `{"all": true}`; an empty
-path or prefix is refused, and paths contain no character below 0x20 or 0x7F (as dictionary text,
-§3.7). `all` must have the JSON literal `true`. A repeated `sel` or metric name, compared after JSON
-decoding, is `bad-request`; the selector object, its one member and each element's JSON type use the
-schema paths named by design S1. **Canonical form** (the identity of "distinct selection", §5.1):
-`sel`s sorted by (variant `inc` < `path` < `prefix` < `all`, then value), metric names sorted bytewise;
-two selections are the same iff their canonical forms are equal (no resolution: `{"inc":5}` and the
-`path` of incarnation 5 are distinct). A selection resolving to more than `limits.max_rows` entities is
+exactly one of `{"inc": u64}`, `{"cgroup_id": {"dev": u64, "inode": u64}}`,
+`{"path": str ≤ 512}`, `{"prefix": str ≤ 512}`, `{"all": true}`. For `cgroup_id`, `dev` is the
+directory's `stat(2)` `st_dev`, not a mount id; both fields are non-zero. A selector that names a
+subject cgroup is data, never caller identity. Zero fields are `bad-request` at
+`selection.entities.cgroup_id.dev` or `.inode`; an unknown member is `bad-request` at
+`selection.entities.cgroup_id.<k>`. An empty path or prefix is refused, and paths contain no character
+below 0x20 or 0x7F (as dictionary text, §3.7). `all` must have the JSON literal `true`. A repeated
+`sel` or metric name, compared after JSON decoding, is `bad-request` at `selection.entities` or
+`selection.metrics`; the selector object, its one member and each element's JSON type use the schema
+paths named by design S1. At negotiated minor below 2, `cgroup_id` is `unsupported-feature`
+`{"feature":"cgroup_id"}` after schema validation (step 11); there is no hello feature probe.
+**Canonical form** (the identity of "distinct selection", §5.1): `sel`s sorted by (variant `inc` <
+`cgroup_id` < `path` < `prefix` < `all`; within `cgroup_id`, numeric `dev` then `inode`; otherwise by
+value), metric names sorted bytewise; two selections are the same iff their canonical forms are equal
+(no resolution: `{"inc":5}` and the `path` of incarnation 5 are distinct). A selection resolving to
+more than `limits.max_rows` entities is
 `budget` `{"pool":"rows"}`. Every object below is **strict**: a missing required key, an unknown key or
 a wrong type is `bad-request`. JSON text rules (both modes): UTF-8, no duplicate key at any depth,
 nesting depth ≤ 8 (the envelope object is depth 1; the bound holds for requests and for the client's
@@ -381,41 +401,38 @@ are excluded. Worst selection: 16 × (`{"prefix":` 10 + 512·3 + 2 + `}` 1 + `,`
 64 × (64 + 3) = 4,288 B, keys and punctuation < 100 B, so ≤ 29,200 B; the other `series_batch` args
 (two i64, u32s, 4 agg names, a cursor ≤ 256 B ASCII) and the envelope add < 600 B: every legal
 observe/operator request is < 30 KiB ≤ `max_request_bytes` = 32 KiB.
-**Request precedence** (P5b design R11, implemented by `classify` in `bins/probe/src/classify.rs`; the
+**Request precedence** (P5b design R11, implemented by `classify` in `crates/serve/src/classify.rs`; the
 first failing step answers, later steps are never inspected): (1) a frame that is not a REQ:
-`bad-frame`, `corr` 0, fatal (binary only); (2) binary `corr` 0 or already in use by a subscription or
-pending request: `bad-frame`, `corr` 0, fatal; (3) the envelope check of this section: `bad-request` on
+`bad-frame`, `corr` 0, fatal (binary only); (2) binary `corr` 0 or the `corr` of a live subscription
+(§2.3): `bad-frame`, `corr` 0, fatal; (3) the envelope check of this section: `bad-request` on
 the frame `corr` (JSON: the recovered `corr`, §8.1), `detail.key` as above; (4) binary before `hello`: a
 verb other than `hello` is `hello-required` on its own `corr`, `hello` with a `corr` other than 1 is
 `bad-frame` `corr` 0 (both fatal); (5) a verb not in the table or reserved (§4.13): `unknown-verb`; (6) a
 verb the level does not know: `forbidden`; (7) `hello` when already answered, either mode: `bad-request`
-`{"key":"verb"}`; (8) a BLK verb in JSON mode: `binary-required`; (9) a verb known but not served by this
-build: `unknown-verb`; (10) a BLK query (`current`, `snapshot_at`, `series_batch`, or `subscribe`)
-when `pending.len()` has reached `max_outstanding`: `too-many-requests`, non-fatal, `detail {}`;
-other verb shapes are never refused by this cap; (11) the argument schema: `bad-request` with the schema path (a `hello` with a JSON-mode
-`proto.major` other than 1 is `unsupported-version`, fatal); (12) execution. So duplicate keys inside
-the args of an unknown verb are never inspected, and `forbidden` and `binary-required` are judged from
-the full table (a verb the build does not serve yet still answers `forbidden` at a level that does not
-know it). A `corr` is free again once its final REP or END is queued. `unsupported-feature` follows
-(11). A `detail.key` echoes an unknown or duplicate key only if it is at most 64 bytes of
-`[A-Za-z0-9_.-]`, else the path stops at the parent, and the `message` is fixed text, never client text.
-**Integers** (the exact-integer rule of §8.3, enforced below the envelope): unsigned fields use 1..20
-digits `0-9`; signed fields use those digits with an optional leading `-`. Neither form permits a
-leading zero except `0`; `+`, `-0`, a negative unsigned value, fractions, and exponents are refused.
-The value must fit the field's own type (`proto.minor` is a `u16`: 65,536 is `bad-request`). A
-`snapshot_at` bucket start is calculated in checked `i128` arithmetic for the selected tier and must
-fit `i64`; if it does not, answer `bad-request` with `detail.key = "real_ns"` before reading bucket
-values or producing a Query BLOCK. A metadata-only tier resolution may run first to establish the
-selected tier and step; it must not read bucket values.
+`{"key":"verb"}`; (8) retired (JSON mode never reaches a level with BLK verbs, §1.3); (9) a verb known at the
+level but not served there by this build: `unknown-verb`; (10) `too-many-requests` (non-fatal, `detail {}`) for a
+one-block verb while the connection's Query pool is not empty, or a `series_batch` at the
+per-connection history cap (§5.1 "No request waits"); the one other `too-many-requests` is judged at
+step 12; (11) the argument schema: `bad-request` with the schema path (a `hello` with a JSON-mode
+`proto.major` other than 1 is `unsupported-version`, fatal); (12) execution, including the §5.1
+refusals judged after resolution (`budget {"pool":"query"}`; for `series_batch`, the first-block
+`too-many-requests`), all before the REP. So duplicate keys inside the args of an unknown verb are never inspected, and `forbidden` is
+judged from the full table (a verb the build does not serve yet still answers `forbidden` at a level
+that does not know it). A `corr` is free again once its final REP or END is queued.
+`unsupported-feature` follows (11). A `detail.key` echoes an unknown or duplicate key only if it is at
+most 64 bytes of `[A-Za-z0-9_.-]`, else the path stops at the parent, and the `message` is fixed text,
+never client text.
+**Integers** (the digits-only rule of §8.3, enforced
+below the envelope): only the digits `0-9`, at most 20 of them, no sign (so `-0` and a negative value
+for an unsigned field are refused; a signed field refuses `-0` too), no fraction, no exponent, and the
+value must fit the field's own type (`proto.minor` is a `u16`: 65,536 is `bad-request`).
 
-4.3 **Verbs by level** (✓ = served; JSON = REP only; BLK = REP + BLOCK* + END; JSON mode refuses
-BLK verbs with `binary-required`, §8.4):
+4.3 **Verbs by level** (✓ = served; JSON = REP only; BLK = REP + BLOCK* + END; JSON mode exists only
+at observer and control, which serve no BLK verb, §1.3):
 
-P5b-2d serves `current`, `subscribe` and `unsubscribe`; P5b-3 adds `snapshot_at`, `series_batch` and
-`procs`, all at observe and operator. The `hello.verbs` array at those levels lists exactly `hello`,
-`status`, `current`, `subscribe`, `unsubscribe`, `snapshot_at`, `series_batch`, `procs`; observer
-remains `hello`. In JSON mode `current`, `subscribe`, `snapshot_at` and `series_batch` answer
-`binary-required`; `unsubscribe` and `procs` are JSON verbs (§§4.7–4.11).
+P5b-2d serves `current`, `subscribe` and `unsubscribe` at observe and operator. M3 B6 also serves
+`events` at observe and operator. The `hello.verbs` array at those levels lists exactly `hello`,
+`status`, `current`, `subscribe`, `unsubscribe`, `events`; observer lists `hello`, `annotate`.
 
 | Verb | observe | operator | observer | control | Shape | Since |
 |---|---|---|---|---|---|---|
@@ -423,16 +440,18 @@ remains `hello`. In JSON mode `current`, `subscribe`, `snapshot_at` and `series_
 | status | ✓ | ✓ | | ✓ (relayed) | JSON | M2 |
 | current | ✓ | ✓ | | | BLK | M2 |
 | subscribe / unsubscribe | ✓ | ✓ | | | BLK / JSON | M2 |
-| snapshot_at | ✓ | ✓ | | | BLK | M2 |
-| series_batch | ✓ | ✓ | | | BLK | M2 |
-| events, spans | ✓ | ✓ | | ✓ (relayed, `session.spans`) | JSON | M3 |
-| procs | ✓ (no cmdline) | ✓ (+cmdline) | | | JSON | M2 |
-| annotate | | | ✓ (peer-bound) | ✓ (any ctx) | JSON | M3 |
-| export | | ✓ | | | BLK | M6 reserved |
-| resource-limits, window-open, window-close | | | ✓ | | JSON | M5 reserved |
-| version, host, session.start/stop/status/watch/list/spans, gc, reload | | | | ✓ | JSON (`watch`: REP + EVT* + END) | M6 reserved |
+| snapshot_at | reserved for M2 | reserved for M2 | | | BLK | M2 |
+| series_batch | reserved for M4 | reserved for M4 | | | BLK | M2 |
+| events | ✓ | ✓ | | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
+| spans | ✓ | ✓ | | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
+| procs | reserved for M5 (no cmdline) | reserved for M5 (+cmdline) | | | JSON | M2 |
+| annotate | | | ✓ | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
+| export | reserved for M6 | reserved for M6 | | | BLK | M6 reserved |
+| resource-limits, window-open, window-close | | | reserved for M5 | | JSON | M5 reserved |
+| version, host, session.start/stop/status/watch/list/spans, gc, reload | | | | reserved for M6 | JSON (`watch`: REP + EVT* + END) | M6 reserved |
 
-A known verb at the wrong level is `forbidden`; an unknown verb is `unknown-verb`.
+A known verb at the wrong level is `forbidden`; an unknown verb is `unknown-verb`. Observe and
+operator serve `events` and `spans`; observer keeps `hello, annotate`.
 
 4.4 **hello** — args `{"client": str ≤ 64, "proto": {"major": 1, "minor": u16}}` (binary: `proto` MUST
 equal the client's own prefix, major 1 and its highest minor C, not the negotiated N, else `bad-request`
@@ -441,8 +460,10 @@ with `detail.key` `proto.major` or `proto.minor`; JSON: a `proto.major` other th
 C). The result carries `proto.minor` N = min(C, the server's minor), in both modes; a second `hello` on a
 connection, either mode, is `bad-request` `{"key":"verb"}` (JSON mode accepts `hello` only as the first
 line). `client` is 0 to 64 decoded bytes without a control character (below 0x20 or 0x7F) and without a
-lone surrogate; it is a free label, never an identity, and a request key naming a uid, pid or cgroup is
-`bad-request`. Result:
+lone surrogate; it is a free label, never an identity. A top-level args key naming the caller's
+identity (`uid`, `gid`, `pid`, `cgroup`, `peer`) is `bad-request` in every verb, and `annotate`
+refuses those names, plus `comm` and `issuer`, as `attrs` keys (§4.12). A selector or an attrs value
+that names a *subject* cgroup is data, never identity. Result:
 `{"proto": {"major": 1, "minor": N}, "level": "observe|operator|observer|control", "server": str,
 "boot_id": "<uuid text>", "epoch": u64, "features": [str], "verbs": [str], "quality_codes":
 [{"code": u8, "name": str}], "limits": {"max_frame_bytes": u32, "max_request_bytes": u32,
@@ -451,7 +472,7 @@ lone surrogate; it is a free label, never an identity, and a request key naming 
 "client_queue_bytes": u32, "query_queue_bytes": u32, "control_queue_bytes": u32, "max_reply_bytes":
 u32, "max_block_bytes": u32, "max_rows": u32, "max_block_buckets": u32,
 "max_page_blocks": u32, "min_interval_ms": u32, "tick_ms": u32}}`, exactly these keys; values as
-§5.1, plus defaults `max_rows` 4,096, `max_block_buckets` 4,096, `max_page_blocks` 64,
+§5.1, plus defaults `max_rows` 1,024 (D-W52), `max_block_buckets` 4,096, `max_page_blocks` 64,
 `min_interval_ms` 1,000, `tick_ms` 1,000 (levels that serve no block verb report the block keys as
 0: `max_subscriptions`, `client_queue_bytes`, `query_queue_bytes`, `max_block_bytes`, `max_rows`,
 `max_block_buckets`, `max_page_blocks`, `min_interval_ms` and `tick_ms`; `verbs` lists the verbs served
@@ -467,14 +488,14 @@ bytes is not counted, but it holds its §5.1 connection-cap slot until the serve
 `queues.dropped_blocks` is the send hub's counted drop total since the server started (coalesces,
 sheds, dropped incoming Live ticks and the unpinned Live tick removed by an END); the backend's
 `StatusInfo::dropped_blocks` is ignored.
+`tick.last_mono_ns` is absolute `CLOCK_MONOTONIC`, so a local client can compare it with its own
+clock; a tick is stalled when `now − tick.last_mono_ns > 2 × tick_ms` or its `seq` is not advancing.
 
 4.6 **current** — args `{"selection": Selection}`. REP result `{"stream": {"tick_ms": u32}}`, one
 live-shaped BLOCK (dictionary-bearing, latest tick; a Query entry, §5.3, so never dropped), END
-`reason: "complete"`. Before the REP the server stops backend resolution at `max_rows + 1` rows and
-judges the dictionary-bearing frame's size before encoding. If the Query pool backpressures the
-block, its REP is already queued and the request waits without holding the block bytes; when room
-appears it re-resolves the latest tick at queue time. A failed wait ends with `END ok:false` after
-that REP.
+`reason: "complete"`, all queued in the turn that reads the request. Before the REP the server stops
+backend resolution at `max_rows + 1` rows, judges the dictionary-bearing frame's size before encoding
+and applies the §5.1 one-block refusals; a `current` never fails after its REP.
 
 4.7 **subscribe** — args `{"selection": Selection, "interval_ms": u32}`. The interval is accepted
 without rounding only when `tick_ms > 0`, it is a multiple of `tick_ms`, it is at least
@@ -485,7 +506,7 @@ per interval with this corr (Live entries, §5.3: a lagging client gets the newe
 last pushed (also when its interval skipped the tick that changed the generation) and the first after
 a dropped or replaced dictionary-bearing block are dictionary-bearing (§5.3 form rule, §6.2). The REP
 precedes all data; the first BLOCK comes from the next due sampler tick, never from `subscribe`. The caps of §5.1 apply in this
-order: `max_subscriptions` per connection, 4 distinct selections per peer uid, 8 per probe; each is
+order: `max_subscriptions` per connection, 8 distinct selections per peer uid, 8 per probe; each is
 `budget` with its `pool`. A subscription whose canonical selection is already live joins that
 selection stream without creating one: a uid that already uses the selection joins with no selection
 cap check; a uid that does not use it yet is checked against that uid's cap but not the probe cap.
@@ -495,331 +516,220 @@ levels.
 `reason: "unsubscribed"` on the subscription's corr. Unknown `sub`: `not-found`.
 
 The unsubscribe race follows the queue rules: an unpinned queued tick removed by `end_stream` is
-counted in END `dropped`; a pinned tick is written before the END and counted in `blocks`.
-Clean EOF in `Ready` enters Draining: every subscription ends with `client-eof` after the same
-per-stream counts, outstanding `current` requests finish, and the connection closes silently only
-when both `pending` and the queue are empty.
+counted in END `dropped`; a pinned tick is written before the END and counted in `blocks`. Clean EOF:
+§1.5, §5.4 `Draining`.
+
+**Live-block contents.** A live block has one row per published cgroup incarnation, labelled by the
+cgroup's path relative to the configured root (`/` for the root and `/a.slice/b.scope` below it);
+`path` and `prefix` match that label bytewise (exact or byte prefix), `inc` matches the incarnation,
+`cgroup_id` matches the row whose published incarnation has that `(dev, inode)` key, and `all` matches
+every row. An unpublished key (outside the root, retired or with the wrong `dev`) matches nothing and
+returns zero rows successfully. The selector is resolved from the turn's published tick; clients do not
+send a path for it. It contains only metrics registered in the model table, with that table's
+facts; host readings from `/proc` and daemon `probe.*` metrics appear only on the root row and are
+`absent` on every other row, while cgroup columns are dense and carry a quality code on every row
+(a missing or failed reading has a non-measured placeholder, never a measured zero).
+`probe.cgroups_skipped` counts cgroups and directory listings the walk left out in that tick
+(a refused listing counts once).
+Derived metrics are not produced. A selection resolving to no rows is successful with zero rows; only the seq-0
+"no tick yet" state is `unavailable`, and an unregistered requested metric yields no column.
+`limit.cpu.max.quota` and `limit.cpu.max.period` are Gauge metrics in microseconds, cgroup scope,
+`cgroupfs` source, with the Gauge-derived aggregation mask. For a readable `Q P` line, quota `Q` and
+period `P` are measured. For a readable `max P` line, quota is `unsupported` and period `P` is measured.
+If `cpu.max` is absent, quota is also `unsupported`, while period keeps the file's own quality
+(`absent` when the file is missing). Thus `unsupported` quota does not by itself say that `cpu.max`
+exists. An unreadable or unparseable line marks both readings `unreadable`; no case publishes a
+measured zero. The effective CPU cap also depends on ancestor cgroups.
+
+The `(dev, inode)` pair selects a cgroup from the tick being served. It is not a durable record key,
+and hostobs does not guarantee that a key never names a later cgroup, including after a reboot or on
+another host. A record that needs stable identity keeps the reply's `inc` together with `boot_id` and
+`epoch` and compares those fields.
+
+Note (non-normative) — the root row's `cpu.usage_usec` is tick-accounted and is not comparable
+with its children's. The kernel computes the root cgroup's `cpu.stat` from tick-sampled `kcpustat`
+(user+nice+system+irq+softirq+steal), while non-root cgroups use precise scheduler runtime, so on
+one 60-tick run the root rose 24.22 s while its top-level children rose 29.11 s in total, and every
+root value was a multiple of 4000 µs at `HZ=250`. Both readings are correct for their own cgroup.
+A consumer must not derive a child's share of the root's CPU: such ratios can exceed 100 %. Nothing
+above is normative — the wire contract says nothing about how a client uses two counters together,
+and this note adds no field, no value and no rule to it.
 
 4.8 **snapshot_at** — args `{"selection": Selection, "real_ns": i64, "tier": "auto|hot|warm|cold",
-"provenance": bool}`. The bucket is `floor(real_ns / step_ns) × step_ns`, using Euclidean floor and
-checked signed arithmetic; `step_ns = step_ms × 1,000,000`. A tier's retained window is the half-open
-range from its oldest retained bucket boundary through the end of its newest committed bucket; a
-bucket is in that window only when its entire half-open interval is contained in it. `auto` chooses the
-finest eligible tier (smallest `step_ms`; ties: `hot`, `warm`, `cold`) whose retained window contains
-the bucket. An explicit tier uses only that tier. It does not fall back to another tier to hide a gap.
-The Server's immutable standard-tier catalog is captured from the authoritative `StatusInfo.tiers`
-configuration at construction; it is not a second literal table. The Server rejects an unconfigured
-explicit tier and checks every returned tier/step against this catalog. The source resolves retention
-and `auto` eligibility from its committed tier windows; P5b tests verify the typed request and returned
-metadata, while P5c tests prove those source choices. For an explicit configured tier, a bucket floor
-that does not fit `i64` is `bad-request` `{"key":"real_ns"}` before subject resolution or retention
-lookup, so it takes precedence over an unknown subject and `not-found`. For `auto`, overflow in an ineligible candidate tier does not mask another
-eligible tier; if no tier is eligible, the result is `not-found`. No tier window contains the bucket:
-REP `not-found`, no BLOCK. The selected tier window contains the bucket but has no committed bucket
-there: REP `data-gap`, no BLOCK. A committed bucket with no selected entities returns a zero-row
-BLOCK. REP result `{"resolved":{"tier":str,"bucket_real_ns":i64,"step_ms":u32,"covered_ms":u32},
-"provenance":[object] (0..64; each ≤ 4,096 encoded B) | null}`; `provenance` is `null` when not
-requested. Metadata-only `snapshot_open` returns the complete resolved subjects as strictly increasing
-`(inc, label_len)` facts
-(`label_len` is UTF-8 bytes, at most 256) and exactly one `QueryColumnMeta` for each requested metric in
-canonical order. Missing, extra or repeated requested metrics, duplicate or out-of-order subject IDs, or
-`label_len > 256` make the source view invalid; Server returns `internal` before `snapshot_read` or
-success REP. It returns no bucket values or provenance objects. The view pins the
-exact source label bytes until it is released; `snapshot_read` returns those same bytes. The Server derives
-the exact dictionary-bearing frame length from IDs, label lengths, columns and resolved row count, using
-the same checked length helper as the encoder; a
-minimum legal frame larger than configured `max_block_bytes` is `budget {"pool":"block"}` before any
-value read or REP. The Server calls `query_room(c, exact_frame_bytes)` before `snapshot_read`; if there
-is no room it retains only the typed view and bounded request metadata and queues no success REP. Once
-room is available, it reads and validates the one bounded snapshot candidate and all requested
-provenance, then queues the success REP followed by the BLOCK. Preflight and push occur in one
-single-threaded server turn with no intervening Query-pool mutation; a `Backpressure` after a valid
-exact preflight is an invariant failure and ends the request with `internal`. The BLOCK is live-shaped (rows + columns,
-`t_off_us = 0`, header `real_ns = bucket_real_ns`);
-END `complete`. `covered_ms` follows §3.6. When `provenance=true`, emit one object per selected
-`(inc, metric)` cell, including missing cells, sorted by ascending `inc` then canonical metric name.
-Before admission or value reads, Server computes `subjects.len() × columns.len()` with checked arithmetic;
-this is the exact provenance-cell count because §4.8 requires one object for every selected `(inc,metric)`.
-The backend does not return a duplicate count. Product overflow is `internal` before REP; a product over
-64 is `budget` `{"pool":"provenance"}` before reading cell values and before REP. Server then requires exactly
-one provenance object for every represented `(inc, metric)` cell, with no duplicate or foreign cell. The candidate's entity ids and label byte
-lengths, metric facts, value types, row count and selected columns must agree with the independently
-returned snapshot metadata. Exact label contents remain stable because the backend pins those bytes for
-the view lifetime; P5c bounds and proves that source ownership. The row count equals the resolved
-subject count, with exactly one row for each
-resolved subject in ascending `inc` order; no subject may be missing, repeated or foreign. Provenance
-objects are read with the snapshot candidate only after Query room. If
-the backend has no provenance capability, return `unsupported-feature`
-`{"feature":"provenance"}` before REP.
-
-A query stream's first BLOCK carries one canonical dictionary generation for that request. For
-`snapshot_at`, use the `TickData` dictionary returned with the snapshot candidate and validate entity
-incarnations/label byte lengths and metric facts against the independently resolved metadata in canonical
-order. Build the dictionary only after Query room admits the candidate; metadata contains label lengths,
-not label contents, so the pinned source view guarantees exact label-byte stability. For `series_batch`,
-Server builds the dictionary from the immutable view metadata: resolved subject incarnations ascending,
-with empty entity labels, followed by selected metric entries in canonical bytewise name order whose
-aggregation masks permit at least one requested aggregation. The source supplies exactly one canonical
-`QueryColumnMeta` for every requested metric, including metrics that permit none of the requested
-aggregations. Server validates that exact set and derives `omitted` from the masks; the source does not
-return a second omitted list. Metrics that permit none are excluded from the dictionary. Metric facts
-and value types come from `QueryColumnMeta`; entity labels are deliberately empty for series. The
-dictionary has no unrelated entries, and its indices remain fixed for every bare BLOCK in that query
-stream. Its exact encoded form is part of the block-size
-calculation. The exact provenance schema is:
-
-```text
-provenance object (exact keys):
-  inc: u64
-  metric: name
-  quality: u8, one of the §3.9 codes 0..7
-  source: cgroupfs|procfs|sysfs|probe|derived
-  source_ref: null | 1..96 ASCII bytes matching [A-Za-z0-9_.:-]
-  observed_mono_ns: u64 | null
-  interval_mono_ns: null | {start: u64, end: u64}, with start < end
-  raw_inputs: null | [] | array of 1..4 raw-input objects
-  constraints: null | [] | array of 1..4 constraint objects
-  age_ms: u32 | null
-  missing_reason: quality-name | null
-
-raw-input object (exact keys):
-  metric: name
-  type: u64|i64|f64
-  value: a JSON number of exactly that type, or null when the raw input is absent or cannot be
-         represented; f64 must be finite
-  quality: u8, one of the §3.9 codes 0..7
-  source: cgroupfs|procfs|sysfs|probe|derived
-  unit: none|usec|msec|nsec|bytes|count|ratio|volts|celsius (listed order is code 0..8)
-  source_ref: null | 1..96 ASCII bytes matching [A-Za-z0-9_.:-]
-  observed_mono_ns: u64 | null
-  interval_mono_ns: null | {start: u64, end: u64}, with start < end
-
-constraint object (exact keys):
-  name: name
-  type: u64|i64|f64|string
-  value: a JSON value of exactly that type; f64 must be finite; string is 1..64 ASCII bytes
-         matching [A-Za-z0-9_,:/-]
-  unit: none|usec|msec|nsec|bytes|count|ratio|volts|celsius | null
-  source_ref: null | 1..96 ASCII bytes matching [A-Za-z0-9_.:-]
-  observed_mono_ns: u64 | null
-```
-
-`source_ref` is a stable, non-secret symbolic key and cannot contain `/`, `\\`, or a host path. For a
-raw input, `quality = ok` requires a non-null value. A non-`ok` raw input carries its parsed,
-representable value when one exists (for example a stale or reset counter); it uses `null` when the
-source is absent, unreadable, unsupported, malformed, negative for an unsigned type, or overflowing.
-The expected `type` remains present in either case. `age_ms` is the monotonic age of
-`observed_mono_ns` at REP construction, floored to milliseconds and
-saturated at `u32::MAX`; it is `null` when there is no observation. A timestamp later than the injected
-current monotonic time is `internal`. `missing_reason` is the §3.9 name for `quality` when quality is
-not `ok`, otherwise `null`. For `raw_inputs` and `constraints`, `null` means the source has no record,
-`[]` means it knows none were needed, and a non-empty array contains the complete recorded facts up to
-four; the server never truncates these arrays or invents entries. A single object has a defensive
-4,096-byte encoded cap. Applying every legal field maximum simultaneously (four raw inputs, four
-constraints, 64-byte names/values, 96-byte references, 20-byte integer text, 24-byte finite-f64 text
-and the 16-byte `unknown-topology` reason) produces at most 3,404 encoded bytes, so that defensive
-single-object cap cannot be the independent cause of a budget error. The reachable provenance budget
-is the 64-cell cap: at most 64 objects contribute at most 262,144 B, below the 448 KiB
-`max_reply_bytes` with over 190 KiB left for the envelope and punctuation. A malformed or
-unrepresentable field is `internal`; the Server never truncates a valid provenance object.
+"provenance": bool}`. REP result `{"resolved": {"tier": str, "bucket_real_ns": i64, "step_ms": u32,
+"covered_ms": u32}, "provenance": [object] (≤ 64 objects, each ≤ 1 KiB encoded) | null}`; one live-shaped BLOCK (rows + columns,
+`t_off_us = 0`, header `real_ns = bucket_real_ns`); END `complete`; the one-block refusals of §5.1
+apply. Outside retention: `not-found`.
 
 4.9 **series_batch** — args `{"selection": Selection, "from_real_ns": i64, "to_real_ns": i64,
 "step_ms": u32 (0 = coarsest tier covering the range), "aggs": [agg-name] (1..4), "cursor": str|null,
-"max_blocks": u32 (1..max_page_blocks)}`; require `from_real_ns < to_real_ns` (else `bad-request`,
-key `to_real_ns`); a repeated agg is `bad-request`. Before any query-view call, the Server validates a nonzero `step_ms`
-against its immutable standard-tier catalog captured from `StatusInfo.tiers`; a step that matches no
-configured standard tier is `bad-request`, key `step_ms`. The range is half-open and endpoint comparisons
-use checked wide arithmetic. A nonempty tier's retained window is
-`[oldest_retained_bucket_start, end_of_newest_committed_bucket)`; an empty tier has no retained window.
-For an explicit nonzero step shared by multiple tiers, first keep only tiers whose retained window
-contains the full requested range, then choose `hot`, `warm`, `cold`; for zero, choose the largest
-(coarsest) eligible step, breaking ties `hot`, `warm`, `cold`. A step that matches configured tiers
-but has no tier covering the full range is `not-found`. Gaps inside a covering window do not make it
-ineligible. Tiers are never spliced. Interior committed-bucket gaps are skipped and never filled from
-another tier. Requires negotiated minor ≥ 1 (kind 6); at minor 0 it is refused
-`unsupported-feature` `{"feature":"subject"}`. REP result
-`{"tier":str,"step_ms":u32,"omitted":[metric-name]}`; then history BLOCKs (Query entries); END reason
-`complete` or `page` with `next`. **Packing (deterministic):**
+"max_blocks": u32 (1..max_page_blocks)}`; a repeated agg is `bad-request`. Requires negotiated minor
+≥ 1 (kind 6); at minor 0 it is refused `unsupported-feature` `{"feature":"subject"}`. REP result
+`{"tier": str, "step_ms": u32, "omitted": [metric-name]}`; then history BLOCKs (Query entries); END
+reason `complete` or `page` with `next`. **Packing (deterministic):**
 1. Subjects = the selection's resolved incarnations, ascending `inc`. For each subject, for each agg in
    request order: the columns are the selection's metrics, in canonical (bytewise) order, whose mask
-   permits that agg; if none, no block. `omitted` contains exactly selected metrics whose aggregation
-   mask permits none of the requested aggs; Server derives this list from the requested aggs and the
-   complete canonical `QueryColumnMeta` set, rather than accepting a second source-provided list. A metric
-   with no data in the range is not thereby omitted.
+   permits that agg; if none, no block. Metrics that no requested agg permits are listed in `omitted`.
 2. Buckets: step boundaries `b` with `from_real_ns ≤ b < to_real_ns` (`b` a multiple of `step_ms`
    since the Unix epoch) for which the tier holds data of that subject; buckets without data are
-   omitted, including every bucket in an otherwise retained empty range. A range with no blocks still
-   returns REP then END `complete` with `blocks:0`. A (subject, agg) whose buckets exceed
+   absent (a gap is visible in `bucket_real_ns`). A (subject, agg) whose buckets exceed
    `max_block_buckets`, or whose block would exceed `max_block_bytes`, is split into consecutive blocks
-   in time order, each the largest prefix that fits both. Each request preflights its first BLOCK in
-   dictionary-bearing form; if that one-bucket BLOCK cannot fit `max_block_bytes`, return
-   `budget {"pool":"block"}` before that request's success REP or value read. Thus a page can return
-   `next` for a bare-form continuation that its later request must refuse when the continuation's
-   dictionary-bearing first BLOCK does not fit. The Server
-   owns this partition. The immutable
-   source view exposes the complete resolved subject list (at most `max_rows`), exactly one canonical
-   `QueryColumnMeta` per requested metric, and ordered metadata-only groups
-   `(subject, agg, first_position, bucket_count)`;
-   exceeding `max_rows` is `budget {"pool":"rows"}` before REP. The Server uses the shared checked
-   history-frame size calculation used by the encoder to find the exact largest prefix without
-   reading values or duplicating wire-size arithmetic. The first BLOCK of each
-   request includes its dictionary; subsequent BLOCKs use the same query stream's bare form. Each
-   planned size includes the form that will actually be queued.
+   in time order, each the largest prefix that fits both.
 3. Block order = subject, then agg, then time. `max_blocks` counts BLOCK frames of this page; when it
-   is reached and blocks remain, END is `page` with `next` naming the next (subject, agg, bucket).
-   Each `covered_ms` in the block's TIME section uses the same interval-union rule as `snapshot_at`.
+   is reached, or the next block does not fit the Query pools (§5.1), and blocks remain, END is `page`
+   with `next` naming the next (subject, agg, bucket). A page carries at least one block.
 4. History header: `boot_id`/`epoch` of the serving probe, `seq = 0`, `mono_start_ns = mono_end_ns =
    boot_ns = 0`, `real_ns` = first `bucket_real_ns` of the block, `dict_gen` of the query stream,
    `n_rows` = buckets, `dropped = 0`.
-A query view freezes the resolved subjects, selected metric facts, tier and data at its committed
-watermark when the first request is accepted; a watermark alone is not sufficient. Values, quality,
-coverage, samples, group ordinals, subjects, columns and dictionary facts must remain byte-stable for
-the view lifetime despite later writes to the same bucket. P5c must provide an immutable/versioned read
-index or equivalent bounded source view and prove that property. A continuation refers to the same
-view and the next `(subject, agg, bucket_real_ns)` position. The source records an eviction generation
-for the selected tier when the view opens; any later eviction in that tier invalidates the view, even
-if it was outside this range. This can invalidate a cursor early; 60 seconds is a maximum lifetime,
-not a promise. A client continues with `cursor = next`; its token binds every argument except `cursor`
-and `max_blocks`. At a fixed cursor starting position, replay with the same `max_blocks` returns the same ordered blocks
-and `next`; changing `max_blocks` changes only the page boundary among the same plans from that position.
-Each continuation starts a new query stream and plans its first BLOCK in dictionary-bearing form, so that
-block may be smaller than the bare-form plan that would have followed in the prior request. Each request's
-first BLOCK carries its dictionary. A valid retained range with no bucket
-start/data in `[from_real_ns,to_real_ns)` returns REP then END `complete`, `blocks:0`.
+A client continues with the same args and `cursor = next`; the cursor is bound to every arg except
+`cursor` and `max_blocks` (a continuation may change its page size); a cursor from another epoch or
+other args is `cursor-invalid`.
 
-Before REP, the Server uses metadata-only group counts to plan at most `max_blocks + 1` block
-boundaries (at most 65, because `max_page_blocks` is 64). It retains no more than 64 fixed-size
-`BlockPlan` records; no bucket values or encoded bytes are read or retained. A continuation is the first
-bucket position of the extra plan. If it exists, its cursor slot is reserved before REP. If it does not,
-no slot is needed even when the cursor table is full. While Query room is unavailable, the request
-retains only its view id, canonical args, bounded block plan, and any reserved cursor token. After room
-appears it reads, encodes and queues one planned block at a time. The immutable view's ordered groups
-omit gaps; the Server validates each returned block against its plan, and P5c proves the source
-enumerates all committed in-range buckets without omission or duplication. Missing buckets are never
-filled by later writes.
+4.10 **events / spans**
 
-4.10 **events / spans** — args `{"from_real_ns": i64, "to_real_ns": i64, "names": [name] (0..16, empty =
-all), "ctx": {"run"|"lane"|"candidate"|"txn"|"session": str ≤ 128} (spans only, 0..5 keys), "limit":
-u32 (1..1000), "cursor": str|null}`. Result `{"events"|"spans": [object], "next": cursor|null,
-"displaced": u64}`; item keys are plan §C.4 (`kind, name, key, ctx, outcome, code, attrs, t_mono_ns,
-real_ns, issuer, inferred`). A page holds at most `limit` items and ends earlier, with `next`, before
+**`events` (M3 B6).** All five args are required: `from_real_ns` and `to_real_ns` are i64;
+`names` is an array of 0..16 §C.4 names (empty means all names); `limit` is u32 in 1..=1000;
+`cursor` is null or a string of at most 256 bytes with no control characters. A repeated name is
+`bad-request` at `names`; `from_real_ns > to_real_ns` is `bad-request` at `to_real_ns`, while equal
+bounds produce an empty page. `ctx` is not an `events` arg and is `bad-request` at `ctx`.
+
+The result is `{"events":[item...], "next":cursor|null, "displaced":u64,
+"oldest_real_ns":i64|null, "started_real_ns":i64}`. Every item has exactly these thirteen keys:
+`kind`, `name`, `key`, `ctx`, `outcome`, `code`, `attrs`, `t_mono_ns`, `real_ns`, `issuer`, `peer`,
+`span`, `inferred`. Empty context and attributes are `{}`; absent outcome, code, span, peer pid,
+peer comm and peer cgroup are `null`. `peer` has exactly `pid`, `comm` and `cgroup`; a non-null
+cgroup is `{"dev":u64,"inode":u64}`. Context keys are `run`, `lane`, `candidate`, `txn` and
+`session`. `issuer` is the stored `uid:<n>` text. Items are ordered by `(t_mono_ns, ordinal)`;
+`ordinal` is the ring's accepted-event ordinal and is used for paging, not a deque index.
+
+The process-local RAM ring is the only source; serving `events` reads no segment. A page set covers
+`[from_real_ns, to_real_ns)` completely iff `from_real_ns >= started_real_ns` and
+(`displaced == 0` or, on the first page, `from_real_ns > oldest_real_ns`). A reader that sees a gap
+restarts its read. A window with `from_real_ns < started_real_ns` is incomplete even when the ring
+has not displaced an event.
+
+The opaque cursor is `v1:<epoch>:<digest>:<ordinal>` and is at most 256 bytes. Epoch is the current
+`identity().epoch`; the digest binds the verb and canonical encoding of `from_real_ns`,
+`to_real_ns` and `names`, excluding `limit` (a continuation may change page size). The ordinal names the first item
+not returned. A malformed cursor, another epoch or another bound/filter is `cursor-invalid`; a
+continuation whose ordinal was displaced is also `cursor-invalid`. `next` is null at the window's
+upper bound or ring end. A page holds at most `limit` items and ends earlier, with `next`, before
 the item that would push the REP over `max_reply_bytes` (§5.1 reply sizes).
 
-4.11 **procs** — args `{"subject":{"inc":u64},"descendants":bool,"fields":[str],"limit":u32
-(1..256),"cursor":str|null}`; `fields` is a duplicate-free subset of {`comm`,`ppid`,`state`,
-`cpu_usec`,`rss_bytes`,`io_rbytes`,`io_wbytes`,`threads`,`cmdline`}; `cmdline` below operator level is
-`forbidden`. An empty `fields` list is valid and returns only `pid`, `start_ticks`, and `inc`. A missing
-subject incarnation is `not-found`; a registered subject with no matching processes returns an empty
-page. `descendants=false` includes only processes directly in `subject.inc`; `descendants=true`
-includes it and every registered descendant incarnation reachable through parent-incarnation links in
-the pinned scan, never by path prefixes. Result
-`{"procs":[{"pid":u32,"start_ticks":u64,"inc":u64,<field>:value|null}],"coverage":
-{"scanned":u32,"total":u32,"scan_age_ms":u32,"complete":bool},"next":cursor|null}`.
-`coverage.complete` describes the pinned scan's coverage, not whether this response has another page.
-`comm` and `cmdline` are strings; `comm` is at most the first 15 raw bytes of stat's command field,
-decoded lossily, and therefore at most 45 UTF-8 bytes; `ppid` is `u32`; `state` is a one-byte ASCII
-string; `cpu_usec`, `rss_bytes`, `io_rbytes`, `io_wbytes`, and `threads` are `u64`. Every requested
-field may be `null`. The Server rejects an injected `comm` longer than 45 UTF-8 bytes before REP.
-For the metadata-only `ProcScanView`, Server requires `row_count <= max_rows`, `scanned <= total`, and
-`published_mono_ns <= now_ns`; a violation is `internal` before `procs_read` or success REP.
+**`spans` (M3 B7).** All six args are required: `from_real_ns` and `to_real_ns` are i64;
+`names` is an array of 0..16 §C.4 names (empty means every name); `ctx` is an object with 0..5
+members from `run`, `lane`, `candidate`, `txn`, `session`, each value 1..128 decoded bytes with
+no control character (empty matches every span); `limit` is u32 in 1..=1000; `cursor` is null or
+a string of at most 256 bytes with no control character. Repeated or invalid names are
+`bad-request` at `names`; `ctx` keys or values are refused at `ctx.<key>`; `from_real_ns >
+to_real_ns` is `bad-request` at `to_real_ns`, while equal bounds produce an empty page.
 
-The production source view is one immutable process scan. Rows require identity
-`(boot_id,pid,start_ticks)` and verified membership in the scan; `pid` alone is never identity. `inc` is
-the cgroup incarnation containing that process. Rows are sorted by `(pid,start_ticks)`. The production
-source owns PID listing and inspection, membership verification, descendant closure through
-parent-incarnation links, and cmdline privacy. P5b's injected `procs_open` returns an already filtered
-immutable view; its serving tests prove request forwarding, row transfer, bounds, paging and refusal,
-not membership or descendant traversal. P5c/HOB-62 proves those production-source behaviors. A
-`cursor:null` request first selects the newest published scan; if none is available or the newest scan
-has expired, return `budget {"pool":"procs"}` before subject resolution or REP rather than fabricate a
-known-empty page. With a usable scan, an unregistered subject incarnation is `not-found`; a registered
-subject with no matching processes returns an empty page. A continuation uses its pinned scan until the
-token expires or the source evicts it. A newer scan cannot
-change an in-progress page. Scans are weakly consistent while acquired: listing and per-process
-inspection are not an atomic host snapshot, and a process created after listing may be absent. Once
-published, membership, identity, optional field values and coverage facts are immutable for that scan.
-Each `procs_open` creates a distinct immutable filtered projection identified by a `ProcProjectionId`
-and pinned to its published `ProcScanId`; concurrent filters over one scan have distinct projection
-IDs. The cursor binds boot, epoch, level, peer uid, verb, canonical `subject`, `descendants`, the sorted
-`fields` set, scan id and projection id, and the first row after the last
-emitted `(pid,start_ticks)`; `limit` may change. For the same token and same `limit`, replay returns the
-same rows, coverage counts, and `next`; `scan_age_ms` is recomputed at REP construction. Changing
-`limit` changes only the page boundary. Pages neither repeat nor skip a row relative to their bound
-position.
+The server derives spans from this same process-local event ring. A `begin` opens a span and an
+`end` closes it only when both carry the same stored `span` id. A `point` and an orphan `end` are
+not spans. A begin without an end is an open span. The begin must lie in `[from_real_ns,
+to_real_ns)` for the span to be listed, and every supplied `ctx` member must equal the begin's
+value. `duration_ns` is checked `end.real_ns - begin.real_ns`; an open span has null `end` and null
+duration, and a negative difference yields null duration.
 
-Process field sources and conversions are fixed: `start_ticks` is `/proc/<pid>/stat` field 22;
-`comm` is the stat command field, at most its first 15 raw bytes and decoded lossily as UTF-8; `ppid`
-is stat field 4; `state` is its one ASCII state byte; `threads` is stat field 20; `cpu_usec` is
-checked `floor((utime + stime) × 1,000,000 / CLK_TCK)` from stat fields 14 and 15 and a read, nonzero
-`CLK_TCK`; `rss_bytes` is checked stat field 24 times a read page-size fact; `io_rbytes` and
-`io_wbytes` are `/proc/<pid>/io` `read_bytes` and `write_bytes`. Never invent clock ticks or page size.
-Missing, unsupported, unreadable, malformed, negative where the wire type is unsigned, or overflowing
-fields are JSON `null`, never zero. Optional field values, including redacted/truncated `cmdline`, are
-captured in the immutable scan before publication; they are never read on demand while serving or
-replaying a page. A failed optional field read does not make scan coverage incomplete; a vanished
-candidate, changed start time, or failed membership check does. P5c gives potentially blocking cmdline
-reads a bounded worker policy so one process cannot stall scan publication without bound.
+The result is `{"spans":[item...], "next":cursor|null, "displaced":u64,
+"oldest_real_ns":i64|null, "started_real_ns":i64}`. Every item has exactly
+`span, name, key, issuer, peer, ctx, attrs, t_mono_ns, real_ns, end, duration_ns`; all fields
+through `real_ns` are from the begin. `end` is null or has exactly `t_mono_ns, real_ns, outcome,
+code, attrs, inferred`, from the matching end. Context and attrs are objects; absent code is
+null; peer has exactly `pid`, `comm`, and `cgroup` as defined above. Items are ordered by the
+begin's `(t_mono_ns, ordinal)`; ordinal is the ring's accepted-event ordinal and is used for
+paging, not a deque index. The span encoder's legal explicit-end worst-case fixture measures 11,418 B at
+today's limits. Bare item arithmetic gives 40, and the full page encoders carry exactly 40;
+the density oracle
+`worst_legal_span_item_density_is_capped_at_its_measured_worst_case` owns that measured number.
+The one-item invariant is the safety property: every nonempty legal page at the declared 448 KiB
+cap carries at least one item. An empty window legitimately carries zero items.
 
-`coverage.scanned` counts numeric PID candidates whose inspection was started, including candidates
-that vanished or failed identity/membership checks. `total` counts numeric PID candidates in the
-directory listing. Non-numeric directory entries are ignored. A digit-only name that is not a
-canonical nonzero decimal `u32` at or below `pid_max` is not inspected or counted and makes the scan
-incomplete. The source reads `/proc/sys/kernel/pid_max` as the authoritative numeric ceiling; it must
-parse as a positive `u32`, and an unavailable or invalid value yields `budget {"pool":"procs"}`.
-Candidate names are nonzero decimal `u32` values at or below that ceiling. It then completes directory
-enumeration before inspecting any candidate. It keeps a
-max-heap of the lowest 50,000 parsed PID values seen (at most 200,000 B of PID payload), plus a checked `total` count;
-after enumeration it sorts those selected PIDs ascending and inspects at most those 50,000. A completed
-listing gives an exact `total`; if enumeration fails after observing at least one candidate, the source
-uses the lowest 50,000 among the candidates seen so far, reports `total` as that observed lower bound,
-and publishes `complete=false`. If listing fails before any numeric candidate is observed, it answers
-`budget {"pool":"procs"}` because it cannot distinguish a partial listing from a known-empty one.
-If the directory is successfully listed and has no candidates, it publishes a known-empty scan with
-`total:0`, `scanned:0`, and `complete:true`.
+The process-local RAM ring is the only source; serving `spans` reads no segment. Completeness is
+the same as `events`: a page set covers `[from_real_ns, to_real_ns)` completely iff
+`from_real_ns >= started_real_ns` and (`displaced == 0` or, on the first page,
+`from_real_ns > oldest_real_ns`). A reader that sees a gap restarts its read. A window beginning
+before `started_real_ns` is incomplete even when the ring has not displaced an event.
 
-The source retains at most `max_rows` process rows from the selected candidates (4,096 by default), in
-ascending `(pid,start_ticks)` order; further rows are omitted and make `complete=false`. A listing
-failure, more than 50,000 numeric candidates, an identity or membership failure, or a row-cap omission
-makes `complete=false`. The full listing, all candidates within the 50,000 inspection cap, every
-identity/membership check, and no row-cap omission are required for `complete=true`. This means the
-listing and bounded inspection procedure completed without omissions or identity/membership races; it
-does not claim all returned processes existed simultaneously. Optional field read failures do not
-change `complete`. `scan_age_ms` is monotonic age at REP construction, floored to
-milliseconds and saturated at `u32::MAX`; a clock earlier than scan publication is `internal`.
+The opaque cursor is `v1:<epoch>:<digest>:<ordinal>` and is at most 256 bytes. Epoch is the
+current `identity().epoch`; the digest binds the verb, `from_real_ns`, `to_real_ns`, `names` and
+`ctx`, excluding `limit` (a continuation may change page size). The ordinal names the first item
+not returned. A malformed cursor, another epoch or changed bounds/filter is `cursor-invalid`; a
+continuation whose begin ordinal was displaced is also `cursor-invalid`. `next` is null at the
+window's upper bound or ring end. A page holds at most `limit` items and ends earlier, with
+`next`, before the item that would push the REP over `max_reply_bytes` (§5.1); when even the first
+item does not fit, the page is empty and `next` points to that item. M3 excludes
+session-sourced `cpu_seconds`, stall deltas, I/O bytes and memory summaries; those arrive with
+`spans/1` and sessions in M6 (HOB-103).
 
-The source keeps at most two immutable process scans, each at most 24 MiB of retained typed allocation
-capacity (48 MiB total). The 4,096-row response cap × 4,096 B rendered cmdline is 16 MiB; the other
-8 MiB per scan bounds row fields, membership/parent links, and indexes. This is a logical allocation
-budget, not a process RSS claim. A scan expires no later than 60 seconds after publication; publishing
-a third scan may evict the oldest sooner, so 60 seconds is a maximum lifetime, not a minimum. Every
-cursor for an evicted scan becomes invalid. If a scan cannot be produced or retained within the stated
-bounds, answer `budget` `{"pool":"procs"}`; if candidate or row limits omit data, publish the bounded
-scan with `complete=false`. These source requirements are not claimed by P5b-3: it serves injected
-typed views. P5c/HOB-62 supplies and gates the production readers before the M2 live-exit claim.
-
-`cmdline` is operator-only and never includes `environ`. Read at most 4,096 raw content bytes plus two
-lookahead bytes through the existing `kernel::cmdline` privacy path. Keep only complete NUL-delimited
-raw arguments that end within the 4,096-byte content cap; discard an incomplete final argument, redact
-whole arguments with the existing rules, and render them separated by one ASCII space. The returned
-UTF-8 string is at most 4,096 bytes. If either the raw read or rendered string is cut, keep the longest
-prefix of whole redacted arguments that fits with exactly one `<truncated>` marker; never split a
-redacted argument or expose any bytes from a raw partial argument. A page holds at most `limit` items
-and ends earlier, with `next` after the last emitted row, before the next whole item would push the REP
-over `max_reply_bytes` (§5.1). Every legal item fits alone within that bound. A bad, expired, evicted,
-cross-epoch, cross-level, cross-uid, or mismatched cursor is `cursor-invalid` before any successful REP
-or BLOCK.
+4.11 **procs** — args `{"subject": {"inc": u64}, "descendants": bool, "fields": [str], "limit": u32
+(1..256), "cursor": str|null}`; `fields` ⊆ {`comm`, `ppid`, `state`, `cpu_usec`, `rss_bytes`,
+`io_rbytes`, `io_wbytes`, `threads`, `cmdline`}; `cmdline` below operator level is `forbidden`. Result
+`{"procs": [{"pid": u32, "start_ticks": u64, "inc": u64, <field>: value|null}], "coverage":
+{"scanned": u32, "total": u32, "scan_age_ms": u32, "complete": bool}, "next": cursor|null}`.
+`cmdline` is the first 4,096 B of `/proc/<pid>/cmdline` (NUL separators as spaces, cut at a UTF-8
+boundary). A page holds at most `limit` items and ends earlier, with `next`, before the item that would
+push the REP over `max_reply_bytes` (§5.1 reply sizes).
 
 4.12 **annotate** — args `{"kind": "begin|end|point", "name": name, "key": str ≤ 64 | null, "ctx": {...}
 (as 4.10), "outcome": str|null (end only), "code": str ≤ 64 | null, "attrs": {key: str} (≤ 8 pairs,
-key a `name` ≤ 64 B, value ≤ 256 B)}`. Result `{"t_mono_ns": u64, "span": u64|null}`. Errors:
-`span-unknown`, `rate-limited` (50/s per issuer), `budget` (64 open per issuer, 4,096 global).
-Worst case at 3× per string (§4.2): name 64, key 192, ctx 5 × (13 + 384) = 1,985, outcome 24, code
-192, attrs 8 × (64 + 768 + 8) = 6,720, envelope < 300: < 9,500 B ≤ 16 KiB (observer
-`max_request_bytes`). **Issuer** (plan §C.4), fixed at accept: uid from `SO_PEERCRED` (the
-credentials the kernel recorded at `connect()`), cgroup inc from the cgroup of the process behind
-`SO_PEERPIDFD` read at accept (a pidfd cannot be confused by pid reuse); if the peer already exited,
-the connection is closed (`refuse`). A child that inherits the connected fd annotates as the original
-connector, by design. Observer level requires `SO_PEERPIDFD` (kernel ≥ 6.5; estate 7.2).
+key a `name` ≤ 64 B, value ≤ 256 B)}`.
+
+Result `{"t_mono_ns": u64, "span": u64|null}` (the opened or closed span's id; `null` for `point`). All seven args
+members are required (`key`, `outcome`, `code` may be `null`; `ctx`, `attrs` may be `{}`); a client `t_mono_ns`
+is an unknown key. Every `key`, `code`, `ctx` value, `attrs` key and `attrs` value refuses U+0000-U+001F and
+U+007F (`bad-request` at its path: `attrs.<k>` under the §4.2 echo rule, else `attrs`); `"` and `\` are allowed.
+`attrs` keys `uid gid pid comm peer issuer` are refused at `attrs.<k>`. After the schema, in order: idempotent
+repeat (answered `ok`), `rate-limited`, `budget {"pool":"spans"}` (64 open per uid, 4,096 per probe),
+`span-unknown` (no open span of that `key` on this connection). Worst request at 3× per string (§4.2): name 64, key
+192, ctx 5 × (13 + 384) = 1,985, outcome 24, code 192, attrs 8 × (64 + 768 + 8) = 6,720, envelope < 300: < 9,500 B
+≤ 16 KiB.
+
+**Issuer and forgeability.** `issuer` is `uid:<n>`, the uid `SO_PEERCRED` reports for the connection (the
+credentials of the `connect()` caller, read once at accept). It is the only provenance a reader may rely on, and
+only a process with `CAP_SETUID` chooses it. At accept the probe also records an advisory label `peer`: the
+`SO_PEERCRED` pid as seen from the probe's PID namespace (`null` when 0), that pid's `comm`, and the cgroup key
+read from `/proc/<pid>/cgroup` (`null` when unreadable, outside the probe's cgroup namespace or not on cgroup2).
+The label MAY be wrong (pid reuse between `connect()` and the read; a containerized probe sees no pid) and MUST NOT
+carry authorization, dedupe, rate-limit or quota weight; a connection whose label is all `null` is served
+normally. No name is authorized by issuer in M3 (HOB-106). A child that inherits the connected fd annotates as the
+original connector. The **subject** of an event (cgroup, run, candidate) is client data in `ctx`/`attrs` and is
+never verified; `ctx.session` at observer never attaches an event to a session (M6, control only).
+
+**Spans** belong to the connection: `end` closes the innermost open span with that `key` opened on the same
+connection; when the connection closes, each span it left open gets one `end` with `outcome: abandoned`,
+`inferred: true`, stamped at the close and recorded without a token. A probe that exits without that close leaves
+the span open.
+
+**Rate.** One token bucket per uid, probe-wide and shared by all of the uid's connections. It holds integer credit
+in ns: capacity 64 × 20,000,000, cost 20,000,000, credit += elapsed ns capped at capacity (50/s sustained, 64-event
+burst). Too little credit is `rate-limited {"retry_after_ms": ceil(deficit_ns / 1,000,000)}` (1..20). A bucket
+outlives its connections until it is full again; at most 1,024 non-full buckets are held, and a new uid beyond
+that is `rate-limited {"retry_after_ms": 20}`. Every request that passes the schema and is not an idempotent
+repeat costs one token, also when it is then refused `budget` or `span-unknown`. Config keys
+`annotate_rate_per_s` 50, `annotate_burst` 64; not announced in `hello.limits`.
+
+**Idempotency.** On `kind: point`, `attrs` may carry `boot_id` (1..128 B) and `seq` (`0|[1-9][0-9]{0,19}`, ≤ u64)
+together; one without the other is `bad-request` at the missing one, and either on `begin`/`end` is `bad-request`
+`attrs.boot_id`. The probe keeps the reply of each keyed event under `(uid, name, boot_id, seq)` (4,096 entries
+probe-wide, 900 s of `CLOCK_MONOTONIC`, oldest first out, emptied by a probe restart); a repeat inside that
+retention returns the first reply, records nothing and costs no token. Outside it a repeat is a second event:
+readers MUST dedupe on `(name, boot_id, seq)`.
+
+**Registered names** (append-only, `fixtures/wire/event-names.json`): `run`, `lane`, `candidate`,
+`candidate.prep`, `candidate.build`, `candidate.run`, `txn`, `txn.step`, `thrashguard.freeze`,
+`thrashguard.thaw`. Any grammar-valid name is accepted, except that under the registered prefix `thrashguard.`
+only the table's names are (`bad-request` `name`). `thrashguard.freeze`/`.thaw` are `point`s with `ctx.run`,
+`key` = unit, `attrs` `cgroup`, `cgroup_id`, `boot_id`, `seq` (the interval's, on both), `seconds` on the thaw
+only (a freeze never carries it), `code` = the thaw reason.
+
+The `idle_ms` deadline is not armed while a connection owns an open span (§5.4); the observer endpoint is a local
+Unix stream socket, so a peer that exits closes it and its spans end as `abandoned` at close time, while a process
+that inherited the descriptor keeps the connection and its spans open.
+
+A segment seal can fsync inside an append and stall this server turn. Every client's reply and every
+subscription tick waits for that turn: a stall shorter than a tick interval delays the tick, while a longer
+stall lets the sampler publish several ticks and the server delivers only the newest one on the next turn.
 
 4.13 **M5/M6 reserved.** `resource-limits`, `window-open`, `window-close`, `export`, `version`, `host`,
 `session.*`, `gc`, `reload` use the envelopes, strictness, errors and budgets of this document now;
@@ -839,54 +749,58 @@ values are the defaults; the ones a client needs are announced in `hello.limits`
 | Bound (`hello.limits` key) | observe | operator | observer | control | On violation |
 |---|---|---|---|---|---|
 | connections per level | 16 | 8 | 128 | 64 | accept, close at once, no byte written (§5.4 `refuse`) |
-| connections per peer uid per level | 8 | 4 | 64 | 32 | same |
+| connections per peer uid per level | 16 | 4 | 64 | 32 | same |
 | hello deadline, accept → hello complete (`hello_deadline_ms`) | 5 s | 5 s | 5 s | 5 s | §5.4 row `hello-timer` |
 | request frame or line bytes (`max_request_bytes`) | 32 KiB | 32 KiB | 16 KiB | 1 MiB | `frame-too-large`, fatal |
 | request deadline, first byte → complete (`request_deadline_ms`) | 5 s | 5 s | 5 s | 25 s | `deadline`, fatal |
 | idle deadline (`idle_ms`) | 300 s | 300 s | 300 s | 300 s | `idle`, fatal |
-| outstanding requests (`max_outstanding`) | 4 | 4 | 4 | 4 | `too-many-requests`, request refused, connection stays |
+| unread JSON replies the reply bound allows for (`max_outstanding`) | 4 | 4 | 4 | 4 | nothing is held (below); the control queue bounds them (`slow-client`) |
 | live subscriptions per connection (`max_subscriptions`) | 4 | 4 | — | — | `budget` `{"pool":"subscriptions"}` |
-| distinct live selections per peer uid / per probe | 4 / 8 | 4 / 8 | — | — | `budget` `{"pool":"uid-selections"}` / `{"pool":"selections"}` |
-| Live pool: queued subscription BLOCK bytes per connection (`client_queue_bytes`) / per peer uid / global | 4 MiB / 8 MiB / 32 MiB | same | — | — | §5.3 (oldest unpinned Live entry shed, else the incoming tick dropped) |
-| Query pool: queued query BLOCK bytes per connection (`query_queue_bytes`) / per peer uid / global | 4 MiB / 4 MiB / 16 MiB | same | — | — | §5.3 `Backpressure` (the producer waits, nothing is dropped) |
+| distinct live selections per peer uid / per probe | 8 / 8 | 8 / 8 | — | — | `budget` `{"pool":"uid-selections"}` / `{"pool":"selections"}` |
+| Live pool, probe-wide: queued subscription BLOCK bytes per connection (`client_queue_bytes`) / global | 4 MiB / 32 MiB | same | — | — | §5.3 (oldest unpinned Live entry shed, else the incoming tick dropped) |
+| Query pool, probe-wide: queued query BLOCK bytes per connection (`query_queue_bytes`) / global | 1 MiB / 4 MiB | same | — | — | the request is refused, nothing waits or is dropped (below) |
+| `series_batch` streams with queued blocks per connection / per probe (probe-wide, not in `hello`) | 2 / 8 | same | — | — | `too-many-requests` / `budget` `{"pool":"query"}` |
 | queued REP/EVT/END bytes per connection (`control_queue_bytes`) | 2 MiB | 2 MiB | 320 KiB | 2 MiB | `slow-client`, fatal (a frame into an empty control queue is always admitted) |
 | largest JSON REP the server builds (`max_reply_bytes`) | 448 KiB | 448 KiB | 16 KiB | 448 KiB | never built (pages end early with `next`, reply sizes below) |
 | frame completion: a pinned head, pin → completely written (`frame_completion_ms`) | 5 s | 5 s | 5 s | 5 s | `slow-client`, fatal |
 | writer stall: queue non-empty, no byte written (`stall_ms`) | 5 s | 5 s | 5 s | 5 s | `slow-client`, fatal |
-| largest BLOCK the server builds (`max_block_bytes`) | 4 MiB | 4 MiB | — | — | never built (§4.9 splits) |
+| largest BLOCK the server builds (`max_block_bytes`, probe-wide) | 1 MiB | 1 MiB | — | — | never built (§4.9 splits) |
 | largest frame either side accepts (`max_frame_bytes`) | 16 MiB | 16 MiB | 16 MiB | 16 MiB | client reader: `oversized-frame` |
 
 `max_request_bytes` is derived from the worst legal request (§4.2, §4.12 give the arithmetic), so a
-request that obeys every field bound always fits. An **outstanding request** is one whose final REP or
-END is not yet enqueued; live subscriptions do not count. In P5b-2 it is a `current` whose block met
-Query backpressure. P5b-3 also counts a `snapshot_at` or `series_batch` request while its Query producer
-is waiting for room; `procs` is a synchronous JSON REP and is not outstanding. A rows, validation, size
-or backend refusal never creates an outstanding request. A **distinct selection** is the canonical
+request that obeys every field bound always fits. A **distinct selection** is the canonical
 form of §4.2; a uid's selections are those its connections' live subscriptions use (a selection two
 uids use counts for both), across levels. Joining an already-live selection adds no probe stream; a
 uid joining a selection it did not already use is checked against the uid cap, while a stream creation
 is checked against the uid and probe caps in that order, using the requesting level's values.
-For block-serving levels, the server uses and announces one shared set of `client_queue_bytes` and
-`query_queue_bytes`: each is the smaller configured value of observe and operator. The per-uid and
-global Live and Query pool caps are derived from those effective values (Live ×2 and ×8; Query ×1
-and ×4), so hello and hub enforcement agree. `max_block_bytes` is the smaller configured block
-bound, clamped to the shared Query and Live connection caps. With the defaults,
-`max_block_bytes = client_queue_bytes = query_queue_bytes`; therefore a block that passes its bound
-always fits an empty per-connection pool. A Query push that waits on a pool is waiting for bytes
-already queued by that connection, its uid, or the server; those bytes leave within
-`frame_completion_ms` + `stall_ms` or their connection is closed (§5.3 `poll`). The per-uid pools are
-a quarter of the global ones, so one uid (up to 8 observe connections, D-W20) can never hold more
-than a quarter of either pool, however slowly it reads.
 
-The server unifies `tick_ms`, `max_rows`, `max_block_bytes`, `client_queue_bytes` and
-`query_queue_bytes` across observe and operator (`tick_ms` the larger; the other values the
-smaller). The per-uid and global Live and Query caps are derived from those shared connection caps.
-Thus both hellos announce the exact block-pool limits enforced by the hub, and
-`max_block_bytes <= query_queue_bytes` and `client_queue_bytes` hold for both. A block that passes
-its bound always fits an empty per-connection Query pool.
+**Probe-wide keys** (D-W52). `tick_ms`, `max_rows`, `max_block_bytes`, `client_queue_bytes`,
+`query_queue_bytes` and the history caps have one probe-wide value each; observe and operator announce
+the same `hello` values (0 at levels without BLK verbs, §4.4). The global pools are Live ×8 and Query ×4 the
+connection pools; `max_block_bytes` is clamped to `min(client_queue_bytes, query_queue_bytes)`, so a
+block that passes its bound fits an empty connection pool. **Query RAM** (D-W52, ≤ 9 MiB including
+queued Query bytes): the widest `max_rows` block (1,024 entities, 64 metrics, every text 256 B) is
+16 + 67·8 directory + 80 header + dictionary (8 + 1,024·268 + 64·266 = 291,464) + rows 8·1,024 +
+64 columns · align8(8 + 9·1,024) = 890,624 B < 1 MiB = `max_block_bytes`; one turn holds one resolution
+(≤ 1,025 rows of the same data, ≤ 1 MiB) and one block (≤ 1 MiB): global Query 4 MiB + 2 MiB = 6 MiB.
+No per-uid pools (D-W53): a uid is bounded by its connection and selection caps, and the Live victim
+rule (§5.3) sheds the largest holder first.
 
-**Reply sizes.** `max_reply_bytes = (control_queue_bytes − 256 KiB) / max_outstanding` = 448 KiB, so the
-replies of every outstanding request plus 256 KiB of END/EVT frames always fit one control queue; a
+**No request waits** (D-W49, D-W50). Every request is answered in the turn that reads it (REP, every
+BLOCK and END queued) or refused before its REP (§2.4); no request record survives the turn, and a
+connection's only request state is its live subscriptions. A Query block is queued only when it fits
+the connection and global Query pools (`query_room`, §5.3). Refusals:
+- one-block verbs (`current`, `snapshot_at`): `too-many-requests` while the connection's Query pool is
+  not empty (unwritten query blocks; §4.2 step 10); else, after resolution and the size check,
+  `budget {"pool":"query"}` when the global pool lacks room for the block;
+- `series_batch` (applied when history is served): `too-many-requests` at 2 streams with queued blocks
+  on the connection (step 10) or when its first block does not fit the connection pool; `budget`
+  `{"pool":"query"}` at 8 per probe or when it does not fit the global pool; a page ends early (§4.9).
+The client retries, after reading its queued blocks (`too-many-requests`) or later (`budget`); each
+queued Query block is written within `frame_completion_ms` of its pin or its connection is closed.
+
+**Reply sizes.** `max_reply_bytes = (control_queue_bytes − 256 KiB) / max_outstanding` = 448 KiB, so
+`max_outstanding` unread replies of that size plus 256 KiB of END/EVT frames always fit one control queue; a
 client that keeps sending requests without reading their replies is `slow-client`. The formula runs
 both ways, `control_queue_bytes = max_outstanding * max_reply_bytes + 256 KiB`, and the observer level
 uses it to derive its queue from its reply bound (design R28): the observer serves only `hello` and
@@ -899,21 +813,25 @@ each read (a connection whose queued control bytes exceed its own level's cap is
 frame is at most `max_reply_bytes`, so this equals the hub's rule). The cap measures the binary REP payload
 alone, and the JSON-mode reply line without its `\n` and including its `,"corr":N` member. A paged verb
 (`events`, `spans`, `procs`) ends its page before the item that would push the REP over
-`max_reply_bytes` and sets `next`; every page carries at least one item, because the worst item is far
+`max_reply_bytes` and sets `next`; every nonempty page carries at least one item, because the worst item is far
 below the bound. Worst cases at 3× per client-supplied string (§4.2) and 6× per server-read string
 (`comm`, `cmdline`: a control character is escaped as `\u00XX`):
-- `events`/`spans` item (keys of §4.10): name 192, key 192, ctx 1,985, outcome 24, code 192, attrs
-  6,720 (the §4.12 bounds), two i64 + issuer + `kind` + `inferred` + 11 keys < 400: < 9,800 B, so a
-  page holds ≥ 46 items; a full 1,000-item page fits when items average ≤ 450 B (typical events have
-  no attrs: ~250 B).
-- `procs` item: `cmdline` ≤ 4,096 B decoded (§4.11) × 6 = 24,576, lossy UTF-8 `comm` from 15 raw
-  bytes ≤ 45 decoded B × 6 = 270, eight integer fields and `pid`/`start_ticks`/`inc` with keys < 500:
-  < 25,400 B, so a page holds ≥ 17 items; without
+- `events` item (keys of §4.10): name 192, key 192, ctx 1,985, outcome 24, code 192, attrs
+  6,720 (the §4.12 bounds), two i64 + issuer + `kind` + `inferred` + 11 keys < 400: ≤ 9,800 B,
+  so a page holds ≥ 46 items; a full 1,000-item page fits when items average ≤ 450 B (typical
+  events have no attrs: ~250 B).
+- `spans` item (keys of §4.10): the legal explicit-end worst case is **measured** at 11,418 B by
+  `worst_legal_span_item_density_is_capped_at_its_measured_worst_case`; the test asserts the
+  encoded item equals that measured number, bare arithmetic gives 40, and binary and JSON page
+  encoders each carry exactly 40. This is an encoder measurement at
+  today's limits, not a derivation from individual field bounds, and the test owns the number.
+  A nonempty legal page at 448 KiB carries at least one item; an empty window legitimately carries zero.
+- `procs` item: `cmdline` ≤ 4,096 B decoded (§4.11) × 6 = 24,576, `comm` 15 × 6 = 90, eight integer
+  fields and `pid`/`start_ticks`/`inc` with keys < 500: < 25,200 B, so a page holds ≥ 18 items; without
   `cmdline` < 600 B, so a full 256-item page (< 154 KB) always fits.
 - fixed-shape replies: `hello` < 4 KiB (≤ 32 verbs, ≤ 8 quality codes, 19 limit keys), `status` <
   2 KiB (≤ 8 tiers), `series_batch` REP ≤ 64 omitted names × 67 + 100 < 4.5 KB, `snapshot_at` with
-  `provenance` ≤ 64 objects × 4 KiB < 256 KiB plus < 2 KiB of envelope and punctuation, every other
-  REP and every error envelope (message ≤ 256 B,
+  `provenance` ≤ 64 objects × 1 KiB < 66 KiB, every other REP and every error envelope (message ≤ 256 B,
   detail < 2 KiB) < 3 KiB; END < 1 KiB (a cursor is ≤ 256 B).
 EVT streams (`session.watch`, M5/M6, §4.13) MUST define their own bound before they land; in M2 the only
 EVT is `closing`.
@@ -958,9 +876,11 @@ buffer for the allocation tests; a poisoned reader holds no buffer. The 64 KiB g
 to `len / 64 KiB` reallocations for the largest frame (256 at 16 MiB); this is accepted, because the
 capacity bound forbids geometric growth.
 
-5.3 **Send hub** (`proto::hub::SendHub`, server side, one per serving process that owns every
-connection's outgoing queue; P5b needs no mutex: a single-threaded `poll(2)` driver owns the hub and passes `&mut SendHub` to the connection methods, design R27). It owns the per-uid and global pools, so the
-victim of an overflow is chosen with every queue in view.
+5.3 **Send hub** (`hostobs_serve::hub::SendHub`, `crates/serve`, server side, one per serving
+process that owns every connection's outgoing queue). The serving process's driver is a
+single-threaded `poll(2)` loop that
+owns the hub and passes `&mut SendHub` to the connection methods; no mutex exists. The hub owns the
+global pools, so the victim of an overflow is chosen with every queue in view.
 
 Queue entries, in one FIFO per connection: `Control{bytes}` (REP/EVT/END, encoded by the caller),
 `Live{stream, tick}` (a subscription tick, droppable), `Query{stream, bytes}` (a block of `current`,
@@ -968,11 +888,10 @@ Queue entries, in one FIFO per connection: `Control{bytes}` (REP/EVT/END, encode
 `corr`. `tick` implements `TickForms`: `generation() -> u32` (the selection stream's `dict_gen` this
 tick encodes, §6.2), `bare() -> Option<Arc<[u8]>>` (absent on the tick that changes the generation) and
 `dict_form() -> Arc<[u8]>` (encoded at most once per tick, on first call). Three pools, each counted per
-connection, per peer uid (given to `add`) and globally against the §5.1 caps: **Live** (unsent bytes of
-Live entries), **Query** (unsent bytes of Query entries), **control** (unsent bytes of Control entries,
-per connection only). Per connection also `last_progress_ns` and, for a pinned head, `pinned_ns`; per
-stream `pending_drops: u32`, `needs_dict: bool`, `last_pushed_gen: u32` (0 = nothing pushed yet),
-`blocks: u32`, `query_waiting: bool`.
+connection and globally against the §5.1 caps: **Live** (unsent bytes of Live entries), **Query**
+(unsent bytes of Query entries), **control** (unsent bytes of Control entries, per connection only).
+Per connection also `last_progress_ns` and, for a pinned head, `pinned_ns`; per stream
+`pending_drops: u32`, `needs_dict: bool`, `last_pushed_gen: u32` (0 = nothing pushed yet), `blocks: u32`.
 
 **Pin.** `head(c, now)` returns the head entry as `[prefix, tail]`. The first `head` call for an entry
 **pins** it and sets `pinned_ns = now`; for a Live or Query block the hub also copies the first `16 +
@@ -990,65 +909,8 @@ at `end_stream` it includes Query blocks still waiting ahead of the END.
 **Drop total and Query room.** `SendHub::dropped_blocks()` returns every counted drop since `new`:
 each increment of any stream's `pending_drops`, while `drain_unpinned` and `remove` count none.
 `SendHub::query_room(c, len)` is true exactly when `push_query(c, _, block of len, _)` would queue now:
-the connection, uid and global Query pools all fit; an unknown connection is true because its retry is
-discarded as `Queued`.
-
-**Query producer admission (P5b-3).** `snapshot_at` and each planned `series_batch` BLOCK compute its
-exact encoded length from bounded typed metadata with the one checked frame-size helper shared with the
-encoder. They call `query_room(c, exact_frame_bytes)` before reading values; until room exists, they
-retain only bounded typed metadata and request state and do not queue a success REP for a snapshot or
-read any candidate values. A series REP may follow bounded metadata-only page planning and cursor
-reservation before Query room is available. A minimum legal dictionary-bearing snapshot or history
-BLOCK larger than `max_block_bytes` is `budget {"pool":"block"}` before values or success REP. After
-room appears, read and validate one candidate, encode one BLOCK, and push it in the same single-threaded
-server turn. No encoded BLOCK is staged after failed admission. A `Backpressure` after exact preflight
-is an invariant failure and ends the query with `internal`; pending `current` is the D-W30 exception
-because it re-resolves a potentially larger latest tick after its initial preflight. The first history
-BLOCK carries its dictionary; later BLOCKs use the same stream's bare form and every plan sizes its
-actual form. `procs` reads one row at a time into a REP bounded by `max_reply_bytes`; it does not use Query.
-
-Metadata-only series planning reads at most `max_page_blocks + 1` block plans (65). It retains at most
-64 fixed-size `BlockPlan` records, each 24 B of logical fields/padding, plus at most 512 B of request
-state. A range with no candidate can answer REP + END without Query room. If a producer has no room, it
-retains no candidate values or encoded BLOCK bytes. After room appears, it reads, encodes and queues at
-most one planned BLOCK at a time. The single-threaded `Server` owns the hub mutably during admission, so
-no hub mutation can occur between a true `query_room` check and `push_query`.
-
-A history candidate is bounded by 64 columns × 4,096 buckets × 9 B per value/quality = 2,359,296 B,
-plus at most 61,440 B of TIME entries and fixed row/column/header facts; its typed payload is capped at
-3 MiB. The encoded BLOCK is capped at 4 MiB. One admission turn therefore holds at most one candidate
-and its encoded result, under 7 MiB of accounted payload before encoder scratch; this is not a total RSS
-claim. Query pools separately cap queued encoded bytes at 16 MiB globally, 4 MiB per uid, and 4 MiB per
-connection.
-
-The server's cursor table has at most 256 entries and 4,325,376 B (4.125 MiB) of binding/state payload
-(§4.2). Active query requests are bounded by 24 observe/operator connections × 4 outstanding = 96.
-Their canonical args are at most 16,384 B each; page plans are at most 64 × 24 B, and other request
-state is at most 512 B. These are separate conservative ceilings: 1.5 MiB of unbound active args and
-192 KiB of active plans/state. Source backends retain at most 353 live view descriptors (256 cursor
-references plus 96 active requests without a cursor plus one synchronous `procs_open`), each at most
-512 B, or 180,736 B (176.5 KiB). At most 257 process projections are live (256 cursor-backed plus one
-synchronous open). Descriptors point to immutable source data and do not copy it. History views share the existing bounded
-tier/index storage; process views share the two 24 MiB scan caches in §4.11. These request/cursor/
-descriptor and one-candidate ceilings do not include retained series dictionaries or resolved view
-metadata; §7 of `P5B-SERVER-DESIGN.md` accounts for those classes and gives the complete logical query
-payload bound. Existing control and Query queue caps are accounted separately. This is a payload bound,
-not a total RSS claim.
-
-The retry scheduler runs at most once after a `feed` that admits a Query producer, `wrote`, or `poll`.
-`Conn` is the sole authority for pending request records; the Server derives the pass schedule from
-those records and retains only its rotation position, not a duplicate pending-request map. Each pass
-visits eligible peer uids in sorted order, starting after the last uid visited; within each uid it rotates
-among pending requests, skipping requests without room. It queues at most one BLOCK per eligible uid
-and request per pass. Pending `current` retries join this rotation but keep D-W30's first attempt and
-latest-tick re-resolution semantics. `SendHub::query_ready` and its `query_waiting` bit are wakeup hints
-only; they are not a second producer queue or scheduler. A request that cannot fit is skipped, so
-another uid may use available global room. This bounds scheduler preference across uids; it does not
-promise starvation-free service for every request within one busy uid. A skipped request resumes when
-its exact frame fits; progress also requires the peer to drain Query bytes. A `Backpressure` after a
-true exact preflight is a hub invariant failure: finish that query with END `ok:false`, `internal`, and
-preserve any BLOCKs already queued. D-W30's pending `current` remains exempt because re-resolution can
-change its frame size after its initial preflight.
+the connection and global Query pools both fit; an unknown connection is true (its push is a no-op
+`Queued`). The server calls it before the REP of every block verb (§5.1 "No request waits").
 
 **Form.** A Live entry is pushed as `dict_form()` when `needs_dict[s]` is set, when `bare()` is absent,
 or when `tick.generation() ≠ last_pushed_gen[s]`; otherwise as `bare()`. Every queued Live entry (also
@@ -1059,39 +921,37 @@ comparison is per stream, a subscriber whose `interval_ms` skipped the tick that
 (the stream joined an existing selection stream, §4.7) still gets the dictionary form on its next
 push. The flag is sticky across an empty queue, so a later tick repairs it however long the gap.
 
-**Fit.** Pushing `L` bytes into a pool checks, in the order connection, uid, global: while `pool + L >
+**Fit.** Pushing `L` bytes into a pool checks, in the order connection, global: while `pool + L >
 cap`, shed one **victim**: the oldest unpinned Live entry of the victim connection, counted on its
 stream (`pending_drops += 1`, `needs_dict` set if dictionary-bearing). The victim connection is `c`
-itself for the connection pool, and for the uid and global pools the connection (of that uid, resp. of
-all) with the largest Live bytes **among those holding an unpinned Live entry** (ties: lowest
-connection id). If a pool has no victim left, the push fails. Only the Live pool sheds; the Query and
+itself for the connection pool, and for the global pool the connection with the largest Live bytes
+**among those holding an unpinned Live entry** (ties: lowest connection id). If a pool has no victim left, the push fails. Only the Live pool sheds; the Query and
 control pools never shed anything.
 
 | Operation | Rule (in this order) |
 |---|---|
 | `push_control(c, f, now)` | control pool of `c` empty ⇒ append, whatever the length (a frame is ≤ `max_frame_bytes` by construction; every legal REP is ≤ `max_reply_bytes` anyway, §5.1); else `control + len > control_queue_bytes` ⇒ return `Close(slow-client)`; else append. Never counts toward a block pool, never dropped. |
 | `push_live(c, s, tick, now)` | 1. **Coalesce**: if stream `s` has an unpinned Live entry, it is replaced in place by the new tick (`pending_drops[s] += 1`; if the old one was dictionary-bearing, `needs_dict[s] = true`); its bytes leave the pools. 2. The form rule picks the form, `L` = its length. 3. **Fit** `L` into the Live pool (the entry being pushed is not yet inserted, so it is never its own victim). 4. Fit failed ⇒ the new entry is dropped (`pending_drops[s] += 1`, `needs_dict[s] = true` if its form was dictionary-bearing; entries already shed stay shed) ⇒ `DroppedIncoming`; else insert (in place when coalesced) ⇒ `Queued`/`Coalesced`. |
-| `push_query(c, s, block, now)` | Query pool of `c`, of its uid and global all fit `len` ⇒ append, `blocks[s] += 1` ⇒ `Queued`; else `query_waiting[s] = true` ⇒ `Backpressure(block)`. `current` follows D-W30. P5b-3 history producers preflight the exact encoded length from metadata and do not build encoded bytes without room (§4.8–§4.9/D-W37); a refusal after a true exact preflight ends that query with `internal`. Nothing is shed: a query never displaces a Live tick and a tick never displaces a query block. |
+| `push_query(c, s, block, now)` | Query pool of `c` and global both fit `len` ⇒ append, `blocks[s] += 1` ⇒ `Queued`; else `Backpressure(block)`, nothing queued (the server checks `query_room` first, so it never sees this outcome; nothing waits, D-W49). Nothing is shed: a query never displaces a Live tick and a tick never displaces a query block. |
 | `end_stream(c, s)` | Removes every unpinned Live entry of `s` (counted), returns `{blocks: blocks[s], dropped: pending_drops[s]}` for the END payload (§2.2) and forgets the stream; queued Query entries of `s` stay (already counted, they precede the END); the caller then `push_control`s the END. |
 | empty → non-empty (any push) | `last_progress_ns = now` |
 | `head(c, now)` | the head entry, pinning it on the first call (above). |
 | `head_partial(c)` | true when the head is pinned and some but not all of its bytes are written. |
 | `wrote(c, n, now)` | `n > 0` ⇒ `last_progress_ns = now`; advance; a complete head is popped and its bytes leave its pools. |
 | `poll(now)` | for each connection: a pinned head not completely written and `now > pinned_ns + frame_completion_ms`, or a non-empty queue and `now > last_progress_ns + stall_ms` ⇒ `Close(slow-client)`; returns the list. The first rule bounds a dribbling reader (1 byte per second never trips the second); the second bounds a socket that accepts nothing while no head is pinned, so the outcome does not depend on when the writer calls `head`. |
-| `query_ready(c, s)` | true when `query_waiting[s]` and Query bytes of a pool that refused it have been freed since; the producer retries (a `Queued` retry clears `query_waiting[s]`). |
 | `drain_unpinned(c)` | removes every unpinned entry of `c` (all kinds), releases their bytes; a pinned head stays. |
 | `remove(c)` | drops everything of `c`, releases its bytes, forgets `c`. |
 
 Consequences, each a test (§11.4): a connection holds at most one unpinned Live entry per stream, so a
 lagging subscriber sees the newest tick and a `dropped` count, never a stale backlog; a bare block
 always carries the generation its stream was last pushed; a REP or END never competes with blocks; a
-query never loses data, it waits, and never costs another client a tick; one slow group member cannot
-close another (the victim is whoever holds the most sheddable bytes, and only Live entries are shed);
-one uid holds at most a quarter of each pool and each frame it is sent must complete within
-`frame_completion_ms`, so a dribbling reader cannot starve other clients; a stalled writer is closed
-after `stall_ms` from the last byte it accepted, never sooner after an idle period.
+query never loses data (it is queued whole or refused) and never costs another client a tick; one slow
+group member cannot close another (the victim is whoever holds the most sheddable bytes, and only Live
+entries are shed); each frame a client is sent must complete within `frame_completion_ms`, so a
+dribbling reader cannot hold a pool; a stalled writer is closed after `stall_ms` from the last byte it
+accepted, never sooner after an idle period.
 
-**Implemented (`crates/proto/src/hub.rs`).** One unit test per operation row and per consequence
+**Implemented (`crates/serve/src/hub.rs`; moved from `proto` by P-12).** One unit test per operation row and per consequence
 above (`control_row_*`, `live_row_*`, `fit_*`, `query_row_*`, `end_stream_row_*`, `head_row_*`,
 `poll_row_*`, `drain_unpinned_row_*`, `remove_row_*`), plus a pool-exactness checker that recomputes
 every pool from the queues after each operation of a pseudo-random run. Precisions the tables leave
@@ -1104,21 +964,19 @@ apply to it) but has nothing to stamp; "empty → non-empty" is judged before th
 queue, so a coalesce or a shed that empties the queue and then inserts never restarts
 `last_progress_ns` (a stalled socket with one tick per second is still closed); a
 coalesced tick keeps its queue position (the replaced entry's sequence number) and, when it then does
-not fit, counts two drops (the replaced and the incoming tick); the victim of the uid and global pools
+not fit, counts two drops (the replaced and the incoming tick); the victim of the global pool
 may be the pushing connection itself (it holds the most sheddable bytes); `drain_unpinned` and
 `remove` do not count the removed ticks (the connection is closing), but `drain_unpinned` of a
 dictionary-bearing tick sets `needs_dict` for its stream; `end_stream` of a stream with no
 state (never pushed, or already ended) returns zeros, and a Query block of an ended stream that is
-pinned later is stamped `dropped = 0` with its own `corr`; `query_ready` compares per pool (connection,
-uid, global) the freed-Query-bytes counter at refusal with its current value, so only bytes freed in a
-pool that refused wake the stream, and it answers true for an unknown connection (the retry is then
-discarded as `Queued`); operations on an unknown connection are no-ops (`push_control` `Ok`,
+pinned later is stamped `dropped = 0` with its own `corr`; operations on an unknown connection are no-ops (`push_control` `Ok`,
 `push_live` `DroppedIncoming`, `push_query` `Queued`, `head` `None`, pools zero); `poll` is `&self`
 and keeps reporting a connection until the caller `remove`s it; `ConnId` starts at 1, a wrap skips 0
 and an id still in use; a stamped field that lies outside a block shorter than its header is not
 written (no panic). A tick's generation MUST be at least 1 (`last_pushed_gen` 0 means nothing
-pushed, and the first push of a stream is the dictionary form whatever generation it carries). The hub lives in `proto::hub`, not `proto::stream`, to keep `stream.rs` the reader and
-timers only.
+pushed, and the first push of a stream is the dictionary form whatever generation it carries).
+The hub lives in `hostobs_serve::hub` (`crates/serve`, moved from `proto` by P-12), not in
+`proto`, so `proto::stream` stays the reader and timers only.
 
 **Mode detection** (`proto::stream::ModeDetect`, server, P2; drives §5.4's `Undecided` rows):
 `feed(bytes) -> Detect` with `Detect::Need` (consumed everything, fewer than 8 prefix bytes so far),
@@ -1143,7 +1001,7 @@ without sockets):
 |---|---|---|
 | (accept) | level or peer-uid connection cap reached | `refuse`: close, no byte written, nothing read |
 | (accept) | else | `Undecided{have: 0}`; `hello_deadline = now + hello_deadline_ms`; peer credentials read (§4.12) |
-| `Undecided{have}` | byte `0x7B` at `have = 0` | `JsonNoHello` (§8) |
+| `Undecided{have}` | byte `0x7B` at `have = 0` | observer, control: `JsonNoHello` (§8); observe, operator: write the one `binary-required` line (§1.3), close |
 | `Undecided{have}` | byte equal to `HOB\x01`[have] (have < 4) or any byte (4 ≤ have < 8) | `have + 1`; at 8 ⇒ send the server prefix (§1.4) ⇒ `AwaitHello` (major mismatch ⇒ prefix, close) |
 | `Undecided{have}` | any other byte | write the one `unknown-mode` line (§1.3), close |
 | `Undecided`, `AwaitHello`, `JsonNoHello` | `now > hello_deadline` (`hello-timer`) | `Undecided`: close silently; `AwaitHello`: REP `corr=0` `deadline`; `JsonNoHello`: `deadline` line; then close |
@@ -1152,30 +1010,17 @@ without sockets):
 | `AwaitHello` | complete REQ with `corr ≠ 0` that passes `check_req` and is not a valid first `hello`: a verb other than `hello`, or `hello` with `corr ≠ 1` | other verb: REP `corr=<its corr>` `hello-required`; `hello` with `corr ≠ 1`: REP `corr=0` `bad-frame`; then close |
 | `AwaitHello` | `corr ≠ 0` and `check_req` fails (§4.2), or a `hello` with `corr = 1` whose args are invalid | non-fatal `bad-request` REP on its own `corr` (D-W28, §4.2 first): the state stays `AwaitHello` and the hello timer keeps running |
 | `JsonNoHello` | first complete line | handled as a request ⇒ `Ready` (hello optional, §8.4) |
-| `Ready` | complete request | dispatch; `max_outstanding` reached for a BLK query or `subscribe` ⇒ REP `too-many-requests` (other shapes are still dispatched) |
-| `Ready` | no pending request, no live subscription, reader at `Header{0}`, queue empty | arm `idle_deadline = now + idle_ms` (disarmed by any received byte or enqueued frame) |
+| `Ready` | complete request | dispatch (§4.2 precedence); answered or refused in this turn (§5.1 "No request waits") |
+| `Ready` | no open span, no live subscription, reader at `Header{0}`, queue empty | arm `idle_deadline = now + idle_ms` (disarmed by any received byte or enqueued frame) |
 | `Ready` | `now > idle_deadline` | `Closing(idle)` |
-| `Ready` | reader `eof()` clean (`SHUT_WR`) | `Draining`: finish outstanding `current`, `snapshot_at` and `series_batch` producers; `end_stream` every subscription with reason `client-eof`; close when `pending` and the queue are empty |
+| `Ready` | reader `eof()` clean (`SHUT_WR`) | `Draining`: `end_stream` every subscription with reason `client-eof`, close when the queue is empty |
 | any | reader error, hub `Close(slow-client)`, server shutdown | `Closing(code)` |
 | `Closing(code)` | — | `drain_unpinned(c)`; if `head_partial(c)` is false the connection holds ONE final frame outside the hub (D-W28): the REP (or error line) of the outcome for a request or reader error, `EVT corr=0 {"event":"closing","reason":code}` (binary) or the error line (JSON) for `idle`, `slow-client`, `shutting-down`; the driver makes one non-blocking write of it and abandons a short write; `remove(c)`; close. When no byte was written yet and the server prefix is queued, the final bytes start with the 8 prefix bytes (prefix guarantee); a major mismatch writes the prefix alone. The driver never writes the hub head after the close (a head pinned with 0 bytes written is not partial and stays in the hub; the final bytes already repeat the prefix). A client MUST NOT depend on receiving it. |
 | `Undecided` or `AwaitHello` or `JsonNoHello` or `Ready` | stream end (EOF) other than the clean one of the `Ready` row above: before `Ready` (also mid-line or mid-frame), or in `Ready` inside a frame or line, or bytes after the end | close without a reply (no request is owed; design R10) |
 
-On connection close, fatal close, server shutdown or `Server::finish`, discard that connection's
-pending query records and any unexposed cursor reservation, then release each active source-view
-reference exactly once. A cursor token already exposed in a REP remains independently valid until its
-fixed expiry or source-view invalidation; closing the issuing connection does not revoke it.
-
-**Driver cadence (P5b-2d, extended by P5b-3).** A P5b-2 driver calls `poll(now)` first and then
-`on_tick(now)` once per sampler tick in the same loop iteration. `on_tick` asks the registry for at
-most one shared block per due selection stream and delivers it to each subscriber; the first block
-follows a `subscribe` REP. A `feed` that admits a Query producer, `wrote`, and `poll` each run at most
-one Query retry pass. The Server derives each pass from the existing Conn-owned pending request
-records and stores only rotation position; it does not maintain a second authoritative pending map.
-A pass rotates among peer uids and their pending `(ConnId,corr)` requests; it queues at most one BLOCK
-per uid and per request, skips requests that cannot fit, and keeps running while Draining. This bounds
-scheduler preference across uids but does not promise starvation-free service among requests within a
-busy uid. Pending `current` retries join that rotation but keep D-W30's first-attempt and
-re-resolve-latest behavior.
+**Driver cadence (P5b-2d).** A P5b-2 driver calls `poll(now)` first and then `on_tick(now)` once per
+sampler tick in the same loop iteration (no retry pass, D-W49). `on_tick` asks the registry for at most
+one shared block per due selection stream and delivers it to each subscriber after the `subscribe` REP.
 
 **Implemented (`ConnTimers`).** `ConnTimers::new(hello_ns, idle_ns)` holds the level's two
 durations; nothing is armed until `on_accept(now)` (a refused connection never calls it).
@@ -1186,8 +1031,8 @@ idle_ns` only when it is not armed (an armed deadline is kept, never pushed out)
 strict (`now > deadline`) and reports `Timer::Hello` before `Timer::Idle`. Tests: `timers_row_*`,
 one per row above.
 
-**Connection-fatal codes**: `unknown-mode`, `unsupported-version`, `hello-required`, `bad-frame`,
-`frame-too-large`, `deadline`, `idle`, `slow-client`, `shutting-down`. Every other code answers one
+**Connection-fatal codes**: `unknown-mode`, `binary-required`, `unsupported-version`, `hello-required`,
+`bad-frame`, `frame-too-large`, `deadline`, `idle`, `slow-client`, `shutting-down`. Every other code answers one
 request and keeps the connection. A refused connection (`refuse`) carries no code at all: the mode is
 unknown before the first byte, so no reply could be framed.
 
@@ -1231,19 +1076,16 @@ start at 1, so a first dictionary-bearing block at generation 0, and any later o
 generation, is `generation-regressed`. `accept` forgets the stream's dictionary on any error, and the caller
 MUST `close(corr)` after any decoder error and then close the connection (§6.5). `accept` does not compare
 `block.corr` with its argument (the caller routes by corr). There is no cap on the number of streams: the
-caller's bound is `max_outstanding` + `max_subscriptions` (§5.1). `generation-rollover` has no client-side
+caller's bound is its own unanswered requests (§2.3) plus `max_subscriptions` (§5.1). `generation-rollover` has no client-side
 rule beyond `generation-regressed`: the server ends the subscriptions at `u32::MAX`.
 6.3 Query replies carry their dictionary in their first BLOCK; a `series_batch` continuation (new
 corr) is a new stream. Exported segments carry it in every record (plan §C.5).
-6.4 **Epoch.** A probe process takes a new epoch at start (greater than every epoch it served under
-the same `boot_id`, persisted beside the store) and keeps it until it exits; epoch and boot therefore
-never change within a connection. On reconnect a client MUST drop every dictionary and live
-subscription; if `hello.epoch` or `hello.boot_id` differs it MUST also drop cursors and open span keys
-and report `session-lost`/`window-lost` for any session or window it held (plan §D.2). With the same
-epoch a cursor still matches the process identity, but it may independently expire or lose its source
-view through bounded-source eviction (§4.2, §4.9, §4.11). On `cursor-invalid`, a client must discard
-that token and restart the query with `cursor:null`; it must not treat the restarted result as a
-continuation of the old page.
+6.4 **Epoch.** A probe process takes a new epoch at start, the `CLOCK_BOOTTIME` nanoseconds at process
+start, so greater than every earlier epoch of the same boot; nothing is persisted. It keeps that
+epoch until it exits; epoch and boot therefore never change within a connection. On reconnect a
+client MUST drop every dictionary and live subscription; if `hello.epoch` or `hello.boot_id` differs
+it MUST also drop cursors and open span keys and report `session-lost`/`window-lost` for any session
+or window it held (plan §D.2); with the same epoch its cursors stay valid.
 6.5 A client that sees any decoder error on a BLOCK MUST close the connection and reconnect (the
 server is the only producer, so the stream is no longer trustworthy).
 
@@ -1361,7 +1203,7 @@ the line, newline included, is bounded by `max_request_bytes` and the request de
 (`frame-too-large`/`deadline`, close); the line reader is bounded like §5.2 (no allocation beyond the
 bytes received, capacity ≤ `max_request_bytes`). Empty lines and invalid JSON text (§4.2) are
 `bad-request` with `corr: 0` when no `corr` could be read; the connection stays. Each reply is one
-line. **Line rules** (P5b design R13, `bins/probe/src/lines.rs`): a line including its `\n` is at most
+line. **Line rules** (P5b design R13, `crates/serve/src/lines.rs`): a line including its `\n` is at most
 `max_request_bytes`; when that many bytes are buffered without a `\n` the reader refuses with
 `frame-too-large` (fatal); a `\r\n` ending reaches the envelope check with a trailing `\r`, which is a
 trailing byte and so `bad-request` (non-fatal); an empty line is `bad-request`; the request-deadline
@@ -1378,9 +1220,9 @@ objects plus `"corr"`. Server-originated lines use `corr: 0`.
 u64 up to 2^64−1 MUST round-trip; a fraction where an integer is required is `bad-request`. Floats
 appear only where a schema names them; non-finite values are never sent (`null` + quality instead).
 JavaScript consumers are unsupported (plan K-JSON).
-8.4 **hello is optional** in JSON mode (without it the connection runs at minor 0). Block verbs are
-refused with `binary-required`: JSON clients get telemetry through `hostobsctl --json`, which speaks
-binary and prints JSON.
+8.4 **Levels and hello.** JSON mode is served at observer and control only (at observe and operator a
+first `{` gets one `binary-required` line and a close, §1.3, D-W51); JSON telemetry comes from
+`hostobsctl --json`, which speaks binary. `hello` is optional (without it the connection runs at minor 0).
 8.5 **`hostobs-mark`** writes one `annotate` line to `HOSTOBS_OBSERVER_SOCKET`, `shutdown(SHUT_WR)`,
 reads one reply line, exits 0 (`--require`: non-zero on any failure; otherwise a stderr notice and 0).
 
@@ -1394,19 +1236,20 @@ peer that negotiated `< m`.
 unknown version is refused, `frame.rs` `decode_block`). Unknown optional sections are skipped by
 `len`; unknown required ones are refused, surfaced to the client caller as `unsupported-section`.
 9.3 A major change changes the frame grammar; only the 8-byte prefix survives it.
-9.4 Minor 1 = kind 6 `subject` (and `series_batch`, which needs it); `PROTO_MINOR` is 1 (`HOB-48`). The
-§3.6 time length is not a minor: it is layout version 1 (§13 V-1).
+9.4 Minor 1 = kind 6 `subject` (and `series_batch`, which needs it); minor 2 = the `cgroup_id`
+selector (§4.2). `PROTO_MINOR` is 2 (`HOB-48`, B9). The §3.6 time length is not a minor: it is layout
+version 1 (§13 V-1).
 
-## 10. Wire error codes (closed list, minor 0 + 1)
+## 10. Wire error codes (closed list, minor 0 + 1 + 2)
 
-`unknown-mode`, `unsupported-version`, `hello-required`, `bad-frame`, `frame-too-large`, `deadline`,
-`idle`, `slow-client`, `shutting-down` (the §5.4 fatal set), `bad-request`, `unknown-verb`,
-`forbidden`, `binary-required`, `too-many-requests`, `budget`, `rate-limited`, `not-found`, `data-gap`,
+`unknown-mode`, `binary-required`, `unsupported-version`, `hello-required`, `bad-frame`,
+`frame-too-large`, `deadline`, `idle`, `slow-client`, `shutting-down` (the §5.4 fatal set),
+`bad-request`, `unknown-verb`, `forbidden`, `too-many-requests`, `budget`, `rate-limited`, `not-found`,
 `cursor-invalid`, `span-unknown`, `unsupported-feature`, `session-lost`, `window-lost`, `internal`.
-`detail` keys: `budget` → `{"pool":"subscriptions"|"uid-selections"|"selections"|"rows"|"spans"|"cursors"|"procs"|"provenance"|"block"}`;
+`detail` keys: `budget` → `{"pool": "subscriptions"|"uid-selections"|"selections"|"rows"|"query"|"spans"}`
 `rate-limited` → `{"retry_after_ms": u32}`; `bad-request` → `{"key": str}` (dotted path of the
 offending key, `""` for a JSON text error); `unsupported-feature` → `{"feature": str}`; every other
-code, including `data-gap`, uses `{}`. Mapping of local errors: §5.2 (reader), §4.2 (JSON text). There is no `busy`: a
+code `{}`. Mapping of local errors: §5.2 (reader), §4.2 (JSON text). There is no `busy`: a
 connection over a cap is refused without a byte (§5.4).
 
 ## 11. Robustness and conformance
@@ -1518,21 +1361,21 @@ stream closed, so the bare block after it is stale), `client-epoch-change` (hell
 hello with a new epoch `changed`: the bare block finds nothing held; a dictionary, hello with the same
 epoch `same`: dictionaries are dropped here too; cursors and subscriptions are the caller's, §6.4).
 
-Hub cases (`fixtures/stream/hub-*.json`, 20 files written by `python/reference/make_hub_fixtures.py`,
-replayed by `crates/proto/tests/hub_fixtures.rs` with a fake clock, `t_ms * 1_000_000` as `now_ns`;
+Hub cases (`fixtures/stream/hub-*.json`, 19 files written by `python/reference/make_hub_fixtures.py`,
+replayed by `crates/serve/tests/hub_fixtures.rs` with a fake clock, `t_ms * 1_000_000` as `now_ns`;
 a Python test pins the committed bytes to the generator). Format: `{"case", "doc", "limits", "conns",
-"steps", "expect"}`; `limits` holds the nine `QueueLimits` fields (scaled: Live 1000/2000/8000 per
-connection/uid/global, Query 1000/1000/4000, control 500, stall and frame completion 5000 ms),
-`conns` the peer uid of each connection (index 0 first, added at t = 0). Every block is a
+"steps", "expect"}`; `limits` holds the seven `QueueLimits` fields (scaled: Live 1000/8000 per
+connection/global, Query 1000/4000, control 500, stall and frame completion 5000 ms),
+`conns` the number of connections (index 0 first, added at t = 0). Every block is a
 2-section BLOCK of the stated length (at least 112; `dropped` at offset 104, tail from 112
 filled with `tag`, default 160). A step is `{"t_ms", "op", ...}` with `op` one of `push_live {c, s,
 gen, bare|null, dict, tag?, share?}` (`share` names one tick object used by several pushes),
-`push_query {c, s, len}`, `push_control {c, len}`, `query_ready {c, s}`, `end_stream {c, s}`,
+`push_query {c, s, len}`, `push_control {c, len}`, `query_room {c, len}`, `end_stream {c, s}`,
 `head {c, block}`, `head_partial {c}`, `wrote {c, n}`, `poll`, `drain_unpinned {c}`, `remove {c}`,
-each with an optional `watch` list of `c<i>`, `u<uid>` and `g`. `expect` has one list per step: the
+each with an optional `watch` list of `c<i>` and `g`. `expect` has one list per step: the
 operation's output (`queued|coalesced|dropped-incoming`, `queued|backpressure`, `ok|close`,
 `{"counts": {"blocks", "dropped"}}`, `{"head": {"len": remaining, "corr", "dropped", "tail_tag"}}`
-or `null`, `{"ready": bool}`, `{"partial": bool}`, `{"closed": [conn indexes]}`), then
+or `null`, `{"room": bool}`, `{"partial": bool}`, `{"closed": [conn indexes]}`), then
 `{"pools": {key: [live, query, control]}}` when the step watches. The replay also asserts at most
 one `dict_form` call per push:
 
@@ -1547,9 +1390,8 @@ one `dict_form` call per push:
 | `hub-per-connection-shed` | over `client_queue_bytes`: oldest unpinned Live entry of another stream dropped |
 | `hub-global-largest` | three connections, global over: the largest connection's oldest unpinned Live entry dropped, the pushing one untouched |
 | `hub-victim-skips-pinned` | global over, the largest connection holds only a pinned head and Query bytes: the next largest connection with an unpinned Live entry is shed; with no such connection the push is `DroppedIncoming` (counted, `needs_dict` if dictionary-bearing) |
-| `hub-uid-cap` | one uid's four connections at 8 MiB of Live bytes, another uid's connection idle: the next push of the first uid sheds that uid's largest connection's oldest unpinned Live entry; the other uid's entries untouched |
 | `hub-interval-skips-generation` | stream pushed generation 1 (pinned and written); the change tick to 2 is not pushed to it (interval); the next tick, generation 2 with a bare form, is pushed as the dictionary form; a following generation-2 tick is bare |
-| `hub-query-backpressure` | `push_query` over the Query pool: `Backpressure`, no Query entry dropped; after `wrote` frees Query bytes `query_ready(c, s)` is true and the retry is `Queued` |
+| `hub-query-backpressure` | `query_room` false and `push_query` `Backpressure` over the connection and over the global Query pool, nothing queued or dropped; after `wrote` frees Query bytes `query_room` is true and a new push is `Queued` |
 | `hub-query-own-pool` | Live pool full of other connections' unpinned ticks: `push_query` sheds none of them; Query pool full: `push_live` unaffected |
 | `hub-query-pin-after-corr-reuse` | after a Query stream's END, a new Live stream reuses its `corr`: the old Query pin stamps `dropped = 0` without consuming the Live stream's pending drop, and the next Live pin stamps 1 |
 | `hub-control-cap` | a frame larger than `control_queue_bytes` into an empty control queue: admitted; a second control push while it is unsent: `Close(slow-client)`; blocks never block a control push |
@@ -1562,28 +1404,34 @@ one `dict_form` call per push:
 Connection cases (P5b, Rust only, a fake clock, one per §5.4 row; in P5b-1 and P5b-2 the case runs against the sans-IO core (`Conn` and `Server` fed bytes in memory, design R21), and the socketpair runs of the same cases move to P5b-4 with the drivers):
 `conn-refuse-level-cap`, `conn-refuse-uid-cap` (no byte written), `conn-silent-hello-timeout`
 (nothing sent, closed at `+5001` ms, no byte written), `conn-prefix-partial` (`HOB\x01` + 2 bytes, then
-the timer: silent close), `conn-unknown-mode`, `conn-json-first-line`, `conn-hello-required`,
+the timer: silent close), `conn-unknown-mode`, `conn-json-first-line` (observer),
+`conn-json-block-level` (`{` at observe: one `binary-required` line, close), `conn-hello-required`,
 `conn-hello-corr-not-1` (`bad-frame`), `conn-corr-zero-req` (`bad-frame`), `conn-idle` (`idle` at
-`+idle_ms + 1`), `conn-not-idle-with-subscription`, `conn-half-close` (END `client-eof`, then close),
+`+idle_ms + 1`), `conn-not-idle-with-subscription`, `conn-idle-open-span`,
+`conn-idle-after-span-end`, `conn-refused-begin-idle`, `conn-one-span-remains-open`,
+`conn-peer-eof-after-idle`, `conn-half-close` (END `client-eof`, then close),
 `conn-request-too-large` (`frame-too-large`), `conn-request-deadline` (`deadline`),
 `conn-prefix-surplus` (the 8-byte prefix and a complete `hello` REQ in one write: hello answered),
 `conn-dribbling-reader` (a subscriber reading one byte per 4 s: `slow-client` at its pinned head's
 `pinned_ns + frame_completion_ms + 1`; a second connection's ticks are never shed meanwhile),
-`conn-reply-page-truncated` (retargeted to `procs` in P5b-3, because `events` is M3: `procs` at its
-page limit with a `cmdline` of 4,096 B per item: REP ≤ `max_reply_bytes`, fewer items, `next` set,
-connection stays; the original `events` form, `limit` 1,000 with 8 attrs of 256 B each, returns with M3), `conn-closing-evt` (`Closing` with an
+`conn-reply-page-truncated` (retargeted to `procs` in P5b-3: `procs` at its page limit with a
+`cmdline` of 4,096 B per item: REP ≤ `max_reply_bytes`, fewer items, `next` set, connection stays;
+`events` is now served and its own page bound is covered by the §4.10 events row), `conn-closing-evt` (`Closing` with an
 unwritten head: EVT `closing` written; with a partially written head: no EVT, closed).
 
 P5b-2c and P5b-2d make `conn-not-idle-with-subscription`, `conn-dribbling-reader`, the END half
-of `conn-half-close`, `conn-corr-in-use-sub`, `conn-corr-in-use-pending` and
-`conn-too-many-requests` reachable against the in-memory `Conn`/`Server`; R21's P5b-1 exclusion is
-superseded for those cases. `conn-reply-page-truncated` remains P5b-3, and the socketpair form
-remains P5b-4.
+of `conn-half-close`, `conn-corr-in-use-sub` and `conn-too-many-requests` reachable against the
+in-memory `Conn`/`Server`; R21's P5b-1 exclusion is superseded for those cases. Under D-W49
+`conn-too-many-requests` is a `current` while the connection's Query pool holds a block (refused, the
+connection stays), `conn-current-budget-query` a `current` against a full global Query pool (`budget`
+before any REP), and `conn-corr-in-use-pending` is retired. `conn-reply-page-truncated` remains
+P5b-3, and the socketpair form remains P5b-4.
 
 ## 12. Work breakdown
 
 **P2 — `proto` stream layer and codec additions (L).** Modules `crates/proto/src/stream.rs` (`FrameReader`,
-`ModeDetect`, `ConnTimers`, `StreamDicts`), `crates/proto/src/hub.rs` (`SendHub`), `crates/proto/src/envelope.rs` (REQ/REP/END/EVT JSON shape checks without a JSON
+`ModeDetect`, `ConnTimers`, `StreamDicts`), `crates/serve/src/hub.rs` (`SendHub`, moved from `proto`
+by P-12), `crates/proto/src/envelope.rs` (REQ/REP/END/EVT JSON shape checks without a JSON
 dependency: byte-level only — `proto` stays dependency-free; JSON parsing is the caller's),
 `frame.rs` additions. Public API:
 `FrameReader::new(max_frame: u32, completion_ns: u64) -> FrameReader`;
@@ -1593,19 +1441,19 @@ error: Option<ProtoError> }`; `FrameReader::poll(&mut self, now_ns: u64) -> Resu
 Vec<u8> }`;
 `ModeDetect::new() -> ModeDetect`; `ModeDetect::feed(&mut self, bytes: &[u8]) -> Detect`, `enum Detect
 { Need, Json { at: usize }, Binary { prefix: [u8; 8], at: usize }, Unknown }` (§5.3 mode detection);
-`QueueLimits { client_queue_bytes: usize, uid_live_bytes: usize, global_live_bytes: usize,
-query_queue_bytes: usize, uid_query_bytes: usize, global_query_bytes: usize, control_queue_bytes:
-usize, stall_ns: u64, frame_completion_ns: u64 }`; `SendHub::new(QueueLimits) -> SendHub`; `add(&mut
-self, uid: u32, now_ns: u64) -> ConnId` (`ConnId(u32)`, increasing; ties in §5.3 go to the lowest);
+`QueueLimits { client_queue_bytes: usize, global_live_bytes: usize, query_queue_bytes: usize,
+global_query_bytes: usize, control_queue_bytes: usize, stall_ns: u64, frame_completion_ns: u64 }`;
+`SendHub::new(QueueLimits) -> SendHub`; `add(&mut self, now_ns: u64) -> ConnId` (`ConnId(u32)`,
+increasing; ties in §5.3 go to the lowest);
 `remove(ConnId)`; `drain_unpinned(ConnId)`;
 `push_control(ConnId, Arc<[u8]>, now_ns) -> Result<(), Close>`;
 `push_live(ConnId, stream: u32, &dyn TickForms, now_ns) -> LiveOutcome {Queued, Coalesced,
 DroppedIncoming}`; `push_query(ConnId, stream: u32, Arc<[u8]>, now_ns) -> QueryOutcome {Queued,
-Backpressure(Arc<[u8]>)}`; `query_ready(ConnId, stream: u32) -> bool`; `end_stream(ConnId, stream:
+Backpressure(Arc<[u8]>)}`; `query_room(ConnId, len: usize) -> bool`; `end_stream(ConnId, stream:
 u32) -> StreamCounts {blocks: u32, dropped: u32}`; `head(ConnId, now_ns) -> Option<[&[u8]; 2]>`
 (pins); `head_partial(ConnId) -> bool`; `wrote(ConnId, n: usize, now_ns)`; `poll(now_ns) ->
 Vec<(ConnId, Close)>`; `queued(ConnId) -> Pools { live: usize, query: usize, control: usize }`,
-`uid_pools(uid: u32) -> Pools`, `global_pools() -> Pools` (`control` 0); `trait TickForms { fn
+`global_pools() -> Pools` (`control` 0); `trait TickForms { fn
 generation(&self) -> u32; fn bare(&self) -> Option<Arc<[u8]>>; fn dict_form(&self) -> Arc<[u8]>; }`;
 `enum Close { SlowClient }`;
 `ConnTimers { hello_deadline_ns: Option<u64>, idle_deadline_ns: Option<u64> }` with
@@ -1690,7 +1538,7 @@ zipimport}.py` with the scripted fake probe `fake_probe.py`. Decisions and ambig
   with kinds `json-text`, `duplicate-key`, `unknown-key`, `missing-key`, `wrong-type`); the connection closes.
   `ProtocolError` (also a `WireError` subclass) names what is not a decoder error: `unexpected-frame`,
   `unknown-corr`, `bad-reply`, `end-counts`, `hello-mismatch`, `queue-overflow`, `corr-exhausted`.
-- **Handshake.** The prefix (`HOB\x01`, major 1, minor 1) is sent alone, the 8-byte server prefix is read with a
+- **Handshake.** The prefix (`HOB\x01`, major 1, minor 2) is sent alone, the 8-byte server prefix is read with a
   `recv_into` that never over-reads, then the `hello` REQ goes out with `corr` 1. A closed socket before the
   prefix is `ConnectionLost`; a wrong magic is `unknown-mode`; another major is `unsupported-version`; a server
   minor above the client's, a `proto` that disagrees with the prefix, another `level` than requested and a missing or
@@ -1823,19 +1671,9 @@ streams (one bare encoding per tick, the dictionary form lazily, one generation 
 §11.4 and a socketpair conformance test per row of §5.1 and per verb of §4.3 marked M2, against a fake
 clock; the §5.1 reply-size bounds for every paged verb. Closes `HOB-54`.
 
-P5b-3 is implemented in the sans-IO core: `bins/probe/src/query.rs` owns the independent
-`QueryBackend`, typed snapshot/history/process views, the immutable tier catalog, exact checked frame
-sizing, deterministic history packing and bounded cursor/view accounting; `server.rs` owns admission,
-REP/BLOCK/END serving and uid/request rotation; `conn.rs` owns the single pending-request authority
-and typed issuer facts. The fixed backend proves only this injected serving contract. It does not
-read the production store or `/proc` and is not M2 live-exit evidence. P5b-4 still owns the Unix-socket
-driver, accepted-peer pidfd/cgroup-incarnation resolution and socketpair acceptance, so `HOB-54`
-remains open until P5b-4. Production history, process, membership, cmdline/privacy and provenance
-sources remain P5c/`HOB-62`.
-
 ## 13. Decisions taken, divergences, open questions
 
-### Decisions taken
+### Decisions taken (D-W31..D-W48 are held by the parked P5b-3 branch)
 
 | ID | Decision | Reason |
 |---|---|---|
@@ -1851,42 +1689,31 @@ sources remain P5c/`HOB-62`.
 | D-W10 | Gauge min/max/mean = separate history blocks, one aggregation each; agg must be permitted by every column's mask | no layout change for `HOB-5`; the mask already encodes what is permitted |
 | D-W11 | `procs`, `events`, `spans` replies are JSON pages, not BLOCKs | per-process strings and the `(pid, start_ticks)` identity do not fit the u64 entity model; pages are ≤ 256/1,000 items |
 | D-W12 | Error codes are kebab-case (`bad-request`, not `bad_request`) | every other code in plan and codec is kebab-case |
-| D-W13 | JSON mode refuses block verbs (`binary-required`) | a second JSON rendering of blocks would be a second codec to keep conformant |
+| D-W13 | JSON mode carries no block verb; amended by D-W51: it is not served at the block levels at all | a second JSON rendering of blocks would be a second codec to keep conformant |
 | D-W14 | Python reads each frame into its own exact-size `bytearray(len)` after the header validates against the client limit (16 MiB), the one exception to "never allocate by `len`"; the §5.2 machine is otherwise shared, with an injected clock and a deadline-based `settimeout` | decoded views stay valid as long as the caller holds the block; the only peer is the probe chosen by socket path; one allocation per frame is cheap at ≤ 120 KB/s |
 | D-W15 | Python gates are deterministic: equal `sys.settrace` line counts at 100 and 1,000 rows, and `tracemalloc` peak growth ≤ 4 KiB plus an absolute ≤ 16 KiB enforced on CPython 3.14.10 only (the registered `conformance` lane runs 3.13.5 and skips it; re-measured on any version change, patch level included); CPU ratio and absolute times are published only | measured (§7.8): the ratio of the correct path (5.6-5.7) and of a per-value loop (7.5-7.9) are too close to gate; line counts (141 = 141 vs 1,733 / 16,133) and memory growth (2,088 B vs 31,136 B for `list()`) separate them without load dependence |
 | D-W16 | Client-side reader limits 16 MiB / 30 s; server limits per level as §5.1 | the probe must not be cut by its own client under host load; the probe's stall bound (5 s) protects the probe from clients, the reverse protection only needs to bound a dead probe |
 | D-W17 | Section layouts are frozen at version 1; changes take new kind codes | the implemented decoder refuses a known kind with another version even when optional |
-| D-W18 | One `SendHub` owns every connection's queue and three pools: Live (droppable, 4 MiB / connection, 8 MiB / uid, 32 MiB global), Query (backpressure, never dropped, 4 / 4 / 16 MiB) and control (2 MiB / connection, a frame into an empty control queue always admitted); a pool overflow sheds the oldest unpinned Live entry of the largest connection that has one, else the incoming tick is dropped; queries never shed ticks | a REP/END can no longer close a lagging client; history and snapshot replies never lose data and a history loop cannot churn other clients' ticks; one slow group member or one uid cannot close or starve another (finding 4, round 2 D) |
+| D-W18 | One `SendHub` owns every connection's queue and three pools: Live (droppable, 4 MiB / connection, 32 MiB global), Query (never dropped; a block that does not fit is refused, D-W49; 1 / 4 MiB, D-W52) and control (2 MiB / connection, a frame into an empty control queue always admitted); a pool overflow sheds the oldest unpinned Live entry of the largest connection that has one, else the incoming tick is dropped; queries never shed ticks. Amended by D-W53: no per-uid pools | a REP/END can no longer close a lagging client; history and snapshot replies never lose data and a history loop cannot churn other clients' ticks; one slow group member cannot close another (finding 4, round 2 D) |
 | D-W19 | Over-cap connections are refused by close without a byte; `busy` is not a code | the mode is unknown before the first byte, so no reply can be framed (finding 8) |
-| D-W20 | Hello deadline 5 s from accept, idle deadline 300 s, per-uid connection caps (half the level cap) and selection caps (4 of 8) | a silent or idle connection cannot hold a slot; one uid cannot lock a level or the selection pool (finding 9) |
+| D-W20 | Hello deadline 5 s from accept, idle deadline 300 s, per-uid connection caps (half the level cap at operator, observer and control; equal to it at observe) and selection caps (8 of 8, equal to the level's); amended by D-W53 | a silent or idle connection cannot hold a slot (finding 9); the per-uid caps must not bind below the level caps where telemetry clients share service uids (D-W53) |
 | D-W21 | Selection bounds 16 entities, paths ≤ 512 B without control characters; observe/operator requests ≤ 32 KiB, observer ≤ 16 KiB; annotate attr key ≤ 64 B, value ≤ 256 B | the worst legal request, at 3× JSON escaping, fits with margin (§4.2, §4.12 arithmetic), so a legal request is never `frame-too-large` (finding 10) |
 | D-W22 | Received-frame rules: every section `len` ≡ 0 (mod 8) (`section-length`), directory entry 0 is the header (`section-order`, checked after the rank check, §3.10, so the pinned `section-order` fixture is unchanged) | the alignment, the header offset and the `dropped` offset are then true for received frames, not only for encoded ones (finding 12) |
 | D-W23 | A repeated dictionary identity is `duplicate-dictionary-entry` whatever the other fields | one outcome per defect in both languages; the Python reference already does it (finding 22) |
 | D-W24 | `series_batch` packing is subject-major, then agg in request order, then time; metrics no agg permits are listed in `omitted`; history headers carry `seq` and mono fields 0 | one byte sequence per answer, so fixtures and cursors are deterministic (finding 11) |
-| D-W25 | Every pinned head must be completely written within `frame_completion_ms` (5 s) of its pin; the writer stall rule stays for a queue whose head is not pinned; per-uid pools are a quarter of the global ones | a reader that accepts a byte every few seconds never trips a byte-progress rule, and with 8 connections per uid could otherwise hold the whole global pool (round 2 B) |
-| D-W26 | Every JSON REP is ≤ `max_reply_bytes` = (`control_queue_bytes` − 256 KiB) / `max_outstanding` = 448 KiB; paged verbs end the page early with `next`; `cmdline` ≤ 4,096 B, `provenance` ≤ 64 objects | a legal reply can never overflow a healthy client's control queue, even with every outstanding request answered at once (§5.1 reply sizes; round 2 C) |
+| D-W25 | Every pinned head must be completely written within `frame_completion_ms` (5 s) of its pin; the writer stall rule stays for a queue whose head is not pinned; (per-uid pools: retired by D-W53) | a reader that accepts a byte every few seconds never trips a byte-progress rule, and with 8 connections per uid could otherwise hold the whole global pool (round 2 B) |
+| D-W26 | Every JSON REP is ≤ `max_reply_bytes` = (`control_queue_bytes` − 256 KiB) / `max_outstanding` = 448 KiB; paged verbs end the page early with `next`; `cmdline` ≤ 4,096 B, `provenance` ≤ 64 objects | a legal reply can never overflow a healthy client's control queue, even with `max_outstanding` such replies unread (§5.1 reply sizes; round 2 C) |
 | D-W27 | The hub keeps `last_pushed_gen` per stream; a Live tick whose generation differs from it is pushed in the dictionary form | a subscription whose interval skips the tick that changed the shared generation would otherwise get a bare block for a generation it never received (round 2 A) |
 | D-W28 | A connection-fatal outcome yields exactly one final frame held outside the hub (`Conn::take_final`), written once by the driver and abandoned on a short write, only when no head is partly written; if nothing was written and the server prefix is queued it is prefixed by the prefix; a malformed REQ in `AwaitHello` is a non-fatal `bad-request` on its own `corr` | §5.2 and §5.4 disagreed (hub frame vs direct write; `hello-required` vs `bad-request`); a bad request in the same read as the prefix must not leave the client without a handshake (P5b design R1, R2, R6) |
 | D-W29 | `subscribe` performs no backend resolution or block encoding; its first BLOCK comes from the next due sampler tick, creator and joiner alike | encoding at subscribe made subscribe/unsubscribe churn a CPU amplifier; the cost is at most one `tick_ms` of latency (P5b-2 S9/S10) |
-| D-W30 | A backpressured `current` holds its request and selection, never its block bytes, and re-resolves the latest tick when Query room appears | holding pending blocks would put up to `max_outstanding` blocks per connection outside every pool; `max_block_bytes <= query_queue_bytes` guarantees a retry fits an empty own pool (P5b-2 S7/S22) |
-| D-W31 | `procs` serves the newest published immutable scan; acquisition is weakly consistent, while rows, membership, fields and coverage are stable after publication. Process identity is `(boot_id,pid,start_ticks)`; descendants follow parent-incarnation links; unknown subjects are `not-found`, known empty subjects return no rows | atomicity across a host-wide procfs scan would require freeze/event infrastructure or retries that can fail under normal churn; scoped completeness is explicit and replay remains stable |
-| D-W32 | Process fields use the sources, checked conversions, null rules, and whole-argument `cmdline` policy in §4.11; all optional fields are captured before publication; `comm` is at most 15 raw bytes and at most 45 lossy UTF-8 bytes; `cmdline` is operator-only, reads at most 4,096 content B plus 2 lookahead B, and returns at most 4,096 UTF-8 B after redaction; Server rejects an injected overlong value before REP | replay cannot change a field value or block the serving loop, and malformed source facts cannot escape validation; P5c bounds potentially blocking cmdline reads |
-| D-W33 | `procs` cursors pin a scan id, filtered projection id and last `(pid,start_ticks)` key, excluding only `limit`; no or expired published scan is `budget {"pool":"procs"}`; `total` is exact after full listing and a lower bound after partial listing; a bounded max-heap selects the lowest 50,000 observed PIDs before ascending inspection; scans retain at most `max_rows` rows and two 24 MiB allocation-capacity views, each for at most 60 s but evictable sooner; malformed digit-only PID names make coverage incomplete | a moving scan can skip or repeat processes; concurrent filters cannot alias a cursor view; directory order cannot prove lowest-PID selection; coverage makes partial scans visible and does not promise all processes coexisted instantaneously; structural and byte bounds replace an unbounded cache |
-| D-W34 | `snapshot_at` uses checked Euclidean bucket floor; metadata-only tier resolution supplies the step before bucket-value access; a bucket start outside `i64` is `bad-request` key `real_ns`; retained windows cover oldest retained bucket through the end of the newest committed bucket; `auto` selects the finest eligible tier, then `hot/warm/cold`; an in-window missing bucket is `data-gap`, outside-retention is `not-found`; coverage includes only same-segment monotonic intervals with endpoints in one wall bucket, discards boundary-crossing intervals, and is unioned by the source before serving | a coarser fallback hides an interior hole; no wall/monotonic conversion or guessed interpolation is needed; nominal step is not evidence of observation |
-| D-W35 | Provenance is one fixed-shape object per selected `(inc,metric)` cell; Server derives the cell count with checked `subjects × requested columns` after validating both complete sets, and applies the 64-cell budget before reads; the source reports no duplicate count. `raw_inputs.value` is null only when unavailable/unrepresentable and required when quality is `ok`; symbolic `source_ref` has no slash; the 4,096 B object cap is defensive because legal fields max at 3,404 B | missing evidence is explicit without inventing zero; a source key cannot leak a host path; deriving cardinality avoids duplicated metadata that could be inconsistent or false-low, while the checked product enforces the reachable budget before reads |
-| D-W36 | `series_batch` resolves one retained tier for the full half-open range, freezes subjects and all returned facts for the view lifetime, omits gaps, and invalidates continuation after any eviction in the selected tier; step-zero chooses the coarsest eligible tier, explicit steps choose hot/warm/cold only among tiers covering the full range; omitted is defined by aggregation masks; cursor slots are reserved only when bounded metadata planning proves a continuation; packing is deterministic for a fixed cursor start, and every continuation re-plans its first dictionary-bearing block | tiers are never spliced, page replay is stable at a fixed start, and an eviction cannot silently shorten a result; terminal pages work even at cursor capacity, with early invalidation preferred over client-controlled retention |
-| D-W37 | Snapshot and series producers compute exact frame bytes from bounded metadata with the shared checked encoder-size helper, preflight that exact length, and retain no staged encoded BLOCK; one too-large legal BLOCK is `budget {"pool":"block"}`; metadata planning is bounded to 65 plans/64 retained; retry rotates uids and requests, skips non-fitting requests, and includes pending `current` with its D-W30 exception | no second encoded queue, pool reservation API or hidden memory path; exact preflight and push share one single-threaded pool authority. Rotation limits scheduler preference across uids but does not promise starvation freedom within one uid; source reads occur only when the exact frame fits |
-| D-W38 | `Server` owns wire cursors, expiry, view references and rotation position; it derives pending work from the single `Conn` request-record authority and keeps no duplicate pending map. A separate `QueryBackend` exposes typed immutable snapshot/history/process views and typed source failures, with one `release_view`; `Conn` owns REP/BLOCK/END and pending request state; `SendHub` owns encoded queues and wakeup hints only | each layer has one state authority; the source can be replaced/tested without moving protocol, JSON, cursor or queue policy into it |
-| D-W39 | TIME `samples` is the exact count of source observations represented by a bucket, independent of coverage and per-cell quality; tier rollups preserve exact sample counts used by sample-weighted aggregates, and the source proves the configured maximum fits `u16` rather than saturating or wrapping | a displayed count or weighted aggregate cannot silently become false at the wire-width boundary |
-| D-W40 | Snapshot metadata resolution may establish the selected tier and step without reading bucket values; for an explicit configured tier an unrepresentable Euclidean bucket start returns typed `BucketOutOfRange` before retention lookup and maps to `bad-request {"key":"real_ns"}`; auto skips an ineligible overflowing candidate, and returns `not-found` only if no tier is eligible | tier-dependent arithmetic has one defined owner and invalid time cannot produce a partial data result |
-| D-W41 | The Server owns exact history-block packing; source views return ordered `(subject, agg)` group counts and bucket ordinals without values; one shared checked encoded-length function is used by planner and encoder; P5c separately proves source completeness/order | the P5b serving gate can prove largest-prefix packing without trusting a source-chosen boundary or duplicating frame-size math |
-| D-W42 | Cursor payload, active query state, metadata for all 352 live history views, 16 B-per-subject metadata for 96 active snapshot views, query dictionaries, source-view descriptors and the one Query candidate/encoded frame pair have separate explicit ceilings; descriptors are at most 353 live (256 cursor-backed + 96 active block queries without cursors + one synchronous `procs` open), at most 512 B each; process projections reference shared scans and at most 257 process projections (256 cursor-backed + one synchronous open), while P5c separately bounds projection-specific index metadata; pinned snapshot label bytes are source-owned and bounded by `96 × max_rows × 256 B` (96 MiB at default `max_rows=4096`), or a tighter shared/versioned representation; the one synchronous process REP is ≤448 KiB plus frame header; views expire within 60 s and release when no request or cursor references them | the `max_outstanding` exclusion for `procs` is included in the source-view and reply bounds; the Server logical query payload, including one process REP, remains <56 MiB and excludes separately bounded source label pins and projection indexes |
-| D-W43 | P5b process tests prove forwarding and serving of an already filtered immutable typed view; P5c proves PID selection, identity/membership recheck, parent-incarnation traversal, source coverage and cmdline privacy | injected serving fixtures cannot be mistaken for production `/proc` evidence |
-| D-W44 | `SnapshotMeta` independently resolves strictly increasing unique `(inc, label_len)` subjects and exactly one canonical `QueryColumnMeta` for every requested metric; after exact Query admission, the returned `TickData` dictionary, rows and columns must match IDs, label byte lengths and columns. The source view pins the exact label bytes through read/replay. A series BLOCK uses a query-local dictionary built from sorted resolved subjects (empty labels) and `QueryColumnMeta` entries permitted by at least one requested agg; Server validates the complete requested metric set and derives `omitted`; exact dictionary bytes participate in shared frame sizing. Series dictionary body ≤ `align8(8 + 12×max_rows + 74×64)` B, with at most 352 live query dictionaries | independent subject/metric metadata prevents a source from making an omitted subject or requested metric appear complete; byte lengths make exact preflight possible without per-request label references, while the source view owns byte stability; Server derives wire presentation from one canonical typed metric set |
-| D-W45 | `cursor:null` selects the newest published process scan and creates a distinct filtered projection id pinned to that scan; concurrent filters over the same scan receive distinct ids, and cursors bind both scan and projection. Scan absence/expiry is `budget {"pool":"procs"}` before subject lookup; with a usable scan, an unknown subject is `not-found`. Scan acquisition may observe churn, but published rows and optional fields are immutable; `complete` describes the bounded listing/inspection procedure, not an atomic host instant | no fabricated empty result, cursors for different filters cannot alias, replay remains stable across refresh, and error precedence is deterministic |
-| D-W46 | If the first dictionary-bearing BLOCK of a snapshot or history request exceeds configured `max_block_bytes`, refuse that request before value reads and success REP with `budget {"pool":"block"}` | the client sees a capacity refusal rather than `internal`; no arbitrary minimum configuration is invented; a history continuation is checked independently as a new request stream |
-| D-W47 | Connection close, fatal close, shutdown and `Server::finish` discard pending query state and unexposed reservations and release active view references exactly once; already exposed cursor tokens remain independently valid until expiry or view invalidation | abandoned work cannot retain bounded slots or views, while connection lifetime does not silently change the token contract |
-| D-W48 | For a configured explicit snapshot tier, checked bucket arithmetic precedes subject resolution; overflow is `bad-request real_ns` even for an unknown subject. For `procs`, absence/expiry of the newest scan precedes subject resolution and is `budget procs`; with a usable scan, unknown subject is `not-found` | invalid time is rejected independently of stored data; when no process scan exists, the source cannot provide a complete process answer, so a data-unavailable budget refusal is more accurate than subject lookup against an absent view |
+| D-W30 | **Retired, see D-W49.** Was: a backpressured `current` holds its request and selection, never its block bytes, and re-resolves the latest tick when Query room appears | no request waits any more, so none is held or re-resolved |
+| D-W49 | No request waits: every request is answered (REP, every BLOCK, END queued) or refused before its REP in the server turn that reads it; no request record survives the turn; a connection's only request state is its live subscriptions, so "in use" (§2.3) and the idle and Draining conditions (§5.4) count subscriptions only; there is no retry pass. Scope: the observe and operator request verbs of this document; later stream verbs (control relays, `session.watch`, `export`) state their own rule when they are specified | the pending machinery (request records, retry pass, re-resolution, uid rotation, exactly-once cleanup on every close path) was the complexity centre and held most P5b-3 defects, for a local daemon with ≤ 16 clients; a client can retry, and a cursor already is a backpressure mechanism (review F3) |
+| D-W50 | Refusals (§5.1): a one-block verb (`current`, `snapshot_at`) is `too-many-requests` while the connection's Query pool is not empty (step 10), else `budget {"pool":"query"}` when the global pool has no room for its block; `series_batch` is `too-many-requests` at 2 streams with queued blocks per connection (or when its first block does not fit the connection pool) and `budget {"pool":"query"}` at 8 per probe (or when its first block does not fit the global pool), and ends its page early with END `page` + `next` when the next block does not fit; `max_outstanding` stays in `hello` as the reply-bound factor only | a refusal before the REP keeps §2.4's shapes (no `END ok:false` for a query that never started); `too-many-requests` names the connection's own unwritten query blocks (the pool empties as bytes reach the socket), `budget` the shared pool; every page carries a block, so each continuation progresses |
+| D-W51 | JSON mode is served at observer and control only; at observe and operator a `{` first byte is answered with one `binary-required` line (`corr` 0) and the connection closes, at mode detection (§1.3); `binary-required` becomes connection-fatal and §4.2 step 8 is retired | the JSON consumers (`hostobs-mark`, run-gate control, assay observer) live at observer and control, and JSON mode at block levels could only do `hello`, `status`, `unsubscribe` (review F11); refusing at the first byte needs no line reader or parse there and reuses the `unknown-mode` one-line path; `hello` is optional in JSON mode, so it cannot be the point, and waiting for the first line would parse a request only to refuse it; `binary-required` was otherwise unreachable (BLK verbs are `forbidden` at JSON levels) and tells the client what to do |
+| D-W52 | `tick_ms`, `max_rows`, `max_block_bytes`, `client_queue_bytes`, `query_queue_bytes` and the history caps are probe-wide keys (the `hello` ones announced equally at observe and operator); defaults `max_rows` 1,024, `query_queue_bytes` 1 MiB (global Query 4 MiB), `max_block_bytes` 1 MiB, history concurrency 2 per connection / 8 per probe (applied when history is served); Live defaults unchanged | the per-level values were min/max-unified across observe and operator, so a per-level setting could not take effect (review F7); sized to the workload (≤ 500 cgroups, 5k PIDs, ≤ 16 telemetry clients): 1,024 rows is 2× the cgroup count, not 8×; worst-case query RAM including queued Query bytes is 6 MiB ≤ 9 MiB, and the widest 1,024-row block (890,624 B) still fits `max_block_bytes` (§5.1 "Query RAM") |
+| D-W53 | No per-uid Live or Query pools; the per-uid connection and selection caps stay (D-W20) but never bind below the level caps at observe: per-uid connections 16 = the observe level cap, per-uid selections 8 = the level's selection cap (operator's per-uid connection cap 4 of 8 stays: operator clients are interactive tools, not shared-uid telemetry) | the Live victim rule already sheds the largest holder, so a uid's many connections shed themselves first; a per-uid Query pool equal to one connection's (×1) would serialize every client of one service uid, the expected case for ≤ 16 estate clients under a few uids, and leave the global pool unreachable; for the same reason the per-uid caps must not refuse those clients before the level is full; global caps keep the memory bound unchanged. Residual: any few slowly reading connections, of one uid or several, can keep the global Query pool full; other clients get `budget {"pool":"query"}` and retry. Each pinned block must complete within `frame_completion_ms`, so the hold lasts only while those clients keep reading |
+| D-W54 | A process epoch is the `CLOCK_BOOTTIME` nanosecond value at process start; nothing is persisted | monotonic within a boot, so greater than every earlier epoch of that boot; BOOTTIME so it matches the header's `boot_ns` timeline |
+| D-W55 | A live block has one row per published cgroup incarnation and the live-block contents paragraph's dense, quality-bearing columns; only registered non-derived metrics are published, and host and daemon metrics are root-row only | absence is a quality, never zero; a bounded tick makes a cut walk visible and gives `current {"all":true}` a truthful `max_rows + 1` refusal |
 
 ### Divergences (code or plan vs this document)
 
@@ -1906,7 +1733,7 @@ sources remain P5c/`HOB-62`.
 | V-12 | `dict.rs` `decode` (891 → `intern` 596) on the P2a1 base | metric name repeated with other facts → `conflicting-column` | `duplicate-dictionary-entry` (Python reference already, measured) | fixed by P2a1 (`HOB-52`) |
 | V-13 | `hostobs_wire_ref.py` `decode_frame` 484-493 on the P2a1 base | buffer length and `SECTIONED` checked before `not-a-block` | §3.10 precedence (Rust order) | fixed by P2a1 (`HOB-53`) |
 | V-14 | plan §B.3 | `(epoch, dict_gen)` probe-global | generation per selection stream / query stream; client rule relative to held | none (D-W5) |
-| V-15 | plan §B.4 | full queue drops the oldest unsent BLOCK, counted in "the next `HDR.dropped`"; `DICT/REP/EVT` over budget close | at most one unpinned tick per stream, drop-oldest across streams (victim: the largest connection with an unpinned Live entry, else the incoming tick), stamp at pin; the plan's separate query budget is kept as its own Query pool (4 MiB / connection, 4 MiB / uid, 16 MiB global, sizes are WIRE.md's) whose blocks are never dropped and never shed a tick; per-uid Live cap 8 MiB; control frames on their own budget | none (D-W8, D-W18) |
+| V-15 | plan §B.4 | full queue drops the oldest unsent BLOCK, counted in "the next `HDR.dropped`"; `DICT/REP/EVT` over budget close | at most one unpinned tick per stream, drop-oldest across streams (victim: the largest connection with an unpinned Live entry, else the incoming tick), stamp at pin; the plan's separate query budget is kept as its own Query pool (1 MiB / connection, 4 MiB global, sizes are WIRE.md's) whose blocks are never dropped and never shed a tick; control frames on their own budget | none (D-W8, D-W18, D-W53) |
 | V-16 | plan §B.4 | observe/observer requests 4,096 B; one 5 s "frame completion age" | 32 KiB / 16 KiB (D-W21); the 5 s frame completion age is **retained** on the send side (`frame_completion_ms`, pin → completely written; it is what bounds a dribbling reader, D-W25), plus server request deadline 5 s / 25 s (control, plan's RG55 value), writer stall 5 s for an unpinned head, client reader 30 s (D-W16) | none |
 | V-17 | plan §B.2 | gauges carry min/max/mean columns | one aggregation per block, separate blocks per agg | none (D-W10) |
 | V-18 | plan §B.1 | JSON mode for "ctl, shell, launchers, debug" (all verbs) | JSON mode refuses block verbs; `hostobsctl --json` renders them | none (D-W13) |
@@ -1956,13 +1783,13 @@ sources remain P5c/`HOB-62`.
 | # | Finding (severity) | Disposition | Where fixed |
 |---|---|---|---|
 | A | a subscriber whose interval skips the generation-changing tick gets a bare block it cannot decode (major) | fixed: `TickForms::generation()`, per-stream `last_pushed_gen`; any generation the stream was not last pushed goes out in the dictionary form | §4.7, §5.3 Form, §6.2, §12, D-W27, `hub-interval-skips-generation` |
-| B | a dribbling reader holds the global budget; the plan's frame completion age was dropped (major) | fixed: a pinned head must be written within `frame_completion_ms` (5 s) of its pin; the stall rule stays, because it alone covers a head that is not pinned; per-uid pools = a quarter of the global ones | §5.1, §5.3 `poll`, §4.4, §12, D-W25, V-16, `hub-frame-completion`, `hub-uid-cap`, `conn-dribbling-reader` |
+| B | a dribbling reader holds the global budget; the plan's frame completion age was dropped (major) | fixed: a pinned head must be written within `frame_completion_ms` (5 s) of its pin; the stall rule stays, because it alone covers a head that is not pinned; per-uid pools = a quarter of the global ones (per-uid pools retired by D-W53) | §5.1, §5.3 `poll`, §4.4, §12, D-W25, V-16, `hub-frame-completion`, `hub-uid-cap`, `conn-dribbling-reader` |
 | C | a legal reply can exceed the control queue and close a healthy client (major) | fixed: a frame into an empty control queue is always admitted; every JSON REP ≤ `max_reply_bytes` = 448 KiB, sized so `max_outstanding` replies plus END/EVT slack fit; pages end early with `next`; per-verb worst cases; `cmdline` ≤ 4,096 B, `provenance` ≤ 64 objects | §5.1 reply sizes, §4.4, §4.8, §4.10, §4.11, D-W26, `hub-control-cap`, `conn-reply-page-truncated` |
-| D | the global victim may hold no sheddable entry; queries shed other clients' ticks (major) | fixed: the victim is the largest connection that holds an unpinned Live entry, none ⇒ the incoming tick is dropped (`DroppedIncoming`); Query blocks have their own pool (4 MiB / connection, 4 MiB / uid, 16 MiB global) and only ever wait (`Backpressure`) | §5.1, §5.3 Fit, D-W18, V-15, `hub-victim-skips-pinned`, `hub-query-own-pool` |
+| D | the global victim may hold no sheddable entry; queries shed other clients' ticks (major) | fixed: the victim is the largest connection that holds an unpinned Live entry, none ⇒ the incoming tick is dropped (`DroppedIncoming`); Query blocks have their own pool (4 MiB / connection, 4 MiB / uid, 16 MiB global) and only ever wait (`Backpressure`) (the uid pool retired by D-W53, the wait by D-W49) | §5.1, §5.3 Fit, D-W18, V-15, `hub-victim-skips-pinned`, `hub-query-own-pool` |
 | E | END `blocks` misses queued Query blocks (minor) | fixed: `blocks` counts a Query entry when it is queued (a Live one at pin) | §5.3 Pin, `end_stream`, `hub-end-stream` |
 | F | entry-0 rule vs the pinned `section-order` fixture (major) | fixed: rank check first, entry-0 rule only for an unknown kind at entry 0; fixture directory read from the `.bin` (`[5, 1, 2, 3, 3]`), pinned `index: 1, kind_code: 1` stays valid, no fixture changes | §3.1, §3.10, D-W22 |
-| G | Closing row and §12 API disagree; prefix machine unnamed (minor) | fixed: `head_partial`, `drain_unpinned`, `query_ready(c, stream)`, `enum Timer { Hello, Idle }` (the request deadline is the reader's completion age, no duplicate timer), `ModeDetect` with `at` handing surplus bytes to the reader | §5.3, §5.4, §12, `conn-prefix-surplus`, `conn-closing-evt` |
+| G | Closing row and §12 API disagree; prefix machine unnamed (minor) | fixed: `head_partial`, `drain_unpinned`, `query_ready(c, stream)` (retired by D-W49), `enum Timer { Hello, Idle }` (the request deadline is the reader's completion age, no duplicate timer), `ModeDetect` with `at` handing surplus bytes to the reader | §5.3, §5.4, §12, `conn-prefix-surplus`, `conn-closing-evt` |
 | H | previous-body view pins a whole frame; table provenance; CPython patch level (minor) | fixed: retention stated and bounded (one previous frame of ≤ 1 MiB per stream; a digest rejected, it adds a hash to the measured path and makes the skip probabilistic); table attributed to `bench2.py`, the `bytes()` row to `bench.py`; pinned CPython 3.14.10, re-measure on any version change, patch level included | §7.4, §7.8, D-W15 |
 | I | V-11..V-13 and the stream machines have no backlog id (minor) | fixed: `HOB-51`..`HOB-53` (V-11..V-13), `HOB-54` (stream layer, P2/P3/P5b exit criteria) | backlog, V-11..V-13, §12, CHANGES.md |
 
-Case counts after P5b-2d (§11.4): 12 reader, 6 client, 20 hub, 21 connection.
+Case counts (§11.4): 12 reader, 6 client, 19 hub, 22 connection.

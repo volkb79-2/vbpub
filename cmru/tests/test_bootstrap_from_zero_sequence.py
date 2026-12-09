@@ -147,7 +147,7 @@ def test_step_one_reaches_a_working_first_cmru_from_the_artifacts_it_built(tmp_p
         capture_output=True, text=True, check=True,
         cwd=tmp_path,  # never the project dir: its local cmru.egg-info would shadow the venv's dist
     ).stdout.split()
-    assert installed == ["0.3.0+bootstrap.source", "0.0.0+bootstrap.source"]  # stale 9.9.9 replaced
+    assert installed == ["0.8.0+bootstrap.source", "0.0.0+bootstrap.source"]  # stale 9.9.9 replaced
 
 
 @_needs_repo
@@ -358,6 +358,7 @@ def test_the_real_dockerfile_pin_is_readable_by_the_check(tmp_path):
     text = DOCKERFILE.read_text(encoding="utf-8")
     pinned = re.search(r"^ARG CLI_EXTENDED_WHEEL_SHA256=([0-9a-f]{64})$", text, re.MULTILINE).group(1)
     url = re.search(r"^ARG CLI_EXTENDED_WHEEL_URL=(\S+)$", text, re.MULTILINE).group(1)
+    assert "cli-extended-v0.8.0/cli_extended-0.8.0-py3-none-any.whl" in url
     _pointer(tmp_path / "latest.json", pinned, url)
 
     values = _parse(_identity(

@@ -1040,6 +1040,21 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
   `CONTAINER_UID:DOCKER_GID`; UID/GID `0` is valid (S2.5). Pre-existing dirs
   with compatible ownership/permissions pass; incompatible = abort with the
   observed owner/group/mode.
+
+  **Ordering (CIU-227, normative).** Every precondition a hostdir's creation
+  depends on is evaluated BEFORE the directory exists, and the S6.5 helper's own
+  preconditions (S6.5) are among them. Each directory is checked on its own
+  (the check is per directory, not a two-pass walk): a directory is created only
+  once every precondition of ITS creation and ownership has been evaluated, so a
+  precondition refusal never leaves a directory whose ownership the next run
+  refuses. A failure after `mkdir` (a helper `docker run` or a seed copy that
+  fails; root without CAP_CHOWN or on a root-squash mount, where no helper is
+  predicted but the helper is then refused) can still leave one: see the CIU-227
+  known limits.
+  Directories created earlier in the same walk (their ownership already
+  applied) remain and pass the next run. A `--dry-run` creates no hostdir at all: it resolves,
+  validates and reports every declaration (including the S6.6 seed check and the
+  incompatible-ownership refusal above) and still performs the S6.2 rewrite.
 - **S6.4** `--reset` removes `vol-*` dirs **of the stack directory** (resolved
   against the stack dir, never the process cwd), rendered outputs, and
   stack containers; orphan cleanup uses the anchored label filter
@@ -1190,6 +1205,18 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
   daemon has root even when the operator does not. This replaces the v1
   per-stack chown-init-container pattern; stacks SHOULD NOT carry init
   containers for ownership fixes.
+
+  **The helper's cgroup tier is a caller-supplied fact (CIU-230, normative).**
+  The one-shot helper runs under `--cgroup-parent $CGROUP_PARENT_DEV_INTERACTIVE`,
+  a LOADED `.slice` unit name. CIU MUST NOT derive, default or guess it: neither
+  the host nor a stack's `[<root>.governance].cgroup_parent` (the tier its
+  CONTAINERS are placed under, S15) identifies the interactive tier, and a wrong
+  slice places the helper silently outside the governed one. A missing, malformed
+  or not-verified-loaded value is refused, and each such refusal MUST name the
+  variable, the expected value shape (a loaded `.slice` unit name) and how to
+  find one (`systemctl list-units --type=slice`). The helper is required only
+  when the target ownership is one this process cannot apply itself; a run that
+  never escalates is not refused for a missing tier (S6.3 ordering).
 - **S6.6** `seed = "<dir>"` (relative to the stack dir): on **first
   creation only**, the directory tree is copied into the hostdir and given
   the hostdir's ownership (via S6.5 when needed). Pre-existing hostdirs are
@@ -1677,6 +1704,22 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
   *project name* from — that stays `-p` (S8.7) — it only changes how
   relative paths and `.env` resolution inside/around the compose file
   resolve.
+- **S8.1b** *(CIU-220).* CIU's converted capture and streaming boundaries
+  use `cli_extended.procio`. `procutil.run_cmd(capture=True)` MUST use
+  `procio.run_capture`: the child starts in a process group; reading stops
+  after a finite post-exit drain even if a descendant holds either pipe;
+  a timeout reaps that whole group; and CIU still returns its established
+  text `CompletedProcess` shape with UTF-8 replacement decoding and
+  universal-newline translation. When the bounded drain ends with pipe holders,
+  `run_cmd` writes one PID-naming `[WARN]` line to stderr.
+  Compose-up MUST use `procio.run_streaming`: it keeps the child's exit
+  code, replaces malformed output bytes instead of failing the command,
+  emits one `[WARN]` naming the PIDs that still hold the pipe after the
+  two-second drain, and applies the exported
+  `COMPOSE_UP_NO_PROGRESS_SECONDS = 1800` watchdog. A watchdog failure is
+  an error naming the limit, last line and pre-signal process tree.
+  `run_cmd(capture=False)` remains an inherited-terminal exception: it has
+  no output pipe, and a new session would break terminal job control.
 - **S8.2** The compose process environment is exactly: `os.environ`
   (facts seeded from the generated TOML tables, never from `ciu.env`) + `PWD` +
   `COMPOSE_PROFILES`
@@ -1750,7 +1793,11 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
   rendering so `apply_to_config` updates are visible to configfile
   templates. `--render-toml` stops after step 3. `--dry-run` completes the
   render and preparation steps, including the leak scan, skips the Compose up
-  at step 16, and applies S9.6 to `post_compose` at step 17.
+  at step 16, and applies S9.6 to `post_compose` at step 17. Step 8 is
+  plan-only under `--dry-run` (S6.3, CIU-227): it resolves, validates and
+  reports the hostdirs but creates none, so `pre_secrets` and `pre_compose`
+  hooks, which still run for real, see the rewritten S6.2 path and not a
+  directory.
 
   Step 17 runs **immediately** after `compose up` (step 16) — CIU does not
   implicitly block the whole step on a global health gate. A service-touching
@@ -2176,8 +2223,9 @@ v1 contract.
   when its source contains a literal module-level `DRY_RUN_SAFE = True`
   assignment. CIU inspects the source without importing it; an unmarked hook
   is skipped before import, with a notice naming the declaration that opts it
-  in. The flag does not make dry-run generally side-effect-free: hostdir and
-  pre-hook behavior remains as specified by S8.3.
+  in. The flag does not make dry-run generally side-effect-free: the pre-hooks
+  still run for real, and the hostdir behavior (plan-only, no directory
+  created) is as specified by S8.3 and S6.3.
 
 ## S10 — CLI surface (delta to v1)
 
@@ -2275,6 +2323,12 @@ v1 contract.
   (S15.18), and the library's output controls. The registry's handlers hand the
   validated command to the implementation layer as tokens; the implementation
   parsers (`deploy.main`, `engine.main`, `worktree`) are an internal layer.
+  Severity rendering is one logical line at a time through cli-extended's shared
+  renderer, so every prefixed line is classified independently; an unterminated
+  line is emitted on `flush()`. Non-empty `NO_COLOR` and `TERM=dumb` disable
+  colour. When ciu decorates the stream, input-origin terminal escape and unsafe
+  control sequences are removed before display, so decorated child output cannot
+  inject terminal control bytes.
 - **S10.8 (generated reference)** The exported CLI surface (every route, argument,
   option and constraint) is generated from the registry by `cli-extended surface
   sync` into `docs/cli-surface.json` and the region below; `surface check` fails
@@ -2309,7 +2363,7 @@ The manifest records registered syntax. The review catalog owns expected behavio
 | route:entrypoint:ciu/governance/ksm | invocation | governance ksm | command route; parser handles remaining tokens |  | Build the KSM shim into .ciu/ksm/ (S15.17, CIU-17). [mutating] | Build the KSM shim into .ciu/ksm/ (S15.17, CIU-17). | MODIFICATION | mutating | false | {} | [{"behavior": ["mutating"], "confirmation": true, "description": "Resource-governance helpers (S15): KSM shim, IOPS baseline.", "group": "MAINTENANCE", "id": null, "name": "governance", "summary": "Resource-governance helpers (S15): KSM shim, IOPS baseline. [mutating]", "synopsis": null}] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; governance: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; governance ksm: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/governance/ksm/--ksm.action", "option:route:entrypoint:ciu/governance/ksm/--log-prefix-time-short.action", "option:route:entrypoint:ciu/governance/ksm/--no-ksm.action"] | complete |
 | route:entrypoint:ciu/graph | invocation | graph | command route; parser handles remaining tokens |  | Render the requires/provides dependency graph to stdout (never deploys). | Render the requires/provides dependency graph to stdout (never deploys). | EXPLORATION |  | false | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; graph: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/graph/--ksm.action", "option:route:entrypoint:ciu/graph/--log-prefix-time-short.action", "option:route:entrypoint:ciu/graph/--no-ksm.action"] | complete |
 | route:entrypoint:ciu/host | delegate-group | host | delegated group; child CLI parses remaining tokens | delegated: route:entrypoint:ciu/host/enroll | Remote host inventory (.ciu.hosts.toml). [mutating] | Remote host inventory (.ciu.hosts.toml). | AUTHENTICATION / SETUP | mutating | true | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | [] | complete |
-| route:entrypoint:ciu/host/enroll | invocation | host enroll | command route; parser handles remaining tokens |  | Enroll a bare remote host into .ciu.hosts.toml (S14.7 / CIU-93). Two steps, one verb: without --ssh-host it generates an ed25519 key pair and PRINTS the public key plus the one command the target's admin runs (nothing is written to the inventory); with --ssh-host/--fingerprint it verifies the host key, proves the login with `ciu version` on the target, and only then writes [deploy.hosts.<name>]. CIU_SSH_INSECURE_TOFU is never set by this verb. [mutating] | Enroll a bare remote host into .ciu.hosts.toml (S14.7 / CIU-93). Two steps, one verb: without --ssh-host it generates an ed25519 key pair and PRINTS the public key plus the one command the target's admin runs (nothing is written to the inventory); with --ssh-host/--fingerprint it verifies the host key, proves the login with `ciu version` on the target, and only then writes [deploy.hosts.<name>]. CIU_SSH_INSECURE_TOFU is never set by this verb. | MODIFICATION | mutating | false | {} | [{"behavior": ["mutating"], "confirmation": true, "description": "Remote host inventory (.ciu.hosts.toml).", "group": "AUTHENTICATION / SETUP", "id": null, "name": "host", "summary": "Remote host inventory (.ciu.hosts.toml). [mutating]", "synopsis": null}] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; host: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; host enroll: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/host/enroll/--ksm.action", "option:route:entrypoint:ciu/host/enroll/--log-prefix-time-short.action", "option:route:entrypoint:ciu/host/enroll/--no-ksm.action"] | complete |
+| route:entrypoint:ciu/host/enroll | invocation | host enroll | command route; parser handles remaining tokens |  | Enroll a bare remote host into .ciu.hosts.toml (S14.7 / CIU-93). Two steps, one verb: without --ssh-host it generates an ed25519 key pair and PRINTS the public key plus the one command the target's admin runs (nothing is written to the inventory); with --ssh-host/--fingerprint it verifies and pins the host key, then proves the login before writing [deploy.hosts.<name>]: ordinary keys run `ciu version`; restricted keys send empty stdin with no remote command and accept exactly one fleet-host-agent/1 frame with error.exit_code 3 and matching SSH status. The restricted proof confirms login, forced-command dispatch and group resolution; it does not prove any fleetd operation works. Opt-in --forced-command installs fleetd-agent's fixed forced-command entry; CIU_SSH_INSECURE_TOFU is never set by this verb. [mutating] | Enroll a bare remote host into .ciu.hosts.toml (S14.7 / CIU-93). Two steps, one verb: without --ssh-host it generates an ed25519 key pair and PRINTS the public key plus the one command the target's admin runs (nothing is written to the inventory); with --ssh-host/--fingerprint it verifies and pins the host key, then proves the login before writing [deploy.hosts.<name>]: ordinary keys run `ciu version`; restricted keys send empty stdin with no remote command and accept exactly one fleet-host-agent/1 frame with error.exit_code 3 and matching SSH status. The restricted proof confirms login, forced-command dispatch and group resolution; it does not prove any fleetd operation works. Opt-in --forced-command installs fleetd-agent's fixed forced-command entry; CIU_SSH_INSECURE_TOFU is never set by this verb. | MODIFICATION | mutating | false | {} | [{"behavior": ["mutating"], "confirmation": true, "description": "Remote host inventory (.ciu.hosts.toml).", "group": "AUTHENTICATION / SETUP", "id": null, "name": "host", "summary": "Remote host inventory (.ciu.hosts.toml). [mutating]", "synopsis": null}] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; host: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; host enroll: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/host/enroll/--ksm.action", "option:route:entrypoint:ciu/host/enroll/--log-prefix-time-short.action", "option:route:entrypoint:ciu/host/enroll/--no-ksm.action"] | complete |
 | route:entrypoint:ciu/init | invocation | init | command route; parser handles remaining tokens |  | Guided repo scaffolding: writes a validated ciu.global.defaults.toml.j2, gitignore entries and optional stack skeletons (never overwrites). With no option it asks interactively. [mutating; interactive] | Guided repo scaffolding: writes a validated ciu.global.defaults.toml.j2, gitignore entries and optional stack skeletons (never overwrites). With no option it asks interactively. | AUTHENTICATION / SETUP | mutating, interactive | false | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; init: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/init/--ksm.action", "option:route:entrypoint:ciu/init/--log-prefix-time-short.action", "option:route:entrypoint:ciu/init/--no-ksm.action"] | complete |
 | route:entrypoint:ciu/migrate | invocation | migrate | command route; parser handles remaining tokens |  | Report artifacts in THIS checkout left behind by an older CIU (S13.7). CIU performs hard cutovers; this is the one place that knows its own version history, so a stale artifact produces a named finding with a remediation. A diagnostic: exit non-zero on ANY finding, regardless of WARN/ERROR. `ciu check`'s `migration` stage walks the same rules. | Report artifacts in THIS checkout left behind by an older CIU (S13.7). CIU performs hard cutovers; this is the one place that knows its own version history, so a stale artifact produces a named finding with a remediation. A diagnostic: exit non-zero on ANY finding, regardless of WARN/ERROR. `ciu check`'s `migration` stage walks the same rules. | EXPLORATION |  | false | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; migrate: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/migrate/--ksm.action", "option:route:entrypoint:ciu/migrate/--log-prefix-time-short.action", "option:route:entrypoint:ciu/migrate/--no-ksm.action"] | complete |
 | route:entrypoint:ciu/provenance | invocation | provenance | command route; parser handles remaining tokens |  | Verify the RUNNING containers were built from the commit under test, before a live lane produces evidence (S17.2). | Verify the RUNNING containers were built from the commit under test, before a live lane produces evidence (S17.2). | EXPLORATION |  | false | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; provenance: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/provenance/--ksm.action", "option:route:entrypoint:ciu/provenance/--log-prefix-time-short.action", "option:route:entrypoint:ciu/provenance/--no-ksm.action"] | complete |
@@ -2445,9 +2499,13 @@ The manifest records registered syntax. The review catalog owns expected behavio
 | option:route:entrypoint:ciu/host/enroll/--port | option | --port | ssh port (default 22; pinned in the [ADDR]:N known-hosts form only when it is not 22) | {"metavar": "N", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": {"callable": "builtins.int"}} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["host", "enroll"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "TARGET", "hidden": false} |
 | option:route:entrypoint:ciu/host/enroll/--controller | option | --controller | name for the key comment; defaults to topology.external.public_fqdn and is REQUIRED when that is not declared (CIU never guesses a controller hostname) | {"metavar": "FQDN", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["host", "enroll"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "STEP 1", "hidden": false} |
 | option:route:entrypoint:ciu/host/enroll/--from | option | --from | add an authorized_keys from="PATTERN" restriction to the printed key line (opt-in; OpenSSH matches it against the client's source address) | {"metavar": "PATTERN", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["host", "enroll"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "STEP 1", "hidden": false} |
+| option:route:entrypoint:ciu/host/enroll/--forced-command | option | --forced-command | opt in to a fleetd-only restricted key (requires explicit --agent-path and --fleetd-group) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["host", "enroll"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "STEP 1", "hidden": false} |
+| option:route:entrypoint:ciu/host/enroll/--agent-path | option | --agent-path | absolute normalized path to the installed fleetd-agent executable | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["host", "enroll"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "STEP 1", "hidden": false} |
+| option:route:entrypoint:ciu/host/enroll/--fleetd-group | option | --fleetd-group | authenticated fleetd forced-command group | {"metavar": "GROUP", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["host", "enroll"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "STEP 1", "hidden": false} |
+| option:route:entrypoint:ciu/host/enroll/--agent-policy | option | --agent-policy | optional absolute normalized fleetd agent policy path; omitted uses fleetd-agent's policy path | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["host", "enroll"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "STEP 1", "hidden": false} |
 | option:route:entrypoint:ciu/host/enroll/--docker | option | --docker | ask the installer to add the deploy user to the docker group | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["host", "enroll"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "STEP 1", "hidden": false} |
 | option:route:entrypoint:ciu/host/enroll/--installer-url | option | --installer-url | override the pinned release-asset URL (a mirror or a commit-pinned raw URL); nothing ever falls back to `latest`; REQUIRED on an unreleased (.dev) ciu | {"metavar": "URL", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["host", "enroll"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "STEP 1", "hidden": false} |
-| option:route:entrypoint:ciu/host/enroll/--ssh-host | option | --ssh-host | ssh-keyscan ADDR, verify the fingerprint, prove the login and write the inventory row (step 2) | {"metavar": "ADDR", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["host", "enroll"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "STEP 2", "hidden": false} |
+| option:route:entrypoint:ciu/host/enroll/--ssh-host | option | --ssh-host | ssh-keyscan ADDR, verify the fingerprint, run the mode-specific login proof and write the inventory row (step 2) | {"metavar": "ADDR", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["host", "enroll"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "STEP 2", "hidden": false} |
 | option:route:entrypoint:ciu/host/enroll/--fingerprint | option | --fingerprint | the SHA256 fingerprint read on the target's console (TOFU with a second channel) | {"metavar": "SHA256:...", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["host", "enroll"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "STEP 2", "hidden": false} |
 | option:route:entrypoint:ciu/host/enroll/--replace | option | --replace | rotate: regenerate the key and overwrite an existing row's ssh_key/known_host at step 2 | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["host", "enroll"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "BEHAVIOUR", "hidden": false} |
 | option:route:entrypoint:ciu/host/enroll/--abort | option | --abort | remove a pending (step-1-only) key pair | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["host", "enroll"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "BEHAVIOUR", "hidden": false} |
@@ -2775,6 +2833,20 @@ The manifest records registered syntax. The review catalog owns expected behavio
   - --abort and --ssh-host cannot be used together: --abort removes the pending step-1 key pair and takes no other enrollment flag
   - --abort and --fingerprint cannot be used together: --abort removes the pending step-1 key pair and takes no other enrollment flag
   - --abort and --replace cannot be used together: --abort removes the pending step-1 key pair and takes no other enrollment flag
+  - --abort and --forced-command cannot be used together: --abort removes the pending step-1 key pair and takes no other enrollment flag
+  - --abort and --agent-path cannot be used together: --abort removes the pending step-1 key pair and takes no other enrollment flag
+  - --abort and --fleetd-group cannot be used together: --abort removes the pending step-1 key pair and takes no other enrollment flag
+  - --abort and --agent-policy cannot be used together: --abort removes the pending step-1 key pair and takes no other enrollment flag
+  - --forced-command requires --agent-path: the restricted key needs explicit agent and group inputs (--agent-path)
+  - --forced-command requires --fleetd-group: the restricted key needs explicit agent and group inputs (--fleetd-group)
+  - --agent-path requires --forced-command: --agent-path applies only to an opt-in restricted key
+  - --fleetd-group requires --forced-command: --fleetd-group applies only to an opt-in restricted key
+  - --agent-policy requires --forced-command: --agent-policy applies only to an opt-in restricted key
+  - --forced-command and --from cannot be used together: the restricted key uses one fixed command option and cannot also use --from
+  - --ssh-host and --forced-command cannot be used together: forced-command inputs apply only to step 1, before --ssh-host
+  - --ssh-host and --agent-path cannot be used together: forced-command inputs apply only to step 1, before --ssh-host
+  - --ssh-host and --fleetd-group cannot be used together: forced-command inputs apply only to step 1, before --ssh-host
+  - --ssh-host and --agent-policy cannot be used together: forced-command inputs apply only to step 1, before --ssh-host
   - --fingerprint requires --ssh-host: a fingerprint only verifies step 2: there is nothing to keyscan without an address
 - `route:entrypoint:ciu/run`:
   - --detach requires --json: --detach requires --json
@@ -2977,18 +3049,36 @@ The invocation is an argv token list passed to the registered CLI, excluding the
 | case:route:entrypoint:ciu/graph/option-spelling/option:route:entrypoint:ciu/graph/--root-folder/--root-folder | option-spelling | {"members": ["option:route:entrypoint:ciu/graph/--root-folder"], "shape": {"option_id": "option:route:entrypoint:ciu/graph/--root-folder", "spelling": "--root-folder"}} | ACCEPT | graph --root-folder x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[graph-option-spelling-f5b074bf] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/host/enroll/argument-shape/argument:route:entrypoint:ciu/host/enroll/name | argument-shape | {"members": ["argument:route:entrypoint:ciu/host/enroll/name"], "shape": {"argument_id": "argument:route:entrypoint:ciu/host/enroll/name"}} | ACCEPT | host enroll x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-argument-shape-e2f7505b] | The positional is accepted in the shape the registration declares. |
 | case:route:entrypoint:ciu/host/enroll/constraint-conflict/1 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/host/enroll/--abort", "option:route:entrypoint:ciu/host/enroll/--ssh-host"], "shape": {"kind": "conflicts", "options": ["--abort", "--ssh-host"], "reason": "--abort removes the pending step-1 key pair and takes no other enrollment flag"}} | REFUSE | host enroll x --abort --ssh-host x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-conflict-2d477724] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-conflict/13 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/host/enroll/--forced-command", "option:route:entrypoint:ciu/host/enroll/--from"], "shape": {"kind": "conflicts", "options": ["--forced-command", "--from"], "reason": "the restricted key uses one fixed command option and cannot also use --from"}} | REFUSE | host enroll x --forced-command --from x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-conflict-55e0bfa5] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-conflict/14 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/host/enroll/--ssh-host", "option:route:entrypoint:ciu/host/enroll/--forced-command"], "shape": {"kind": "conflicts", "options": ["--ssh-host", "--forced-command"], "reason": "forced-command inputs apply only to step 1, before --ssh-host"}} | REFUSE | host enroll x --ssh-host x --forced-command | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-conflict-75c5d484] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-conflict/15 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/host/enroll/--ssh-host", "option:route:entrypoint:ciu/host/enroll/--agent-path"], "shape": {"kind": "conflicts", "options": ["--ssh-host", "--agent-path"], "reason": "forced-command inputs apply only to step 1, before --ssh-host"}} | REFUSE | host enroll x --ssh-host x --agent-path x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-conflict-5180649f] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-conflict/16 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/host/enroll/--ssh-host", "option:route:entrypoint:ciu/host/enroll/--fleetd-group"], "shape": {"kind": "conflicts", "options": ["--ssh-host", "--fleetd-group"], "reason": "forced-command inputs apply only to step 1, before --ssh-host"}} | REFUSE | host enroll x --ssh-host x --fleetd-group x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-conflict-4fee7b26] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-conflict/17 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/host/enroll/--ssh-host", "option:route:entrypoint:ciu/host/enroll/--agent-policy"], "shape": {"kind": "conflicts", "options": ["--ssh-host", "--agent-policy"], "reason": "forced-command inputs apply only to step 1, before --ssh-host"}} | REFUSE | host enroll x --ssh-host x --agent-policy x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-conflict-8ffc8d1e] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
 | case:route:entrypoint:ciu/host/enroll/constraint-conflict/2 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/host/enroll/--abort", "option:route:entrypoint:ciu/host/enroll/--fingerprint"], "shape": {"kind": "conflicts", "options": ["--abort", "--fingerprint"], "reason": "--abort removes the pending step-1 key pair and takes no other enrollment flag"}} | REFUSE | host enroll x --abort --fingerprint x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-conflict-cd5a92e8] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
 | case:route:entrypoint:ciu/host/enroll/constraint-conflict/3 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/host/enroll/--abort", "option:route:entrypoint:ciu/host/enroll/--replace"], "shape": {"kind": "conflicts", "options": ["--abort", "--replace"], "reason": "--abort removes the pending step-1 key pair and takes no other enrollment flag"}} | REFUSE | host enroll x --abort --replace | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-conflict-122d1fb8] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
-| case:route:entrypoint:ciu/host/enroll/constraint-requires/4 | constraint-requires | {"members": ["option:route:entrypoint:ciu/host/enroll/--fingerprint", "option:route:entrypoint:ciu/host/enroll/--ssh-host"], "shape": {"any_of": ["--ssh-host"], "kind": "requires", "option": "--fingerprint", "reason": "a fingerprint only verifies step 2: there is nothing to keyscan without an address"}} | REFUSE | host enroll x --fingerprint x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-requires-08f852d2] | An option used without the option its declared Requires rule names is refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-conflict/4 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/host/enroll/--abort", "option:route:entrypoint:ciu/host/enroll/--forced-command"], "shape": {"kind": "conflicts", "options": ["--abort", "--forced-command"], "reason": "--abort removes the pending step-1 key pair and takes no other enrollment flag"}} | REFUSE | host enroll x --abort --forced-command | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-conflict-aed6eaad] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-conflict/5 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/host/enroll/--abort", "option:route:entrypoint:ciu/host/enroll/--agent-path"], "shape": {"kind": "conflicts", "options": ["--abort", "--agent-path"], "reason": "--abort removes the pending step-1 key pair and takes no other enrollment flag"}} | REFUSE | host enroll x --abort --agent-path x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-conflict-c5493d9f] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-conflict/6 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/host/enroll/--abort", "option:route:entrypoint:ciu/host/enroll/--fleetd-group"], "shape": {"kind": "conflicts", "options": ["--abort", "--fleetd-group"], "reason": "--abort removes the pending step-1 key pair and takes no other enrollment flag"}} | REFUSE | host enroll x --abort --fleetd-group x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-conflict-1816394a] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-conflict/7 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/host/enroll/--abort", "option:route:entrypoint:ciu/host/enroll/--agent-policy"], "shape": {"kind": "conflicts", "options": ["--abort", "--agent-policy"], "reason": "--abort removes the pending step-1 key pair and takes no other enrollment flag"}} | REFUSE | host enroll x --abort --agent-policy x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-conflict-9adad002] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-requires/10 | constraint-requires | {"members": ["option:route:entrypoint:ciu/host/enroll/--agent-path", "option:route:entrypoint:ciu/host/enroll/--forced-command"], "shape": {"any_of": ["--forced-command"], "kind": "requires", "option": "--agent-path", "reason": "--agent-path applies only to an opt-in restricted key"}} | REFUSE | host enroll x --agent-path x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-requires-71aa4e27] | An option used without the option its declared Requires rule names is refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-requires/11 | constraint-requires | {"members": ["option:route:entrypoint:ciu/host/enroll/--fleetd-group", "option:route:entrypoint:ciu/host/enroll/--forced-command"], "shape": {"any_of": ["--forced-command"], "kind": "requires", "option": "--fleetd-group", "reason": "--fleetd-group applies only to an opt-in restricted key"}} | REFUSE | host enroll x --fleetd-group x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-requires-814abcb3] | An option used without the option its declared Requires rule names is refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-requires/12 | constraint-requires | {"members": ["option:route:entrypoint:ciu/host/enroll/--agent-policy", "option:route:entrypoint:ciu/host/enroll/--forced-command"], "shape": {"any_of": ["--forced-command"], "kind": "requires", "option": "--agent-policy", "reason": "--agent-policy applies only to an opt-in restricted key"}} | REFUSE | host enroll x --agent-policy x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-requires-084522f0] | An option used without the option its declared Requires rule names is refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-requires/18 | constraint-requires | {"members": ["option:route:entrypoint:ciu/host/enroll/--fingerprint", "option:route:entrypoint:ciu/host/enroll/--ssh-host"], "shape": {"any_of": ["--ssh-host"], "kind": "requires", "option": "--fingerprint", "reason": "a fingerprint only verifies step 2: there is nothing to keyscan without an address"}} | REFUSE | host enroll x --fingerprint x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-requires-ca9abc18] | An option used without the option its declared Requires rule names is refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-requires/8 | constraint-requires | {"members": ["option:route:entrypoint:ciu/host/enroll/--forced-command", "option:route:entrypoint:ciu/host/enroll/--agent-path"], "shape": {"any_of": ["--agent-path"], "kind": "requires", "option": "--forced-command", "reason": "the restricted key needs explicit agent and group inputs (--agent-path)"}} | REFUSE | host enroll x --forced-command | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-requires-50dd6054] | An option used without the option its declared Requires rule names is refused before any handler runs. |
+| case:route:entrypoint:ciu/host/enroll/constraint-requires/9 | constraint-requires | {"members": ["option:route:entrypoint:ciu/host/enroll/--forced-command", "option:route:entrypoint:ciu/host/enroll/--fleetd-group"], "shape": {"any_of": ["--fleetd-group"], "kind": "requires", "option": "--forced-command", "reason": "the restricted key needs explicit agent and group inputs (--fleetd-group)"}} | REFUSE | host enroll x --forced-command | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-constraint-requires-b3db3386] | An option used without the option its declared Requires rule names is refused before any handler runs. |
 | case:route:entrypoint:ciu/host/enroll/exclusive-conflict/ksm-override/option:route:entrypoint:ciu/host/enroll/--ksm/option:route:entrypoint:ciu/host/enroll/--no-ksm | exclusive-conflict | {"members": ["option:route:entrypoint:ciu/host/enroll/--ksm", "option:route:entrypoint:ciu/host/enroll/--no-ksm"], "shape": {"group_id": "ksm-override", "options": ["option:route:entrypoint:ciu/host/enroll/--ksm", "option:route:entrypoint:ciu/host/enroll/--no-ksm"]}} | REFUSE | host enroll x --ksm --no-ksm | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-exclusive-conflict-cf38abf6] | Two members of one exclusive group are refused by the shared parser before any handler runs. |
 | case:route:entrypoint:ciu/host/enroll/exclusive-member/ksm-override/option:route:entrypoint:ciu/host/enroll/--ksm | exclusive-member | {"members": ["option:route:entrypoint:ciu/host/enroll/--ksm"], "shape": {"group_id": "ksm-override", "required": false, "selected_option": "option:route:entrypoint:ciu/host/enroll/--ksm"}} | ACCEPT | host enroll x --ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-exclusive-member-477c59e0] | One member of a mutually exclusive group is accepted alone. |
 | case:route:entrypoint:ciu/host/enroll/exclusive-member/ksm-override/option:route:entrypoint:ciu/host/enroll/--no-ksm | exclusive-member | {"members": ["option:route:entrypoint:ciu/host/enroll/--no-ksm"], "shape": {"group_id": "ksm-override", "required": false, "selected_option": "option:route:entrypoint:ciu/host/enroll/--no-ksm"}} | ACCEPT | host enroll x --no-ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-exclusive-member-b7e9364f] | One member of a mutually exclusive group is accepted alone. |
-| case:route:entrypoint:ciu/host/enroll/minimum | minimum | {"members": ["argument:route:entrypoint:ciu/host/enroll/name", "option:route:entrypoint:ciu/host/enroll/--log-prefix-time-short", "option:route:entrypoint:ciu/host/enroll/--ksm", "option:route:entrypoint:ciu/host/enroll/--no-ksm", "option:route:entrypoint:ciu/host/enroll/--docker", "option:route:entrypoint:ciu/host/enroll/--replace", "option:route:entrypoint:ciu/host/enroll/--abort"], "shape": {"defaulted_options": ["option:route:entrypoint:ciu/host/enroll/--log-prefix-time-short", "option:route:entrypoint:ciu/host/enroll/--ksm", "option:route:entrypoint:ciu/host/enroll/--no-ksm", "option:route:entrypoint:ciu/host/enroll/--docker", "option:route:entrypoint:ciu/host/enroll/--replace", "option:route:entrypoint:ciu/host/enroll/--abort"], "required_argument_values": {"argument:route:entrypoint:ciu/host/enroll/name": 1}, "required_arguments": ["argument:route:entrypoint:ciu/host/enroll/name"], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | host enroll x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-minimum-3178ea4e] | The route's minimum executable syntax is accepted and reaches its handler. |
+| case:route:entrypoint:ciu/host/enroll/minimum | minimum | {"members": ["argument:route:entrypoint:ciu/host/enroll/name", "option:route:entrypoint:ciu/host/enroll/--log-prefix-time-short", "option:route:entrypoint:ciu/host/enroll/--ksm", "option:route:entrypoint:ciu/host/enroll/--no-ksm", "option:route:entrypoint:ciu/host/enroll/--forced-command", "option:route:entrypoint:ciu/host/enroll/--docker", "option:route:entrypoint:ciu/host/enroll/--replace", "option:route:entrypoint:ciu/host/enroll/--abort"], "shape": {"defaulted_options": ["option:route:entrypoint:ciu/host/enroll/--log-prefix-time-short", "option:route:entrypoint:ciu/host/enroll/--ksm", "option:route:entrypoint:ciu/host/enroll/--no-ksm", "option:route:entrypoint:ciu/host/enroll/--forced-command", "option:route:entrypoint:ciu/host/enroll/--docker", "option:route:entrypoint:ciu/host/enroll/--replace", "option:route:entrypoint:ciu/host/enroll/--abort"], "required_argument_values": {"argument:route:entrypoint:ciu/host/enroll/name": 1}, "required_arguments": ["argument:route:entrypoint:ciu/host/enroll/name"], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | host enroll x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-minimum-3178ea4e] | The route's minimum executable syntax is accepted and reaches its handler. |
 | case:route:entrypoint:ciu/host/enroll/option-spelling/option:route:entrypoint:ciu/host/enroll/--abort/--abort | option-spelling | {"members": ["option:route:entrypoint:ciu/host/enroll/--abort"], "shape": {"option_id": "option:route:entrypoint:ciu/host/enroll/--abort", "spelling": "--abort"}} | ACCEPT | host enroll x --abort | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-option-spelling-c5872b85] | The option is accepted in exactly this spelling (no prefix abbreviation). |
+| case:route:entrypoint:ciu/host/enroll/option-spelling/option:route:entrypoint:ciu/host/enroll/--agent-path/--agent-path | option-spelling | {"members": ["option:route:entrypoint:ciu/host/enroll/--agent-path"], "shape": {"option_id": "option:route:entrypoint:ciu/host/enroll/--agent-path", "spelling": "--agent-path"}} | ACCEPT | host enroll x --agent-path x --forced-command --fleetd-group x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-option-spelling-a77794ed] | The option is accepted in exactly this spelling (no prefix abbreviation). |
+| case:route:entrypoint:ciu/host/enroll/option-spelling/option:route:entrypoint:ciu/host/enroll/--agent-policy/--agent-policy | option-spelling | {"members": ["option:route:entrypoint:ciu/host/enroll/--agent-policy"], "shape": {"option_id": "option:route:entrypoint:ciu/host/enroll/--agent-policy", "spelling": "--agent-policy"}} | ACCEPT | host enroll x --agent-policy x --forced-command --agent-path x --fleetd-group x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-option-spelling-014e9b41] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/host/enroll/option-spelling/option:route:entrypoint:ciu/host/enroll/--controller/--controller | option-spelling | {"members": ["option:route:entrypoint:ciu/host/enroll/--controller"], "shape": {"option_id": "option:route:entrypoint:ciu/host/enroll/--controller", "spelling": "--controller"}} | ACCEPT | host enroll x --controller x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-option-spelling-0734901d] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/host/enroll/option-spelling/option:route:entrypoint:ciu/host/enroll/--debug-raw/--debug-raw | option-spelling | {"members": ["option:route:entrypoint:ciu/host/enroll/--debug-raw"], "shape": {"option_id": "option:route:entrypoint:ciu/host/enroll/--debug-raw", "spelling": "--debug-raw"}} | ACCEPT | host enroll x --debug-raw | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-option-spelling-cdb2d11b] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/host/enroll/option-spelling/option:route:entrypoint:ciu/host/enroll/--docker/--docker | option-spelling | {"members": ["option:route:entrypoint:ciu/host/enroll/--docker"], "shape": {"option_id": "option:route:entrypoint:ciu/host/enroll/--docker", "spelling": "--docker"}} | ACCEPT | host enroll x --docker | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-option-spelling-30e65adf] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/host/enroll/option-spelling/option:route:entrypoint:ciu/host/enroll/--fingerprint/--fingerprint | option-spelling | {"members": ["option:route:entrypoint:ciu/host/enroll/--fingerprint"], "shape": {"option_id": "option:route:entrypoint:ciu/host/enroll/--fingerprint", "spelling": "--fingerprint"}} | ACCEPT | host enroll x --fingerprint x --ssh-host x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-option-spelling-a5b40b7c] | The option is accepted in exactly this spelling (no prefix abbreviation). |
+| case:route:entrypoint:ciu/host/enroll/option-spelling/option:route:entrypoint:ciu/host/enroll/--fleetd-group/--fleetd-group | option-spelling | {"members": ["option:route:entrypoint:ciu/host/enroll/--fleetd-group"], "shape": {"option_id": "option:route:entrypoint:ciu/host/enroll/--fleetd-group", "spelling": "--fleetd-group"}} | ACCEPT | host enroll x --fleetd-group x --forced-command --agent-path x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-option-spelling-3a07d728] | The option is accepted in exactly this spelling (no prefix abbreviation). |
+| case:route:entrypoint:ciu/host/enroll/option-spelling/option:route:entrypoint:ciu/host/enroll/--forced-command/--forced-command | option-spelling | {"members": ["option:route:entrypoint:ciu/host/enroll/--forced-command"], "shape": {"option_id": "option:route:entrypoint:ciu/host/enroll/--forced-command", "spelling": "--forced-command"}} | ACCEPT | host enroll x --forced-command --agent-path x --fleetd-group x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-option-spelling-29b42129] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/host/enroll/option-spelling/option:route:entrypoint:ciu/host/enroll/--from/--from | option-spelling | {"members": ["option:route:entrypoint:ciu/host/enroll/--from"], "shape": {"option_id": "option:route:entrypoint:ciu/host/enroll/--from", "spelling": "--from"}} | ACCEPT | host enroll x --from x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-option-spelling-f1401905] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/host/enroll/option-spelling/option:route:entrypoint:ciu/host/enroll/--installer-url/--installer-url | option-spelling | {"members": ["option:route:entrypoint:ciu/host/enroll/--installer-url"], "shape": {"option_id": "option:route:entrypoint:ciu/host/enroll/--installer-url", "spelling": "--installer-url"}} | ACCEPT | host enroll x --installer-url x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-option-spelling-54a0b7f1] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/host/enroll/option-spelling/option:route:entrypoint:ciu/host/enroll/--ksm/--ksm | option-spelling | {"members": ["option:route:entrypoint:ciu/host/enroll/--ksm"], "shape": {"option_id": "option:route:entrypoint:ciu/host/enroll/--ksm", "spelling": "--ksm"}} | ACCEPT | host enroll x --ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[host-enroll-option-spelling-d30ded94] | The option is accepted in exactly this spelling (no prefix abbreviation). |
@@ -3903,7 +3993,7 @@ It creates no hostdir, materializes no secret, writes no rendered
 compose/overlay/configfile, executes no hook `run()`, writes no `__pycache__`
 beside an imported hook, and never contacts Docker. This is what makes it a
 substitute for using `ciu up --dry-run` as a validation tool: `--dry-run`
-still creates hostdirs and runs `pre_secrets`/`pre_compose`; it skips an
+creates no hostdir (CIU-227) but runs `pre_secrets`/`pre_compose`; it skips an
 unmarked `post_compose` hook before import and runs one only under S9.6's
 literal `DRY_RUN_SAFE = True` opt-in. Compose up is skipped too.
 
@@ -4426,7 +4516,7 @@ host-key/Vault/temp-file security envelope applies unchanged to the scp/tar
 fallback (fail-closed pinning; key material never logged; mode-0600 temp files
 cleaned up in `finally`).
 
-### S14.7 — Host enrollment (`ciu host enroll`, CIU-93; backport of the v8 S7.2.4 design, operator direction 2026-09-03)
+### S14.7 — Host enrollment (`ciu host enroll`, CIU-93; backport of the v8 S7.2.4 design, operator direction 2026-09-03; opt-in restricted key, CIU-218)
 
 S14.1–S14.6 assume an inventory row that already works: a reachable
 `ssh_host`, a usable `ssh_key`, a pinned `known_host`. S14.7 is the step
@@ -4437,7 +4527,9 @@ no callback, no listener; the private key never leaves the control host.
 
 - **S14.7a Step 1 — `ciu host enroll <name> [--user U] [--port N]
   [--controller FQDN] [--from PATTERN] [--docker] [--installer-url URL]
-  [--replace]`** on the control host generates an ed25519 key pair with
+  [--forced-command --agent-path PATH --fleetd-group GROUP
+  [--agent-policy PATH]] [--replace]`** on the control host generates an
+  ed25519 key pair with
   `ssh-keygen` into the S14.3a host namespace,
   `<repo>/.ciu/secrets/hosts/<name>/ssh_key` and `ssh_key.pub` (dir `0700`,
   key `0600`, comment `ciu@<controller>:<project>`; `--controller` defaults to
@@ -4446,7 +4538,14 @@ no callback, no listener; the private key never leaves the control host.
   admin runs: ciu's own `get.py` installer, pinned to the control host's ciu
   version (`https://github.com/<owner>/<repo>/releases/download/ciu-v<version>/get.py`,
   or `--installer-url`), with `enroll --authorized-key '<public key>'
-  --controller <FQDN> [--user U] [--name <name>] [--from PATTERN] [--docker]`.
+  --controller <FQDN> [--user U] [--name <name>] [--from PATTERN] [--docker]`
+  and, in opt-in restricted mode, appends `--forced-command --agent-path PATH
+  --fleetd-group GROUP [--agent-policy PATH]`. The restricted mode requires
+  explicit `--agent-path` and `--fleetd-group` and conflicts with `--from`.
+  For a restricted key, step 1 records the selected mode, agent path, group and
+  optional policy path beside the pending key. Step 2 reads that record. With
+  no restricted-mode flag, step 1 creates no mode record and ordinary step 2
+  retains its existing behavior.
   An existing `<name>` is refused with a tagged `[S14.7]` error unless
   `--replace` (rotation: a new key; `ssh_key`/`known_host` overwritten in
   step 2); `--abort` removes a step-1 key pair that will not complete.
@@ -4494,10 +4593,30 @@ no callback, no listener; the private key never leaves the control host.
   key's SHA256 fingerprint equals `--fingerprint` (the one the admin read on
   the console — TOFU with a second channel, S14.4a's trust model automated;
   without the flag a TTY is asked to confirm the scanned fingerprints and a
-  non-TTY run is refused); connects as U with the generated key and the
-  scanned host key pinned for that connection only and runs `ciu version`
-  (a refused login or a missing `ciu` is a tagged error naming which); and
-  only then writes `[deploy.hosts.<name>] ssh_host, ssh_user, ssh_port (when
+  non-TTY run is refused); connects as U with the generated key and keeps the
+  selected scanned host key pinned for every remote step. It reads the pending
+  mode recorded in step 1. Ordinary enrollment runs `ciu version` and requires
+  SSH exit 0, preserving the existing proof. Restricted enrollment opens an
+  SSH shell request with no remote command, no PTY and empty stdin closed at
+  EOF; no request bytes are sent. fleetd's `serve_connection` sees the
+  truncated frame and returns one framed identity-or-transport error after
+  the forced command starts and resolves `--group`. Success requires exactly
+  empty stderr and exactly one stdout frame (4-byte big-endian length followed
+  by JSON, at most 64 KiB) with `schema = "fleet-host-agent/1"`, a string `agent_version`, a
+  non-empty `error.reason`, and integer `error.exit_code = 3`, plus matching
+  SSH exit 3. The JSON object has exactly the keys `schema`, `agent_version`
+  and `error`; `error` has exactly `exit_code` and `reason`. Duplicate keys,
+  extra or missing keys and non-standard JSON constants are refused. An unknown
+  group returns a different refusal and does not pass.
+  Any other outcome — refusal code, stderr output, `ciu version` or other shell
+  text, missing/truncated frame, extra bytes, oversized output, no output, timeout,
+  malformed schema, or a status mismatch — refuses before writing an
+  inventory row and tells the operator to check the pinned host,
+  authorized-keys command, agent path and group. The output/wait bounds are
+  65,540 combined bytes and 20 seconds. This proves pinned login,
+  forced-command execution and group resolution; it does not prove that any
+  fleetd operation works. Only after the mode-specific proof succeeds does
+  step 2 write `[deploy.hosts.<name>] ssh_host, ssh_user, ssh_port (when
   ≠ 22), ssh_key = "<repo>/.ciu/secrets/hosts/<name>/ssh_key", known_host =
   "<algo> <base64>"` (the S14.4c `[ADDR]:N` form for a non-default port) into
   `.ciu.hosts.toml` with a round-trip writer that preserves the operator's
@@ -4512,6 +4631,89 @@ no callback, no listener; the private key never leaves the control host.
   client's source address or reverse name, which differs from the
   controller's FQDN behind NAT and on a mesh. Enrollment secrets stay in the
   local store (dstdns D-097), never in Vault.
+
+**S14.7e CIU-218 — opt-in fleetd restricted key.** Without
+`--forced-command`, step 1 and the target's `enroll` behavior are unchanged.
+With the flag, CIU requires an explicit absolute normalized `--agent-path` and
+an explicit `--fleetd-group` matching fleetd's admission identifier grammar
+(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`). An optional explicit `--agent-policy`
+uses the same path grammar; when omitted, fleetd's own policy default applies.
+Paths accept only ASCII letters, digits, `.`, `_`, `+`, `-`, and `/`, with no
+empty, `.` or `..` component; quotes, backslashes, whitespace, controls and
+shell metacharacters are refused. The supplied public key must be one bare,
+supported key type on one line. Authorized-key options, malformed or
+noncanonical base64, a declared/embedded key-type mismatch, and any additional
+line are refused. The target installer writes exactly
+`restrict,command="<agent-path> forced-command --group <group> [--policy
+<policy-path>]" <type> <base64> <comment> <CIU marker>`. It adds no option that
+can re-enable pty, forwarding or user-rc access. The installed command is only
+`<absolute agent path> forced-command --group <group>` with `--policy PATH`
+appended when explicitly supplied. CIU builds no wrapper, accepts no remote
+command input and parses no `SSH_ORIGINAL_COMMAND`; fleetd's host agent owns
+the operation-request grammar. The real parser symbol is
+`fleetd/src/fleetd/agent_entry.py::_parser`. CIU's path/group input grammar is
+covered by `ciu/tests/tests/test_ciu_host_enroll.py::TestStep1::test_forced_command_rejects_unsafe_paths_before_key_generation`,
+`test_forced_command_rejects_groups_outside_fleetd_grammar` and
+`ciu/tests/tests/test_getpy_enroll.py::TestFleetdForcedCommand::test_refuses_unsafe_agent_paths`
+and `test_refuses_groups_outside_fleetd_grammar`.
+
+Restricted entries are owned by root state at `/var/lib/ciu/enroll-state`, not
+by a comment marker or line shape. Its root-owned, mode-`0700` directory
+contains mode-`0600` files keyed by target uid and `--name`; each state record
+stores the exact written line hash, decoded public-key blob hash, and whether
+CIU inserted a separator LF. Rotation and `remove-restricted --name NAME
+--user USER` act only on a line matching that exact record exactly once. Any
+unrecorded CIU marker or restricted forced-command shape is refused with its
+line number; CIU never infers ownership from free text or structure. If a
+state file is lost, restore it from a trusted root-owned backup. Without a
+backup, back up `authorized_keys`, inspect and recover the entry manually, then
+retry; CIU will not delete an entry from its marker or shape alone.
+
+One root-protected lock at `/run/lock/ciu-enroll-authorized-keys.lock` is held
+around read, conflict check, idempotency check, write and state update in both
+enrollment modes and removal. Lock acquisition uses nonblocking attempts for
+at most 10 seconds, then refuses with the lock path and recovery advice. The
+lock serializes CIU writers only. The root
+installer requires `/run/lock` and its parents to be real, root-owned
+directories not writable by group or other users; the lock file is root-owned
+mode `0600`. Before an atomic replacement, CIU verifies that `authorized_keys`
+is still the same file and has the same bytes as the version read; this check
+is the last step before `os.replace`. The target account owns `.ssh` and may
+write `authorized_keys` without taking CIU's lock. An outside write between
+the final check and atomic replacement can be lost; CIU does not claim to
+prevent that race. A restricted add or rotation persists a `prepared` state
+record, atomically replaces `authorized_keys`, then persists `committed`;
+recovery checks the exact
+line hashes to determine whether the write happened and refuses ambiguous
+states without deleting another line. Removal records `pending-remove` before
+replacing the file. All state and key-file operations avoid following symlinks;
+authorized_keys replacement is atomic and uses the existing ownership and
+`0700`/`0600` mode rules. Unrelated bytes, including CRLF, unparseable lines and
+missing final newlines, are preserved; removal restores the original bytes
+when CIU had inserted a separator. CIU opens the passwd home path without
+following a symlink at its final component; it assumes the home path's parent
+directories are trusted and does not defend against a replaceable intermediate
+component. Re-running is idempotent.
+
+The installer refuses a decoded key blob in both restricted and unrestricted
+forms, including equivalent base64 spellings. Ordinary enrollment never reads
+CIU ownership state. It keeps its prior output, diagnostics, exit codes and
+append behavior (including past unparseable lines), apart from refusing a
+same-type, same-decoded-blob key on a visible restricted marker or fixed
+restricted-command-shape line, recorded or not; it names the line and changes
+nothing. Step 1 prints the matching step-2 proof description and a target-side
+removal command; removal does not touch general-purpose keys.
+
+The forced-command operation grammar is enforced by fleetd, not CIU. The
+request grammar is covered by
+`fleetd/tests/test_agent_protocol.py::test_validate_request_covers_request_shape_argv_candidate_and_dev_errors`
+and `fleetd/tests/test_agent_verbs.py::test_agent_dispatch_returns_admission_documents_for_submit_status_and_cancel`;
+the framed stdio transport and group resolution/refusal are covered by
+`fleetd/tests/test_agent_server.py::test_forced_command_uses_framed_stdin_stdout_and_transport_group`
+and `test_forced_command_refuses_unknown_transport_group_on_wire`. CIU's probe
+and its refusal/no-inventory behavior are covered by
+`ciu/tests/tests/test_ciu_host_enroll.py::TestStep2::test_forced_step2_sends_empty_input_no_command_and_requires_matching_error_frame`
+and `test_forced_step2_refuses_nonmatching_agent_probe_without_inventory_row`.
 
 ## S15 — Stack-wide resource governance (cgroups)
 
@@ -7461,9 +7663,38 @@ evidence-judgment command.
   lane declares R1: Assay judges the changed-line floor on `base..HEAD`
   (`fail_under = 100.0`, `require_branch = true`, `allow_excluded = false`)
   from the lane's coverage artifact, R2: serial native Python mutation with
-  active liveness monitoring, the declared operator set, and per-candidate
-  budget, and R3: an import-break canary against the declared CIU source
-  target. A new unsafe
+  active liveness monitoring and the declared operator set, and R3: an
+  import-break canary against the declared CIU source target. The R2 lane
+  declares `budget_per_candidate = "auto"` (CIU-235; review r1 H1 and the
+  controller's 2026-11-26 ruling): the per-candidate bound is DERIVED from the
+  same run's own baseline, `max(3 x baseline, baseline + 60 s)` over the lane
+  command's measured wall time, taken once the baseline passes and before any
+  candidate is submitted, so it scales with the host the lane runs on; a fixed
+  number cannot, and the earlier 5m bound cut a ~416 s whole-suite candidate
+  (measured in `rgw-ciu-20261125T202211-v1001`) at 302 s, so the lane reported
+  `BUDGET_EXCEEDED` instead of `survived` -- it could not report a survivor,
+  which is the one thing an R2 campaign exists to do. The derived value is
+  recorded on the verdict (`judgment.r2.budget_per_candidate_derived_s`).
+  **What ends a candidate:** `liveness = true` ends an IDLE stall only, and
+  only with a complete, pressure-free resource trace: `hung` requires an idle
+  window with a flat CPU (growing CPU is what prevents `hung`, and
+  stdout/stderr growth also counts as progress). A candidate that keeps
+  WORKING -- spinning on CPU, printing without end, or blocked under a busy
+  child -- is never ended by liveness. While more than the derived bound
+  remains in the lane, the per-candidate bound ends it and reports
+  `budget_exceeded`; when no more than the derived bound remains in the lane,
+  the lane deadline is the effective bound. Its expiry leaves the candidate
+  unclassified for resume and ends the lane as `BUDGET_EXCEEDED`/`LANE_TIMEOUT` (Assay
+  `mutation.py`'s `command_deadline` and lane-timeout handling). A genuine idle
+  stall keeps its own `hung`/`CANDIDATE_HUNG` bucket, never `mutation_pct`.
+  That bound is a wall clock and is the interim: assay's
+  CPU-seconds-without-progress bound (design P4,
+  `docs/design/no-time-budgets/DESIGN.md` S7.1) replaces it when it ships.
+  The cgroup observer (`resource_observer`/`resources.pids` in
+  `run-gate.toml`) is required for the CANDIDATE RESOURCE-LIMIT evidence every
+  native R2 candidate is judged against, not by liveness, which reads its own
+  procfs sources. The bound, the formula and the assay lines they come from
+  are stated in `assay.toml`'s own comment beside the key. A new unsafe
   symlink anywhere in the repository reds the lane until its owner declares
   or untracks it (fail-closed).
 - **S18.3** *Cgroup (fail-closed).* The gate resolves the container slice

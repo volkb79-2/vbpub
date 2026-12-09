@@ -350,7 +350,8 @@ RUN --mount=type=bind,from=mdt-build-inputs,source=/inputs,target=/tmp/mdt-input
     install -m 0644 /tmp/mdt-inputs/customization/README.md "${share_dir}/README.md"; \
     install -m 0644 /tmp/mdt-inputs/customization/aliases.sh "${share_dir}/aliases.sh"; \
     install -m 0644 /tmp/mdt-inputs/customization/aliases.sh.example "${share_dir}/aliases.sh.example"; \
-    install -m 0644 /tmp/mdt-inputs/customization/ai.env.example "${share_dir}/ai.env.example"; \
+    install -m 0644 /tmp/mdt-inputs/customization/.env.ai.example "${share_dir}/.env.ai.example"; \
+    install -D -m 0644 /tmp/mdt-inputs/customization/claude-od.d/settings.json "${share_dir}/claude-od.d/settings.json"; \
     install -m 0644 /tmp/mdt-inputs/customization/shell.env "${share_dir}/shell.env"; \
     install -m 0644 /tmp/mdt-inputs/customization/bashrc "${share_dir}/bashrc"; \
     install -m 0644 /tmp/mdt-inputs/customization/zshrc "${share_dir}/zshrc"; \
@@ -960,7 +961,21 @@ RUN chmod 0755 /usr/local/bin/finalize_container_environment.py
 # compat alias for `mdt host-exec`/`mdt host-shell`.
 COPY customization/mdt /usr/local/bin/mdt
 COPY customization/host-escape /usr/local/bin/host-escape
-RUN chmod 0755 /usr/local/bin/mdt /usr/local/bin/host-escape
+COPY customization/claude-od /usr/local/bin/claude-od
+RUN chmod 0755 /usr/local/bin/mdt /usr/local/bin/host-escape /usr/local/bin/claude-od
+
+# mdt-tmux: read, reconnect and clean up the per-terminal tmux sessions a VS Code
+# reconnect leaves behind (README "VS Code terminal sessions"; the script's `help`
+# has the classification rules). It is the only Python CLI installed from scripts/
+# at this point, and it uses the stdlib only, so the image's python3 runs it as-is.
+COPY --chmod=0755 scripts/mdt-tmux /usr/local/bin/mdt-tmux
+
+# mdt-docker-auth: the docker.io credential source for this shell - the configured VS Code
+# generation's socket when one is exported (the helper forwards over it and fails with exit
+# 255 otherwise), a one-time repair from an estate credential file, and the measured verdict
+# `mdt doctor` reports. Stdlib only; the script's header has the measurements and the
+# precedence rules. See docs/DESIGN-GUIDE.md "Docker Hub login has one holder".
+COPY --chmod=0755 scripts/mdt-docker-auth.py /usr/local/bin/mdt-docker-auth
 
 # Repo-owned consumer template: agents do not auto-discover files under
 # /usr/local/share, so projects explicitly copy/adapt this as AGENTS.md and use
@@ -1305,6 +1320,11 @@ COPY --from=ksm-build /tmp/ksm-optin.so /usr/local/lib/ksm-optin.so
 ENV LD_PRELOAD=${KSM_OPTIN_LD_PRELOAD}
 
 USER vscode
+
+# Long-lived default command for a devcontainer that sets `"overrideCommand": false` and `"init": true`
+# (MDT-107). Killing the `sleep` child only starts the next one; SIGTERM from `docker stop` exits 0.
+# The base image's own CMD is `python3`, which exits at once without a terminal.
+CMD ["/bin/sh", "-c", "trap 'exit 0' TERM; while :; do sleep 3600 & wait $!; done"]
 
 # Keep volatile release metadata after every filesystem instruction. A new
 # revision/date must not invalidate apt, tool, or venv layers.

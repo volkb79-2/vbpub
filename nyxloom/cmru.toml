@@ -89,6 +89,17 @@ constraint = ">=6"
 name = "pyyaml"
 registry = "https://pypi.org"
 
+[versions.targets."pypi.pyyaml".resolved]
+version = "6.0.4"
+resolved_at = "2026-12-05T04:53:00Z"
+age_cutoff = "2026-11-21T04:53:00Z"
+age_window_days = 14
+
+[versions.targets."pypi.pyyaml".resolved.sources.pypi]
+version = "6.0.4"
+released_at = "2026-11-20T23:37:05Z"
+age_source = "pypi-upload-time"
+
 [versions.targets."pypi.jsonschema"]
 mode = "single"
 constraint = ">=4"
@@ -96,6 +107,17 @@ constraint = ">=4"
 [versions.targets."pypi.jsonschema".pypi]
 name = "jsonschema"
 registry = "https://pypi.org"
+
+[versions.targets."pypi.jsonschema".resolved]
+version = "4.26.0"
+resolved_at = "2026-12-05T04:53:00Z"
+age_cutoff = "2026-11-21T04:53:00Z"
+age_window_days = 14
+
+[versions.targets."pypi.jsonschema".resolved.sources.pypi]
+version = "4.26.0"
+released_at = "2026-01-07T13:41:07Z"
+age_source = "pypi-upload-time"
 
 [versions.targets."pypi.structlog"]
 mode = "single"
@@ -105,6 +127,17 @@ constraint = ">=24,<27"
 name = "structlog"
 registry = "https://pypi.org"
 
+[versions.targets."pypi.structlog".resolved]
+version = "26.1.0"
+resolved_at = "2026-12-05T04:53:00Z"
+age_cutoff = "2026-11-21T04:53:00Z"
+age_window_days = 14
+
+[versions.targets."pypi.structlog".resolved.sources.pypi]
+version = "26.1.0"
+released_at = "2026-06-06T07:33:39Z"
+age_source = "pypi-upload-time"
+
 [versions.targets."pypi.rich"]
 mode = "single"
 constraint = ">=15.0.0"
@@ -112,6 +145,17 @@ constraint = ">=15.0.0"
 [versions.targets."pypi.rich".pypi]
 name = "rich"
 registry = "https://pypi.org"
+
+[versions.targets."pypi.rich".resolved]
+version = "15.0.0"
+resolved_at = "2026-12-05T04:53:00Z"
+age_cutoff = "2026-11-21T04:53:00Z"
+age_window_days = 14
+
+[versions.targets."pypi.rich".resolved.sources.pypi]
+version = "15.0.0"
+released_at = "2026-04-12T08:24:02Z"
+age_source = "pypi-upload-time"
 
 [versions.targets."pypi.pygments"]
 mode = "single"
@@ -121,23 +165,91 @@ constraint = ">=2.21.0"
 name = "pygments"
 registry = "https://pypi.org"
 
+[versions.targets."pypi.pygments".resolved]
+version = "2.21.0"
+resolved_at = "2026-12-05T04:53:00Z"
+age_cutoff = "2026-11-21T04:53:00Z"
+age_window_days = 14
+
+[versions.targets."pypi.pygments".resolved.sources.pypi]
+version = "2.21.0"
+released_at = "2026-08-17T08:02:48Z"
+age_source = "pypi-upload-time"
+
+# The agent-cli base. SemVer, not a rolling tag: `26-slim` moves on every Docker
+# Hub push, so the 14-day window refused it repeatedly (the original operator
+# field failure) and a move is invisible in review. `<27.0.0-0` -- not `<27` --
+# is what binds the major: cmru's SemVer subset sorts a prerelease BELOW its
+# release, so `<27` admits `27.0.0-alpha.0.1.0-trixie` (cmru selected exactly that
+# under the naive spelling), while `-0` excludes every 27 prerelease.
 [versions.targets."oci.node-agent"]
 mode = "single"
-constraint = "*"
+constraint = ">=26.0.0,<27.0.0-0"
 
 [versions.targets."oci.node-agent".oci]
 image = "docker.io/library/node"
-tag = "26-slim"
-selection = "rolling"
+tag = "{version}-slim"
 
+[versions.targets."oci.node-agent".resolved]
+version = "26.13.0"
+resolved_at = "2026-12-05T07:25:40Z"
+age_cutoff = "2026-11-21T07:25:40Z"
+age_window_days = 14
+
+[versions.targets."oci.node-agent".resolved.sources.oci]
+version = "26.13.0"
+released_at = "2026-11-05T10:16:12Z"
+age_source = "oci-image-created-fallback"
+tag = "26.13.0-slim"
+
+# This estate's OWN devcontainer image (ghcr, published by mdt-cockpit), so the
+# 14-day external-vetting window does not apply: it is adopted at its release.
+# `age_window_days = 0` is a TARGET key (a sibling of `mode`), NEVER a `.oci`
+# sub-table key -- under `.oci` cmru exits 2.
 [versions.targets."oci.mdt-base"]
 mode = "single"
 constraint = "*"
+age_window_days = 0
 
 [versions.targets."oci.mdt-base".oci]
 image = "ghcr.io/volkb79-2/mdt-cockpit-devcontainer"
 tag = "trixie-py3.14-php8.5-latest"
 selection = "rolling"
+
+[versions.targets."oci.mdt-base".resolved]
+version = "trixie-py3.14-php8.5-latest"
+resolved_at = "2026-12-05T08:09:18Z"
+age_cutoff = "2026-12-05T08:09:18Z"
+age_window_days = 0
+
+[versions.targets."oci.mdt-base".resolved.sources.oci]
+version = "trixie-py3.14-php8.5-latest"
+released_at = "2026-11-24T08:02:44Z"
+age_source = "oci-image-created-fallback"
+tag = "trixie-py3.14-php8.5-latest"
+digest = "sha256:be8d913f095f35ab62fdcf6c239e707afdcd2b8137d0aac7102f0660fa35762e"
+
+[versions.targets."oci.python-wheelbuild"]
+mode = "single"
+constraint = "*"
+
+[versions.targets."oci.python-wheelbuild".oci]
+image = "mirror.gcr.io/library/python"
+tag = "3.14.9-slim"
+selection = "rolling"
+
+[versions.targets."oci.python-wheelbuild".resolved]
+version = "3.14.9-slim"
+resolved_at = "2026-12-05T08:09:18Z"
+age_cutoff = "2026-11-21T08:09:18Z"
+age_window_days = 14
+
+[versions.targets."oci.python-wheelbuild".resolved.sources.oci]
+version = "3.14.9-slim"
+released_at = "2026-10-24T06:04:16Z"
+age_source = "oci-image-created-fallback"
+tag = "3.14.9-slim"
+digest = "sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a48278c58a08bd253303ba42e8"
 
 [versions.targets."oci.ntfy"]
 mode = "single"
@@ -146,6 +258,18 @@ constraint = ">=2.14.0"
 [versions.targets."oci.ntfy".oci]
 image = "docker.io/binwiederhier/ntfy"
 tag = "v{version}"
+
+[versions.targets."oci.ntfy".resolved]
+version = "2.38.1"
+resolved_at = "2026-12-05T07:25:40Z"
+age_cutoff = "2026-11-21T07:25:40Z"
+age_window_days = 14
+
+[versions.targets."oci.ntfy".resolved.sources.oci]
+version = "2.38.1"
+released_at = "2026-11-16T11:09:33Z"
+age_source = "oci-image-created-fallback"
+tag = "v2.38.1"
 
 # The `oci.postgres` (16-alpine, rolling) and `oci.mattermost` (>=11.10.1)
 # version targets lived here while the Mattermost stack was nyxloom/mattermost.
@@ -162,3 +286,24 @@ constraint = ">=1.61.0-r6,<2.0.0"
 [versions.targets."oci.pwmcp".oci]
 image = "ghcr.io/volkb79-2/pwmcp"
 tag = "{version}"
+
+[versions.targets."oci.pwmcp".resolved]
+version = "1.64.1"
+resolved_at = "2026-12-05T07:25:40Z"
+age_cutoff = "2026-11-21T07:25:40Z"
+age_window_days = 14
+
+[versions.targets."oci.pwmcp".resolved.sources.oci]
+version = "1.64.1"
+released_at = "2026-11-13T11:54:17Z"
+age_source = "oci-image-created-fallback"
+tag = "1.64.1"
+
+# The agent-cli image base, rendered from THIS resolution rather than typed into
+# the Dockerfile. `sources["oci"].tag` is the concrete matched tag (26.13.0-slim);
+# `.version` is only the template group. Commit `images.env`, its dated sibling
+# and `versions/oci-images.json` as ONE resolution.
+[versions.outputs."agent-cli-images"]
+template = "infra/agent-cli/images.env.j2"
+path = "infra/agent-cli/images.env"
+dated_path = "infra/agent-cli/images-{date}.env"

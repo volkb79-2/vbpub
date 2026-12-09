@@ -12,11 +12,19 @@
 # container (canonical L16: nyxloom requires an interface, never mandates
 # infra). This image only has to run the agent CLI and talk to git.
 
-# The tag's major MUST match the host toolchain the CLIs were validated on
-# (node v26.5.0 / npm 11.17.0 as of 2026-07-27). Pinning the major means a
-# mismatch fails the BUILD loudly rather than silently running the CLIs on an
-# untested runtime.
-FROM node:26-slim
+# The base image is supplied by the RESOLVER's record, never pinned here.
+# `ARG NODE_IMAGE` comes from `infra/agent-cli/images.env`, which
+# `cmru versions resolve nyxloom` renders from the SemVer target `oci.node-agent`
+# (`>=26.0.0,<27.0.0-0` on `{version}-slim`). The major MUST still match the
+# host toolchain the CLIs were validated on (node v26.5.0 / npm 11.17.0 as of
+# 2026-07-27), and the constraint still binds it -- a resolver that drifted
+# outside 26.x would fail the build loudly rather than silently running the
+# CLIs on an untested runtime. What changed is only WHERE that version is
+# chosen: a released `26.<minor>.<patch>-slim` the resolver vetted, instead of
+# the rolling `26-slim` this line used to carry (it moved younger than the
+# 14-day age window on every Docker Hub push).
+ARG NODE_IMAGE
+FROM ${NODE_IMAGE} AS node-source
 
 # git          -- agents commit their own work on the task branch
 # ca-certs     -- model API TLS

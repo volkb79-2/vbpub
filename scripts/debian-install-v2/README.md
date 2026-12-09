@@ -177,10 +177,12 @@ and the [consumer example](docs/CONSUMERS.md#cloud-init-cache-policy).
 
 ### Disk / swap
 
-One `partitioning` plan owns root, data, the raw benchmark allocation,
-unallocated reserve, and managed tail swap. An absent plan means the default
-`root: "*"`, `reserve_gb: 0`, and `iobench_raw_gb: 8`; there is no separate
-root-resize policy or plan-less layout. See [Disk layout](#disk-layout), the
+One `partitioning` plan owns root, data, unallocated reserve, and managed tail
+swap. An absent plan means the default `root: "*"` and `reserve_gb: 0`; there
+is no permanent benchmark partition, separate root-resize policy, or
+plan-less layout. During an enabled ext4 install benchmark, the planned tail
+swap extents are temporarily represented by one `vbpub-swap-span` partition.
+See [Disk layout](#disk-layout), the
 [design rationale](docs/DESIGN-GUIDE.md#root-and-swap-policies), and the
 [consumer example](docs/CONSUMERS.md#disk-plan-and-offline-preview).
 
@@ -197,6 +199,9 @@ from the root disk; it does not delete swapfiles or logical volumes.
 pool boundary. When swap is managed, the installer deactivates active swap
 before its partition-table transaction.
 Root-shrink safety is checked before swapfile cleanup.
+Every swap row written to `/etc/fstab` includes `nofail` and
+`x-systemd.device-timeout=5s`, so a reboot during recovery does not wait
+indefinitely for a partition whose table is being restored.
 
 `swap_disk_total_gb: null` (default) derives the total from actual disk
 capacity and guest RAM: `min(ceil(2 × RAM in GiB), round-half-up(20% of disk
@@ -205,7 +210,26 @@ rounds to the nearest GiB, with half-GiB ties upward.
 `swap_partition_count` defaults to 4; an explicit integer
 `swap_disk_total_gb` overrides only the total size. A retained pre-root swap
 partition also counts toward this configured total size; if it already meets
-or exceeds the target, no new tail swap partition is needed. Example totals for nominal
+or exceeds the target, no new tail swap partition is needed. Every tail swap
+partition is floored to a whole MiB, so a target that does not divide evenly
+by the partition count is allocated slightly short (2 GiB over 3 partitions
+holds 2046 of 2048 MiB). The installer therefore reports both figures —
+`swap_total_gb` (the requested target) and `swap_achieved_mib` (what the plan
+actually partitions) — in the start report, in `show_plan`'s output (which is
+what `plan --json` prints when it reads the target host, and what the
+human-readable `plan` rendering is built from) and in the
+`swap_partitions` step detail. The
+clause names the pair neutrally and adds
+`short of the target` only when the plan really holds less: a retained pre-root
+swap that already exceeds the request over-delivers (`achieved 5120 MiB against
+a requested 4096 MiB`), and that must not read as a shortfall. Why it reports
+the pair rather than changing
+the geometry: [the swap report's achieved figure](docs/DESIGN-GUIDE.md#why-the-swap-report-carries-an-achieved-figure).
+The offline `plan --disk-size` preview is not one of those surfaces: it renders
+the resolved layout instead of reading a device, so it shows the REQUESTED
+total only and carries no achieved figure (see
+[why the offline preview has no achieved figure](docs/DESIGN-GUIDE.md#why-the-offline-preview-has-no-achieved-figure)).
+Example totals for nominal
 provider capacities (decimal GB; actual sizing uses bytes):
 
 | Disk | 4 GB RAM | 8 GB | 16 GB | 32 GB | 64 GB | 128 GB |
@@ -236,7 +260,13 @@ from that entry: `"keep"` preserves its current geometry; a size, percentage,
 or `"*"` sets the target. Shrinks use the offline ext4 hook and are refused
 when current use or the filesystem minimum plus a 256 MiB safety margin does
 not fit. Growth uses `sfdisk -N` to update only the root partition, then
-refreshes and verifies it. `swap_policy` must be `on` or `off`; `untouched` is
+refreshes and verifies it. The table captured before that edit is written to
+`<state_dir>/backups/ptable-<time_ns>.sfdisk` with its `.sha256` sibling
+BEFORE the edit, and every refusal past it restores the table AND runs the
+`partx -u` that shrinks the kernel's own view of the root back; the refusal
+says "restored and confirmed (table and kernel)" only when both read back at
+the pre-change size, and names the backup file to restore from when the
+restore itself fails. `swap_policy` must be `on` or `off`; `untouched` is
 refused because the disk plan must own its boundary.
 
 Unknown non-swap partitions after root, overlaps, and incomplete geometry are
@@ -262,7 +292,7 @@ added/removed/changed partition-number ranges. See the
 ### Disk layout
 
 ```
-[pre-root partitions] | root | data partition(s) or one LVM PV | [reserve] | iobench-raw | swap (end)
+[pre-root partitions] | root | data partition(s) or one LVM PV | [reserve] | tail swap span during benchmark, then regular swaps (end)
 ```
 
 The layout depends only on the validated `partitioning` object and `swap_*`
@@ -273,8 +303,7 @@ messages: [docs/DESIGN-data-area-v2.md](docs/DESIGN-data-area-v2.md).
 {"partitioning": {
   "root": "*" | "keep" | 160 | "40%",
   "reserve_gb": 0 | 25 | "*",
-  "iobench_raw_gb": 8 | 16 | false,
-  "data": {"kind": "partitions" | "lvm", "vg": "vg_data", "pv_size": "*" | 200 | "60%",
+  "data": {"kind": "none" | "partitions" | "lvm" | "subvolumes", "vg": "vg_data", "pv_size": "*" | 200 | "60%",
            "vg_free_gib": 0,
            "volumes": [{"name": "cow", "size": "*", "fs": "btrfs", "mount": "/srv/cow", "label": "MDT_COW"}]}}}
 ```
@@ -284,7 +313,7 @@ messages: [docs/DESIGN-data-area-v2.md](docs/DESIGN-data-area-v2.md).
   impossible fixed/percentage combinations are refused: fixed root/data sizes
   need a growable `"*"` or `reserve_gb: "*"`; percentages without a star must
   sum to 100%. A numeric fixed `reserve_gb` may accompany percentages;
-  percentages are shares of the pool after swap, raw iobench, and that fixed
+  percentages are shares of the pool after tail swap and that fixed
   reserve are removed. Percentages cannot use `reserve_gb: "*"`. The single
   star absorbs the remainder and alignment rounding. The pool ends at the first tail swap
   start, or at the aligned final usable GPT sector when swap is off or no tail
@@ -295,16 +324,62 @@ messages: [docs/DESIGN-data-area-v2.md](docs/DESIGN-data-area-v2.md).
   usage/minimum checks. Growing updates the root entry with `sfdisk -N`, then
   refreshes and verifies it. The minimum is `preserve_root_size_gb`.
 - **`reserve_gb`**: default 0. A number or `"*"` leaves that much unallocated
-  after the planned data area. It sits before `iobench-raw` and swap and can be
-  used for a later partition; root does not grow through a reserved gap.
-- **`iobench_raw_gb`**: default 8 GiB; set an integer from 2 to 10240 GiB to
-  choose another size, or `false` to disable it. This is an always-planned
-  Linux partition with reserved PARTLABEL `iobench-raw`, numbered by physical
-  position immediately before tail swap. It is never formatted, mounted, or
-  activated as swap. If `run_io_benchmark` is enabled, the installer checks
-  it is unused, wipes signatures, and runs `iobench` directly on it. The raw
-  partition remains in place after benchmarking. The old temporary-tail
-  benchmark partition path has been removed.
+  after the planned data area and before tail swap; root does not grow through
+  a reserved gap.
+- **`iobench_raw_gb`**: removed. Absence or `false` is accepted for old
+  profiles; any integer is refused as `iobench_raw_removed` with instructions
+  to delete the key. The layout never creates a permanent `iobench-raw`
+  partition.
+- **`run_io_benchmark`**: on ext4 schema 1 and 2, enabling the benchmark
+  requires `swap_policy: "on"` and `swap_partition_count >= 1`, or the plan is
+  refused as `io_benchmark_requires_tail_swap_span`. The installer temporarily
+  replaces the contiguous end-of-disk tail swaps with one Linux filesystem
+  type partition labelled `vbpub-swap-span`, using the first tail swap's
+  number and the full span from first start to last end. Pre-root retained
+  swaps stay outside it. After the rung succeeds or warns, a second
+  `wipefs -a` clears signatures before the regular swaps are written.
+  The iobench marker remains in the last MiB of the last swap partition; its
+  identity check rejects a stale marker and a later iobench init overwrites it.
+  A missing tail span is recorded as `no_tail_swap_span` and the install
+  continues. Before the first table write, a read-only probe checks the full
+  planned extent; any signature other than swap, or any nested partition
+  table, refuses with manual recovery instructions, as does a failed probe. The
+  planned span partition may not exist yet, so recovery works on the byte extent
+  the message names. Never run `wipefs -a` on the whole disk: it erases the
+  disk's partition table. Preserve any needed data in the extent, attach only the
+  extent with `losetup --find --show --offset <bytes> --sizelimit <bytes>
+  /dev/<disk>`, list its signatures with `wipefs /dev/loopN` (changes nothing),
+  erase them on that loop device only with `wipefs -a /dev/loopN`, detach it with
+  `losetup -d /dev/loopN`, then resume. The installer rechecks
+  span identity and quiescence after package setup, then runs `wipefs -a`
+  before the runner. A fresh install may replace existing tail swap partitions
+  that the benchmark-disabled layout would replace; resumes still require the
+  planned swaps or exact span. A runner that cannot be reaped stops the install
+  and preserves the live span. After reboot, confirm no
+  `iobench-install-runner` or `fio` child remains, set
+  `steps.io_benchmark.status` to `warned` in `state_dir/state.json`, and resume;
+  this skips io.cost calibration and restores swaps. If fio package setup
+  cannot be reaped, the span is not wiped and the runner has not started; wait
+  for apt/dpkg to exit or reboot, then resume stage two. Before either table
+  conversion, affected partitions must be unmounted, absent from
+  `/proc/swaps`, and blank or carry only a swap signature. Benchmark timeouts
+  remain 270/780/3660 seconds.
+
+Stage-two resume derives the next action from the live partition table and
+the `io_benchmark` step:
+
+| Live tail table | Benchmark step | Resume action |
+| --- | --- | --- |
+| Planned regular swaps | not final | Write the span, run iobench, wipe signatures, write regular swaps |
+| `vbpub-swap-span` | not final | Run iobench, wipe signatures, write regular swaps |
+| `vbpub-swap-span` | `success`, `warned`, or `skipped` | Wipe signatures, write regular swaps |
+| Planned regular swaps | final | Continue without another table write |
+| Any other mix or geometry | any | Refuse by name without writing the table |
+
+Dry-run records both table writes. Installed-host re-benchmarking remains a
+separate follow-up; btrfs swap and the root grow ARE implemented, btrfs
+benchmark support is not.
+Known limitation DIV2-BL-23: the second span table write replaces the original disk-transaction manifest; its checksummed backup remains available.
 - **`data.kind = "partitions"`**: one GPT partition per volume `{size, fs, mount, label}`,
   `fs` is `btrfs`, `ext4`, `xfs` or `none` (a raw partition; `type: "zfs"` sets the ZFS
   GPT type for a hand-made pool). `label` is required and unique (it is the GPT partition
@@ -315,6 +390,11 @@ messages: [docs/DESIGN-data-area-v2.md](docs/DESIGN-data-area-v2.md).
   `none`). LV sizes: `N` GiB (`-L`), `"P%"` of the whole VG (`-l` extents) or `"*"`
   (`-l 100%FREE`, created last whatever the config order). `vg_free_gib` (default 0) is kept
   free in the VG for `lvextend`; without a `"*"` LV the rest of the VG stays free.
+- **`data.kind = "subvolumes"`** is the ISO-installed btrfs-root mode described
+  below. Each volume is `{name, mount, nocow}`. Names are top-level `@...`
+  children of `/.top` (subvolume 5), outside every `@os-*` state. `nocow`
+  defaults to false and is applied with `chattr +C` while the new subvolume is
+  still empty.
 - **Numbering follows disk position**: partitions after root ascend with their start sector,
   root, then the data partitions in config order, then the swaps. Pre-root partitions keep
   the numbers they have (a cloud image has root = 1 and 14/15 before it). Find volumes by
@@ -323,7 +403,7 @@ messages: [docs/DESIGN-data-area-v2.md](docs/DESIGN-data-area-v2.md).
   writes `vbpub-swap<N>` (or `vbpub-swap-pre<N>` for retained swaps), and
   `/etc/fstab` binds each partition by `PARTUUID`. The plan preview's
   `Identifier` column and `tools/swap-bench-window.sh` use those same two facts.
-- **Mount policy**: exact mounts on `/`, `/var`, `/var/lib`, `/srv`, or `/home`
+- **Mount policy (partition/LVM data)**: exact mounts on `/`, `/var`, `/var/lib`, `/srv`, or `/home`
   are refused. A mount equal to, inside, or above a protected OS-state tree is
   also refused: `/usr`, `/etc`, `/boot`, `/root`, `/tmp`, `/proc`, `/sys`,
   `/dev`, `/run`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/lib32`, `/libx32`,
@@ -340,6 +420,15 @@ messages: [docs/DESIGN-data-area-v2.md](docs/DESIGN-data-area-v2.md).
   and nested planned mounts are refused. See
   [Data mount safety](docs/DESIGN-GUIDE.md#data-mount-safety) for the rationale.
 
+  The btrfs-root `subvolumes` mode keeps this complete mount policy and adds
+  C9's ISO exclusion rule on top. A subvolume mount at, inside, or above a
+  protected OS-state tree remains refused; a path intersecting the live
+  Docker/containerd stores remains refused; and a path at or above
+  `/var`, `/var/lib`, `/srv`, or `/home` remains refused. C9 additionally
+  refuses a mount at or above any ISO-excluded path. Descendants of an
+  excluded path are accepted unless another mount rule protects them, so
+  `/srv/cow` is the supported CoW-area mount and `/srv` itself is not.
+
   With `/var/log/journal` selected, the install-time journal remains on the
   root filesystem and is hidden when stage two mounts the new filesystem over
   that path. The mounted directory will not show those earlier files.
@@ -349,8 +438,10 @@ messages: [docs/DESIGN-data-area-v2.md](docs/DESIGN-data-area-v2.md).
   persistent writes on the mounted filesystem is **not verified** by the current
   tests. Verify that behavior in the `r1-vm-real-commit` lane before claiming
   recovery.
-- **Not supported**: `fs: zfs` as a managed filesystem (refused with a clear message; deferred),
-  btrfs `subvol`.
+- **Not supported**: `fs: zfs` as a managed partition/LVM filesystem (refused
+  with a clear message; deferred), and the legacy partition/LVM `subvol`
+  option. Top-level data subvolumes are supported only by the
+  `data.kind = "subvolumes"` btrfs-root mode.
 - **Safety**: `mkfs`/`pvcreate` only touch a BLANK device (the same filesystem again is kept, any
   other signature is refused); fstab uses `UUID=` and `nofail` (btrfs `noatime,user_subvol_rm_allowed`); another
   device with the same label is refused; a `blkid` failure other than "no signature" is never
@@ -378,11 +469,10 @@ also needs `--root-current-size-gib`. The offline resolver omits preserved
 pre-root geometry and assumes root number 1 at sector 2048; use
 `--root-start-sector` and `--root-number` to supply the target root geometry.
 The saved netcup hosts use `--root-start-sector 2500608 --root-number 3`. The
-wizard summary shows the reserved raw partition
-size and directs users to this command for the resolved table.
+wizard summary explains that the benchmark temporarily uses the planned tail
+swap span and directs users to this command for the resolved table.
 
-Example plan for a 512 GiB host, root 160 GiB, four 4 GiB swaps, and the
-default 8 GiB raw benchmark partition:
+Example plan for a 512 GiB host, root 160 GiB and four 4 GiB swaps:
 
 ```json
 {"schema_version": 1, "swap_disk_total_gb": 16, "swap_partition_count": 4,
@@ -390,9 +480,9 @@ default 8 GiB raw benchmark partition:
    {"fs": "btrfs", "mount": "/srv/cow", "label": "MDT_COW"}]}}}
 ```
 
-The resolved middle partition is about 328 GiB after reserving the 8 GiB raw
-partition and 16 GiB of swap. In physical order the plan is root, `MDT_COW`,
-`iobench-raw`, then the four swaps; partition numbers follow that order.
+The resolved middle partition is about 336 GiB after reserving 16 GiB of swap.
+In physical order the plan is root, `MDT_COW`, then the four swaps; the
+benchmark span is a temporary table state and is not an extra allocation.
 
 ```json
 {"schema_version": 1, "swap_disk_total_gb": 16, "swap_partition_count": 4,
@@ -405,6 +495,132 @@ Swap is the last allocation on disk. The planner leaves backup-GPT metadata
 room and aligns boundaries to 1 MiB. Number 128 is the GPT partition-number
 limit; config load refuses a statically oversized plan, and offline/live
 planning also checks the actual root number before any table write.
+
+### Btrfs root installed by the dr ISO
+
+This mode configures a host whose root is already a **single-device btrfs
+filesystem created by the rollback ISO installer**. v2 discovers the root
+with `findmnt -n -o SOURCE,FSTYPE --nofsroot /`; the root type is a host fact,
+never a configuration key. A btrfs root owns the SAME disk plan as an ext4
+root: it grows the root partition and filesystem, places the tail swap
+partitions, lays out the data area and creates the configured data
+subvolumes. `partitioning.root: "keep"` is accepted on btrfs exactly as on
+ext4: it means "do not grow the root", and the tail plan still places the swap
+partitions and the data area. Because nothing grows, every sector between the
+kept root's end and the swap/reserve must be allocated deliberately: a keep
+whose tail space is neither taken by data partitions nor reserved with
+`reserve_gb: "*"` is refused, and so is a swap/data plan that does not fit
+without shrinking the kept root. The only absence is a *shrink* itself: there
+is no btrfs shrink hook.
+Multi-device btrfs is refused as `root_multi_device`. ZFS roots are detected
+and refused as `root_fs_unsupported`; v2 ZFS-root support is IC-M6.
+
+Schema 2 is the root-aware schema. Existing schema-1 configurations still load
+and keep their legacy ext4 meaning. A btrfs root therefore requires
+`schema_version: 2`; an ext4 root keeps working with schema 1, and schema 2 on
+ext4 retains the existing ext4 behavior.
+
+The only btrfs-specific refusal left is `btrfs_config_requires_schema_version_2`
+(a btrfs root needs the root-aware schema). `partitioning.root`, `reserve_gb`
+and every `data.kind` are accepted exactly as on ext4, including
+`swap_policy: "on"` with a positive `swap_partition_count`; a swap-on plan
+still needs at least one partition slot.
+A benchmark request with `iobench_raw_gb` absent or false is accepted for
+compatibility; the btrfs stage records it as skipped with
+`iobench_raw_unavailable_on_btrfs`. The tail swaps and the root grow are applied
+by stage two exactly as on ext4 (`sfdisk -N` + `partx -u` for the partition, the
+root backend for the filesystem), so the applied layout is the previewed one.
+A btrfs root plan needs the live disk geometry, so `plan --dry-run` refuses it
+with `btrfs_plan_requires_real_geometry` instead of previewing an invented
+ext4-shaped table.
+Config load also refuses `unsafe_state_path` on every root, ext4 included:
+`state_dir` must be absolute and contain only `[A-Za-z0-9._/-]`, with no
+`..` segment and no trailing slash.
+
+Example for the r1002 CoW area, `@cow` at `/srv/cow`:
+
+```json
+{
+  "schema_version": 2,
+  "swap_policy": "off",
+  "swap_partition_count": 0,
+  "run_io_benchmark": false,
+  "partitioning": {
+    "root": "*",
+    "reserve_gb": 0,
+    "data": {
+      "kind": "subvolumes",
+      "volumes": [
+        {"name": "@cow", "mount": "/srv/cow", "nocow": false}
+      ]
+    }
+  }
+}
+```
+
+`/.top` must be the mounted top-level subvolume (`subvolid=5`) on the same
+btrfs backing partition as `/`. v2 creates each direct child, verifies
+`/.top` first, refuses a same-path object with different properties, and sets
+NOCOW with `chattr +C` immediately after creation, before any file can be
+written. When an existing empty subvolume lacks `+C`, v2 reapplies it; a
+non-empty one keeps the named property refusal. The fstab entry uses the root
+entry's source and option set plus `user_subvol_rm_allowed` and
+`subvol=<name>`. The ISO already owns the excluded data subvolumes
+(`@home`, `@root`, `@srv`, `@www`, `@log`, `@docker`, `@containers`,
+`@postgresql`, `@mysql`, `@usr-local`) and every `@os-*` state; those names
+and the rollback-layer names are reserved. Data mounts at or above one of the
+excluded paths are refused, while mounts below them (for example
+`/srv/cow`) are allowed. v2's existing mount policy still applies on top:
+mounts at, below, or above `/boot`, `/etc`, `/usr`, `/proc`, `/var/lib/dpkg`
+and the other protected trees are refused, except the documented
+`/var/log/journal` subtree; `/var/lib/containerd` and `/var/lib/docker`
+cannot be covered at any depth.
+
+IC-M1a keeps `user_subvol_rm_allowed` on each data-subvolume fstab row as the
+package contract requires. Btrfs applies most options per filesystem, so
+putting the effective option on the root mount's option set belongs to
+IC-M1b (`install-btrfs.sh` `OPTS`), with the live mount-option check in
+IC-M1c. The data row remains harmless and continues to document the intent.
+
+When the cloud-init package is absent, a requested cleanup is a named no-op,
+not an error. When `/usr/local/sbin/dr-state` exists and reports a managed
+running `@os-*` state, stage two writes `phase=done` and `stage2_done` before
+exactly one `dr-state snapshot --reason host-setup`; the snapshot is the last
+change to the OS state and captures a completed stage two. A snapshot failure
+removes `stage2_done` and fails stage two.
+If the layer is absent or reports an unmanaged root, no snapshot is taken and
+the summary says why. A stage-two re-run after the completion marker exists
+plans nothing and takes no second snapshot. Both v2 stage paths export
+`DR_STATE=none`; only the final snapshot call clears it for its own invocation.
+
+The stage-two unit removes the C4 first-boot bundle only after the completion
+marker exists, with exactly:
+
+```text
+ExecStartPost=/bin/sh -c 'if [ -e <state>/stage2_done ]; then exec /usr/bin/rm -f -- /root/.vbpub/firstboot.json /root/.vbpub/firstboot.started; fi'
+```
+
+The placeholder above is the configured absolute state directory in the
+rendered unit; the two bundle paths are literal and no glob or symlink
+following is used. v2's existing install guard is unchanged and still refuses
+replay when the marker or a done/success state exists.
+
+That guard cannot protect a rollback to the pre-v2 initial state: its marker
+and done/success state live under `/var/lib` inside the OS state and roll back
+with it. C4's deletion of `/root/.vbpub/firstboot.json` and
+`/root/.vbpub/firstboot.started`, which live in `@root` outside every state,
+is what prevents v2's install from replaying on that rollback.
+
+Not implemented yet: benchmarking a btrfs root
+(`iobench_raw_unavailable_on_btrfs`), and the installed-host re-benchmark that
+follows.
+Re-benchmarking an installed ext4 host is also a later package. IC-M1b/c items
+(the dr first-boot hook and ISO netcup option, `/.top` mode 0700, the btrfs VM
+lane, and the runner's btrfs CoW mount) remain separate. The old C6 `@swap` swapfile design is
+superseded by WP-10 P3, and the old C9 swap row does not apply. No swapfile or
+permanent `iobench-raw` partition is created by this package. On btrfs the
+benchmark step is skipped with its named refusal and io.cost remains
+unconfigured.
 
 ### zswap
 
@@ -720,31 +936,47 @@ replacement `run_cpu_benchmark` (`RENAMED_V1_SETTINGS`), described under
 The v1 Geekbench scores were never sizing inputs; v2 does not use them to size
 anything either.
 
-The optional io.cost benchmark (`run_io_benchmark`, off by default) runs
-`iobench veryquick` directly on the planned, unformatted `iobench-raw`
-partition. That Linux partition defaults to 8 GiB and is always part of the
-layout; choose another `partitioning.iobench_raw_gb` size or set it to
-`false` when the benchmark is off. Stage two verifies the PARTLABEL and
-geometry, confirms the partition is neither mounted nor active swap, and
-wipes its signatures before the run. It never formats or mounts this
-partition, and it remains reserved afterward. Stage two runs this benchmark
-before configuring io.cost, so a successful result supplies the model
-coefficients on a fresh install. The old temporary-tail allocation and
-cleanup table write have been removed.
+The optional install-time io.cost benchmark (`run_io_benchmark`, off by
+default) runs one `iobench` rung on a temporary partition-table span made from
+the contiguous tail swap extents. That span uses the first tail swap's number,
+Linux filesystem type GUID, and PARTLABEL `vbpub-swap-span`; there is no
+permanent `iobench-raw` partition and no `partitioning.iobench_raw_gb` size.
+The legacy key may be absent or `false`; an integer is refused as
+`iobench_raw_removed` and must be deleted. Ext4 schema 1 and 2 require
+`swap_policy: "on"` and `swap_partition_count >= 1` when the benchmark is
+enabled, or fail with `io_benchmark_requires_tail_swap_span`.
+`io_benchmark_profile` selects the rung and defaults to **`quick`** (operator
+decision 2026-11-10): `veryquick` (about 3 min), `quick` (about 11 min) or
+`standard` (about 59 min). Each rung is bounded by its own outer timeout,
+veryquick 270 s, quick 780 s and standard 3660 s (iobench's hard budget for the
+rung + 60 s), and each keeps its own state directory
+`state_dir/iobench/<rung>`. A value outside those three names is refused at
+config load with `io_benchmark_profile must be one of: veryquick, quick,
+standard`; the key is accepted and simply unused when the benchmark is off.
+Stage two uses the guarded partition-table transaction for the span and its
+restoration. The read-only extent probe, pre-run signature wipe, marker
+behavior, resume rules and exact unreapable recovery are described above and
+in [IO-BENCHMARK-DESIGN.md](IO-BENCHMARK-DESIGN.md). A no-tail plan warns
+`no_tail_swap_span`; dry-run records both table writes. Every installer-written
+swap fstab row includes `nofail,x-systemd.device-timeout=5s`.
 
 Results (`rbps`/`rseqiops`/`rrandiops`/`wbps`/`wseqiops`/`wrandiops`) go to
-`state_dir/io-benchmark.json` with mode `0600`, the `io_benchmark` step and
-one milestone notification. A benchmark failure is advisory (`warned`, the
-install continues), except a child that cannot be reaped, which stops the
-install. Failed advisory CPU and I/O benchmark commands also write their full,
-already-redacted output to `<state_dir>/cpu-benchmark.log` or
-`<state_dir>/io-benchmark.log`; the step detail and notification name that path.
+`state_dir/io-benchmark.json` (mode `0600`, and it names the rung that produced
+it), the `io_benchmark` step and one milestone notification. A rung that leaves
+a coefficient absent is `warned` with the missing names in the step detail and
+leaves io.cost **unconfigured** — never a crash and never a partial model. A
+benchmark failure is advisory (`warned`, the install continues), except a child
+that cannot be reaped, which stops the install. Failed advisory CPU and I/O
+benchmark commands also write their full, already-redacted output to
+`<state_dir>/cpu-benchmark.log` or `<state_dir>/io-benchmark.log`; the step
+detail and notification name that path.
 The benchmark output is advisory and is not used to write an io.cost model.
 `fio --direct=1` can measure a hypervisor write-back cache rather than durable
 device speed, so interpret virtual-disk numbers accordingly. See
 [`IO-BENCHMARK-DESIGN.md`](IO-BENCHMARK-DESIGN.md) for the execution contract.
 
-For a later raw iobench window, `tools/swap-bench-window.sh` frees exactly one
+Re-benchmarking an installed host is not implemented by this package;
+`tools/swap-bench-window.sh` remains unchanged. It frees exactly one
 managed swap partition, records its PARTUUID/filesystem label identity, refuses
 while any live `swapoff` exists or any identity changed, and restores the swap
 after the benchmark using only that device and its fstab row's options. Other

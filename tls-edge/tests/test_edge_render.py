@@ -41,7 +41,9 @@ def test_no_alternate_entrypoint_in_any_mode(tmp_path, mode):
     assert set(static["entryPoints"]) == {"ping", "web", "websecure"}
 
 
-def test_generic_defaults_publish_only_http_and_https_tcp(tmp_path):
+def test_default_public_ports_are_web_only(tmp_path):
+    """The generic edge opens HTTP and HTTPS; optional listeners stay closed."""
+    assert defaults_config()["http3"]["enabled"] is False
     out = render_to(tmp_path, defaults_config())
     compose = yaml.safe_load((out / "docker-compose.yml").read_text())
     assert sorted(compose["services"]["traefik"]["ports"]) == [
@@ -50,16 +52,49 @@ def test_generic_defaults_publish_only_http_and_https_tcp(tmp_path):
     assert "ports" not in compose["services"]["dockerproxy"]
 
 
+def test_socket_proxy_environment_enables_the_event_stream(tmp_path):
+    """`EVENTS` is what the Docker provider's `watch: true` needs, and it is explicit.
+
+    The image default is already 1 (TE-14, acceptance on 2026-11-26), but a
+    change of that default must not silently stop new containers from being
+    routed; ARCHITECTURE reproduces the shipped block and must agree.
+    """
+    out = render_to(tmp_path, defaults_config())
+    compose = yaml.safe_load((out / "docker-compose.yml").read_text())
+    env = compose["services"]["dockerproxy"]["environment"]
+    assert env["EVENTS"] in (1, "1"), env
+    assert env["POST"] in (0, "0"), env
+    architecture = " ".join((ROOT / "ARCHITECTURE.md").read_text(encoding="utf-8").split())
+    assert "EVENTS: 1 # read the event stream the Docker provider watches" in architecture
+
+
 def test_http3_publishes_udp_on_https_port_and_keeps_tcp(tmp_path):
-    cfg = merge(defaults_config(), {"http3": {"enabled": True}, "calls": {"enabled": False}})
+    cfg = merge(defaults_config(), {"http3": {"enabled": True}})
     out = render_to(tmp_path, cfg)
     compose = yaml.safe_load((out / "docker-compose.yml").read_text())
     assert sorted(compose["services"]["traefik"]["ports"]) == [
         "443:443/tcp", "443:443/udp", "80:80/tcp",
     ]
     static = yaml.safe_load((out / "traefik.yml").read_text())
-    assert "mattermost-calls-tcp" not in static["entryPoints"]
     assert static["entryPoints"]["websecure"]["http3"] == {"advertisedPort": 443}
+
+
+def test_consumer_contract_names_the_rendered_https_entrypoint_and_middleware(
+    tmp_path,
+) -> None:
+    from tls_edge_cli.contract import HEADERS_MIDDLEWARE, HTTPS_ENTRYPOINT
+
+    out = render_to(tmp_path, defaults_config())
+    static = yaml.safe_load((out / "traefik.yml").read_text())
+    resolver_entrypoints = [
+        name
+        for name, entrypoint in static["entryPoints"].items()
+        if entrypoint.get("http", {}).get("tls", {}).get("certResolver")
+    ]
+    assert resolver_entrypoints == [HTTPS_ENTRYPOINT]
+    assert static["entryPoints"][HTTPS_ENTRYPOINT]["http"]["middlewares"] == [
+        HEADERS_MIDDLEWARE
+    ]
 
 
 def test_http_off_drops_port_80(tmp_path):

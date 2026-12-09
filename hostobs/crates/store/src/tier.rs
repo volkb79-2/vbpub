@@ -1029,10 +1029,14 @@ impl Tier {
     /// start bucket or the open segment has reached its byte budget, and enforce both bounds
     /// afterwards.
     ///
+    /// A record write that succeeds always returns an [`AppendOutcome`]. Eviction trouble after
+    /// that write is reported in `AppendOutcome::evicted.notes`; the failed segment remains in
+    /// the ring and a later pass retries it.
+    ///
     /// # Errors
     ///
     /// [`StoreError::SegmentIncarnations`] for more ids than this tier admits, and every
-    /// append/seal/eviction refusal (a payload past the tier's frame bound is refused by the
+    /// append or seal refusal (a payload past the tier's frame bound is refused by the
     /// segment's own block-frame check, before anything is written).
     pub fn append(
         &mut self,
@@ -1046,14 +1050,18 @@ impl Tier {
             Some(open) => {
                 let open_bucket = self.start_for(open.header().start_real_ns.max(0))?;
                 open_bucket != start_s
+                    || open.header().epoch != epoch
+                    || open.header().dict_generation != dict_generation
                     || open.record_count() >= crate::segment::SCAN_RECORD_BOUND as u64
                     || self.config.segment_bytes() <= open.len()
             }
         };
+        let sealed = if needs_new && self.open.is_some() {
+            self.seal_open_segment()?
+        } else {
+            None
+        };
         if needs_new {
-            if self.open.is_some() {
-                self.seal_open_segment()?;
-            }
             self.open_segment(start_s, epoch, dict_generation)?;
         }
         if job.incarnations.len()
@@ -1106,9 +1114,21 @@ impl Tier {
             .open
             .as_ref()
             .map_or_else(String::new, |open| open.name().to_string());
-        let evicted = self.evict(job.real_ns)?;
+        let (mut evicted, failure) = self.evict_pass(job.real_ns);
+        if let Some((name, error)) = failure {
+            self.report(
+                &mut evicted,
+                TierNote {
+                    name,
+                    reason: format!(
+                        "segment could not be removed ({error}); retained for the next eviction pass"
+                    ),
+                },
+            );
+        }
         Ok(AppendOutcome {
             segment: landed,
+            sealed,
             records,
             bytes_written: added,
             evicted,
@@ -1122,6 +1142,14 @@ impl Tier {
     /// [`StoreError::Io`] when a removal fails (the segment stays in the ring, so the total is
     /// still honest and the next pass retries).
     pub fn evict(&mut self, now_ns: i64) -> Result<Evicted, StoreError> {
+        let (evicted, failure) = self.evict_pass(now_ns);
+        match failure {
+            Some((_, error)) => Err(error),
+            None => Ok(evicted),
+        }
+    }
+
+    fn evict_pass(&mut self, now_ns: i64) -> (Evicted, Option<(String, StoreError)>) {
         let mut evicted = Evicted::default();
         // `keep_s`: a segment leaves when its whole span is older than the window. Its span is
         // its start plus its own duration, so a segment whose end is exactly the window's edge
@@ -1139,7 +1167,9 @@ impl Tier {
             if !expired {
                 break;
             }
-            self.remove_segment(&name, &mut evicted)?;
+            if let Err(error) = self.remove_segment(&name, &mut evicted) {
+                return (evicted, Some((name, error)));
+            }
         }
         // `keep_s` also applies to quarantined files, by the (start_s, seq) their names keep:
         // debris does not outlive the history it came from (HOB-43).
@@ -1175,10 +1205,12 @@ impl Tier {
                 else {
                     break;
                 };
-                self.remove_segment(&name, &mut evicted)?;
+                if let Err(error) = self.remove_segment(&name, &mut evicted) {
+                    return (evicted, Some((name, error)));
+                }
             }
         }
-        Ok(evicted)
+        (evicted, None)
     }
 
     /// Remove the oldest quarantined file this tier owns, updating the byte total.
@@ -1536,6 +1568,8 @@ fn ring_segment(name: &str, parsed: SegmentFileName, scan: SegmentScan) -> RingS
 pub struct AppendOutcome {
     /// The segment the record landed in.
     pub segment: String,
+    /// The segment sealed by this append, if it had to open a new segment.
+    pub sealed: Option<String>,
     /// The record's sequence number within that segment.
     pub records: u64,
     /// Bytes this record added.
@@ -1672,6 +1706,22 @@ mod tests {
     }
 
     #[test]
+    fn append_reports_a_sealed_name_only_on_rollover() {
+        let temp = TempDir::new("append-sealed-name");
+        let mut tier = tier(&temp, 3600, 0);
+        let first = tier.append(&job(0, 16), 1, 1).expect("first append");
+        assert_eq!(first.sealed, None);
+        let same_bucket = tier
+            .append(&job(1_000_000_000, 16), 1, 1)
+            .expect("same-bucket append");
+        assert_eq!(same_bucket.sealed, None);
+        let rollover = tier
+            .append(&job(60_000_000_000, 16), 1, 1)
+            .expect("rollover append");
+        assert_eq!(rollover.sealed.as_deref(), Some("hot-0-0.seg"));
+    }
+
+    #[test]
     fn a_configuration_refuses_the_values_that_would_make_a_bound_meaningless() {
         assert_eq!(
             TierConfig::history("hot", 0, 60, 1024, false).map(|_| ()),
@@ -1765,6 +1815,86 @@ mod tests {
             .iter()
             .all(|segment| segment.is_sealed()));
         assert_eq!(tier.bytes(), tier.scan().bytes);
+    }
+
+    #[test]
+    fn a_reopened_event_segment_starts_a_new_header_for_a_new_epoch_in_the_same_bucket() {
+        let temp = TempDir::new("epoch-reopen");
+        let config =
+            TierConfig::new("events", TierKind::Events, 60, 3600, 1 << 20, false).expect("config");
+        let event_frame = || {
+            hostobs_proto::event::encode_event_frame(&hostobs_proto::event::EventPayload {
+                t_mono_ns: 10,
+                span: 0,
+                peer_dev: 0,
+                peer_inode: 0,
+                uid: 7,
+                peer_pid: 0,
+                kind: 3,
+                outcome: 0,
+                inferred: false,
+                ctx: Vec::new(),
+                attrs: Vec::new(),
+                name: String::from("point"),
+                key: String::from("point"),
+                code: None,
+                comm: None,
+            })
+            .expect("event/1 frame")
+        };
+        let first_name = {
+            let mut first = Tier::open(
+                config.clone(),
+                StoreDir::open(temp.path(), false).expect("dir"),
+                1 << 22,
+            )
+            .expect("first epoch tier");
+            first
+                .append(&Job::new(event_frame(), 10_000_000_000, Vec::new()), 7, 3)
+                .expect("first epoch append");
+            first.open_handle().expect("open handle").name().to_string()
+        };
+        assert_eq!(first_name, "events-0-0.seg.open");
+
+        let mut reopened = Tier::open(
+            config,
+            StoreDir::open(temp.path(), false).expect("dir"),
+            1 << 22,
+        )
+        .expect("second epoch tier");
+        assert_eq!(
+            reopened
+                .open_handle()
+                .expect("adopted open segment")
+                .header()
+                .epoch,
+            7
+        );
+        let second = reopened
+            .append(&Job::new(event_frame(), 20_000_000_000, Vec::new()), 8, 3)
+            .expect("second epoch append");
+        assert_eq!(second.segment, "events-0-1.seg.open");
+        let third = reopened
+            .append(&Job::new(event_frame(), 30_000_000_000, Vec::new()), 8, 4)
+            .expect("new dictionary generation append");
+        assert_eq!(third.segment, "events-0-2.seg.open");
+        assert_eq!(reopened.scan().segments.len(), 3);
+
+        let dir = StoreDir::open(temp.path(), false).expect("dir");
+        let headers: Vec<(u64, u32)> = reopened
+            .scan()
+            .segments
+            .iter()
+            .map(|segment| {
+                let scanned =
+                    crate::segment::scan(&dir, &segment.name, 1 << 22, 1024).expect("scan segment");
+                (scanned.header.epoch, scanned.header.dict_generation)
+            })
+            .collect();
+        assert_eq!(headers, vec![(7, 3), (8, 3), (8, 4)]);
+        assert!(reopened.scan().segments[0].is_sealed());
+        assert!(reopened.scan().segments[1].is_sealed());
+        assert!(reopened.scan().segments[2].open);
     }
 
     #[test]
@@ -3177,12 +3307,37 @@ mod tests {
         assert!(tier.has_open(), "the name at the bound is ours");
         assert!(tier.scan().notes.is_empty());
         assert_eq!(tier.next_seq(), SEQ_NAME_MAX + 1);
-        tier.append(&job(10_000_000_000, 16), 1, 1)
+        let adopted = tier
+            .append(&job(10_000_000_000, 16), 7, 3)
             .expect("the open segment still takes records");
-        let refused = tier.append(&job(65_000_000_000, 16), 1, 1);
+        assert_eq!(
+            adopted.records, 2,
+            "the adopted record remains in the segment"
+        );
+        let refused = tier.append(&job(65_000_000_000, 16), 7, 3);
         assert_eq!(refused.map(|_| ()), Err(StoreError::LengthOverflow));
         assert_eq!(tier.next_seq(), SEQ_NAME_MAX + 1, "the mark does not move");
         assert_eq!(tier.scan().segments.len(), 1);
+
+        let epoch_temp = TempDir::new("seq-bound-epoch-roll");
+        plant_open_segment(&epoch_temp, SEQ_NAME_MAX);
+        let mut epoch_tier = tier_with_cap(&epoch_temp, 3600, 0);
+        epoch_tier
+            .append(&job(10_000_000_000, 16), 7, 3)
+            .expect("the adopted segment accepts its epoch");
+        let changed_epoch = epoch_tier.append(&job(20_000_000_000, 16), 8, 3);
+        assert_eq!(
+            changed_epoch.map(|_| ()),
+            Err(StoreError::LengthOverflow),
+            "a changed epoch needs a new segment even in the same bucket"
+        );
+        assert_eq!(
+            epoch_tier.next_seq(),
+            SEQ_NAME_MAX + 1,
+            "the mark does not move"
+        );
+        assert_eq!(epoch_tier.scan().segments.len(), 1);
+        assert!(epoch_tier.scan().segments[0].is_sealed());
     }
 
     #[test]

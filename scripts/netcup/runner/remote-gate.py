@@ -3,7 +3,8 @@
 
 usage:
   remote-gate run <host|auto> <worktree-of-any-git-repo> <lane> [--project-dir DIR] [--repo NAME] [--base REF] [--name N] [--detach]
-              [--wait-psi SECONDS] [--mem-need-mb MIB] [--mem-floor-mb MIB] [--wait-mem SECONDS] [--out-dir DIR] [-- extra run-gate args...]
+              [--wait-psi SECONDS] [--mem-need-mb MIB] [--mem-floor-mb MIB] [--wait-mem SECONDS] [--out-dir DIR]
+              [--collect-store REL]... [--seed-store LOCALDIR=REL]... [--store-max-mib MIB] [-- extra run-gate args...]
   remote-gate status|logs|collect|cancel <id> [--out-dir DIR]
 
 The host table (ssh argv, provider identity check, guard, cockpit name) lives in a gitignored JSON file
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import gzip
 import hashlib
 import json
 import os
@@ -21,6 +23,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tarfile
 import time
 import tomllib
 from dataclasses import dataclass, field, replace
@@ -84,6 +87,11 @@ ENV_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 RESERVED_ENV = {"RUN_GATE_ALLOW_MAIN_CHECKOUT", "ASSAY_GATE_HOST_REPO_ROOT", "ASSAY_GATE_HOSTS_REPO_ROOT", "RUN_GATE_PROFILE",
                 "RUN_GATE_TESTER_UNIFIED_IMAGE", "PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "LD_PRELOAD", "LD_LIBRARY_PATH"}
 REPO_KEYS = {"run_gate_min", "run_gate_bins", "required_images", "uid_check", "admission_check", "tester_image", "env"}
+STORE_MAX_MIB = 512  # --store-max-mib default: uncompressed tar bytes of one store directory (collect refuses above it)
+STORE_RC = 77  # `collect` exit code when the run itself ended 0 but its fetched store archive failed its checksum (the lane verdict is untouched)
+SEED_RC = 78  # the job's exit code (verdict STORE_SEED_FAILED) when a --seed-store upload could not be installed: a transport error, never a lane verdict
+STORE_COMPONENT_RE = re.compile(r"^[A-Za-z0-9._@+=,:-]+$")
+STORE_LOG_RE = re.compile(r"^\S+ (STORE-(?:ABSENT|TOO-LARGE|COLLECT-FAILED|COLLECTED) .*)$", re.M)
 PREREQ_RC = 76  # the job's exit code (and verdict PREREQ_MISSING) when a per-repo prerequisite is not met
 
 # Built-in per-repo prerequisites. A repository not listed here (any other git repo) gets the empty profile: only the
@@ -289,6 +297,10 @@ def repo_name(ctx: Ctx, top: str, override: Optional[str]) -> str:
         raise GateError(f"cannot derive a repository name from the main checkout directory {path.name!r}; pass --repo NAME", 2) from None
 
 
+MAIN_NAMES = ("main", "origin/main", "refs/heads/main", "refs/remotes/origin/main")  # names that mean origin/main on the host
+FETCH_TIMEOUT = 60
+
+
 def local_state(ctx: Ctx, wt: str, base: Optional[str]) -> dict:
     top = git(ctx, wt, "rev-parse", "--show-toplevel")
     if top.rc != 0:
@@ -300,16 +312,30 @@ def local_state(ctx: Ctx, wt: str, base: Optional[str]) -> dict:
     dirty = git(ctx, top_path, "status", "--porcelain", "--untracked-files=no").out.strip()
     if dirty:
         raise GateError("worktree has uncommitted tracked changes; commit them first (`git commit --only -- <paths>`):\n" + dirty[:500])
+    # `main` on the host means origin/main (never the controller's local branch, which can lag by dozens of commits): lanes that declare
+    # `base = "main"` or `"origin/main"` resolve those names inside the throwaway checkout, which has no branches. The fetch comes first so
+    # that `--base main` resolves to the same fetched commit. Explicit refspec (a single-branch clone's configured one would only move FETCH_HEAD),
+    # no tags / auto-maintenance in the shared repo, no credential prompt, bounded time.
+    fetched = ctx.runner.run(["env", "GIT_TERMINAL_PROMPT=0", "git", "-C", top_path, "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+                              "fetch", "-q", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"], timeout=FETCH_TIMEOUT)
+    main = git(ctx, top_path, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/main").out.strip()
+    main = main if SHA_RE.match(main) else None
+    if fetched.rc != 0:
+        ctx.say(f"WARNING: `git fetch origin main` failed ({fetched.err.strip()[:120] or 'rc ' + str(fetched.rc)}); using the existing origin/main {main or '(none)'}")
+    elif not main:
+        ctx.say("WARNING: no origin/main after the fetch; lanes with base = main or origin/main will not resolve on the host")
     base_sha = None
-    if base:
+    if base in MAIN_NAMES:  # the name means the fetched origin/main, never the stale local branch
+        if not main:
+            raise GateError(f"--base {base!r} means origin/main, which is not available (fetch failed and no origin/main exists)")
+        base_sha = main
+    elif base:
         r = git(ctx, top_path, "rev-parse", "--verify", f"{base}^{{commit}}")
         if r.rc != 0:
             raise GateError(f"--base {base!r} does not resolve")
         base_sha = r.out.strip()
     prefix = git(ctx, wt, "rev-parse", "--show-prefix").out.strip().rstrip("/")
-    # the local `main` branch: lanes that declare `base = "main"` resolve that name inside the throwaway checkout, which has no branches
-    main = git(ctx, top_path, "for-each-ref", "--format=%(objectname)", "refs/heads/main").out.strip()
-    return {"top": top_path, "sha": sha, "base": base_sha, "prefix": prefix, "main": main if SHA_RE.match(main) else None}
+    return {"top": top_path, "sha": sha, "base": base_sha, "prefix": prefix, "main": main}
 
 
 def _toml(path: Path) -> dict:
@@ -348,15 +374,23 @@ def lane_checks(ctx: Ctx, st: dict, proj: str, lane: str, base_given: bool, allo
         if project or central:
             ctx.say(f"WARNING: lane {lane!r} is not declared in {proj}/run-gate.toml or run-gate.root.toml; run-gate will report an unknown lane")
         return
-    if base_given and decl.get("kind") == "assay":
+    if decl.get("kind") == "assay":
         alane = decl.get("assay_lane", lane)
         judge = ((_toml(top / proj / "assay.toml").get("lanes") or {}).get(alane) or {}).get("judge") or {}
         src = judge.get("base_source") or ("declared" if judge.get("base") else None)
-        if src == "declared":
+        if base_given and src == "declared":
             raise GateError(
                 f"--base refused: assay lane {alane!r} (run-gate lane {lane!r}) declares its comparison base "
                 f"(judge.base = {judge.get('base', '?')!r}, base_source 'declared') and assay refuses --request-base; "
                 "drop --base (or set judge.base_source = \"request\" in assay.toml)", 2)
+        if src == "declared" and not base_given and judge.get("base"):  # an unresolvable declared base fails on the host after the upload
+            ref = str(judge["base"])
+            host_main = ref in MAIN_NAMES and "main" in st  # these names resolve to the shipped origin/main whatever local branches exist
+            if (not st["main"] if host_main else git(ctx, st["top"], "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").rc != 0):
+                raise GateError(
+                    f"refused: assay lane {alane!r} (run-gate lane {lane!r}) declares judge.base = {ref!r}, which does not resolve in this "
+                    "checkout" + (" (no origin/main after the fetch)" if host_main else "") + "; the host would fail it with GIT_FAILED. "
+                    "Fix the ref, fetch it, or run `git fetch origin main`", 2)
     if allow_exec:
         return
     seen: set = set()
@@ -420,7 +454,7 @@ def build_bundle(ctx: Ctx, st: dict, have: list, dest: str) -> Optional[str]:
             need = int(n) if n.isdigit() else 1
         if need == 0:
             return best[1]  # HEAD, the base and every tagged commit already reachable from an existing checkout: no bundle needed
-    refs = ["HEAD"] + (["refs/heads/main"] if st.get("main") else []) + [f"refs/tags/{t[1]}" for t in tags]
+    refs = ["HEAD"] + (["refs/remotes/origin/main"] if st.get("main") else []) + [f"refs/tags/{t[1]}" for t in tags]
     base_ref = ""
     if st.get("base"):
         # git bundle only carries named refs (a bare sha is silently dropped), so name the base for the duration of the build
@@ -437,6 +471,90 @@ def build_bundle(ctx: Ctx, st: dict, have: list, dest: str) -> Optional[str]:
     if r.rc != 0:
         raise GateError(f"git bundle failed: {r.err.strip()[:300]}")
     return best[1] if best else ""
+
+
+STORE_FUNCS = r"""# --collect-store: packing of the run's own store directories, before the throwaway checkout is removed. $CKDIR, $D, $STORES,
+# $STORE_MAX_BYTES and log() come from the job. Every outcome is one STORE-* log line; nothing here ever changes the lane's rc.
+STORE_PATH_RE='^[A-Za-z0-9._@+=,:-]+(/[A-Za-z0-9._@+=,:-]+)*$'
+STORE_WHY=
+# store_rel_check <rel>: 0 when <rel> is a canonical relative path (no absolute, empty, '.', '..' or '.git' component) none of whose
+# components below $CKDIR is a symlink; otherwise 1 with STORE_WHY = invalid-path | symlink.
+store_rel_check() {
+  local rel=$1 comp p=$CKDIR
+  local -a parts
+  STORE_WHY=
+  if [[ ! $rel =~ $STORE_PATH_RE ]]; then STORE_WHY=invalid-path; return 1; fi
+  IFS=/ read -r -a parts <<<"$rel"
+  for comp in "${parts[@]}"; do
+    if [[ $comp == . || $comp == .. || $comp == .git ]]; then STORE_WHY=invalid-path; return 1; fi
+    p+=/$comp
+    if [[ -L $p ]]; then STORE_WHY=symlink; return 1; fi
+  done
+}
+# One archive for all stores: assay-store.tgz (members keep their <rel>/ prefix, so the archive says where each store lives) plus
+# assay-store.tgz.sha256 (`sha256sum` format). A store that is absent, too large or refused is left out and reported on its own line.
+collect_stores() {
+  local rel bytes err
+  local -a ok=()
+  (( ${#STORES[@]} )) || return 0
+  for rel in "${STORES[@]}"; do
+    if ! store_rel_check "$rel"; then log "STORE-COLLECT-FAILED $rel $STORE_WHY"; continue; fi
+    if [[ ! -e $CKDIR/$rel ]]; then log "STORE-ABSENT $rel"; continue; fi
+    if [[ ! -d $CKDIR/$rel ]]; then log "STORE-COLLECT-FAILED $rel not-a-directory"; continue; fi
+    # the tree was written by code under test: anything but regular files and directories (a symlink, hardlink, fifo, device) could
+    # make the consumer's `tar -xzf` write outside its target, so such a store is refused whole
+    if [[ -n $(find "$CKDIR/$rel" ! -type f ! -type d -print -quit 2>/dev/null) ]]; then log "STORE-COLLECT-FAILED $rel special-file"; continue; fi
+    if ! bytes=$(tar -cf - -C "$CKDIR" -- "$rel" 2>"$D/assay-store.err" | wc -c); then
+      err=$(head -c 200 "$D/assay-store.err" 2>/dev/null | tr '\n' ' ')
+      log "STORE-COLLECT-FAILED $rel unreadable ${err:-no-detail}"; continue
+    fi
+    if (( bytes > STORE_MAX_BYTES )); then log "STORE-TOO-LARGE $rel $bytes"; continue; fi
+    ok+=("$rel")
+  done
+  rm -f -- "$D/assay-store.err"
+  (( ${#ok[@]} )) || return 0
+  rm -f -- "$D/assay-store.tgz" "$D/assay-store.tgz.sha256" "$D/assay-store.tgz.part"
+  if tar -czf "$D/assay-store.tgz.part" -C "$CKDIR" -- "${ok[@]}" 2>"$D/assay-store.err" \
+     && mv -f -- "$D/assay-store.tgz.part" "$D/assay-store.tgz" \
+     && ( cd "$D" && sha256sum assay-store.tgz > assay-store.tgz.sha256 ); then
+    log "STORE-COLLECTED ${ok[*]}"
+  else
+    err=$(head -c 200 "$D/assay-store.err" 2>/dev/null | tr '\n' ' ')
+    for rel in "${ok[@]}"; do log "STORE-COLLECT-FAILED $rel pack-failed ${err:-no-detail}"; done
+    rm -f -- "$D/assay-store.tgz" "$D/assay-store.tgz.sha256" "$D/assay-store.tgz.part"
+  fi
+  rm -f -- "$D/assay-store.err"
+  return 0
+}
+# --seed-store: archive n (assay-seed-<n>.tgz + .sha256, uploaded by the controller) goes to SEEDS[n]. Every refusal is
+# STORE-SEED-FAILED <rel> <reason> and exit 78 (a transport error; the lane never starts and no lane verdict exists).
+seed_fail() { log "STORE-SEED-FAILED $1 $2"; rc=78; exit 78; }
+seed_stores() {
+  local i=0 rel f bytes want have lst
+  (( ${#SEEDS[@]} )) || return 0
+  for rel in "${SEEDS[@]}"; do
+    f=$D/assay-seed-$i.tgz
+    store_rel_check "$rel" || seed_fail "$rel" "$STORE_WHY"
+    [[ -s $f && -s $f.sha256 ]] || seed_fail "$rel" missing-archive
+    want=$(awk '{print $1; exit}' "$f.sha256" 2>/dev/null); have=$(sha256sum -- "$f" 2>/dev/null | awk '{print $1}')
+    [[ -n $want && $want == "$have" ]] || seed_fail "$rel" checksum
+    if ! bytes=$(gzip -dc -- "$f" 2>/dev/null | wc -c); then seed_fail "$rel" unreadable-archive; fi
+    (( bytes <= STORE_MAX_BYTES )) || seed_fail "$rel" "too-large $bytes"
+    # only regular files and directories, every member inside <rel>/. The WHOLE listing is read (a reader that stops at its first
+    # match dies of SIGPIPE on a long listing and, under pipefail, the check would fail open).
+    lst=$(tar -tvzf "$f" 2>/dev/null) || seed_fail "$rel" unreadable-archive
+    if printf '%s\n' "$lst" | awk 'substr($0, 1, 1) !~ /[-d]/ {b = 1} END {exit !b}'; then seed_fail "$rel" special-member; fi
+    tar -tzf "$f" 2>/dev/null | awk -v r="$rel" '$0 !~ /(^|\/)\.\.(\/|$)/ && ($0 == r || index($0, r "/") == 1) {next} {bad=1} END {exit bad}' || seed_fail "$rel" member-outside-path
+    if [[ -n $(git -C "$CKDIR" ls-files -- "$rel" 2>/dev/null) ]]; then seed_fail "$rel" tracked-files; fi
+    rm -rf -- "${CKDIR:?}/$rel"
+    mkdir -p -- "$(dirname -- "$CKDIR/$rel")" || seed_fail "$rel" mkdir-failed
+    tar -xzf "$f" -C "$CKDIR" --no-same-owner 2>/dev/null || seed_fail "$rel" unpack-failed
+    rm -f -- "$f" "$f.sha256"
+    i=$((i + 1))
+  done
+  log "STORE-SEEDED ${SEEDS[*]}"
+}"""
+
 
 
 JOB_TEMPLATE = r"""#!/usr/bin/env bash
@@ -475,6 +593,9 @@ REQ_IMAGES=(@@REQ_IMAGES@@)
 UID_IMAGE=@@UID_IMAGE@@
 UID_NUM=@@UID_NUM@@
 ADMISSION_CHECK=@@ADMISSION_CHECK@@
+STORES=(@@STORES@@)
+SEEDS=(@@SEEDS@@)
+STORE_MAX_BYTES=@@STORE_MAX_BYTES@@
 LANE_STARTED=0
 rc=70
 @@PREREQ_FUNCS@@
@@ -518,6 +639,7 @@ prereq_fail() {
   log "bring-up steps: scripts/netcup/CONSUMERS.md, 'Remote gate' -> 'Per-repo prerequisites'"
   rc=76; exit 76
 }
+@@STORE_FUNCS@@
 check_prereqs || prereq_fail
 { hostname -f; echo "repo $REPO"; echo "run-gate $RG_VER ($RG_BIN)"
   docker image inspect "$IMAGE" --format 'image {{.Id}} created {{.Created}}' 2>&1; } | sed 's/^/header: /'
@@ -542,9 +664,9 @@ if [[ -f $D/in.bundle ]]; then
   if [[ -n $BASE_SHA ]] && git ls-remote "$D/in.bundle" refs/remote-gate/base | grep -q .; then
     git -C "$CKDIR" fetch -q "$D/in.bundle" refs/remote-gate/base || log "base fetch from the bundle failed"
   fi
-  # the controller's local main (lanes declaring `base = "main"`); its commits ride the bundle as the head refs/heads/main
-  if [[ -n $MAIN_SHA ]] && git ls-remote "$D/in.bundle" refs/heads/main | grep -q .; then
-    git -C "$CKDIR" fetch -q "$D/in.bundle" refs/heads/main || log "main fetch from the bundle failed"
+  # the controller's origin/main (lanes declaring `base = "main"` or "origin/main"); its commits ride the bundle as the head refs/remotes/origin/main
+  if [[ -n $MAIN_SHA ]] && git ls-remote "$D/in.bundle" refs/remotes/origin/main | grep -q .; then
+    git -C "$CKDIR" fetch -q "$D/in.bundle" refs/remotes/origin/main || log "main fetch from the bundle failed"
   fi
   # release tags from the bundle (annotated ones intact); tags the host already has are left alone
   git -C "$CKDIR" fetch -q "$D/in.bundle" 'refs/tags/*:refs/tags/*' || log "tag fetch from the bundle failed; falling back to the tag list"
@@ -561,13 +683,16 @@ git -C "$CKDIR" checkout -q --detach "$SHA" || { rc=71; exit 71; }
 [[ $(git -C "$CKDIR" rev-parse HEAD) == "$SHA" ]] || { rc=71; exit 71; }
 if [[ -n $BASE_SHA ]]; then git -C "$CKDIR" cat-file -e "$BASE_SHA^{commit}" || { log "base $BASE_SHA missing on the host"; rc=72; exit 72; }; fi
 log "checkout $CKDIR at $SHA"
-if [[ -n $MAIN_SHA ]]; then
-  # a local `main` branch (the checkout is detached, so it is not checked out): `--base main` and `base = "main"` resolve like on the controller
-  if git -C "$CKDIR" cat-file -e "$MAIN_SHA^{commit}" 2>/dev/null; then
-    git -C "$CKDIR" update-ref refs/heads/main "$MAIN_SHA" && log "local main -> $MAIN_SHA"
-  else
-    log "local main $MAIN_SHA is missing on the host; lanes declaring base = main will not resolve it"
-  fi
+# origin/main and a local `main` branch, both at the controller's fetched origin/main (the checkout is detached, so main is not checked out):
+# `base = "main"` and `base = "origin/main"` resolve to it (`--base main` was already mapped to that commit by the helper)
+if [[ -n $MAIN_SHA ]] && git -C "$CKDIR" cat-file -e "$MAIN_SHA^{commit}" 2>/dev/null; then
+  git -C "$CKDIR" update-ref refs/remotes/origin/main "$MAIN_SHA" && log "origin/main -> $MAIN_SHA"
+  git -C "$CKDIR" update-ref refs/heads/main "$MAIN_SHA" && log "local main -> $MAIN_SHA"
+else
+  [[ -z $MAIN_SHA ]] || log "origin/main $MAIN_SHA is missing on the host; lanes declaring base = main or origin/main will not resolve it"
+  # a seed-cloned checkout carries the seed's own (stale) main and origin/main: with nothing to set, none must survive
+  git -C "$CKDIR" update-ref -d refs/remotes/origin/main 2>/dev/null || true
+  git -C "$CKDIR" update-ref -d refs/heads/main 2>/dev/null || true
 fi
 
 if (( ADMISSION_CHECK )); then
@@ -588,6 +713,9 @@ if (( ADMISSION_CHECK )); then
   fi
   log "admission: $(grep -oE 'max_concurrent=[0-9]+' <<<"$adm" | head -n1 || true)"
 fi
+
+# --seed-store: unpack the uploaded store directories into this run's own checkout, after it is prepared and before the lane
+seed_stores
 
 # memory admission: one host-wide ticket (fd 9, a fixed path under ~/rg so every caller of this host shares the same inode)
 # so two lanes never read the same MemAvailable; the ticket is held until the new lane's memory shows up in MemAvailable
@@ -630,8 +758,11 @@ detail=$(grep -o 'log /tmp/run-gate/lanes/[^ ;]*\.log' "$D/lane.log" | tail -1 |
 if [[ -n $detail ]]; then docker exec -u vscode "$COCKPIT" cat -- "$detail" > "$D/lane-detail.log" 2>/dev/null || true; fi
 
 ( cd "$CKDIR/$PROJ" 2>/dev/null && find . \( -path './.assay/*' -o -path './.run-gate/*' \) -type f \
-    \( -name 'verdict*.json' -o -name 'progress*.jsonl' -o -name 'coverage*.json' -o -name '*.log' -o -name '*.xml' \) -size -50M -print0 \
+    \( -name 'verdict*.json' -o -name '*progress*.jsonl' -o -name 'coverage*.json' -o -name '*.log' -o -name '*.xml' \) -size -50M -print0 \
   | tar --null -T - -czf "$D/artifacts.tgz" ) 2>/dev/null || true
+# store collection (--collect-store): HERE, while the throwaway checkout still exists (finish() removes it on exit). It never changes
+# the lane's rc: every outcome is one STORE-* log line and, when packed, assay-store.tgz + assay-store.tgz.sha256 in $D.
+collect_stores
 exit "$rc"
 """
 
@@ -747,13 +878,14 @@ def substitute(template: str, sub: dict) -> str:
 
 def render_job(host: Host, name: str, st: dict, lane: str, proj: str, seed: str, psi_wait: int, extra: Sequence[str],
                repo: str = "vbpub", prof: Optional[RepoProfile] = None, mem_need_mb: int = 0, mem_floor_mb: int = 1024,
-               mem_wait: int = 900, mem_settle: int = 20) -> str:
+               mem_wait: int = 900, mem_settle: int = 20, collect_stores: Sequence[str] = (), store_max_mib: int = STORE_MAX_MIB, seed_stores: Sequence[str] = ()) -> str:
     prof = prof or host.profile(repo)
     sub = {"NAME": name, "SHORT": st["sha"][:12], "PROJ": shlex.quote(proj), "LANE": shlex.quote(lane), "REPO": shlex.quote(repo),
            "SHA": st["sha"], "BASE": st["base"] or "''", "MAIN": st.get("main") or "''", "SEED": shlex.quote(seed), "PSI_LIMIT": f"{PSI_LIMIT:g}",
            "PSI_WAIT": str(int(psi_wait)), "MEM_NEED_MB": str(int(mem_need_mb)), "MEM_FLOOR_MB": str(int(mem_floor_mb)),
            "MEM_WAIT": str(int(mem_wait)), "MEM_SETTLE": str(int(mem_settle)), "TAGS": "\n".join(f"{c} {n}" for c, n in st.get("tags", [])),
-           "EXTRA": " ".join(shlex.quote(a) for a in extra), **profile_subs(host, prof)}
+           "EXTRA": " ".join(shlex.quote(a) for a in extra), "STORES": " ".join(shlex.quote(x) for x in collect_stores), "SEEDS": " ".join(shlex.quote(x) for x in seed_stores),
+           "STORE_MAX_BYTES": str(int(store_max_mib) * 1024 * 1024), "STORE_FUNCS": STORE_FUNCS, **profile_subs(host, prof)}
     return substitute(JOB_TEMPLATE, sub)
 
 
@@ -790,6 +922,90 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def normalise_store_rel(raw: str, top: str, flag: str = "--collect-store") -> str:
+    """A store path relative to the run's own host checkout, normalised ('a//b/./c/' -> 'a/b/c'). Absolute paths, '..', an empty
+    result and any symlinked component (checked against the local worktree, which the host checkout is a clone of; the host job checks
+    again on its own tree) are refused with exit 2 before anything is sent."""
+    if not raw or raw.startswith("/"):
+        raise GateError(f"{flag} {raw!r} must be a path relative to the repository root, not absolute")
+    parts = [x for x in raw.split("/") if x not in ("", ".")]
+    if not parts or ".." in parts:
+        raise GateError(f"{flag} {raw!r} must name a directory inside the repository checkout (no '..', not the root itself)")
+    if ".git" in parts:
+        raise GateError(f"{flag} {raw!r}: a '.git' path component is refused (it would replace or read the checkout's repository)")
+    bad = [x for x in parts if not STORE_COMPONENT_RE.match(x)]
+    if bad:
+        raise GateError(f"{flag} {raw!r}: component {bad[0]!r} has characters outside A-Za-z0-9._@+=,:-")
+    p = Path(top)
+    for comp in parts:
+        p = p / comp
+        if p.is_symlink():
+            raise GateError(f"{flag} {raw!r}: component {comp!r} is a symlink")
+    return "/".join(parts)
+
+
+class _ByteCount:
+    """A write-only sink that only counts: the exact uncompressed tar bytes of a seed directory, without a temporary file."""
+
+    def __init__(self) -> None:
+        self.n = 0
+
+    def write(self, b: bytes) -> int:
+        self.n += len(b)
+        return len(b)
+
+
+def _seed_filter(ti: tarfile.TarInfo) -> tarfile.TarInfo:
+    if not (ti.isreg() or ti.isdir()):
+        raise GateError(f"--seed-store: {ti.name!r} is not a regular file or directory (symlinks, hardlinks and devices are never uploaded)")
+    ti.uid = ti.gid = 0
+    ti.uname = ti.gname = ""
+    return ti
+
+
+def write_seed_archive(local: str, rel: str, sink) -> None:
+    """The directory `local` as a tar stream whose members are named `<rel>/...` (regular files and directories only)."""
+    with tarfile.open(fileobj=sink, mode="w|", format=tarfile.GNU_FORMAT) as tf:
+        tf.add(local, arcname=rel, filter=_seed_filter)
+
+
+def parse_seed(raw: str, top: str, max_mib: int) -> tuple:
+    """`<local dir>=<rel>` -> (absolute local dir, normalised rel); exit 2 for a missing or non-directory local side, a bad rel, a
+    symlink or special file inside the directory, or more uncompressed tar bytes than --store-max-mib (the host checks again)."""
+    if raw.count("=") != 1:
+        raise GateError(f"--seed-store {raw!r} must be <local dir>=<path relative to the repository root> (exactly one '=')")
+    local, rel = raw.split("=")
+    if not local or not os.path.isdir(local):
+        raise GateError(f"--seed-store {raw!r}: the local side {local!r} is not an existing directory")
+    rel = normalise_store_rel(rel, top, "--seed-store")
+    sink = _ByteCount()
+    write_seed_archive(local, rel, sink)
+    if sink.n > max_mib * 1024 * 1024:
+        raise GateError(f"--seed-store {raw!r}: {sink.n} uncompressed tar bytes exceed --store-max-mib {max_mib}")
+    return os.path.abspath(local), rel
+
+
+def upload_seeds(ctx: Ctx, host: Host, run_dir: Path, rgd: str, seeds: Sequence[tuple]) -> None:
+    """Archive n = assay-seed-<n>.tgz + .sha256 into the run's host directory over the bundle's transport, checksum-verified."""
+    for n, (local, rel) in enumerate(seeds):
+        name = f"assay-seed-{n}.tgz"
+        tgz = run_dir / name
+        with open(tgz, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
+            write_seed_archive(local, rel, gz)
+        want = sha256_file(str(tgz))
+        sumf = run_dir / (name + ".sha256")
+        sumf.write_text(f"{want}  {name}\n")
+        for f in (tgz, sumf):
+            r = remote(ctx, host, f"cat > {shlex.quote(rgd)}/{f.name}", stdin_path=str(f), timeout=1800)
+            if r.rc != 0:
+                raise GateError(f"{host.name}: seed upload of {f.name} failed: {r.err.strip()[:200]}", 3)
+        got = remote(ctx, host, f"sha256sum {shlex.quote(rgd)}/{name}").out.split()[:1]
+        if got != [want]:
+            raise GateError(f"{host.name}: seed checksum mismatch after upload of {name}", 3)
+        tgz.unlink()
+        sumf.unlink()
+
+
 def check_mem_args(need_mb: int, floor_mb: int, wait_s: int) -> None:
     """Refuse a nonsensical admission argument by name instead of letting arithmetic turn it into something else: a negative
     expected peak would admit anything, and a zero floor would let a lane consume the whole control plane's memory."""
@@ -809,7 +1025,13 @@ def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
     name = a.name or default_name(ctx, lane)
     if not NAME_RE.match(name):
         raise GateError(f"invalid --name {name!r}")
+    if not 1 <= a.store_max_mib < 10 ** 7:
+        raise GateError(f"--store-max-mib must be a positive number of MiB below 10^7, got {a.store_max_mib}")
     st = local_state(ctx, a.worktree, a.base)
+    stores = list(dict.fromkeys(normalise_store_rel(x, st["top"]) for x in a.collect_store))  # refused here, before a host is contacted
+    seeds = [parse_seed(x, st["top"], a.store_max_mib) for x in a.seed_store]
+    if len({r for _, r in seeds}) != len(seeds):
+        raise GateError("--seed-store names the same target path twice")
     proj = a.project_dir if a.project_dir is not None else (st["prefix"] or ".")
     if proj.startswith("/") or ".." in Path(proj).parts:
         raise GateError("--project-dir must be relative to the worktree root and stay inside it")
@@ -846,8 +1068,10 @@ def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
         got = remote(ctx, host, f"sha256sum {shlex.quote(rgd)}/in.bundle").out.split()[:1]
         if got != [want]:
             raise GateError(f"{host.name}: bundle checksum mismatch after upload", 3)
+    upload_seeds(ctx, host, run_dir, rgd, seeds)
     job = render_job(host, name, st, lane, proj, seed or "", a.wait_psi, a.extra, repo, prof,
-                     a.mem_need_mb, a.mem_floor_mb, a.wait_mem)
+                     a.mem_need_mb, a.mem_floor_mb, a.wait_mem, collect_stores=stores, store_max_mib=a.store_max_mib,
+                     seed_stores=[r for _, r in seeds])
     job_path = run_dir / "job.sh"
     job_path.write_text(job)
     r = remote(ctx, host, f"cat > {shlex.quote(rgd)}/job.sh", stdin_path=str(job_path))
@@ -855,7 +1079,7 @@ def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
         raise GateError(f"{host.name}: job upload failed: {r.err.strip()[:200]}", 3)
     meta = {"name": name, "host": host.name, "repo": repo, "run_gate": rg_bin, "lane": lane, "project_dir": proj, "sha": st["sha"], "base": st["base"],
             "seed_checkout": seed, "bundle": need_bundle, "started_utc": ctx.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "remote_dir": rgd, "extra": list(a.extra)}
+            "remote_dir": rgd, "extra": list(a.extra), "collect_store": stores, "store_max_mib": a.store_max_mib, "seed_store": [r for _, r in seeds]}
     (run_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     if need_bundle:
         os.unlink(bundle)
@@ -923,7 +1147,7 @@ REASON_RE = re.compile(r"verdict [A-Z_]+;(?: exit_code \d+;)? reason ([^;\n]+)")
 # A refusal line, not a substring anywhere in the log: every memory-admission refusal ends in "refusing to start", while the
 # success line ("memory admission ok (waited Ns): ...") does not — so a lane that was admitted and then failed for some other
 # reason is never labelled a memory refusal.
-JOB_REASON_RE = re.compile(r"^\S+ (PREREQ MISSING: .*|PSI above .*|memory admission.*refusing to start.*|terminated by cancel|base \S+ missing on the host)$", re.M)
+JOB_REASON_RE = re.compile(r"^\S+ (PREREQ MISSING: .*|STORE-SEED-FAILED .*|PSI above .*|memory admission.*refusing to start.*|terminated by cancel|base \S+ missing on the host)$", re.M)
 # A memory-admission refusal shares exit 75 with the PSI refusal (both mean "the host said not yet, nothing ran"), so the
 # verdict is named from the job's own log rather than folded into PSI_REFUSED: reporting a memory refusal as a PSI refusal
 # would certify a cause that was never observed. It must be a refusal LINE (the `refusing to start` phrase, which the
@@ -966,6 +1190,37 @@ def reason_of(lane_log: str, job_log: str, verdict: str, rc: int) -> str:
     return text + (f" [hint: {hint}]" if hint else "")
 
 
+def fetch_store(ctx: Ctx, host: Host, meta: dict, run_dir: Path) -> str:
+    """Fetch the run's assay-store.tgz + assay-store.tgz.sha256 (only for a run started with --collect-store) into the run dir and
+    verify the checksum locally. Returns "" (fetched and verified, or the job packed nothing: its STORE-* line says why) or a one-line
+    error. A fetched archive that fails the checksum is renamed assay-store.tgz.rejected, never left under its usable name."""
+    if not meta.get("collect_store"):
+        return ""
+    rgd = meta["remote_dir"]
+    for stale in ("assay-store.tgz", "assay-store.tgz.sha256", "assay-store.tgz.rejected"):
+        (run_dir / stale).unlink(missing_ok=True)
+    r = remote(ctx, host, f"cat {shlex.quote(rgd)}/assay-store.tgz.sha256 2>/dev/null; true")
+    if r.rc != 0:
+        return f"STORE-FETCH-FAILED cannot read the store checksum over ssh (rc {r.rc}): {(r.err or r.out).strip()[:200]}"
+    text = r.out.strip()
+    if not text:
+        return ""
+    m = re.fullmatch(r"([0-9a-f]{64}) [ *]assay-store\.tgz", text)
+    if not m:
+        return f"STORE-FETCH-FAILED unreadable checksum file: {text[:120]!r}"
+    tgz = run_dir / "assay-store.tgz"
+    got = ctx.runner.run_to_file(host.ssh + [guarded(host, f"cat {shlex.quote(rgd)}/assay-store.tgz")], str(tgz))
+    if got.rc != 0:
+        tgz.unlink(missing_ok=True)
+        return f"STORE-FETCH-FAILED cannot fetch assay-store.tgz (rc {got.rc}): {got.err.strip()[:200]}"
+    have = sha256_file(str(tgz))
+    if have != m.group(1):
+        tgz.rename(run_dir / "assay-store.tgz.rejected")
+        return f"STORE-CHECKSUM-MISMATCH assay-store.tgz: host {m.group(1)}, fetched {have}; kept as assay-store.tgz.rejected"
+    (run_dir / "assay-store.tgz.sha256").write_text(text + "\n")
+    return ""
+
+
 def collect(ctx: Ctx, host: Host, meta: dict, run_dir: Path) -> int:
     identity(ctx, host)
     rgd, name = meta["remote_dir"], meta["name"]
@@ -984,11 +1239,14 @@ def collect(ctx: Ctx, host: Host, meta: dict, run_dir: Path) -> int:
         art = run_dir / "artifacts"
         art.mkdir(exist_ok=True)
         ctx.runner.run(["tar", "-xzf", str(tgz), "-C", str(art), "--no-same-owner"], timeout=300)
+    store_err = fetch_store(ctx, host, meta, run_dir)  # a store problem is reported and returned as STORE_RC; it never edits the lane verdict
     lane_log = (run_dir / "lane.log").read_text(errors="replace") if (run_dir / "lane.log").exists() else ""
     verdict = verdict_of(lane_log, meta["lane"])
     job_log = (run_dir / "job.log").read_text(errors="replace") if (run_dir / "job.log").exists() else ""
     if rc == 75 and verdict == "UNKNOWN":
         verdict = "MEM_REFUSED" if memory_refused(job_log) else "PSI_REFUSED"
+    if rc == SEED_RC and verdict == "UNKNOWN":
+        verdict = "STORE_SEED_FAILED"
     if rc == PREREQ_RC and verdict == "UNKNOWN":
         verdict = "PREREQ_MISSING"
     if rc == 143:
@@ -999,8 +1257,12 @@ def collect(ctx: Ctx, host: Host, meta: dict, run_dir: Path) -> int:
         result["reason"] = reason
     (run_dir / "result.json").write_text(json.dumps(result) + "\n")
     ctx.say(f"collected into {run_dir} (job.log, lane.log, artifacts/)")
+    for line in STORE_LOG_RE.findall(job_log):
+        ctx.say(line)
+    if store_err:
+        ctx.say(store_err)
     ctx.say(f"lane {meta['lane']} verdict {verdict}; exit_code {rc}" + (f"; reason {reason}" if reason else ""))
-    return rc
+    return rc if rc != 0 or not store_err else STORE_RC
 
 
 def load_meta(ctx: Ctx, rid: str) -> tuple:
@@ -1076,6 +1338,11 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--mem-need-mb", type=int, default=0, help="the lane's expected peak memory in MiB (the controller's weight); with a peak above 0 the host job starts the lane only when MemAvailable minus this still leaves --mem-floor-mb, and a host-wide memory ticket is taken. The default 0 declares no peak: no ticket, no floor, no wait (the lane starts immediately)")
     r.add_argument("--mem-floor-mb", type=int, default=1024, help="MiB of MemAvailable that must remain for the control plane after the lane's expected peak (default 1024; a lane larger than RAM runs alone and pages)")
     r.add_argument("--wait-mem", type=int, default=900, help="seconds the host job may wait for memory admission before refusing with exit 75 (default 900)")
+    r.add_argument("--collect-store", action="append", default=[], metavar="REL",
+                   help="repeatable: pack this directory of the run's OWN host checkout (path relative to the repository root, e.g. scripts/netcup/.run-gate/assay-shards) into assay-store.tgz + assay-store.tgz.sha256 before the checkout is removed; `collect` fetches and verifies them into the run dir. Absent -> STORE-ABSENT, above --store-max-mib -> STORE-TOO-LARGE, failure -> STORE-COLLECT-FAILED; none changes the lane verdict")
+    r.add_argument("--seed-store", action="append", default=[], metavar="LOCALDIR=REL",
+                   help="repeatable: upload this local directory (regular files and directories only; tar + sha256) and unpack it at REL of the run's own host checkout after the checkout is prepared and before the lane starts, replacing what is there (never tracked files). Any failure ends the run as exit 78 (STORE_SEED_FAILED), never a lane FAIL; the bound is --store-max-mib")
+    r.add_argument("--store-max-mib", type=int, default=STORE_MAX_MIB, help=f"bound on the uncompressed tar bytes of each --collect-store directory (default {STORE_MAX_MIB})")
     r.add_argument("--poll", type=float, default=20)
     r.add_argument("extra", nargs="*", help="after `--`: extra run-gate arguments")
     for n in ("status", "logs", "collect", "cancel"):

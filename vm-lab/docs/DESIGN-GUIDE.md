@@ -54,9 +54,10 @@ its own, `vm-lab/`, with the package `vm_lab` in `src/` and the console script
   `CGROUP_PARENT_DEV_BACKGROUND`), and a missing network says where it comes from
   instead of only naming the variable, because the fix is to read the value
   (`ciu env print`), not to invent one.
-- **Not part of this move:** release registration (cmru, assay lane), a vmscreen
-  version floor, a ciu service for the image. They are open items in
-  `KNOWN_ISSUES_TODO_BACKLOG.md`.
+- **Not part of this move:** release registration (cmru, assay lane) is done
+  (VML-BL-01, archived), and the first release itself is still open together
+  with the vmscreen install order (VML-BL-03). A ciu service for the image is
+  VML-BL-10. Open items are in `KNOWN_ISSUES_TODO_BACKLOG.md`.
 
 ## A profile instead of globals
 
@@ -182,8 +183,10 @@ this invocation never recorded.
 
 The key table behind `console type` (US-layout ASCII to QEMU key names, in
 `vm_lab.console`) and the key table of `libraries/vmscreen` (its `send` verb)
-are deliberately two copies: the VM tool does not import vmscreen (it runs it as a
-subprocess for screen text), and vmscreen keeps its own. Both tables must list the same key names. The tests
+are deliberately two copies. `cli`, `core`, `console` and `text` do not import
+vmscreen (the CLI runs it as a subprocess for screen text), while the driver
+module `vm_lab.guest` imports vmscreen's `keys` table and adds no third table.
+`console type` therefore still works without vmscreen. Both tables must list the same key names. The tests
 cannot compare them mechanically: `libraries/vmscreen/docs/cli-surface.json`
 names the `--keys` option but not the key names, so the rule is stated here and
 checked by review when either table changes (vmscreen backlog VMS-BL-03, closed by this rule).
@@ -295,6 +298,67 @@ reflinks `disk.raw` to `<dest>/<name>.raw`, hashes the final file (streamed in
 overwrite and removes both files if any step fails, so a half-promoted base
 cannot be mistaken for a good one.
 
+## Boot inputs are a record, not identity
+
+The disk and the firmware variable store **are** the guest. A boot order and an
+attached ISO are only *how one start boots it* (VML-BL-15, VML-BL-20). They
+therefore sit in
+`runner.json` beside `serial_console`, as records of the last start, and a
+resume accepts any boot order and may attach no media:
+
+- an install start (`--boot-order dc` + installer media) resumes with `c` and no
+  media, booting the disk the installer just wrote. This is the whole point: the
+  old rule made a valid, installed guest unresumable, and the recipe had to keep
+  a builder ISO attached to a finished install (VML-BL-20).
+- the record follows the start that did it, like the serial-console record:
+  `boot_order` is written only for `dc` (absent means `c`) and rewritten or
+  dropped by each resume, so `runner.json` never claims a boot the last start
+  did not do.
+- media is recorded (path, device, inode, size, mtime, SHA-256) and, when a
+  resume supplies media, still compared exactly as before: a different ISO is
+  refused, also after any number of media-less resumes. A media-less resume
+  attaches no CD-ROM and **keeps** the recorded entry, so the comparison still
+  has something to compare against, and the recorded file need not exist for
+  that start to work.
+
+  **Deleting the recorded media is irreversible for that guest.** `rebind-media`
+  can move the record to a new path only while the recorded file is still present
+  and unchanged, and a resume that names a re-downloaded copy is refused as
+  different media (its inode and mtime differ), while a media-less resume keeps
+  the entry — so once the recorded file is gone or replaced, no start of this
+  guest can ever attach media again. Keep the ISO if the installer may ever be
+  booted again in this guest (a rescue boot, a second install pass); abandon the
+  state directory only if the disk may be lost.
+- `--boot-order dc` still needs media on **that** start: `dc` with no CD-ROM
+  would boot the disk anyway, so accepting it would silently mean `c`.
+
+What a resume still compares exactly: the guest identity fields of
+`runner_manifest`. Both media and firmware are compared as file identity — path,
+inode, size, mtime and SHA-256 — and media also keeps its recorded device number,
+while for the **source OVMF code and variable template** the device number is
+tolerated (a changed `/dev` entry is not a changed firmware); their bytes and
+metadata must still match. A repackaged or re-extracted OVMF source therefore
+refuses a resume, which is why the refusal names the differing field (see
+`check_runner_manifest`).
+
+Why not a separate "identity" record: the alternative considered was splitting
+`runner.json` into a compared identity and a start record, or a distinct
+`--install` verb that owns the transition. Both add a second file or a second
+code path for one decision (which inputs belong to the guest), and the whole
+manifest already needed exactly this treatment for the serial console
+(`SERIAL_CONSOLE_KEY`); `RECORDED_START_KEYS` is that list, and any future start
+input belongs there rather than in a new mechanism.
+
+Why a refusal for root starts (VML-BL-14): the container runs as the invoking
+host UID (`--user <uid>:<gid>`), so a root invocation would run QEMU as container
+UID 0 behind an otherwise hardened container. `start` refuses
+`os.getuid() == 0` first, in both modes and for every profile, before the
+admission lock, before any Docker call and before anything is written; there is
+no override flag, because an override would be a passwordless way back to the
+one configuration the hardening contradicts. The UID is read through
+`current_uid()`, a seam the tests patch so they state the UID instead of
+inheriting the gate's.
+
 ## Screen text: three engines, one poll loop
 
 `console text` and `console wait-for-text` (module `vm_lab.text`) read the
@@ -363,13 +427,15 @@ disagreement about "start". Only the serial engine can honour a mark; the others
 ignore an explicit one with one stderr note. A mark taken after the action it
 should precede loses that action's early output: take it first.
 
-**Why vmscreen is a subprocess, and where it comes from.** The VM tool is a
-script with no dependencies; making it import vmscreen would give it
-vmscreen's dependency (`cli-extended`) and tie its import path to a wheel. As a
-subprocess, a machine without vmscreen degrades to OCR instead of breaking the
-other verbs, and QMP stays strictly sequential: QMP serves one client, so the VM
-tool never holds a connection while vmscreen connects, and the engines run one
-after the other.
+**Why the CLI uses vmscreen as a subprocess, and where it comes from.** The
+launcher modules `cli`, `core`, `console` and `text` remain usable without
+vmscreen: the CLI runs it as a subprocess, so a machine without it degrades to
+OCR instead of breaking the other verbs, and QMP stays strictly sequential
+(QMP serves one client, so the VM tool never holds a connection while vmscreen
+connects). The separate driver module `vm_lab.guest` imports only vmscreen's
+standard-library `qmp`, `keys`, `sources` and `serialtext` modules; those do
+not import `cli-extended`. `cli` does not import `guest`, so the CLI's
+degradation is unchanged.
 
 vmscreen must be **installed**: `pip install` of `libraries/vmscreen` (an
 editable install is enough). It does not run from a bare source tree, because

@@ -28,8 +28,12 @@ from .test_data_area import _planner
 from .test_root_growth_crash import START, FakeHost, TARGET
 
 PACKAGE = Path(installer_module.__file__).resolve().parent
-SCANNED = ["installer.py", "bootstrap.py", "layout_policy.py", "disk_layout.py", "customscript.py",
-           "wizard.py", "notify.py", "failure_notify.py", "host_facts.py"]
+# root_backends.py joined this scan when the filesystem-specific argvs
+# (resize2fs, mkswap) moved behind the seam: the net must follow the argv,
+# wherever the module that builds it lives (rgw-r0-r1-20261204T052131-v1001 was
+# red on this scan before the addition).
+SCANNED = ["installer.py", "root_backends.py", "bootstrap.py", "layout_policy.py", "disk_layout.py",
+           "customscript.py", "wizard.py", "notify.py", "failure_notify.py", "host_facts.py"]
 
 
 def _render(node: ast.expr) -> str:
@@ -54,7 +58,35 @@ def _literal_argvs() -> list[tuple[str, int, list[str]]]:
                 continue
             if any(isinstance(e, ast.Starred) for e in node.elts):
                 continue  # argv assembled from spliced lists is covered by the dynamic walk below
-            found.append((name, node.lineno, [_render(e) for e in node.elts]))
+            rendered = [_render(e) for e in node.elts]
+            # Dynamic operands become "x". Substitute the smallest valid
+            # representative for the fixed-shape btrfs/dr-state commands so
+            # the production allowlist still checks their operation grammar.
+            if rendered[:4] == ["/usr/bin/btrfs", "filesystem", "show", "--raw"]:
+                rendered[-1] = "/dev/vda2"
+            elif rendered[:4] == ["/usr/bin/btrfs", "filesystem", "resize", "max"]:
+                pass  # the mount point is the literal "/"
+            elif (
+                len(rendered) == 4
+                and rendered[0] == "/usr/bin/btrfs"
+                and rendered[1:3] in (["subvolume", "show"], ["subvolume", "create"])
+            ):
+                rendered[3] = "/.top/@x"
+            elif rendered[:2] == ["/usr/bin/chattr", "+C"] and len(rendered) == 3:
+                rendered[2] = "/.top/@x"
+            elif (
+                len(rendered) == 8
+                and rendered[0] == "/usr/bin/find"
+                and rendered[2:] == ["-mindepth", "1", "-maxdepth", "1", "-print", "-quit"]
+            ):
+                rendered[1] = "/.top/@x"
+            elif (
+                len(rendered) >= 5
+                and rendered[0] == "/usr/bin/env"
+                and rendered[1:3] == ["-u", "DR_STATE"]
+            ):
+                rendered[3] = "/usr/local/sbin/dr-state"
+            found.append((name, node.lineno, rendered))
     return found
 
 
@@ -96,7 +128,7 @@ def test_previously_unchecked_flags_are_now_refused(argv):
     ["/usr/sbin/resize2fs", "-P", "/dev/vda3"],
     ["/usr/sbin/blkid", "-s", "PARTUUID", "-o", "value", "/dev/vda4"],
     ["/usr/sbin/blkid", "-p", "-s", "TYPE", "-o", "value", "/dev/vda8"],
-    ["/usr/bin/dd", "if=/dev/zero", "of=/dev/vda9", "bs=1M", "count=1", "conv=fsync"],
+    ["/usr/sbin/blkid", "-p", "-o", "export", "-O", "123456", "-S", "654321", "/dev/vda"],
 ])
 def test_the_flags_the_installer_uses_stay_accepted(argv):
     HostActions._validate(argv)
@@ -208,7 +240,7 @@ def test_stage_two_layout_walk_validates_every_argv_and_ends_in_the_planned_layo
     # no hole behind root: data starts at the planned root end; root grows to exactly that end with sfdisk -N
     assert tools.index("sfdisk") < tools.index("partx") < tools.index("resize2fs") and "growpart" not in tools
     assert tools.count("mkswap") == 4 and tools.count("swapon") >= 4
-    assert host.swapped == [f"/dev/vda{n}" for n in (6, 7, 8, 9)]  # swaps follow data (4) and raw iobench (5)
+    assert host.swapped == [f"/dev/vda{n}" for n in (5, 6, 7, 8)]  # swaps follow data (4); no raw partition remains
     assert host.formatted == {"/dev/vda4": "btrfs"} and host.labels == {"/dev/vda4": lp.COW_LABEL}
     assert host.mounted == ["/srv/cow"]
     assert host.table == host.kernel == TARGET

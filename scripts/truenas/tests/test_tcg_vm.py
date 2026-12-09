@@ -18,6 +18,12 @@ import tcg_vm
 from vm_lab import core as vm_lab
 
 
+@pytest.fixture(autouse=True)
+def _unprivileged_start(monkeypatch):
+    """State the UID at the boundary: `start` refuses UID 0 and the suite must not depend on its own."""
+    monkeypatch.setattr(vm_lab, "current_uid", lambda: 1003)
+
+
 def test_cpu_quota_parsing_handles_limited_and_unlimited_values():
     assert tcg_vm.parse_cpu_max("200000 100000") == 2.0
     assert tcg_vm.parse_cpu_max("max 100000") is None
@@ -1201,6 +1207,17 @@ def test_state_dir_help_names_the_vm_lab_folder_not_artifacts(verb, capsys):
 def test_default_state_dir_refuses_names_that_could_leave_vm_lab(name):
     with pytest.raises(tcg_vm.RunnerError):
         tcg_vm.default_state_dir(name)
+
+
+def test_a_root_start_is_refused_before_the_default_state_dir_is_created(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(tcg_vm.repo_paths_access, "vm_state_root", lambda: tmp_path / "vm-lab")
+    monkeypatch.setattr(vm_lab, "current_uid", lambda: 0)
+    assert tcg_vm.main([
+        "start", "--name", "guest", "--base-disk", "d.qcow2",
+        "--ovmf-code", "c.fd", "--ovmf-vars", "v.fd",
+    ]) == 1
+    assert "refusing to start a guest as root" in capsys.readouterr().err
+    assert not (tmp_path / "vm-lab").exists()
 
 
 def test_status_without_state_dir_uses_vm_lab_and_start_creates_it(monkeypatch, tmp_path):

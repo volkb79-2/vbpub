@@ -1,6 +1,6 @@
 # ─── GENERATED from ciu-stack/ciu.compose.yml.j2 — do not edit copies ─────────
 # Edit the template, then re-render:
-#   standalone : scripts/render.sh   (writes edge-proxy/docker-compose.yml)
+#   standalone : tools/render.sh --out DIR  (maintainer-only trial compose)
 #   ciu v2     : run `ciu` in the ciu-stack directory (renders ciu.compose.yml + overlay)
 #
 # Two containers:
@@ -10,6 +10,7 @@
 # ciu SPEC S5.3: the service key `traefik` must not be renamed — the
 # [tls_edge.traefik.configfile.*] mounts are keyed by it.
 {% set acme = tls_edge.tls.mode in ['acme-tls', 'acme-http', 'acme-dns'] %}
+{% set acme_volume = acme and (tls_edge.acme.store == 'volume' or tls_edge.acme.volume_name) %}
 {% if tls_edge.standalone %}
 name: {{ tls_edge.stack_name }}
 {% endif %}
@@ -27,6 +28,9 @@ services:
     environment:
       CONTAINERS: 1   # read container inspect/list
       NETWORKS:   1   # read network info for service discovery
+      EVENTS:     1   # read the event stream Traefik's Docker provider `watch: true` needs;
+                      # the image default is already 1 (TE-14), made explicit so a pin change
+                      # cannot silently stop new containers from being routed
       SERVICES:   1   # read swarm service info (no-op on standalone Docker)
       TASKS:      1   # read swarm task info (no-op on standalone Docker)
       POST:       0   # DENY all mutating/write calls to the Docker API
@@ -82,11 +86,6 @@ services:
       # HTTP/3 over QUIC shares the public HTTPS port on UDP.
       - "{{ bind }}{{ tls_edge.ports.https }}:443/udp"
 {% endif %}
-{% if tls_edge.calls.enabled %}
-      # Mattermost Calls: the same public port over TCP and UDP.
-      - "{{ bind }}{{ tls_edge.calls.public_port }}:{{ tls_edge.calls.tcp_internal_port }}/tcp"
-      - "{{ bind }}{{ tls_edge.calls.public_port }}:{{ tls_edge.calls.udp_internal_port }}/udp"
-{% endif %}
 {% if tls_edge.tls.mode == 'acme-dns' %}
 {% if tls_edge.standalone %}
     # lego DNS provider credentials live in the gitignored .env (chmod 600).
@@ -120,9 +119,14 @@ services:
       # Keep this outside /etc/traefik: CIU mounts configfile parent directories
       # there read-only. Docker creates the mountpoint if the image lacks it.
       # The Traefik container root filesystem remains read-only.
+{% if acme_volume %}
       # NOTE: `docker compose down -v` / `ciu --reset` destroys this volume and
       # forces re-issuance on next start (mind Let's Encrypt rate limits).
       - acme-data:/var/lib/traefik
+{% else %}
+      # The new-instance hostdir lives outside stack/, so reset and clean keep it.
+      - {{ tls_edge.traefik.hostdir.acme }}:/var/lib/traefik
+{% endif %}
 {% elif tls_edge.static.source == 'volume' %}
       # Dev certificates from scripts/dev-certs.sh --target volume (DooD-safe).
       - certs-dev:/certs:ro
@@ -189,11 +193,11 @@ networks:
     external: true
     name: {{ deploy.network_name }}
 {% endif %}
-{% if acme or tls_edge.static.source == 'volume' %}
+{% if acme_volume or tls_edge.static.source == 'volume' %}
 
 # ─── Volumes ──────────────────────────────────────────────────────────────────
 volumes:
-{% if acme %}
+{% if acme_volume %}
   acme-data:
 {% if tls_edge.acme.volume_name %}
     # Adopted existing volume (migration): keeps the ACME account and every

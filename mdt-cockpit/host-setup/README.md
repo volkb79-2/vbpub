@@ -76,8 +76,8 @@ DESIGN-2026-09-12-liveness-placement-admission.md`).
 | Tier | Who joins | Character |
 |---|---|---|
 | `dev-interactive.slice` | devcontainers (IDE + AI agents) via devcontainer.json runArg | responsive: soft-protected working set (`MemoryLow`), generous `MemoryHigh`, cold tail compressed into zswap and allowed to drain to disk from there (`DEV_INTERACTIVE_ZSWAP_WRITEBACK`), never OOM-killed |
-| `dev-gates.slice` | gate/lane containers + placed lane leaves `rg-<token>`, via explicit `docker run --cgroup-parent` or `$CGROUP_PARENT_DEV_GATES` | the admission capacity object: bounded memory+swap, `systemd-oomd` kills inside the tier first — a gate is disposable, a stack is not |
-| `dev-background.slice` | long-running dev stacks (an app under development, ...), via compose `cgroup_parent`, explicit `docker run --cgroup-parent`, **or** the Docker daemon-wide default | bounded: hard memory+swap caps (relaxed swap given ample host swap — size for yours), `systemd-oomd` kills inside the tier first |
+| `dev-gates.slice` | gate/lane containers + placed lane leaves `rg-<token>`, via explicit `docker run --cgroup-parent` or `$CGROUP_PARENT_DEV_GATES` | the admission capacity object: finite memory+swap caps; cgroup v2 reclaims to swap before OOM, and no `systemd-oomd` kill is enabled |
+| `dev-background.slice` | long-running dev stacks (an app under development, ...), via compose `cgroup_parent`, explicit `docker run --cgroup-parent`, **or** the Docker daemon-wide default | finite hard memory+swap caps (large swap given ample host swap — size for yours); reclaim to swap runs before OOM, and no `systemd-oomd` kill is enabled |
 | `dev-buildkitd.slice` | exactly one container: the host-managed rootless BuildKit worker (`mdt-buildkitd.service`, plain `docker run --cgroup-parent=`, never through a Buildx driver — see `plan-buildkitd-service.md`) | one shared build cache across every consuming project; hard `CPUQuota` derived as `nproc - MDT_EXCLUDED_CPU_CORES - DEV_TIER_EXCLUDED_CPU_CORES` cores (same as every other child) unless overridden; active-build latency-sensitive, so `CPUWeight`/`IOWeight` sit between interactive's and background's; also gets a tighter runtime IOPS sub-ceiling (bandwidth untouched), same as `dev-gates.slice` |
 | (production tiers) | e.g. a production service's own top-level slice | owned elsewhere — this companion never touches them, it only keeps dev work from starving them |
 
@@ -503,8 +503,8 @@ Filed from a real, measured incident (2026-08-04): gates used to share
 started with only ~2 GiB of headroom before
 `dev-background.slice`'s own `memory.high` began throttling it — an unrelated
 long-running stack was silently eating a gate's budget. `dev-gates.slice`
-gives gates their own ceiling, `systemd-oomd` protection (a gate is
-disposable; a stack is not, D-19), and a `MemorySwapMax` sized against this
+gives gates their own ceiling, no `systemd-oomd` kill opt-in (the finite
+cap plus swap is the backpressure, D-19), and a `MemorySwapMax` sized against this
 host's own real swap capacity rather than dev-background's.
 
 **`dev-gates.slice` contains dev LOAD only — it does not hold the profiler
@@ -537,15 +537,13 @@ this service setting explicitly. On upgrades from configs without the policy
 key, it preserves existing non-`-` values for review rather than treating them
 as defaults to erase.
 
-**Sizing choices (RW-32/D2, D3).** `ManagedOOMSwap=kill` is deliberately
-ABSENT from `dev-gates.slice.in` (unlike `dev-background.slice`'s own,
-which keeps it): D-19 lists only the pressure kill, and this tier's
-`MemorySwapMax` (auto-detected, see "Tiering model" above) exists
-specifically to make swap a disposable lane's relief valve — an oomd
-*swap* kill triggers on host swap usage and would kill whichever lane is
-using the allowance this unit deliberately grants it, on a signal D-6
-rejects ("swap usage is never the gate; PSI is"). See
-`units/dev-gates.slice.in`'s own comment. `CPUWeight=20`/`IOWeight=10` —
+**Sizing choices (RW-32/D2, 2026-11-24 correction).** No dev-tier template
+renders `ManagedOOMMemoryPressure`, `ManagedOOMMemoryPressureLimit` or
+`ManagedOOMSwap`. A finite `MemoryMax` plus a large `MemorySwapMax` is the
+overcommit design: cgroup v2 reclaims the tier to swap before it OOM-kills;
+only exhausted or unreclaimable swap reaches the kernel OOM path. The operator
+directive reserves freezing to fleetd at host memory PSI `full avg10 >= 3`.
+`CPUWeight=20`/`IOWeight=10` —
 identical to `dev-background.slice`'s own — stand as designed (D-19): a
 fourth same-weight sibling does lower interactive's share under
 simultaneous gates + background contention (the shared non-interactive
@@ -567,7 +565,7 @@ place (an idle sibling claims nothing); revisit once real usage data
 exists (design §7), not by guessing further.
 
 Env keys (`host-setup.env.example`): `DEV_GATES_MEMORY_HIGH`/`_MAX`/
-`_SWAP_MAX`/`_CPU_WEIGHT`/`_CPU_QUOTA`/`_IO_WEIGHT`/`_OOM_PRESSURE_LIMIT`/
+`_SWAP_MAX`/`_CPU_WEIGHT`/`_CPU_QUOTA`/`_IO_WEIGHT`/
 `_ZSWAP_WRITEBACK`, sized for a 16 GiB host and expected to be re-tuned from
 real admission-usage data (design doc §7: "measure first"); also gets a
 runtime IOPS sub-ceiling from `DEV_SUBSLICE_IOPS_PCT` (dev.slice section, no
@@ -697,6 +695,12 @@ sudo ./install.sh --with-baseline  # re-render + measure disk ceilings (~12 min 
 sudo mdt-host-check.sh             # verify
 ```
 
+**Required checkout set.** `install.sh` reads files outside `mdt-cockpit/host-setup/`, so a host checkout of `mdt-cockpit/` alone is not enough. The checkout
+must contain, at their repo-relative paths, `mdt-cockpit/` and `scripts/debian-install-v2/tools/` (`iocost_coef_gen.py`, `iocost_plausibility.py`, `cpu_benchmark.py`,
+`cpu_benchmark.py.sha256`, `cpu_benchmark.pins.json`). Before changing anything the installer checks every such file (one list, `preflight_checkout_set` in
+`install.sh`) and exits 2 naming the missing paths and this set; `--help`, `--dry-run-endpoints`, `--apply-protection`, `cpu-benchmark` (which checks its own three `cpu_benchmark*` files) and the `--admission-only` publish do not need them. The preflight also runs the `cpu_benchmark.py.sha256` check, so a modified tool is refused before anything is rendered.
+A sparse checkout therefore needs `git sparse-checkout set mdt-cockpit scripts/debian-install-v2/tools`.
+
 ### Host service installation and endpoint publication
 
 `mdt-cockpit/host-setup` no longer provisions cgprofile or topos runtime files,
@@ -729,15 +733,15 @@ it from the capacity it already enforces on `dev-gates.slice` and publishes it. 
 ```
 cap = max(1, min(cpu_cap, memory_cap))
 cpu_cap    = floor(gates CPU cores / ADMISSION_CPUS_PER_GATE)          # default 2 CPUs per concurrent gate
-memory_cap = floor(gates MemoryHigh / ADMISSION_MEMORY_PER_GATE)       # default 2G per gate; no term when the tier has no MemoryHigh
+memory_cap = floor(gates MemoryMax (dedicated-dev) or MemoryHigh / ADMISSION_MEMORY_PER_GATE)   # default 2G per gate; no term when the tier has neither
 ```
 
 `gates CPU cores` is the effective minimum of the parent `dev.slice` and `dev-gates.slice` CPUQuota. `mdt_capacity`
 supplies the auto-derived shares, while explicit `DEV_CPU_QUOTA` and `DEV_GATES_CPU_QUOTA` percentages cap those
 shares; `-` omits that level's quota. For example, `DEV_CPU_QUOTA=200%` on an 8-core host limits the gate tier to
-2 cores even when its own quota is larger. `gates MemoryHigh` is what the tier is rendered with: on `HOST_ROLE=dedicated-dev`
-the derivation of "Memory of the dedicated-dev role" (`mdt_capacity.dedicated_memory`: dev.slice's High minus the
-protected tiers' MemoryLow, so a leak ends in the tier first), otherwise `DEV_GATES_MEMORY_HIGH`. The defaults are
+2 cores even when its own quota is larger. The gates memory ceiling is what the tier is rendered with: on `HOST_ROLE=dedicated-dev`
+its MemoryMax from "Memory of the dedicated-dev role" (`mdt_admission.gates_memory_ceiling()`: dev.slice's Max; that role has
+no MemoryHigh), otherwise `DEV_GATES_MEMORY_HIGH`. The defaults are
 planning figures, not limits (the tier is overcommitted by design and PSI is what bounds real load): one gate per
 2 vCPU is the conservative figure the operator published by hand on v1001, 2G is the memory budget of a typical
 lane. Examples: a 4 vCPU / 8 GB dedicated-dev host (v1001, r1002) gives 2, an 8 vCPU / 16 GB one gives 4, a
@@ -769,7 +773,11 @@ policy is left alone (no new generation). A missing cap is published with `run-g
 default `auto`, the full install keeps a differing readable cap; the explicit `--admission-only` command reconciles
 it with `--replace`. `replace` opts the full install into the same reconciliation, while `missing` never replaces.
 The explicit `--admission-only` action also uses `--replace` to repair a published object whose limit cannot be
-parsed. The cap is read back after every write. Prerequisites a fresh host does not have yet (Docker CLI missing,
+parsed. The cap is read back after every write. `run-gate` on the HOST is not expected on a runner-container gate worker (for example r1002 after the mdt-cockpit deploy): there run-gate lives inside the cockpit
+container (`mdt-cockpit-runner`, see `scripts/netcup/runner/README.md`), so the NOTE `run-gate (...) is not installed on the host` means `ADMISSION_COCKPIT` is still empty.
+Set `ADMISSION_COCKPIT=mdt-cockpit-runner` (and `ADMISSION_TICKET_IMAGE` if needed) in `/etc/mdt/host-setup.env`, then run `sudo ./host-setup/install.sh --admission-only`.
+On a host that runs gates directly (no cockpit container), run-gate must instead be on `PATH` or named by `ADMISSION_RUN_GATE`.
+Prerequisites a fresh host does not have yet (Docker CLI missing,
 Docker daemon unavailable, run-gate missing on the host or in the cockpit, cockpit stopped, ticket image absent)
 are distinct printed `NOTE`s and exit 0. After reinstall, operators must run
 `sudo ./host-setup/install.sh --admission-only` once run-gate and the ticket image exist. A publish that was
@@ -993,7 +1001,7 @@ Reboot-survival works in three layers; each exists because the previous one
 cannot express the next:
 
 1. **Static slice units** (`/etc/systemd/system/*.slice`) — memory knobs,
-   weights, `ManagedOOM*`, zswap-writeback policy (systemd ≥ 256), and
+   weights, zswap-writeback policy (systemd ≥ 256), and
    deliberately **tight** static IO caps as boot-window fallback. Survive
    reboot and `daemon-reload` by themselves; zero runtime machinery. Rendered
    from `host-setup.env` at install time so per-host tuning stays in one
@@ -1143,79 +1151,392 @@ model/serial/size/wwn) equals the root disk's; `proven` and `unproven` values co
 `iobench calibrate` (`libraries/iobench/docs/CONSUMERS.md` section 2) or pin `DEV_IO_*_MAX`. Producing the result during debian-install-v2 is backlog MDT-063;
 until then run the calibration by hand on the test hosts.
 
-### Memory of the dedicated-dev role (MDT-TESTHOST-MEM)
+### Memory of the dedicated-dev role (MDT-TESTHOST-MEM, P-plat-19e)
 
-The test hosts are planned for overcommit: the 4 GiB gates tier and the 5-8 GiB background tiers held a 1-1.75 GiB cmru lane or a 4 GiB mdt-cockpit test
-behind an artificial ceiling long before the host was short of memory. On `HOST_ROLE=dedicated-dev` the whole of RAM plus disk swap belongs to the dev
-tier, minus what the host keeps (`DEV_HOST_MEMORY_KEEP`, default 1G, minimum 256M; it must cover the host's own working set, see below; not named `*_RESERVE_*` because the 2026-11 rename guard refuses those keys).
-`shared-prod` and an empty role keep sections 2.4 and 3 of the env file exactly as configured; nothing below applies to them.
+Full design, kernel semantics and review dispositions: `docs/DESIGN-DEDICATED-DEV-MEMORY.md`. Operator requirement: protect only the host's basic services, put
+no `MemoryHigh` on test containers, give unprotected memory to the load and let swap absorb the rest. `shared-prod` and an empty role keep sections 2.4 and 3
+of the env file exactly as configured; nothing below applies to them (new `mdt-host-check.sh` findings are WARN there).
+
+**Host reserve K = F + M.** F = the `MemoryMin` floors (the table below, the derived `system.slice` sum, cgprofile.slice's own 128M, `user.slice` 64M = 565M
+today), M = `DEV_HOST_MEMORY_MARGIN` (default 512M, at least 64M; unmeasured until the acceptance run) so K = 1077M. `DEV_HOST_MEMORY_KEEP` is only a pin of K now
+(RAM kept outside dev.slice, not RAM+swap as before; install.sh prints a NOTICE when it is set; refused below F + 128M). Refused before any write: F above 10% of
+MemTotal, a derived `system.slice` floor above 460M, a `DEV_MEMORY_MAX` pin above `MemTotal - MDT_EXCLUDED_RAM - K`, `DEV_INTERACTIVE_MEMORY_MIN` above its Low.
 
 | control | shared-prod | dedicated-dev |
 |---|---|---|
-| `dev.slice` MemoryMax | `DEV_MEMORY_MAX` (empty = none) | pin, else `MemTotal + SwapTotal - MDT_EXCLUDED_RAM - MDT_EXCLUDED_SWAP - DEV_HOST_MEMORY_KEEP` |
-| `dev.slice` MemoryHigh | `DEV_MEMORY_HIGH` | pin, else `MemTotal - MDT_EXCLUDED_RAM - DEV_HOST_MEMORY_KEEP` |
-| `dev.slice` MemoryLow | `DEV_MEMORY_LOW` | pin, else the sum of the tiers' MemoryLow (a tier's Low protects only when its ancestors carry it) |
-| `dev-interactive` / `dev-buildkitd` MemoryHigh / MemoryMax | `DEV_<TIER>_MEMORY_{HIGH,MAX}` | ignored: no directive rendered (install.sh names the values it ignored) |
-| `dev-gates` / `dev-background` MemoryHigh | `DEV_{GATES,BACKGROUND}_MEMORY_HIGH` | pin, else `dev.slice` MemoryHigh minus P = (`DEV_INTERACTIVE_MEMORY_LOW` + `DEV_BUILDKITD_MEMORY_LOW` + `DEV_CACHE_MEMORY_LOW`), never below 1G and never above dev.slice's (see "Load tiers yield first"); `-`/`0` omits |
-| `dev-gates` / `dev-background` MemoryMax | `DEV_{GATES,BACKGROUND}_MEMORY_MAX` | pin, else `dev.slice` MemoryHigh (a reachable RAM ceiling; AD2-0) |
-| `dev-gates` / `dev-background` MemorySwapMax | `DEV_{GATES,BACKGROUND}_MEMORY_SWAP_MAX` | pin, else `dev.slice` swap max minus P (floor 256M, never above dev.slice's) |
-| tier MemoryLow / MemoryMin | as configured | as configured: this is the protection between tiers (e.g. the IDE, BuildKit) |
-| interactive / buildkitd MemorySwapMax | `DEV_SWAP_CASCADE_PCT`% of dev.slice's | equal to dev.slice's |
-| `system.slice` | untouched | MemoryLow = `DEV_HOST_MEMORY_KEEP` |
-| host services (`DEV_HOST_PROTECTED_UNITS`: docker, containerd, cgpd, mdt-psi-guard, journald, oomd; never ssh) | untouched | OOMScoreAdjust=-900 drop-in (never weakening a unit that already has a lower value, e.g. containerd -999); a unit that leaves the list loses its drop-in on the next install |
-| mdt-psi-guard signals | `MDT_PROTECTED_UNITS` + host memory `full` | the same plus the host services above |
+| `dev.slice` MemoryMax | `DEV_MEMORY_MAX` (empty = none) | pin, else `MemTotal - MDT_EXCLUDED_RAM - K` (r1002: 7191363584 = 6858.22 MiB); above it the tree pages |
+| `dev.slice` MemoryHigh | `DEV_MEMORY_HIGH` | none (a High throttles while RAM is free); `DEV_MEMORY_HIGH` and the tier HIGH pins are ignored and named |
+| `dev.slice` MemoryMin / MemoryLow | guaranteed ceiling / `DEV_MEMORY_LOW` | the sum of every child Min key (cockpit 512M, `DEV_INTERACTIVE_MEMORY_MIN`) / the sum of the tiers' MemoryLow |
+| `dev-gates` / `dev-background` MemoryMax | `DEV_{GATES,BACKGROUND}_MEMORY_MAX` | pin (at most dev's Max), else dev.slice's own MemoryMax (P-plat-19h: no minus-P; the interactive `MemoryLow` protection is unchanged) (r1002 design inputs: 7191363584 = 6858.22 MiB; today's pinned r1002, `DEV_HOST_MEMORY_KEEP=1560M`: 6684901376 = 6375.22 MiB); no MemoryHigh |
+| `dev-gates` / `dev-background` MemorySwapMax | `..._MEMORY_SWAP_MAX` | pin, else dev swap max minus P (floor 256M) |
+| `dev-interactive` / `dev-buildkitd` | per tier keys | no ceiling of their own (bounded by dev.slice); swap equals dev.slice's; `..._HIGH/_MAX` ignored |
+| ssh, docker, containerd, journald, mdt-psi-guard, cgprofiled MemoryMin | untouched | `95-mdt-memory-min.conf` per unit: 10M, 210M, 92M, 24M, 5M, 4M (`DEV_HOST_MEMORY_MIN` = `unit=size` rows, `-` = none); raise-only against a higher drop-in |
+| `system.slice` / `user.slice` MemoryMin | untouched | 373M (the post-raise sum of its units + 32M) / 64M |
+| `system.slice` MemoryLow | untouched | derived from K, never below its Min (equal at defaults: no line) |
+| host services (`DEV_HOST_PROTECTED_UNITS`; never ssh) | untouched | OOMScoreAdjust=-900 drop-in |
+| `docker-.scope` | MemoryMax 12G, swap 16G | MemoryMax **8G** (empty `DOCKER_SCOPE_BACKSTOP_MEMORY_MAX` renders 8G here, 12G on every other role; an explicit value wins), swap 16G, `OOMPolicy=kill` |
+| cockpit devcontainers | oom_score_adj 0 | `--oom-score-adj=-900` (devcontainer.json runArg `${localEnv:MDT_COCKPIT_OOM_SCORE_ADJ:0}`; host-setup publishes -900 on this role only; create-time, rebuild an existing cockpit) |
+| mdt-psi-guard | weights, then tier `memory.high` | weights only (`HIGH_TIERS` empty: no MemoryHigh stage) |
 
-Load tiers yield first (MDT-TESTHOST-MEM-2). A running cockpit (`dev-interactive`, MemoryLow 512M) and BuildKit (`dev-buildkitd`, 256M) only keep their Low while the
-siblings that carry the load stay below dev.slice by at least that sum, P = `DEV_INTERACTIVE_MEMORY_LOW` + `DEV_BUILDKITD_MEMORY_LOW` + `DEV_CACHE_MEMORY_LOW`
-(the last is the `dev-cache.slice`'s Low, default empty = 0). So `dev-gates.slice` and `dev-background.slice` get (AD2-0):
-- MemoryHigh = dev.slice MemoryHigh minus P, floored at 1G and capped at dev.slice's value. It is the value that acts: the kernel throttles and reclaims the load tier first.
-- MemoryMax = dev.slice MemoryHigh (never below the tier's MemoryHigh). dev.slice's own Max is a RAM+swap figure that `memory.max` (RAM only) can never reach; a RAM-sized
-  Max is a reachable backstop.
-- MemorySwapMax = dev.slice swap max minus P, floored at 256M and capped at dev.slice's. If gates could take all of dev's swap, dev-level reclaim could not move the
-  cockpit's above-Low pages out and would only throttle it; the subtraction keeps that room.
-- Consequence (intended): a lane that needs more than MemoryHigh..MemoryMax resident with no swap left is OOM-killed inside gates (`oom_kill` in the tier's `memory.events`)
-  instead of thrashing the host. An infrastructure event, never a product verdict. oomd, zswap writeback and dev.slice's values are unchanged.
+Where a container's memory goes: its own `--memory` if declared (runc writes it into the scope's `memory.max` even though systemd's property reads 8G; the
+acceptance run checks a `--memory 2G` container reads 2G before and after a daemon-reload), else dev Max (every dev tier: the gates/background tier Max equals it); the 8G scope default never binds RAM on 8 GiB hosts. An undeclared runaway fills dev.slice's RAM
+and pages its unprotected dev neighbours (the other load tier included); at 16G of its own swap dev.slice OOMs and the victim is normally the runaway, whose whole container dies (`OOMPolicy=kill` sets `memory.oom.group=1` on every `docker-<id>.scope`; needs systemd >= 253,
+otherwise skipped with a NOTICE). **For the cockpit container this means** an OOM kill of any process in it kills the whole cockpit: its protection is the Min
+floor, the Low, the -900 score (every OOM domain picks a load task first) and no tier ceiling, not a per-process exemption. Running containers keep their old scope
+value until re-created; nothing lowers scopes live.
 
-A `DEV_{GATES,BACKGROUND}_MEMORY_{HIGH,MAX,SWAP_MAX}` pin wins (HIGH/MAX floor 256M, HIGH <= MAX); `-`/`0` omit. If dev.slice itself has no MemoryHigh (pin `-`), the tier's
-High and Max are omitted too. CPU weights are unchanged. Example (8 GB RAM, 16 GB swap, keep 1G, Low 512M+256M, no cache): dev.slice high 7246938112, gates/background high 6441631744
-(= minus 805306368), gates/background max 7246938112, swap max = dev swap minus 805306368.
+Admission's memory term keeps existing: on this role `gates_memory_ceiling()` returns the gates MemoryMax (r1002: floor(7191363584 / 2G) = 3 on the design inputs, floor(6684901376 / 2G) = 3 at the pinned 6375M dev.slice), other roles
+`DEV_GATES_MEMORY_HIGH`. PSI `full avg10 >= 3` stays the stop signal; fleetd's freeze is backlog P-fd-05.
 
-Sizing the keep: `DEV_HOST_MEMORY_KEEP` must cover the host's own working set (dockerd, containerd, journald, cgpd, page cache). Measured on both test hosts:
-`system.slice` memory.current 1.0-1.1 GB, hence the 1G default; `mdt-host-check.sh` warns when the measured `system.slice` memory.current exceeds the keep.
-Pins have floors: a keep below 256M, a `DEV_MEMORY_HIGH`/`DEV_MEMORY_MAX` pin below 256M, or a non-size is refused (the install exits 2 before changing anything);
-a `0` pin (like `-`) omits the directive, the same meaning `0` has in the shared validators.
+**Converge.** `mdt-dev-governance-reconcile.sh` (run by install.sh after the reload, and by the timer) makes the kernel agree with systemd's properties for dev.slice, its
+tiers, system.slice, user.slice and the floored units: it writes the cgroup file directly, reads it back, never `set-property`, never touches a docker scope, and skips
+a key psi-guard owns. A lower `memory.max` is written only when `memory.current` is at least 64M below it; otherwise `memory.reclaim` runs (chunks of 256M, at most 8 per
+run; for dev.slice the load tiers dev-gates and dev-background are reclaimed, never dev.slice itself, because the cockpit lives there) and the lowering is deferred
+(`/run/mdt/reconcile/memory-deferred`; the timer retries). The 64M rule protects only the reconcile's own write: a `systemctl daemon-reload` (install.sh's, the IO reload, an
+apt hook) can make systemd itself write the lower `memory.max` below `memory.current`, and the kernel then reclaims and OOM-kills in that cgroup. That is why a lowering
+is only done with the lanes drained (see the migration below).
 
-What bounds the dev tier (and what does not). `memory.max` is NOT a leak backstop: the kernel's `memory.max` counts RAM (and the zswap pool charged to the cgroup)
-only, physical RAM caps that, so `MemTotal + SwapTotal - keep` can never be reached on these hosts; it is kept as the documented combined figure, not as a limit that acts.
-The limits that act, in the order a growing dev tier meets them: (1) dev.slice MemoryHigh = RAM - keep: allocation is throttled (sleeps up to 2 s per event) while
-the kernel reclaims the tier into zswap and disk swap; thrashing and slow lanes come BEFORE any kill. (2) `memory.swap.max` of dev.slice (the tiers share it): when swap is
-used up MemoryHigh can no longer reclaim, the tier stays throttled but keeps allocating. (3) systemd-oomd can act earlier (gates: memory pressure 75%, background: pressure and swap;
-interactive is never a target). (4) With free RAM at zero the global kernel OOM killer runs and takes the largest dev-tier process (host services carry -900). Open and
-unmeasured (MDT-072): `io.max` on dev.slice throttles the swap-out of dev pages, and reclaim that waits on a throttled device can stall other cgroups too (priority
-inversion); watch `memory` PSI on the host, not only the lane. Per-container ceilings stay where a launcher sets them (`docker run --memory`, cmru's `CMRU_TESTER_*`);
-the docker-scope backstop (7.1) is untouched.
+**Do not hand-set memory properties.** No `systemctl set-property` (runtime files under `/run/systemd/system.control/` outrank `/etc`), no `systemctl revert` for
+memory or oomd keys on system.slice, user.slice or the dev slices: `mdt-host-check.sh` FAILs on such files on this role (WARN elsewhere) and on a foreign memory
+drop-in (`90-vbpub-memory-min.conf`, MemoryMin only, is allowed; the runner's `20-memory-policy.conf` is a WARN naming `provision-gates-limits.sh`).
 
-ssh is deliberately not protected: sshd restores the OOM score it started with into every login session, so `OOMScoreAdjust=-900` on `ssh.service` would make every login
-shell, IDE server and manual process -900 after the next sshd restart (the sshd listener already runs at -1000). `DEV_HOST_PROTECTED_UNITS` refuses ssh/sshd names, and
-install.sh removes a stale `ssh.service.d/50-mdt-dedicated-dev.conf` an earlier version rendered. Drop-ins are mode 0644.
+**Migrating an installed host** (main controller, root; r1002): (0) only on `HOST_ROLE=dedicated-dev`; drain the lanes AND HOLD the drain until step 4 is verified (no run-gate or mutation lane, vm-lab or edge demo stack in dev-gates or
+dev-background; a reload, install.sh's or the reconcile timer's IO reload, may apply the lower `memory.max` itself); (1) `mdt-host-check.sh` and
+`grep -rs ManagedOOM /etc/systemd/system/{system,user,dev*}.slice.d/`: nothing may set `kill`; (2) copy aside, then delete, the memory and oomd keys of the runtime files of
+`{system,user,dev*}.slice.d` under BOTH `/run/systemd/system.control/` and `/etc/systemd/system.control/` (the places `mdt-host-check.sh` FAILs on; files with other content are
+left for hand handling; never `systemctl revert`, no hand daemon-reload); (3) in `/etc/mdt/host-setup.env` SET `DEV_MEMORY_HIGH=`, `DEV_MEMORY_MAX=`, `DEV_GATES_MEMORY_HIGH=`, `DEV_GATES_MEMORY_MAX=`,
+`DEV_BACKGROUND_MEMORY_HIGH=`, `DEV_BACKGROUND_MEMORY_MAX=` and `DOCKER_SCOPE_BACKSTOP_MEMORY_MAX=` (or `8G`) to empty and never delete those lines (install.sh refuses an env that lacks a
+declared key; an old example's `DEV_BACKGROUND_MEMORY_MAX=8G` is refused and its `DEV_GATES_MEMORY_MAX=1.5G` would silently pin the gates), empty `DEV_HOST_MEMORY_KEEP=`, leave
+`DEV_HOST_MEMORY_MIN` and `DEV_HOST_MEMORY_MARGIN` empty (append after a trailing newline), keep `MDT_PSI_GUARD=report`; then derive the targets with
+`python3 mdt_capacity.py dedicated-memory /etc/mdt/host-setup.env --meminfo /proc/meminfo` and check each `memory.current` <= target - 64M; (4) `sudo ./install.sh`; the dev (7.5 to
+6.70 GiB) lowering is safe because of step 0 (the tiers now equal dev's Max, 5.5 to 6.70 GiB: a raise); the converge defers its own write if a lane is still above the target and the timer finishes it; (5) rebuild the cockpit devcontainer when convenient; (6) the acceptance and measurement
+run of the design note (section 4.1 load and window, then write the measured floors, `DEV_HOST_MEMORY_MARGIN` and `DEV_HOST_MEMORY_MEASURED`, re-run install.sh; on failure pin
+`DEV_HOST_MEMORY_KEEP=` at the K the eval prints in its FAIL header and file the result). `mdt-host-check.sh` NOTEs while `DEV_HOST_MEMORY_MEASURED` is empty.
 
-OOM behaviour: when RAM and swap are genuinely exhausted the dev tier is killed first. In order: (1) reclaim takes dev pages before the host's
-(system.slice MemoryLow, dev.slice MemoryHigh); (2) systemd-oomd kills inside dev-gates / dev-background on sustained pressure (`*_OOM_PRESSURE_LIMIT`, 75%),
-dev-interactive is never an oomd target; (3) the kernel OOM killer prefers any dev-tier process because the host services carry -900 (thrash from step 1 comes before any kill). A killed lane is an
-infrastructure event (its history record survives), never a product verdict. The install lowers a running service's score in place; nothing is restarted.
+ssh is deliberately not protected by a score: sshd restores the OOM score it started with into every login session, so `OOMScoreAdjust=-900` on `ssh.service` would make every login
+shell -900 (`DEV_HOST_PROTECTED_UNITS` refuses ssh/sshd; ssh gets a `MemoryMin` floor instead). install.sh removes a stale `ssh.service.d/50-mdt-dedicated-dev.conf` an earlier
+version rendered. Drop-ins are mode 0644. A killed lane is an infrastructure event (its history record survives), never a product verdict. No dev tier opts into systemd-oomd.
+zswap (zstd, `max_pool_percent` 25, writeback `yes` on every tier) is unchanged. Open and unmeasured (R3, MDT-072): `io.max` on dev.slice throttles swap writeback, so reclaim at a
+`memory.max` can exhaust its retries on pages under writeback; the acceptance run gates it.
 
-zswap (read on v1001/r1002, 2026-11-05: zstd, `max_pool_percent` 25, `accept_threshold_percent` 90, shrinker on, writeback `yes` on every tier) already suits
-overcommit: the pool is a cache that drains its coldest pages to disk swap, and the IO caps of the role bound that disk traffic. Unchanged.
+### Acceptance and measurement kit of the dedicated-dev memory model (P-plat-19m, v2: the squeeze test and the DAMON floors)
 
-mdt-psi-guard reviewed: its thresholds are stall fractions (unit memory `some` 10%, host memory `full` 5%, unit CPU `some` 25%, each held 10 s), and its
-stage 2 lowers a tier's `memory.high` to 90% of that tier's live `memory.current`, so it throttles by pressure, never by a constant limit; the only constant is
-its 256M floor. With no tier `memory.high` the saved original is `max` and is restored on release. The dedicated-dev role adds the host services to the units it
-watches. It stays `report` until `MDT_PSI_GUARD=enforce` is chosen.
+Step 6 of the migration, root on the host (details: the header of each script, its `usage` on an unknown argument, `accept-eval.py --help`). Keep admission and the edge demo stacks drained
+(section 8 step 0) and start exactly one gate lane by hand during the run; the run itself holds `flock /run/mdt-accept.lock` for its whole length, which pauses the reconcile's
+memory block with a NOTE and makes `install.sh` refuse (exit 3, nothing done) instead of writing a lower `memory.max` under a live squeeze.
 
-Apply and verify: `install.sh` (or `install.sh --wizard`), then `systemctl show dev.slice -p MemoryHigh -p MemoryMax -p MemoryLow`, the cgroup files
-`/sys/fs/cgroup/dev.slice/memory.{high,max,low}`, `/sys/fs/cgroup/system.slice/memory.low` and `mdt-host-check.sh`. Existing tier values in the env file may stay
-(they are ignored and named at every install) or be cleared. Back to the old behaviour: set `HOST_ROLE=shared-prod` (the installer removes its drop-ins) and restore the
-tier values.
+The design is `docs/DESIGN-ACCEPT-KIT-V2.md`. v1 (P-plat-19g) put two capped probes under a 30 min window and judged refaults; v2 inflates **one** dummy by 128M per step with
+`memory.min` keeping its protected part resident, judges **pressure and ssh/service latency** per step (refaults are now `INFO` only), and takes the floors from DAMON's
+`sz_ops_filter_passed` per leaf.
+
+DAMON scheme inputs are committed at setup, once after warm-up and before step 0's settle window, and at each later step boundary. Every setup or
+boundary retry takes a fresh leaf enumeration and rewrites the complete scheme set. A sample writes no scheme input and sends no `commit`; it updates
+stats and `tried_regions`, then checks the live leaf paths and directory inodes against the committed set before and after the apply. A changed unit
+gets no row for that step and a recorded drop reason, while other units continue; the next boundary can measure it again. If no unit retains its full
+committed leaf set, the sample is INCONCLUSIVE. A configured floored unit with no leaf still has its floor refused and its reason recorded. Because
+session scopes under `user.slice` change during the run, its floor may remain untested; the installed floor stays in force.
+
+Before step 0, stop the reconcile timer on r1002 and verify the reconcile service is inactive. Keep the timer stopped through setup, the run and restore. If any command
+refuses or exits before the post-run block, do not continue: finish `accept-restore.sh` first if the unit started or its WAL remains, then run
+`systemctl start mdt-dev-governance-reconcile.timer` and `systemctl start mdt-dev-governance-reconcile.service`; verify the timer with
+`systemctl is-active mdt-dev-governance-reconcile.timer`.
+
+If the setup process crashes after `kdamond_on` succeeds but before `damon_started=1` reaches the WAL, the WAL still says
+`damon_started=0` and automatic restore intentionally leaves the daemon on. Read `damon_kdamond` from the exact run's
+`squeeze-state.env` and confirm this is the daemon the interrupted kit started and it is still on; if ownership is
+uncertain, leave the WAL and do not write. When confirmed, manually write `off` only to
+`/sys/kernel/mm/damon/admin/kdamonds/<damon_kdamond>/state`. Read the state back as `off`, then run `accept-restore.sh`
+for that evidence directory. Do not change another kdamond or `nr_kdamonds`.
+
+   ```bash
+   set -euo pipefail
+   systemctl stop mdt-dev-governance-reconcile.timer
+   TIMER_STATE=$(systemctl is-active mdt-dev-governance-reconcile.timer 2>&1 || true)
+   [ "$TIMER_STATE" = inactive ] || { echo "reconcile timer state is $TIMER_STATE, expected inactive" >&2; exit 1; }
+   SERVICE_STATE=$(systemctl is-active mdt-dev-governance-reconcile.service 2>&1 || true)
+   [ "$SERVICE_STATE" = inactive ] || { echo "reconcile service state is $SERVICE_STATE, expected inactive" >&2; exit 1; }
+   ```
+
+0. **Deliver the exact source archive from the cockpit.** The host has no git checkout. Use the full commit SHA that will be run, and archive the three required trees from the cockpit checkout:
+
+   ```bash
+   set -euo pipefail
+   REPO=/workspaces/vbpub
+   SHA=<full-40-character-commit-sha>
+   ARCHIVE_NAME="vbpub-accept-$SHA.tar"
+   RESOLVED=$(git -C "$REPO" rev-parse "$SHA^{commit}" 2>/dev/null || true)
+   [ "$RESOLVED" = "$SHA" ] || { echo "commit $SHA is not present in $REPO" >&2; exit 1; }
+   git -C "$REPO" archive --format=tar "$SHA" mdt-cockpit scripts/debian-install-v2/tools scripts/damon-analysis/lib >"/tmp/$ARCHIVE_NAME"
+   (cd /tmp && sha256sum "$ARCHIVE_NAME" >"$ARCHIVE_NAME.sha256")
+   scp "/tmp/$ARCHIVE_NAME" "/tmp/$ARCHIVE_NAME.sha256" root@r1002:/root/
+   ```
+
+   On r1002, verify the transferred archive before extracting it. `sha256sum -c` is captured so an outer `set -e` does not stop before the explicit refusal:
+
+   ```bash
+   set -euo pipefail
+   SHA=<same-full-40-character-commit-sha>
+   ARCHIVE_NAME="vbpub-accept-$SHA.tar"
+   VERIFY=$(cd /root && sha256sum -c "$ARCHIVE_NAME.sha256" 2>&1 || true)
+   [ "$VERIFY" = "$ARCHIVE_NAME: OK" ] || { echo "archive checksum failed: $VERIFY" >&2; exit 1; }
+   CK="/root/vbpub-accept-${SHA:0:12}"
+   [ ! -e "$CK" ] || { echo "$CK already exists; inspect it and choose a fresh evidence checkout path" >&2; exit 1; }
+   mkdir -m 700 "$CK"
+   tar -xf "/root/$ARCHIVE_NAME" -C "$CK"
+   ```
+
+   This archive contains `mdt-cockpit/` (the kit and `mdt_capacity.py`), `scripts/debian-install-v2/tools/` (`install.sh` exits 2 without it) and
+   `scripts/damon-analysis/lib/` (the DAMON `SysfsInterface`). Do not substitute a host checkout or a different SHA.
+
+1. **One-time loopback SSH prerequisite.** Run on r1002 as root. This dedicated key is used only by the kit. Its `authorized_keys` entry is restricted to loopback and has no forwarding permissions;
+   the known-hosts key comes from this host's `/etc/ssh/ssh_host_ed25519_key.pub`:
+
+   ```bash
+   set -euo pipefail
+   ROOT_UID=$(id -u 2>/dev/null || true)
+   [ "$ROOT_UID" = 0 ] || { echo "run the SSH prerequisite as root" >&2; exit 1; }
+   SSH_KEYGEN=$(command -v ssh-keygen 2>/dev/null || true)
+   [ -n "$SSH_KEYGEN" ] || { echo "ssh-keygen is missing" >&2; exit 1; }
+   install -d -m 700 /root/.ssh
+   KEY=/root/.ssh/mdt-accept-loopback_ed25519
+   AUTH=/root/.ssh/authorized_keys
+   KNOWN=/root/.ssh/known_hosts
+   [ -s "$KEY" ] || "$SSH_KEYGEN" -q -t ed25519 -N '' -f "$KEY"
+   touch "$AUTH" "$KNOWN"
+   chmod 600 "$AUTH" "$KNOWN"
+   read -r KEY_TYPE KEY_DATA _ <"$KEY.pub" || { echo "the dedicated public key is unreadable" >&2; exit 1; }
+   AUTH_LINE="from=\"127.0.0.1,::1\",no-agent-forwarding,no-port-forwarding,no-X11-forwarding $KEY_TYPE $KEY_DATA mdt-accept-loopback"
+   AUTH_FOUND=$(grep -F -x -- "$AUTH_LINE" "$AUTH" 2>/dev/null || true)
+   [ "$AUTH_FOUND" = "$AUTH_LINE" ] || printf '%s\n' "$AUTH_LINE" >>"$AUTH"
+   [ -r /etc/ssh/ssh_host_ed25519_key.pub ] || { echo "host Ed25519 key is missing" >&2; exit 1; }
+   read -r HOST_TYPE HOST_DATA _ </etc/ssh/ssh_host_ed25519_key.pub || { echo "host Ed25519 key is unreadable" >&2; exit 1; }
+   HOST_LINE="127.0.0.1 $HOST_TYPE $HOST_DATA"
+   HOST_FOUND=$(grep -F -x -- "$HOST_LINE" "$KNOWN" 2>/dev/null || true)
+   [ "$HOST_FOUND" = "$HOST_LINE" ] || printf '%s\n' "$HOST_LINE" >>"$KNOWN"
+   LOCAL_BOOT=$(tr -d '[:space:]' </proc/sys/kernel/random/boot_id 2>/dev/null || true)
+   REMOTE_BOOT=$(ssh -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 root@127.0.0.1 cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+   [ -n "$LOCAL_BOOT" ] && [ "$REMOTE_BOOT" = "$LOCAL_BOOT" ] || { echo "loopback SSH did not return this host's boot_id" >&2; exit 1; }
+   ```
+
+2. **Read-only preflight** (design §7 step 2). Keep admission and the edge demo stacks drained and **hold** the drain. Critical preconditions below stop explicitly; read-only
+   probes that can return non-zero are captured so the controller's outer `set -e` does not abort before the check:
+
+   ```bash
+   set -euo pipefail
+   SHA=<same-full-40-character-commit-sha>
+   CK="/root/vbpub-accept-${SHA:0:12}"
+   K="$CK/mdt-cockpit/host-setup/tools/accept"
+   KEY=/root/.ssh/mdt-accept-loopback_ed25519
+   PATH=/opt/mdt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+   [ -f "$K/accept-hotset.py" ] || { echo "archived accept-hotset.py is missing from $K" >&2; exit 1; }
+   PYTHON=$(command -v python3 2>/dev/null || true)
+   [ -n "$PYTHON" ] || { echo "python3 is missing from PATH" >&2; exit 1; }
+   ENDPOINTS=/etc/host-endpoints.env
+   [ -r "$ENDPOINTS" ] || { echo "$ENDPOINTS is missing or unreadable" >&2; exit 1; }
+   for name in CGPROFILE_CONTROL_SOCKET CGPROFILE_CONTROL_SOCKET_DIR CGPROFILE_CONTROL_GID CGPROFILE_OBSERVER_SOCKET CGPROFILE_OBSERVER_SOCKET_DIR CGPROFILE_OBSERVER_GID; do unset "$name"; done
+   set -a
+   . "$ENDPOINTS" || { echo "could not read $ENDPOINTS" >&2; exit 1; }
+   set +a
+   [ -n "${CGPROFILE_CONTROL_SOCKET:-}" ] || { echo "$ENDPOINTS does not define CGPROFILE_CONTROL_SOCKET" >&2; exit 1; }
+   HOST_CHECK_CMD=$(command -v mdt-host-check.sh 2>/dev/null || true)
+   [ -n "$HOST_CHECK_CMD" ] || { echo "mdt-host-check.sh is missing from PATH" >&2; exit 1; }
+   HOST_FACTS=$(grep -E '^(HOST_ROLE|MDT_PSI_GUARD|DEV_MEMORY_MAX)=' /etc/mdt/host-setup.env 2>/dev/null || true)
+   printf '%s\n' "$HOST_FACTS"
+   grep -F -x 'HOST_ROLE=dedicated-dev' /etc/mdt/host-setup.env >/dev/null 2>&1 || { echo "HOST_ROLE must be dedicated-dev" >&2; exit 1; }
+   grep -F -x 'MDT_PSI_GUARD=report' /etc/mdt/host-setup.env >/dev/null 2>&1 || { echo "MDT_PSI_GUARD must be report" >&2; exit 1; }
+   grep -F -x 'DEV_MEMORY_MAX=' /etc/mdt/host-setup.env >/dev/null 2>&1 || { echo "DEV_MEMORY_MAX must be empty" >&2; exit 1; }
+   HOST_CHECK_RESULT=$({ mdt-host-check.sh; printf '\n__HOST_CHECK_RC=%s\n' "$?"; } 2>&1 || true)
+   HOST_CHECK_RC=$(printf '%s\n' "$HOST_CHECK_RESULT" | sed -n 's/^__HOST_CHECK_RC=//p' | tail -n 1 || true)
+   HOST_CHECK=$(printf '%s\n' "$HOST_CHECK_RESULT" | sed '/^__HOST_CHECK_RC=/d' || true)
+   printf '%s\n' "$HOST_CHECK"
+   [ "$HOST_CHECK_RC" = 0 ] || { echo "mdt-host-check.sh exited ${HOST_CHECK_RC:-unknown}" >&2; exit 1; }
+   HOST_FAILS=$(printf '%s\n' "$HOST_CHECK" | grep -E '(^|[[:space:]])FAIL([[:space:]]|$)' || true)
+   [ -z "$HOST_FAILS" ] || { echo "mdt-host-check.sh reported FAIL" >&2; exit 1; }
+   TIMER_STATE=$(systemctl is-active mdt-dev-governance-reconcile.timer 2>&1 || true)
+   [ "$TIMER_STATE" = inactive ] || { echo "reconcile timer state is $TIMER_STATE, expected inactive" >&2; exit 1; }
+   SERVICE_STATE=$(systemctl is-active mdt-dev-governance-reconcile.service 2>&1 || true)
+   [ "$SERVICE_STATE" = inactive ] || { echo "reconcile service state is $SERVICE_STATE, expected inactive" >&2; exit 1; }
+   for s in dev.slice dev-gates.slice dev-background.slice; do
+     RELOAD=$(systemctl show -p NeedDaemonReload --value "$s" 2>&1 || true)
+     [ "$RELOAD" = no ] || { echo "$s NeedDaemonReload=$RELOAD, expected no" >&2; exit 1; }
+   done
+   DEFERRED=$(ls /run/mdt/reconcile/memory-deferred 2>/dev/null || true)
+   [ -z "$DEFERRED" ] || { echo "memory reconcile is deferred: $DEFERRED" >&2; exit 1; }
+   DAMON_STAT=$(cat /sys/module/damon_stat/parameters/enabled 2>/dev/null || true)
+   [ -z "$DAMON_STAT" ] || [ "$DAMON_STAT" = N ] || { echo "DAMON_STAT=$DAMON_STAT, expected N or absent" >&2; exit 1; }
+   CGPROFILE_RESULT=$({ cgprofilectl --json status; printf '\n__CGPROFILE_RC=%s\n' "$?"; } 2>&1 || true)
+   CGPROFILE_RC=$(printf '%s\n' "$CGPROFILE_RESULT" | sed -n 's/^__CGPROFILE_RC=//p' | tail -n 1 || true)
+   CGPROFILE_STATUS=$(printf '%s\n' "$CGPROFILE_RESULT" | sed '/^__CGPROFILE_RC=/d' || true)
+   printf '%s\n' "$CGPROFILE_STATUS"
+   [ "$CGPROFILE_RC" = 0 ] || { echo "cgprofilectl --json status exited ${CGPROFILE_RC:-unknown}" >&2; exit 1; }
+   LIVE=$(printf '%s\n' "$CGPROFILE_STATUS" | sed -nE 's/.*"sessions_live"[[:space:]]*:[[:space:]]*"?([0-9]+)"?.*/\1/p' | tail -n 1 || true)
+   [ "$LIVE" = 0 ] || { echo "cgprofilectl did not confirm sessions_live=0" >&2; exit 1; }
+   LOCAL_BOOT=$(tr -d '[:space:]' </proc/sys/kernel/random/boot_id 2>/dev/null || true)
+   REMOTE_BOOT=$(ssh -i /root/.ssh/mdt-accept-loopback_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 root@127.0.0.1 cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+   [ -n "$LOCAL_BOOT" ] && [ "$REMOTE_BOOT" = "$LOCAL_BOOT" ] || { echo "loopback SSH did not return this host's boot_id" >&2; exit 1; }
+   UNITS='docker.service=system.slice/docker.service ssh.service=system.slice/ssh.service containerd.service=system.slice/containerd.service systemd-journald.service=system.slice/systemd-journald.service mdt-psi-guard.service=system.slice/mdt-psi-guard.service cgprofiled.service=cgprofile.slice/cgprofiled.service user.slice=user.slice dev-interactive.slice=dev.slice/dev-interactive.slice'
+   "$PYTHON" "$K/accept-hotset.py" preflight --evidence /root/accept-preflight --units "$UNITS" 2>&1 || { echo "accept-kit read-only preflight refused; no acceptance run was started" >&2; exit 1; }
+   IMAGE_RC=0
+   IMAGE_ID=$(docker image inspect tester-unified:local --format '{{.Id}}' 2>&1) || IMAGE_RC=$?
+   [ "$IMAGE_RC" = 0 ] && [ -n "$IMAGE_ID" ] || { echo "tester-unified:local image inspect failed (rc $IMAGE_RC): $IMAGE_ID" >&2; exit 1; }
+   ```
+
+   The kit repeats its SSH, cgprofile, DAMON_STAT, and DAMON sysfs presence/ownership checks read-only immediately before setup. Preflight checks the
+   running kernel config for `CONFIG_DAMON_PADDR=y` when readable; after creating context 0, setup's `avail_operations` check is authoritative.
+
+   **Snapshot before the run.** This block is standalone; run it as root on r1002 after preflight:
+
+   ```bash
+   set -euo pipefail
+   snap() {
+     for s in dev.slice dev.slice/dev-gates.slice; do for f in memory.max memory.min memory.current; do V=$(cat "/sys/fs/cgroup/$s/$f" 2>&1 || true); echo "$s/$f=$V"; done; done
+     for s in dev.slice dev-gates.slice; do V=$(systemctl show -p MemoryMax -p MemoryMin -p NeedDaemonReload "$s" 2>&1 || true); printf '%s\n' "$V" | sed "s/^/$s /"; done
+     d=/sys/kernel/mm/damon/admin/kdamonds; NR=$(cat "$d/nr_kdamonds" 2>&1 || true); echo "nr_kdamonds=$NR"
+     for k in "$d"/[0-9]*; do V=$(cat "$k/state" 2>&1 || true); if [ -n "$V" ]; then echo "$k/state=$V"; fi; done
+     docker inspect mdt-accept-squeeze --format '{{.State.Status}}' 2>&1 | tail -n 1 || true
+     systemctl is-active mdt-dev-governance-reconcile.timer 2>&1 || true
+   }
+   snap > /root/accept-snap-before.txt
+   ```
+
+3. **The squeeze run**, launched detached through `systemd-run`. This gives the unit the host endpoint variables from `/etc/host-endpoints.env`; transient units do not inherit them.
+   The repository defines that record path in `.devcontainer/initialize_container_environment.py` (`ENDPOINT_RECORD_PATH`). The command requires `CGPROFILE_CONTROL_SOCKET` (the client-required key) and forwards every other published cgprofile endpoint key when present:
+
+   ```bash
+   set -euo pipefail
+   SHA=<same-full-40-character-commit-sha>
+   CK="/root/vbpub-accept-${SHA:0:12}"
+   K="$CK/mdt-cockpit/host-setup/tools/accept"
+   ENDPOINTS=/etc/host-endpoints.env
+   [ -r "$ENDPOINTS" ] || { echo "$ENDPOINTS is missing or unreadable" >&2; exit 1; }
+   for name in CGPROFILE_CONTROL_SOCKET CGPROFILE_CONTROL_SOCKET_DIR CGPROFILE_CONTROL_GID CGPROFILE_OBSERVER_SOCKET CGPROFILE_OBSERVER_SOCKET_DIR CGPROFILE_OBSERVER_GID; do unset "$name"; done
+   set -a
+   . "$ENDPOINTS" || { echo "could not read $ENDPOINTS" >&2; exit 1; }
+   set +a
+   [ -n "${CGPROFILE_CONTROL_SOCKET:-}" ] || { echo "$ENDPOINTS does not define CGPROFILE_CONTROL_SOCKET" >&2; exit 1; }
+   CGPROFILE_ENV=()
+   for name in CGPROFILE_CONTROL_SOCKET CGPROFILE_CONTROL_SOCKET_DIR CGPROFILE_CONTROL_GID CGPROFILE_OBSERVER_SOCKET CGPROFILE_OBSERVER_SOCKET_DIR CGPROFILE_OBSERVER_GID; do
+     value=${!name-}
+     [ -n "$value" ] && CGPROFILE_ENV+=(--setenv="$name=$value")
+   done
+   PATH_VALUE=/opt/mdt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+   EV="/root/accept-$(date -u +%Y%m%dT%H%M%SZ)-1"
+   KEY=/root/.ssh/mdt-accept-loopback_ed25519
+   systemd-run --unit mdt-accept-1 --collect --slice=mdt-accept.slice -p WorkingDirectory=/ -p KillMode=mixed -p TimeoutStopSec=600 \
+     -p MemoryMin=64M "${CGPROFILE_ENV[@]}" --setenv=HOME=/root --setenv="PATH=$PATH_VALUE" --setenv="MDT_ACCEPT_SOURCE_SHA=$SHA" \
+     --setenv=MDT_ACCEPT_SSH_TARGET=root@127.0.0.1 --setenv="MDT_ACCEPT_SSH_KEY=$KEY" \
+     -p ExecStopPost="$K/accept-restore.sh --from-unit --lock-timeout 30 --evidence $EV" \
+     "$K/accept-run.sh" --evidence "$EV" --steps 6 --step 128M --dwell 300
+   journalctl -u mdt-accept-1 --no-pager -n 100 || true
+   ```
+
+   `HOME`, `PATH`, and `/` are explicit for the noninteractive unit. Operator part during the run: one gate lane, the cockpit attached and idle, one SSH login.
+   Progress is in `journalctl -u mdt-accept-1`; measured PASS/FAIL steps print `K=<K>M`, and INCONCLUSIVE steps print no K. **Duration ≈ 55 min** (warm-up 600 s,
+   seven 300 s dwells for steps 0–6, the DAMON-off control pass, plus margin); eval and apply add about 10 min. Exit codes: 0 a measured step passed and no blocking
+   inconclusive occurred, 1 step 0 failed, 4 INCONCLUSIVE, 3 refused.
+
+4. **Eval, restore, snapshot and restart the reconcile timer.** Run this as root on r1002 in a new shell after the unit ended. Replace `EV` with the exact directory printed by step 3. The EXIT trap starts the timer and reconcile service even if a later command fails:
+
+   ```bash
+   set -euo pipefail
+   PATH=/opt/mdt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+   export PATH
+   UNIT_STATE=$(systemctl is-active mdt-accept-1 2>&1 || true)
+   if [ "$UNIT_STATE" != inactive ]; then
+     echo "mdt-accept-1 state is '$UNIT_STATE'; wait for the --collect unit to finish, then rerun this block until systemctl is-active prints exactly inactive. If a leftover unit is failed, run 'systemctl reset-failed mdt-accept-1' and check again." >&2
+     exit 1
+   fi
+   restart_reconcile() {
+     local status=$?
+     trap - EXIT
+     if ! systemctl start mdt-dev-governance-reconcile.timer; then
+       echo "could not restart mdt-dev-governance-reconcile.timer; restart it manually" >&2
+       [ "$status" -ne 0 ] || status=1
+     fi
+     if ! systemctl is-active --quiet mdt-dev-governance-reconcile.timer; then
+       echo "mdt-dev-governance-reconcile.timer is not active after restart" >&2
+       [ "$status" -ne 0 ] || status=1
+     fi
+     if ! systemctl start mdt-dev-governance-reconcile.service; then
+       echo "could not start mdt-dev-governance-reconcile.service; start it manually" >&2
+       [ "$status" -ne 0 ] || status=1
+     fi
+     exit "$status"
+   }
+   trap restart_reconcile EXIT
+   snap() {
+     for s in dev.slice dev.slice/dev-gates.slice; do for f in memory.max memory.min memory.current; do V=$(cat "/sys/fs/cgroup/$s/$f" 2>&1 || true); echo "$s/$f=$V"; done; done
+     for s in dev.slice dev-gates.slice; do V=$(systemctl show -p MemoryMax -p MemoryMin -p NeedDaemonReload "$s" 2>&1 || true); printf '%s\n' "$V" | sed "s/^/$s /"; done
+     d=/sys/kernel/mm/damon/admin/kdamonds; NR=$(cat "$d/nr_kdamonds" 2>&1 || true); echo "nr_kdamonds=$NR"
+     for k in "$d"/[0-9]*; do V=$(cat "$k/state" 2>&1 || true); if [ -n "$V" ]; then echo "$k/state=$V"; fi; done
+     docker inspect mdt-accept-squeeze --format '{{.State.Status}}' 2>&1 | tail -n 1 || true
+     systemctl is-active mdt-dev-governance-reconcile.timer 2>&1 || true
+   }
+   SHA=REPLACE_WITH_FINAL_40_CHARACTER_COMMIT_SHA
+   CK="/root/vbpub-accept-${SHA:0:12}"
+   K="$CK/mdt-cockpit/host-setup/tools/accept"
+   EV=/root/accept-REPLACE_WITH_EXACT_EVIDENCE_DIRECTORY
+   [ -d "$EV" ] || { echo "set EV to the exact evidence directory printed by step 3" >&2; exit 1; }
+   journalctl -u mdt-accept-1 --no-pager 2>&1 | grep -E 'Main process exited|status=|Deactivated|Succeeded|Failed' | tail -n 5 || true
+   EVAL_RC=0
+   "$K/accept-eval.py" "$EV" >"$EV/eval.txt" 2>&1 || EVAL_RC=$?
+   cat "$EV/eval.txt" || true
+   echo "eval rc=$EVAL_RC"
+   journalctl -u mdt-accept-1 --no-pager >"$EV/unit.log" 2>&1 || true
+   RESTORE_STATE=$(grep -E '^(restore|squeeze_|restore_)|RESTORE-PENDING|DAMON-RESTORE-PENDING' "$EV/manifest.env" 2>/dev/null || true)
+   printf '%s\n' "$RESTORE_STATE"
+   STATE_FILE=$(ls "$EV/squeeze-state.env" 2>/dev/null || true)
+   if [ -n "$STATE_FILE" ]; then RESTORE_OUT=$("$K/accept-restore.sh" --evidence "$EV" 2>&1 || true); printf '%s\n' "$RESTORE_OUT"; fi
+   snap > /root/accept-snap-after.txt
+   diff /root/accept-snap-before.txt /root/accept-snap-after.txt 2>&1 || true  # only memory.current and timer may differ; nr_kdamonds must match
+   cp /root/accept-snap-*.txt "$EV/"
+   tar -C /root -czf "$EV.tgz" "$(basename "$EV")"
+   ```
+
+   `accept-restore.sh` exits 0 when all kit-owned cgroup values and DAMON counts are restored, 1 when restoration is pending or a foreign value was left alone, and 3 when
+   there is nothing to do or it refuses. `restore=ok` is written only when every owned value is back at its start value; a pending WAL remains for a later restore. If restoration is still pending or reports a foreign value, keep the WAL and state untouched; never force a foreign cgroup value or DAMON count.
+   `accept-run.sh` removes the dummy by its exact name in every exit path. A run whose evidence has no `restore=ok` is not complete. If any earlier step refused, restore the WAL first if needed, then start the timer and service as described above.
+
+5. **Apply and verify** the eval's printed `DEV_HOST_MEMORY_MIN`/`DEV_HOST_MEMORY_MARGIN`/`DEV_HOST_MEMORY_MEASURED` in `/etc/mdt/host-setup.env` (**no KEEP pin**: K is derived again),
+   then run `install.sh`, `mdt-host-check.sh`, and `tools/accept/daemon-reload-check.sh`. The latter refuses while a lowering is deferred or systemd and the kernel disagree on a dev `MemoryMax`.
+   A third run at the proposed K is step 0 only (`accept-run.sh --evidence <EV3> --steps 0`). A FAIL there is R again and proposes no K to pin; the header names only the tested K0.
+
+6. **Clean the one-time loopback SSH prerequisite after the run and restore are complete.** This removes only its exact authorization, host-key line, and dedicated key files:
+
+   ```bash
+   set -euo pipefail
+   EV=/root/accept-REPLACE_WITH_EXACT_EVIDENCE_DIRECTORY
+   [ -d "$EV" ] || { echo "set EV to the exact evidence directory printed by step 3" >&2; exit 1; }
+   KEY=/root/.ssh/mdt-accept-loopback_ed25519
+   AUTH=/root/.ssh/authorized_keys
+   KNOWN=/root/.ssh/known_hosts
+   RESTORE_OK=$(grep -F -x 'restore=ok' "$EV/manifest.env" 2>/dev/null || true)
+   [ -n "$RESTORE_OK" ] || { echo "restore=ok is absent; finish restoration before SSH cleanup" >&2; exit 1; }
+   [ -r "$KEY.pub" ] && [ -r "$AUTH" ] && [ -r "$KNOWN" ] || { echo "loopback SSH cleanup inputs are missing" >&2; exit 1; }
+   read -r KEY_TYPE KEY_DATA _ <"$KEY.pub" || { echo "dedicated public key is unreadable" >&2; exit 1; }
+   AUTH_LINE="from=\"127.0.0.1,::1\",no-agent-forwarding,no-port-forwarding,no-X11-forwarding $KEY_TYPE $KEY_DATA mdt-accept-loopback"
+   read -r HOST_TYPE HOST_DATA _ </etc/ssh/ssh_host_ed25519_key.pub || { echo "host Ed25519 key is unreadable" >&2; exit 1; }
+   HOST_LINE="127.0.0.1 $HOST_TYPE $HOST_DATA"
+   AUTH_GREP_RC=0
+   grep -F -v -x -- "$AUTH_LINE" "$AUTH" >"$AUTH.tmp" 2>/dev/null || AUTH_GREP_RC=$?
+   case "$AUTH_GREP_RC" in
+     0|1) ;;
+     *) rm -f "$AUTH.tmp" "$KNOWN.tmp"; echo "authorized_keys filter grep failed (rc $AUTH_GREP_RC); no cleanup file was installed" >&2; exit 1 ;;
+   esac
+   KNOWN_GREP_RC=0
+   grep -F -v -x -- "$HOST_LINE" "$KNOWN" >"$KNOWN.tmp" 2>/dev/null || KNOWN_GREP_RC=$?
+   case "$KNOWN_GREP_RC" in
+     0|1) ;;
+     *) rm -f "$AUTH.tmp" "$KNOWN.tmp"; echo "known_hosts filter grep failed (rc $KNOWN_GREP_RC); no cleanup file was installed" >&2; exit 1 ;;
+   esac
+   chmod 600 "$AUTH.tmp" "$KNOWN.tmp"
+   mv "$AUTH.tmp" "$AUTH"
+   mv "$KNOWN.tmp" "$KNOWN"
+   AUTH_LEFT=$(grep -F -x -- "$AUTH_LINE" "$AUTH" 2>/dev/null || true)
+   KNOWN_LEFT=$(grep -F -x -- "$HOST_LINE" "$KNOWN" 2>/dev/null || true)
+   [ -z "$AUTH_LEFT" ] && [ -z "$KNOWN_LEFT" ] || { echo "exact loopback SSH lines remain; inspect before removing key material" >&2; exit 1; }
+   rm -f "$KEY" "$KEY.pub"
+   ```
 
 ### Shared tree cache of the dedicated-dev role (AD2-2, MDT-074)
 
@@ -1418,7 +1739,11 @@ presence, BFQ scheduler, timer enablement, and lists every running
 container's cgroup parent, and the published run-gate gates admission cap against the host policy (MDT-077,
 above). Exit 0 = no failures (warnings possible).
 
-The one failure it reports as FAIL rather than WARN is a missing
+It also FAILs when systemd-oomd can act on the dev tier (MDT-108): `ManagedOOMMemoryPressure` or `ManagedOOMSwap` is not `auto` on any `dev*.slice` or on `-.slice`, or
+`oomctl dump` lists a `dev*.slice` or the root slice. A stale drop-in, a `systemctl set-property` override or a distro ancestor default is the usual cause; host-setup never
+removes what it did not render. WARN (not FAIL) when `oomctl` is absent, its dump fails, or its output lacks the `Memory Pressure Monitored CGroups:` section (format unrecognised, never read as clean).
+
+The other failure it reports as FAIL rather than WARN is a missing
 `memory_recursiveprot`: with that flag absent every `MemoryLow`/`MemoryMin` in
 both tiers protects nothing, while `systemctl show` still reports the value you
 set. See [CGROUP-NOTES.md §5](CGROUP-NOTES.md#5-cgroup2-mount-options--not-a-unit-setting-at-all).

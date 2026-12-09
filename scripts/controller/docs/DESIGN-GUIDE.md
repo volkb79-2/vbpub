@@ -50,6 +50,280 @@ available account or exits 3 when neither can run. The controller starts
 closes pi's stdin to prevent the non-interactive process from waiting for
 input.
 
+### Why the pi signal guard is mechanical, not advisory
+
+A pi agent on this estate killed other controller sessions' monitors with
+`pkill -f 'sleep 30'` **although its brief banned pattern kills**. The ban was
+text, and text did not hold, so the guard is a refusal in the command path: a
+rule the agent can only obey by reading it is not a rule at all. Only a check
+that can go red without anyone remembering it protects anything.
+
+The guard is a `PATH` entry, not a wrapper flag, because that is the surface a
+mechanical refusal needs. `pi-impl.sh` prepends `scripts/controller/pi-shims/`
+to the **agent's** `PATH` for the first run, for a resume and for every
+automatic continuation alike — all three go through one `invoke_pi`, and the
+wrapper's own commands keep the caller's `PATH`. `pkill` and `killall` always
+refuse (`pi-shim: refused <name>`, exit 126, the shell convention for a command
+that exists and is refused); `pgrep` refuses only when an argument would make
+it signal (`--signal`, `--signal=<sig>`, `--kill`, a `-<SIGNAME>` or
+`-<number>` spelling), because listing processes is not a kill and a shim that
+over-refused would be switched off.
+
+Three decisions, each with the alternative it rejects:
+
+- **Refuse rather than guess, on `pgrep`'s own parse.** pgrep's value-taking
+  options are read with their value, so a pattern or a value that begins with
+  `-` is never misread as an option (that is why there is a pass-through case
+  with `-d -`), and an argument that is not one of pgrep's own options is
+  refused. The cost is a wrong refusal on a long-option abbreviation; the cost
+  of the alternative — passing an unclassified argument to the real pgrep — is
+  signalling a stranger's process.
+- **Fail closed at launch, before the name is claimed.** The shims must exist
+  and be executable, and pi's own managed-bin directory must hold none of the
+  three names, or the launch exits 2 with a named message. That check runs
+  before `controller_run_claim`, so a refusal leaves no run record that would
+  refuse the retry. The alternative — start the agent and hope the shims are
+  there — makes a missing file look like a guarded run.
+- **The managed-bin directory is resolved the way pi resolves it.** pi
+  prepends `getBinDir()` — `join(getAgentDir(), "bin")` — to the `PATH` of
+  every command its bash tool runs (`dist/utils/shell.js:147-157`, passed at
+  `dist/core/tools/bash.js:78` and `:160/:287`), so a `pkill` downloaded there
+  would be found **before** the shim. `getAgentDir()` is
+  `$PI_CODING_AGENT_DIR` (`dist/config.js:510-515`) run through
+  `normalizePath` (`dist/utils/paths.js:100-124`), which expands a leading
+  `~/` against the home directory; bash does not tilde-expand a variable's
+  value, so a literal test of the variable would stat nothing, launch, and let
+  pi put the real expanded directory ahead of the shims — silently defeated
+  with nothing red. The value is therefore expanded against `$HOME`, and a
+  value that is still not absolute is refused: pi joins it to **its own**
+  working directory (the worktree), which this wrapper cannot stat as one path,
+  so no reading of it can decide the launch.
+
+The inherited `PATH` is not pasted on blind: `PATH=$pi_shims_dir${PATH:+:$PATH}`
+and not `${PATH-}`, because an unset or empty `PATH` would otherwise hand the
+child a trailing empty field, and an empty `PATH` field means the **current
+directory** — the agent's own worktree — both to the shim's lookup and to every
+command its bash tool runs.
+
+The shims themselves are mechanical refusals for ordinary `PATH` spellings,
+**not a security boundary**. The current tracked launcher imposes the user+PID
+namespace described below. With those guard assets unchanged, it blocks that
+command's signal attempts to outer PIDs. The checkout is
+writable by the same user as the agent, so this is an accidental-command guard,
+not tamper-resistant protection against an agent that edits the guard files.
+The shims still refuse `pkill`, `killall`, and signalling `pgrep`, and their
+managed-bin shadow check still fails at launch rather than hoping a download
+does not take precedence.
+
+How each of those can go red is in `tests/test-pi-impl.sh`: the fake pi
+asserts with `command -v` that each spelling resolves **inside** the shim
+directory (else `GUARD-MISSING`, exit 90) before it calls one, and it calls them
+only on a pattern it made random and that matches nothing, so no real
+`pkill`/`killall` is ever reached. `check_signal_guard_agent_dir_forms` proves
+the `~/` expansion and the relative-value refusal, `check_signal_guard_fail_closed`
+the missing/non-executable shim and the managed-bin shadow (all with no pi
+invocation and no claimed run name), and the continuation case requires every
+guard fact **twice**, because the continuation is a launch too.
+
+### Why implementer bash runs in a user and PID namespace
+
+The PATH shims cannot catch Bash builtins such as `kill`, and a written ban did
+not stop a pi agent from running signal probes in the shared devcontainer. The
+current launcher therefore starts each implementer Bash execution in a user
+and PID namespace. While its tracked guard files are unchanged, this prevents
+accidental signal commands issued through that launch path from reaching outer
+processes. It is not tamper-resistant: a same-user agent can edit the extension,
+Python bootstrap, worker, or launcher and change how a later command starts
+(CTL-65).
+
+`pi-impl.sh` passes `--no-extensions -e <absolute pi-pidns-extension.js>` on
+every implementer invocation. The explicit extension replaces the built-in
+`bash` tool with `createBashTool(..., {operations})`, where the operations use
+`createLocalBashOperations({shellPath})` with `pi-pidns-bash`. Its `user_bash`
+handler returns those same operations for `!` and `!!`. Pi 1.6.0 documents that
+`user_bash` fires for those commands and that returned operations handle them
+(`docs/extensions.md:1078-1095`); same-name extension tools replace built-ins
+(`docs/extensions.md:2358-2360`). With `--no-extensions`, the resource loader
+selects only CLI extension paths (`dist/core/resource-loader.js:426-428`), so a
+worktree's `.pi/settings.json` cannot load a later extension; the explicit
+extension installs its own `shellPath` via the local operations factory
+(`dist/core/tools/bash.js:156-157`). Implementer `PI_EXTRA_ARGS` cannot add or
+disable extension flags. No user or worktree settings file is edited. Review
+mode is unchanged and has no bash tool.
+
+The Python bootstrap itself starts before bwrap as `/usr/bin/python3 -IS`.
+Those flags make Python interpreter startup ignore `PYTHON*` settings and skip
+site initialization, including `sitecustomize.py` and user-site hooks. The
+bootstrap passes the original environment through to Bash, so `PYTHON*`
+variables remain available to commands inside the namespace.
+
+Before the run name is claimed, `pi-impl.sh` calls the wrapper with `-c true`.
+A missing wrapper or extension, a missing bwrap executable, or a namespace
+setup failure refuses with exit 2 and leaves the name unclaimed. Each actual
+command uses these bubblewrap namespace and root-bind options, plus private
+tmpfs mounts over `${TMUX_TMPDIR:-/tmp}/tmux-<uid>` and `/run/docker-api`:
+
+```text
+bwrap --unshare-user --unshare-pid --die-with-parent --dev-bind / /
+```
+
+The wrapper unsets `TMUX`, `TMUX_PANE`, and `DOCKER_HOST`, and covers an
+existing default or `DOCKER_HOST=unix://` Docker socket outside
+`/run/docker-api` with `/dev/null`. A `--json-status-fd` child-start record lets
+the wrapper distinguish a setup failure from a command's own exit code.
+
+With the tracked guard assets unchanged, the namespace blocks PID-based signals
+from that pi bash process to processes outside its PID namespace. The same-user
+edit limitation above means this does not guarantee that future commands will
+continue to use the guard. The mount namespace does not confine file writes,
+network traffic, or other Unix sockets. `/proc` stays the outer procfs because
+mounting `--proc /proc` fails with `Operation not permitted` in the supported
+container;
+process listings therefore show outer PIDs and `/proc/$$` does not match the
+namespace shell. PID 1 inside is bwrap, so `kill -0 1` succeeds by design.
+`sudo` fails inside, and background jobs end with their command. These are
+documented limits, not an expanded filesystem sandbox.
+
+### Why a review mode is the wrapper's own switch, and sticky
+
+A review and an implementation run the SAME wrapper, and the difference between
+them is what the agent may DO. It used to be a caller convention: `pi-review.sh`
+exported a read-only tool list through `pi-impl.sh`'s `PI_EXTRA_ARGS` seam, and
+every other path — a review launched straight through `pi-impl.sh`, or a review
+RESUMED through it — got the full implementer tool set unless the caller
+remembered. That is the same shape as the signal guard's defect: a rule that
+holds only while someone remembers it, and a pi reviewer already spent two hours
+running kill/trap scripts in the shared devcontainer when it did not.
+
+The mode is therefore `pi-impl.sh`'s own switch:
+
+- **The tool set is the wrapper's argv, not a caller's variable.** Review mode
+  reads `pi-review-argv` once and appends it to `base_pi_args`, so the first run,
+  a manual `resume` and every automatic continuation carry the same element.
+  The list has ONE definition, in that file; `pi-review.sh` sets the mode and
+  carries no copy of it. Rejected: a second copy of the literal list in the
+  launcher (two definitions drift, and the drift is invisible), and a
+  `--review` flag on `pi-impl.sh` (a new reserved argv element that a
+  `PI_EXTRA_ARGS` value or a stale wrapper invocation would have to keep
+  in step).
+- **The seam is refused, not classified.** In review mode any non-empty
+  `PI_EXTRA_ARGS` is an error (exit 2), and every spelling pi accepts for a tool
+  selection, an extension, an MCP server, a skill, a prompt template or project
+  trust (`--tools`, `-t`, `--exclude-tools`, `-xt`, `--no-tools`, `-nt`,
+  `--no-builtin-tools`, `-nbt`, `--extension`, `-e`, `--no-extensions`, `-ne`,
+  `--no-mcp`, `--skill`, `--no-skills`, `-ns`, `--prompt-template`,
+  `--no-prompt-templates`, `-np`, `--approve`, `-a`, `--no-approve`, `-na`) is
+  named in the refusal first, so the message says which one. The general refusal
+  behind it exists because the alternative — a whitelist of "harmless" additions
+  — is a vocabulary that must be kept in step with pi, and a spelling it misses
+  fails silently. Rejected: allowing an "equal or narrower" seam, which cannot
+  be decided without re-implementing pi's own tool merge.
+- **The mode follows both the run name and the pi session.** Every accepted
+  launch writes `<run>.mode`; a resume records its known ID in
+  `<runs-dir>/session-modes/<session-id>` before invoking pi, while a first
+  launch records it after pi returns with the ID. A resume requires the exact id
+  in a session-mode record, `.thread`, or a session event in the first 64 KiB
+  of a run's `.jsonl`. The bounded head scan covers a still-running or killed
+  first review before `.thread` or session-mode state exists. It then reads the
+  matching names' mode records and review material. Forced reuse persists the
+  old session mode before retiring the name's `.thread` and `.jsonl`. This
+  covers a review resumed under a fresh name and sessions created before
+  session records existed. If any source says `review`,
+  the launch is a review; a caller that ASKS for implementer mode is refused
+  (exit 2, before the new name is claimed when its review record is already
+  visible); the name is re-read after claim to catch a record written during
+  preflight. Resume ids match full recorded ids exactly: prefixes and ids ending
+  `.jsonl` are refused. A resume with no named mode takes review. Session writes
+  use a lock and move only toward review, so a later
+  implementer launch cannot overwrite it. An implementer name or session may be
+  resumed STRICTER; its records then become `review`.
+- **Missing or unreadable: the safe direction only where the fact exists.** An
+  unreadable or invalid name, session, or matching-name mode record is refused —
+  no correct writer produces it, and guessing which word was meant is a fallback
+  that cannot fail loudly. A missing name record is not the same fact: a name
+  carrying `<run>.review/before-state.txt` (written by `pi-review.sh` before its
+  launch) is known to be a review and is resumed as one. A pre-existing
+  implementer session without review evidence or any matching review record
+  resumes unchanged rather than being turned into a review by a refusal it
+  never asked for.
+- **A host file is a default, not a request.** `controller.local.env` is sourced
+  with `set -a`, so a `PI_RUN_MODE=implementer` line in it would otherwise decide
+  every launch. The caller's own value is saved before that file is sourced and
+  re-applied after, so a caller's review is never flipped; a value that only the
+  file supplied is treated as the default for launches that name no mode, and on
+  a resume against a record it is printed and NOT obeyed. Rejected: refusing any
+  local value (it breaks hosts that put their default there) and letting it
+  override a record (a silent widening of a review).
+
+### Why every pi prompt carries a rule paragraph, and where enforcement applies
+
+Both modes append a fixed paragraph to every prompt: the implementer one names
+the pattern-kill ban and confines signal/TERM-trap tests to a capped container
+with a private PID namespace, against PIDs the test recorded itself; the review
+one says the run executes nothing at all. The paragraph is a tracked file beside
+the script (`implementer-prompt-rules.md`, `review-prompt-rules.md`), appended to
+every launch and to the automatic continuation, and a launch whose file is
+missing is refused: a prompt that lost the rule is not the contract the wrapper
+promises, so the absence must be loud rather than silent.
+
+The prompt's ban on shell experiments in the shared devcontainer remains an
+INSTRUCTION. With the tracked guard assets unchanged, each implementer bash
+command, including a builtin `kill` or a direct signal syscall, runs in a fresh
+user and PID namespace and cannot address outer processes by PID. A same-user
+agent can edit those assets and change a later command's launch path (CTL-65),
+so this prevents accidental signals through the current guard without claiming
+tamper resistance. The `pi-shims` PATH guard still refuses ordinary `pkill`,
+`killall`, and signalling `pgrep` spellings. Review mode is
+tool-set enforcement (no tool that can execute or write), not a sandbox, and
+even it leaves `read` unconfined. The namespace also leaves filesystem writes,
+network traffic, and other Unix sockets available; only the tmux socket
+directory, `/run/docker-api`, and the identified Docker socket paths are hidden.
+
+### Why the yield rule is appended by the wrapper, not pasted by the controller
+
+A long implementer used to be told when to stop by a block that the controller
+pasted into its brief by hand, from a controller file that was not tracked with
+the tool. That is the same shape as the rule paragraph above, one step worse: a
+controller that forgot the paste (or read an older copy) launched a run with NO
+yield contract, so the run kept working into the context window instead of
+handing the rest to a successor. The 2026-11-29 observation is the cost: 538
+turns with no block, auto-compaction at 302k of 328k, and a third of the reads
+spent re-reading a compacted context.
+
+The wrapper already owned the mechanism (a tracked file, appended to every
+prompt, refused when unreadable), so the yield block became a second tracked
+text on that mechanism: `implementer-yield-block.md`, appended after the rule
+paragraph, rendered with this run's name, priming-brief path and the two
+thresholds. Three decisions follow from it:
+
+- **Rendered, not pasted.** The block names paths the wrapper knows and the
+  controller does not have to guess, so its placeholders are filled by the
+  wrapper and an unrendered one would be visible in the launched prompt. The
+  replacements are quoted (`${var//pattern/"$value"}`) because bash 5.2 expands
+  an unquoted `&` in a replacement to the matched text.
+- **Refused, not best-effort.** A missing block file or an unusable threshold
+  pair (non-positive, non-numeric, or soft above hard) refuses the launch
+  before the run name is claimed, like the rule paragraph. A prompt that states
+  a nonsensical threshold is worse than a refused launch, because the agent
+  would act on it.
+- **One copy.** A controller that still renders this run's block by hand (the
+  experiment's own chain procedure) gets no second copy, and a prompt naming a
+  DIFFERENT run is left alone so the mismatch stays visible rather than being
+  masked. The experiment keeps its arm discipline either way: a successor is a
+  NEW name in new mode, never a resumed thread, because continuing the same
+  session is the comparison arm.
+
+Review mode never carries the block: a review gets no turn cap either, and its
+wall budget (`PI_REVIEW_MAX_SECONDS`, default 7200) is only a runaway guard, not
+a bound on the work.
+
+An implementer run also gets a start check: once at about 25 tool calls (do its
+first reads match the brief's start priming, and is there a first edit or a
+stated finding), then a digest about every 50 tool calls, both on counts read
+from `<run>.live` rather than by reading the session. A run that starts wrong is
+cheapest to catch early, and counts keep the controller's own cost low; the
+session is opened only on an anomaly, and only a real stall is stopped.
+
 ### Why a run name is owned by one live wrapper
 
 Everything a run owns is keyed by its NAME: `<run>.done`, `.jsonl`, `.err`,
@@ -100,7 +374,7 @@ must read the stream to tell those apart from a finished job.
 The classification compares facts the run itself left behind, in this order: the final
 assistant `stopReason` and 402 code (`USAGE-LIMIT`, `ERROR`), the pi exit status
 (`ERROR`), the stream's settling (`INCOMPLETE`), a `length` stop
-(`CONTEXT-FULL`), any other non-`stop` reason (`INCOMPLETE`), the final message's
+(`CONTEXT-FULL`), a run ended by the context guard (`CONTEXT-BLOCKED`), any other non-`stop` reason (`INCOMPLETE`), the final message's
 text and tool calls (`TOOL-CALL-NO-TEXT`, then `EMPTY-COMPLETION`), the
 worktree's own porcelain (`UNCOMMITTED`), and the expected report file
 (`NO-REPORT`). `SUCCESS` is what survives all of them.
@@ -136,6 +410,33 @@ demand and only after someone remembers, and a caller who reads only `.done`
 gets the wrong answer. The classes are additive: the first `.done` line keeps
 its historical `EXIT=<n> OUTCOME=<word>` shape, so `job-check.sh` and every
 consumer that matches on `EXIT=0` keep working.
+
+### Why a pi implementer hears its context size from the harness
+
+A headless pi agent cannot see its context size. Reading a gauge file cost tool
+calls (about one in 25), some runs never read it, and a run briefed without the
+instruction heard nothing. An extension that appends notes to tool results
+costs no call, needs nothing in the brief and no controller watching. Its
+defaults come from `context-policy.json` (`soft_tokens`, `hard_tokens` and the
+window reserve that keeps a small model's limits below its end) and leave room
+to finish a subtask and write the priming brief. That file is also where
+`pi-impl.sh` takes the two thresholds it renders into the yield block when
+`E021_SOFT`/`E021_HARD` are unset, so one policy file describes what the agent
+is told and what the harness enforces.
+
+After the forced yield and a short grace, only the brief and a few read-only git
+commands run. That is a guard against losing work, not a security boundary. A
+run that keeps calling blocked tools is ended and classified
+`CONTEXT-BLOCKED`, because its last message can look like a finished one. The
+wrapper recognises it by the text prefix of a failed tool result, so a failing
+command whose output starts with that prefix, as the very last event, would be
+read the same way. If the last message was also cut off at the window's end, the
+run is `CONTEXT-FULL`, which names the harder limit.
+
+Threshold compaction is cancelled only once the agent has been told to yield, so
+that the brief is written from the full context. Before that pi compacts as
+usual and the compaction itself forces the yield. Overflow recovery is never
+cancelled: without it the run just dies.
 
 ### Why liveness is a file, not a poll of the process
 
@@ -234,7 +535,7 @@ not carry, so it is documented rather than built.
 Continuation is bounded and class-specific on purpose. Only `EMPTY-COMPLETION`
 is continued, because only that class is a provider/model anomaly: the session
 is intact and the same conversation can finish the work. `UNCOMMITTED`,
-`NO-REPORT`, `ERROR`, `TOOL-CALL-NO-TEXT`, `CONTEXT-FULL` and `INCOMPLETE`
+`NO-REPORT`, `ERROR`, `TOOL-CALL-NO-TEXT`, `CONTEXT-FULL`, `CONTEXT-BLOCKED` and `INCOMPLETE`
 describe real states of the worktree, the provider or the context window, and a
 blind resume would either loop or mask them. The limit is
 two attempts (measured: two store-crate stalls needed one continuation, a
@@ -410,7 +711,8 @@ compaction itself. So every path exits 0, the extract runs under a 15 s
 default / **20 s hard cap**, and a failure is made visible in two safe places
 instead: one log line, and (on `session-start`) the exact command to build the
 readback by hand. A failure is also recorded durably in
-`readback-state.json`, because the next session reads that state, not the log.
+`readback-state-<session_id>.json` (state is per session), because the next
+session reads that state, not the log.
 - **The whole session is the goal anchor's source, but the anchor is opt-in.**
 `pre-compact` runs the preset WITHOUT `--goal-prompt`: a controller session's
 anchor is its `plan.yaml`, and its goal shifts (AGENTS.md). A SPAWNED session
@@ -419,17 +721,61 @@ anchor is its `plan.yaml`, and its goal shifts (AGENTS.md). A SPAWNED session
 fallback command, so a hand-built readback keeps the same anchor. A PreCompact
 fired inside a subagent builds nothing unless a kind is named (it would renumber
 and re-mark the controller's state). `--redact-pattern` /
-`CTX_READBACK_REDACT_PATTERNS` reach the extract, but a pattern can itself be a
-secret, so the hook logs, stores and prints only a `<REGEX>` placeholder.
+`CTX_READBACK_REDACT_PATTERNS` reach the extract. A pattern can itself be a secret.
+The hook shows `<REGEX>` in every command it logs, stores or prints. When patterns are configured it also withholds
+the extract's error text from its records (nyxloom 0.13.0 prints an invalid pattern there) and rewrites the
+readback's `[redacted paragraph -- matched ...` placeholder lines to `[redacted paragraph]` (0.13.0 names the
+matching pattern there). A readback built by hand is not rewritten, so never put a literal secret into a pattern.
+- **One hook, one threshold per kind, no number compiled in.** The tracked hook
+replaced an untracked 203-line copy that told the controller "auto-compaction is
+the only limit: never stop" (it contradicts the operator's 2026-11-18 handover
+decision: auto-compaction is not a safe handover) and hard-coded a 500k ceiling.
+Since 2026-11-24 (operator) no ceiling and no `autoCompactWindow` enter the policy:
+the named thresholds are the one place the wording changes. Below 200k the controller
+persists at boundaries, from 200k (urgent from 250k) it writes the handover and launches
+`compact-resume.sh` itself, and from 300k a `PreToolUse` deny forces that after a
+5-call grace; an agent finishes or returns PARTIAL from its own threshold. The read
+order after a compaction is the READ FIRST line of the newest handover block,
+so a handover edit needs no hook edit.
 - **State, not a checkout path.** The state directory comes from a flag, then
-`CTX_STATE_DIR`, then the hook input's own `cwd/.controller-state`. No
+`CTX_STATE_DIR`, then the nearest `.controller-state` at or above the hook
+input's `cwd` (a controller that `cd`s into a worktree keeps its state). No
 repository path, transcript path or 30000/10000 budget is compiled in; the
 budgets are flags/env with those documented defaults.
-- **The numbering is crash-safe.** `readback-N.md` takes one past the highest
-number ON DISK, not one past a counter in a state file, so a state file lost to
+- **The numbering is crash-safe.** `readback-<session_id>-N.md` takes one past
+the session's highest number ON DISK, not one past a counter in a state file, so a state file lost to
 a crash cannot make a later readback overwrite an earlier one. The previous
 readback's marker is read from state and passed as `--since`, which is what
-makes two consecutive readbacks never duplicate each other.
+makes two consecutive readbacks never duplicate each other (with a tool that
+prints a marker line; nyxloom 0.13.0 prints none).
+- **What is passed is probed, not versioned.** A newer `nyxloom-harness` takes
+`--tail-prose-tokens`, `--goal-file` and `--goal-prompt`; the installed 0.13.0 lists
+none of them and refuses an unknown option with exit 2, which made every automatic
+build fail. The hook asks `extract --help` and passes each of those three only when
+its help lists that exact option NAME (whole name: a longer option that merely
+contains it does not count), over stdout and stderr; a probe that cannot run, times
+out or exits non-zero offers nothing, because the command without them works on
+both versions. A version number was rejected as the source: it records what the
+tool was, while the help text records what it does today. The probe runs only
+where a command is built or printed (`pre-compact`/`build_readback`, and
+`session-start` when it is about to print the by-hand command); `statusline`,
+`post-tool-use`, `pre-tool-use` and `stop` build nothing and start no process.
+The probe and the extract share the ONE build budget (15 s default, 20 s hard cap):
+the probe gets at most 5 s, the extract what is left, and nothing left is the
+existing timeout failure, so a hanging probe cannot buy the build a second budget.
+- **A redaction is never dropped.** `--preset`, `--budget-tokens`, `--since`,
+`--no-color` and every `--redact-pattern` are always passed, whatever the probe
+says: leaving a pattern out would produce a readback with unredacted secret text,
+while a refused pattern fails the build loudly. The alternatives -- dropping
+patterns for an old tool, or refusing to build at all -- were rejected because one
+leaks and the other loses the readback for a fixable reason. The options that were
+asked for and left out are recorded as `dropped` (option names only) in the hook
+log record and in the readback state, and the stored, printed and by-hand command
+shows what was really used. A pattern can itself be a secret. The hook shows `<REGEX>` in every command it
+logs, stores or prints. When patterns are configured it also withholds the extract's error text from its records
+(nyxloom 0.13.0 prints an invalid pattern there) and rewrites the readback's `[redacted paragraph -- matched ...`
+placeholder lines to `[redacted paragraph]` (0.13.0 names the matching pattern there). A readback built by hand is
+not rewritten, so never put a literal secret into a pattern.
 - **A subagent's own transcript is used.** Inside a subagent the hook input's
 `transcript_path` is the PARENT's transcript (measured 2026-11-14); reporting
 the parent's fill caused a false "past 200k" note that made a subagent stop

@@ -1,11 +1,12 @@
-//! cgroupfs readers: `cpu.stat`, `memory.*`, `io.stat`, `pids.current`, PSI.
+//! cgroupfs readers: freezer state, `cpu.stat`, `memory.*`, `io.stat`, `pids.current`, PSI.
 //!
 //! This is the port of `topos/sampler/src/collect.rs` (`Ids::new`, `CG_FILES`,
 //! `read_cg`/`limit_vals`/`is_bottom`) with the behaviours plan v4 requires to change.
 //! Every reader takes the parsed text and returns [`Readings`] — keyed, typed readings —
 //! or a [`KernelError`] that states why the file could not be used. Nothing here touches
-//! the filesystem: [`read_file`] is the only bridge, so the fixtures under
-//! `crates/kernel/tests/fixtures/cgroupfs/` drive the same code the probe will.
+//! the filesystem: [`read_file`] is the only bridge, so the cgroup tree under
+//! `crates/kernel/tests/fixtures/cgroupfs/` and standalone files under
+//! `crates/kernel/tests/fixtures/cgroupfs-files/` drive the same code the probe will.
 //!
 //! # Contracts (the plan's quality rule)
 //!
@@ -23,7 +24,7 @@
 //!   `/sys/dev/block/<dev>/slaves`; a failed read reused the last answer and a device never
 //!   classified counted as bottom (`collect.rs::is_bottom`). Here the caller supplies
 //!   [`DeviceTopology`], and a device whose topology is unknown makes the aggregate
-//!   [`QualityCode::UNKNOWN_TOPOLOGY`] with no values at all.
+//!   [`QualityCode::UnknownTopology`] with no values at all.
 //! - **Absent vs unsupported vs unreadable are three different codes**, and each reader
 //!   states which one an absence means: a missing `memory.swap.current` is `absent` (a
 //!   controller's file, optional), a missing `cpu.pressure` is `unsupported` (a kernel
@@ -31,10 +32,11 @@
 //!   a guess.
 //! - **A limit file's `max` is a state, never a number.** `memory.max == "max"` means
 //!   "no limit", which is not `-1`, not `0` and not `u64::MAX`: it is
-//!   [`QualityCode::UNSUPPORTED`] (the kernel expresses absence of a limit in words) with
+//!   [`QualityCode::Unsupported`] (the kernel expresses absence of a limit in words) with
 //!   the text kept for a human.
 
 use core::fmt;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::fs::{Fs, FsError};
@@ -61,8 +63,8 @@ impl Absence {
     #[must_use]
     pub const fn quality(self) -> QualityCode {
         match self {
-            Absence::Controller => QualityCode::ABSENT,
-            Absence::Feature => QualityCode::UNSUPPORTED,
+            Absence::Controller => QualityCode::Absent,
+            Absence::Feature => QualityCode::Unsupported,
         }
     }
 }
@@ -93,10 +95,10 @@ impl KernelError {
     pub fn quality(&self) -> QualityCode {
         match self {
             KernelError::Absent(code) => *code,
-            KernelError::Read(error) => error.quality(QualityCode::ABSENT),
-            KernelError::Parse { .. } => QualityCode::UNREADABLE,
-            KernelError::UnknownTopology => QualityCode::UNKNOWN_TOPOLOGY,
-            KernelError::NotAValue => QualityCode::UNSUPPORTED,
+            KernelError::Read(error) => error.quality(QualityCode::Absent),
+            KernelError::Parse { .. } => QualityCode::Unreadable,
+            KernelError::UnknownTopology => QualityCode::UnknownTopology,
+            KernelError::NotAValue => QualityCode::Unsupported,
         }
     }
 
@@ -272,7 +274,7 @@ pub fn parse_cpu_stat(text: &[u8], bounds: Bounds) -> Result<Readings, KernelErr
         saw_entry = true;
         match parse_u64(value) {
             Ok(raw) => readings.measured(metric, Value::U64(raw)),
-            Err(_) => readings.missing(metric, QualityCode::UNREADABLE),
+            Err(_) => readings.missing(metric, QualityCode::Unreadable),
         }
     }
     if !saw_entry {
@@ -286,8 +288,8 @@ pub fn parse_cpu_stat(text: &[u8], bounds: Bounds) -> Result<Readings, KernelErr
 
 // ---------------------------------------------------------------- memory.current and friends
 
-/// Parse a single-number file (`memory.current`, `pids.current`, `memory.swap.current`,
-/// `memory.zswap.current`): one unsigned number, nothing else.
+/// Parse a single-number file (`cgroup.freeze`, `memory.current`, `pids.current`,
+/// `memory.swap.current`, `memory.zswap.current`): one unsigned number, nothing else.
 ///
 /// # Errors
 ///
@@ -333,7 +335,7 @@ pub fn parse_memory_stat(text: &[u8], bounds: Bounds) -> Result<Readings, Kernel
         let metric = format!("mem.stat.{name}");
         match parse_u64(value) {
             Ok(raw) => readings.measured(metric, Value::U64(raw)),
-            Err(_) => readings.missing(metric, QualityCode::UNREADABLE),
+            Err(_) => readings.missing(metric, QualityCode::Unreadable),
         }
     }
     if readings.is_empty() {
@@ -382,7 +384,46 @@ pub fn parse_memory_events(
         let metric = format!("{prefix}{name}");
         match parse_u64(value) {
             Ok(raw) => readings.measured(metric, Value::U64(raw)),
-            Err(_) => readings.missing(metric, QualityCode::UNREADABLE),
+            Err(_) => readings.missing(metric, QualityCode::Unreadable),
+        }
+    }
+    Ok(readings)
+}
+
+/// Parse `cgroup.events` into its `cgevents.*` readings.
+///
+/// This uses the same keyed event parser as `memory.events`; an unparseable value is
+/// unreadable only for the metric named by that line. Every `cgroup.events` value is a
+/// boolean, so a number above 1 is unreadable too, never a measured state. A repeated key
+/// is unreadable because it does not identify one state. This stricter rule is local to
+/// this parser; `parse_memory_events` keeps its existing first-entry lookup behavior.
+///
+/// `cgevents.frozen` is the effective state, which a frozen ancestor also sets.
+/// `cgroup.freeze` is the cgroup's own setting. The two can differ.
+///
+/// # Errors
+///
+/// `KernelError::Parse` for a line that is not `key value`, or for a file with no entry.
+pub fn parse_cgroup_events(text: &[u8], bounds: Bounds) -> Result<Readings, KernelError> {
+    let parsed = parse_memory_events("cgevents.", "cgroup.events", text, bounds)?;
+    if parsed.is_empty() {
+        return Err(KernelError::Parse {
+            file: "cgroup.events",
+            line: None,
+        });
+    }
+    let mut readings = Readings::new();
+    let mut seen = BTreeSet::new();
+    for entry in parsed.entries {
+        if !seen.insert(entry.metric.clone()) {
+            readings
+                .entries
+                .retain(|existing| existing.metric != entry.metric);
+            readings.missing(entry.metric, QualityCode::Unreadable);
+        } else if entry.reading.u64().is_some_and(|raw| raw > 1) {
+            readings.missing(entry.metric, QualityCode::Unreadable);
+        } else {
+            readings.entries.push(entry);
         }
     }
     Ok(readings)
@@ -576,14 +617,14 @@ pub fn parse_io_stat(
     }
     for (slot, metric) in IO_SLOTS.iter().enumerate() {
         if bad {
-            readings.missing(*metric, QualityCode::UNREADABLE);
+            readings.missing(*metric, QualityCode::Unreadable);
         } else {
             readings.measured(*metric, Value::U64(totals[slot]));
         }
     }
     if have_cost && bad_cost {
         for metric in ["io.cost.usage", "io.cost.wait", "io.cost.indelay"] {
-            readings.missing(metric, QualityCode::UNREADABLE);
+            readings.missing(metric, QualityCode::Unreadable);
         }
     } else if have_cost {
         for (index, metric) in ["io.cost.usage", "io.cost.wait", "io.cost.indelay"]
@@ -596,12 +637,12 @@ pub fn parse_io_stat(
         // iocost exists only on devices where it is enabled; that is a feature absence,
         // and the sampler said so with NA_FEATURE.
         for metric in ["io.cost.usage", "io.cost.wait", "io.cost.indelay"] {
-            readings.missing(metric, QualityCode::UNSUPPORTED);
+            readings.missing(metric, QualityCode::Unsupported);
         }
     }
     match vrate {
         Some(rate) => readings.measured("io.cost.vrate", Value::F64(rate)),
-        None => readings.missing("io.cost.vrate", QualityCode::UNSUPPORTED),
+        None => readings.missing("io.cost.vrate", QualityCode::Unsupported),
     }
     Ok(readings)
 }
@@ -614,7 +655,7 @@ pub fn parse_io_stat(
 /// period), `pids.max` and `io.max` all express "no limit" as `max`. The sampler encoded
 /// it as `-1.0`; that is a sentinel a consumer must remember to special-case and is
 /// indistinguishable from a real negative reading, so here it is
-/// [`QualityCode::UNSUPPORTED`] with the text kept in [`Limit::raw`].
+/// [`QualityCode::Unsupported`] with the text kept in [`Limit::raw`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Limit {
     /// The file the limit came from (`memory.max`, `cpu.max`, …).
@@ -632,7 +673,7 @@ impl Limit {
     #[must_use]
     pub fn reading(&self) -> Reading {
         match (self.value, self.quality) {
-            (Some(raw), code) if code == QualityCode::OK => Reading::measured(Value::U64(raw)),
+            (Some(raw), QualityCode::Ok) => Reading::measured(Value::U64(raw)),
             (_, code) => Reading::missing(code).unwrap_or(Reading::from_raw(Value::U64(0), code)),
         }
     }
@@ -650,7 +691,7 @@ pub fn parse_limit(file: &'static str, text: &[u8]) -> Result<Limit, KernelError
             file,
             value: None,
             raw,
-            quality: QualityCode::UNSUPPORTED,
+            quality: QualityCode::Unsupported,
         });
     }
     match parse_u64(&raw) {
@@ -658,7 +699,7 @@ pub fn parse_limit(file: &'static str, text: &[u8]) -> Result<Limit, KernelError
             file,
             value: Some(value),
             raw,
-            quality: QualityCode::OK,
+            quality: QualityCode::Ok,
         }),
         Err(error) => {
             let _ = error;
@@ -790,12 +831,12 @@ pub fn parse_pressure(
             if is_counter {
                 match parse_u64(value) {
                     Ok(raw) => readings.measured(metric, Value::U64(raw)),
-                    Err(_) => readings.missing(metric, QualityCode::UNREADABLE),
+                    Err(_) => readings.missing(metric, QualityCode::Unreadable),
                 }
             } else {
                 match parse_f64(value) {
                     Ok(ratio) => readings.measured(metric, Value::F64(ratio)),
-                    Err(_) => readings.missing(metric, QualityCode::UNREADABLE),
+                    Err(_) => readings.missing(metric, QualityCode::Unreadable),
                 }
             }
         }
@@ -810,7 +851,7 @@ pub fn parse_pressure(
         for suffix in ["avg10", "avg60", "avg300", "total"] {
             readings.missing(
                 format!("psi.{}.full.{suffix}", resource.name()),
-                QualityCode::UNSUPPORTED,
+                QualityCode::Unsupported,
             );
         }
     }
@@ -857,7 +898,9 @@ pub fn read_file_error(error: FsError, absent: Absence) -> KernelError {
 }
 
 /// The cgroup files one pass reads, with their absence semantics.
-pub const CGROUP_FILES: [(&str, Absence); 11] = [
+pub const CGROUP_FILES: [(&str, Absence); 13] = [
+    ("cgroup.events", Absence::Feature),
+    ("cgroup.freeze", Absence::Feature),
     ("cpu.stat", Absence::Controller),
     ("cpu.max", Absence::Controller),
     ("cpu.weight", Absence::Controller),
@@ -934,13 +977,26 @@ fn parse_cgroup_file(
     topology: &dyn TopologySource,
 ) -> Result<Readings, KernelError> {
     match file {
+        "cgroup.events" => parse_cgroup_events(bytes, bounds),
+        "cgroup.freeze" => {
+            let reading = parse_single_u64("cgroup.freeze", bytes)?;
+            if !matches!(reading.u64(), Some(0 | 1)) {
+                return Err(KernelError::Parse {
+                    file: "cgroup.freeze",
+                    line: None,
+                });
+            }
+            let mut readings = Readings::new();
+            readings.push("cgroup.freeze", reading);
+            Ok(readings)
+        }
         "cpu.stat" => parse_cpu_stat(bytes, bounds),
         "cpu.max" => {
             let limit = parse_cpu_max(bytes)?;
             let mut readings = Readings::new();
             match limit.quota_usec {
                 Some(quota) => readings.measured("limit.cpu.max.quota", Value::U64(quota)),
-                None => readings.missing("limit.cpu.max.quota", QualityCode::UNSUPPORTED),
+                None => readings.missing("limit.cpu.max.quota", QualityCode::Unsupported),
             }
             readings.measured("limit.cpu.max.period", Value::U64(limit.period_usec));
             Ok(readings)

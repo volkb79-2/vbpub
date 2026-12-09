@@ -4,8 +4,631 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+### Fixed
+- B526: when a mutation run exceeds `max_mutants`, the progress `end` record's `candidate_total` is now the measured candidate inventory (with `candidate_total_exact`, false when it is only a lower bound) instead of `max_mutants + 1`. The count is also bounded: it runs only with a progress stream, gets at most a tenth of the remaining lane time and at most 60 seconds (a limit checked between files, and inside a file by adapters that check the deadline, so a step already running can pass it), and a failure of the count leaves the outcome alone; the time it spends comes out of the lane's budget. The verdict is unchanged: `candidate_count` stays the `max_mutants + 1` refusal sentinel.
+- B649: when the lane deadline ends in an R2 step after a passing R0 and before a mutation payload exists, the run renders `BUDGET_EXCEEDED`/`LANE_TIMEOUT` as before, and `assay verify` now accepts that verdict instead of rejecting the runner's own artifact. Beside a non-passing R0 only the identical pair is accepted; B652 records the cleanup case that stays refused. An older `assay verify` still refuses the shape.
+- B646: an ingested mutation lane whose report file exists but is empty, is `{}` or otherwise does not match the declared format's signature still renders `ERROR`/`FORMAT_MISMATCH` — the outcome and the reason code are unchanged — but `assay verify` now accepts that verdict instead of rejecting the runner's own artifact. Beside a non-passing R0 the verifier still rejects it, as it does for every post-baseline-only terminal.
+- B644 (tests only; no `assay/src` change): the real pytest child's environment and its timeout handling are each built by a helper with its own assertions, the child's `PYTHONPATH` is the plugin directory only, and the mutation import walk is tested with a `package=` keyword that names another package.
+- B186: a mutation-state record whose diagnostic-only `resources` value is malformed is now a rejected record, not a fatal error: a resume counts it in `rejected_total` and re-executes the candidate. A record that contradicts the identity it is filed under still fails the lane.
+- B555: an ingested mutation lane whose command exits 0 but writes no report at all now reads as `ERROR`/`UNREADABLE_ARTIFACT` instead of a payload-free `NO_MEASUREMENT`/`EMPTY_COVERAGE` that `assay verify` rejects. This changes the outcome consumers see for a missing report; it is still never a pass.
+- B571: judge temporary directories carry a locked owner marker, and the start of a run or plan removes marked, unlocked directories directly under the temporary root that are older than their recorded lane budget. Directories without a marker, including earlier leftovers, are left in place.
+- B597: a candidate stopped by the armed no-progress wall stop is dispatched after the other pending candidates on the next resume, so a repeated stall no longer keeps later candidates from running. The run still ends at the stop and saves no candidate record.
+- B637/B638: the lane cut-off and no-progress wall-stop messages no longer promise a retry on resume. They state that the cut-off attempt saves no record, that a candidate with no saved record runs again, and that a record saved by an earlier attempt is kept under the usual resume rules. Resume behaviour is unchanged; B638 records the decision to write no record, not even a `budget_exceeded` one, for a cut-off attempt (the lane result still lists a cut-off first attempt as `budget_exceeded`).
+- B625/B626/B627/B628/B629/B630/B636 (tests and test comments only; no `assay/src` change): the judge digest is shown to consume the infrastructure digests; the accepted set of linked SPEC destinations and the full provenance strength order are pinned; the stored-hint real-path test writes the prior record with the production writer and asserts the lookup counts; the real pytest child drops every `PYTEST_*` name, disables plugin autoload and reports a readable timeout; the mutation import walk reports only assay's module and covers `__import__` and relative `import_module`.
+- B634/B635/B581/B592/B640 (gate shell and gate tests only; no `assay/src` change): `cgroup-parent.sh` reports a probe capture file it cannot remove, with its path and the captured inspect stderr, instead of an ownership failure; `release-gate.sh` reads the controller values NUL-separated, so a newline in one value no longer shifts the others, and signals the remote client or heartbeat only while bash still lists it as a running job; a teardown helper in the self-qualification container test also accepts a process that exits while it is being read.
+- B631/B632/B633 (gate tests only; no `assay/src` change): the lane coverage check now also collects `*_test.py` files, counts only pytest's positional arguments as run (and refuses `--ignore`, `--deselect`, other unknown options and shell operators on the pytest line), also fails on lane scripts or pytest configuration it cannot read reliably (here-documents, shell blocks, `PYTEST_ADDOPTS`, other invocation forms, `addopts`, collection hooks), and requires every exclusion to carry a reason kind from a closed set; the 15 not-yet-evaluated files are tracked by B639.
+- B576/B601/B608 (test- and tooling-only; no `assay/src` change): the import-contract walk of `mutation_store` now also reports `from assay import mutation` and `import_module("assay.mutation")`, each with a negative fixture; a new `gate/tests/test_gate_lane_coverage.py` fails when a `gate/tests` file is in neither the `tooling-tests` lane nor its exclusion table (with a per-file reason), and the lane now also runs `test_cgroup_parent.py`, `test_changed_tests_lane.py` and the new file; and `tools/cgroup-parent.sh` returns 3 when `rm -f -- "$stderr_file"` fails, so a failed capture-file removal no longer passes for an absent query container: there is no unmounted retry and the probe identity stays for the EXIT trap.
+- The changelog fold preflight test (`gate/tests/test_changes_fold_preflight.py`) now copies every `wheel_pyprojects` file a copied project config declares (resolved against that config's directory, as cmru does), so cmru's dependency preflight sees the repository's declared wheel pyprojects instead of reporting them missing (test-only).
+
 ### Added
-- candidate_locus (B561 WP1), not wired yet; contract decided 2026-11-18: the key functions and `Locus.from_record` never raise for untrusted data (source bytes, str/int arguments, JSON records), `LocusIndex(...)` raises `ValueError`/`TypeError` for malformed identities as a documented precondition, hostile Python objects are out of scope except the payload sort key and the exact-dict check; token-based decorator starts and AST-boundary comment semantics are covered
+- B525: a native Python R2 lane whose argv names test FILES explicitly now warns before any mutant runs when a test file of the judged commit -- `test_*.py` or `*_test.py` anywhere under the lane's project directory -- statically imports a mutated target while the argv neither selects it nor declares it with a per-file `--ignore`. The warning (count, each `test file -> target`, the remedy) goes to the diagnostics stream, the run's outcomes and exit codes are unchanged, and the same text is appended to a non-`PASS` R2 claim's `detail` after any detail it already had, under the existing 2048-byte bound. `judge.mutation.strict_test_selection = true` (opt-in, absent means false) refuses the same omission as `ERROR`/`BAD_LANE_CONFIG` before discovery; the loader refuses that key where the check cannot run (not `judge.language = "python"`, argv that does not invoke pytest, a pytest option assay cannot read, ingested R2) and accepts it on a readable pytest argv with no positional test file; an appended argument that makes the options unreadable refuses a strict lane at run time. No verdict schema, reason code or new field: the declared `--ignore` is already on `argv_declared`. Limits, documented in `docs/CONSUMERS.md`: indirect and relative imports, shell- or script-wrapped argv, other languages, ingested lanes, directory-only and `-k`/`-m` selections, a passing verdict (stream only) and merged shard results.
+- B573: `run-gate changed-tests --base <ref>` runs the test files the branch added or changed. `tools/changed-tests-select.sh` selects them from git (`<base>...HEAD`, `test_*.py` under `tests/`, `gate/tests/` or `analysis/tests/` outside `tests/fixtures/`, deletions and renamed-from paths excluded) and the lane runs exactly those in `tester-unified`. A new test file was in no `tooling-tests` selection, so no short pre-merge lane ran it; the release-sized `tester-unified` and host qualification lanes, which run whole suites (`assay.toml` runs `pytest tests gate/tests`), already ran it: `tests/core/test_mutation_carry_forward.py` passed every `tooling-tests` run and failed 8 tests on its first host qualification. The lane selects by FILE ONLY, so a change to a conftest, helper, fixture or source file selects nothing, and an empty selection passes having run nothing. It fails closed on any git error rather than reporting an empty selection, and it is diagnostic pre-merge evidence, not a qualification or release receipt.
+
+### Fixed
+- B600/B602/B603 (consumer-visible effect): the resume component-digest sidecar now carries a checksum binding its components to the judge it is named for (schema `assay-judge-components/3`), and only the current `.diagnostics/judge-components/<judge>.json` path is read. A sidecar written by assay 12.4.1 is no longer used, so the first resume that rejects such records after upgrade reports the component digests as unavailable; record acceptance never depends on the sidecar.
+- B611/B620/B615 (test-only; no runtime change): the campaign-deadline scope test now asserts both directions and goes red on either wrong carry (deleting the `expiry_scope` argument, or copying it unconditionally), so it no longer passes by the constructor default; the infrastructure-identity test runs `_infrastructure_identity_digests` and feeds its digest to `judge_sha256` for the absent-from-`env_effective` refusal, which names the fact and never its value; SPEC reference validation reads a linked label without its Markdown destination, so `SPEC [ID](SPEC.md#anchor)`, `[SPEC ID](SPEC.md)` and `SPEC [ID][ref]` validate while `SPEC [IDx](...)` and `[SPEC IDx](...)` still fail.
+- B574: a chained carry no longer aborts when the stored record's provenance `match` is `hint`. Both the survivor path and the kill path keep the weaker of the stored and the current match, and ranked them through a three-value tuple that omitted `hint`, so a valid stored record raised an uncaught `ValueError` and ended the run. One module constant `_PROVENANCE_MATCH_ORDER` (`exact-id`, `locus`, `window`, `hint`) now ranks both sites; `hint` is only a stored value, because a current lookup still reports three kinds. Nothing writes `hint` today; P-assay-13 will.
+- B578 (extraction gap only; `Status: OPEN`): `first_failing_test` names the first test the plugin reported as failed in `setup`, `call` OR `teardown`, not only a failed `call` phase. A fail-fast (`-x`) candidate stops on the first failed report of any phase, but the plugin writes `call` as `test` and the other two phases as `phase`, and the reader selected only `test` records -- so a suite failing in a fixture's setup or teardown exited 1 with `first_failing_test: null`. With no `test` record at all (the first test failed in setup) the reader now ignores a foreign producer's stamped pid when the session owner is stamped. A name from `setup` or `teardown` shows which test failed first, not that the mutant caused it: the classification rule for an unattributed non-zero exit (B578 Wanted 2/3) is still open and belongs to P-17.
+- B617: linked-directory contents and resolved infrastructure values now contribute to native-R2 judge identity by default. Every lane declaring `link_paths` or a hashed infrastructure fact gets a one-time cache miss and re-executes stored candidates; a release already does this through `tool_version`. Infrastructure facts can opt out per fact with `{ source = "required-env:NAME", identity = false, reason = "..." }` (a required, non-empty one-line reason). Run-Gate's R2 lane passes `GIT_CEILING_DIRECTORIES` through `env_passthrough` alongside the host scratch path, so that value is hashed; shard workers need the same effective value or cross-host merge refuses. Linked content can change during the digest scan, yielding a digest of a state that never existed, possibly a prior state, and allowing a stored kill or survivor to be reused.
+- B621-B624 (test-only; no runtime change; `assay/src` unchanged): the B578 real-behaviour test now bounds its pytest child with `timeout=120`, turns `TimeoutExpired` into a failure message carrying the child's output, drops `PYTEST_ADDOPTS`/`PYTEST_PLUGINS`/`PYTEST_DEBUG`/`PYTEST_CURRENT_TEST` from the child environment and pins its config discovery with `-c pytest.ini --rootdir`; a relayed xdist setup failure in a stream with no `test` record is pinned to the owner-stamped relay rather than the worker record; a new test compares `_PROVENANCE_MATCH_ORDER` with `_PROVENANCE_MATCHES` (same values, no duplicate, `hint` last), going red on a vocabulary-only addition; and a stored `hint` kill reaches `Hint.match == "hint"` through the real matcher and the real record loader, with no stub of either, going red on a current-match-only ranking.
+- fix(assay): disclose unwatched R3 canary halves and binding budgets (69942c7c0)
+- fix(assay): print a usable carried-survivor rejudge command with the lane and explicit state directory (9e90d160b)
+- fix(assay): identify per-attempt canary budget expiry when it is the nearer deadline (4ee6a6c0c)
+
+### Testing
+- test(assay): pin and document the existing native-R2 tail-retry admission (B583/B595; no behaviour change, gate evidence pending)
+- test(assay): accept canary progress after mutation end (8ab930f08; gate evidence pending)
+- test(assay): preflight two consecutive CMRU changelog folds against docs tests (B596)
+
+### Documentation
+- docs(assay): lower the cargo-mutants lane template floor to 25 s (B560; multiplier 10 unchanged, consumers change their own lane argv, the timed hostobs rerun stays owed)
+
+<!-- cmru: release history -->
+
+## [12.4.1] - 2026-11-28
+<!-- cmru: generated -->
+<!-- cmru: source-end=e94f74ebc376e9c5cb968f28381ca83b2e94f1c7 -->
+
+### Fixed
+- fix(assay): track B577 component sidecar evidence (45bff0aa6)
+- fix(assay): isolate judge diagnostics from record commits (ebd069b5f)
+- fix(assay): harden B577 passthrough diagnostics (66e3ccb6e)
+- fix(assay): diagnose B577 resume judge mismatches (754d2761a)
+- fix(assay): read Docker's absent statement from a file, with no pipeline (B599 review) (353b1fce6)
+- fix(assay): compare Docker's absent statement byte for byte (B599 round-3 review) (aa2a1ab85)
+- fix(assay): require exit 1 and the exact absent statement for the B599 probe (6104416d6)
+- fix(assay): accept Docker's real absent-object answer for the B599 probe (efa9aae16)
+- fix(assay): retain ambiguous unit probe ownership (c93755545)
+- fix(assay): count reclaimable cache in B105 admission (b427d48d9)
+
+### Documentation
+- docs(assay): file B610 coverage gate and closure (428c67614)
+- docs(assay): file B609, one shard judged one mutant two ways (acbd8bfc0)
+- docs(assay): file B577 review follow-ups (c0f4b836c)
+- docs(assay): describe isolated judge sidecars (54fc513f2)
+- docs(assay): file B608 and name the B599 capture fix commit (79dde954a)
+- docs(assay): document B577 migration and digest limits (d19934d73)
+- docs(assay): close B577 resume identity entry (928c471f4)
+- docs(assay): record the B599 round-2 closure references (60c0802b3)
+- docs(assay): record the B599 fix-forward references (964c59d6c)
+- docs(assay): file B601, tooling-tests lane runs only part of gate/tests (721e647b7)
+- docs(assay): record B599 review fix references (8f561676f)
+- docs(assay): mark B599 issue as historical context (a7910db6b)
+- docs(assay): close B599 reclaimable headroom backlog (1f2b75f51)
+- docs(assay): file B600, advisory-budget comment wording (P-assay-4f review low) (9e2ec7cb7)
+
+### Testing
+- test(assay): close B577 component sidecar coverage gap (739c3793d)
+- test(assay): pin B577 review findings red (aee37b238)
+- test(assay): cover B577 privacy and hostile diagnostics (79136e9ff)
+- test(assay): pin B577 resume identity diagnostics (0600b4c85)
+- test(assay): a failing text tool must not turn Docker's exit into definite absence (red) (9822c7ead)
+- test(assay): extra stderr bytes after Docker's absent statement must stay ambiguous (red) (a822202f4)
+- test(assay): require an exact absent answer for the B599 probe (c4dc20c85)
+- test(assay): pin the real Docker absent-object shape for the B599 probe (2ee5aa9a4)
+- test(assay): fix generated probe busctl stub (a6b9f193a)
+- test(assay): pin B599 probe cleanup and reader execution (f94090150)
+- test(assay): cover reclaimable B105 headroom admission (c0f7817d2)
+
+<!-- cmru: pending release notes begin -->
+### Fixed
+- fix(assay): include reclaimable file cache and slab in B105 RAM admission
+  (B599)
+- B610: add behavioral coverage for every B577 component-sidecar line and branch missing from the 12.4.1 self-qualification-provisional run (739c3793d).
+- B577: the `PYTHONPATH` entries Assay itself injects (run-local plugin
+  directories) are no longer part of the native-R2 judge identity, so they no
+  longer make a resume reject stored records. A consumer's own `PYTHONPATH`
+  change still changes the identity. A passthrough variable with non-UTF-8
+  bytes is accepted.
+- B577: when a resume rejects records for a judge mismatch, the `resume`
+  progress event and stderr name the differing components, never a value or a
+  value fingerprint. **Only `PATH` and `PYTHONPATH` receive per-name
+  passthrough value digests**; the other passthrough variables share one
+  digest. The digests are stored in
+  `.diagnostics/judge-components/<judge>.json` inside the state store. A store
+  without usable metadata reports the components as unavailable.
+
+### Upgrade notes
+- Records stored by an earlier Assay release are not resumed: the Assay version
+  is part of the judge identity, so they re-execute, as after every upgrade.
+- Independently of the version: on the first resume under the new identity rule,
+  old records whose judge included run-local assay-injected `PYTHONPATH`
+  entries re-execute once,
+  including when `PYTHONPATH` was absent before injection
+  and not passed through. A present non-passthrough consumer
+  `PYTHONPATH` and plans with no Assay insertion are unchanged by this rule.
+  Records made under a stale post-resolution `PYTHONPATH` snapshot also miss
+  once when the current value differs from the recorded insertions.
+<!-- cmru: pending release notes end -->
+
+## [12.4.0] - 2026-11-27
+<!-- cmru: generated -->
+<!-- cmru: source-end=92203057faa57b12f345321dc8dfa7fc2a562b87 -->
+
+### Fixed
+- fix(assay): drop the redundant advisory-warned flag (6c51ecf6b)
+- fix(assay): inspect opened event stream descriptor (36b1143d6)
+- fix(assay): disarm progress bounds for broken event streams (37980e741)
+- fix(assay): keep event reader progress cumulative (4876ff7fb)
+- fix(assay): keep event progress monotonic across resets (32575b3a3)
+- fix(assay): keep injected liveness for idle lanes (13053b72a)
+- fix(assay): stop armed candidates stalled without progress (b34868fa7)
+- fix(assay): attribute liveness records to session owner (7010cc267)
+- fix(assay): preserve release gate signal diagnostics (d3d828b3d)
+- fix(run-gate): close the RG-320 delta review findings (controller fix-forward) (5ea5145d6)
+- fix(assay): clear reaped release client before heartbeat stop (6fe093201)
+- fix(run-gate): close RG-320 P1 review findings (3b2076056)
+- fix(assay): a silent defaults import names its exit status (B579 round 3) (d2efe71a0)
+- fix(assay): the heartbeat trap names only jobs its own loop owns (B579 round 3) (ae997bd6f)
+- fix(run-gate): arm container stall watch by runner (2e84cedaf)
+- fix(assay): S2's test_start hook must join the witness liveness pin set (325bdf3ca)
+- fix(assay): name the defaults temp-file failure, and correct which check runs first (f6b8be0c0)
+- fix(assay): release-gate heartbeat trap never signals the inherited $! (B579 round 2) (fe15f0efc)
+
+### Changed
+- assay: credit pressure in no-progress stop (c751a6b19)
+- chore(assay): raise the self-qualification-provisional lane budget to 150m (29a898d57)
+- Revert "test only: restore the old order for the red proof" (9300d52ca)
+- test only: restore the old order for the red proof (a42c55662)
+- Correct B577 PYTHONPATH workaround (1b15e891b)
+- Document P4 liveness limits and cleanup (699610357)
+- Bound compacted liveness evidence (3390e291c)
+- Fix per-test CPU window timing (777e3f666)
+- Fix per-test liveness windows (7400360ff)
+- chore(assay): add mutation_runtime.py to every whole-target judge lane (d4b61b1e6)
+
+### Documentation
+- docs(assay): add --only-candidates evidence under B532 (23981d8ab)
+- docs(assay): refresh P4 review test line references (74b7cafca)
+- docs(assay): file B599, B105 headroom counts file cache as used (c7eb90044)
+- docs(assay): clarify fallback ends the mutation sweep (23ee40754)
+- docs(assay): disclose liveness wall fallback risk (5874b40c4)
+- docs(assay): record P4 follow-up backlog closure (66457dfd0)
+- docs(assay): disclose P4 liveness stop behavior (edb509410)
+- docs(assay): fix the A3 review findings that are text only (B596 facts, CHANGES entry, Rust R2 status wording, B593/B595) (87a64954c)
+- docs(assay): fix rejudge guidance and file A3 findings (2cf8f00d8)
+- docs(assay): address P-assay-14c review findings (e621058d0)
+- docs(assay): close B591 review follow-ups (25d3890c4)
+- docs(assay): file B590 and B591, P-assay-14b final-review follow-ups; fix B581 citation (78b9e4a2f)
+- docs(assay): B579's round-3 commits in its status line (9ce67a977)
+- docs(assay): the release gate's exit-code split, B581's citations and CHANGES (ea7f6e542)
+- docs(assay): A2 — the one v21 delta amendment (wall-stop result, timeout kills, P-13 decoupled) (d937b74be)
+- docs(assay): S4 language matrix generated from one code source, advisory-budget migration note (73d9b3ade)
+- docs(assay): design — effective CPU time (A1) (a8ff8fde8)
+- docs(assay): design — effective CPU time (A1) (cc0fcb0ae)
+- docs(assay): SPEC TIM-030 — CPU normalization unit is the recorded Geekbench major's reference machine (01524eb6a)
+- docs(assay): SPEC.md fix round 1 (independent review findings F1-F23) (d66a8094e)
+- docs(assay): SPEC.md chapters 5-9 (store, liveness, time semantics, CLI, consumer contract) (72480d0a6)
+- docs(assay): SPEC.md chapters 0-4 (purpose, rigor, verdict, judge identity) (26c3013ab)
+
+### Testing
+- test(assay): cover remaining R1 liveness evidence branches (b7ca0b87f)
+- test(assay): cover event reader open races (e5c176cd4)
+- test(assay): expect cumulative reader counts (fa25982ee)
+- test(assay): exercise liveness stop in parallel mutation run (f6e397d0e)
+- test(assay): cover liveness event reader resets (1647b43d9)
+- test(assay): refresh liveness reader and coverage pins (c56273ab5)
+- test(assay): read the one-time Rust baseline CHANGES entry from the whole history, so the next release does not fail the docs lane (153737031)
+- test(assay): pin liveness progress to session owner pid (b9b4c775f)
+- test(assay): pin B590 reaped client signal window (7792fba2d)
+- test(assay): pin the reverted branches the round-2 review found, and shellcheck both scripts (c92c9556c)
+- test(assay): S1's pressure test asserts the CPU evidence policy, dropping an unused local (b1a6bee88)
+- test(assay): window-host budget-kill test no longer races process START-UP (14f81bb97)
+- test(assay): S3 advisory-vs-binding budget regimes, hung rejudge/resume, B581/B582, protocol /3 (3bab655a1)
+- test(assay): S2 per-test CPU bound tests (looping, slow-but-under, unknown nodeid, xdist, overlap) (25af53625)
+- test(assay): S1 CPU-without-progress bound, monotonic CPU series, compacted trace (567fe9e22)
+
+<!-- cmru: pending release notes begin -->
+### Changed
+- `self-qualification-provisional` keeps a 150-minute assay-command budget
+  (was 60) and its campaign expiry is now 3 hours from init (was 2). A loaded
+  gate host needed 1991 s for the baseline alone and the lane ended
+  `BUDGET_EXCEEDED` before the canary finished
+  (`rgw-self-qualification-provisional-20261126T225114-v1001`). The whole
+  container invocation is bounded by its 3-hour inner command cap; Run-Gate's
+  outer budget is 210 minutes. The effective total is therefore at most 3
+  hours from container entry, including setup and finalization, while the
+  assay command itself remains capped at 150 minutes.
+- A native Python/pytest R2 lane now detects a candidate that stops making
+  progress, instead of ending it on elapsed wall time. The idle,
+  CPU-without-progress, and per-test bounds are reported as `hung` (never
+  `killed`) and both new decisions are accepted by the durable evidence path,
+  resume and `--rejudge-outcome`:
+  * **CPU without progress** -- process-tree CPU seconds since the last
+    COMPLETED plugin event (a `test` or a `phase` report; stdout/stderr growth,
+    `test_start` and `test_finish` do not reset it) exceeds `max(3x baseline wall,
+    baseline wall + 60s)`. The CPU series is monotonic: a descendant exiting
+    banks its peak instead of lowering the total, so a spinning candidate
+    cannot erase work it did. It ignores pressure state entirely -- no pause,
+    no eligibility.
+  * **Per-test CPU bound** -- while exactly one test is in flight, CPU seconds
+    since its `test_start` exceed `max(10x that nodeid's baseline
+    setup+call+teardown seconds, 60s)`. Skipped under xdist and when more than
+    one test is in flight (the process-tree bound is then the backstop), and
+    skipped for a nodeid the baseline never measured. The evidence names the
+    nodeid, the bound and the measured value.
+  * The existing pressure-adjusted idle rule is unchanged.
+  * An armed watch also has a no-progress wall stop: when no completed
+    `test`/`phase` event arrives for four times the CPU-without-progress bound,
+    the attempt ends unclassified as `BUDGET_EXCEEDED`/`LANE_TIMEOUT`. It
+    writes no candidate result or mutation bucket and is retried on resume; it
+    is neither `hung` nor `budget_exceeded`. It does not depend on candidate
+    CPU readability. Its clock uses the pressure-credit rule described under
+    Known issues below. The CPU and per-test `hung` bounds and lane deadline
+    still win when they fire first.
+  A retained resource trace is now COMPACTED past its 1024-sample cap instead of
+  being marked incomplete, so no hang verdict is disabled by trace length and
+  the stored evidence stays bounded.
+- `judge.mutation.budget_per_candidate` is **advisory** for an armed watch
+  only after that candidate's process-tree CPU is readable; if its CPU remains
+  unreadable, the budget binds at runtime. The `plan` record reports
+  plan-time eligibility only, based on liveness injection and baseline plugin
+  records. Whether a candidate's budget is advisory is decided at runtime
+  after its CPU reads. One WARN is printed the first time a candidate overruns
+  an advisory budget. `budget_per_candidate = "none"` is still refused under
+  `budget = "unbounded"`: unbounded admission is unchanged, and its
+  docstring/message now describe the advisory semantics.
+- README publishes a generated "what each runtime actually watches" matrix
+  (anchor `#mutation-runtime-matrix`), rendered from
+  `src/assay/mutation_runtime.py` and pinned byte for byte by
+  `tests/core/test_mutation_runtime_matrix.py`. It corrects a stale cell: SQL
+  never produces a `hung` result, because liveness is injected only for a
+  Python/pytest lane. `docs/CONSUMERS.md` gains the advisory-budget migration
+  note, and `docs/DESIGN-GUIDE.md` explains why the matrix is generated. The
+  `assay-capabilities/2` output is unchanged.
+
+### Fixed
+- The CPU-without-progress bound no longer loses a descendant's work when that
+  descendant exits mid-candidate (the process-tree total used to drop, which
+  could have handed a spinning candidate a "no CPU burned" verdict).
+- A resource trace longer than 1024 samples no longer disables the hang
+  verdict it supports.
+- The `[10.1.0]` entry's `--resume --rejudge crashed` is wrong: `--rejudge` takes candidate ids.
+  Use `--resume --rejudge-outcome crashed`; README, CONSUMERS and DESIGN-GUIDE are corrected. The
+  carried-survivor note no longer names the nonexistent `--rejudge-carried`; it prints
+  `assay run <lane> --resume --rejudge-outcome survived`. The README's Rust support row now says
+  that real Rust R2 qualification passed and that hostobs has a hand-run lane.
+- release-gate.sh (B579 round 2 and round 3): a failed defaults import names its own cause,
+  including a temporary file that cannot be created and an import that dies printing nothing;
+  the heartbeat trap signals only a job its own loop owns. The failure branch used to quote the
+  import's last stderr line, so an import killed with no output (a host SIGKILL or a cgroup
+  OOM-kill) left the reason empty and both consumers reported `DEFAULT_HOSTS resolved to an empty
+  path`, a path nothing supplied; it now falls back to `remote-gate.py defaults import exited
+  <status>`, and an unreachable `TMPDIR` is reported as `cannot create a temporary file for the
+  remote-gate.py defaults import`. In 12.3.0, the heartbeat trap signalled the `$!` inherited
+  from the wrapper (the `remote-gate.py` child) if interrupted before the loop's first sleep;
+  this entry fixes that by taking targets from the subshell's own job table
+  (`jobs -p`) rather than `$!`, so it can name a live sleep this loop owns or nothing at all,
+  never the pid `wait` just reaped. CONSUMERS.md no longer says a missing
+  `remote-gate.py` is judged after the settings (it is judged before them, exit 3, and the CMRU
+  binding after), and it documents why the two `mktemp` failures exit 3 and 2 respectively. New
+  pins: the heartbeat trap window and its live sleep, the reader's `-e`-free `set -uo pipefail`,
+  an unusable explicit `REMOTE_GATE_OUT`, set-but-empty explicit values, a failing
+  module-defaults import and one that prints nothing, and the missing-script ordering.
+  `release-gate.sh` is shellchecked by the suite too. The B579 changes do not alter the lane's
+  exit status, cancel path or heartbeat interval.
+- release-gate.sh (B590): 12.3.0 kept `remote_gate_pid` set while stopping the heartbeat after
+  `wait`, so a signal there could target the reaped client. The fix clears it before
+  `stop_heartbeat`; Bash may still run a trap after `wait` returns and before that assignment.
+  After the assignment, a signal still requests remote cancellation when run metadata exists,
+  because a failed client does not prove the host job ended. 12.3.0 could also lose these
+  messages when a signal arrived while `stop_heartbeat`'s stderr redirect was active; the fix
+  saves the wrapper's stderr and restores it in the handler.
+- assay's backlog frontmatter gains the `B580` line whose entry body already existed (filed
+  2026-11-25, recorded in the 12.3.0 notes): a gap fill, with no code or behaviour change.
+
+### Known issues
+- The no-progress wall stop ends the mutation run with
+  `BUDGET_EXCEEDED`/`LANE_TIMEOUT`, leaves the stopped candidate without a
+  result record, and retries that missing identity on resume. With one job,
+  if it is the first outstanding candidate, the same stop repeats on every
+  resume and candidates after it remain untried. With multiple jobs, already
+  in-flight candidates drain and persist their results before the fatal stop;
+  unstarted candidates remain for normal dispatch on resume. Ending only the
+  stopped candidate and continuing the sweep is the remaining design option
+  tracked by B597.
+- The no-progress wall stop uses the idle rule's pressure-credited clock after
+  pressure data has produced one comparable interval. A comparable interval
+  is one the resource comparator calls `clear` or `stalled`. Only `clear`
+  intervals advance `liveness_clock`: any positive delta in host or cgroup
+  CPU PSI (`some`), memory or I/O PSI (`some`/`full`), or cgroup CPU throttle
+  counters (`nr_throttled`, `throttled_usec`) makes an interval `stalled` and
+  ineligible. Missing, incomplete, reset, or mismatched snapshots are
+  `unknown` and also ineligible. Before the first comparable interval the
+  stop uses plain wall time, so pressure data that is unreadable throughout
+  the run does not disable it. Once comparability has been established, later
+  unreadable intervals remain `unknown` and pause the eligible clock; they do
+  not restore the wall fallback. Sustained pressure can therefore delay or
+  prevent the stop.
+- The wall fallback can stop a candidate starved by host load when pressure
+  data is never comparable: with readable CPU and no completed event, four
+  times the bound can pass without the candidate receiving useful CPU. This
+  ends the sweep as an unclassified lane timeout; it does not identify whether
+  the candidate stalled or the host starved it.
+- An event stream breaks after at least one record has been read if the file
+  is replaced (device/inode change), truncated, vanishes, or cannot be read;
+  its first appearance is not a break. From the detecting poll, the
+  CPU-without-progress `hung` bound, the per-test bound, and the no-progress
+  wall stop are disarmed for the rest of that candidate run, even if the file
+  returns. The candidate budget then binds through the same path used when
+  candidate CPU is unreadable. With `budget_per_candidate = "none"`, only the
+  lane deadline remains. The idle rule keeps its origin/main current-file
+  counting: a vanished file reads as zero and an empty return is not progress.
+- Detection uses device/inode and length, not content comparison. A same-inode
+  rewrite that is not shorter than the reader's offset between polls looks
+  like an append, so candidate code can forge progress; B585 tracks this limit.
+- The CPU-without-progress threshold is derived from baseline **wall** seconds
+  (`max(3 x baseline wall, baseline wall + 60s)`) and compared with
+  process-tree CPU. This is lenient for a serial suite because tree CPU grows
+  no faster than wall time. A parallel suite can consume more baseline tree
+  CPU than wall time, so a healthy candidate can be stopped as `hung`; this
+  never counts as `killed`.
+- The per-test threshold (`max(10 x that test's baseline seconds, 60s)`) is
+  also compared with process-tree CPU. Background processes, tests that fan
+  out far beyond 10x, or setup cost moving to another nodeid under randomized
+  test order can stop a healthy candidate as `hung`.
+- The P4 behavior is not yet synchronized with SPEC LIV-070/075/080 and
+  LIV-110..140. Backlog B584 tracks that documentation update.
+<!-- cmru: pending release notes end -->
+
+## [12.3.0] - 2026-11-25
+<!-- cmru: generated -->
+<!-- cmru: source-end=95aa79347c6ac6c1627287b6cdf3203719657c3d -->
+
+### Added
+- feat(assay): publish store-combine capabilities v2 (c591cc3ce)
+- feat(assay): add owner manifest store combine (f3ccc12fa)
+- feat(assay): expose prior kill hints without changing replay (58d2cb4be)
+- feat(assay): compose carry-forward across campaigns (fddaa3bfe)
+- feat(assay): record loci and schema 2 carry-over (60ca3f8ae)
+- feat(assay): add pure candidate locus keys (B561 WP1) (451f85f59)
+- feat(assay): B245 U5c: zero-mutant synthesis (absent report + exit 0 + changed_lines handoff => INCONCLUSIVE/NO_MUTANTS with report_absent; every other absent state stays fail-closed) (bc39035b4)
+- feat(assay): B245 U5b-2: changed-diff production, argv placeholder substitution at the process boundary, judgment.r2.changed_diff (806cc462a)
+- feat(assay): B245 U5b-1 lane-load validation of the {assay.changed_diff} argv placeholder (design 2.2): whole-token, once, required on cargo-mutants changed_lines, refused elsewhere (4f025e593)
+- feat(assay): B245 U5a-2 step C (part 1): workspace root read from the committed blob; end-to-end run_lane tests over the real cargo-mutants cases (51f33ee63)
+- feat(assay): B245 U5a-2 step B (source): post-run directory state reader, R2 directory ingest, workspace-root anchor, content_tier per-mutant-diff (b5951959d)
+- feat(assay): B245 U5a-2 step A: runner wiring of the cargo-mutants directory artifact (59fadbda1)
+- feat(assay): B245 U5a-2 step 4: read_verified forwards the command window to windowed readers (e175d4034)
+- feat(assay): B245 U5a-1 lane-load validation of a cargo-mutants-outcomes lane (92c212559)
+- feat(assay): B245 U4 the cargo-mutants-outcomes R0 result-report reader (5f175ae3e)
+- feat(assay): B245 U3b binding of cargo-mutants mutants to committed bytes (spans, genre, diff tier, sources); tests for U3b still to come (6946079b0)
+- feat(assay): B245 U3a cargo-mutants outcomes.json grammar, D5 status normaliser, directory-kind format registry (d12384277)
+- feat(assay): B245 U1 safeio directory-artifact reservation (reserve_directory_output, DirectoryArtifactReservation, ABSENT), B049 replaced-directory check factored into a shared module function (cbff3c571)
+- feat(assay): add Rust R1 adapter (B243) (0a7351c4c)
+- feat(rust): add offline tester image and hostobs baseline (B242) (49633252d)
+
+### Fixed
+- fix(assay): release-gate refusal sources, controller read, and cancel races (B579 round 1) (7ef807f80)
+- fix(assay): cover merge-manifest state-root refusal (48e1b3538)
+- fix(assay): make manifest refusals keyword-safe and write-free (29addc196)
+- fix(assay): keep the weaker chained carry link (c0d77bd4e)
+- fix(assay): preserve original carry-forward provenance (1d1f5d963)
+- fix(assay): simplify B556 snapshot OSError detail (ec8ebe634)
+- fix(assay): drop per-version R2 waiver window (aa13d96a8)
+- fix(assay): mark baseline phase before liveness temp dirs (ab76d8785)
+- fix(assay): campaign analysis reports a schema-2 same-judge carry_over (from == into) as an import: the writer emits one on a deadline-binding change (7a76e3bea)
+- fix(assay): a schema-2 carry_over with from == into is a current-judge replay in the campaign analysis (c7b9b2206)
+- fix(assay): classify campaign carry-over replays (5e06d2dea)
+- fix(assay): payload sort key never raises on hostile class metadata; record the no-raise contract in CHANGES (4cb393c97)
+- fix(assay): pin candidate locus no-raise data boundary (cb13b9622)
+- fix: reject non-UTF-8-encodable locus strings (8ff8e3d84)
+- fix(assay): harden candidate locus segment parsing (d958ab135)
+- fix(assay): B245 U5b review: the handoff diff is re-read after the baseline unit (size+sha256, O_NOFOLLOW; a rewritten/missing file makes R2 ERROR/UNREADABLE_ARTIFACT), diff write failures are a lane refusal, R3 beside the placeholder refused at load, rename test pins --no-renames, unreachable clause dropped, schema/config text corrected (56f2b8f38)
+- fix(assay): B245 U5a review round 2: lane-load refusals (-o spelling, --output after --, artifact inside a source root), content_tier validated, directory ceilings as module constants with oversize tests, placeholder-refusal scope documented, CHANGES/design/B555 corrected (d767df007)
+- fix(assay): B245 U5a review round 1 (partial): cargo workspace root resolved before the command (lane-level BAD_LANE_CONFIG, verifiable), manifest size/symlink/[workspace]-table rules, backward clock step is an unusable report, consume memo cleared on every path; tests pin findings 1-5 and 8 (079801bee)
+- fix(assay): B245 U5a-2 an absent cargo-mutants report fails closed as ERROR/UNREADABLE_ARTIFACT (verify rejects the payload-free NO_MEASUREMENT beside a PASS R0); decode the file-kind report first again; CHANGES, B245 status, B555 filed for the file-kind twin (6bb5c4d5e)
+- fix(assay): B245 U4 review: config refuses result_report cargo-mutants-outcomes until U5a; ASCII-only stamps, same-instant span test, memo note, import edge (c64c9bd6e)
+- fix(assay): B245 U3b review: tie mutant replacement, name and removed lines to the diff exactly; bounded span check, unmeasured phase shapes, column pins, run_cwd note (02f83096a)
+- fix(assay): B245 U3c review fixes: refuse directory-kind format at config load, harden outcomes.json grammar (2916ff807)
+- fix(assay): B245 U3a cargo-mutants grammar refuses a non-string summary as unreadable (was TypeError); pin the config remedy text, directory-kind format load split, and the U3b stub (d068ab215)
+- fix(assay): B245 U2 review findings: changed_diff is a changed_lines-mode field, report_absent pins cargo-mutants/outcomes.json, newline-strict new schema patterns, reuse docs match the code, mutation-survivor tests (d2b00ce0b)
+- fix(assay): B245 U1 review round 1: strict-UTF-8 and non-str member names refuse, non-ENOENT lstat errors refuse, arm re-checks <out> is empty; FIFO, chmod and intermediate-component tests (84d70126e)
+- fix(assay): B552 review round: assay_analysis campaign reconstructs a delegated base the same way, plan-path and diverged-base tests, stale docstrings, B105 line map (5cfb6fbf6)
+- fix(assay): a delegated request base is honoured on a merge-commit HEAD (B552, run-gate RG-272) (94809846b)
+- fix(assay tests): never inherit the host CoW area (MDT_COW_ROOT) in the suite (1e5a5b24f)
+- fix(assay-tests): make the self-lane refusal fixture runnable in the container lane, and put the file in that lane (B536) (5357e11c6)
+- fix(assay): bound the P22 source bootstrap and refuse a plain repository's unsafe topology before any git child (B226) (593f82454)
+- fix(assay): split the end record's budget_exceeded count into dispatched and never-started work (B524) (0816fc1e7)
+- fix(assay): publish the /proc state letter for leaked descendants, and accept the argv the schema never declared (B234) (27b556943)
+- fix(assay): plan answers unsupported for an ingested R2 lane instead of raising TypeError (B215) (699fbc7d2)
+- fix(assay): review fixes for the Rust R1 adapter (B243, B547) (77dea4c3b)
+- fix(assay-tests): skip unreadable unrelated proc entries (c8678cb0c)
+- fix(assay-tests): unblock R2 from ambient tags and leaked test children (866ce0999)
+- fix(assay): guard launcher cleanup by process identity (9648ffc35)
+- fix(assay): use split process cleanup for completed log client (ffa056a26)
+- fix(assay): launcher cleanup signals every background client before waiting for any (FL-03 / TP-02) (8ca145ccd)
+- fix(rust-r1): close review documentation findings (aac50e980)
+- fix(assay): include Rust parser in qualification scope (a12844fee)
+- fix(docs): complete host and key scrub in persisted evidence (176e5ad15)
+- fix(docs): complete host and key scrub in persisted evidence (35a98f69a)
+- fix(docs): scrub evidence paths and reconcile persistence inventory (6cb74ce43)
+
+### Changed
+- release-gate: resolve the remote settings from one source, refuse all at once (B579) (38598081d)
+- assay backlog: B577 evidence (relative PYTHONPATH did not restore seeded resume) and B580 (verdict lacks resume counts) (db833c14b)
+- release-gate: heartbeat the remote wait, and validate its interval (B579) (58ef72042)
+- refactor(assay): centralize mutation store combine stages (095c2e6bd)
+- style(assay): restore class spacing after store extraction (38aad6ecb)
+- refactor(assay): retarget mutation store tests (54223f93d)
+- refactor(assay): retarget mutation store consumers (34dd91982)
+- refactor(assay): group record judge facts in RecordContext (9f6140c80)
+- refactor(assay): extract mutation state store (8165c8c9a)
+- refactor(assay): re-express carry-forward on WP2 provenance (bcd9f7962)
+- assay(B571): independent-read fixes (bugfix type, TMPDIR condition, prune names, stmtpos site, close-when scope) (e15d320df)
+- assay(B571): file the judge temp-directory leak into the run-gate scratch (0dbbc07a0)
+- assay(B563): schema-1 positive control uses distinct from/into digests (review) (b45c5a123)
+- assay(B563): cover schema-1 carry-over read and reason-less provenance (self-qualification coverage gap) (28ce218ee)
+- assay(B567): v21 delta list review round 1 fixes (P-assay-09) (2a095ee89)
+- assay(B567): v21 verdict delta list (P-assay-09) (a98b20cb1)
+- assay(B563): rejection rows fail on their own defect; positive control (1600733fb)
+- assay: apply B563 review round 1 corrections (4f722514a)
+- Unify the analysis package capability seam (a7390164f)
+- assay(B562): WP0b replay pilot measurements (r = 3.81 s, 19/20 replay, Phase 2 parked) (5e8eb128e)
+- assay: pin fresh record provenance absence (e647dd67b)
+- assay: unify record provenance and make locus advisory (B563) (ff75288ad)
+- assay(replay-pilot): pass --cli-case-partial to cmru, artifacts under assay/.assay, per-pick exit lines (0cdf418ec)
+- Add versioned assay capability document (9ea09eb68)
+- assay(B556): review r1 wording: fd path resolved at report time; phase comment (71009dbc3)
+- assay(P-assay-03b): review round 1: exit 2 counts as a replayed kill; reconstruction test uses assay's own progress emitter (65db3da1b)
+- assay(P-assay-03b): WP0b replay pilot tool and registered replay-pilot lane (B562 part 1) (7f1312251)
+- assay(P-assay-07): review round 2 wording: shard slice ids from an empty state dir (3569e5f9c)
+- assay(P-assay-07): review round 1: shard-safe seeding, strict vs lenient merge, hard-link .new, judge-bound completeness (4dc60962a)
+- assay(P-assay-00): review nits: B561 close-when, B558 status, §3.3 stale-locus pointer (cfb14aed9)
+- assay(P-assay-07): store note: host stores die with the throwaway checkout; agreed transport details (c63cbdf36)
+- assay(P-assay-07): design note: R2 store of record (B562 part 3) (61459cf63)
+- assay(P-assay-02): WP2 contract note: one provenance object, advisory locus (B563) (705e356eb)
+- assay(P-assay-00): file B562-B570, amend B556/B558/B561, design note 2026-11-24 amendment (8cd2d0b47)
+- Fix carry-forward across judge identities (257b3c255)
+- Fix B556 review findings (70e9e19ee)
+- assay: add carry-forward skeleton (149bdd262)
+- Fix B556 snapshot OSError diagnostics (bcdd0d726)
+- assay: bind locus records and index candidate sites (633823fee)
+- assay: B105 exclusion lines follow the mutation.py import shift (B561 WP2) (8de421e8e)
+- assay: P4 design note: scope the strict-mode kill invariants to release claims (D2), review fixes (587ca4a38)
+- assay: P4 design note: second wording pass after the decisions (D1, D2, D6, order) (a46138b20)
+- assay: P4 design note: remove stale open-decision wording after the operator decisions (review fixes) (bb28683a0)
+- assay: fail closed for bare-CR candidate loci (6338fd253)
+- assay: list candidate_locus.py in the four judge target sets (B561 WP1) (84d813ae2)
+- Fix locus churn tool review findings (4dc35c5fc)
+- assay: P4 design: operator decisions D1-D6 recorded (2026-11-18), B561 status (4625f9cbc)
+- Add offline locus churn measurement tool (9feb5c35a)
+- assay: P4 design note: fact-check corrections and specification gaps (section 8) (707378f38)
+- assay: limit request-base diffs to judged paths (B558) (22af0e8ab)
+- assay: backlog B561 (sub-file candidate identity / stale carried kills), pointer to the P4 design note (036ec3a75)
+- assay: P4 design note: sub-file candidate identity for R2 carry-over (1f6866a7a)
+- assay: K15 docs: two historical sentences say stayed-open (review nits) (4292c2421)
+- assay: K15 closure docs: OOM wording limited to what was observed, start time, count reconciliation note, B559/B560 wording, stale K15 sentences (review findings) (7871ffb53)
+- assay: K15 closed by the real hostobs R2 run (345 mutants, 17 min); backlog B559 (timeouts outrank survivors) and B560 (timeout floor does not follow the baseline) (6d1c1ff51)
+- assay: B245 Status line: measured vs inferred wording for the memory-cancelled runs (91a6b9411)
+- assay: K15 evidence wording: measured vs inferred, mutant proven for the captured run only, cap on the unmerged branch (review) (1c2c841c4)
+- assay: K15 evidence: the runaway is a hang mutant of the hostobs client crate (captured /proc and sha256 evidence), typo (1232803bf)
+- assay: K15 evidence wording per review (single sample, undetermined cause, real timings, evidence provenance) (65ec92922)
+- assay: K15 evidence from the first hostobs assay-r2 runs (zero-mutant shake-down, three memory-cancelled attempts, the runaway client test) (52d7520aa)
+- hostobs: declare the hand-run Rust R2 lane assay-r2 (assay B245 U8b) (f67bd5470)
+- assay B556: root-cause wording (fd depth inferred for the real lane, trace pending) (373b0ee0c)
+- assay B556: root cause of the dstdns errno-12 GIT_FAILED (root-owned files from the sibling runner), proposed dstdns diff, decision point (bdf2594b2)
+- assay: backlog docs review fixes (no overclaim on descendants, honest timing, B557 names every window site) (326c7125e)
+- assay: file B556 (non-git OSError reported as GIT_FAILED) and B557 (drop the per-version R2 waiver window); record the B245 U7 real run (2c91d37df)
+- assay B245 U7: review round 2 (preflight tolerates stdout noise/No-mutants notice, wider import catch, corrected outliving-descendants risk note) (5a83e3b17)
+- assay B245 U8a: review minors (README R2 qualifier, docstring wording, rust:-prefixed native refusal test) (1cef2a07b)
+- assay: B245 U7 tighten two detector test expectations (teeth: 27 mutants killed) (8ea3b8f33)
+- assay B245 U8a: register Rust at R2 (ingested cargo-mutants lanes only) in the CLI registry (a49f93be7)
+- assay: B245 U7 review round (detector tests, --preflight, deviation evidence, per-case outcome/exit asserts, known risks) (68b15719e)
+- assay B245 U6: close review findings (D8 timeout flags, tracked-out terminal, terminal precedence, member dirs, README/methodology Rust R2 status, docs test controls) (f4ffae80c)
+- assay B245 U5c review: pin that only an absent report is synthesised; document the zero-mutant signal limits (2579289fe)
+- assay B245 U7: qualify_rust_r2_real tool and rust-r2-qualification lane (9c82c4673)
+- assay B245 U6: Rust R2 (cargo-mutants) consumer docs, lane template test, status text (00a5300e1)
+- refactor(assay): B245 U5b-2 step 1: git.run_bytes is public (was _run_bytes), exported in __all__; B105 exclusion map re-keyed (git.py pragma lines 406/407, 1413/1414) (7e7f48b83)
+- chore(assay): list mutation_parsers/cargo_mutants_outcomes.py in the four assay.toml source target lists (the B105 report check refused the missing tracked source) (bdcf06bf1)
+- assay: bump verdict fixtures and version tests to schema v20 (B245 U2) (a31fec2b0)
+- assay: verdict schema v20 source (B245 U2 WIP): cargo-mutants operator namespace, judgment.r2.report_absent and changed_diff, verifier rules (92c87e78e)
+- assay backlog B553 fix round 1 (follow-up 2): the observation is a tail loss (16edb4515)
+- assay backlog B553 fix round 1 (follow-up): no claim the log "proves" the cause (319cc6aed)
+- assay backlog B551/B552/B553 fix round 1: separate verified from inferred (c8492cc52)
+- assay backlog: file B551..B553 (receipt unreachable from a throwaway remote checkout, delegated base discarded on a merge HEAD, inner die text deleted with the scratch dir) (d8a0d32ae)
+- Revert "fix(assay): publish the /proc state letter for leaked descendants, and accept the argv the schema never declared (B234)" (8c5b5b3cd)
+- assay docs: a Rust assay lane has two honest routes, and hostobs proved the one without an image change (29e821d3d)
+- assay+hostobs docs: the adopted lane's evidence, B523/B550, B549, plane M1 (2edad6422)
+- assay: declare the Cowtree source on rust-r1-qualification's PYTHONPATH; pin it in the run-gate-project estate guard; file RG-282 (lane-declaration gate-coverage gap, cross-ref cmru KI-174) (ef2bad75c)
+- assay: add adapters/rust.py to the assay-r2 lane targets (integration with assay-r2-lane; its scope-equality test failed on the merged tree) (43f34284c)
+- skills: refresh agent skills, drop fleetd-cli (fleetd ships its own), add skills-sync.sh with tests and mutants (squash of pi-skills-refresh-20261115 at b7354f626, rebuilt on current main because the branch carried an untrailered merge commit; content equals the reviewed three-dot diff) (6eeceb398)
+- assay: review fixes for the native assay-r2 lane (1a4af12e6)
+- assay: pin native lane declaration inventory (edd5bd99c)
+- assay: record controller dry-run preflight limitation (ed678c9f3)
+- assay: add native T3 R2 lane for self-qualification (cd3b25572)
+- assay: rename the Rust LCOV test into its component folder, run the layout rule in tooling-tests (host R1 finding on the merged R-1 branch) (19b5e90f7)
+- Persist cited controller evidence slice (e89045795)
+- Persist controller program notes and inventory (9b911ba25)
+- backlog: correct filing9 review facts (5f877bd88)
+- backlog: fix filing9 review and file follow-ups (cd933d7ba)
+- Place audit backlog entries outside upstream append points (ea6b8f682)
+- Reconcile pytest audit backlogs with fresh main (c33b66a87)
+- fix proc hygiene teardown under monkeypatch (647d579b2)
+- backlog: file R2 restart and cockpit follow-ups (6e972a588)
+- Correct assay syscall fake dispatch after image gate (0c11e39bd)
+- Scope pytest 9.2 filesystem syscall fakes (0d9de342f)
+
+### Documentation
+- docs(assay): the release gate's combined refusal and heartbeat windows (B579 round 1) (8801bc5c3)
+- docs(assay): the release gate's environment and heartbeat, B579 fixed (d0a893048)
+- docs(assay): file B579, release-gate.sh needs a host, hosts file and output dir nothing supplies (12.3.0 release) (e5c862ffa)
+- docs(assay): file B578, rc!=0 with no failing test named counts as killed (backfill pilot evidence) (8c7cb02da)
+- docs(assay): file B577, a resume that rejects every record names no judge component (rollback report) (2ec9bf276)
+- docs(assay): document capabilities v2 and owner manifests (38cf4fc9a)
+- docs: file B576 (P-assay-11 review Lows), cmru KI-206 (release-gate needs gh auth, local or release-only) and KI-207 (KI-141 stale comments) (7088403e0)
+- docs(assay): P-assay-12 design note, controller decisions D1-D5 accepted (5efe71383)
+- docs(assay): P-assay-12 design note, one store-combine (B565, B544) (a46b16645)
+- docs(assay): fit the B566 section to its line budget (ee3c9cf78)
+- docs(assay): record the mutation store boundary (82a8bbddd)
+- docs(assay): file B572-B575 (judge provenance, tooling-tests gap, hint order, WP3a notes) (89cd6c904)
+- docs(assay): restore the resumed-provenance rule (89bca1508)
+- docs(assay): define the WP3a carry-forward contract (26bd0d7da)
+- docs: pin B558 symlink-leaf narrowing (900609e3f)
+- docs(assay): B558 review fixes (third call site, rename and symlink behaviour stated) (1dce8ead4)
+- docs(assay): file B558 (request-base diff covers the whole repository; > 64 MiB refuses old bases) (e0e15f220)
+- docs(assay): B245 U2 v19 to v20 migration notes, CHANGES entry, current-version mentions, backlog status (60776301f)
+- docs(assay): B245 design section 8 item break, test list entries for the empty-out precondition (3dd2ca610)
+- docs(assay): B245 design reserve/arm step 6 (non-empty <out> refusal) specified in section 1, section 8 wording corrections, report host-state caveat (430975741)
+- docs(assay): B245 U1 changelog entry and backlog status (aee2ca9ca)
+- docs(assay): B245 design section 7 items 13-18 (who raises, bytes cache, order, superseded numbers, sequencing, U0 size and stop gate) (3cbd37617)
+- docs(assay): B245 design revised after independent review (binding section 7: four-state consume, aggregate bounds, relative --output measurement, changed_diff biconditional, scratch_root and bytes diff, U2 gate prerequisites, terminals, U5 split); B552 pre-release-gate note (0aa3d316e)
+- docs(assay): B245 code-level design (D2 directory-artifact reservation, D7 argv placeholder, work packages U0-U8) from an independent Opus read; Q1-Q4 decided (1537863ae)
+- docs(assay): R-3a design row states D3 and D6 as decided, D2 and D7 as open (59333a3d6)
+- docs(assay): R-3a second review round: empty-diff exit measured, zero-mutant verdict payload and snapshot-only scope stated, Build-phase baseline shape, stale design and backlog text synced, README and script nits (d5350a978)
+- docs(assay): R-3a revision after independent review: re-measured empty/zero/mismatch outputs, test-workspace default, empty mutants.out rotation, real git diff; D1-D8 rewritten against safeio and the argv model; operator decisions D3 and D6 (v20) recorded; design section D synced; E402 fix in the CoW fixture test (8f947087d)
+- docs(assay): R-3a cargo-mutants spikes measured on tester-unified-rust (B244): span units, in-diff granularity, zero-mutant and baseline-failure artifacts, --test-workspace false kills, reservation and schema decisions D1-D8 (54f2cf4ba)
+- docs(assay): renumber this branch's own new backlog item B551 to B554 (b28c340dd)
+- docs(assay): correct B551's reproduction path in its measured output (e5214851e)
+- docs(assay): block B234 on verdict schema v20, and file the cmdline schema hole as B551 (d4de8b5d6)
+- docs(assay): reconcile the product definition with the Go toolchain the standard image actually carries (B185) (dc5f6d2f5)
+- docs(fleetd): document campaign workflow and MVP-C backlog (ffd55cd4c)
+- docs(assay): reconcile B195 initial probe with reruns (0b147c912)
+- docs(backlog): resolve index collision without merge (9882b7290)
+- docs: file 2026-11-12 backlog findings (5f46ef553)
+- docs(assay): close B242 with Rust R-1 evidence (0dbdcfa96)
+- docs: persist release designs and cited evidence (e1d5fb29c)
+
+### Testing
+- test(assay): read CHANGES [Unreleased] plus the newest release, never older ones (P-assay-14c) (08e27ea7f)
+- test(assay): P-assay-12 hints test compares judgement, not host-measured run evidence (9e04a892d)
+- test(assay): P-assay-12 r2 R2-1: merge-state over strict-shard pinned with a differing shard bucket (1e482429f)
+- test(assay): pin manifest refusals and keyword-only records (13bf99968)
+- test(assay): cover chained carry-forward hint provenance (224407ef4)
+- test(assay): close P-assay-12 lane and review gaps (21fdc3339)
+- test(assay): keep manifest CLI campaigns host-independent (543b42623)
+- test(assay): cover store combine and merge manifest oracles (a94eee7d6)
+- test(assay): point the untrusted-JSON sweep pin at mutation_store (P-assay-11 review r1) (ce5525112)
+- test(assay): pin mutation store boundaries and targets (a58b9a42b)
+- test(assay): match the plural native-R2 refusal (76eb7a68d)
+- test(assay): make R0 and shard fixtures layout-safe (8437f9b54)
+- test(assay): pin carry-forward lane and shard terminals (ef0ed9ca8)
+- test(assay): align carry-forward cases with the contract (641d9852d)
+- test(assay): close carry-forward branch coverage (d90c107a8)
+- test(assay): pin the WP3 carry-forward record contracts (2b61e3f60)
+- test(assay): pin WP3 carry-forward provenance and composition (ea73c6f99)
+- test(assay): B245 U5b-2: drop an unused import (0857e12e3)
+- test(assay): B245 U5a-2 runner end-to-end tests: crashed-f4, subdir, refusals, absent report, consume-once, timeout, _directory_report_error and _cargo_workspace_root branches (0b679696f)
+- test(assay): B245 U5a-2 step A: drop unused imports (pyflakes gate) (6ea8cfd03)
+- test(assay): B245 U3 the sql-kill-signal config test names its file-kind format explicitly (sorted(registry)[0] became the directory-kind cargo-mutants-outcomes); found by the host self-qualification lane, which runs the whole tests/ tree (02f42f521)
+- test(assay): B245 U3b binding tests (real cases, hand-built refusals, 100% line+branch); changes, backlog, dataclass contract, layout table (b01425838)
+- test(assay): B245 U3 prerequisite, the U0 cargo-mutants real fixtures (assay/tests/fixtures/rust/cargo-mutants, byte-identical to main@5361dc4f8) brought into the U3 stack (7951c654d)
+- test(assay): B245 U2 pyflakes: the v20 field tests wrap a shared document builder in their own fixture instead of importing a fixture (678f37d2b)
+- test(assay): B245 U2 dataclass contract and trust-boundary base list gain ChangedDiff and JudgmentR2.report_absent (e8aaa588c)
+- test(assay): B245 U2 tests for report_absent, changed_diff, the cargo-mutants namespace and the crashed ingested mutant (R8), both directions at schema, model and raw layers (074592800)
+- test(assay): B245 U0 revision after independent review: capture v2 (real exit codes recorded before any pipe, controls for the empty and gitignored in-tree output, independent directory/package naming matrix, real git diffs, script reproduces the fixtures), inputs and scripts in the repo, report and design section 8 corrected (9b1ccbfe6)
+- test(assay): B245 U0, real cargo-mutants 27.1.0 fixtures (14 cases, two labelled synthetic), measurements report, scripts and run output; design section 8 records the consequences (workspace-root diff anchor, qualified function names, in-tree <out> precondition, non-ASCII member names) (cf3587858)
+- test(assay): the B105 coverage-exclusion map follows git.py's moved pragma lines (B552) (3bf208f87)
+- test(assay): cover the B226 pre-check's marker-lstat deferral branch (the final-head R1 UNCOVERED_LINES) (204ed6147)
+- test(assay): probe whether this git blocks on a FIFO before asserting the B226 deadline half (539796dba)
+- test(assay-tests): fix the skipped fixture-root message and state that [main-checkout] stays host-run (3eaa5a4b4)
+- test(assay): pin the linked-worktree half of B226 end to end, and state its unbounded limit (b4285c00d)
+- test(assay): pin the release-tag control the ambient-tag fix introduced (B540) (d2b8d2596)
+- test(assay): execute the normalize_coverage_text Protocol stub (host preflight UNCOVERED_LINES at base.py:374) (ca985cf24)
+- test(run-gate): close KSM R2 survivor debt (79811de07)
+- test(assay): reap liveness helper children before exit (8b8175743)
+- test(assay): assert direct Git and liveness child cleanup (fd566bf11)
+- test(assay): keep completed log follower alive deterministically (bde15f695)
+- test(assay): pin completed log follower cleanup (1701c7330)
+- test(assay): fix launcher diagnostic capture syntax (7616fe82d)
+- test(assay): provide observer socket for cancellation fixture (14aea37c5)
+- test(assay): retain launcher diagnostics on handshake failure (a43a7e3b6)
+- test(assay): keep launcher workspace facts deterministic (7789b4a64)
+- test(assay): share fake workspace mount fixture (ca4d03e7e)
+- test(assay): fake workspace mount in cancellation regression (1f1808902)
+- test(assay): include trace when cancellation setup fails (c899f9fb0)
+- test(assay): drain launcher trace during cancellation handshake (598d1e0b2)
+- test(assay): make cancellation-order oracle fail immediately (1fdfe31de)
+- test(assay): bind Rust lane stub and R2 note (244292ed2)
+- test(assay): retain real LCOV branch data (8235b8394)
+- test(assay): preserve malformed Rust LCOV records (87f7edbec)
+
+<!-- cmru: pending release notes begin -->
+### Added
+- Added `assay capabilities --json`, now a closed `assay-capabilities/2` document with runtime-derived command flags, the complete store-policy map, and `combine_policies` in fixed precedence order (B565/B544; RG-297 consumer follow-up). It needs the analysis package: without it `assay capabilities` refuses with exit 2, and `assay analyze` now refuses with exit 2 instead of a traceback.
+- B565: native-R2 store reuse now has one `combine` stage owner and the five named policies `same-judge`, `strict-shard`, `owner-manifest`, `import-unverified`, and `carry-forward`; existing flags retain their order and events, while prior kills are exposed as hints for P-assay-13.
+- B544: `assay run --merge-manifest FILE` accepts a bounded, duplicate-key-refusing `assay-merge-manifest/1`, proves exactly one owner for every planned candidate, materializes each owner before own-store resume, and reports ignored records and target replacement.
+- B561 WP3a: repeatable `--carry-forward DIR` carries prior survivors with canonical schema-2 provenance, requeues every prior kill for a fresh full run, composes with shards/merges/selections, and reports the survivor loop.
+- candidate_locus (B561 WP1), now wired by WP3a; contract decided 2026-11-18: the key functions and `Locus.from_record` never raise for untrusted data (source bytes, str/int arguments, JSON records), `LocusIndex(...)` raises `ValueError`/`TypeError` for malformed identities as a documented precondition, hostile Python objects are out of scope except the payload sort key and the exact-dict check; token-based decorator starts and AST-boundary comment semantics are covered
 - B245 U8b first hostobs runs (2026-11-18, v1001, hand-run lane `assay-r2`): base `7835ec25a` ended R0 PASS, R2 INCONCLUSIVE/NO_MUTANTS (exit 5, run-gate FAIL by the fail-closed exit map) because every changed line under the source roots is a doc comment or a `#[cfg(test)]` function, so the lane, the diff handoff, zero-mutant synthesis, verify and the expected-commit check work end to end on the real workspace; base `0dd7230b1` lists 345 mutants (about 2.4 h at `--jobs 1`) but three attempts were cancelled on memory before any mutant verdict existed: a captured run showed the growing process is a cargo-mutants mutant run of the hostobs client crate (`client.rs` differs from git) whose test `transport_failures_are_classified` grows about 0.2 GB/s (inferred to outrun the 120 s test timeout; the unmutated test passes); the lane then ran for real on head `87d2d6e39` (container capped `--memory 2500m`, cb's transport-call guard merged, base `0dd7230b1`): `345 mutants tested in 17m: 21 missed, 271 caught, 47 unviable, 6 timeouts`, assay exit 4, R0 PASS, R2 BUDGET_EXCEEDED/LANE_TIMEOUT (the timeouts outrank the survivors, B559; the 6 timeouts cost 12 of the 17 minutes at the 120 s floor, B560), the container was not OOM-killed. K15 is closed by this evidence for the ingested Rust R2 path (see `docs/RUST-B245-U0-MEASUREMENTS.md`).
 - B245 U8b: hostobs declares the hand-run Rust R2 lane `assay-r2` (`hostobs/assay.toml`, the D8 cargo-mutants flag set, `changed_lines` with `base_source = "request"`, `cargo-mutants-outcomes` for `judge.mutation` and `result_report`) and a matching Run-Gate command lane that forwards `--base` through `{base}`; the first hand runs are recorded above and K15 is closed by the real run.
 - B245 U7 real run (2026-11-18, v1001, `tester-unified-rust:rs-20261118`, bound to `5a83e3b17`): `rust-r2-qualification` PASSED, all 12 cases met their expected verdict and exit code against real offline cargo-mutants 27, and the `--preflight` listing matched every expected mutant count; the measurements are in `docs/RUST-B245-U0-MEASUREMENTS.md`. Backlog B556 (a non-git `OSError` is reported as `GIT_FAILED` without call or path; from the CIU-215 probe) and B557 (drop assay's per-version R2 waiver window, operator decision 2026-11-18) are filed.
@@ -21,10 +644,35 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - B245 U5b (D7: the changed-lines diff and the `{assay.changed_diff}` placeholder). A cargo-mutants `changed_lines` lane whose argv holds the placeholder (config requires it exactly once, whole-token) now receives a real diff: before the baseline unit the runner clears the existing `BASE_IS_HEAD` guard, runs `git diff --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ --no-renames --relative=<cargo workspace root> <base> <head> -- <source roots>` inside the snapshot (the anchor is the workspace root U5a resolved, `--relative` is omitted at the git top, the pathspecs are the lane's source roots as repository-top-relative paths, and there is no runtime "diff touches a source path" check), and writes the raw bytes (an empty diff included) to `<scratch root>/changed-diff/in-diff.patch`, outside every snapshot, in a 0700 directory with a 0600 file created `O_EXCL|O_NOFOLLOW`, fsynced; it is deleted with the scratch root. The path replaces the placeholder only at the process boundary (`runner.materialize_argv`, used by `execute_plan`); a plan that holds the placeholder with no handoff, more than once, or in a CLI-appended token is `ERROR`/`BAD_LANE_CONFIG` and the literal never reaches a process. `argv_declared`, `argv_effective` and the `command_started` event keep the placeholder; `judgment.r2.changed_diff` records `base_rev`, `head_rev`, `relative_to` (the workspace root relative to the git top, `.` at the top), the SHA-256 and the byte count of the written patch. `CommandPlan` gains `changed_diff: ChangedDiffHandoff | None` (only the baseline plan carries it). A base equal to head is the existing `NO_MEASUREMENT`/`BASE_IS_HEAD` lane refusal before any diff exists. An absent report after an empty diff is still `ERROR`/`UNREADABLE_ARTIFACT` until U5c. U5b review hardening: after the baseline unit the runner re-reads the handoff file (`O_NOFOLLOW`, at most size+1 bytes) and compares size and SHA-256; a command that rewrote, truncated, replaced or deleted it makes R2 `ERROR`/`UNREADABLE_ARTIFACT` (so `judgment.r2.changed_diff` never attests bytes the tool did not read); a failure to write the diff (ENOSPC, EACCES) is the same lane-level refusal instead of a raw OSError; a cargo-mutants lane that holds the placeholder and declares R3 is refused at config load; `materialize_argv` drops a clause no run could reach.
 
 ### Changed
+- B566: moved persisted mutation state and record validation into internal
+  `assay.mutation_store`, grouped shared judge facts in `RecordContext`, and kept behavior and `assay.mutation.__all__` unchanged.
 - B245 U8a: Rust is now registered at R2 in the CLI registry (`assay.cli._built_in_registry` entry `rust` = `{"R1", "R2"}`), for INGESTED `cargo-mutants-outcomes` lanes only, mirroring `javascript`/Stryker (B046). `assay run` therefore accepts a hostobs-style Rust R2 lane directly (until now it was refused and callers had to use `runner.run_lane` in-process). A native Rust R2 lane (no `judge.mutation.format`) is still refused at lane load (`BAD_LANE_CONFIG`, no `rust` mutation operator exists) and `RustAdapter.generate_mutation_sites` stays unconditionally `UNSUPPORTED`; Rust R3 stays unregistered. `assay lanes --json` reports `rigor_reachable = ["R1", "R2"]` for `rust`.
 - MAJOR release: verdict schema v20 is a hard cut from v19 (B245, unit U2). `assay verify` accepts only v20, no compatibility shim; `--reuse-from` refuses a v19 verdict as an unsupported schema version (only v12-v15 start cold). `assay lanes --json` advertises the capability `verdict-v20` in place of `verdict-v19`. The ingested operator namespace gains `cargo-mutants` beside `stryker` (the schema's `mutation_operator` pattern and `assay.vocabulary.INGESTED_OPERATOR_NAMESPACES` change together). An ingested `judgment.r2` gains the optional `report_absent` (the tool wrote no report because it ran zero mutants; legal only with `INCONCLUSIVE`/`NO_MUTANTS`, zero totals, the `cargo-mutants` producer with report schema `outcomes.json` and the literal `producer_tool.version` `unobserved`) and `changed_diff` (`{base_rev, head_rev, relative_to, sha256, bytes}`, the changed-lines diff handed to cargo-mutants through the argv placeholder `{assay.changed_diff}`; required exactly when that placeholder is in `argv_declared`, the producer is `cargo-mutants` and the R2 `mode` is `changed_lines`, forbidden otherwise and under `native`). See the v19-to-v20 migration notes in `docs/CONSUMERS.md`.
 
 ### Fixed
+- B579: `tools/release-gate.sh` no longer needs three hand-set values to reach
+  a remote host. It resolves the remote-gate host table and output directory
+  from `REMOTE_GATE_HOSTS`/`REMOTE_GATE_OUT`, then from the controller's own
+  read-only configuration (`CONTROLLER_REMOTE_HOSTS_FILE`/`CONTROLLER_HOSTS_FILE`,
+  `CONTROLLER_REMOTE_OUT`/`$CONTROLLER_HOME/remote-gates`), then from
+  `remote-gate.py`'s defaults, and reports every missing or unusable setting in
+  one refusal (exit 2) before any work, each line naming the source that
+  supplied the bad value. The controller configuration is read only while
+  `REMOTE_GATE_HOSTS` or `REMOTE_GATE_OUT` is unset, so an explicit pair still
+  runs on a machine whose `controller.local.env` is broken. `ASSAY_RELEASE_GATE_HOST`
+  stays required, and an unset host or HOME is now exit 2 (was 3).
+- The same wrapper prints one progress line per `ASSAY_RELEASE_GATE_HEARTBEAT_S`
+  seconds (30-1500, default 300) while a remote release lane runs, so CMRU
+  7.5.0's per-step no-progress watchdog (1800 s by default) no longer ends a
+  lane that is merely quiet. An interval outside 30-1500 is refused in the same
+  combined message as the host settings. The lane's exit status and the
+  `INT`/`TERM` cancellation path are unchanged (B579).
+- B556 (items 1-2): a non-git `OSError` during snapshot preparation or cleanup
+  remains `ERROR`/`GIT_FAILED`; its detail is the last stage entered followed
+  by `str(exc)` plus the `/proc/self/fd` path for an integer fd (best effort, at report time).
+- B557: removed assay's per-version R2 waiver window from the provisional
+  self-qualification gate, lane configuration and public docs; any release is
+  R0/R1 plus R3 plus independent review, while R2 remains owed and runs asynchronously on the latest release.
 - A request-base changed-line lane now limits its `git diff` to the declared
   source roots and exact source files, using both their lexical and resolved
   spellings, and `--no-renames` for deterministic boundary-rename handling.
@@ -56,8 +704,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ### Known issues
 - A verdict that records a leaked descendant's `cmdline` is invalid against the packaged JSON Schema: B233 added the field to the producer, to the R0 claim detail and to `docs/CONSUMERS.md`, but never to `src/assay/schemas/verdict.schema.json`, whose descendant items are `additionalProperties: false` with only `pid`, `ppid` and `comm`. `assay verify` accepts it; a consumer validating against the shipped schema refuses it. Declaring the property changes a RELEASED version's schema bytes, which operator decision D2 (A-477's `_VERDICT_SCHEMA_SHA256` test) freezes, and the only precedent for such an edit (v16's `resource_limit_evidence`) carried an explicit operator decision and a `Schema compatibility` line. Filed as B554 and BLOCKED-ON-V20 together with B234's `/proc` state letter; both land with verdict schema v20 (B532's cut) unless the operator grants a D2 exception for v19 (B554).
-
-<!-- cmru: release history -->
+<!-- cmru: pending release notes end -->
 
 ## [12.2.0] - 2026-11-12
 <!-- cmru: generated -->
@@ -104,6 +751,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 <!-- cmru: pending release notes begin -->
 ### Added
 
+- B561 WP2: native records and `candidate` events carry advisory `locus`/`window_key`; bad metadata is dropped and counted, never blocks exact-id resume.
+  `--carry-over` writes schema-2's six metadata keys beside one canonical top-level `provenance` object; schema-1 blocks remain read-only compatibility.
+  Campaign analysis classifies fresh/imported/carried/replayed from provenance rather than judge equality.
 - B529: execution-resource settings are no longer part of the native-R2 judge identity. The loaded lane file and the `run-gate.toml` beside it are projected before the judged-tree digest: `budget`, `judge.mutation.jobs`/`jobs_max`/`max_mutants`/`shard_*`/scheduling hints, isolation materialization knobs, `[isolation.limits]`, canary `budget_per_attempt`, and Run-Gate's lane `budget`/`stall_timeout`/`memory`/`resources`/`jobs`/`workers*`/`profile`/`description` plus top-level `profile`/`footprint`/`resources`. Comment-only edits of those two files no longer invalidate either. Tests, fixtures, sources, argv, env, `budget_per_candidate`, liveness and every other file still invalidate (B088). Every new state record stores `resource_sha256`; a resumed `crashed`/`hung`/`budget_exceeded` record re-executes when it changed (`resume.resource_rejudged_total`).
 - B527: a changed judge never overwrites another judge's record. Before a write replaces `<store>/<id>.json` of a different judge, that file is hard-linked to `<store>/judges/<judge>/<id>.json` (bytes untouched), and the new `judges/` and `judges/<judge>/` entries and the link are synced to disk before the flat record is replaced; a returning judge resumes its generation and promotes it back (`resume.promoted_total`).
 - B530: `assay run --resume --carry-over STATE_DIR --carry-over-reason TEXT` reuses `killed`/`survived` records of another judge identity (flat and `judges/*` generations) with provenance: `judge_sha256` stays the executing judge and a `carry_over` block names the judge it was imported into, the source, the reason, the time and the importer version. Records filed under the wrong identity, of a refused shape or another bucket are not taken. `--merge-state STATE_DIR` copies records of the same judge from another store (permissive). `--shard K/N` runs leave a `shard.manifest` (index, count, judge, plan digest) in their store, and `--merge-shard-store STATE_DIR` (one per shard) is the STRICT whole-lane merge: an absent, empty, duplicated, foreign-judge, changed-plan, incomplete or polluted store refuses `BAD_LANE_CONFIG` before anything runs. Progress events `carry_over`, `candidates.imported_total`; `assay analyze campaign` reports `state.imported` and a `carry-over:` text line.

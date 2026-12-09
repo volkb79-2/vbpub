@@ -27,8 +27,8 @@ linking against assay itself.
   files; the lane must supply a real Rust toolchain. Stable Rust branch totals
   are reported as unavailable, and R3 remains unregistered. Rust R2 exists only
   by ingesting cargo-mutants' `outcomes.json` (format `cargo-mutants-outcomes`,
-  see [Rust R2 lanes](docs/CONSUMERS.md#rust-r2-lanes-cargo-mutants)); no
-  consumer has adopted it yet. Hostobs keeps
+  see [Rust R2 lanes](docs/CONSUMERS.md#rust-r2-lanes-cargo-mutants)); hostobs
+  has a hand-run consumer lane, but no release gate runs it. Hostobs keeps
   separate 90% line / 85% region crate floors, and has also adopted the
   `assay-r1` consumer lane (33 whole-target `src` files at a 95.0% line floor,
   declared alongside its own `selftest`) as a `kind = "command"` lane that runs
@@ -54,8 +54,8 @@ Retained design records: [load-independent verdict design](docs/ASSAY-DESIGN-OPU
 evidence. It ships in the same wheel and standalone zipapp as `assay run`
 and `assay verify`, and adds no runtime dependencies. The code lives in its own
 top-level package, `assay_analysis` (`analysis/src/assay_analysis/`), which the
-CLI loads only when you run `assay analyze`; the judge (`src/assay`) never
-imports it, and B105 scores only `src/assay`. The analysis package has its own
+CLI loads only for `assay analyze` and `assay capabilities`; B105 scores only
+`src/assay`. The analysis package has its own
 R0+R1 lane and tests (`analysis/tests/`), plus a separate native `analysis-r2`
 lane and a registered `analysis-r2-pilot` gate. The pilot targets a sample of up to 40
 mutants across candidate-bearing file/operator strata and includes every
@@ -268,8 +268,10 @@ assay exists to close that gap mechanically, not by policy:
   `judge_sha256`. The key is optional and native-R2-only: omission preserves the
   legacy whole-tree identity exactly, while an explicit empty list is a distinct
   filtered identity domain. `argv`, declared environment names and values,
-  infrastructure names, passthrough value fingerprints, cwd, links, project
-  prefix, and assay version remain identity inputs. See the
+  infrastructure value fingerprints by default (with a per-fact
+  `identity = false` opt-out and required reason), passthrough value
+  fingerprints, cwd, links and linked-directory content, project prefix, and
+  assay version remain identity inputs. See the
   [B092 design rationale](docs/DESIGN-GUIDE.md#filtered-native-r2-judge-identity-b092).
 - **Native pytest R2 can stop each candidate at its first failure.** Set
   `judge.mutation.candidate_fail_fast = true` (opt-in; python lanes whose argv
@@ -281,6 +283,19 @@ assay exists to close that gap mechanically, not by policy:
   mutant lands in the same buckets with and without the key. Remove any `-x`
   from the lane argv when adopting it (a declared `-x` disables the witness). See the
   [consumer guide](docs/CONSUMERS.md#candidate-fail-fast-candidate_fail_fast-wp1).
+- **Native R2 can warn when its explicit test-file list misses tests of the
+  mutated code.** When a native pytest lane names test FILES in its argv
+  (`tests/test_a.py`, `tests/test_b.py::test_x`), assay reads the judged commit
+  and, before the first mutant runs, names every omitted `test_*.py`/`*_test.py`
+  file whose static imports reach a mutated target. Set
+  `judge.mutation.strict_test_selection = true` to refuse instead of warn; a
+  test left out on purpose is declared with `--ignore=<file>`. A passing run
+  warns on the diagnostics stream only; a non-`PASS` R2 claim also carries the
+  text in `detail`. Indirect and relative imports, wrapped argv, filters and
+  ingested lanes are out of scope. See the
+  [consumer guide](docs/CONSUMERS.md#an-explicit-test-file-list-that-omits-tests-of-the-mutated-code-b525)
+  and the
+  [design rationale](docs/DESIGN-GUIDE.md#the-check-reads-the-commit-never-the-checkout-b525).
 - **Native R2 can selectively replay verified kill witnesses after a fresh
   baseline.** `assay plan --reuse-from` previews candidate classifications;
   `assay run --reuse-from` always re-runs R0 first, then replays eligible prior
@@ -505,7 +520,16 @@ The previous cut has its own [v12-to-v13 migration notes](docs/CONSUMERS.md#migr
 In v15, present `env_passthrough` values appear in `env_effective` as
 `"<passthrough>"`; their full SHA-256 fingerprints are in
 `env_effective_passthrough_sha256`. Fixed `env` values and infrastructure facts
-remain recorded as before. The digest is unkeyed and may be guessable for a
+remain recorded as before. Native-R2 judge identity hashes resolved
+infrastructure values by default; per-fact opt-out uses
+`{ source = "required-env:NAME", identity = false, reason = "..." }` with a
+non-empty one-line reason. Linked-directory content is also hashed: changing
+content makes resume miss, symlinks leaving a linked directory are not
+followed, and tests writing into a linked directory make the next resume miss.
+The content can also change during the digest scan: the resulting digest may
+describe a state that never existed, including a prior state, so a stored kill
+or survivor can be reused.
+The digest is unkeyed and may be guessable for a
 low-entropy value; it supports comparison, not secrecy or authentication.
 
 ## What assay is, and is not
@@ -584,14 +608,40 @@ on this module" is `mode = "whole_target"` + `require_branch = true` +
 | **Python** | ✅ | ✅ registered, both scope modes | ✅ **available** — real `coverage.py` branch arcs | ✅ registered, native; Assay owns candidate generation, execution, resumable state, survivor rejudge, one serial tail retry for current-run `crashed`, per-candidate `budget_exceeded` and `hung` results, progress and candidate-local resource-event checks | ✅ registered |
 | **JavaScript/TypeScript** | ✅ | ✅ registered, both scope modes | ✅ **available** — real Istanbul/nyc branch arcs (declare `producer = "istanbul"`; `@vitest/coverage-v8`/`c8` report ranges, not per-arm arcs, and stay `"unavailable"` without it) | ✅ registered, **ingested path only** — an external producer such as Stryker owns candidate execution/retry; Assay scores the completed report, with no Assay candidate-state resume/rejudge or per-candidate resource-event checks | ✅ **registered and locally exercised** — R3 runs import-break and uncovered-line canaries (B087); import-break requires a matching execution receipt, so lanes that lint or type-check before tests should use uncovered-line; a pre-test static failure is inconclusive. See the [receipt rationale](docs/DESIGN-GUIDE.md#r3-import-break-receipt-attribution) and [host-load verdict rules](docs/DESIGN-GUIDE.md#host-load-and-verdicts). Both dstdns canaries were qualified under Assay 9.0.0/schema v15, with retained verdicts and verifier transcripts for that release |
 | **Go** | ✅ | ✅ registered, both scope modes — needs a real `go` toolchain on the judge (`external_tools = ("go",)`); statement positions are re-derived from source, never trusted from the profile alone (A-217) | ❌ **structurally impossible** — `go-cover`'s own format has no branch concept; no engineering investment inside assay changes this without Go's own coverage instrumentation gaining one | ❌ **not implemented** — `generate_mutation_sites` is unconditionally `UNSUPPORTED`; other Go-ecosystem tools (e.g. `go-mutesting`) prove this is possible in principle, assay just hasn't built it | ❌ not registered |
-| **SQL/DDL** | ✅ | ❌ **not registered** — SQL's only rigor entry is R2 | — (moot) | ✅ registered, native; uses the same Assay candidate state, resume/rejudge, one serial tail retry for current-run `crashed`, per-candidate `budget_exceeded` and `hung` results, progress and resource-event path as Python | ❌ not registered |
-| **Rust** | ✅ | ✅ **registered at R1** (R2 only by ingesting a cargo-mutants report, see the R2 column) — changed-line LCOV judgment; the lane must run Cargo in `tester-unified-rust` or an equivalent pinned environment; if it is declared `kind = "assay"`, Run-Gate source-installs assay there and the environment must ALSO carry `pip`, which that image ships none of (B549). Declaring it `kind = "command"` and running the judge from the worktree's own `assay/src` needs no install and no `pip`, which is what hostobs does | ❌ **unavailable on stable Rust** — marker-only `BRF:0` / `BRH:0` records normalize to `branches = None`; `require_branch = true` refuses `NO_MEASUREMENT/BRANCH_UNAVAILABLE` | ✅ **by ingestion only** — format `cargo-mutants-outcomes` (`outcomes.json` plus `diff/*.diff`, cargo-mutants 27.x, run with `--test-tool nextest`; changed-lines through the `{assay.changed_diff}` argv placeholder); no assay-native mutator. Assay's side is implemented (B245 U0-U5c), but no consumer lane is adopted and the real-toolchain qualification is open, so Rust R2 remains a known issue, not a per-release waiver; see [CONSUMERS](docs/CONSUMERS.md#rust-r2-lanes-cargo-mutants) | ❌ **not registered** — the design target has one test-break/import-break canary per lane; uncovered-line remains a separate T3 probe |
+| **SQL/DDL** | ✅ | ❌ **not registered** — SQL's only rigor entry is R2 | — (moot) | ✅ registered, native; uses the same Assay candidate state, resume/rejudge, one serial tail retry for current-run `crashed`, per-candidate `budget_exceeded` results, `progress` records and resource-event path as Python. **`hung` is unreachable here, and `tests_completed` is `null`**: liveness (the idle rule, the CPU-without-progress bound and the per-test bound) is injected only for a Python/pytest lane, so the per-candidate budget always binds — see [what each runtime actually watches](#mutation-runtime-matrix) | ❌ not registered |
+| **Rust** | ✅ | ✅ **registered at R1** (R2 only by ingesting a cargo-mutants report, see the R2 column) — changed-line LCOV judgment; the lane must run Cargo in `tester-unified-rust` or an equivalent pinned environment; if it is declared `kind = "assay"`, Run-Gate source-installs assay there and the environment must ALSO carry `pip`, which that image ships none of (B549). Declaring it `kind = "command"` and running the judge from the worktree's own `assay/src` needs no install and no `pip`, which is what hostobs does | ❌ **unavailable on stable Rust** — marker-only `BRF:0` / `BRH:0` records normalize to `branches = None`; `require_branch = true` refuses `NO_MEASUREMENT/BRANCH_UNAVAILABLE` | ✅ **by ingestion only** — format `cargo-mutants-outcomes` (`outcomes.json` plus `diff/*.diff`, cargo-mutants 27.x, run with `--test-tool nextest`; changed-lines through the `{assay.changed_diff}` argv placeholder); no assay-native mutator. Assay's side is implemented (B245 U0-U5c), and the registered `rust-r2-qualification` real-toolchain lane passed 12/12 cases (B245 U7). Hostobs has a hand-run consumer lane, but no consumer release gate has adopted Rust R2, so it remains a known issue, not a per-release waiver; see [CONSUMERS](docs/CONSUMERS.md#rust-r2-lanes-cargo-mutants) | ❌ **not registered** — the design target has one test-break/import-break canary per lane; uncovered-line remains a separate T3 probe |
+
+The closed rigor ladder, per-level configuration, and language reachability are
+defined by **SPEC RIG-010**, **SPEC RIG-020** and **SPEC RIG-040**. This table is
+a consumer-oriented summary; the generated runtime matrix below remains the
+source for language-specific watch behavior, whose normative contracts are in
+**SPEC LIV-010**, **SPEC LIV-020**, **SPEC LIV-040**, **SPEC LIV-050**,
+**SPEC LIV-070**, **SPEC LIV-100**, **SPEC LIV-130**, **SPEC LIV-145** and
+**SPEC LIV-150**.
+
+<!-- assay-mutation-runtime-matrix:begin -->
+
+<a id="mutation-runtime-matrix"></a>
+
+#### What each runtime actually watches (generated, P4)
+
+| Language | R2 path | Progress signal | Idle hang | CPU-without-progress | Per-test CPU bound | Timeout classification | Resume / store / carry-over | Shard | Cancel | Not supported |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Python (pytest) | native, registered at R1/R2/R3 | pytest plugin events (`session_start`, `test_start`, per-phase `test`/`phase`, `test_finish`, `session_finish`) plus stdout/stderr file growth, only when the lane argv invokes pytest | provided: pressure-adjusted idle window over a complete resource trace | provided: process-tree CPU seconds since the last COMPLETED plugin event, bound max(3x baseline wall seconds, baseline wall seconds + 60s); a parallel suite whose baseline tree CPU exceeds wall can stop a healthy candidate as `hung` | provided: process-tree CPU max(10x that nodeid's baseline setup+call+teardown seconds, 60s); background workers, tests that fan out far beyond 10x, or random-order fixture-cost shifts can stop a healthy candidate as `hung`; skipped under xdist or with more than one test in flight | wall-budget expiry is `budget_exceeded`; any progress bound is `hung`, never `killed`. Armed watch: the wall budget is advisory (one WARN, no stop). Unarmed watch: it binds as declared | provided: candidate state records, `--resume`, `--rejudge`/`--rejudge-outcome`, `--carry-over`/`--carry-forward` and shard stores | provided: `--shard INDEX/COUNT` partitions the candidate set and `judgment.r2.shard_index/count` records it | provided: SIGTERM/SIGINT/SIGHUP stop dispatching, kill the live candidate process group and window hosts, and write an incomplete verdict | a Python lane whose argv does not invoke pytest keeps a binding per-candidate budget and has no hang detection at all |
+| JavaScript/TypeScript | ingested only (`format = "mutation-report-json"`) | none from assay: the lane's own command runs the external producer and assay only reads its finished report | not provided | not provided | not provided by assay; the external producer's own per-mutant timeout (`timeoutMS`, or `timeoutFactor` applied to the measured baseline) is the only per-test bound, and assay never sets it | the report's `Timeout` status is `budget_exceeded`, never `killed`; assay applies no bound of its own | not provided: assay keeps no candidate state for an ingested report. The `--carry-over` family is refused by name; `--resume` and `--rejudge` are accepted, take the usual state-directory lock, and read or write no candidate record | accepted but partitions nothing: there is no assay candidate inventory, and no shard index reaches the verdict | lane level only: a signal kills the lane command's process group and writes an incomplete verdict; there is no assay candidate to stop | assay-native mutation, candidate watch, resume/rejudge, per-candidate cgroup evidence |
+| SQL/DDL | native, registered at R2 only | none: liveness is injected only for a Python/pytest lane, so no plugin events and no candidate progress | not provided | not provided | not provided, and no external tool setting exists to borrow: the SQL lane's own command applies each mutant, bounded only by the per-candidate budget | wall-budget expiry is `budget_exceeded`. `hung` is unreachable: no bound can produce it, so the per-candidate budget always binds | provided: the same native candidate state, `--resume`, `--rejudge` and carry-over flags as Python | provided: the same `--shard` partition and verdict fields as Python | provided: the same dispatch-loop stop, process-group kill and incomplete verdict as Python | any progress or hang watch, so a CPU-spinning DDL candidate is ended only by its wall budget; also no R1 and no R3 |
+| Rust | ingested only (`format = "cargo-mutants-outcomes"`) | none from assay: cargo-mutants runs the campaign and assay reads its report | not provided | not provided | not provided by assay; cargo-mutants' own `--timeout` or `--timeout-multiplier` with `--minimum-test-timeout` is the per-mutant bound (the lane argv sets it), and nextest's `slow-timeout` only warns. Assay sets neither | cargo-mutants' `Timeout` outcome is `budget_exceeded`, never `killed` | not provided: cargo-mutants owns its candidates and retries and assay keeps no candidate state. The `--carry-over` family is refused by name; `--resume` and `--rejudge` are accepted, take the usual state-directory lock, and read or write no candidate record | accepted but partitions nothing: there is no assay candidate inventory | lane level only: a signal kills cargo-mutants' process group and writes an incomplete verdict; there is no assay candidate to stop | assay-native mutation, candidate watch, resume/rejudge, R3 |
+| Go | not registered: R1 only, and `generate_mutation_sites` is `UNSUPPORTED` | not applicable: assay runs no Go mutation campaign | not provided | not provided | not provided: `go test -timeout` would be the per-test timeout of a consumer's own Go mutation carrier, and assay does not set it because assay has no Go R2 to apply it to | not applicable: there is no R2 result to classify | not applicable: there is no assay R2 campaign | accepted but partitions nothing: the spec is validated, but this lane has no R2 candidate inventory and no shard reaches the verdict | not applicable to R2; an R0/R1 Go lane's command is stopped by the same signal handler that stops every lane's command | R2 in every form (native and ingested), R3, and every campaign feature in this table |
+
+Only a Python/pytest lane has a progress watch, so `hung` is the only bucket a candidate watch can produce and it is reachable on exactly one row. For an ingested Rust R2 lane, assay's candidate watch, candidate store, resume and shards do not apply: cargo-mutants owns the candidates and their retries, and `--timeout-multiplier`/`--minimum-test-timeout` (with nextest) supply every hang bound in that campaign.
+
+<!-- assay-mutation-runtime-matrix:end -->
 
 #### Cross-cutting capabilities beyond language adapters
 
 | Capability | Current support | Limit |
 |---|---|---|
-| Native R2 resource-event attribution and serial tail retry | Assay checks candidate counters and each visible ancestor's own local counters. A positive ancestor-local pids or OOM event counts conservatively for the candidate when the corresponding candidate counter is zero or unavailable throughout the stable window; `memory.events:max` remains telemetry. When a private cgroup namespace hides ancestors, Run-Gate can opt an ephemeral native R2 lane into cgprofile's read-only observer contract 2. | If required observation is unavailable before candidate execution, R2 is `NO_MEASUREMENT/CGROUP_OBSERVATION_UNAVAILABLE`. After preflight, a lost or identity-changed candidate window is recorded as unobserved telemetry and the campaign continues. Configured limit-value changes preserve the window. Each `candidate` progress event includes `resource_limit_changes` (empty when unchanged). PASS with an exited leader remains `survived`; a PASS with a signaled leader is `crashed`. An unobserved FAIL needs a current-run failed-call witness to count as `killed`, while any observed positive failure event makes a non-PASS candidate `crashed`, even with a witness. Only a completed witness replay with a positive event falls back to the full command; a replay error propagates. A new Assay build re-executes resumed campaign state because the Assay version is part of the judge identity. After the sweep, each current-invocation `crashed`, per-candidate `budget_exceeded` or `hung` result gets one serial retry while campaign time remains. A campaign-deadline mask closes the retry phase. Matching cached `crashed` records are reused on `--resume`; pass `--resume --rejudge crashed` to re-execute them explicitly. See the [retry rationale](docs/DESIGN-GUIDE.md#serial-tail-retries-for-native-r2-b179) and [consumer guidance](docs/CONSUMERS.md#retry-unresolved-native-r2-candidates-at-sweep-end-b179). R0/R1 evidence remains valid. The observer does not expose the daemon control socket. |
+| Native R2 resource-event attribution and serial tail retry | Assay checks candidate counters and each visible ancestor's own local counters. A positive ancestor-local pids or OOM event counts conservatively for the candidate when the corresponding candidate counter is zero or unavailable throughout the stable window; `memory.events:max` remains telemetry. When a private cgroup namespace hides ancestors, Run-Gate can opt an ephemeral native R2 lane into cgprofile's read-only observer contract 2. | If required observation is unavailable before candidate execution, R2 is `NO_MEASUREMENT/CGROUP_OBSERVATION_UNAVAILABLE`. After preflight, a lost or identity-changed candidate window is recorded as unobserved telemetry and the campaign continues. Configured limit-value changes preserve the window. Each `candidate` progress event includes `resource_limit_changes` (empty when unchanged). PASS with an exited leader remains `survived`; a PASS with a signaled leader is `crashed`. An unobserved FAIL needs a current-run failed-call witness to count as `killed`, while any observed positive failure event makes a non-PASS candidate `crashed`, even with a witness. Only a completed witness replay with a positive event falls back to the full command; a replay error propagates. A new Assay build re-executes resumed campaign state because the Assay version is part of the judge identity. After the sweep, each current-invocation `crashed`, per-candidate `budget_exceeded` or `hung` result gets one serial retry while campaign time remains. A campaign-deadline mask closes the retry phase. Matching cached `crashed` records are reused on `--resume`; pass `--resume --rejudge-outcome crashed` to re-execute them explicitly. See the [retry rationale](docs/DESIGN-GUIDE.md#serial-tail-retries-for-native-r2-b179) and [consumer guidance](docs/CONSUMERS.md#retry-unresolved-native-r2-candidates-at-sweep-end-b179). R0/R1 evidence remains valid. The observer does not expose the daemon control socket. |
 | Per-test liveness and process measurements | Native R2 only, when the declared command activates a supported liveness monitor. Pytest test events and `tests_completed` are command-shape-specific; otherwise candidate progress remains available but those fields can be `null`. Candidate progress carries `profile`, the candidate's cgprofile resource profile (a `NO_MEASUREMENT` with a reason code when the observer is unavailable); Assay no longer samples resources itself (assay 12). | These are execution features, not language-wide guarantees; see [resource measurement details](docs/DESIGN-GUIDE.md#per-candidate-resource-phase-and-startup-evidence-b111-ap-6), the [campaign lifecycle comparison](docs/DESIGN-GUIDE.md#native-and-ingested-r2-campaign-features) and [consumer guidance](docs/CONSUMERS.md#r2-for-javascript-by-ingesting-strykers-report-b046). |
 | Bounded native R2 pilots | B118 provides a plan-bound candidate selector and report checks. | A bounded pilot measures a selected subset; it does not qualify the full lane. |
 | Analysis-package R2 | B131 has a dedicated whole-target lane and bounded pilot path. | The analysis package is not qualified for a full R2 campaign until the full plan is completed and reviewed. |
@@ -653,6 +703,13 @@ shipped), so a caller with only the progress file can compute rate, ETA and
 last-event age without the verdict. A lane that looks hung for nine minutes
 is legible with these flags on; it is not legible with them off, which is
 the mistake to check for before concluding assay itself is silent.
+
+For R3, the same closed vocabulary includes `canary_attempt` records for the
+control and transformed halves. Both are explicitly unwatched; the configured
+`budget_per_attempt` and lane budget remain binding. The normal run summary
+discloses those bounds even when no progress file is requested. Progress
+readers must recognize the producer's vocabulary: an older reader can reject
+the entire stream when it encounters a new event.
 
 **The numeric bound stays mandatory for R0/R1 anyway, and that is a ruling
 (A-447), not an oversight.** `budget = "unbounded"` is legal — but *only*
@@ -755,8 +812,9 @@ time-aligned process-tree CPU, host/cgroup PSI, and cgroup-throttle evidence.
 Because aggregate pressure cannot be converted into this candidate's lost
 runtime, any pressure delta or unavailable/reset counter pauses the liveness
 clock; an unknown/reset observation also restarts the idle evidence window.
-Pressure is never prorated into a verdict. A configured candidate budget
-that expires before a complete clean idle window remains an incomplete
+Pressure is never prorated into a verdict. Where the progress watch is not
+armed (see the P4 migration note), a configured candidate budget that expires
+before a complete clean idle window remains an incomplete
 `budget_exceeded` result, not `killed`, `survived`, or `hung`. See the
 [design rationale](docs/DESIGN-GUIDE.md#liveness-pressure-and-resource-evidence-b107)
 and [consumer guidance](docs/CONSUMERS.md#resource-aware-hung-classification-b107).
@@ -767,8 +825,8 @@ If a busy descendant exits and lowers the live tree's CPU total, the CPU
 window restarts; the lower total is not evidence that the tree was quiet.
 On resume, cached `hung` evidence must also account for the full idle span
 without an intervening event or output increase.
-Continued CPU work reaches the configured budget instead of being mislabeled
-`hung`.
+Where the progress watch is not armed (see the P4 migration note), continued
+CPU work reaches the configured budget instead of being mislabeled `hung`.
 **B073 itself is not resolved**: this is per-test data for one runner
 (pytest) on one rigor tier (R2 candidates + the R1/R0 baseline), driven by a
 plugin assay itself materializes — not the general, per-language,
@@ -1637,19 +1695,22 @@ you're changing assay itself:
   pytest selectors after `--`. It is diagnostic only; see the
   [design rationale](docs/DESIGN-GUIDE.md#scoped-tooling-test-lanes) and
   [consumer instructions](docs/CONSUMERS.md#scoped-tooling-test-review).
+  `run-gate changed-tests --base origin/main` runs the test files the branch
+  added or changed, selected from git rather than from a hand-maintained list:
+  its limits are stated plainly in the
+  [design rationale](docs/DESIGN-GUIDE.md#the-changed-tests-lane-b573) and the
+  [consumer instructions](docs/CONSUMERS.md#changed-test-files-b573).
   `run-gate hang-test-contention` repeats the hung-Docker fixture test 20 times
   alongside a CPU burner in the same tester-unified container.
   The separately invoked `run-gate self-qualification` requires that receipt for
   its own commit and tree (run `run-gate tester-unified` first, in the same worktree and with no commit in between: any later commit, a docs-only or merge commit included, needs a fresh `tester-unified` run; exit 3 means incomplete or infrastructure evidence and must be retried), then runs full-source
-  R0-R3 qualification in `tester-unified`. During the currently authorized
-  `assay >=10.0.0, <12.3.0` waiver window, extended on 2026-11-12 (A-507) for
-  the flexible-R2 release 12.2.0, whose own R2 then runs as the T3 check on that
-  release (B535),
-  CMRU's Assay `run-tests` step also invokes
+  R0-R3 qualification in `tester-unified`. CMRU's Assay `run-tests` step also invokes
   `self-qualification-provisional`, which runs R0, R1 and R3 and records
   the R2 postponement in `.assay/mutation-postponed-assay.json`; its
   `cmru_release_gate_version_bound` field records whether the protected CMRU
   transaction version was received and matched. It never claims an R2 pass.
+  Any release is R0/R1 plus R3 and an independent review; R2 runs
+  asynchronously on the latest release. There is no per-version waiver window.
   See the [design rationale](docs/DESIGN-GUIDE.md#provisional-release-qualification-b169-b170)
   and [release runbook](docs/CONSUMERS.md#provisional-release-qualification-b169-b170).
   The gate validates the first release heading after `Unreleased` against
@@ -1660,8 +1721,18 @@ you're changing assay itself:
   `ASSAY_RELEASE_GATE_HOST` setting (`local`, `<host>`, or `<host>`). The CMRU
   release transaction, build, tag, and publish remain on the controller. A
   delegated result is accepted only when the remote run metadata matches
-  `CMRU_RELEASE_GATE_COMMIT` and its verdict is `PASS`; extending the provisional
-  R2 window requires a new operator waiver decision. See the
+  `CMRU_RELEASE_GATE_COMMIT` and its verdict is `PASS`. The wrapper resolves its
+  remote-gate host table and output directory from `REMOTE_GATE_HOSTS` /
+  `REMOTE_GATE_OUT`, then from the controller's own configuration, then from
+  `remote-gate.py`'s defaults, and refuses every unusable setting at once before
+  it launches anything: the host selector, `ASSAY_RELEASE_GATE_HEARTBEAT_S`, the
+  host table, the output directory and `HOME`, each problem naming the setting
+  that supplied the unusable value. A `local` host never reads or validates
+  them. The CMRU commit binding and a missing `remote-gate.py` stay separate
+  refusals with their own exit codes. While a remote lane runs it prints one
+  progress line per
+  `ASSAY_RELEASE_GATE_HEARTBEAT_S` seconds (30-1500, default 300), so the CMRU
+  step's no-progress watchdog does not end a lane that is merely quiet. See the
   [release host instructions](docs/CONSUMERS.md#assay-release-gate-host) and
   [design rationale](docs/DESIGN-GUIDE.md#assay-release-gate-delegation).
   The B105 run-gate lanes use the

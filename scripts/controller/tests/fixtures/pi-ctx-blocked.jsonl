@@ -1,0 +1,6 @@
+{"type":"session","id":"pi-session-ctx-blocked"}
+{"type":"agent_start"}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Running the tests next."},{"type":"toolCall","id":"call_blocked","name":"bash","arguments":{"command":"make test"}}],"usage":{"input":180,"output":40,"cacheRead":251000,"cacheWrite":0,"reasoning":0,"totalTokens":251220},"stopReason":"stop","durationMs":2000}}
+{"type":"message_end","message":{"role":"toolResult","toolCallId":"call_blocked","toolName":"bash","isError":true,"content":[{"type":"text","text":"[context] Blocked: this run must yield now; write the priming brief, then stop."}]}}
+{"type":"agent_end"}
+{"type":"agent_settled","aborted":false}

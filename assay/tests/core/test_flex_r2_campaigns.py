@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 from conftest import GitRepo
 
-from assay import _judge_projection, isolation, mutation, verdict
+from assay import _judge_projection, isolation, mutation, mutation_store, verdict
 from assay.cli import main
 from assay.resource_limits import ResourceLimitCounters
 
@@ -235,7 +235,7 @@ def test_resource_sensitive_records_re_execute_when_resources_change(
     state = tmp_path / "state"
     _code, first = _run(git_repo, state, tmp_path / "1.jsonl")
     (slow_record,) = _records(state)
-    assert slow_record["outcome_bucket"] in mutation.RESOURCE_SENSITIVE_BUCKETS
+    assert slow_record["outcome_bucket"] in mutation_store.RESOURCE_SENSITIVE_BUCKETS
     resource = _event(first, "candidates")["resource_sha256"]
     assert _records(state)[0]["resource_sha256"] == resource
 
@@ -417,11 +417,28 @@ def test_carry_over_imports_finished_records_with_provenance(
     assert _executed(second) == [], "an imported record is not re-executed"
     (record,) = _records(state)
     assert record["judge_sha256"] == judge_a, "the executing judge is never rewritten"
-    assert record["carry_over"]["from_judge_sha256"] == judge_a
+    assert set(record["carry_over"]) == {
+        "schema_version",
+        "into_judge_sha256",
+        "source",
+        "reason",
+        "imported_at",
+        "importer_version",
+    }
+    assert (
+        record["carry_over"]["schema_version"]
+        == mutation_store.CARRY_OVER_SCHEMA_VERSION_V2
+    )
     assert record["carry_over"]["into_judge_sha256"] == judge_b
     assert record["carry_over"]["reason"] == "comment-only test change"
     assert record["carry_over"]["source"] == str(state)
-    assert mutation.record_effective_judge(record) == judge_b
+    assert record["provenance"] == {
+        "kind": "imported",
+        "from_candidate_id": record["candidate_id"],
+        "from_judge_sha256": judge_a,
+        "match": "exact-id",
+        "reason": "comment-only test change",
+    }
 
     # The next attempt resumes it without asking again.
     _code, third = _run(git_repo, state, tmp_path / "3.jsonl")
@@ -450,7 +467,7 @@ def test_carry_over_copies_same_judge_records_from_another_store(
     assert (carry["imported_total"], carry["copied_total"]) == (0, 1)
     assert _executed(merged) == []
     (record,) = _records(main_store)
-    assert "carry_over" not in record
+    assert "carry_over" not in record and "provenance" not in record
 
 
 def test_carry_over_refuses_a_record_filed_under_the_wrong_identity(
@@ -507,8 +524,8 @@ def test_only_killed_and_survived_are_importable(bucket: str):
     """Each unresolved bucket separately (review M7a): adding only one of
     `crashed`/`hung`/`budget_exceeded`/`equivalent` must fail here."""
     expected = bucket in ("killed", "survived")
-    assert mutation._carry_over_importable(bucket, frozenset()) is expected
-    assert mutation._carry_over_importable(bucket, frozenset({bucket})) is False
+    assert mutation_store._carry_over_importable(bucket, frozenset()) is expected
+    assert mutation_store._carry_over_importable(bucket, frozenset({bucket})) is False
 
 
 @pytest.mark.parametrize(
@@ -694,6 +711,62 @@ def test_merge_state_copies_this_judges_records_and_ignores_others(
     assert sorted(_executed(again)) == ["killed", "killed"]
 
 
+@pytest.mark.parametrize(("judge", "bucket"), [(_BLIND, "survived"), (_STRICT_A, "killed")])
+def test_merge_state_refuses_records_after_hashed_infrastructure_changes(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    judge: str, bucket: str,
+):
+    """Before B617, equal trees and fact names let combine import stale results."""
+    lane = _LANE + '''\
+
+[lanes.unit.infrastructure]
+NETWORK = "required-env:NETWORK_FOR_JUDGE"
+'''
+    _seed(git_repo, judge, lane=lane)
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-a")
+    _code, first = _run(git_repo, source, tmp_path / "first.jsonl")
+    assert _executed(first) == [bucket]
+
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-b")
+    _code, second = _run(
+        git_repo, target, tmp_path / "second.jsonl", "--merge-state", str(source)
+    )
+    carry = _event(second, "carry_over")
+    assert carry["copied_total"] == 0
+    assert carry["refused_total"] == 1
+    assert _executed(second) == [bucket]
+
+
+@pytest.mark.parametrize(("judge", "bucket"), [("exit 0\n", "survived"), (_STRICT_A, "killed")])
+def test_merge_state_refuses_records_after_linked_content_changes(
+    git_repo: GitRepo, tmp_path: Path, judge: str, bucket: str,
+):
+    """Before B617, combine matched on the linked path name and Git tree only."""
+    lane = _LANE.replace(
+        'snapshot_selection = "repository"\n',
+        'snapshot_selection = "repository"\nlink_paths = ["linked"]\n',
+    )
+    _seed(git_repo, judge, lane=lane)
+    git_repo.write(".gitignore", "linked\n")
+    git_repo.commit_all("ignore generated linked input")
+    linked_file = git_repo.write("linked/input.txt", "version one\n")
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    _code, first = _run(git_repo, source, tmp_path / "first.jsonl")
+    assert _executed(first) == [bucket]
+
+    linked_file.write_text("version two\n", encoding="utf-8")
+    _code, second = _run(
+        git_repo, target, tmp_path / "second.jsonl", "--merge-state", str(source)
+    )
+    carry = _event(second, "carry_over")
+    assert carry["copied_total"] == 0
+    assert carry["refused_total"] == 1
+    assert _executed(second) == [bucket]
+
+
 def test_merge_state_needs_resume(git_repo: GitRepo, tmp_path: Path):
     _seed(git_repo, _BLIND)
     state = tmp_path / "state"
@@ -733,4 +806,4 @@ def test_campaign_analysis_counts_imported_records_separately(
     assert document["state"]["counted"] == 1
     text = io.StringIO()
     main([*common, "--format", "text"], stdout=text, stderr=io.StringIO())
-    assert "carry-over: 1 counted result(s) were IMPORTED" in text.getvalue()
+    assert "carry-over: 1 counted result(s) were imported" in text.getvalue()

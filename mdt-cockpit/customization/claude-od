@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# claude-od — Claude Code on an Open Design (DeepSeek) account.
+#
+# Route facts live in ~/.config/claude-od/settings.json; the API key comes only
+# from ~/.env.ai (or OPENDESIGN_ENV_FILE) and only the selected account's key is
+# exported. Sessions are NOT redirected: this launcher sets no CLAUDE_CONFIG_DIR,
+# so it shares ~/.claude with every subscription session (one central session
+# store, `--resume` works across both routes).
+#
+# Usage:  claude-od [claude args...]
+#   CLAUDE_OD_ACCOUNT=github2|volker   which Open Design account (default github2)
+#   CLAUDE_OD_SETTINGS=/path/settings.json
+set -euo pipefail
+
+settings=${CLAUDE_OD_SETTINGS:-$HOME/.config/claude-od/settings.json}
+env_file=${OPENDESIGN_ENV_FILE:-$HOME/.env.ai}
+account=${CLAUDE_OD_ACCOUNT:-github2}
+python_bin=${CLAUDE_OD_PYTHON:-python3}
+command -v "$python_bin" >/dev/null 2>&1 || {
+  printf 'claude-od: %s not found; it reads the route facts out of the settings file\n' "$python_bin" >&2
+  exit 2
+}
+
+case $account in
+  github2) key=OPENDESIGN_API_KEY_GITHUB2 ;;
+  volker) key=OPENDESIGN_API_KEY_VOLKER ;;
+  *)
+    printf 'claude-od: CLAUDE_OD_ACCOUNT must be github2 or volker, not %q\n' "$account" >&2
+    exit 2
+    ;;
+esac
+if [[ ! -r $env_file ]]; then
+  printf 'claude-od: cannot read the Open Design environment file: %s\n' "$env_file" >&2
+  exit 2
+fi
+if [[ ! -r $settings ]]; then
+  printf 'claude-od: settings file is missing or unreadable: %s\n' "$settings" >&2
+  exit 2
+fi
+
+# Read this account's key in a subshell: the caller's environment is untouched
+# and no other ~/.env.ai value (another route key, Gemini, ...) reaches claude.
+token=$(
+  set -a
+  # shellcheck disable=SC1090
+  . "$env_file" >/dev/null 2>&1 || exit 1
+  eval "printf '%s' \"\${$key-}\""
+) || {
+  printf 'claude-od: could not read %s from %s\n' "$key" "$env_file" >&2
+  exit 2
+}
+if [[ -z $token ]]; then
+  printf 'claude-od: %s is empty in %s\n' "$key" "$env_file" >&2
+  exit 2
+fi
+
+# Claude Code is an Anthropic client: it appends /v1/messages to the base itself,
+# so the base is the HOST ROOT. The /v1 form that codex, opencode and pi use
+# would request /v1/v1/messages, which the gateway answers with a 404 that
+# Claude reports as an unavailable model — refused here instead, by name.
+#
+# BOTH places that can set the base are checked, because a --settings env block
+# wins over process env: a bad value hidden in the settings file would otherwise
+# reach the gateway while the shell's value passed the check — a guard that
+# cannot fail for the input that matters.
+check_base() {
+  local where=$1 value=$2
+  case ${value%/} in
+    https://amr-link.open-design.ai) return 0 ;;
+  esac
+  printf 'claude-od: %s sets ANTHROPIC_BASE_URL to %q\n' "$where" "$value" >&2
+  printf 'claude-od: it must be https://amr-link.open-design.ai — that base takes no /v1\n' >&2
+  printf 'claude-od: (the /v1 OpenAI-compatible form is for codex, opencode and pi)\n' >&2
+  exit 2
+}
+
+if [[ -n ${ANTHROPIC_BASE_URL-} ]]; then
+  check_base 'the environment' "$ANTHROPIC_BASE_URL"
+fi
+settings_base=$("$python_bin" -I - "$settings" <<'READBASE'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        document = json.load(stream)
+except (OSError, UnicodeError, ValueError):
+    sys.exit(0)  # an unreadable file is claude's refusal to report, not ours
+value = document.get("env", {}).get("ANTHROPIC_BASE_URL") if isinstance(document, dict) else None
+if isinstance(value, str):
+    print(value)
+READBASE
+)
+if [[ -n $settings_base ]]; then
+  check_base "the settings file $settings" "$settings_base"
+fi
+
+# ANTHROPIC_API_KEY would be sent as x-api-key and shadow this bearer token;
+# CLAUDE_CODE_OAUTH_TOKEN and ANTHROPIC_PROFILE would bind the run to a claude.ai
+# sign-in instead of the route key. All three are cleared for this process only.
+# The base is set HERE as well as checked above: a settings file without an env
+# block would otherwise leave Claude on its default api.anthropic.com with the
+# Open Design token, which is a wrong route that fails as an ordinary auth or
+# model error. A settings file's env block still wins (which is why the file is
+# checked too), so both places are covered.
+exec env \
+  -u ANTHROPIC_API_KEY \
+  -u CLAUDE_CODE_OAUTH_TOKEN \
+  -u ANTHROPIC_PROFILE \
+  ANTHROPIC_BASE_URL=https://amr-link.open-design.ai \
+  ANTHROPIC_AUTH_TOKEN="$token" \
+  claude --settings "$settings" "$@"
