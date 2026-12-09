@@ -4560,7 +4560,8 @@ mod tests {
     fn conn_query_block_then_end_echoes_the_cursor_and_counts_the_block() {
         let mut rig = Rig::new(Level::Observe);
         let block = query_block(&rig);
-        rig.conn.push_query_rep(2, "{\"result\":{}}", 0, &mut rig.hub);
+        rig.conn
+            .push_query_rep(2, "{\"result\":{}}", 0, &mut rig.hub);
         assert_eq!(
             rig.conn.push_query_block(2, block, 0, &mut rig.hub),
             QueryOutcome::Queued
@@ -4591,7 +4592,8 @@ mod tests {
     fn conn_query_end_error_after_block_keeps_the_block_count() {
         let mut rig = Rig::new(Level::Observe);
         let block = query_block(&rig);
-        rig.conn.push_query_rep(3, "{\"result\":{}}", 0, &mut rig.hub);
+        rig.conn
+            .push_query_rep(3, "{\"result\":{}}", 0, &mut rig.hub);
         assert_eq!(
             rig.conn.push_query_block(3, block, 0, &mut rig.hub),
             QueryOutcome::Queued
@@ -4613,7 +4615,8 @@ mod tests {
         limits.probe.client_queue_bytes = 512;
         let mut rig = Rig::with(Level::Observe, limits);
         let block = query_block(&rig);
-        rig.conn.push_query_rep(4, "{\"result\":{}}", 0, &mut rig.hub);
+        rig.conn
+            .push_query_rep(4, "{\"result\":{}}", 0, &mut rig.hub);
         let mut queued: u32 = 0;
         let mut refused = false;
         for _ in 0..64 {
@@ -4627,7 +4630,8 @@ mod tests {
             }
         }
         assert!(refused, "the connection's query pool eventually refuses");
-        rig.conn.push_query_end(4, EndReason::Complete, None, 0, &mut rig.hub);
+        rig.conn
+            .push_query_end(4, EndReason::Complete, None, 0, &mut rig.hub);
         let out = drain_hub(&mut rig.hub, rig.conn.id(), 0);
         let raw = raw_frames(&out);
         let last = raw.last().expect("END");

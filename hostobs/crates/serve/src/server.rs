@@ -5912,7 +5912,10 @@ mod tests {
 
         let mut backend = FixedBackend::new();
         backend.status.tiers.push(tier());
-        let raw = refused_snapshot(backend, &snapshot_args(false).replace("\"hot\"", "\"cold\""));
+        let raw = refused_snapshot(
+            backend,
+            &snapshot_args(false).replace("\"hot\"", "\"cold\""),
+        );
         assert!(is_error(&raw[0].2, Code::NotFound));
 
         for (error, code) in [
@@ -5986,9 +5989,10 @@ mod tests {
         backend
             .snapshot_open
             .insert(request.clone(), Ok(view(meta.clone(), 45)));
-        backend
-            .snapshot_read
-            .insert(SnapshotViewId(45), Err(QuerySourceError::Budget(Pool::Rows)));
+        backend.snapshot_read.insert(
+            SnapshotViewId(45),
+            Err(QuerySourceError::Budget(Pool::Rows)),
+        );
         let raw = refused_snapshot(backend, &snapshot_args(false));
         assert!(is_error(&raw[0].2, Code::Budget));
         assert!(text(&raw[0].2).contains("\"pool\":\"rows\""));
@@ -6000,63 +6004,99 @@ mod tests {
             .insert(request, Ok(view(meta.clone(), 46)));
         let mut bad = snapshot_candidate(&meta);
         bad.tick.header.real_ns = 0;
-        backend
-            .snapshot_read
-            .insert(SnapshotViewId(46), Ok(bad));
+        backend.snapshot_read.insert(SnapshotViewId(46), Ok(bad));
         let raw = refused_snapshot(backend, &snapshot_args(false));
         assert!(is_error(&raw[0].2, Code::Internal));
     }
 
-    /// The `procs` source outcomes are distinct wire codes, and every one answers a single
-    /// error REP and no BLOCK: a missing row mid-scan and a lost view are both internal, while
-    /// the open seam keeps its own `procs` budget and `not_found`.
-    #[test]
-    fn procs_source_refusals_are_distinct_and_send_no_block() {
-        let source_request = ProcsRequest {
+    /// A `procs` request refused by the source: exactly one error REP and no BLOCK.
+    fn refused_procs(backend: FixedBackend, args: &str) -> Vec<(u8, u32, Vec<u8>)> {
+        let mut d = Driver {
+            server: Server::new(ServerLimits::new(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        let id = d.open(Level::Operator, 1);
+        d.ready(id);
+        d.send(id, &request(3, "procs", args));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1, "a refused page sends one REP, no BLOCK");
+        d.server.finish(id);
+        raw
+    }
+
+    fn procs_source() -> ProcsRequest {
+        ProcsRequest {
             subject_inc: 1,
             descendants: true,
             fields: vec![ProcField::Cmdline],
-        };
-        let view = ProcScanView {
-            id: ProcProjectionId(41),
+        }
+    }
+
+    fn procs_view(id: u64, rows: u32) -> ProcScanView {
+        ProcScanView {
+            id: ProcProjectionId(id),
             scan_id: ProcScanId(3),
             published_mono_ns: 0,
-            row_count: 3,
-            scanned: 3,
-            total: 3,
+            row_count: rows,
+            scanned: rows,
+            total: rows,
             complete: true,
-        };
-        let expect = |backend: FixedBackend, code: Code| {
-            let raw = procs_reply_once(backend, &proc_args(None));
-            assert_eq!(raw.len(), 1, "a refused page sends one REP, no BLOCK");
-            assert!(is_error(&raw[0].2, code));
-            raw
-        };
+        }
+    }
 
+    /// A row the source reports as missing inside a scan is an internal defect: the page is
+    /// all-or-nothing, so the client gets one error REP and no BLOCK.
+    #[test]
+    fn procs_missing_row_mid_scan_is_internal_without_a_block() {
+        let source = procs_source();
+        let view = procs_view(41, 3);
         let mut backend = FixedBackend::new();
-        backend.procs_open.insert(source_request.clone(), Ok(view.clone()));
-        backend.procs_read.insert((view.id, 0), Ok(Some(proc_row(10, 10, 1))));
-        backend.procs_read.insert((view.id, 1), Ok(None));
-        expect(backend, Code::Internal);
+        backend.procs_open.insert(source, Ok(view.clone()));
+        let first = (view.id, 0);
+        let second = (view.id, 1);
+        let row = proc_row(10, 10, 1);
+        backend.procs_read.insert(first, Ok(Some(row)));
+        backend.procs_read.insert(second, Ok(None));
+        let raw = refused_procs(backend, &proc_args(None));
+        assert!(is_error(&raw[0].2, Code::Internal));
+    }
 
+    /// A view the source no longer holds is refused from the read seam, before any row of the
+    /// page is emitted.
+    #[test]
+    fn procs_lost_view_is_internal_without_a_block() {
+        let source = procs_source();
+        let view = procs_view(42, 3);
         let mut backend = FixedBackend::new();
-        backend.procs_open.insert(source_request.clone(), Ok(view.clone()));
+        backend.procs_open.insert(source, Ok(view.clone()));
+        let first = (view.id, 0);
         backend
             .procs_read
-            .insert((view.id, 0), Err(QuerySourceError::ViewInvalid));
-        expect(backend, Code::Internal);
+            .insert(first, Err(QuerySourceError::ViewInvalid));
+        let raw = refused_procs(backend, &proc_args(None));
+        assert!(is_error(&raw[0].2, Code::Internal));
+    }
 
+    /// The open seam keeps its own `procs` budget and `not_found`: an exhausted scan budget is
+    /// a pool refusal, an unknown subject is not found.
+    #[test]
+    fn procs_open_budget_and_not_found_are_their_own_codes() {
+        let source = procs_source();
         let mut backend = FixedBackend::new();
-        backend
-            .procs_open
-            .insert(source_request.clone(), Err(QuerySourceError::Budget(Pool::Procs)));
-        let raw = expect(backend, Code::Budget);
+        let exhausted = Err(QuerySourceError::Budget(Pool::Procs));
+        backend.procs_open.insert(source.clone(), exhausted);
+        let raw = refused_procs(backend, &proc_args(None));
+        assert!(is_error(&raw[0].2, Code::Budget));
         assert!(text(&raw[0].2).contains("\"pool\":\"procs\""));
 
         let mut backend = FixedBackend::new();
-        backend
-            .procs_open
-            .insert(source_request, Err(QuerySourceError::NotFound));
-        expect(backend, Code::NotFound);
+        let missing = Err(QuerySourceError::NotFound);
+        backend.procs_open.insert(source, missing);
+        let raw = refused_procs(backend, &proc_args(None));
+        assert!(is_error(&raw[0].2, Code::NotFound));
     }
 }
