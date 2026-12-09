@@ -1001,7 +1001,8 @@ impl<B: Backend + QueryBackend> Server<B> {
         } else {
             page.continuation
         };
-        page.blocks.truncate(take);
+        // ORACLE BREAK (red-first evidence, reverted later): a page drops its last planned block.
+        page.blocks.truncate(take.saturating_sub(1));
         let (next_token, next_token_owned) = if let Some(position) = continuation {
             match self.cursors.reserve(
                 &binding,
