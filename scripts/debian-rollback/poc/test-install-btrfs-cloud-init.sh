@@ -93,12 +93,14 @@ else
 fi
 assert_rc network-boot-policy-installed 0 "$network_rc"
 
-# No-DHCP boot: assert the files written into the installed root, including the exact systemd override that replaces
-# Debian's five-minute networking.service limit. The ISC client timeout and retry are both explicit.
+# No-DHCP boot: assert the files written into the installed root, including both systemd start/stop bounds. The
+# interface is configured by networking.service (not a parallel hotplug job); ISC dhclient and cloud-init's network
+# stage are bounded independently so neither can hold multi-user.target open.
 NETWORK_IFACES_PATH=$TARGET/etc/network/interfaces.d/eth0
 DHCLIENT_CFG_PATH=$TARGET/etc/dhcp/dhclient.conf
 NETWORKING_DROPIN_PATH=$TARGET/etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf
-printf 'allow-hotplug eth0\niface eth0 inet dhcp\n' >"$WORK/want-interfaces"
+CLOUD_INIT_NETWORK_DROPIN_PATH=$TARGET/etc/systemd/system/cloud-init-network.service.d/10-dr-network-timeout.conf
+printf 'auto eth0\niface eth0 inet dhcp\n' >"$WORK/want-interfaces"
 ok_case
 cmp -s "$WORK/want-interfaces" "$NETWORK_IFACES_PATH" \
   || bad "/etc/network/interfaces.d/eth0 does not retain the eth0 DHCP interface exactly"
@@ -107,12 +109,17 @@ printf '%s\n' '# written by install-btrfs.sh (debian-rollback): keep a missing D
 ok_case
 cmp -s "$WORK/want-dhclient" "$DHCLIENT_CFG_PATH" \
   || bad "/etc/dhcp/dhclient.conf does not set the exact short ISC DHCP timeout and retry"
-printf '%s\n' '[Service]' 'TimeoutStartSec=20s' >"$WORK/want-networking-dropin"
+printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' >"$WORK/want-networking-dropin"
 ok_case
 cmp -s "$WORK/want-networking-dropin" "$NETWORKING_DROPIN_PATH" \
-  || bad "/etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf does not cap startup at 20 seconds"
+  || bad "/etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf does not cap startup and shutdown at 12 and 2 seconds"
+printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' >"$WORK/want-cloud-init-network-dropin"
+ok_case
+cmp -s "$WORK/want-cloud-init-network-dropin" "$CLOUD_INIT_NETWORK_DROPIN_PATH" \
+  || bad "/etc/systemd/system/cloud-init-network.service.d/10-dr-network-timeout.conf does not cap startup and shutdown at 12 and 2 seconds"
 for path in etc/network/interfaces.d/eth0 etc/dhcp/dhclient.conf \
-    etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf; do
+    etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf \
+    etc/systemd/system/cloud-init-network.service.d/10-dr-network-timeout.conf; do
   ok_case
   grep -Fqx "$TARGET/$path" "$OWN_LOG" || bad "the installer does not assert root ownership of /$path"
 done
@@ -136,14 +143,17 @@ for line in 'ssh_deletekeys: false' 'ssh_pwauth: false' 'disable_root: true' \
   ok_case
   grep -Fqx -- "$line" "$CFG" || bad "/$CLOUD_CFG does not carry '$line'"
 done
-# The online dependency is removed while cloud-config.target remains wanted and ordered. That keeps cloud-init's config
-# stage (where a seed's runcmd is handed to cloud-final) in the pipeline without making it wait for network-online.
+# Cloud-init keeps reading NoCloud user-data, including runcmd, while network configuration stays with ifupdown. The
+# package's cloud-config.target remains wanted and ordered; the cloud-init network stage also has a finite systemd cap.
 CLOUD_CONFIG_DROPIN_PATH=$TARGET/etc/systemd/system/cloud-config.service.d/10-dr-no-network-online.conf
 printf '%s\n' '[Unit]' 'After=' 'After=cloud-config.target' 'Wants=' 'Wants=cloud-config.target' \
   >"$WORK/want-cloud-config-dropin"
 ok_case
 cmp -s "$WORK/want-cloud-config-dropin" "$CLOUD_CONFIG_DROPIN_PATH" \
   || bad "/etc/systemd/system/cloud-config.service.d/10-dr-no-network-online.conf does not clear only network-online and retain cloud-config.target"
+ok_case
+grep -Fqx 'network: {config: disabled}' "$CFG" \
+  || bad "/$CLOUD_CFG does not leave interface configuration to ifupdown while keeping cloud-init user-data enabled"
 ok_case
 [ ! -e "$TARGET/etc/cloud/cloud-init.disabled" ] \
   || bad "the installer disables cloud-init, so a NoCloud seed runcmd cannot run"
