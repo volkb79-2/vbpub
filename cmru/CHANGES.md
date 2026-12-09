@@ -32,6 +32,28 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
      the `fix(cmru): ...` commit subject. -->
 
 <!-- cmru: pending release notes begin -->
+- feat(cmru): `versions resolve` accepts repeatable target-ID filters and a
+  per-run registry request budget; when a budget stops resolution, the command
+  exits 5 with per-target progress and preserves a resume file (KI-122).
+- fix(cmru): registry 429 diagnostics read both `ratelimit-*` and
+  `x-ratelimit-*`, prefer the `x-` spelling when both are present, and retain
+  the detected window in the error detail (KI-234).
+- fix(cmru): Docker Hub OCI manifest reads fall back to `mirror.gcr.io` after an
+  anonymous 429 or unreachable response, with one stderr warning per failure
+  reason, including a body-bearing 429 on the first bearer-authenticated read;
+  tag listings never use the incomplete mirror, and authenticated `token_env`
+  sources keep their selected registry route.
+- fix(cmru): a mirrored OCI manifest is accepted only when its `sha256` digest
+  header is valid and matches the raw response body.
+- fix(cmru): narrowed `versions resolve --target` refreshes preserve prior OCI
+  entries for unselected targets, keep the full template context, and update the
+  file-wide `resolved_at` timestamp while retaining any old entry without a new result.
+- fix(cmru): narrowed resolves that would regenerate shared constraints from only
+  some applicable PyPI targets refuse and name the omitted targets.
+- fix(cmru): registry request budgets count every redirect hop and name the
+  redirect destination when the budget refuses a follow-up request.
+- fix(cmru): 429 diagnostics record the URL that answered after redirects, so
+  a non-Hub response cannot qualify for Docker Hub mirror fallback.
 - feat(cmru): resolve each version target under its own supply-chain age window, filter
   OCI tag pages against the target template instead of accumulating every raw tag,
   and make every age-window refusal say how to proceed. A target may now declare

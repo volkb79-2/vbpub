@@ -4432,6 +4432,32 @@ effects = ["Presentation only; stops at configuration discovery (exit 2)."]
 test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--log-prefix-time-short/--log-prefix-time-short]"]
 
 [[cases]]
+id = "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--request-budget/--request-budget"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:0dfc035878f5297380590fc8bd54fbe6e6dfe6e119fddaa621310241fc83b933"
+rationale = "--request-budget N caps registry requests for this resolution run; when the cap interrupts resolution, CMRU preserves resume data and exits 5."
+invocation = ["versions", "resolve", "all", "--request-budget", "1"]
+expected_exit_status = 2
+expected_stdout_contains = ""
+expected_stderr_contains = "config file not found"
+effects = ["Stops at configuration discovery (exit 2) before registry requests or writes; the budget is not consumed."]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--request-budget/--request-budget]"]
+
+[[cases]]
+id = "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--target/--target"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:a29b613f4a62c29cbb24254e7173254541c718bad1e33ff3717f960416afb60b"
+rationale = "--target ID filters version targets within the projects selected positionally; repeating it selects the union of those IDs."
+invocation = ["versions", "resolve", "all", "--target", "pypi.alpha"]
+expected_exit_status = 2
+expected_stdout_contains = ""
+expected_stderr_contains = "config file not found"
+effects = ["Stops at configuration discovery (exit 2) before target selection or writes."]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[versions/resolve/option-spelling/--target/--target]"]
+
+[[cases]]
 id = "case:route:entrypoint:cmru/worktrees/minimum"
 state = "active"
 decision = "accept"
