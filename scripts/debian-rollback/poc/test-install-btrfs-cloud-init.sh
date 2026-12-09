@@ -72,6 +72,7 @@ ok_case
 grep -Fqx 'install_cloud_init_identity "$T"' "$INSTALL" \
   || bad "the cloud-init identity is never installed (no 'install_cloud_init_identity \"\$T\"' line in the installer)"
 ok_case
+# shellcheck disable=SC2016  # '$T' is the installer's literal text, not an expansion here
 grep -Fqx 'install_network_boot_policy "$T"' "$INSTALL" \
   || bad "the network boot policy is never installed (no 'install_network_boot_policy \"\$T\"' line in the installer)"
 # shellcheck disable=SC1090,SC1091  # extracted from the installer under test
