@@ -22,6 +22,9 @@ Commands (default: list):
                           path), then end the empty session this tab created.
                           Without a match, TARGET is treated as a prefix and
                           the candidates are listed.
+  gather [TARGET]         move windows from other detached sessions into TARGET
+                          (or this session); pane layouts and running processes
+                          stay intact. Attached sources require --include-attached.
   init [--undo]           install (or remove) the client-detached hook that
                           records which terminal left which session. Without
                           it, tmux cannot say on its own whether a VS Code
@@ -37,7 +40,9 @@ one `tmux-keep` names.
 
 tmux keys (prefix Ctrl+Space; Ctrl+B belongs to Claude Code): `s` sessions menu
 (switch to a session without opening a new tab) · `$` rename · `d` detach · `[`
-scroll copy-mode · `:kill-session` Enter ends the current session.
+scroll copy-mode · `:kill-session` Enter ends the current session. Without the prefix,
+Ctrl+Shift+PageUp or Ctrl+Shift+[ selects the previous window; Ctrl+Shift+PageDown
+or Ctrl+Shift+] selects the next.
 """
 from __future__ import annotations
 
@@ -129,9 +134,10 @@ def list_sessions() -> list[dict]:
                     "#{session_path}"))
     proc = tmux_run(["list-sessions", "-F", fmt])
     if proc.returncode != 0:
-        if not (proc.stdout or "").strip():
-            return []                       # tmux reports "no server" as rc 1
-        raise SystemExit(f"mdt-tmux: tmux list-sessions failed: {proc.stderr.strip()}")
+        error = tmux_error(proc)
+        if "no server running" in error.lower():
+            return []                       # expected when tmux has no server yet
+        raise SystemExit(f"mdt-tmux: tmux list-sessions failed: {error}")
     return [{"id": sid, "name": name, "created": int(created or 0),
              "activity": int(activity or 0), "attached": attached != "0",
              "windows": int(windows or 1), "path": path}
@@ -150,6 +156,34 @@ def list_panes() -> list[dict]:
             "title": title, "dead": dead == "1"}
             for sid, widx, pidx, pane, ppid, cmd, path, active, title, dead
             in rows(proc.stdout, 10)]
+
+
+def tmux_error(proc: subprocess.CompletedProcess) -> str:
+    """Return tmux's diagnostic, with the exit status as a useful fallback."""
+    message = (proc.stderr or "").strip() or (proc.stdout or "").strip()
+    return message or f"tmux exited with status {proc.returncode}"
+
+
+def list_windows(session_id: str) -> tuple[list[dict] | None, str | None]:
+    """List stable window ids and pane counts, returning an error if the query fails."""
+    proc = tmux_run(["list-windows", "-t", session_id, "-F", "#{window_id}|#{window_panes}"])
+    if proc.returncode != 0:
+        return None, tmux_error(proc)
+    window_rows = rows(proc.stdout, 2)
+    if not window_rows:
+        return None, f"tmux returned no windows for session {session_id}"
+    windows = []
+    for window_id, panes in window_rows:
+        if not window_id:
+            return None, "tmux returned a window without an id"
+        try:
+            pane_count = int(panes)
+        except ValueError:
+            return None, f"tmux returned an invalid pane count for window {window_id}"
+        if pane_count < 1:
+            return None, f"tmux returned a non-positive pane count for window {window_id}"
+        windows.append({"id": window_id, "panes": pane_count})
+    return windows, None
 
 
 def list_clients() -> list[dict]:
@@ -750,6 +784,207 @@ def cmd_go(args) -> int:
     return 0                                  # not reached
 
 
+# ── gather ────────────────────────────────────────────────────────────────
+def cmd_gather(args) -> int:
+    """Move windows from other sessions into one existing destination session."""
+    sessions = list_sessions()
+    if not sessions:
+        print("mdt-tmux gather: no tmux server is running.", file=sys.stderr)
+        return 1
+
+    views = build_views(sessions)
+    inside, caller_id = inside_a_session()
+    if os.environ.get("TMUX") and inside and caller_id is None:
+        print("mdt-tmux gather: cannot identify this tmux client; refusing to move windows.",
+              file=sys.stderr)
+        return 1
+
+    if args.target:
+        target = select_target(views, args.target, command="gather")
+        if target is None:
+            return 2
+    else:
+        if not inside or not caller_id:
+            print("mdt-tmux gather: run inside tmux or name a destination session.",
+                  file=sys.stderr)
+            return 2
+        target = next((view for view in views if view.id == caller_id), None)
+        if target is None:
+            print("mdt-tmux gather: this terminal's session is no longer available.",
+                  file=sys.stderr)
+            return 1
+
+    windows_by_session: dict[str, list[dict]] = {}
+    owners: dict[str, list[str]] = {}
+    failed_queries: dict[str, str] = {}
+    for view in views:
+        windows, error = list_windows(view.id)
+        if windows is None:
+            failed_queries[view.id] = error or "tmux returned no window data"
+            continue
+        windows_by_session[view.id] = windows
+        for window in windows:
+            owners.setdefault(window["id"], []).append(view.id)
+    if target.id in failed_queries:
+        print(f"mdt-tmux gather: could not read destination {target.id} "
+              f"{session_label(target)}: {failed_queries[target.id]}. Nothing was changed.",
+              file=sys.stderr)
+        return 1
+
+    planned: list[dict] = []
+    skipped: list[tuple[View, str]] = []
+    target_window_ids = {window["id"] for window in windows_by_session[target.id]}
+    for view in views:
+        if view.id == target.id:
+            continue
+        if view.id in failed_queries:
+            skipped.append((view, f"could not read its windows: {failed_queries[view.id]}"))
+            continue
+        if view.keep:
+            skipped.append((view, "protected by tmux-keep"))
+            continue
+        is_caller = view.id == caller_id
+        is_attached = view.attached or is_caller
+        if is_attached and not args.include_attached:
+            skipped.append((view, "attached; pass --include-attached to opt in"))
+            continue
+
+        actions = []
+        for window in windows_by_session[view.id]:
+            wid = window["id"]
+            if wid in target_window_ids:
+                continue
+            shared = len(owners.get(wid, [])) > 1
+            if shared:
+                actions.append({"kind": "link", "window": window})
+            else:
+                actions.append({"kind": "move", "window": window})
+        if actions:
+            planned.append({"view": view, "actions": actions, "caller": is_caller})
+
+    print(f"Destination: {target.id} {session_label(target)}")
+    if planned:
+        print("Windows to gather:")
+        shown_shared: set[str] = set()
+        for item in planned:
+            moves = sum(action["kind"] == "move" for action in item["actions"])
+            shared_windows = [action["window"] for action in item["actions"]
+                              if action["kind"] == "link"]
+            links = [window for window in shared_windows if window["id"] not in shown_shared]
+            duplicate_links = len(shared_windows) - len(links)
+            shown_shared.update(window["id"] for window in shared_windows)
+            panes = sum(action["window"]["panes"] for action in item["actions"]
+                        if action["kind"] == "move")
+            panes += sum(window["panes"] for window in links)
+            details = [f"{moves} window{'s' if moves != 1 else ''} moved"] if moves else []
+            if links:
+                details.append(f"{len(links)} shared window{'s' if len(links) != 1 else ''} "
+                               "available to link")
+            if duplicate_links:
+                details.append(f"{duplicate_links} shared window{'s' if duplicate_links != 1 else ''} "
+                               "also belong to another source")
+            if panes:
+                details.append(f"{panes} pane{'s' if panes != 1 else ''} in new windows")
+            print(f"  {item['view'].id} {session_label(item['view'])}: "
+                  f"{', '.join(details)}")
+    else:
+        print("No windows need gathering; every other session was skipped or is already linked.")
+    if skipped:
+        print("Skipped:")
+        for view, reason in skipped:
+            print(f"  {view.id} {session_label(view)}: {reason}")
+
+    if args.dry_run:
+        print("(dry run: nothing was moved or linked)")
+        return 1 if failed_queries else 0
+
+    accepted: list[dict] = []
+    yes = args.yes
+    accepted_shared: set[str] = set()
+    for item in planned:
+        view = item["view"]
+        pending_shared = {action["window"]["id"] for action in item["actions"]
+                          if action["kind"] == "link"} - accepted_shared
+        offer_count = sum(action["kind"] == "move" for action in item["actions"]) + len(pending_shared)
+        if offer_count == 0:
+            continue
+        if not yes:
+            try:
+                answer = input(f"gather from {view.id} {session_label(view)} "
+                               f"({offer_count} windows)? [y/N/a=rest/q] ").strip().lower()
+            except EOFError:
+                print("\n(end of input: the remaining sessions were left alone)")
+                break
+            if answer == "q":
+                break
+            if answer == "a":
+                yes = True
+            elif answer != "y":
+                continue
+        accepted.append(item)
+        accepted_shared.update(pending_shared)
+
+    # Moving the caller's own last window can end its source session. Switch
+    # this client first, after all prompts, then process that source last.
+    accepted.sort(key=lambda item: item["caller"])
+    moved = linked = 0
+    failures: list[str] = []
+    linked_windows: set[str] = set()
+    for item in accepted:
+        view = item["view"]
+        if item["caller"] and view.id != target.id:
+            result = tmux_run(["switch-client", "-t", target.id])
+            if result.returncode != 0:
+                failures.append(f"could not switch this client to {target.id}: "
+                                f"{tmux_error(result)}")
+                break
+        for action in item["actions"]:
+            window_id = action["window"]["id"]
+            verb = action["kind"]
+            if verb == "link" and window_id in linked_windows:
+                continue
+            result = tmux_run([f"{verb}-window", "-d", "-s", f"{view.id}:{window_id}",
+                               "-t", f"{target.id}:"])
+            if result.returncode != 0:
+                failures.append(f"{verb} {window_id} from {view.id} {session_label(view)}: "
+                                f"{tmux_error(result)}")
+                break
+            if verb == "move":
+                moved += 1
+            else:
+                linked += 1
+                linked_windows.add(window_id)
+        else:
+            continue
+        # A concurrent tmux change or a failed operation may make this source
+        # plan stale; do not keep applying it, but let independent sources run.
+        continue
+
+    print(f"Gathered {moved} window{'s' if moved != 1 else ''} and "
+          f"linked {linked} shared window{'s' if linked != 1 else ''} into "
+          f"{target.id} {session_label(target)}.")
+    if failures:
+        print("mdt-tmux gather: some windows could not be gathered:\n  " +
+              "\n  ".join(failures), file=sys.stderr)
+        return_code = 1
+    else:
+        return_code = 0
+    if failed_queries:
+        print("mdt-tmux gather: one or more sessions could not be inspected; "
+              "see Skipped above, then rerun to gather them.", file=sys.stderr)
+        return_code = 1
+
+    if args.target and inside and caller_id != target.id:
+        result = tmux_run(["switch-client", "-t", target.id])
+        if result.returncode != 0:
+            print(f"mdt-tmux gather: gathered windows, but could not switch to destination: "
+                  f"{tmux_error(result)}", file=sys.stderr)
+            return 1
+    elif args.target and not inside:
+        os.execvpe(TMUX, [TMUX, "attach", "-t", target.id], os.environ)
+    return return_code
+
+
 def is_empty_remnant(views: list[View], sid: str) -> bool:
     view = next((v for v in views if v.id == sid), None)
     return view is not None and view.cls == "IDLE" and not view.keep and not view.attached
@@ -778,7 +1013,7 @@ def inside_a_session() -> tuple[bool, str | None]:
     return True, None
 
 
-def select_target(views: list[View], target: str) -> View | None:
+def select_target(views: list[View], target: str, command: str = "go") -> View | None:
     """The one session TARGET names; prints the why when it names none or many."""
     exact = [v for v in views if target in (v.name, v.id, v.label, short_name(v.name))]
     prefix = [v for v in views if target in v.name or
@@ -787,14 +1022,14 @@ def select_target(views: list[View], target: str) -> View | None:
     live = [v for v in (exact or prefix) if not v.suggested]
     matches = live or exact or prefix
     if not matches:
-        print(f"mdt-tmux go: no session matches '{target}'. Sessions:", file=sys.stderr)
+        print(f"mdt-tmux {command}: no session matches '{target}'. Sessions:", file=sys.stderr)
         for view in views:
             print(f"  {match_line(view)}", file=sys.stderr)
         print("Name a session by its id, its name, its agent label, the time or pid part of a "
               "VS Code tab's name, or any prefix of one of those.", file=sys.stderr)
         return None
     if len(matches) > 1:
-        print(f"mdt-tmux go: '{target}' matches {len(matches)} sessions; name one exactly:",
+        print(f"mdt-tmux {command}: '{target}' matches {len(matches)} sessions; name one exactly:",
               file=sys.stderr)
         for view in matches:
             print(f"  {match_line(view)}", file=sys.stderr)
@@ -1014,6 +1249,18 @@ shell is outside tmux, `go` attaches. Name choices: a label from `list`
 (vbpub-platform, vbpub-core), the started-at time (`18:17`) or the shell pid
 (`9812`) part of the session name, or the tmux id (`$6`).
 
+Gather: `mdt-tmux gather [TARGET]` moves windows from other sessions into TARGET,
+or into the session shown by this terminal when TARGET is omitted. With an explicit
+TARGET, it switches or attaches this terminal to that destination afterward. By
+default it offers detached source sessions only.
+Each tmux window becomes a sibling window in the destination; its panes, layout,
+and running processes stay intact. Shared windows are linked once so existing
+sessions that use them keep working. `--dry-run` prints the plan; without
+`--yes`, each source session asks before changing. `--include-attached` opts in
+to sessions currently shown by a tmux client. It switches this command's client
+before moving its own source windows; other clients can be detached when their
+source session loses its last window. Sessions in the keep list are never changed.
+
 The other old tabs of a reconnect: `mdt-tmux prune` ends the empty tab
 sessions that no terminal shows any more (the record below proves which),
 subject to the same exclusions as `clean`, and only for sessions named like
@@ -1027,6 +1274,10 @@ tmux keys (prefix Ctrl+Space; Ctrl+B belongs to Claude Code, Ctrl+O to mc):
   [     scroll back in copy-mode (arrows or PgUp; q leaves)
   :kill-session Enter   end this session from inside it
   :kill-server          end every session of this container (no undo)
+Without the prefix, Ctrl+Shift+PageUp or Ctrl+Shift+[ selects the previous window;
+Ctrl+Shift+PageDown or Ctrl+Shift+] selects the next. The VS Code client keybindings
+snippet must be merged into the Windows user's keybindings.json for those chords to
+reach tmux.
 This tool runs from a shell inside a session; run it in a VS Code terminal.
 
 Post-mortem record: `mdt-tmux init` installs client-attached/client-detached
@@ -1044,6 +1295,10 @@ Commands and environment:
   mdt-tmux clean --dry-run      print the questions, act on nothing
   mdt-tmux clean --all          also offer the REVIEW group
   mdt-tmux go 9812|platform|$6  switch to that session, end the empty one
+  mdt-tmux gather              move detached sessions into this session
+  mdt-tmux gather TARGET       move detached sessions into TARGET
+  mdt-tmux gather --dry-run    print the moves without changing sessions
+  mdt-tmux gather --include-attached  also offer sessions with attached clients
   mdt-tmux prune                end orphaned tab sessions (the attach hook's job)
   mdt-tmux prune --dry-run      print that set, end nothing
   mdt-tmux init [--undo]        install / remove the client hooks
@@ -1072,6 +1327,13 @@ def main(argv=None) -> int:
     p_clean.add_argument("--dry-run", action="store_true", help="print the questions, act on nothing")
     p_go = commands.add_parser("go", help="switch this terminal to a session")
     p_go.add_argument("target", help="session name, id, a prefix of either, or an agent label")
+    p_gather = commands.add_parser("gather", help="move windows from other sessions here")
+    p_gather.add_argument("target", nargs="?",
+                          help="destination session (defaults to this terminal's session)")
+    p_gather.add_argument("--yes", action="store_true", help="gather without per-session questions")
+    p_gather.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
+    p_gather.add_argument("--include-attached", action="store_true",
+                          help="also offer source sessions shown by attached tmux clients")
     p_init = commands.add_parser("init", help="install the client attach/detach hooks")
     p_init.add_argument("--undo", action="store_true", help="remove the hooks")
     p_prune = commands.add_parser("prune", help="end the sessions a reconnect left behind")
@@ -1083,7 +1345,8 @@ def main(argv=None) -> int:
         args.all, args.json = False, False
         return cmd_list(args)
     return {"list": cmd_list, "clean": cmd_clean, "go": cmd_go,
-            "prune": cmd_prune, "init": cmd_init, "help": cmd_help}[args.command](args)
+            "gather": cmd_gather, "prune": cmd_prune,
+            "init": cmd_init, "help": cmd_help}[args.command](args)
 
 
 if __name__ == "__main__":

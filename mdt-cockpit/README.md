@@ -92,7 +92,10 @@ left behind accumulate. `mdt-tmux` (shipped at `/usr/local/bin/mdt-tmux`, source
 the processes it still holds, keeps the one this terminal is on, and offers the rest:
 `mdt-tmux list` prints the table, `mdt-tmux clean` asks per session, and
 `mdt-tmux go <name>` switches this terminal to a session and ends the empty one the
-tab created. `mdt-tmux init` records client attach/detach events and, on every attach,
+tab created. `mdt-tmux gather --dry-run` previews moving other sessions' windows into
+this terminal's session; `mdt-tmux gather` asks before moving each detached source.
+Attached sessions are skipped unless `--include-attached` is passed. `mdt-tmux init`
+records client attach/detach events and, on every attach,
 `mdt-tmux prune` ends the empty tab sessions no terminal shows any more (never an
 agent, a keep entry or a named controller session), so a reconnect cleans up after
 itself. `mdt-tmux help` lists the rules and the Ctrl+Space keys

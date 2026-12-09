@@ -721,9 +721,17 @@ mdt-tmux list                 # AGENT / LIVE / REVIEW / IDLE / OTHER, * = sugges
 mdt-tmux clean --dry-run      # what `clean` would offer; nothing ends
 mdt-tmux clean                # per session: y / N / a (rest) / q
 mdt-tmux go vbpub-core        # switch this terminal to that session; ends this tab's empty one
+mdt-tmux gather --dry-run     # preview moving detached session windows here
+mdt-tmux gather               # ask per source session, then gather into this session
 mdt-tmux prune --dry-run      # the orphaned tab sessions the attach hook would end by itself
 mdt-tmux help                 # the classification rules and the Ctrl+Space keys
 ```
+
+`gather [TARGET]` moves each source session's tmux windows into the current session, or into
+`TARGET` by name or id, then switches or attaches this terminal to an explicit target. Panes, layouts,
+and running processes stay intact. Attached source sessions are skipped unless `--include-attached`
+is passed; doing so can detach other clients when their source session loses its last window. Sessions
+in `tmux-keep` are always skipped.
 
 `clean` never offers the session this terminal is on, an attached one, or one named in
 `~/.config/mdt-tmux/tmux-keep` (one session name, id, agent label or prefix per line). REVIEW
