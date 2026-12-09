@@ -1507,6 +1507,12 @@ class _TemplateTargets(dict):
             raise _MissingTemplateTarget(target_id)
         return super().__getitem__(target_id)
 
+    def get(self, target_id, default=None):
+        # A default argument does not excuse a missing target in a narrowed resolve.
+        if self.target_selection is not None and target_id not in self:
+            raise _MissingTemplateTarget(target_id)
+        return super().get(target_id, default)
+
 
 def _template_target_from_state(
     state: Mapping[str, object], declaration: Mapping[str, object], owner: str | None,

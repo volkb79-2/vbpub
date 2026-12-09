@@ -4882,6 +4882,40 @@ def test_narrow_resolve_template_missing_target_names_id_and_selection(monkeypat
         )
 
 
+@pytest.mark.parametrize("default", (False, True))
+def test_narrow_resolve_template_get_refuses_missing_target_even_with_default(
+    monkeypatch, tmp_path, default,
+):
+    expression = "targets.get('oci.missing', 'x')" if default else "targets.get('oci.missing')"
+    template = tmp_path / "versions.j2"
+    template.write_text("{{ " + expression + " }}", encoding="utf-8")
+
+    class Rendered:
+        def render(self, **context):
+            if default:
+                return context["targets"].get("oci.missing", "x")
+            return context["targets"].get("oci.missing")
+
+    class Environment:
+        def __init__(self, **_kwargs):
+            pass
+
+        def from_string(self, source):
+            assert source == "{{ " + expression + " }}"
+            return Rendered()
+
+    monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(Environment=Environment, StrictUndefined=object()))
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    selected = _result("oci.x", "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0")
+    with pytest.raises(versions.VersionsError, match=r"oci\.missing.*narrowed --target selection \[oci\.x\]"):
+        versions._native_output_files(
+            tmp_path, {"oci.x": selected}, {"oci.x": {"oci": {"image": "ghcr.io/acme/x"}}},
+            now=now, outputs={"custom": {
+                "template": "versions.j2", "path": "out/stable.txt", "dated_path": "out/{date}.txt",
+            }}, oci_results={"oci.x": selected}, target_ids={"oci.x"},
+        )
+
+
 def test_template_target_projection_handles_malformed_saved_shapes():
     assert versions._template_target_from_state({"version": 2.0}, {}, None) is None
     no_source_map = versions._template_target_from_state(
