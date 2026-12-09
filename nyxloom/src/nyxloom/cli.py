@@ -1933,22 +1933,22 @@ def cmd_extract_sessions(args) -> int:
                   file=sys.stderr)
             return 1
         args.format = inferred
-        if inferred == "pi":
-            from .session_extract.locate import _pi_sessions_roots
+    if inferred == "pi":
+        from .session_extract.locate import _pi_sessions_roots
 
-            pi_roots = _pi_sessions_roots()
-        elif inferred == "claude-code":
-            root = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))).expanduser()
-            path = root / "projects"
-        elif inferred == "codex":
-            root = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser()
-            path = root / "sessions"
-        elif inferred == "opencode":
-            if os.environ.get("OPENCODE_DB"):
-                path = Path(os.environ["OPENCODE_DB"]).expanduser()
-            else:
-                data_home = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))).expanduser()
-                path = data_home / "opencode" / "opencode.db"
+        pi_roots = _pi_sessions_roots()
+    elif inferred == "claude-code":
+        root = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))).expanduser()
+        path = root / "projects"
+    elif inferred == "codex":
+        root = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser()
+        path = root / "sessions"
+    elif inferred == "opencode":
+        if os.environ.get("OPENCODE_DB"):
+            path = Path(os.environ["OPENCODE_DB"]).expanduser()
+        else:
+            data_home = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))).expanduser()
+            path = data_home / "opencode" / "opencode.db"
     else:
         candidate = Path(args.path).expanduser()
         if args.format == "pi" and candidate.is_dir():

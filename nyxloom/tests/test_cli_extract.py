@@ -136,7 +136,8 @@ def _write_opencode_fixture(tmp_path: Path, n_sessions: int = 1) -> Path:
     db = tmp_path / "opencode.db"
     conn = sqlite3.connect(db)
     conn.executescript(
-        "CREATE TABLE session (id TEXT PRIMARY KEY, time_updated INTEGER);"
+        "CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, agent TEXT, "
+        "time_created INTEGER, time_updated INTEGER);"
         "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, "
         "time_updated INTEGER, data TEXT);"
         "CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, "
@@ -144,7 +145,10 @@ def _write_opencode_fixture(tmp_path: Path, n_sessions: int = 1) -> Path:
     )
     for n in range(n_sessions):
         sid = f"s{n}"
-        conn.execute("INSERT INTO session VALUES (?, ?)", (sid, 100 + n))
+        conn.execute(
+            "INSERT INTO session VALUES (?, NULL, ?, NULL, ?, ?)",
+            (sid, f"Synthetic session {n}", 1, 100 + n),
+        )
         conn.execute(
             "INSERT INTO message VALUES (?, ?, 1, 1, ?)",
             (f"m{n}a", sid, json.dumps({"role": "user"})),

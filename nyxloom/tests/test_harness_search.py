@@ -92,6 +92,7 @@ def test_search_self_record_detection_reads_nested_command_shapes_and_paired_res
     assert list(search._command_values('["literal", {"command":"run"}]')) == [
         '["literal", {"command":"run"}]', "literal", "run",
     ]
+    assert list(search._command_values(42)) == []
 
     call = {"type": "assistant", "message": {"content": [{
         "type": "tool_use", "id": "call-7", "input": {
@@ -107,6 +108,7 @@ def test_search_self_record_detection_reads_nested_command_shapes_and_paired_res
     assert not search._search_record_is_self({
         "type": "tool_output", "call_id": "unrelated",
     }, state)
+    assert not search._search_record_is_self({"type": "tool_result"}, state)
     assert not search._search_record_is_self([], state)
     assert not search._search_record_is_self({
         "type": "tool_call", "id": None,
@@ -240,6 +242,29 @@ def test_store_preflight_probes_default_claude_root_and_rejects_non_directory(
         search._probe_store("claude", None, require_compatible_roots=False)
 
 
+def test_store_preflight_skips_explicit_root_that_changes_to_a_file(tmp_path, monkeypatch):
+    root = tmp_path / "projects"
+    root.mkdir()
+    file_path = tmp_path / "not-a-directory"
+    file_path.touch()
+    original_stat = Path.stat
+    root_stat_calls = 0
+
+    def replace_directory_with_file(candidate, *args, **kwargs):
+        nonlocal root_stat_calls
+        if candidate == root:
+            root_stat_calls += 1
+            if root_stat_calls == 2:
+                return original_stat(file_path, *args, **kwargs)
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", replace_directory_with_file)
+    assert search._probe_store(
+        "claude", (root,), require_compatible_roots=False,
+    ) == (False, None)
+    assert root_stat_calls == 2
+
+
 def test_store_preflight_probes_multiple_opencode_stores_and_resolution_errors(
     tmp_path, monkeypatch,
 ):
@@ -265,6 +290,16 @@ def test_store_preflight_probes_multiple_opencode_stores_and_resolution_errors(
     monkeypatch.setattr(search, "_opencode_stores", lambda _roots: (first,))
     monkeypatch.setattr(search.opencode, "_db_path", lambda _candidate: unresolved)
     original_resolve = Path.resolve
+
+    def disappear_before_resolve(candidate, *args, **kwargs):
+        if candidate == unresolved:
+            raise FileNotFoundError(candidate)
+        return original_resolve(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", disappear_before_resolve)
+    assert search._probe_store(
+        "opencode", (first,), require_compatible_roots=False,
+    ) == (False, None)
 
     def fail_resolve(candidate, *args, **kwargs):
         if candidate == unresolved:

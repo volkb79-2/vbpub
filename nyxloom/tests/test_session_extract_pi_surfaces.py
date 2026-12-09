@@ -173,6 +173,9 @@ def test_pi_lossless_supports_custom_and_summary_message_roles_and_invalid_marke
             "role": "custom", "content": "Synthetic extension context.",
         }},
         {"type": "message", "message": {
+            "role": "system", "content": [{"type": "text", "text": "Synthetic system prompt."}],
+        }},
+        {"type": "message", "message": {
             "role": "branchSummary", "summary": "Synthetic branch role.",
         }},
         {"type": "message", "message": {
@@ -197,6 +200,7 @@ def test_pi_lossless_supports_custom_and_summary_message_roles_and_invalid_marke
         "Synthetic compaction record.", "Synthetic run summary.",
     ):
         assert expected in rendered
+    assert "Synthetic system prompt." not in rendered
     with pytest.raises(ValueError, match="--since marker 'missing'"):
         lossless.dump_pi(path, since_marker="missing")
     with pytest.raises(ValueError, match="--until marker 'missing'"):
