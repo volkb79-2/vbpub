@@ -104,7 +104,10 @@ explicit mutation selector when `--dry-run` is supplied.
 are the only CMRU commands that create or refresh version targets and their native outputs.
 `cmru build`, `cmru release`, tester gates, and schedules MUST NOT invoke them implicitly.
 `cmru versions preview` performs fresh registry reads, explains candidates declined by the age
-cutoff, and MUST NOT write files.
+cutoff, and MUST NOT write files. Its decline list names every candidate the resolver EXAMINED and
+refused on age; it is not a claim about candidates the scan never reached. A single-source OCI
+target stops reading tags once it reaches an age-eligible one, in descending version order, so
+lower-versioned tags below that point are never fetched and MUST NOT be reported as declined.
 
 **S-CLI.7 — The installed CLI grammar has one source.** The `cmru` entrypoint
 MUST declare its public verbs, arguments, aliases, option
@@ -2375,7 +2378,8 @@ root `requirements*.in`/`requirements*.txt` files and files under `requirements/
 MUST be reported. `cmru versions resolve` writes the
 generated result plus native outputs: Python constraints, npm direct versions/overrides and
 lockfile, Go `go.mod`/`go.sum`, OCI JSON, and any configured strict Jinja2 output. `cmru versions
-preview` performs a fresh read-only comparison and explains candidates declined by the age cutoff.
+preview` performs a fresh read-only comparison and explains candidates declined by the age cutoff;
+it reports the candidates the resolver examined, not tags an early stop never read.
 None of these actions is coupled to build, release,
 gates, or scheduling.
 
