@@ -89,6 +89,14 @@ def test_release_resolve_versions_conflicts_with_resume(tmp_path, capsys):
     assert "--resolve-versions and --resume cannot be used together" in capsys.readouterr().err
 
 
+def test_release_resolve_versions_does_not_accept_the_dev_build_regime(tmp_path, capsys):
+    assert cli.main([
+        "release", "demo", "--resolve-versions", "--dev-build",
+        "--config", str(tmp_path / "cmru.toml"),
+    ]) == 2
+    assert "--dev-build" in capsys.readouterr().err
+
+
 def test_release_version_resolution_is_opt_in_and_commits_only_resolver_outputs(
     monkeypatch, tmp_path,
 ):

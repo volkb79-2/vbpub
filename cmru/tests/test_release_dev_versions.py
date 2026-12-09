@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+import tomllib
 
 import pytest
 
 from cmru import cli
 from cmru.version import ReleasePlanRefused
+from cmru import version_registry, versions
 
 
 def _record_block(*, internal: bool) -> str:
@@ -46,6 +49,128 @@ def _project_config(tmp_path: Path, *, internal: bool):
     )
     configs = {"demo": SimpleNamespace(project_root=project_root)}
     return repo, config_path, configs
+
+
+def _resolve_internal_record(tmp_path: Path, monkeypatch, *, dev_build: bool):
+    repo = tmp_path / "repo"
+    project_root = repo / "demo"
+    project_root.mkdir(parents=True, exist_ok=True)
+    config_path = project_root / "cmru.toml"
+    config_path.write_text(
+        '''[project]
+id = "demo"
+
+[versions]
+age_window_days = 14
+
+[versions.targets."oci.private"]
+mode = "single"
+constraint = "*"
+version = "1.2.3"
+reason = "fixture pin"
+
+[versions.targets."oci.private".oci]
+image = "registry.example.test/team/tool"
+tag = "v{version}"
+internal = true
+''',
+        encoding="utf-8",
+    )
+    target = {
+        "mode": "single", "constraint": "*", "version": "1.2.3",
+        "reason": "fixture pin",
+        "oci": {
+            "image": "registry.example.test/team/tool", "tag": "v{version}",
+            "internal": True,
+        },
+    }
+    project = SimpleNamespace(
+        project_root=project_root, artifacts=[],
+        versions={"targets": {"oci.private": target}},
+    )
+    forge = SimpleNamespace(
+        repo_root=repo, versions={"targets": {}, "outputs": {}},
+        projects={"demo": project}, orchestration=None,
+    )
+    context = SimpleNamespace(config_path=config_path, config_kind="project")
+    resolved_at = datetime(2026, 12, 9, tzinfo=timezone.utc)
+    candidate = version_registry.Candidate(
+        "1.2.3", resolved_at - timedelta(days=30), "fixture", "v1.2.3",
+    )
+
+    monkeypatch.setattr(versions, "resolve_invocation_context", lambda _path: context)
+    monkeypatch.setattr(versions, "load_forge_config", lambda _path: forge)
+    monkeypatch.setattr(versions, "_selected_projects", lambda *_args: ["demo"])
+    monkeypatch.setattr(versions, "_versions_for_project", lambda *_args: project.versions)
+    monkeypatch.setattr(versions, "_resume_path", lambda _path: tmp_path / "resume.json")
+    monkeypatch.setattr(versions, "_merged_outputs", lambda *_args: {})
+    monkeypatch.setattr(versions, "_native_output_files", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(versions, "_compile_python_constraints", lambda *_args: [])
+    monkeypatch.setattr(versions, "candidate_for", lambda *_args, **_kwargs: candidate)
+
+    argv = ["resolve", "demo", "--config", str(config_path)]
+    if dev_build:
+        argv.append("--dev-build")
+    assert versions.main(argv) == 0
+    written = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    return repo, project_root, config_path, written["versions"]["targets"]["oci.private"]["resolved"]
+
+
+def test_versions_resolve_records_dev_build_and_released_regimes(tmp_path, monkeypatch):
+    _repo, _project_root, _path, released = _resolve_internal_record(
+        tmp_path / "released", monkeypatch, dev_build=False,
+    )
+    _repo, _project_root, _path, dev_build = _resolve_internal_record(
+        tmp_path / "dev-build", monkeypatch, dev_build=True,
+    )
+
+    assert released["resolved_regime"] == "released"
+    assert dev_build["resolved_regime"] == "dev-build"
+
+
+def test_release_refuses_the_record_written_by_versions_resolve_dev_build(
+    tmp_path, monkeypatch,
+):
+    repo, project_root, config_path, resolved = _resolve_internal_record(
+        tmp_path, monkeypatch, dev_build=True,
+    )
+    assert resolved["resolved_regime"] == "dev-build"
+    before = config_path.read_bytes()
+    configs = {"demo": SimpleNamespace(project_root=project_root)}
+    vargs = SimpleNamespace(
+        allow_dev_versions=False, dry_run=False, resolve_versions=False,
+    )
+
+    with pytest.raises(ReleasePlanRefused) as refused:
+        cli._check_release_dev_versions(config_path, repo, configs, ["demo"], vargs)
+
+    message = str(refused.value)
+    assert "demo:oci.private" in message
+    assert "resolved_regime=dev-build" in message
+    assert "cmru versions resolve" in message
+    assert "--resolve-versions" in message
+    assert config_path.read_bytes() == before
+
+
+def test_release_override_accepts_the_written_dev_build_record_without_editing_it(
+    tmp_path, monkeypatch, capsys,
+):
+    repo, project_root, config_path, resolved = _resolve_internal_record(
+        tmp_path, monkeypatch, dev_build=True,
+    )
+    assert resolved["resolved_regime"] == "dev-build"
+    before = config_path.read_bytes()
+    configs = {"demo": SimpleNamespace(project_root=project_root)}
+    vargs = SimpleNamespace(
+        allow_dev_versions=True, dry_run=False, resolve_versions=False,
+    )
+
+    cli._check_release_dev_versions(config_path, repo, configs, ["demo"], vargs)
+
+    output = capsys.readouterr()
+    assert "demo:oci.private" in output.out + output.err
+    assert "resolved_regime=dev-build" in output.out + output.err
+    assert config_path.read_bytes() == before
 
 
 def test_internal_dev_build_record_is_refused_with_target_and_remedy(tmp_path):

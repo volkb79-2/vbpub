@@ -5763,19 +5763,21 @@
       "id": "case:route:entrypoint:cmru/versions/resolve/minimum",
       "kind": "minimum",
       "members": [
-        "option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short"
+        "option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short",
+        "option:route:entrypoint:cmru/versions/resolve/--dev-build"
       ],
       "route_id": "route:entrypoint:cmru/versions/resolve",
       "shape": {
         "defaulted_options": [
-          "option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short"
+          "option:route:entrypoint:cmru/versions/resolve/--log-prefix-time-short",
+          "option:route:entrypoint:cmru/versions/resolve/--dev-build"
         ],
         "required_argument_values": {},
         "required_arguments": [],
         "required_exclusive_groups": {},
         "required_options": []
       },
-      "signature": "sha256:2a3f8047042880168c12b521147b5186471c4974e0fa0a7f60107b8028e9891b"
+      "signature": "sha256:44b0f238dabe43fa0fe8030cbffc9b419f41b732a6248d36e0f412cea7ef2e9e"
     },
     {
       "id": "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--config/--config",
@@ -5802,6 +5804,19 @@
         "spelling": "--debug-raw"
       },
       "signature": "sha256:7333fb21b47312ccecf05a158af504243c3fb8568dec4ffc51b22bb5963661a4"
+    },
+    {
+      "id": "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--dev-build/--dev-build",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:cmru/versions/resolve/--dev-build"
+      ],
+      "route_id": "route:entrypoint:cmru/versions/resolve",
+      "shape": {
+        "option_id": "option:route:entrypoint:cmru/versions/resolve/--dev-build",
+        "spelling": "--dev-build"
+      },
+      "signature": "sha256:d4e7a95aae20325dfa5512893f87e74963c26ec9698a1bbadcd3d4c4cdc308dc"
     },
     {
       "id": "case:route:entrypoint:cmru/versions/resolve/option-spelling/option:route:entrypoint:cmru/versions/resolve/--dry-run/--dry-run",
@@ -17625,6 +17640,46 @@
           "nargs": null,
           "parser_kwargs": {
             "default": null
+          },
+          "parser_path": [
+            "versions",
+            "resolve"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreTrueAction",
+          "before_nested_subcommand": false,
+          "canonical": "--dev-build",
+          "choices": null,
+          "const": true,
+          "default": false,
+          "default_present": true,
+          "description": "record these results in the dev-build regime; `release` refuses internal targets recorded this way",
+          "dest": "dev_build",
+          "effective_default": false,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--dev-build"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:cmru/versions/resolve/--dev-build",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 0,
+          "nargs": 0,
+          "parser_kwargs": {
+            "action": "store_true",
+            "default": false
           },
           "parser_path": [
             "versions",

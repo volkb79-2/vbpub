@@ -3429,6 +3429,11 @@ def versions_cli():
         if action == "resolve":
             options.extend((
                 OptionSpec(
+                    ("--dev-build",),
+                    "record these results in the dev-build regime; `release` refuses internal targets recorded this way",
+                    parser_kwargs={"action": "store_true", "default": False},
+                ),
+                OptionSpec(
                     ("--target",),
                     "TARGET ID to resolve (not a project; projects are selected positionally); "
                     "repeat to select the union",
@@ -3554,6 +3559,7 @@ def _dispatch_versions(args) -> int | None:
     target_ids = _selected_version_target_ids(forge, projects, getattr(args, "target_ids", None))
     for line in _run_resolve(
         forge, context, projects, dry_run=args.dry_run, target_ids=target_ids,
+        resolved_regime="dev-build" if args.dev_build else "released",
     ):
         print(line)
     return None
