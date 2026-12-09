@@ -3090,8 +3090,7 @@ Tests: `tests/test_versions_rate_limit.py` (100% line+branch on the changed code
 
 ## KI-122 - `cmru versions resolve`: resolve a subset of targets (`--target ID`, repeatable) and an optional per-run request budget
 
-**Status:** OPEN; severity: enhancement. The verb takes only a project. Wanted: repeatable `--target ID`, and `--request-budget N` (stop cleanly with exit 5 and the resume file after N
-registry requests, printing progress per target) so a 21-target project can be spread across rate-limit windows deliberately instead of by hitting the 429.
+**Status:** FIXED in this wave (2026-12-05). `versions_cli()` accepts repeatable `--target ID` options that filter TARGET IDs inside the positional project selection and rejects unknown IDs with the selected projects' valid IDs. `--request-budget N` counts both registry request chokepoints; when the ceiling interrupts resolution, the command exits 5, prints per-target request/reuse progress, and preserves resumable entries at the per-config cache path. The module-level budget is explicitly one process and one resolve; `reset_request_state()` and the CLI `finally` block clear it between resolves, while the autouse `_reset_registry_request_state` fixture isolates tests. Code: `src/cmru/versions.py` and `src/cmru/version_registry.py`. Tests: `tests/test_versions.py::test_versions_resolve_target_option_selects_only_named_target`, `::test_versions_resolve_repeated_target_options_select_the_union`, `::test_versions_resolve_unknown_target_lists_valid_ids_and_exits_two`, `::test_versions_request_budget_stops_keeps_resume_and_rerun_reuses_entries`, `::test_versions_request_budget_reports_progress_for_each_target_started`; `tests/test_versions_rate_limit.py::test_request_budget_counts_plain_and_authorized_request_chokepoints`.
 
 ## KI-123 - OCI tag listing aborts at `MAX_REGISTRY_ITEMS` (5000) tags
 
@@ -3119,8 +3118,7 @@ declaration refuses with `OCI registry listed more than 5000 tags for library/no
 
 ## KI-124 - OCI scan follow-ups: HEAD evidence, aligned targets, per-tag evidence cache
 
-**Status:** OPEN; severity: enhancement. (a) Re-verify when the IP budget is available whether HEAD manifests are uncounted (headers `ratelimit-remaining` before/after a burst of HEADs and of GETs
-against one tag) and, if so, use HEAD for digest/existence of rolling and override targets. (b) Aligned (multi-source) targets still examine every matching tag; stop early when
+**Status:** OPEN; severity: enhancement. (a) DISPROVED by 2026-12-05 measurements: HEAD and GET manifest requests both decrement Docker Hub's same 100/hour bucket, so HEAD does not save pull-metered requests and is not a replacement for the existing GET evidence path. (b) Aligned (multi-source) targets still examine every matching tag; stop early when
 the other sources' pools bound the candidates. (c) Cache per-tag age evidence (immutable once published) across runs, keyed by image + digest, so a rerun never refetches a settled tag.
 (d) Skip platform children when the index annotations already carry `org.opencontainers.image.created`.
 
@@ -4857,7 +4855,7 @@ docs name it as their contract.
 
 ## KI-234 - a Docker Hub 429 can be reported with no window detail (`x-ratelimit-*` is not read)
 
-**Status:** OPEN (filed 2026-12-05, found from a live refusal during the estate base-pin work).
+**Status:** FIXED in this wave (2026-12-05). `src/cmru/version_registry.py::_rate_limited()` now reads either spelling, prefers `x-ratelimit-*`, and derives the message and `window` from the selected value. Tests: `tests/test_versions_rate_limit.py::test_rate_limited_error_reads_hub_and_retry_after_headers` (unprefixed positive control), `::test_rate_limited_error_reads_x_header_only`, and `::test_rate_limited_error_prefers_x_spelling_when_both_exist`.
 
 **Problem.** `cmru/src/cmru/version_registry.py` `_rate_limited()` builds its operator-facing
 message and its `window` attribute from the **unprefixed** headers only (`ratelimit-limit`,
@@ -4875,17 +4873,18 @@ Measured on the real path: `cmru versions resolve nyxloom` exited 5 at `oci.ntfy
 config text, not from the exception). The operator therefore cannot tell how long to wait, and
 had to reason about it from the outside — which is the exact question this message exists to answer.
 
-Note `x-ratelimit-*` is not read **anywhere** in cmru (`grep` over `src/`, `tests/`, `docs/`
-finds no occurrence), and `tests/test_versions_rate_limit.py:40` pins only the prefixed spelling,
-so the gap is locked in by the test that should have caught it.
+At filing, `x-ratelimit-*` was not read anywhere in cmru, and the existing
+`tests/test_versions_rate_limit.py::test_rate_limited_error_reads_hub_and_retry_after_headers`
+covered only the unprefixed spelling, so the gap was locked in by the positive control that
+should have caught it.
 
-**Wanted.** `_rate_limited()` reads either spelling, preferring the prefixed one; its `window` and
-its message detail are populated from whichever is present. A test feeds a 429 header set carrying
-**only** `x-ratelimit-remaining: 0;w=3600` and asserts the message names the window. Keep the
-existing prefixed test as a positive control.
+**Done.** Both spellings are read per header; the `x-` spelling wins if both occur. The `window`
+and message parenthetical use the chosen value, and the original unprefixed-header witness remains
+unchanged as the positive control.
 
-**Close when.** A 429 carrying only the `x-` spelling produces a message that names the window and
-sets `exception.window`, and the case is covered by a test in `tests/test_versions_rate_limit.py`.
+**Closed by this change.** A 429 carrying only the `x-` spelling produces a message that names the
+window and sets `exception.window`; the only-`x-` case and precedence case are covered by the tests
+listed in the status line above.
 
 ## KI-235 - a SemVer OCI target cannot record a digest, so a pinned base has no enforced record
 
@@ -4929,3 +4928,75 @@ reverse it.
 
 **Close when.** A semver OCI target's record carries the manifest digest it was resolved
 from, and at least one project's drift test compares a Dockerfile digest against it.
+
+## KI-236 - `versions resolve --target` shrinks `constraints/constraints.txt` (the PyPI twin of the OCI record drop)
+
+**Status:** FIXED in this wave (2026-12-05). `_compile_python_constraints()` refuses a narrowed resolve when it would regenerate the project's shared constraints from a strict subset of the applicable PyPI targets. It refuses before `uv pip compile` or the file transaction, and names the omitted IDs. Test: `tests/test_versions.py::test_narrow_python_constraints_refuse_unselected_pypi_targets`.
+
+**Problem.** `_native_output_files` now merges prior OCI record entries for unselected targets
+(`33a436b04`), so `versions/oci-images.json` no longer loses targets. `_compile_python_constraints`
+(`versions.py:1750`) was NOT given the same treatment: its `selected` map is built from
+`native_results_by_project[name].get("pypi", {})`, which after `--target` holds only the selected
+pypi targets. So `cmru versions resolve <project> --target pypi.one` rewrites
+`constraints/constraints.txt` through `uv pip compile` with only `pypi.one` pinned — every other
+pypi target's pin disappears from the file.
+
+**Consequence.** The OCI half of the same bug is caught by every project's drift test
+(`record["targets"][id]` -> KeyError). The `constraints.txt` half has NO such witness: a project
+whose Dockerfile or CI installs from `constraints.txt` would silently lose pins and resolve
+whatever the index offers. `mdt-cockpit` is the estate's largest `constraints.txt` consumer and
+has no test that counts its lines.
+
+**Chosen.** Refuse a narrowed resolve whose project has PyPI targets outside the selection. This
+is safer than rebuilding the constraints input from retained `resolved` states: `uv pip compile`
+is a network + 15-minute operation, and a merge would have to reproduce every retained target's
+`--exclude-newer` argument from its stored `age_cutoff`.
+
+**Closed by this change.** A test drives `versions resolve --target` over a two-PyPI-target
+project and asserts that the run refuses naming the unselected target before invoking uv or
+changing the project config.
+
+## KI-237 - the `check` → `preview` rename breaks two live consumer release gates in other repos
+
+**Status:** OPEN (filed 2026-12-09, found by the U4 consumer survey; dstdns found at 13:36Z after the
+first sweep missed it). Blocking for the release that ships the rename.
+
+**Problem.** Two other repos run the OLD verb from their own release gate, as an executing `argv`,
+not as prose:
+
+```toml
+# /workspaces/netcup-api-filter/cmru.toml:63
+{ label = "naf: resolved third-party versions still hold",  argv = ["cmru", "versions", "check", "naf"],    cwd = "." }
+
+# /workspaces/dstdns/cmru.toml:144
+{ label = "dstdns: resolved third-party versions still hold", argv = ["cmru", "versions", "check", "dstdns"], cwd = "." }
+```
+
+U3 renames `versions check` → `preview` as a hard rename (the old spelling has no surviving route in
+`cli-surface.json`), so **both** projects' release gates fail at their second command the moment the
+new cmru reaches them. My first sweep grepped only `*/cmru.toml` in vbpub and found netcup; a second
+sweep across `/workspaces/{vbpub,dstdns,netcup-api-filter}` found dstdns too. There may be more in
+repos outside those three; the survey records only what it measured.
+
+**Third candidate, checked and NOT a defect.** I expected `src/cmru/versions.py` to still tell the
+operator to run `versions init` in its "no targets configured" refusal. It does not: U3's rename
+commit `084cc9242` already changed it to `adopt` (now at `versions.py:2101`), found via
+`git log -S "Run cmru versions adopt"`. Recording the negative result so a later reader does not
+re-file it; the rename's sweep DID cover message strings, contrary to my first guess.
+
+**Why cmru cannot fix the first two.** They are different repos with their own controllers and gates.
+What cmru CAN do is stop shipping a hard rename with no way for a consumer to learn about it before
+its gate breaks — which is the real defect this exposes.
+
+**Options considered.** (a) Keep `check`/`init` as hidden aliases that print a deprecation warning —
+rejected as scope creep for a release already carrying a breaking surface change, and it contradicts
+the "no surviving route" verification U3 was built on. (b) A `--legacy-check` shim — same objection.
+(c) Ship the hard rename, fix the in-repo message, and migrate the two live consumers as part of the
+same programme — **chosen**: two files in repos whose owners are already in this programme, and the
+honest boundary.
+
+**Done when.** (1) The rename's upgrade note names `dstdns/cmru.toml:144` and
+`netcup-api-filter/cmru.toml:63` explicitly. (2) Both `argv`s read `versions preview` before the
+release reaches those checkouts. The U4 survey (`docs/SURVEY-consumer-regimes.md`) records both
+call sites.
+

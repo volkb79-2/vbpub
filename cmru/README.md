@@ -205,7 +205,7 @@ cmru tool-deps                    # verify declared tool dependencies: integrity
 cmru tool-deps --allow-stale-tool-deps   # proceed despite a stale (behind-latest) pin
 cmru tool-deps --refresh <provider-project>  # deliberate external/copy artifact re-vendor + pin/hash update
 cmru versions init [all|P[,P...]] [--dry-run]    # derive registry targets from manifests
-cmru versions resolve [all|P[,P...]] [--dry-run] # resolve eligible versions and write native artifacts
+cmru versions resolve [all|P[,P...]] [--target ID ...] [--request-budget N] [--dry-run] # resolve eligible versions and write native artifacts
 cmru versions check [all|P[,P...]] [--json]      # read-only comparison with fresh registry state
 cmru publish <name> --from-checkout    # explicit: caller-worktree push step
 cmru publish <name> --build-output ID  # publish exact retained build bytes

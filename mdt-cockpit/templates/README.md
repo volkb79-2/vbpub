@@ -44,6 +44,8 @@ The template starts each VS Code integrated terminal in its own named tmux sessi
 and keeps a 10000-line scrollback with persistent terminal sessions. The tmux session survives a
 VS Code server/window restart while the container stays up. Key passthrough for `mc`/vim/agent CLIs
 and client-side keybindings remain copy-in files: see [`vscode/README.md`](vscode/README.md).
+The optional [MDT Cockpit Companion](../../mdt-vsc-companion/README.md) can reopen detached sessions and
+manage them through `mdt-tmux`; GitHub Release VSIX installation and template integration steps are in its guides.
 
 ## Persistent paths
 
