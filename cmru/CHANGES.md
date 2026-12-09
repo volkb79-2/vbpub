@@ -36,6 +36,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   the transaction's committed base and commits the generated inputs before release preparation
   and build. Release remains pinned by default; the option is rejected with `--resume`, requires
   a tracked config inside the candidate, and uses resolver no-write mode during dry runs.
+- feat(cmru): release refuses internal `dev-build` version records unless `--allow-dev-versions`
+  is explicit. The override prints every target, regime and reason and leaves records unchanged;
+  external dev-build records remain governed by their age window.
 - feat(cmru) [BREAKING]: OCI source tables may declare `internal = true`; an internal target defaults to a
   zero-day age window unless it declares an explicit target window. The fact is recorded with each
   resolved result and is never inferred from the image name; older CMRU readers reject the new key.

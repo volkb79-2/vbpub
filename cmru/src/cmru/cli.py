@@ -8121,6 +8121,113 @@ def _resolve_versions_for_release(
     return True
 
 
+def _release_dev_build_internal_targets(
+    config_path: Path, candidate_root: Path, configs, project_names: Sequence[str],
+) -> list[tuple[str, str]]:
+    """Find selected internal targets whose committed records carry dev-build."""
+    from cmru.version_config import deep_merge_versions, parse_versions_section
+
+    def versions_at(path: Path) -> dict:
+        document = tomllib.loads(path.read_text(encoding="utf-8"))
+        return parse_versions_section(
+            document.get("versions"), f"{path} [versions]",
+        )
+
+    root_versions = (
+        versions_at(config_path)
+        if config_path.name == ORCHESTRATION_CONFIG_FILENAME else {}
+    )
+    root_targets = root_versions.get("targets", {})
+    if not isinstance(root_targets, dict):
+        root_targets = {}
+    records: list[tuple[str, str]] = []
+    root_dev_targets: set[str] = set()
+    reason = (
+        "the internal pin was selected in the dev-build regime and does not prove "
+        "a released artifact"
+    )
+
+    def is_internal_dev(target: object) -> bool:
+        if not isinstance(target, dict):
+            return False
+        oci = target.get("oci")
+        resolved = target.get("resolved")
+        return (
+            isinstance(oci, dict) and oci.get("internal", False) is True
+            and isinstance(resolved, dict)
+            and resolved.get("resolved_regime") == "dev-build"
+        )
+
+    for target_id, target in root_targets.items():
+        if is_internal_dev(target):
+            root_dev_targets.add(target_id)
+            records.append((f"root:{target_id}", reason))
+
+    for name in project_names:
+        project_root = getattr(configs[name], "project_root", None)
+        if project_root is None:
+            project_config = candidate_root / name / PROJECT_CONFIG_FILENAME
+        else:
+            project_root = Path(project_root)
+            if not project_root.is_absolute():
+                project_root = candidate_root / project_root
+            project_config = project_root / PROJECT_CONFIG_FILENAME
+        local_versions = versions_at(project_config)
+        local_targets = local_versions.get("targets", {})
+        if not isinstance(local_targets, dict):
+            continue
+        for target_id, overlay in local_targets.items():
+            base = root_targets.get(target_id, {})
+            merged = deep_merge_versions(
+                base if isinstance(base, dict) else {},
+                overlay if isinstance(overlay, dict) else {},
+            )
+            if not is_internal_dev(merged):
+                continue
+            # A local declaration that inherits the same root record does not
+            # create another affected target; report the shared record once.
+            if target_id in root_dev_targets and not (
+                isinstance(overlay, dict) and "resolved" in overlay
+            ):
+                continue
+            records.append((f"{name}:{target_id}", reason))
+    return records
+
+
+def _check_release_dev_versions(
+    config_path: Path, candidate_root: Path, configs, project_names: Sequence[str], vargs,
+) -> None:
+    """Refuse internal dev-build pins unless this release explicitly accepts them."""
+    from cmru.version import ReleasePlanRefused
+
+    if not project_names or (
+        getattr(vargs, "dry_run", False)
+        and getattr(vargs, "resolve_versions", False)
+    ):
+        return
+    affected = _release_dev_build_internal_targets(
+        config_path, candidate_root, configs, project_names,
+    )
+    if not affected:
+        return
+    if getattr(vargs, "allow_dev_versions", False):
+        for target, reason in affected:
+            log_warn(
+                "release override --allow-dev-versions: "
+                f"{target} has resolved_regime=dev-build; reason: {reason}"
+            )
+        return
+    details = "; ".join(
+        f"{target} (resolved_regime=dev-build): {reason}"
+        for target, reason in affected
+    )
+    raise ReleasePlanRefused(
+        "release refuses dev-build records for internal target(s): " + details
+        + ". Run `cmru versions resolve` under the released regime, or pass "
+        "`cmru release --resolve-versions` to refresh inside this transaction."
+    )
+
+
 def _release_child(
     vargs, repo_root: Path, configs, ordered, project_order,
     selected_names: List[str], github_config, env_config, git_auth,
@@ -8275,6 +8382,18 @@ def _release_child(
         repo_root, Path(workspace.path), vargs, release_names,
         expected_base=workspace.base,
     )
+    release_config = Path(vargs.config).expanduser()
+    if not release_config.is_absolute():
+        release_config = Path(workspace.path) / release_config
+    try:
+        _check_release_dev_versions(
+            release_config.resolve(), Path(workspace.path), configs,
+            release_names, vargs,
+        )
+    except ReleasePlanRefused as exc:
+        log_error(str(exc))
+        transaction.mark_plan_refused(repo_root, _transaction_workspace_from_env(repo_root))
+        sys.exit(exit_codes.REFUSED)
 
     # KI-130: CMRU-derived versions are already known, so retain the refusal
     # before prepare. External versions need the project's declared prepare
@@ -9408,6 +9527,7 @@ def _build_cli():
         OptionSpec(("--major",), "bump major versions", parser_kwargs={"action": "store_true", "default": False}, mutually_exclusive_group="version-override"),
         OptionSpec(("--set-version",), "set an explicit version (exactly one project must be selected)", metavar="VER", parser_kwargs={"default": None}, mutually_exclusive_group="version-override"),
         OptionSpec(("--resolve-versions",), "explicitly resolve versions once inside the committed release candidate before building", parser_kwargs={"action": "store_true", "default": False}),
+        OptionSpec(("--allow-dev-versions",), "allow internal targets recorded with resolved_regime=dev-build and print each exception", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--no-build",), "tag and push only; skip build and publish", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--from-worktree",), "release the clean checked-out feature branch when origin/<branch> has the exact same commit; retain the generated origin candidate branch for a PR", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--secret-file",), "explicit root cmru.secret.toml path for this release; another worktree's file is never read automatically", metavar="PATH", parser_kwargs={"default": None}),

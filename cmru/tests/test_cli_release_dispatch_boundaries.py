@@ -69,17 +69,17 @@ def test_resume_target_defaults_to_the_saved_scope_and_rejects_widening(tmp_path
 def test_release_resolve_versions_is_registered_only_on_release(tmp_path, capsys):
     missing = str(tmp_path / "cmru.toml")
 
-    assert cli.main(["release", "--resolve-versions", "--config", missing]) == 2
-    release_error = capsys.readouterr().err
-    assert "config file not found" in release_error
+    for option in ("--resolve-versions", "--allow-dev-versions"):
+        assert cli.main(["release", option, "--config", missing]) == 2
+        assert "config file not found" in capsys.readouterr().err
 
-    probes = (
-        ["build", "--resolve-versions", "--config", missing],
-        ["publish", "--from-checkout", "--resolve-versions", "--config", missing],
-    )
-    for argv in probes:
-        assert cli.main(argv) == 2
-        assert "--resolve-versions" in capsys.readouterr().err
+        probes = (
+            ["build", option, "--config", missing],
+            ["publish", "--from-checkout", option, "--config", missing],
+        )
+        for argv in probes:
+            assert cli.main(argv) == 2
+            assert option in capsys.readouterr().err
 
 
 def test_release_resolve_versions_conflicts_with_resume(tmp_path, capsys):
