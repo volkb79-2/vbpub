@@ -1028,9 +1028,7 @@ mod tests {
             if let Some(join) = self.join.take() {
                 self.stop.store(true, Ordering::SeqCst);
                 rustix::io::write(&self.wake, &1u64.to_le_bytes()).expect("stop wake");
-                let stopped_by_signal = join
-                    .join()
-                    .expect("driver thread does not panic")?;
+                let stopped_by_signal = join.join().expect("driver thread does not panic")?;
                 assert!(
                     !stopped_by_signal,
                     "internal stop is reported as not signal-triggered"
