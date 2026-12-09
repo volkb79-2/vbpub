@@ -63,9 +63,15 @@ session-extract surfaces (NL-75). Add behavioral tests, run the registered
   reverted.
 - Review report:
   `/tmp/nyxloom-pi-volker-review-20261209-8aefd1e-report.md`.
+- The first gate of the review follow-up (`d3490c5d758885821607a56e972864883f03348a`)
+  passed R1 at 100% but failed R0 because the progress-context test still
+  returned a plain list instead of the `SearchResults` type now consumed by
+  the CLI. The test double is corrected in the next commit. Receipt:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T170331-v1001.log`;
+  verdict JSON is beside it.
 
-Pending: gate this review follow-up, final Codex2 GPT-6-Sol medium series
-review, local merge, and post-merge verification.
+Pending: rerun the gate, final Codex2 GPT-6-Sol medium series review, local
+merge, and post-merge verification.
 
 ### First implementation gate
 
