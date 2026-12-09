@@ -19,7 +19,7 @@ unaffected (`cmru/src/cmru/bundle.py:274` normalises to 0644/0755), pwmcp is una
 (`libraries/worktree/src/worktree/core.py:935`, `ciu/src/ciu/worktree.py:6103`) and normalises modes only for
 the files it publishes itself, with that reason written down (`ciu/docs/SPEC.md:7276`); the process umask is
 the environment's, i.e. the wrapper's, business. Nothing depends on 077: every security-relevant file in
-the controller kit sets its own mode. Filed: `CTL-109` (umask scope) and `MDT-118` (the daemonless build
+the controller kit sets its own mode. Filed: `CTL-110` (umask scope) and `MDT-118` (the daemonless build
 route, a documentation gap of about two paragraphs).
 
 ---
@@ -264,7 +264,7 @@ model). If the readability of a managed checkout is meant to be part of the cont
 one sentence in `ciu/docs/SPEC.md`: *a managed checkout's file modes are those of the creating process's
 umask; a consumer in another uid must set its own umask before creating it.* That is the same class of
 statement `SPEC.md:7276` already makes for the overlay. The fix for the estate belongs where the wrong umask
-is set: the controller wrapper (CTL-109).
+is set: the controller wrapper (CTL-110).
 
 ---
 
@@ -390,7 +390,7 @@ cross-references it and restates nothing from it.
 
 ## 7. Deliverables
 
-- `scripts/controller/KNOWN_ISSUES_TODO_BACKLOG.md`: **CTL-109** (index row + section) — the umask scope,
+- `scripts/controller/KNOWN_ISSUES_TODO_BACKLOG.md`: **CTL-110** (index row + section) — the umask scope,
   the two incidents already paid for, what depends on 077 (nothing), the fix design with the scoped-umask
   shape, the red-able test, and the lane a fix must pass (`[lanes.suite]` in
   `scripts/controller/run-gate.toml`, `tester-unified`, budget 90m, via
