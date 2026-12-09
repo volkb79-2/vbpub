@@ -231,7 +231,7 @@ def test_project_env_still_accepts_ordinary_cmru_names():
 def test_pyproject_declares_the_interactive_extra_from_the_released_cli_extended():
     declared = tomllib.loads((PROJECT_DIR / "pyproject.toml").read_text(encoding="utf-8"))
     assert declared["project"]["optional-dependencies"]["interactive"] == [
-        "cli-extended[interactive]>=0.3.0",
+        "cli-extended[interactive]>=0.8.0",
     ]
     assert cli_support.INTERACTIVE_EXTRA == "cmru[interactive]"
 
@@ -676,7 +676,7 @@ def test_the_estate_scan_actually_finds_the_project_contracts():
 def test_the_estate_scan_covers_the_shell_scripts_that_call_cmru():
     scripts = {path.relative_to(REPO_ROOT).as_posix() for path in _estate_shell_scripts()}
     callers = {
-        "tls-edge/scripts/release.sh", "game_stuff/empyrion/run-full-workflow.sh",
+        "tls-edge/tools/release.sh", "game_stuff/empyrion/run-full-workflow.sh",
     }
     for caller in callers:
         if (REPO_ROOT / caller).is_file():

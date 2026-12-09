@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Mechanical run/worktree evidence check. Read-only; exits nonzero on red flags.
 #
-# Completed pi runs carry their terminal class in `.done` and in the stream. Two
+# Completed pi runs carry their terminal class in `.done` and in the stream. Three
 # classes of that vocabulary are named here so the controller cannot miss them:
 #   CONTEXT-FULL       the assistant stopReason is `length` (the context window
 #                      filled). A real end state: start a FRESH successor from
@@ -10,7 +11,11 @@
 #   TOOL-CALL-NO-TEXT  a settled `stop` whose final message is a tool call with
 #                      no text: the run ended mid-work. Inspect the worktree and
 #                      the last tool output, then resume or restart.
-# Both are red flags here; neither is `SUCCESS` and neither is `EMPTY-RUN`.
+#   CONTEXT-BLOCKED    the context guard ended the run past the hard limit. Only
+#                      `.done` shows it: the stream ends on a tool result and the
+#                      last message can read like a finished one. Check
+#                      <run>.prime.md and the worktree, then start a successor.
+# All three are red flags here; none is `SUCCESS` and none is `EMPTY-RUN`.
 # Usage: job-check.sh <run-name> <worktree-path> <luna|sol|deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode|any|none> [absolute-report-path ...]
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -95,6 +100,28 @@ if [[ -e $done_file ]]; then
   done_status=$(head -n 1 "$done_file")
   printf 'done: %s\n' "$done_status"
   if [[ ! $done_status =~ ^EXIT=0([[:space:]]|$) ]]; then echo "CHILD EXIT IS NOT ZERO: $done_status"; red=1; fi
+  if [[ $done_status =~ OUTCOME=CONTEXT-BLOCKED([[:space:]]|$) ]]; then
+    echo 'CONTEXT-BLOCKED (the context guard ended the run: it kept calling blocked tools past the hard limit; check <run>.prime.md and the worktree, then start a successor)'
+    red=1
+  fi
+  # pi-review.sh appends REVIEW-MODIFIED-TREE AFTER pi-impl.sh's own marker, and
+  # that marker can read `EXIT=0 OUTCOME=SUCCESS` (a reviewer commit leaves a
+  # clean tree and a present report). The flag is the run's verdict, so it is
+  # read from the whole marker: line 1 alone is a false certificate.
+  # The review launcher appends its own verdict line beside pi-impl.sh's marker:
+  # REVIEW-MODIFIED-TREE (the tree moved), REVIEW-BUDGET (stopped over budget),
+  # REVIEW-NO-REPORT (settled without any review text), REVIEW-NOT-SETTLED
+  # (settled in a class that is not SUCCESS/UNCOMMITTED). Each of those can stand
+  # beside `EXIT=0`, so every one of them makes the run red. The rule matches
+  # ctl-status.sh and job-status.sh: a verdict is any line that contains it.
+  review_verdict=''
+  for verdict in REVIEW-MODIFIED-TREE REVIEW-BUDGET REVIEW-NO-REPORT REVIEW-NOT-SETTLED; do
+    grep -qF -- "$verdict" "$done_file" && review_verdict=$verdict
+  done
+  if [[ -n $review_verdict ]]; then
+    echo "$review_verdict: the review did not complete cleanly (see $done_file)"
+    red=1
+  fi
 else
   # No completion marker. The word RUNNING asserts that a process exists, so it
   # is read from the run name's own owner record (the same `<name>.lock` every
@@ -123,7 +150,7 @@ else
       # A pid cannot survive a reboot, so the recorded owner is gone even if its
       # number happens to be in use now.
       dead_reason="wrapper pid $owner_pid is from a previous boot ($owner_boot)"
-    elif ! kill -0 "$owner_pid" 2>/dev/null; then
+    elif [[ ! -e /proc/$owner_pid ]] && ! kill -0 "$owner_pid" 2>/dev/null; then
       dead_reason="wrapper pid $owner_pid gone"
     else
       live_ticks=$(controller_pid_start_ticks "$owner_pid" 2>/dev/null || printf '%s' '-')

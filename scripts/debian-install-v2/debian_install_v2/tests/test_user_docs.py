@@ -9,6 +9,7 @@ from urllib.parse import unquote, urlsplit
 from debian_install_v2.config import (
     CLOUD_INIT_CLEANUP_MODES,
     SCHEMA_VERSION,
+    SUPPORTED_SCHEMA_VERSIONS,
     Config,
     load_config,
 )
@@ -47,7 +48,7 @@ def test_all_documented_config_examples_use_the_current_loader_and_schema():
     for path in DOCS:
         for example in _markdown_config_examples(path):
             count += 1
-            assert example.get("schema_version") == SCHEMA_VERSION, path
+            assert example.get("schema_version") in SUPPORTED_SCHEMA_VERSIONS, path
             load_config(raw_json=json.dumps(example))
     assert count >= 2
 
@@ -64,11 +65,11 @@ def test_partitioning_is_adoptable_from_user_documents():
     )
 
 
-def test_each_user_doc_explains_one_plan_and_the_raw_benchmark_partition():
+def test_each_user_doc_explains_one_plan_and_the_temporary_swap_span():
     for path in DOCS:
         text = re.sub(r"\s+", " ", path.read_text(encoding="utf-8").lower())
         assert "swap_policy" in text and "partitioning" in text, path
-        assert "iobench-raw" in text, path
+        assert "vbpub-swap-span" in text, path
         assert "swap_policy" in text and "off" in text and "on" in text, path
 
 
@@ -177,3 +178,46 @@ def test_cross_document_heading_anchors_resolve():
                 source,
                 target,
             )
+
+
+def test_docs_name_the_surfaces_with_the_achieved_swap_figure_and_the_one_without():
+    """The achieved figure's surfaces are pinned against `resolve_plan`'s real keys.
+
+    README promised the achieved/requested pair "in `plan`'s output", but the
+    offline `plan --disk-size` preview renders `plan_preview.resolve_plan`'s
+    dict, which has no achieved figure at all (L1 review, run 7, item B). The
+    offline resolver deliberately keeps its own contract -- it refuses a
+    non-divisible layout rather than reporting a truncation -- so the docs must
+    name the live surfaces and say plainly that the preview shows the requested
+    total only. This test fails if either side drifts: a key quietly added to
+    the preview, or the disclosure dropped from a user document.
+    """
+    from debian_install_v2.plan_preview import resolve_plan
+
+    config = Config(
+        partitioning={"root": 160, "data": {"kind": "partitions", "volumes": [
+            {"size": "*", "fs": "btrfs", "mount": "/srv/cow", "label": "MDT_COW"},
+        ]}},
+        swap_policy="on",
+        swap_disk_total_gb=16,
+        swap_partition_count=3,
+    )
+    preview = resolve_plan(config, disk_size="512GiB")
+
+    # The omission is a real one, not a vacuous one: this layout DOES truncate.
+    table_swap_gib = sum(row["gib"] for row in preview["plan_table"] if row["entry"] == "swap")
+    assert table_swap_gib < preview["swap_total_gib"]
+    # ...and the preview still publishes only the requested figure.
+    assert "swap_achieved_mib" not in preview
+    assert preview["swap_total_gib"] == 16
+
+    # Every user document discloses the exception beside the surfaces that do
+    # carry the pair (the start report, the live `show_plan`/`plan` output and
+    # the `swap_partitions` step detail).
+    for path in DOCS:
+        text = re.sub(r"\s+", " ", path.read_text(encoding="utf-8"))
+        assert re.search(r"offline `plan --disk-size` preview", text), path
+        assert re.search(r"requested (total|target) only", text, re.I), path
+        assert "swap_achieved_mib" in text, path
+        for surface in ("start report", "swap_partitions", "show_plan"):
+            assert surface in text, (path, surface)

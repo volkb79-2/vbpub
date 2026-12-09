@@ -1,6 +1,51 @@
 <!-- Evidence scrub 2026-11-10: environment-specific host identities, addresses, controller paths, and key material were normalized to neutral placeholders; command output and verdict text are otherwise unchanged. -->
 # debian-install-v2 — TODO / backlog
 
+## OPEN (IC-M1a follow-ups, 2026-11-24): btrfs swap, installed-host re-benchmark, and integration
+
+**Status:** open by the IC-M1a package split; no host or VM work belongs here.
+
+- WP-10 P3 implements the ext4 install-time span transaction: one temporary
+  `vbpub-swap-span` partition replaces the contiguous tail swaps for iobench,
+  then the markers are wiped and the regular swaps are restored. It creates no
+  permanent `iobench-raw` partition or `@swap` swapfile. Its resume table and
+  refusal rules are in `IO-BENCHMARK-DESIGN.md`.
+- Btrfs swap and the root grow are **applied**: a btrfs config may set
+  `swap_policy: on` with a positive `swap_partition_count`, and stage two
+  activates the planned tail swaps and grows the root partition and
+  filesystem through `root_backends.py`'s `BtrfsBackend`. **Unproven live:**
+  `btrfs filesystem resize max /` has only been exercised against the fake
+  boundary and a dry run, so one live probe must confirm the
+  `filesystem show --raw` device line and the resize before a release note
+  claims it.
+- Btrfs benchmark support remains open. Planning retains
+  `btrfs_iobench_raw_unavailable`, and stage two records
+  `iobench_raw_unavailable_on_btrfs`; io.cost stays unconfigured there.
+- Re-benchmarking an installed ext4 host remains open. The existing
+  `tools/swap-bench-window.sh` behavior is unchanged by WP-10 P3.
+- IC-M1b owns the dr first-boot hook/bundle handoff, the ISO netcup console
+  option, and `/.top` mode 0700. IC-M1c owns the `r1-vm-iso-btrfs` lane and the
+  runner's btrfs CoW mount/acceptance. IC-M1a must not add those files or claim
+  their milestone evidence.
+- IC-M6 owns ZFS-root support; IC-M1a detects it and refuses with
+  `root_fs_unsupported`.
+- `plan --dry-run` on a btrfs root now refuses with
+  `btrfs_plan_requires_real_geometry` (it needs live geometry) instead of
+  printing an invented ext4-shaped partition table; B1 below is closed by
+  that refusal. Previewing a planned btrfs layout from values alone (the
+  offline `--disk-size` preview shape) is still open.
+- `swap_partition_count: 0` with `swap_policy: "on"` no longer has a config
+  guard: schema 2 loads it and each root filesystem's own named plan rule
+  refuses it (`ext4_swap_partition_count_required`, and for btrfs `the plan
+  needs at least one partition slot`).
+- Open design decision: data-subvolume fstab rows currently have no `nofail`, so a missing subvolume can send boot to emergency mode; decide whether that stricter boot dependency is intended.
+- IC-M1b must add `user_subvol_rm_allowed` to the root btrfs option set in dr's `install-btrfs.sh` `OPTS`, and IC-M1c must verify the live `/srv/cow` mount reports it; v2 keeps the harmless data-row option meanwhile.
+- B1: **closed** by `btrfs_plan_requires_real_geometry` (a dry-run btrfs
+  preview refuses instead of reaching `_disk_facts()`). Build on it, do not
+  re-open the invent-a-table fallback.
+- B2: **closed** — `_stage2_btrfs` now guards the `stage2_done` marker with `not dry_run`, the same rule `resume()` applies to the ext4 path.
+- B3: **closed** — the btrfs completion summary now heads the list "Btrfs skips/warnings", because a btrfs stage two really warns now (the benchmark skip) and no longer only skips.
+
 ## IMPLEMENTED (DIV2-BL-06, unreleased): bound KSM advisor work and scanner wakeups
 
 **Status:** IMPLEMENTED in this unreleased change.
@@ -191,11 +236,11 @@ today. Closing it needs a decision between a host-independent value and a
 host-accurate one; the current over-reservation (5 MiB) is inside the bound, so
 this is not urgent.
 
-## OPEN (div2-data-area-v2, 2026-11-05): explicit `partitioning` plan
+## DONE (div2-data-area-v2, updated by WP-10 P3): explicit `partitioning` plan
 
 Replaces the predecessor rule-sized layout and separate root-cap setting with
-one whole-disk `partitioning` plan. It reserves an 8 GiB raw `iobench-raw`
-partition by default, numbers partitions by physical order, and refuses
+one whole-disk `partitioning` plan. It has no permanent benchmark partition,
+numbers partitions by physical order, and refuses
 unaccounted plans. See README "Disk layout" and
 `docs/DESIGN-data-area-v2.md`. Unit tests cover the current planner; the
 `r1-vm-real-commit` lane remains the real-disk-image validation and was not run
@@ -226,7 +271,7 @@ mdt-cockpit `mdt-io-baseline.py` and
 `IO_BASELINE_ROTATIONAL_FLAG=ignore` for a fast virtio disk). NOT done (too large, touches the vendored patch series and the sha256): redesign the
 generator to use `--fsync`/`--end_fsync` for writes, a working set larger than the cache the host can
 see, and a steady-state tail measurement (ramp then measure only the last N seconds), recorded in the
-output. Installer benchmarking now uses iobench `veryquick` against the planned raw partition and
+output. Installer benchmarking uses the configured iobench rung against the temporary tail swap span and
 does not use this generator; its measurements are also advisory and may reflect the guest-visible
 virtual-disk cache. Tracked in mdt-cockpit as MDT-017.
 
@@ -241,15 +286,14 @@ is the fstab swap filter, and the lens catalog has no deb822 lens. The
 evaluation's code sketches were never executed; proving them in a throwaway
 container remains the first step of any installer-side trial.
 
-## IMPLEMENTED (LT-IOB, updated by div2-data-area-v2): io.cost benchmark step
+## IMPLEMENTED (LT-IOB, updated by WP-10 P3): io.cost benchmark step
 
-`Installer._run_io_benchmark()` runs iobench `veryquick` on the planned
-`iobench-raw` partition. It checks the PARTLABEL and geometry, refuses a
-mounted or active-swap device, wipes signatures before the run, and leaves the
-partition in place and raw. The default reservation is 8 GiB; config can set
-2–10240 GiB or `false` when the benchmark is disabled. The temporary-tail
-partition path, scratch filesystem, and delete-table transaction are removed.
-See `IO-BENCHMARK-DESIGN.md`; unit coverage is in
+`Installer._prepare_swap_span_benchmark()` temporarily writes the contiguous
+tail swap span as `vbpub-swap-span`, runs the configured rung, wipes markers
+after a final result, and restores the regular swap table through the existing
+guarded transaction. The removed `iobench_raw_gb` key is accepted only when
+absent or false. Installed-host re-benchmarking and btrfs swap/benchmark
+support remain open above. See `IO-BENCHMARK-DESIGN.md`; fake-boundary coverage is in
 `debian_install_v2/tests/test_io_benchmark.py`. The VM lane remains the real
 partition-table validation and was not run in this fix round. Writing
 `io.cost.model`/`io.cost.qos` remains a separate feature.
@@ -423,7 +467,7 @@ TNT-60 and TNT-61 (`truenas/tnt/BACKLOG.md`).
 
 **Close when.** A test with a failing advisory command shows the log file with the stderr and the path in the `warned` detail.
 
-## OPEN — KNOWN ISSUE (DIV2-BL-03, 2026-11-08; operator decision 2026-11-10): io.cost remains unconfigured until a safe benchmark target exists, and the installer must record a named refusal
+## OPEN — KNOWN ISSUE (DIV2-BL-03, 2026-11-08; operator decision 2026-11-10): Debian 13 fio can still refuse the installer benchmark
 
 **Priority:** major for the installer's measured io.cost path. Source: [div2-reinstall-host-RESULT.md](docs/evidence/div2-reinstall-host-RESULT.md) (benchmark step), [host-reinstall-EXEC-LOG.md](docs/evidence/host-reinstall-EXEC-LOG.md) (17:25Z diagnostic; logs `<host>/iobench-diag-20261108/`).
 
@@ -431,9 +475,9 @@ TNT-60 and TNT-61 (`truenas/tnt/BACKLOG.md`).
 
 **Fix.** After iobench fixes the exclusive-open mechanism, add a Debian 13 VM acceptance case (the `r1-vm-real-commit` style lane) where the step must reach `success` or fail with a named, recorded cause. Until then document that io.cost stays unconfigured on Debian 13 installs and must be measured later.
 
-**Operator decision 2026-11-10.** io.cost stays unconfigured on both <host> and <host> as an explicit KNOWN ISSUE until a safe benchmark target exists. The installer benchmark must record a named refusal; it must not substitute generic earlier output, cache-inflated values, or a guessed model.
+**Operator decision 2026-11-10.** io.cost stays unconfigured on both <host> and <host> as an explicit KNOWN ISSUE when the selected iobench rung refuses or produces no usable coefficients. WP-10 P3 now supplies the temporary end-of-disk swap span; the installer must not substitute generic earlier output, cache-inflated values, or a guessed model.
 
-**Minimal solution.** Keep the raw-write refusal as the default. In the persisted install result and step detail, record a stable named reason such as `io.cost_unconfigured_no_safe_benchmark_target`, together with the exact runner refusal or missing prerequisite that produced it. Do not emit a vague "no valid result" or silently mark io.cost configured. Once WP-10 provides the held-claim writer for the `iobench-raw` target and DIV2-BL-05 supplies the revised `veryquick`/`quick`/`standard` ladder, revisit the decision in a separate reviewed change; until then the hosts are explicitly known-unconfigured.
+**Minimal solution.** Keep iobench's raw-write refusal as the default for general callers. The installer runner opts in only after it owns the exact planned span and verifies its size and PARTUUID. In the persisted install result and step detail, record a stable named reason together with any exact runner refusal or missing coefficient. Do not emit a vague "no valid result" or silently mark io.cost configured.
 
 **Close when.** An install on a Debian 13 image completes the `io_benchmark` step or records a documented, named refusal in the README and persisted result, and both designated hosts show that named known-unconfigured state rather than an inferred io.cost setup.
 
@@ -452,38 +496,38 @@ TNT-60 and TNT-61 (`truenas/tnt/BACKLOG.md`).
 
 **Close when.** Each item is applied to the adopted wrapper or runbook, or struck out with a reason; the wrapper is in the repo with its rehearsal evidence referenced.
 
-## OPEN (DIV2-BL-05, 2026-11-10): the install benchmark needs the rev 4.1 profile ladder and a safe target/fallback boundary
+## OPEN (DIV2-BL-05, 2026-11-10): the install benchmark still needs measurement controls, bounded study, and live validation
 
-**Priority:** major; blocks the default install benchmark and the live raw-target acceptance tracked by IOB-BL-39. Source: operator decisions 2026-11-10 and `reports/iobench-iogovmon-DESIGN-2026-11.md` rev 4.1, sections 3, 5, 6, 8 and 9.
+**Priority:** major; blocks the measurement study and live acceptance. Source: operator decisions 2026-11-10 and `reports/iobench-iogovmon-DESIGN-2026-11.md` rev 4.1, sections 3, 5, 6, 8 and 9.
 
-**Problem.** The installer benchmark is currently advisory and does not implement one selectable rung family. The current raw writer correctly refuses unless it can retain its exclusive claim through I/O (`Host.write_range`), so raw-target runs cannot begin safely until WP-10 closes that gap. The earlier target proposal is superseded by design rev 4.1: install-time measurement must use a selectable profile ladder and provision the model conservatively, while iogovmon handles the moving target after install.
+**Problem.** The installer benchmark is advisory and uses one selectable rung family. WP-10 P3 now supplies its temporary ext4 target by replacing the contiguous end-of-disk swap span with one unformatted Linux-type partition, then wiping markers and restoring swaps. Remaining work is the bounded study, measurement controls, model policy, and installed-host adjustment; this package does not add btrfs swap or installed-host re-benchmarking.
 
 **Operator decision 2026-11-10 (design rev 4.1, binding).**
 
-1. `run_io_benchmark` defaults to true. Every install selects one profile from `veryquick` (about 3 min), `quick` (about 7.5 min, the DEFAULT), or `standard` (about 30-35 min), with outer timeouts of 5, 12 and 45 min. All rungs use the same nested cell family and measure the same quantities at increasing length.
-2. After WP-10, the benchmark target is the reserved `iobench-raw` partition, with the writer holding the `O_EXCL` claim for the complete raw stages. <host> sets `iobench_raw_gb: 32`.
-3. Before WP-10, an ext4-root file may supply only the derived numbers whose ext4 verdict in the bounded study table is `✓` live-with or `⚠` iogovmon-must-correct. A btrfs file is never used for the model. If no permitted target exists for a number, keep the stable named `io.cost_unconfigured_no_safe_benchmark_target` refusal; never substitute cache-inflated output, generic earlier output, or a guessed model.
+1. `run_io_benchmark` defaults to true. Every install selects one profile from `veryquick` (about 3 min), `quick` (about 7.5 min, the DEFAULT), or `standard` (about 30-35 min), with outer timeouts of 5, 12 and 45 min — the sizes the 2026-11-10 design then stated; the quick and standard wall times and all three outer timeouts are superseded by WP-10 P2 (below), which sets the outer timeouts from the rung budgets and documents about 11 and 59 min for quick and standard. All rungs use the same nested cell family and measure the same quantities at increasing length. **Superseded in WP-10 P2 (2026-11-24):** the key is `io_benchmark_profile` and the timeout table is `config.IO_BENCHMARK_OUTER_TIMEOUT_S` = veryquick 270 s, quick 780 s, standard 3660 s (each rung's iobench budget — 210, 720, 3600 s — plus 60 s). The old 45 min bound sat *below* standard's own 3600 s budget and would have killed a run iobench considers on time.
+2. **Done in WP-10 P3:** on ext4, benchmark the contiguous tail swap span and restore its planned swap partitions afterward. There is no permanent benchmark partition or swapfile.
+3. WP-10 P3 measures the ext4 tail-swap span directly. It adds no file-backed fallback, and a btrfs file is never used for the model. Future fallback choices remain gated on the bounded study; never substitute cache-inflated output, generic earlier output, or a guessed model.
 4. During every run, `io.cost` is unconfigured and every cgroup IO control is off, with the state asserted by WP-3. The interim io.cost model is coarse and QoS stays off.
 5. The bounded host study determines the verdict table and each rung's measured error by number and target type. It runs on <host> after the planned D2 install with host safety and identity checks; it is capped at 500 GB written, about 3 h active IO and 12 h elapsed, and uses adaptive repeats. No install or host change proceeds without the required operator GO.
-6. iogovmon supplies continuous adjustment after install: it re-benches the configured rung on `iobench-raw` (default `quick`) weekly and on events, at most once per 24 h and only in a quiet window. Adoption is bounded to ±25 % per step unless two confirming runs agree; `capability_shift` freezes, re-benches, re-baselines, and only unfreezes after `stable_days`. Distress-gated adjustments retain their bounds, cooldown and rollback.
+6. Installed-host re-benchmarking remains a later package. It must use the existing guarded window workflow or a separately reviewed design; WP-10 P3 does not alter `tools/swap-bench-window.sh`.
 
 **Minimal solution.** Implement the installer side in coordination with its owning dependencies:
 
-1. Add `io_benchmark_profile = "quick"` with the allowed `veryquick` and `standard` values and the design's timeout table. Preserve explicit operator selection; no install silently changes rungs.
-2. Route `quick`, or the selected rung, through the iobench runner on `iobench-raw` once WP-10 exists. Until then choose the ext4 fallback per derived number from the study verdict table, or record the named refusal when the number has no permitted target.
+1. Add `io_benchmark_profile = "quick"` with the allowed `veryquick` and `standard` values and the design's timeout table. Preserve explicit operator selection; no install silently changes rungs. **Done in WP-10 P2** (`config.IO_BENCHMARK_PROFILES`, `IO_BENCHMARK_OUTER_TIMEOUT_S`, one state dir per rung); the remaining items 2-5 stay open.
+2. **Done in WP-10 P3:** route the selected rung through the iobench runner on the temporary tail-swap span; advisory failures retain their named detail and leave io.cost unconfigured.
 3. Assert `io.cost` and every cgroup IO control are off before measurement, keep QoS off for the interim model, and retain the complete redacted result and refusal in the persisted install result.
 4. Expose the rung summary line from the study table in the wizard. Add the final `fstrim -av` and keep `autodefrag` off.
 5. Depend on the bounded study and WP-20's implementation of the nested cell family; do not infer rung accuracy or fallback eligibility from old file-target results. IOB-BL-39 owns the live rung and raw-target evidence; WP-21 owns the iogovmon scheduler and bounded adoption implementation.
 
 **Where.**
 
-- `scripts/debian-install-v2/debian_install_v2/config.py`, `installer.py`, `wizard.py`, and `tools/iobench-install-runner`: profile selection, target/fallback choice, guards, and persisted result.
-- `scripts/debian-install-v2/debian_install_v2/tests/`: default/selection, timeout, target, refusal, IO-control-off, fallback-verdict and no-I/O-mutation tests.
-- `scripts/debian-install-v2/README.md`, `docs/CONSUMERS.md`, `docs/DESIGN-GUIDE.md` and `CHANGES.md`: rung meanings, default, safe-target boundary, allowed fallback numbers and operator sequence.
+- `scripts/debian-install-v2/debian_install_v2/config.py`, `installer.py`, `wizard.py`, and `tools/iobench-install-runner`: profile selection, measurement guards, and persisted result.
+- `scripts/debian-install-v2/debian_install_v2/tests/`: default/selection, timeout, span identity and resume, refusal, IO-control-off, and no-I/O-mutation tests.
+- `scripts/debian-install-v2/README.md`, `docs/CONSUMERS.md`, `docs/DESIGN-GUIDE.md` and `CHANGES.md`: rung meanings, temporary-span model, later study, and operator sequence.
 
-**Acceptance idea.** Fake-root tests prove `quick` is the default, each named rung is selectable with its timeout, `iobench-raw` is preferred through WP-10, the ext4 fallback is offered only for numbers whose study verdict permits it, and every other number records the named refusal. They assert `io.cost` and all cgroup IO controls are off for the full measurement and that the step changes no host IO policy. Removing the default, bypassing WP-10 when available, allowing an unlisted fallback, or skipping an IO-control assertion must fail a focused test. After WP-10, a live <host> install completes the selected rung on `iobench-raw`; before then, <host> records either the allowed fallback for its exact permitted results or the named refusal.
+**Acceptance idea.** Fake-boundary tests prove `quick` is the default, each named rung is selectable with its timeout, the temporary span is the only target, and every missing coefficient or runner refusal leaves io.cost unconfigured. They assert `io.cost` and all cgroup IO controls are off for the full measurement and that the step changes no host IO policy. The current package's controller lanes validate the table transaction; no live-host benchmark or btrfs target is claimed here.
 
-**Close when.** The default and selectable ladder, WP-10 target, study-gated ext4 fallback, IO-control-off assertions, named refusal, final fstrim and iogovmon handoff are covered by focused tests; live evidence on both designated hosts completes the selected rung or records the named refusal; and the operator decision is reflected in README, CONSUMERS, DESIGN-GUIDE and CHANGES `## [Unreleased]`.
+**Close when.** The bounded study and IO-control-off assertions establish permitted coefficients, any later fallback is study-gated, the final fstrim and iogovmon handoff are implemented, live evidence on both designated hosts completes the selected rung or records the named refusal, and the operator decision is reflected in README, CONSUMERS, DESIGN-GUIDE and CHANGES `## [Unreleased]`.
 
 ## OPEN (DIV2-BL-14, 2026-11-17): the installed `vbpub-docker-cleanup.service` fails on `docker builder prune` because of the mdt buildx shim
 
@@ -494,3 +538,162 @@ TNT-60 and TNT-61 (`truenas/tnt/BACKLOG.md`).
 **Acceptance idea.** A fake-root install test renders the service text and asserts the chosen behaviour for both a host with and a host without the shim endpoint; removing the guard (or the `-` prefix) makes it fail.
 
 **Close when.** A fresh install shows `systemctl is-failed vbpub-docker-cleanup.service` false after one timer run on a host with the mdt shim, and the unit text and its test are in the repo.
+
+## OPEN (DIV2-BL-15, 2026-11-24): the `MemoryMin` readback must accept a host-setup raise
+
+**Source.** `mdt-cockpit/host-setup/docs/DESIGN-DEDICATED-DEV-MEMORY.md` section 10 ("Cross-tool interplay"), review r1 finding 12c; the note calls this the DI2 backlog item.
+
+**Finding.** DIV2-BL-08 applies control-plane `MemoryMin` only on hosts without host-setup. DI2's exact-equality `MemoryMin` readback (`installer.py:1167-1172`) fails after a host-setup raise.
+
+**Do.** Accept `>=` when a `95-mdt-memory-min.conf` is in `DropInPaths`. New floor rows go to DI2's table first; check them in `tools/hotset.py`.
+
+## SUPERSEDED (DIV2-BL-16, 2026-11-24): the `run-gate.toml` `[lanes.r2]` budget (30m) is unsized
+
+**Source.** WP-10 P2, contract item 7, and the IC-M1a rollback merge note: the first remote `r2` (`debian-install-v2-20261124_121348-icm1a-btrfs-root`, head `2ea1912ca`, host r1002) exceeded its budget while in mutation.
+
+**Finding.** `[lanes.r2]` declares `budget = "30m"` (`run-gate.toml:81`) with no campaign measurement behind the number. It is a native assay mutation lane over the whole `debian_install_v2` subtree, so it executes mutants one by one; 30 minutes cuts the campaign, which then reports nothing usable and must be resumed in chunks.
+
+**Do.** Run one full `r2` campaign on a test host, record its wall time and mutant count, and set `[lanes.r2] budget` from that measurement. Do not raise it to an arbitrary larger value in the same change: the point is a measured bound, not a guess. `run-gate.toml` is not changed by WP-10 P2.
+
+**Original close when.** `[lanes.r2]`'s budget is a measured value, a complete r2 campaign finishes inside it on a test host (`MUTATION_EXIT=0`), and the campaign's wall time and mutant count are recorded next to the number.
+
+**Superseded (2026-11-24).** Not run as this item's own campaign: the controller's separate v2 `r2` fix-forward package owns the measurement, the budget change and this item's closure.
+
+## OPEN (DIV2-BL-17, 2026-11-24): the `iocost` step reads an `io-benchmark.json` it does not bind to this run
+
+**Source.** WP-10 P2 r1 review, out-of-contract finding 1 (filed, not fixed on the gated head `cdb47c934`).
+
+**Finding.** `installer.py:2043,2095,2145` read `io-benchmark.json` without binding it to this install's `io_benchmark` step or to `record['profile'] == config.io_benchmark_profile`, so a failed runner beside an older complete file still configures io.cost. The docs say the file is safe because it names its rung (`README.md:870-871`, `docs/CONSUMERS.md:231-232`; `docs/DESIGN-GUIDE.md:350-355` says a partial model is never carried over), but the installer never compares that name to the configured rung.
+
+**Do.** Bind the record to the run that produced it (step result plus `profile`) and record the named refusal when the file does not match.
+
+**Close when.** A failed runner with an older complete file next to it leaves io.cost unconfigured and records the named refusal, with a focused test that goes red if the binding is removed.
+
+## OPEN (DIV2-BL-18, 2026-11-24): README and `IO-BENCHMARK-DESIGN.md` still say the benchmark does not write io.cost
+
+**Source.** WP-10 P2 r1 review, out-of-contract finding 2 (filed, not fixed on the gated head `cdb47c934`).
+
+**Finding.** `README.md:880` and `IO-BENCHMARK-DESIGN.md:72-73` say the benchmark "is not used to write an io.cost model", while `README.md:646-658` (the `io.cost` section) and the `iocost` step (`installer.py:2076-2114`) do write it from the same result. Two sections of one README state opposite outcomes.
+
+**Do.** State one outcome in both places: the step is advisory, and when the result is complete and `iocost_enabled` is true the install writes the boot unit that applies it.
+
+**Close when.** README and `IO-BENCHMARK-DESIGN.md` agree on the outcome and name the same conditions.
+
+## OPEN (DIV2-BL-19, 2026-11-24): the `fio` package step sits outside the iobench outer timeout
+
+**Source.** WP-10 P2 r1 review, out-of-contract finding 3 (filed, not fixed on the gated head `cdb47c934`).
+
+**Finding.** `installer.py:3716` (`_packages(["fio"], "io_benchmark")`) runs before the runner and outside the iobench outer timeout, so the quoted "quick about 11 min" (`README.md:853`) is a floor, not a ceiling, whenever `fio` has to be installed.
+
+**Do.** Give the package step its own named bound and state the measured total (rung plus package install) in README and the step detail.
+
+**Close when.** The package step carries a named bound and the documented wall time includes it.
+
+## OPEN (DIV2-BL-20, 2026-11-24): the `iobench-install-runner` allow-list does not anchor the state-dir root
+
+**Source.** WP-10 P2 r2 review nit N1 (filed, not fixed on the gated head `cdb47c934`).
+
+**Finding.** The allow-list in `debian_install_v2/actions.py:204-212` requires `Path(argv[10]).name == argv[2]` and `argv[12] == str(Path(argv[10]).parent.parent / "io-benchmark.json")`. That pins the output filename and the rung directory name, but any absolute directory works as the root: it does not tie either path to `config.state_dir`, so a caller bug can still redirect the runner, which runs as root, to an `io-benchmark.json` outside the install's state dir. `HostActions` carries no config, which is why it is unanchored today.
+
+**Do.** Either pass the resolved `config.state_dir` to the allow-list and compare against it, or move that check into the installer-side caller where the config is known. Do not widen the current check as an alternative.
+
+**Close when.** A state-dir root other than `config.state_dir` is refused with a named error, and the legitimate installer argv (both rung-parametrized cases) is still accepted.
+
+## OPEN (DIV2-BL-21, 2026-11-26): the install-time Geekbench record as the CPU normalization source (recorded major's reference machine = 1.0)
+
+**Source.** Operator, 2026-11-25: every host's Geekbench (single and multi thread) runs at OS install time and the result is persisted as the CPU normalization source for assay and fleetd.
+
+**Exists already (read on origin/main, no live host checked).** The default-on stage-two step `run_cpu_benchmark` runs `tools/cpu_benchmark.py` once and writes `/var/lib/mdt/host-facts/cpu-benchmark.json` (mode 0644, schema `mdt-host-cpu-benchmark/1`, with `single_core` and `multi_core`; the claim link stays in a separate 0600 file). `mdt host-setup cpu-benchmark` writes the same record on hosts not installed by v2. fleetd reads it through `paths.geekbench_record` in `/etc/fleetd/facts.toml` and reports it in `host-facts/1`; cgprofile reads it (`cgprofile/src/cgprofile/machine.py`).
+
+**Proposal.** Keep that path and schema; add no second file. fleetd host facts stay the report channel (`geekbench_major`, `geekbench_version`, `baseline_score`, `single_core`, `multi_core`, `basis`). Consumers derive `cpu_factor = single_core / baseline_score`; the record does not store the factor.
+
+**Operator rules (2026-11-26).** Every score is recorded together with its Geekbench major version (the host record has `tool_major`; every place that copies or reports a score keeps the major beside it). A host without a record keeps its raw CPU values plus the processor model; no factor is invented for it.
+
+**Gaps.** The record can be missing: the `vanilla` profile turns the step off, a failed step is advisory (`warned`), and aarch64 has no verified pin. A record without scores (tool exit 4) needs `--resolve`; `multi_core` may be null. The GB7 stdout shape is unverified. An existing record is not re-measured by an install (readers reject a CPU model or vCPU mismatch).
+
+**Unit (operator decision 2026-11-26).** The recorded Geekbench major's own reference machine is 1.0 (`baseline_score`; GB7: 2500 single-core). 1500 is retired. Consumers derive `cpu_factor = single_core / baseline_score` and never compare across majors. assay SPEC TIM-030 (which still names 1500) and cgprofile CP-59 must follow this and the no-record rule above.
+
+**Close when.** The factor and the major rule are written in one consumer-facing spec, assay and fleetd use it, and every estate host has a record or a named reason for none.
+
+## OPEN (DIV2-BL-22, 2026-11-26): R2 host-load dependence and cross-checkout resume -- lane converted, host proof owed
+
+**Source.** Survivors round 2 R2 campaigns and the pi final review (2026-11-25/26).
+
+**Finding.** `budget_per_candidate` is `auto`, derived from the baseline measured at start. A quiet baseline (46.5 s, bound 139.6 s) followed by a loaded host ended eight slow `layout_policy.py` candidates as `budget_exceeded` with reason `LANE_TIMEOUT` although the lane bound was far off; under a loaded baseline (97.8 s, bound 293 s) the same head had none. Resume rejected earlier records in a new checkout: the 14-record rejection of 2026-11-24 is explained by the absolute `{worktree}` `PYTHONPATH` that `c2d7d6729`..`2ea1912ca` put in `env_passthrough` (assay B577's filed cause); the 186-record rejection of 2026-11-25 happened at a head where that value was ALREADY checkout-relative, and its cause (from code and recorded fingerprints, not reproduced) is the per-run `assay-liveness-*` directory that liveness, on by default in the old lane, prepends to the passed-through `PYTHONPATH` (`liveness.py:600-603`, `mutation.py:1601-1609`). A `kind = "command"` lane cannot shard either way.
+
+**Do.** Convert the lane to a native R2 assay lane (shards, resume across checkouts) and take the verdict off host load: assay's CPU-time bound when it lands, else an explicit `budget_per_candidate` from the measured slow candidates (it is part of the judge identity, so it rebinds records). Check whether one per-candidate timeout should stop the remaining candidates. Record the four equivalent survivors (`installer.py:807`, `:811`, `:4109`, `layout_policy.py:236`; proofs in CHANGES.md, not waivers). In the `installer.py:4044` survivor test, also assert that no create-path `btrfs subvolume create` is planned.
+
+**Done (2026-11-26, this worktree).** `run-gate.toml [lanes.r2]` is `kind = "assay"` / `assay_lane = "r2"` (tester-unified, cgprofile observer, `jobs = 2`, `budget = "450m"`, `resources` 2g/8192 pids/`io_sync = "durable"`, no `shared`), so `--shard`, `--merge-shards`, `--carry-over`, `--merge-state` and `--only-candidates` are legal on it. `assay.toml [lanes.r2]` keeps its judge policy and now DECLARES a checkout-relative env (`PYTHONPATH = ".:../../libraries/cowtree/src"`) with `PATH` as the only passthrough: PYTHONPATH is out of `env_passthrough` entirely, so no passthrough value can carry a checkout path into `judge_sha256`, which is stronger than the relative value `c17b2f5f9` had already put there before this change (`f57ae80e2`). `judge.mutation.budget_per_candidate = "10m"` replaces `auto` (twice the 293 s bound under which all 194 candidates completed). The `installer.py:4044` test asserts no create-path argv is planned. `docs/R2-RUNBOOK.md` carries the procedure. Verified locally: `assay.cli lanes` accepts the lane, and `assay.cli plan r2 --request-base fdf60ffdc` plans 194 (shards 0/3 58, 1/3 72, 2/3 64); `run-gate r2 --shard 0/3 --dry-run` builds the native argv with `--shard`, `--merge-state` and `--jobs 2`; `run-gate r2 --merge-shards 3 --dry-run` REFUSES with the three missing store paths, which is the strict-merge proof.
+
+**Still owed (not provable here: no host access, no mutation run).** The 3-shard campaign plus `--merge-shards 3` on two hosts, and a second run that resumes (`resumed_total > 0` in the progress stream). Each shard takes 2 of a host's 4 admission slots, so the campaign needs two hosts. Also unverified live: the image's `cli_extended-0.8.0` wheel import and Assay's editable install from the judged worktree (both fail loudly as an early lane ERROR, never a false pass). Both causes are removed (`liveness = false`, `PYTHONPATH` declared), so resume across checkouts is stable BY CONSTRUCTION, but no run has yet observed `resumed_total > 0` on this lane.
+
+**Close when.** A 3-shard run with `--merge-shards` passes on two hosts, a second run resumes finished records, and the verdict does not change with host load.
+
+## OPEN (DIV2-BL-23, 2026-11-27): the span cleanup overwrites the original disk transaction manifest
+
+**Source.** WP-10 P3 review r1 finding L-5; controller ruling 8.
+
+**Finding.** The second table write replaces the manifest's reference to the
+original checksummed table backup with the temporary span table.
+
+**Do.** Preserve the original manifest reference and both table-write backups.
+
+**Acceptance idea.** After both writes, the manifest and checksum identify the
+original table; span and final plans remain available.
+
+**Close when.** A test verifies that reference after both writes.
+
+## OPEN (DIV2-BL-24, 2026-11-27): canary source copy can fail during a concurrent project change
+
+**Source.** `r3` gate `rgw-r3-20261127T002023-v1001`; this package did not edit
+`tools/canary-run.sh`.
+
+**Finding.** Concurrent project changes can make the copy fail with
+`tar: .: file changed as we read it`.
+
+**Do.** Make the copy tolerate or avoid concurrent project changes.
+
+**Acceptance idea.** An overlapping copy completes or retries from a stable
+snapshot without omitting changes.
+
+**Close when.** The concurrent-change regression passes in `r3`.
+
+## OPEN (DIV2-BL-25, 2026-11-27): swap-span review leftovers
+
+**Source.** WP-10 P3 review r2, findings L-3 to L-5 and its out-of-contract items.
+
+**Findings.**
+- No test asserts the `Resolved capacity table` refusal in `plan_preview.py`.
+- The resize-policy test in `test_disk_policy.py` no longer pins the swap
+  position at the disk end.
+- The GPT partition cap in `config.py` assumes the root number is at most two
+  above the data start (fail-closed at the boundary only).
+- After a `partx` failure, a resume without reboot runs on a stale kernel table,
+  so the benchmark can end `warned`.
+- The extent probe sees signatures at the span's start and end only.
+- `_validate_btrfs_raw_plan` kept an unused `run_io_benchmark` parameter
+  (closed by the btrfs layout package: that function is deleted, so there is
+  no parameter to keep).
+
+**Do.** Fix or document each item.
+
+**Close when.** Each item has a test or a documented limit.
+
+
+## OPEN (DIV2-BL-26, 2026-11-27): swap-span extent recovery was never run on a host
+
+**Source.** WP-10 P3 swap span (main merge `5a4d33698`). This is a known issue.
+
+**Finding.** The refusal message and the README give a manual recovery:
+`losetup` over the named disk extent only, `wipefs` to list signatures,
+`wipefs -a` on the loop device, `losetup -d`, then resume. Nobody has run this
+sequence on a host. Treat it as unverified.
+
+**Do.** Run it on a leased disposable host against an extent that carries a
+leftover signature, then resume.
+
+**Acceptance idea.** The signature is gone, the partition table is unchanged and
+the resumed install passes the extent probe.
+
+**Close when.** Host evidence records the run, or the message and the README are
+corrected to what a host run showed.

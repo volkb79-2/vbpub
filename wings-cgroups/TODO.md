@@ -1,5 +1,58 @@
 # wings-cgroups — TODO / backlog
 
+## CLOSED 2026-12-04 — forward-port v1.13.4 → v1.13.6
+
+The active series is now `patches/pterodactyl-v1.13.6/` in
+`../wings-patchstack/`, based on the peeled v1.13.6 commit
+`4ff4cae99a0c84c3823013ec91d381701d232a2d`. All 13 Change-Ids are carried,
+including the two v1.13.4 port guards, and the patch bodies are byte-identical
+to the `.4` series: upstream's 14 commits touch 29 files, the series touches
+39, and the sets are disjoint, so every patch replayed with `git am --3way`
+as a plain `git am`. The guards are still load-bearing — without 0012/0013 the
+tree fails to compile `cmd/root.go` and panics in the console-output test.
+
+The only behavioural change that reaches this node is upstream's new
+enforcement of the per-server file **denylist** at SFTP and over the file API.
+No egg in `/var/lib/pterodactyl/wings.db` sets `file_denylist` and `config.yml`
+sets none, so nothing changes today.
+
+Local image: `wings-local:1.13.6-cgroup.1`, image ID
+`sha256:aa8af3f64dfce6908eb7c3059145337eb11c6b379238a6f40e65fdf1c773c121`,
+series digest `a7459f0b0497b44a7e30550f89b0422224ad04115f91e7ec517f07608f5dda8f`,
+binary SHA-256
+`a491feb99c16f6b54cbee56ec3f08c31186ce6ab433bf331f7b0f93a7062c6c4`. **Not
+deployed**: the live container is still `ptero-wings-patched-134-wings-1` on
+`1.13.4-cgroup.1`, with its Compose project at host
+`/root/ptero-wings-patched-13.4`. Deployment is the separate step in
+[`../wings-patchstack/CONSUMERS.md`](../wings-patchstack/CONSUMERS.md#rebuild-and-deploy-later).
+Evidence and the open items are in the
+[`.6` forward-port report](../wings-patchstack/reports/forward-port-v1.13.4-to-v1.13.6.md).
+
+Build-environment defect found while doing this (root cause measured 2026-12-04,
+not a dangling helper): the devcontainer's `~/.docker/config.json` names a Dev
+Containers `credsStore` that only answers over the IPC socket of the VS Code
+window that last connected, so a terminal from another window gets
+`error getting credentials - err: exit status 255` on every lookup and plain
+`docker pull` fails. The first `.6` build used `DOCKER_CONFIG=/tmp/dockercfg-anon`;
+it is fixed now (`mdt-cockpit` commit `04db917d9`, `mdt-docker-auth`; the login
+lives in the config's `auths`, and `docker pull`, `crane` and the `mdt-managed`
+buildx base resolve all pass without the workaround).
+
+## OPEN — the registered `wings` gate cannot run in this devcontainer
+
+`scripts/test.sh pterodactyl` fails before the lane starts:
+`cannot inspect image 'tester-unified:local' … dial unix
+/var/run/docker.sock: connect: no such file or directory`. Run-Gate connects
+through `DOCKER_HOST`, which `test.sh` refuses by design, and the worker
+self-check rejects `/var/run/docker.sock` anyway. The cockpit's own endpoint
+(`DOCKER_HOST=unix:///run/docker-api/docker.sock`, socket dated 2026-11-17) is
+not reachable from the gate process. This is independent of the patch series:
+it reproduces with the `.4` state of the tree. The v1.13.6 port was therefore
+validated by a manual `tester-unified:local` run of exactly the lane's commands
+(Go 1.27.2, 3 CPUs, `dev-gates.slice`), which is **not** a registered verdict.
+Fix the endpoint binding or run the lane from a controller environment where
+`run-gate wings` resolves the daemon.
+
 ## CLOSED 2026-10-30 — rebuild v1.13.3 provenance and forward-port v1.13.4
 
 The running container `ptero-wings-patched-133-wings-1` still uses

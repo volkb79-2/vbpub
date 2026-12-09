@@ -23,8 +23,10 @@ import pilot_r2_snapshot
 from assay.candidate_identity import candidate_id_from_fields
 from assay import __version__ as ASSAY_VERSION
 from assay.mutation import (
-    MUTATION_STATE_SCHEMA_VERSION,
     PROGRESS_EVENTS,
+)
+from assay.mutation_store import (
+    MUTATION_STATE_SCHEMA_VERSION,
     _execution_from_state_record,
     _terminal_result_matches_bucket,
     _valid_hung_resource_evidence,
@@ -991,6 +993,13 @@ def _check_progress(
                 )
             current_run["terminal_exit"] = event["exit_code"]
             current_run["terminal_event"] = event
+        elif kind == "canary_attempt":
+            if (
+                current_run is None
+                or current_run["end"] is None
+                or current_run["terminal_exit"] is not None
+            ):
+                raise ValueError(f"progress canary_attempt event {index} is out of run order")
         elif kind == "resume_merged":
             if (
                 current_run is None

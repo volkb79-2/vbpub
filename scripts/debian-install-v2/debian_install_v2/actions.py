@@ -41,6 +41,13 @@ _CLOUD_INIT_CLEAN_ARGV = {
     ("clean",),
     ("clean", "--logs", "--seed"),
 }
+# The installer benchmark rungs (config.IO_BENCHMARK_PROFILES). A literal copy
+# on purpose: this module is the command allow-list and imports no other
+# package module, so it cannot take the tuple from config. The copy cannot
+# drift silently: every rung's runner argv is sent through this validator by
+# the installer tests, which are parametrized over config's vocabulary, so a
+# rung added to config without being added here is refused (and that test red).
+_IOBENCH_PROFILES = {"veryquick", "quick", "standard"}
 
 
 _SAFE_COMMANDS = {
@@ -48,10 +55,12 @@ _SAFE_COMMANDS = {
     # full-upgrade/-s: the notify-only install-time pending count (simulation).
     "apt-get": {"update", "install", "upgrade", "full-upgrade"},
     "bash": {"-c"},
-    # flag-checked since 2026-11-05 (div2-layout-tests): -s/-o value selectors, -t/-U/-L lookups, -p low-level probe
-    "blkid": {"-s", "-o", "-t", "-U", "-L", "-p"},
+    # flag-checked since 2026-11-05 (div2-layout-tests): value selectors,
+    # lookups, and the offset/size-bounded low-level span probe.
+    "blkid": {"-s", "-o", "-t", "-U", "-L", "-p", "-O", "-S"},
     "blockdev": {"--getsize64", "--rereadpt"},
-    "btrfs": {"filesystem"},
+    "btrfs": {"filesystem", "subvolume", "--raw"},
+    "chattr": {"+C"},
     "curl": set(),
     "cloud-init": set(),
     # dd has no dash options here; its key=value operands are checked against _DD_OPERAND_RE
@@ -60,7 +69,11 @@ _SAFE_COMMANDS = {
     "dumpe2fs": {"-h"},
     "e2fsck": {"-f", "-n", "-y", "-v"},
     "fallocate": {"-l"},
-    "findmnt": {"-n", "-rn", "-o", "SOURCE,TARGET,FSTYPE"},
+    "findmnt": {
+        "-n", "-rn", "-o", "SOURCE,FSTYPE", "SOURCE,TARGET,FSTYPE",
+        "SOURCE,FSTYPE,TARGET,FSROOT", "SOURCE,FSTYPE,FSROOT", "--nofsroot",
+    },
+    "find": {"-mindepth", "1", "-maxdepth", "-print", "-quit"},
     "sha256sum": set(),
     "free": {"-g"},
     "git": {"clone", "fetch", "reset"},
@@ -70,6 +83,7 @@ _SAFE_COMMANDS = {
     # the installer never re-measures and never redirects the facts directory.
     "cpu_benchmark.py": {"--major", "--geekbench-version", "--sha256", "--produced-by", "--timeout"},
     "lsblk": {"-no", "-o"},
+    "lsattr": {"-d"},
     "lvremove": {"-y"},
     # LT-UPG: list an initrd's contents to verify the root-shrink hook is in it.
     "lsinitramfs": set(),
@@ -83,8 +97,8 @@ _SAFE_COMMANDS = {
     "pvcreate": {"-y"},
     "vgcreate": {"-s"},  # non-empty so unknown options are refused
     "vgchange": {"-ay"},
-    # The only wipe path is the explicitly planned, unformatted iobench raw
-    # partition, immediately before the guarded installer benchmark runner.
+    # The only wipe path is the identity-checked temporary swap span, before
+    # the guarded installer benchmark runner and again before swap restoration.
     "wipefs": {"-a"},
     "iobench-install-runner": set(),
     "lvcreate": {"-y", "-n", "-L", "-l"},  # -L NG fixed, -l N extents, -l 100%FREE for the "*" LV
@@ -131,6 +145,10 @@ _SAFE_COMMANDS = {
     "update-initramfs": {"-u", "-k"},
     "wget": {"-q"},
     "xfs_growfs": {"/"},
+    # Internal rollback-layer calls. `env` is special-cased below so it can
+    # clear only DR_STATE and exec only dr-state; it is never a general
+    # allowlist bypass.
+    "env": {"-u"},
 }
 
 
@@ -169,16 +187,74 @@ class HostActions:
                 )
         elif command == "iobench-install-runner":
             expected = str(Path(__file__).resolve().parents[1] / "tools" / "iobench-install-runner")
-            if argv[0] != expected or len(argv) != 9:
+            if argv[0] != expected or len(argv) != 13:
                 raise ActionError("iobench installer invocation is not the fixed planned-partition command")
-            if argv[1] != "--target" or not re.fullmatch(r"/dev/[A-Za-z0-9._/-]+", argv[2]):
+            if argv[1] != "--profile" or argv[2] not in _IOBENCH_PROFILES:
+                raise ActionError("iobench installer profile is not one of the released rungs")
+            if argv[3] != "--target" or not re.fullmatch(r"/dev/[A-Za-z0-9._/-]+", argv[4]):
                 raise ActionError("iobench installer target is not a block-device path")
-            if argv[3] != "--expect-size" or not re.fullmatch(r"[1-9][0-9]*", argv[4]):
+            if argv[5] != "--expect-size" or not re.fullmatch(r"[1-9][0-9]*", argv[6]):
                 raise ActionError("iobench installer size is invalid")
-            if argv[5] != "--expect-partuuid" or not re.fullmatch(r"[0-9A-Fa-f-]{36}", argv[6]):
+            if argv[7] != "--expect-partuuid" or not re.fullmatch(r"[0-9A-Fa-f-]{36}", argv[8]):
                 raise ActionError("iobench installer PARTUUID is invalid")
-            if argv[7] != "--state-dir" or not Path(argv[8]).is_absolute() or ".." in Path(argv[8]).parts:
-                raise ActionError("iobench installer state directory is invalid")
+            for value, flag in ((argv[10], "--state-dir"), (argv[12], "--output")):
+                if not Path(value).is_absolute() or ".." in Path(value).parts:
+                    raise ActionError(f"iobench installer {flag} path is invalid")
+            if (argv[9], argv[11]) != ("--state-dir", "--output"):
+                raise ActionError("iobench installer paths are not the fixed state/output pair")
+            # The installer builds exactly `<state_dir>/iobench/<rung>` and
+            # `<state_dir>/io-benchmark.json`. Anything wider would let a caller
+            # bug have the runner, running as root, atomically replace an
+            # arbitrary file (its own is_symlink check does not stop that).
+            state_dir = Path(argv[10])
+            if state_dir.name != argv[2]:
+                raise ActionError("iobench installer state directory is not the rung's own directory")
+            if argv[12] != str(state_dir.parent.parent / "io-benchmark.json"):
+                raise ActionError("iobench installer output is not the install's io-benchmark.json")
+        elif command == "btrfs":
+            filesystem_show = (
+                len(argv) == 5
+                and argv[1:4] == ["filesystem", "show", "--raw"]
+                and argv[4].startswith("/dev/")
+            )
+            # `max` grows the root filesystem to its (already enlarged)
+            # partition, and `/` is the one mount point the installer owns.
+            filesystem_resize = (
+                len(argv) == 5
+                and argv[1:4] == ["filesystem", "resize", "max"]
+                and argv[4] == "/"
+            )
+            subvolume_show_or_create = (
+                len(argv) == 4
+                and argv[1:3] in (["subvolume", "show"], ["subvolume", "create"])
+                and re.fullmatch(r"/\.top/@[A-Za-z0-9_.+-]{1,48}", argv[3])
+            )
+            if not (filesystem_show or filesystem_resize or subvolume_show_or_create):
+                raise ActionError(f"btrfs invocation is not allowlisted: {argv[1:]!r}")
+        elif command == "chattr":
+            if (
+                len(argv) != 3
+                or argv[1] != "+C"
+                or not re.fullmatch(r"/\.top/@[A-Za-z0-9_.+-]{1,48}", argv[2])
+            ):
+                raise ActionError(f"chattr invocation is not allowlisted: {argv[1:]!r}")
+        elif command == "find":
+            if (
+                len(argv) != 8
+                or argv[2:] != ["-mindepth", "1", "-maxdepth", "1", "-print", "-quit"]
+                or re.fullmatch(r"/\.top/@[A-Za-z0-9_.+-]{1,48}", argv[1]) is None
+            ):
+                raise ActionError(f"find invocation is not allowlisted: {argv[1:]!r}")
+        elif command == "env":
+            if not (
+                len(argv) >= 5
+                and argv[1:4] == ["-u", "DR_STATE", "/usr/local/sbin/dr-state"]
+                and argv[4:] in (
+                    ["list"],
+                    ["snapshot", "--reason", "host-setup"],
+                )
+            ):
+                raise ActionError(f"env invocation is not allowlisted: {argv[1:]!r}")
         elif allowed:
             if command == "apt-get":
                 args = argv[1:]

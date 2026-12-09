@@ -16,8 +16,8 @@ Part of the [`voice-screen-share`](../README.md) area; own ciu root, own names.
 | Domain | `public_host = "jitsi.{{ env.PUBLIC_FQDN }}"` in `ciu.defaults.toml.j2`; no domain in tracked files. Override with a sparse `ciu.toml.j2` (`[jitsi] public_host = "..."`). DNS: `jitsi.<domain>` must resolve to the host (a wildcard record does it). |
 | Media | JVB publishes **UDP 10000** directly on the host (`jvb.port`). The edge cannot carry it and is not changed. |
 | TCP media fallback | **None.** The stable-11031 jvb image template has no TCP harvester settings, and the edge has no raw-TCP entrypoint for one. Clients that cannot reach UDP 10000 get no media. |
-| Auth | Secure domain: `ENABLE_AUTH=1`, `AUTH_TYPE=internal`, `ENABLE_GUESTS=0` (everybody logs in). Users are registered by `hooks/post_compose_users.py` (`prosodyctl register`) on every `ciu up`. |
-| Secrets | `GEN_LOCAL` under `.ciu/secrets/jitsi/` (gitignored, 0600). Only paths are ever printed. |
+| Auth | Secure domain: `ENABLE_AUTH=1`, `AUTH_TYPE=internal`, `ENABLE_GUESTS=0` (everybody logs in). `admin`, `alice`, and `bob` are registered by `hooks/post_compose_users.py` (`prosodyctl register`) on every `ciu up`. |
+| Secrets | Three service secrets and the `admin`/`alice`/`bob` passwords are `GEN_LOCAL` under `.ciu/secrets/jitsi/` (gitignored, 0600). Only names are printed. |
 | Isolation | Own `internal` bridge; prosody/jicofo/jvb never join the edge network; only UDP 10000 is host-published. Per-service cpu/mem caps. |
 
 ## Firewall (required)
@@ -34,12 +34,39 @@ test with three participants or two plus screen share, and check audio both ways
 ciu env generate --root-folder voice-screen-share/jitsi-server   # once (needs DOCKER_GID set if no docker group)
 ciu up --dir voice-screen-share/jitsi-server --dry-run           # render + validate
 ciu up --dir voice-screen-share/jitsi-server --yes               # start, register users
-ciu down --dir voice-screen-share/jitsi-server
 ```
 
+Stop the stack from its own directory (the directory is the ciu root):
+
+```bash
+cd voice-screen-share/jitsi-server
+eval "$(ciu env print)"      # the env `ciu down` needs; a bare `ciu down` here fails without it
+ciu down --yes
+```
+
+`ciu down --dir voice-screen-share/jitsi-server` does NOT work: from the checkout root it exits 2
+`[no-ciu-root]` (seen with this stack's `--dir` on ciu 7.28.0, and with another stack's `--dir`
+on ciu 7.26.0), and `ciu down --dir . --yes` inside the stack directory, with the `ciu env print`
+environment loaded, exits 2 `[S18] --stack '.' is not in the current deploy selection` (seen on
+ciu 7.26.0 only). Both forms were run with the `--yes` flag, 2026-11-26 on a real host. The `eval "$(ciu env print)"` plus `ciu down --yes`
+form stopped the four containers (exit 0) on the same host. The Fluxer README's "Running"
+section gives the same stop command.
+
+On a native host (not the devcontainer), also export `CGROUP_PARENT_DEV_INTERACTIVE` (the host's
+interactive slice, e.g. `dev-interactive.slice`). The S6.5 root helper needs it to give the `vol-*`
+hostdirs their uid-1000 owner; ciu >= 7.28.0 refuses without it, and its refusal names the variable, the
+`.slice` shape and `systemctl list-units --type=slice`. A refused run on that version leaves no hostdir,
+not even under `--dry-run`; the runner-owned `vol-*` dirs an earlier refused
+run left behind are the legacy case of ciu < 7.28.0.
+
 Like every ciu root, run `ciu up` from the main checkout path (S16.3 refuses to start a
-worktree whose project does not yet exist in the primary checkout). A bare `ciu up` selects
-nothing: always pass `--dir`.
+worktree whose project does not yet exist in the primary checkout). This root is
+`standalone_root = true` (`ciu.global.defaults.toml.j2:29`) and registers no
+`[deploy.phases]` entry, so `ciu up` here with no `--dir` selects nothing: it prints
+`No phases/stacks selected to deploy` and exits 0 (`ciu/src/ciu/deploy.py:2841-2848`).
+This directory IS the resolved root, and CIU-231's exit-2 refusal with the `ciu up --dir .`
+remedy deliberately does not cover a root invocation (`deploy.py:2792-2795`); it covers a
+stack directory of a larger multi-stack root. Always pass `--dir` explicitly.
 
 ## Dark theme
 
@@ -125,13 +152,14 @@ container, then `ciu up` accepts them (S6.3). Filed in the ciu backlog.
 
 ## Tests
 
-`tests/` (offline, stdlib + jinja2 + pytest; gate lane in `run-gate.toml`): render with a
-dummy domain, `docker compose config` validation, no credentials/operator domain in tracked
+`tests/` (offline, stdlib + jinja2 + pytest; gate lane in `run-gate.toml`): render with
+`example.test`, `docker compose config` validation, no credentials/operator domain in tracked
 files, secrets 0600 + gitignored, port plan equals `../README.md`, edge-consumer shape
 (only `jitsi-web` on the edge network, one published port), digest pins + 14-day rule, the
-user hook against a fake docker (password only on stdin, never argv/stdout), and
+user hook against a fake docker (exactly `admin`/`alice`/`bob`, password only on stdin, never argv/stdout,
+and no aggregate password copy), and
 `tests/test_theme_client.py`: theme + `custom-config.js` render with defaults and overrides, the enable flags
-render nothing, no unrendered placeholders, the JS passes `node --check` (and runs against a stub `config`), the
+render nothing, no unrendered placeholders, the JS passes `node --check` (required), the
 JVB REST stats are never published.
 
 Known limit: ciu `configfile` sections are declared statically, so `[jitsi.theme] enabled = false` cannot drop the

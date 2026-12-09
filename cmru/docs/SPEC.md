@@ -2051,9 +2051,8 @@ and is owed on the latest release. The registered `release-gate` lane implements
 it runs every lane of the full `gate` conjunction except `mutation`. No release version is
 compared against a window and none is refused for its number. The recognised deferral tracking
 id is `KI-79` (the id value is kept because retained markers and manifests record it), and
-`FIRST-RELEASE-R2` is recognised only for a first release with no published stable tag. Both
-require a dated prepared changelog heading, whose version is recorded as the marker's
-`target_version`. Any other id, or a missing or undated prepared heading, refuses before a lane
+it is the only recognised id. A release requires a dated prepared changelog heading, whose
+version is recorded as the marker's `target_version`. Any other id, or a missing or undated prepared heading, refuses before a lane
 runs.
 
 A gate that deliberately defers the mutation lane (`--postpone-mutation`, `release-gate`)
@@ -2063,10 +2062,9 @@ exits 0 after every required non-mutation lane and the final canary pass, and re
   (a full gate records `"passed"`; any other outcome `"failed"`, `"interrupted"` or
   `"incomplete"`), and `deferred_lanes` is a list whose entries are `{lane: "mutation",
   tracking_id, reason, follow_up_lane, follow_up_prerequisites: [{id, requirement}]}`. It is
-  `[]` for every state other than `"provisional"`. `follow_up_lane` is `gate` (the full
-  Run-Gate `gate`: the standalone `mutation` lane refuses to run without the baseline facts only
-  the aggregate gate prepares) or, for a first release with no published stable tag,
-  `assay-first-release-r2`.
+  `[]` for every state other than `"provisional"`. `follow_up_lane` is
+  `assay-first-release-r2` for every release, first or not: the native whole-target lane is the one
+  surviving R2 path (KI-199).
 - `cmru/.assay/mutation-postponed-cmru.json` (`schema_version` 3): the earlier fields plus
   `result: "provisional"` and `follow_up_prerequisites`. It is deleted when a valid new gate
   starts and written only after the canary succeeds, so a failed gate leaves none.
@@ -2079,7 +2077,7 @@ check the manifest state rather than the marker alone.
 Success is decided only after cleanup succeeds. Snapshot finalization (planted-canary removal
 and lease release) runs after the lanes; if either fails after a claimed `passed` or
 `provisional`, the gate rewrites the manifest as `failed` with `deferred_lanes: []`, deletes
-the marker and exits non-zero. Input validation (tracking id, release-version, first-release and
+the marker and exits non-zero. Input validation (tracking id, release-version and
 Run-Gate-identity checks) runs before any evidence is touched, so an invocation refused there
 leaves the previous valid run's marker and manifest exactly as they were; a valid new gate
 removes the stale marker before its first lane.
@@ -2223,10 +2221,27 @@ constraint) — that cross-project check is performed by `cmru.dependencies`'
 
 **S2.7 — Version policy and generated state** (`[versions]`). Both
 `cmru.orchestration.toml` and `cmru.toml` MAY declare `[versions]` with a positive
-`age_window_days` (default 14), `targets`, optional `outputs`, and optional `discovery`. Unknown keys and source
+`age_window_days` (default 14), `targets`, optional `outputs`, and optional `discovery`. The
+`[versions]` and `[versions]`-of-a-project `age_window_days` MUST be a positive integer: a
+project- or root-level `0` is rejected (exit 2), because it would exempt every external target
+of that scope at once. A TARGET may additionally declare its own `age_window_days`, an integer
+`>= 0` where `age_window_days = 0` means "no minimum age: record the digest and report normally".
+Booleans, negatives and non-integers are rejected (exit 2) at both levels. This per-target key is
+the only way to express the supply-chain rule that own tools and own releases are supposed to be
+the latest: an own artifact opts out with an explicit `0`, while external targets keep the
+inherited window (see `docs/DESIGN-GUIDE.md`). Unknown keys and source
 families are rejected (exit 2). Target source tables use the closed values `.pypi`, `.npm`,
 `.go`, and `.oci`; `mode` is exactly `single` or `aligned`. Constraints use the documented
-common SemVer-compatible subset. A single target has exactly one source; an aligned target has
+common SemVer-compatible subset. That subset has NO prerelease exclusion: a prerelease sorts
+below its own release, so `<X` also matches `X.0.0-alpha...` (and, with a `{version}`-only OCI
+`tag` template, every hyphenated registry variant such as `-windowsservercore-ltsc2025`); an
+upper bound that excludes the prereleases and variants OF THE VERSION IT NAMES MUST be written
+`<X.0.0-0`, as `docs/CONSUMERS.md` states with the measured case. That spelling does NOT
+filter a prerelease or variant of an intermediate version inside the range (`26.15.0-rc.1` satisfies
+`>=26.0.0,<27.0.0-0`), so no constraint expresses "stable only" across a range; P4's planned
+`allow = stable|rc|any` release-kind filter is required for that policy. A lower bound `>=X`
+needs no such spelling because it already excludes the prereleases below `X`.
+A single target has exactly one source; an aligned target has
 at least two and CMRU MUST find the same version in every source whose timestamp is at or before
 the target's cutoff. OCI source tables name a fully-qualified image. Their `selection` field is
 `selection = "semver"` by default or `selection = "rolling"`. SemVer selection uses a tag template with exactly one
@@ -2249,11 +2264,40 @@ registry origin, except Docker Hub's documented `auth.docker.io` token host.
 
 A target's exact `version` override MUST carry a non-empty `reason`. If its version is newer
 than the age cutoff in any configured source, it MUST carry a future ISO-date `expires`; CMRU
-refuses an expired override. Otherwise CMRU selects the highest SemVer-compatible, age-eligible
+refuses an expired override, and an override that is too new without an `expires` date is
+refused as an age-window refusal under the rule below — the same one message shape, naming the
+declared version's publication time, the cutoff, its eligibility and the remedies. Otherwise
+CMRU selects the highest SemVer-compatible, age-eligible
 version. The cutoff is `resolve time - age_window_days`, and releases exactly at the cutoff are
-eligible for every source family, including literal rolling OCI tags. When an age-window refusal
+eligible for every source family, including literal rolling OCI tags. A target's effective window
+is its own `age_window_days` when it declares one, else the window of the project that owns it,
+else the root default; a target in a project uses the project's effective window, and a root
+target stays on the root's. For a target whose effective window is `0` the cutoff is the
+resolution instant itself, so no candidate is too young and the cutoff comparison is skipped in
+the SemVer, rolling and override paths alike; the record keeps a real timestamp and a real digest.
+The applied window is recorded per target (`resolved.age_window_days`) and printed in the resolve
+report's `AGE WINDOW` column and in `check --json`, so a `0` is visible in review.
+
+Every age-window refusal MUST state, in the one message it prints, the cutoff date and the
+remedies CMRU itself would honour, each with the value to write — a literal versioned tag
+that is age-eligible now (naming the newest one when it is cheaply known), SemVer selection with
+the exact `tag` template and its measured match count (offered only when that count is at or
+below the OCI match ceiling, otherwise the message states the ceiling and the measured count and
+that a SemVer target would be refused), the target's own `age_window_days` including
+`0` for an own artifact, and the fact that an exact `version` + `reason` override is not
+supported for rolling selection while it is for SemVer selection — where it is supported, the
+remedy names the future `expires` date that override needs. Whenever the refusal names one
+failed candidate, it MUST also state when that candidate becomes eligible
+(`eligible from <ISO timestamp> (<n> days remaining)`); an aligned target that finds no version
+shared by its sources names no single candidate and reports the per-source facts plus the same
+remedy list instead. A refusal MUST NOT print a
+remedy CMRU would then refuse. When the OCI match count cannot be measured, the
+refusal MUST NOT print a count and MUST NOT recommend SemVer selection; it states that the
+listing could not be read. A registry rate limit is not that state: the listing exists and the
+run was refused, so it MUST surface as the rate-limit answer (exit 5, rerun after the window)
+instead of being reported as an unreadable listing. When an age-window refusal
 is determined by Go `.info` commit time or publisher-created OCI time, the refusal diagnostic MUST
-include the corresponding weaker-evidence warning.
+include the corresponding weaker-evidence warning as the tail of that same message.
 
 Root targets and their `resolved` state belong to `cmru.orchestration.toml` and use the root age
 window. A project target declaration or overlay is project-local: it uses that project's
@@ -2296,6 +2340,21 @@ refusal: when one or more resolved targets contradict the committed manifest (ty
 version, manifest requirement and the exact `package.json` edit) and exit non-zero without writing
 a partial record. (Once the compatibility check passes, the npm lockfile step does update the
 `overrides` and the dependency fields of `package.json` for the resolved packages.)
+
+`resolve` and `check` do not stop at their first blocker either: a sweep over the selected
+projects keeps resolving after a target could not be resolved, and reports every blocker it
+collected in one run, in declaration order, as `<owner>/<target>` — or `<owner>` alone when the
+blocker covers the whole project, as a manifest contradiction does — followed by that reason. A
+single blocker is printed unwrapped, the same message it would print alone. A prerequisite or
+registry failure
+(the source could not be read, or a registry rate limit) is not collected: it stops the sweep
+and keeps its own exit code, because a partial report must not displace the retry answer. The
+sweep reports `REFUSED` (`4`) only when every collected blocker is an age-window refusal, so
+that a rerun after the window genuinely resolves all of them; one non-age-window blocker in the
+same report makes it "a declaration has to change" and the exit is `2`. Targets the sweep did
+resolve before it was rejected still enter the interrupted-run resume cache (outside the
+repository), which is why the rejected run still writes no configuration file and no native
+output.
 
 Timestamp evidence is recorded per source. PyPI uses upload time; npm uses registry version
 time; Go uses module proxy `.info` `Time`, which is VCS commit time rather than proxy publication
@@ -2345,6 +2404,7 @@ may use the runner controls below. No second runner config exists:
 
 ```toml
 commands      = [{ label = "build", argv = ["docker", "buildx", "bake", "all"], cwd = "." }]
+no_progress_timeout_seconds = 3600
 login         = { registry = "ghcr.io", username_env = "GITHUB_USERNAME", token_env = "GITHUB_PUSH_PAT", required = true }
 required_env  = ["GITHUB_TOKEN"]
 clean_dirs    = ["dist/"]
@@ -2353,6 +2413,24 @@ no_cache_env  = "BUILD_NO_CACHE"
 bake_set_prefix = "base.args."
 bake_set_vars = ["OCI_VERSION"]
 ```
+
+The optional top-level `[runner]` table accepts only
+`no_progress_timeout_seconds`. A step's optional
+`steps.<name>.no_progress_timeout_seconds` wins; otherwise the project value applies;
+otherwise the resolved value is the finite default 1800 seconds. Both values must be numeric,
+not boolean, finite, and greater than zero. An invalid value exits 2 with exactly one of:
+
+```
+runner.no_progress_timeout_seconds must be a finite number of seconds greater than 0; got <value>
+steps.<step>.no_progress_timeout_seconds must be a finite number of seconds greater than 0; got <value>
+```
+
+Unknown `[runner]` keys are refused. Every parsed step carries both the resolved duration and
+the exact winning source key: `steps.<name>.no_progress_timeout_seconds`,
+`runner.no_progress_timeout_seconds`, or
+`default runner.no_progress_timeout_seconds`. Direct `run_command` calls without parsed step
+metadata use the exported 1800-second CMRU constant. These keys are optional, so template
+revision 5 is unchanged and a project that declares neither key remains valid.
 
 **S3.3** The runner MUST set `SOURCE_DATE_EPOCH` to the Unix timestamp of the HEAD commit before every step.
 
@@ -2370,26 +2448,46 @@ choice: every CMRU line that already starts `[INFO]`, `[WARN]`, or `[ERROR]` is 
 three severity tokens green/yellow/red; redirected stdout/stderr is deliberately ANSI-free so
 the stable logs and machine consumers retain plain text.
 
-**S3.4a — Step process lifetime (KI-178).** A step ends when its own process exits, not when
-every holder of its output pipe closes it. After the child has exited the runner drains the
-output for at most `OUTPUT_DRAIN_SECONDS` (2 s; a module constant, not a configuration key),
-then stops reading and closes the pipe, keeps the child's own exit code, and logs one `[WARN]`
-(also written to the step log) naming the pids that still hold the pipe, found through
-`/proc/<pid>/fd`; when that scan fails the WARN omits the pids. The holders are named, never
-killed. Each command starts in its own session and process group (`start_new_session`). While a
-command runs, `run_command` turns SIGTERM and SIGHUP delivered to cmru into `SystemExit` (main
-thread only; other threads install nothing; the previous handlers are restored afterwards; a
-signal that was ignored when cmru started, such as a SIGHUP ignored by `nohup`, stays ignored for
-cmru and, because the disposition survives exec, for the step), and
-Ctrl-C raises `KeyboardInterrupt`; each of them sends SIGTERM to the whole group, SIGKILL after
-`GROUP_TERM_GRACE_SECONDS` (5 s) if any member survives, and reaps it. SIGKILL of cmru itself
-cannot be caught and still leaves the step running as an orphan in its own session. The output
-wait uses poll/epoll, so it works for pipe descriptors numbered 1024 and above. Output lines,
-their order, decoding (locale encoding, universal newlines) and exit codes are unchanged for a
-child that closes its pipe. A command in its own session has no controlling terminal: plain
-reads on the inherited standard input still work, but anything that opens `/dev/tty` (sudo, ssh
-or git prompts) fails with `ENXIO`; steps are non-interactive. A no-progress watchdog and a
-helper shared with other tools remain open under KI-178.
+**S3.4a — Step process lifetime (KI-178/KI-180/KI-188).** Every step command is supervised by
+`cli_extended.procio.run_streaming` with `progress_paths=()`: pipe bytes are the only progress
+source because the step log is written from those bytes. The child's exit status is authoritative.
+After it exits, the runner drains output for at most `OUTPUT_DRAIN_SECONDS` (2 s; a module
+constant, not a configuration key), then stops and closes the pipe. If a descendant still holds
+the pipe, CMRU prints exactly one `[WARN] ...` line to stdout and writes exactly one
+`[cmru] ...` line to the step log, including in quiet mode. The warning is never copied into the
+aggregate mirror, names the visible holder PIDs, and never kills those holders.
+
+The no-progress watchdog uses the resolved 1800-second default or the valid project/step override
+from S3.2. Its diagnostic is printed and logged even in quiet mode, names the winning source key,
+shows the process tree captured before signalling, sends SIGTERM to the command's process group,
+then sends SIGKILL after `GROUP_TERM_GRACE_SECONDS` (5 s) if needed. Watchdog expiry fails through
+the existing step path with return code 1; the killed child's negative signal status is never the
+CLI exit code. Each command starts in its own session and group. During supervision, SIGTERM and
+SIGHUP delivered to cmru become `SystemExit`, and Ctrl-C becomes `KeyboardInterrupt`; each takes
+the same group-reaping path. A SIGTERM or SIGHUP ignored when cmru started, such as a SIGHUP
+ignored by `nohup`, stays ignored and is inherited by the child. The shared helper defers a
+signal across spawn and closes pipes in `finally`, so a signal cannot leave an unreaped child
+behind, and a failing reap cannot hide an open pipe.
+
+Streamed output uses the locale encoding and universal newlines with `errors="replace"`. Malformed
+bytes therefore become U+FFFD and do not change a child's success or failure (D-179); every
+complete line and unterminated tail is still written to the step log and aggregate mirror.
+Captured probes remain strict: `run_process(capture=True)` delegates to
+`cli_extended.procio.run_capture` for bounded output capture; on timeout,
+`reap_process_group` sends SIGTERM to the child's whole process group and, after the grace period
+if needed, SIGKILL to that group and reaps its leader, returning early only once the leader has
+exited and the group is empty; after the final SIGKILL it waits for the leader only, while other
+members exit and are reaped asynchronously by their parent.
+Its `stdin` accepts exactly `None` or `subprocess.DEVNULL`; any other value raises `ValueError`.
+
+Cleanup preserves its historical contract (D-178): `cleanup --policy` copies only the resolved
+no-progress timeout and its source key from parsed `steps.clean` into the existing synthetic
+cleanup step. The cleanup command/cwd, `quiet=True`, ignored step controls and login/environment
+helpers, project and protected environments, and `repo_root/logs` log root all remain unchanged.
+The output wait is selector-based, so it works for pipe descriptors numbered 1024 and above. A
+command in its own session has no controlling terminal: plain reads on inherited standard input
+still work, but anything that opens `/dev/tty` (sudo, ssh or git prompts) fails with `ENXIO`; steps
+are non-interactive.
 
 **S3.5 — Transaction evidence lifecycle.** Release failure MUST retain its worktree, logs,
 artifacts, and generated gate evidence for inspection/resume. Successful release MUST remove
@@ -2994,11 +3092,12 @@ identical to, CIU S10.3 (redesign section E, CLI-16):
 | `1` | The operation failed after it started: build/publish failure or native version-artifact writer failure |
 | `2` | Usage or configuration error (missing required field, unknown key, parse error, bad argument) |
 | `3` | Missing prerequisite, including an unavailable registry metadata source, required environment variable, external tool, a `tester-gate` missing its required configuration, and a cmru that is not installed as a distribution |
-| `4` | Refused by policy or verification; nothing was changed |
+| `4` | Refused by policy or verification; nothing was changed. `cmru versions` uses it for an age-window refusal (the release exists but is newer than the target's cutoff) |
 
 A refusal made before anything changed exits `4` in EVERY verb that can refuse; `1` is reserved
 for failure after the operation started. The refusal is one exception type
-(`transaction.RefusedBeforeChange`, the held lock being `transaction.ReleaseLockHeld`), mapped to
+(`transaction.RefusedBeforeChange`, the held lock being `transaction.ReleaseLockHeld`, and
+`versions.VersionsRefusedError` for an age-window refusal), mapped to
 `4` by the verb dispatch, never recognised by message text.
 
 Verbs that exit `4` (root and delegates):
@@ -3011,7 +3110,17 @@ Verbs that exit `4` (root and delegates):
 - `abandon`: ambiguous or published transactions block it (also on `--dry-run`), origin state
   changed on the post-confirmation re-check, or another release transaction already holds the lock;
 - `standards`: any standards issue is reported (delegate);
-- `tool-deps`: stale or blocking tool declarations without `--allow-stale-tool-deps` (delegate).
+- `tool-deps`: stale or blocking tool declarations without `--allow-stale-tool-deps` (delegate);
+- `versions resolve` / `versions check`: an age-window refusal — a target whose only candidates
+  are newer than its age cutoff, including a too-new exact override with no `expires` date.
+  Nothing is invalid and nothing is written; rerunning after the window succeeds. The two refusal
+  shapes that are not age-window refusals keep exit `2`: a source that publishes no candidate
+  satisfying the `constraint` at all, and an aligned target whose sources share no version (which
+  is also reachable when one source's version is merely too young, so the run cannot honestly
+  promise that waiting fixes it). "Refuse before writing" is the invariant either way: `resolve`
+  still writes no file until every target resolves. A `resolve` sweep that collects several
+  blockers reports `4` only when all of them are age-window refusals; with any other blocker in
+  the same report it exits `2` (SPEC S2.7).
 
 No other verb exits `4`.
 
@@ -3631,7 +3740,7 @@ action, reviewed like any other source change before it is committed.
 CMRU's internal `assay.toml` declares the `cmru` lane at R0/R1/R3. R0 runs
 the full CMRU test suite. R1 judges `whole_target` coverage over every
 executable production module, requires 100% line and branch coverage, and
-forbids excluded source. The `cmru`, `cmru-r0-r1`, and first-release lanes
+forbids excluded source. The `cmru`, `cmru-r0-r1`, and `cmru-first-release-r2` lanes
 share one target list, checked against the executable source inventory by
 `tests/test_assay_lane_inventory.py`. R1 has no release-tag base; merging a
 candidate onto `origin/main` cannot make its measurement range empty. R3 runs
@@ -3649,24 +3758,53 @@ tag at HEAD against its exact origin commit, including older tag names that
 point to the same commit.
 
 A CMRU release tag at HEAD is never a base; every release tag at HEAD is
-excluded before the ancestry checks. If HEAD is a merge, Assay resolves the
-comparison to HEAD's first parent. When that commit differs from the base tag
-commit, the configured CMRU source roots MUST be unchanged between them, or the
-checker refuses, because the mutation range would cover only the merge's own
-payload.
+excluded before the ancestry checks. The base is the CALLER's comparison, and
+CMRU's two R2 tools (`tools/check_assay_baseline.py` and
+`tools/mutation_campaign.py`) say so to Assay themselves: both pass
+`delegated=True` to `assay.git.resolve_base(...)` (Assay B552). The baseline
+checker includes the result of `assay.git.base_resolution_mode(...)` in its
+refusal detail when the effective base differs; it does not report the mode on
+a passing path. The mutation campaign does not call that helper or report the
+mode. The answer is
+`merge-base(base, HEAD)` rather than a merge HEAD's first parent. This is a
+keyword argument at the call site, not lane configuration: CMRU's own Assay
+lanes are `whole_target` and declare no base at all (`judge.base_source` is
+refused under `whole_target` and is not used here). Because the checker has
+proven the selected tag is in HEAD's ancestry, `merge-base(tag, HEAD)` IS the
+tag commit, on a merge HEAD exactly as on a linear one, and the judged
+MUTATION range is `tag..HEAD` -- every changed source, including what a
+merged-in parent brought in. R1 is judged `whole_target` and reads no base.
+An undeligated Assay resolution would answer a merge HEAD with its first
+parent instead and judge only the merge's own payload; the checker MUST NOT
+accept that answer. If the resolved effective base is not the selected tag
+commit the checker refuses, naming the resolved commit and the selected tag.
 
 The registered host `gate` lane queries origin with CMRU's credential-scoped
 Git transport and passes only token-free tag and commit facts through
 `CMRU_ASSAY_BASELINE_FACTS` to its dedicated `cmru-mutation` environment. The
 facts are bound to HEAD. The aggregate release flow retains its current
 latest-published-ancestor selection until the R2 lane transition is complete.
-An empty source diff writes skip evidence bound to HEAD. The known-good control
-has an 1800-second ceiling; each serial candidate has at least that timeout and
-scales to twice the measured control when higher. This ceiling is based on the
-2026-11-12 rehearsal's 368-, 752-, and 825-second controls under concurrent
-lanes; it is a hang bound, not a speed target. The campaign also uses
-`--maxfail=1`, `--resume`, and a progress stream. `run-gate gate` runs the Assay R0/R1/R3
-lane plus the tag-based R2 campaign. Assay's whole-target R1 judgment owns the
+An empty source diff writes skip evidence bound to HEAD. Neither the known-good
+control nor a candidate has an elapsed-time limit. The control ends after 600
+seconds without output growth; after a successful control, each candidate's
+idle window is `min(600, max(420, 2 * control_longest_output_gap_upper_bound))`
+seconds, where the measured upper bound includes the 30-second sampling
+resolution. The floor MUST be the longest silent subprocess timeout the tracked
+test suite declares, 300 seconds
+(`cmru/tests/test_release_end_to_end_real_git.py:212`), plus a 120-second
+margin. A control gap bound above 480 seconds leaves no such margin under the
+cap: the run MUST be INCONCLUSIVE (exit 2), judge no candidate and leave an
+existing evidence file untouched. A resumed kill keeps the window of the run that
+judged it, which MUST be one the policy derives; every other recorded outcome
+MUST carry the file's own candidate bounds. Memory-pressure credit
+uses the Run-Gate RG-320 pattern and is capped by the lesser of 1800 seconds
+or the remaining allowance under the 780-second effective silence bound. The
+effective per-child window is at most 780 seconds; polling
+and process cleanup add at most 40 seconds, below the R2 lane's 900-second
+stall timeout. A child that continues printing has no elapsed limit and can
+continue indefinitely. The campaign also uses `--maxfail=1`, `--resume`, and a
+progress stream. `run-gate gate` runs the Assay R0/R1/R3 lane plus the tag-based
+R2 campaign. Assay's whole-target R1 judgment owns the
 100% floor; CMRU has no separate coverage or pytest-cov canary lane.
 
 **S16.1 — Snapshot boundary.** Assay R1/R3 run in
@@ -3685,10 +3823,40 @@ mutation lane records `.assay/mutation-cmru.json` and appends
 file is an append-only progress stream. Its first-failure limit stops a bad mutant from running
 the rest of the suite. Mutation outcomes MAY be reused on resume only when the test suite and
 copied fixture closure exactly match the recorded run; any test or fixture change requires a
-new campaign. The mutation evidence uses schema 6 and records
-`candidate_isolation = "process-tree/1"` with per-run process-tree evidence;
-a reusable kill requires a normally exited leader, no outliving descendants,
-and clean cgroup resource evidence. Schema 6 records configured resource-limit
+new campaign. The standalone `r2` lane has no total wall budget. The campaign
+polls at most every 30 seconds using `os.fstat` and prints a heartbeat only
+after output grows; its own silence bound also applies in the aggregate
+`mutation` lane. Memory-pressure credit follows Run-Gate RG-320 and keeps the
+maximum effective silence bound, poll interval, and process cleanup under the
+R2 lane's 15-minute `stall_timeout`. A continuously printing child is not
+bounded by elapsed time. The separate aggregate `mutation` lane retains its
+7-hour lane budget.
+
+Mutation evidence uses schema 8 and records the silence policy, control output
+gap evidence, and candidate idle bounds together with `candidate_manifest`,
+`candidate_indices`, `scope`, and `shard` alongside
+`candidate_isolation = "process-tree/1"` and per-run process-tree evidence.
+With zero-based `--shard K/N`, candidates are assigned round-robin over the
+ordered candidate list and the full manifest is repeated in every shard file;
+unassigned result slots are `null`, and evidence is marked
+`scope: shard`, `status: partial`; `shard_complete` and `shard_outcome` are set
+only after every assigned candidate finishes. A shard's Run-Gate PASS is
+partial and MUST NOT be read as a whole-campaign verdict; the merged evidence
+file is the only whole-change R2 record. `--merge-shards N` accepts exactly one complete
+file for every index, requires identical HEAD, base, manifest and campaign
+identity, and writes `scope: whole` evidence only after every candidate is
+covered. Resume is bound to the same shard identity and assignment. The `r2`
+command lane forwards selectors through `run-gate r2 -- --shard K/N`.
+A candidate ended by the silence bound has `outcome: timeout` in its own
+bucket and makes its shard and merged campaign fail; it is never counted as
+killed or survived. A control ended by the silence bound records
+`status: inconclusive`, `baseline_exit_code: 124`, and
+`baseline_termination: no-output`; the tool exits 2 and the lane reports
+`ERROR`, with no candidate judgment.
+The evidence JSON is unsigned and does not establish who produced it.
+
+A reusable kill requires a normally exited leader, no outliving descendants,
+and clean cgroup resource evidence. Schema 8 records configured resource-limit
 changes as advisories separately from cgroup limit events. It records
 `assay_distribution_version` as package metadata and `assay_source_commit` as
 the exact source identity. CMRU checks Assay's declared package roots with
@@ -3711,6 +3879,12 @@ read at test-module import time, including in modules whose test bodies are
 skipped after import. A failed baseline control reports its Assay verdict tail
 and lane log before refusing the campaign. The `gate` lane combines Assay's
 whole-target coverage judgment with the tag-based R2 campaign.
+
+The remote-gate artifact bundle's `.assay` filename allowlist includes the
+progress JSONL but not `mutation-cmru.json`. Remote T3 shard runs that need
+resume or merge evidence MUST use `remote-gate --collect-store cmru/.assay`;
+the collected store is seeded back with `--seed-store` when resuming on another
+host. See the R2 runbook in `docs/CONTRIBUTING.md`.
 
 **S16.3 — Admission boundary.** The canonical entrypoint is the installed
 `run-gate` CLI; the tester-unified lane requires the estate-provided

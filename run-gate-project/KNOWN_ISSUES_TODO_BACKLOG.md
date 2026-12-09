@@ -157,7 +157,7 @@ SPEC §9.
 | RG-255 | `TestRg109InterruptedClient` couples client completion to stdout-pipe EOF and a fixed 60 s deadline; the immediate process-lifecycle neighbours repeat the pattern | Minor | FIXED 2026-11-10; file-backed capture, process-event waits, ready/release stdout-holder and controlled-clock regressions; next ID after main RG-254 |
 | RG-261 | lanes cannot require a healthy ciu stack or receive instance-derived endpoints, so operators hand-source env and suites fail late | Medium | OPEN 2026-11-11 |
 | RG-262 | no per-lane secret-file mounts; one lane's credentials are forwarded to its lane process through `docker exec` on a persistent runner | Medium | OPEN 2026-11-11 |
-| RG-263 | delegated mutation lanes run an expensive baseline without first proving the requested comparison base changes the lane's declared source scope | Medium | OPEN 2026-11-11 |
+| RG-263 | delegated mutation lanes run an expensive baseline without first proving the requested comparison base changes the lane's declared source scope | Medium | OPEN 2026-11-11; addendum OPEN 2026-11-24 (docs-only diff reports FAIL exit 5 NO_MUTANTS; should be NOT_APPLICABLE) |
 | RG-264 | native R2 worker/resource identity semantics vary by Assay generation and the user docs need an explicit version boundary | Major | RESOLVED 2026-11-11 (Assay B529; versioned docs) |
 | RG-265 | native R2 cannot be sharded across containers, merged, carried over a judge change or restricted to a candidate list from Run-Gate | Enhancement | FIXED IN THIS BRANCH (run-gate-r2-flex-20261111) |
 | RG-266 | `jobs = "auto"` places one R2 worker per CPU, so I/O phases leave CPUs idle | Enhancement | FIXED IN THIS BRANCH (run-gate-r2-flex-20261111) |
@@ -183,6 +183,47 @@ SPEC §9.
 | RG-290 | `TestExecMode::test_exec_mode_declared_name_refusal_prescribes_project_authority` asserted `"ciu" not in proc.stderr`, but the refusal quotes the lane-config path, so a checkout whose path contains `ciu` (for example a `ciu worktree` named `ciu-...`) failed the whole selftest | Minor | FIXED 2026-11-18 (test only) |
 | RG-291 | the release gate ran only `selftest`, so it did not prove R3 canary rejection in the exact receipt-specific tester image before tagging | Major | FIXED 2026-11-18 (P10c-rg) |
 | RG-292 | `tools/canary-run.sh` treats any non-zero pytest exit as the expected canary rejection, so a broken image or collection failure would be reported as a successful rejection | Minor | OPEN 2026-11-18 (P10c-rg review) |
+| RG-293 | private scratch lane-caps work | Enhancement | WITHDRAWN 2026-11-24 |
+| RG-294 | private scratch directories leak into the repository | Major | FIXED 2026-11-24 (P-core-01) |
+| RG-295 | no owner-side scratch prune | Minor | FIXED 2026-11-24 (P-core-01) |
+| RG-296 | projects restate lane rules instead of checking them | Minor | FIXED IN THIS BRANCH (P-core-08) |
+| RG-297 | run-gate re-validates Assay flags it should forward opaquely | Minor | FIXED IN THIS BRANCH (RG-297) |
+| RG-298 | durable R2 store transport is not shipped or re-seeded | Minor | OPEN 2026-11-24 (Opus design review; owner T3/T1, file only) |
+| RG-299 | a signal during scratch cleanup re-raises after the verdict | Minor | OPEN 2026-11-24 (P-core-01 review round 1) |
+| RG-300 | `doctor --prune` ignores `--worktree` and imported lane budgets | Minor | OPEN 2026-11-24 (P-core-01 review round 1) |
+| RG-301 | `doctor --prune` from a linked worktree scans the wrong store | Minor | OPEN 2026-11-24 (P-core-01 review round 2) |
+| RG-302 | prune never reclaims a root whose owner liveness is unknown | Minor | OPEN 2026-11-24 (P-core-01 review round 2) |
+| RG-303 | `doctor --prune --older-than 0s` is accepted | Minor | OPEN 2026-11-24 (P-core-01 review round 2) |
+| RG-304 | prune hygiene: doubled kept counts, flag check, fixture order, stale allowlist | Minor | OPEN 2026-11-24 (P-core-01 review round 2) |
+| RG-305 | `.run-gate` producers that neither own their lifetime nor are known to prune | Major | OPEN 2026-11-24 (core, after the 2026-11-24 prune) |
+| RG-306 | run-gate's own assay lanes leave `pytest-of-<user>` in the shared state root | Minor | OPEN 2026-11-24 (core, after the 2026-11-24 prune) |
+| RG-307 | 16 assay wrappers had a zero outer-budget margin | Minor | FIXED IN THIS BRANCH (P-core-RG307); all raised to inner + 5m, `--strict` clean |
+| RG-308 | runtime Assay-budget warning conflicts with R-59 (a), and argparse accepts ambiguous option prefixes (b) | Minor | (a) FIXED IN THIS BRANCH (P-core-RG307); (b) OPEN 2026-11-24 (P-core-08 review) |
+| RG-309 | `lanes --check` treats an Assay-accepted canary budget spelling as a hard `canary` FAIL | Minor | OPEN 2026-11-24 (P-core-08 review round 2) |
+| RG-310 | the new `lanes --check` options break more option abbreviations than CHANGES and RG-308(b) record | Minor | OPEN 2026-11-24 (P-core-08 review round 2) |
+| RG-311 | `lanes --check` test and wording follow-ups: real-repository test pins every finding to `budget-margin`, plus five nits | Minor | OPEN 2026-11-24 (P-core-08 review round 2) |
+| RG-312 | R-59 does not cover enclosing `kind = "command"` lanes or consumer timeouts; P-core-RG307 r1 follow-ups | Minor | OPEN 2026-11-24 (P-core-RG307 review r1; the two known enclosing budgets were fixed forward) |
+| RG-313 | `TestRg109InterruptedClient::test_a_sigterm_during_the_wait_removes_the_container_and_clears_the_record` asserts "no direct child left" immediately after the client exits, racing the fake `docker logs -f` shell's 0.2 s `sleep` window | Minor | OPEN 2026-11-24 (rg307b gate-full on v1001, assay-r1 R0; passed in the selftest lane on the same sha) |
+| RG-314 | `lanes --check` does not warn when a lane's env value contains `{worktree}` AND the same variable is in the Assay lane's `env_passthrough`: Assay folds passthrough values into `judge_sha256`, so every remote-gate throwaway checkout rejects a seeded resume | Minor | OPEN 2026-11-24 (rollback `rgw-r2-20261124T162538-r1002`, `rejected_total=14`, Assay B577) |
+| RG-315 | a remote r2 lane does not collect `r2-progress.jsonl` into `artifacts.tgz` (the collector glob is `progress*.jsonl`) | Minor | OPEN 2026-11-25 (filed by RG-297; owner of `scripts/netcup/runner`) |
+| RG-316 | `run-gate lanes --check` does not decide several lane-contract rules (lane pairing, canary policy, native r2 contract) | Minor | OPEN 2026-11-25 (filed by RG-297) |
+| RG-317 | two tests judge other projects from run-gate's suite (`test_lanes_check.py` real-repository sweep, `test_tester_unified_base_variants.py`) | Minor | OPEN 2026-11-25 (filed by RG-297) |
+| RG-318 | the assay version pin for forwarded store flags (`assay >= 12.3.0` floor, `capabilities` probe at run time) | Minor | CLOSED IN THIS DOCUMENTATION-AND-CODE CHANGE 2026-11-25 (`assay-v12.3.0` released) |
+| RG-319 | no per-run `--env` in `remote-gate`: a job's only environment is the per-repo PROFILE `env` table | Minor | OPEN 2026-11-25 (filed by the RG-297 fix round) |
+| RG-320 | no stall watch on exec/bare-host command lanes or on any lane that declares no `stall_timeout`; RG-58's WARN asserted the gap | Enhancement | FIXED IN THIS BRANCH (P1 of `docs/design/no-time-budgets/DESIGN.md`): auto bound on every watchable kind, NEW output-stream signal for exec/bare-host, disclosure + run record name the bound and its source (an assay lane publishes the RG-7 RULE it already had, `auto-derived`); sequence stays unwatched by decision (members carry the watches); command lanes without measured output declare a bound, as a rule equal to their budget, and every command lane without one needs progress evidence in `estate-lint/stall-progress-inventory.toml`, enforced by estate-lint (RG-326, finding RG-328); `budget = "unbounded"` remains P2 |
+| RG-321 | ephemeral gate lane containers do not lose host OOM selection to the interactive controller | Enhancement | FIXED IN THIS BRANCH (rev 76) |
+| RG-322 | RG-297 review L-a/L-b/L-c follow-ups: refusal text, remedy and precedence | Low | FIXED IN THIS BRANCH (rev 76) |
+| RG-323 | gate containers lack Assay's benchmark record and host identity inputs for effective CPU-time bounds | Enhancement | OPEN 2026-11-26 |
+| RG-324 | Run-Gate's non-judgement mapping of Assay's wall stop is not pinned to the final reason contract | Minor | OPEN 2026-11-26 |
+| RG-325 | A future Assay lane inventory schema bump needs a Run-Gate release that accepts only the new version | Minor | OPEN 2026-11-26 |
+| RG-329 | a host runner cannot trust the shared lane log for container identity or verdict | Enhancement | FIXED IN THIS BRANCH (rev 78) |
+| RG-331 | the job event sink check and acceptance rule can be hardened (mount-source resolution, non-empty file, image id shape) | Low | OPEN 2026-11-27 |
+| RG-332 | the retained-container slice in this branch (RG-s1): retained marker, reconcile, `--fresh` escape, and the docs that state them | Enhancement | DONE IN THIS BRANCH (RG-s1 run 5 docs); see body |
+| RG-333 | a failed `docker run` removes a container-name conflict by `docker rm -f <name>`, which can destroy another client's container | Minor | OPEN 2026-11-29 |
+| RG-334 | argparse accepts abbreviations of `--event-file`/`--job-id` that `strip_job_event_options` does not strip, so an internal worker dispatch inherits them | Minor | OPEN 2026-11-29 |
+| RG-335 | `--retain-lane-container` is accepted with no effect and no message on exec, host and bare-host lanes, which the design lets it be passed to | Minor | OPEN 2026-11-29 (RG-s1 review) |
+| RG-336 | `resolve_inflight`'s adopt/collect path does not hand its record to `run_record["_inflight"]`, so `recorded: true` would not be stamped if a marked record ever reached it | Minor | OPEN 2026-11-29 (RG-s1 review; unreachable today) |
+| RG-337 | a retained container its consumer `docker rename`s is not found by the reconcile's name lookup, so a `recorded: true` record is cleared while the container survives under the recorded full id | Minor | OPEN 2026-11-29 (RG-s1 review r2) |
 ---
 
 ## RG-1 — conjunction lanes silently drop `--worktree` and `--allow-dirty`
@@ -7720,7 +7761,7 @@ value appears in the refusal text in a table test. (c) The dstdns pilot lane run
 
 ## RG-155 — the lane header prints `budget 300m (hard limit)` while an Assay lane's own `budget` in `assay.toml` ends each attempt (LANE_TIMEOUT)
 
-**Status:** PARTIAL 2026-11-04 (fix-rg-154-20261104): header and exec/bare paths print the Assay lane budget with its source and warn when it is below the run-gate budget; the warning against the plan's estimated wall time is OPEN (needs `assay plan --json`, assay B213). Filed 2026-11-04. Severity: Minor.
+**Status:** PARTIAL 2026-11-04 (fix-rg-154-20261104; RG-308a, P-core-RG307): header and exec/bare paths print the Assay lane budget with its source and warn when the run-gate wrapper budget is below `inner + 5m` (the R-59 margin; `outer < inner` gets the stronger wording). The warning against the plan's estimated wall time is OPEN (needs `assay plan --json`, assay B213). Filed 2026-11-04. Severity: Minor.
 
 **Observed.** `inf_events_obs_r2` declares `budget = "3m"` in dstdns's `assay.toml` and its plan estimates 2880 s serial. Run-Gate printed
 `run-gate: budget 300m (hard limit; clock starts after admission and lock waits)` (its own wrapper limit) and the first attempt ended
@@ -8398,6 +8439,8 @@ commit.
 **Priority.** Medium. The cost is already measured and grows with full-suite per-candidate campaigns, while the generic preflight prevents both wasted work and hidden base drift.
 
 **Close when.** Delegating mutation lanes disclose the resolved commits, source scope, and changed-file count before baseline; an empty source diff stops early with a distinct planning refusal; unavailable scope and unresolved refs fail closed; and the non-delegating/control lanes plus documentation pass on a clean final commit.
+
+**Addendum OPEN 2026-11-24 (docs-only diff reports FAIL, not a not-applicable verdict).** Second measured case, this time on a diff with no code at all (docs only). A remote-gate run of nyxloom's `session-extract` mutation lane with `--base 54f9d5cd7` at head `16ee4d550` ran the whole baseline and ended `run-gate: lane 'session-extract' verdict FAIL; exit_code 5; reason NO_MUTANTS` (run-gate 25.7.0; evidence `/workspaces/vbpub/.controller-state/platform/logs/plat-22d0-nyxloom-session-extract-base-v1001-132519.log`, lines 21-22). A lane whose base..head diff has nothing to mutate is not a failed gate: the controller has to read the log to learn that the FAIL is vacuous. Fix, in addition to the pre-baseline `NO_SOURCE_CHANGES` refusal above: when the diff has no files in the lane's source scope (or Assay reports `NO_MUTANTS` with `planned=0` for a request base), run-gate reports `NOT_APPLICABLE` (preferred; exit code distinct from FAIL) or a disclosed vacuous PASS, never FAIL exit 5. Acceptance: a docs-only `--base` run on a mutation lane yields the not-applicable verdict and the verdict JSON names base, head and zero in-scope files; a code diff whose mutants all fail to plan (Assay B552 case) stays `INCONCLUSIVE/NO_MUTANTS`, not not-applicable.
 
 ## RG-264 — native R2 worker/resource identity semantics vary by Assay generation
 
@@ -9520,3 +9563,1033 @@ may count as a successful R3 rejection.
 
 **Close when.** The canary distinguishes a gate-rejection exit from an
 infrastructure failure and a controlled-wrong image fails the lane.
+
+## RG-293 — private scratch lane-caps work
+
+**Status:** WITHDRAWN 2026-11-24.
+
+WITHDRAWN 2026-11-24: superseded by TP-13 (operator Q4); work archived at tag archive/run-gate-p7a-caps-20261122 (dc47f99e2), not merged.
+Source: .controller-state/design-review-2026-11-24/SYNTHESIS.md section 5 (and cmru-cli-extended.md M5 for RG-296)
+
+## RG-294 — private scratch directories leak into the repository
+
+**Status:** FIXED 2026-11-24 (P-core-01). Severity: Major.
+
+**Observed.** The main checkout held 79,301 `run-gate-gitcfg-*` directories,
+approximately 4.7k `run-gate-test-bin-*` and 253 `run-gate-test-invoke-*`
+directories; `/tmp` held another 216. `atexit` could not run after SIGKILL,
+OOM or container-budget termination.
+
+**Fix.** Every `main()` invocation owns one lazy 0700 scratch root under a run
+id, removes it in `try/finally`, and records that id in inflight state.
+Source: .controller-state/design-review-2026-11-24/SYNTHESIS.md section 5 (and cmru-cli-extended.md M5 for RG-296)
+
+## RG-295 — no owner-side scratch prune
+
+**Status:** FIXED 2026-11-24 (P-core-01). Severity: Minor.
+
+`run-gate doctor --prune [--older-than DUR] [--dry-run]` now removes only old,
+non-live matching entries under the repository scratch store and system temp.
+It starts no container.
+Source: .controller-state/design-review-2026-11-24/SYNTHESIS.md section 5 (and cmru-cli-extended.md M5 for RG-296)
+
+## RG-296 — projects restate lane rules
+
+**Status:** FIXED IN THIS BRANCH (P-core-08). Severity: Minor.
+
+`run-gate lanes --check [--project DIR | --all] [--strict] [--json]` now
+checks the effective lane set offline: two-tier outer/Assay budget relations,
+canary bounds, Assay-lane existence, and native-R2 shard/merge admission.
+The rules were ported to `run-gate-project/tests/test_lanes_check.py`; the two
+restating project tests remain until their own P-core-12 gates.
+Source: .controller-state/design-review-2026-11-24/SYNTHESIS.md section 5 (and cmru-cli-extended.md M5 for RG-296)
+
+## RG-297 — run-gate re-validates Assay flags
+
+**Status:** FIXED IN THIS BRANCH (RG-297). Severity: Minor.
+
+**Forward path.** An assay lane accepts Assay's own flags after `--`
+(`run_gate.py` `parse_assay_forward`): the tokens are kept verbatim and in
+order (both `--flag VALUE` and `--flag=VALUE`), appended AFTER Run-Gate's own
+constructed argv, and recorded in history as `selective` with an
+`assay_forward` token list. Lanes that forward nothing generate the same inner
+script as before.
+
+**Owned flags refused by name** (exit 2): `--state-dir`, `--progress`,
+`--progress-heartbeat`, `--verdict-json`, `--file`, `--request-base` are
+injected by Run-Gate; `--jobs`, `--shard`, `--merge-shards` are Run-Gate's
+own and must be given before `--`. A bare token is legal only as the value of
+the preceding flag.
+
+**Mount rule.** Every path value of `--merge-state`, `--merge-shard-store`,
+`--merge-manifest`, `--carry-over`, `--carry-forward`, `--reuse-from`,
+`--only-candidates`, `--exclude-candidates` and `--candidates-file` is made
+absolute -- a RELATIVE value against the project directory the lane runs in
+(`project_dir`), which is the directory the judge resolves it against, never
+the invoking cwd -- and must resolve under the repo or the judged worktree,
+reusing `validate_r2_flex_paths`; a `--merge-manifest` is checked on its
+parent directory tree. Run-Gate adds no mount and never opens or parses a
+manifest. A forwarded flag that repeats a name this same invocation's own
+options put on the argv (`--rejudge-outcome`, `--carry-over`, `--merge-state`,
+`--merge-shard-store` from `--merge-shards`, ...) is refused too, because a
+duplicate is last-wins (replace-valued) or silently additive (append-valued)
+at the judge; its own line says the remedy, `<flag> is already set by a
+Run-Gate option in this invocation; drop it after '--'` (review r2 L3 -- "give
+it before '--'" was dead advice, since it already is).
+`--rejudge-contaminated` refuses `--` arguments (it forces its own selection).
+
+**Capability probe and floor.** Forwarded store flags need `assay >= 12.3.0`
+(RG-318), read from the inventory version before a container starts. Only when
+tokens were forwarded, the lane runs `<judge> capabilities --json` and
+Run-Gate reads exactly `schema` (must be `assay-capabilities/2`; anything
+else, unparseable output or a non-zero exit is refused) and `commands.run`
+(every forwarded long flag must be listed by EXACT name -- the text before the
+first `=`, so `--merge-manifest-x` is a different flag -- else `this judge does
+not support <flag> (assay capabilities)`). Above the floor the probe, not the
+version, is what decides. A judge that refuses `capabilities` itself keeps its
+own line, unreworded. The `run --help` grep for Run-Gate's OWN flags stays
+(it covers the flexible R2 flags of Assay 12.2.0, which has no `capabilities`).
+
+**Removed duplicated checks (Assay owns them now).** `--carry-over` paired
+with a non-empty `--carry-over-reason` (Assay `mutation_store.py`), the
+"`--only-candidates`/`--exclude-candidates` is not a file" check (Assay
+`cli.py`'s candidate reader), and `--rejudge-outcome requires at least one
+--rejudge ID` (Assay documents the bucket as a union with the ids). Each now
+has a test showing the argv reaches Assay unchanged.
+Source: .controller-state/design-review-2026-11-24/SYNTHESIS.md section 5 (and cmru-cli-extended.md M5 for RG-296)
+
+## RG-298 — durable R2 store transport
+
+**Status:** OPEN 2026-11-24 (Opus design review; owner T3/T1, file only).
+Severity: Minor.
+
+Ship and re-seed `.assay/r2-store/<lane>/` with remote-gate artifacts.
+Source: .controller-state/design-review-2026-11-24/SYNTHESIS.md section 5 (and cmru-cli-extended.md M5 for RG-296)
+
+## RG-299 — a signal during scratch cleanup re-raises after the verdict
+
+**Status:** OPEN 2026-11-24 (P-core-01 review round 1). Severity: Minor.
+
+`deferred_sigterm()` re-raises a second signal after root cleanup, replacing a
+closed verdict/status with exit 143. Filed only; no behavior change in this
+round.
+Source: P-core-01 review round 1, 2026-11-24.
+
+## RG-300 — prune ignores `--worktree` and imported lane budgets
+
+**Status:** OPEN 2026-11-24 (P-core-01 review round 1). Severity: Minor.
+
+`doctor --prune` does not honor `--worktree`, and imported Assay lane budgets do
+not contribute to the default `--older-than`. Filed only; no behavior change
+in this round.
+Source: P-core-01 review round 1, 2026-11-24.
+
+## RG-301 — `doctor --prune` from a linked worktree scans the wrong store
+
+**Status:** OPEN 2026-11-24 (P-core-01 review round 2). Severity: Minor. Related: RG-300.
+
+`cmd_doctor_prune` takes the repository from `git rev-parse --show-toplevel`,
+so a prune started in a linked worktree `W` scans `W/.run-gate`. Lanes write to
+the store of `resolve_repo_and_worktree(project_dir, None)`, which is the main
+checkout's `.run-gate`. The prune reports success and removes nothing that
+matters.
+
+Wanted: take the repository from `resolve_repo_and_worktree(project_dir, None)`,
+with one test that runs the prune from a linked worktree. Until then, run prune
+from the main checkout.
+Source: P-core-01 review round 2 (F1), 2026-11-24.
+
+## RG-302 — prune never reclaims a root whose owner liveness is unknown
+
+**Status:** OPEN 2026-11-24 (P-core-01 review round 2). Severity: Minor.
+
+Owner liveness is "unknown" when the boot_id differs, when the PID namespace
+differs, or when `owner_start` or `pid_ns` is null. An unknown root is kept for
+ever, so the orphans of a devcontainer restart or a host reboot are never
+reclaimed.
+
+Wanted:
+- A boot_id mismatch is provably dead, so treat it as dead.
+- A namespace mismatch may use a long age cap instead of "keep for ever".
+Source: P-core-01 review round 2 (F2), 2026-11-24.
+
+## RG-303 — `doctor --prune --older-than 0s` is accepted
+
+**Status:** OPEN 2026-11-24 (P-core-01 review round 2). Severity: Minor.
+
+A zero age is accepted. With it, a concurrent prune can hit the window between
+a root's `mkdir` and its owner write, and it removes live legacy (ownerless)
+dirs.
+
+Wanted: refuse an age below 1 minute, with a closed refusal message.
+Source: P-core-01 review round 2 (F5), 2026-11-24.
+
+## RG-304 — prune hygiene: doubled kept counts, flag check, fixture order, stale allowlist
+
+**Status:** OPEN 2026-11-24 (P-core-01 review round 2). Severity: Minor.
+
+- F4: when `TMPDIR == <repo>/.run-gate`, the repo-direct pass and the
+  system-temp pass scan the same directory, so the kept counts are doubled.
+  Cosmetic. Wanted: scan each resolved path once.
+- F7: the `doctor --prune` flag check tests every other argparse attribute for
+  truthiness, so a future option with a truthy default silently breaks
+  `--prune`. Wanted: name the conflicting options explicitly.
+- F6: `isolate_scratch_run` tears down before the monkeypatch undo, which
+  leaves a WARN and a root inside the basetemp in
+  `test_prune_live_state_and_cleanup_edges`. Harmless. Wanted: reorder the
+  fixtures.
+- F8: the stdlib-import allowlist in `tests/test_run_gate.py` still lists
+  `atexit`, with a stale comment. Wanted: drop it if unused.
+Source: P-core-01 review round 2 (F4, F6, F7, F8), 2026-11-24.
+
+## RG-305 — `.run-gate` producers that neither own their lifetime nor are known to prune
+
+**Status:** OPEN 2026-11-24 (core, after the 2026-11-24 prune). Severity: Major.
+
+RG-294 gave run-gate's own scratch roots an owner record, and RG-295 added
+`doctor --prune` for them. Other producers also write into the shared state
+root `<repo>/.run-gate`. They do so through `TMPDIR`/`RUN_GATE_TMPDIR`, or by
+mounting a subdirectory into a container. Each leaves dirs that no one removes.
+
+Observed after the 2026-11-24 prune, which removed 85,626 dirs and took the
+store from 11G to 9.9G. The rest of the 9.9G was outside the prune contract:
+- `pf-ciu{,2,3}-20261118`: 1.0G of ciu pytest tmp from containers that mounted
+  them as `/tmp/rgtmp`. Removed by hand.
+- `pf-ciu{4,5,6}-20261118` and `pf-p13-*`: about 50M.
+- `pytest-of-tester`: 390M (RG-306).
+- `assay-liveness-*`, `assay-mutation-witness*`, `assay-state*` and `failed/`:
+  Assay-side, about 120M left after vbpub-assay's cleanup.
+
+Wanted, one of these for every producer:
+- (a) The producer owns its lifetime: an owner record as in RG-294, or its own
+  trap/cleanup. Or
+- (b) `doctor --prune` knows its prefix and an age rule for it.
+
+Unknown top-level entries are listed by `doctor --prune` as "foreign, kept",
+with their size, so that new producers become visible.
+
+Acceptance: a test plants one dir per known prefix plus one unknown dir. Prune
+removes the known, expired ones and reports the unknown one with its size.
+Source: vbpub-main-controller post-prune task (c), 2026-11-24; prune log
+`~/core-runs/prune-real-main-13h.log`.
+
+## RG-306 — run-gate's own assay lanes leave `pytest-of-<user>` in the shared state root
+
+**Status:** OPEN 2026-11-24 (core, after the 2026-11-24 prune). Severity: Minor. Related: RG-305.
+
+`run-gate-project/assay.toml` lanes `r1` and `r2` map
+`TMPDIR = "required-env:RUN_GATE_TMPDIR"`, which is the shared state root, and
+run pytest without `--basetemp`. pytest therefore creates its default
+`$TMPDIR/pytest-of-tester/pytest-N`. It keeps the newest three, so nothing ever
+removes the directory.
+
+Observed: `/workspaces/vbpub/.run-gate/pytest-of-tester`, 390M, dated
+2026-11-18. `pytest-1609` had 5,699 entries: 3,445 `run-gate-locks*` and
+run-gate test names. The `selftest` lane is not affected, because it uses a
+per-run `mktemp -d` with `--basetemp` and a trap.
+
+Wanted: the assay lanes get a per-run TMPDIR or basetemp under a root that is
+removed at exit. Either run-gate hands Assay lanes a per-run subdirectory as
+`RUN_GATE_TMPDIR`, which fixes it for every consumer, or the lane wraps pytest
+as `selftest` does. Assay's own per-mutant basetemp for R2 must keep working.
+Source: vbpub-main-controller post-prune task (b), 2026-11-24.
+
+## RG-307 — 16 assay wrappers had a zero outer-budget margin
+
+**Status:** FIXED IN THIS BRANCH (P-core-RG307): all 16 outer budgets raised
+to `inner + 5m`, so `run-gate lanes --check --all --strict` now exits 0 with
+zero findings estate-wide. Severity: Minor.
+
+`run-gate lanes --check --all` used to report 16 wrappers whose outer budget
+equalled the inner Assay lane budget. Container start and the editable Assay install
+consume that same window, so a near-limit run can end as an outer timeout
+instead of Assay's BUDGET verdict. These WERE `budget-margin` warnings; RG-307 raised them
+and the real-repository test now asserts zero findings.
+
+| Project | Run-Gate lane | Old outer | New outer | Assay lane | Inner |
+|---|---|---|---|---|---|
+| cgprofile | r2 | 24h | 1445m | r2 | 24h |
+| ciu | ciu | 8h | 485m | ciu | 8h |
+| cmru | assay-first-release-r2 | 7h | 425m | cmru-first-release-r2 | 7h |
+| libraries/cowtree | cowtree | 180m | 185m | cowtree | 180m |
+| libraries/iobench | r2 | 360m | 365m | iobench | 360m |
+| libraries/test-policy | r2 | 120m | 125m | test-policy | 120m |
+| libraries/vmscreen | r2 | 120m | 125m | vmscreen | 120m |
+| libraries/worktree | worktree | 8h | 485m | worktree | 8h |
+| mdt-cockpit | assay-full | 2h | 125m | host_setup | 2h |
+| nyxloom | tester-unified | 30m | 35m | tester-unified | 30m |
+| nyxloom | session-extract | 10h | 605m | session-extract | 10h |
+| pwmcp | r1 | 15m | 20m | r1 | 15m |
+| pwmcp | r2 | 4h | 245m | r2 | 4h |
+| run-gate-project | assay-r1 | 30m | 35m | r1 | 30m |
+| run-gate-project | assay-r2 | 4h | 245m | r2 | 4h |
+| vm-lab | r2 | 240m | 245m | vm-lab | 240m |
+
+Wanted (now done): each project raised its outer budget by at least 5m; the
+estate lint lane can run with `--strict` from now on. The raises above went in
+as one package (P-core-RG307), with two one-line pinned follow-ups: cgprofile's
+`tests/test_docs.py` restated the `r2` budget (`24h` -> `1445m`), and
+nyxloom's consumer gate timeout kept covering the whole lane
+(`nyxloom/nyxloom-trove/nyxloom.toml`: `timeout_seconds` 1800 -> 2100 for the
+new 35m budget, R-32's pairing rule). Oracle: `lanes --check --all --strict`
+exits 0 with zero findings, and `tests/test_lanes_check.py`'s real-repository
+test asserts exactly that, so a new zero-margin wrapper turns it red on the
+commit that introduces it.
+Source: P-core-08's `run-gate lanes --check --all` audit, 2026-11-24;
+fixed by P-core-RG307, 2026-11-24.
+
+## RG-308 — Assay-budget warning and argparse prefix ambiguity
+
+**Status:** (a) FIXED IN THIS BRANCH (P-core-RG307); (b) still OPEN
+2026-11-24 (P-core-08 review). Severity: Minor.
+
+(a) `assay_lane_budget_lines()` used to warn whenever the inner Assay budget
+was below the outer Run-Gate budget. R-59 requires the outer budget to be at
+least the inner budget plus five minutes, so once RG-307 raised the estate's
+wrappers every fixed lane would have warned on every run. The warning now
+follows R-59 exactly: silent from `inner + LANES_CHECK_BUDGET_MARGIN_SECONDS`
+(5m) up; a margin wording naming both budgets, the required margin and the
+remedy in the band `inner <= outer < inner + 5m`; and a stronger BELOW wording
+for `outer < inner`, where the container is killed before Assay can close its
+verdict. The "effective per-attempt bound" line is unchanged, and an
+unreadable inner budget behaves as before. Oracles:
+`test_wrapper_budget_warning_follows_r59` (four cases) and
+`test_margin_warning_names_the_margin_and_the_remedy`; SPEC R-59 states the
+run-time rule next to the offline one.
+
+(b) `RunGateArgumentParser` keeps argparse's default `allow_abbrev=True`, so
+new prefixes such as `--proj` and `--str` are accepted silently. The new exact
+`--check` flag also displaces the former abbreviation of `--check-env`.
+Disable abbreviations (`allow_abbrev=False`) and require full option names.
+The current change documents the `--check-env` consequence but does not alter
+the parser.
+Source: .controller-state/design-review-2026-11-24, P-core-08 review round 1.
+
+## RG-309 — `lanes --check` rejects a canary budget that Assay accepts
+
+**Status:** OPEN 2026-11-24 (P-core-08 review round 2, finding M1). Severity: Minor.
+
+RG-296 (`lanes --check`) reads the Assay canary budget (`budget_per_attempt`)
+through Run-Gate's own duration grammar. A spelling Assay itself accepts, such
+as `budget_per_attempt = "1m30s"` or `"1.5m"`, is a hard `canary` FAIL
+(exit 1, even without `--strict`), and the finding detail names the wrong key
+(`'budget' must look like ...`). The inner budget got the matching treatment
+in P-core-08 (`"unbounded"` skips the comparison; any other unreadable inner
+value is one `budget-unreadable` WARN). Give an unreadable canary the same
+single WARN, pass `key="budget_per_attempt"` to the detail, and add a test,
+without a second duration parser. Alternative: record the FAIL as by-design
+in SPEC R-59. No tracked `assay.toml` uses such a spelling today. Settle this
+before P-core-12 runs `lanes --check --strict` estate-wide.
+Source: `~/core-runs/P-core-08-review-r2.md` (reproduced with the real script).
+
+## RG-310 — more option abbreviations break than recorded
+
+**Status:** OPEN 2026-11-24 (P-core-08 review round 2, finding L1). Severity: Minor.
+
+The new `--project` option makes `--pr` (formerly an unambiguous prefix of
+`--prune`) ambiguous, and `--ch` .. `--chec` are now ambiguous with the new
+exact `--check`; both refuse with exit 2 (`doctor --pr` now fails; confirmed).
+CHANGES and RG-308(b) record only the `--check-env` abbreviation. No tracked
+caller uses these prefixes and no other subcommand changed behaviour.
+Documentation fix: list the broken prefixes in CHANGES and in RG-308(b);
+RG-308(b) (`allow_abbrev=False`) removes the class.
+Source: `~/core-runs/P-core-08-review-r2.md`.
+
+## RG-311 — `lanes --check` test and wording follow-ups
+
+**Status:** OPEN 2026-11-24 (P-core-08 review round 2, L2 and NITs). Severity: Minor.
+
+- (Bullet 1 superseded by P-core-RG307: the real-repository test now asserts
+  ZERO findings and `--strict` exit 0. A future valid Assay-only duration
+  spelling would turn it red for a non-defect; reconcile with RG-309.)
+- The RG-296 body says the rules were "ported to tests/test_lanes_check.py";
+  they live in `run_gate.py` and the project tests remain.
+- `budget-unreadable` fires even when there is no outer budget or canary to
+  compare against.
+- An unbounded lane's canary value is no longer validated at all.
+- A broken `assay.toml` in single-project mode can exit 1 or 2 depending on the
+  error kind.
+Source: `~/core-runs/P-core-08-review-r2.md`.
+
+## RG-312 — R-59 does not check enclosing command lanes or consumer timeouts
+
+**Status:** OPEN 2026-11-24 (P-core-RG307 Opus review r1: M1, M2, L2, NITs). Severity: Minor.
+
+- **Enclosing command lanes (M1).** `lanes --check` compares a wrapper `budget` with its inner Assay budget only. A `kind = "command"` lane that runs other lanes in sequence (`run-gate-project` `gate-full` = selftest 20m + assay-r1 + assay-r3 15m; `vm-lab` `gate` = r0-r1 20m + wheel 10m + r2) has a hard budget that must stay above the SUM of its steps. RG-307 raised `assay-r1` 30m -> 35m and `vm-lab` `r2` 240m -> 245m, which made both enclosing lanes too short (70m vs 1h; 275m vs 270m); fixed forward in P-core-RG307 (75m, 280m). Wanted: a check that parses `run-gate <lane>` steps out of a command lane's argv and warns when the budget is below the sum, plus an estate-wide review of other command lanes that chain wrapped lanes.
+- **Consumer timeouts have no headroom (M2).** `nyxloom/nyxloom-trove/nyxloom.toml` `[gates.tester-unified]` `timeout_seconds = 2100` equals the 35m lane budget exactly (main's ruling, the smallest value that satisfies `TestEstateBudgetTimeoutPairing`). Nyxloom's clock also counts run-gate admission and lock waits. topos has the same 1800 vs 30m pairing. Wanted: the pairing test requires headroom (for example `timeout >= budget + 300`), then raise nyxloom (>= 2400) and topos.
+- **L2.** No test covers a lane with a valid inner Assay budget but no wrapper `budget`; removing that guard in `assay_lane_budget_lines()` would crash such lanes unnoticed.
+- **NIT 1.** The margin warning prints a false equation: `(100s + 5m = 7m)` when the remedy is rounded up; say "raise to at least 7m".
+- **NIT 2.** `tests/test_run_gate.py` `assert run_gate.budget_seconds("7m") >= 100 + 300` compares two constants and cannot fail.
+- **NIT 3.** The R-59 sentence in `SPEC.md` (~:256) needs a wording pass (two issues named in the review).
+- **NIT 4.** The header line and the BELOW warning contradict each other when outer < inner (pre-existing): the header still names the inner budget as the effective bound.
+- **NIT 5.** The margin branch's "+ 5m" text is not asserted; a mutant on `margin_s // 60` in the margin wording survives.
+- **NIT 7.** The nyxloom.toml comment says "R-32/R-59 pair them"; only R-32 pairs consumer timeouts (R-59 is wrapper vs inner).
+
+Source: vbpub-core, P-core-RG307 Opus review r1 (`~/core-runs/rg307b-review-r1.md`).
+
+## RG-313 — SIGTERM client test races the fake `docker logs -f` shell exit
+
+**Status:** OPEN 2026-11-24 (found by the rg307b gate-full on v1001, lane `assay-r1` R0, run `rgw-gate-full-20261124T144400-v1001`, head 1193575c2). Severity: Minor, a test defect (flaky red, no product defect).
+
+- **Test.** `tests/test_run_gate.py:19501`
+  `TestRg109InterruptedClient::test_a_sigterm_during_the_wait_removes_the_container_and_clears_the_record`. The leak assertion is `assert leaked_children == []` (`:19554`), taken from `_direct_child_pids()` (`:119`) straight after `_wait_for_captured_process()` returns. The test makes itself a child subreaper (`_set_child_subreaper(True)`, `:105`), so the fake Docker shell is adopted by the test process when the client dies.
+- **Evidence.** The failing run printed `SIGTERM cleanup left the fake docker logs process tree behind: [(17377, 'docker')]`. The 3510-test `selftest` lane on the SAME sha passed this test, and the branch does not touch it or its helpers (last change 886452561, 2026-10-28, "reap SIGTERM fake docker sleeper"). The leaked pid is the fake `docker` shell itself (`comm` is `docker`), not a `sleep`.
+- **Probable cause (read from the shim, not reproduced).** The fake `logs -f` shim (`:19136-19148`) polls `sleep 0.2` in the foreground under `trap '__stop_logs' TERM INT`. A POSIX shell runs the trap only after the current foreground command ends, so after SIGTERM the shell lives for up to 0.2 s more. If the client exits and the test reads `/proc/self/task/*/children` inside that window, the shell is still a live (or not yet reaped) direct child. The window is a sleep, so the verdict depends on host load.
+- **Fix direction.** Wait on the child, not on a sleep window: replace the one-shot `_direct_child_pids()` read by a bounded wait that reaps adopted children (`os.waitpid(pid, 0)` per pid, with the same deadline style as `_kill_and_reap_direct_children`, `:138`) and only then asserts that NONE of them survived the deadline; or make the shim's wait end on the signal itself (`sleep 0.2 & wait $!` so the trap runs at once, and kill the sleeper in the trap). Either gives an explicit synchronisation point. Do not widen the sleep or add a fixed `time.sleep`. Any sibling test that reads `_direct_child_pids()` once after a SIGTERM (`tests/test_run_gate.py:19675`, `:22423`, `:22618`, `:32287` at 1193575c2) has the same race; fix them together.
+- **Close when.** The test passes under a loaded host without a fixed delay, and a hand mutation that makes the shim ignore TERM still fails it.
+
+Source: vbpub-core, rg307b gate-full failure 2026-11-24 (`~/controller/remote-gates/rgw-gate-full-20261124T144400-v1001/`), main's ruling "file RG-313 now" (load-independent testing rule).
+
+Second sighting 2026-11-26 (`rgw-gate-full-20261126T211128-v1001`, head 690bb5e49, assay-r1; passed in the selftest lane
+and in the retry). Review note, not reproduced: the client waits for the follower, so the sleep window alone does not explain a
+leaked shell; SIGTERM arriving inside `Popen`, before `proc` is bound, would. RG-320 adds a pipe to that call (every command
+lane), which may widen such a window; no evidence either way.
+
+## RG-314 — a `{worktree}` env value that is also passed through to Assay breaks every seeded resume
+
+**Status:** OPEN 2026-11-24 (reported by vbpub-rollback from the R2 run `rgw-r2-20261124T162538-r1002`: `rejected_total=14`, Assay B577). Severity: Minor, a lane-authoring trap with a lint gap (no product defect).
+
+- **Mechanism.** Assay folds the values of the variables named in a lane's `env_passthrough` into `judge_sha256` (B142). A remote gate checks the sha out into a throwaway directory, so a lane env value that embeds `{worktree}` renders to a different path on every run. The same variable listed in the Assay lane's `env_passthrough` therefore changes the judge hash on every run, and a seeded (carried-over) resume is rejected as a judge mismatch for every mutant (14 rejected in the run above).
+- **Where it was found.** `scripts/debian-install-v2/run-gate.toml:78` exports `PYTHONPATH={worktree}/assay/src:...`, and `scripts/debian-install-v2/assay.toml:35` has `env_passthrough = ["PATH", "PYTHONPATH"]`. Many `run-gate.toml` files put `{worktree}` into `PYTHONPATH` (a rough grep finds more than a dozen); the only other `assay.toml` that passes `PYTHONPATH` through is the `ciu/docs/v8-dstdns-demo` example, which is not a gated lane. The pairing is therefore currently live only in debian-install-v2. The pairing is easy to create by accident and nothing reports it.
+- **Wanted.** `run-gate lanes --check` warns (not fails) for a lane whose env or argv sets a variable to a value containing `{worktree}` when the Assay config the lane runs lists that variable in `env_passthrough`, and names both files and the remedy: keep the path out of the passed-through variable (set it inside the lane command only, or use a worktree-relative value), or drop the variable from `env_passthrough` if the judge does not need it. A test pins the warning with a lane that has both, and a lane with only one of the two stays silent.
+- **Close when.** `lanes --check` warns for the debian-install-v2 pairing before it is fixed, and a seeded resume across two throwaway checkouts is accepted once the pairing is removed.
+
+Source: vbpub-core, filed on vbpub-rollback's report 2026-11-24.
+
+## RG-315 — a remote r2 lane does not collect `r2-progress.jsonl`
+
+**Status:** OPEN 2026-11-25 (filed by RG-297; owner of `scripts/netcup/runner` decides). Severity: Minor.
+
+- **Cause (verified).** `scripts/netcup/runner/remote-gate.py` (~758-762) collects
+  `\( -path './.assay/*' -o -path './.run-gate/*' \) -type f \( -name 'verdict*.json' -o -name 'progress*.jsonl' ... \)`: the glob is anchored at the basename start, so `progress*.jsonl` matches native run-gate assay lanes' `progress-<artifact_lane>.jsonl` but NOT `r2-progress.jsonl`. The command lane `scripts/debian-install-v2/run-gate.toml` passes `--progress .assay/r2-progress.jsonl` itself (its `artifacts = [...]` lists it), so the file exists on the remote host and is simply not collected.
+- **Effect.** Nobody can tell how many candidates resumed from a seeded store. Evidence run `rgw-r2-20261124T230949-r1002`: the collected `artifacts.tgz` holds only `./.assay/verdict-r2.json`; the Assay side is B577/B580.
+- **Wanted.** The collector's glob also matches `*progress*.jsonl`, which is a one-line change in the tracked runner.
+- **Not fixed here.** RG-297 does not touch `scripts/netcup/runner/**`.
+Source: RG-297 workspace filing (P-core-12 follow-up note), evidence run `rgw-r2-20261124T230949-r1002`.
+
+## RG-316 — `run-gate lanes --check` does not decide several lane-contract rules
+
+**Status:** OPEN 2026-11-25 (filed by RG-297). Severity: Minor.
+
+- **Gap.** `lanes --check` does not decide: exact outer-to-inner lane pairing; the canary policy (cmru's `r0-r1` has no canary, cmru has `budget_per_attempt`); a command-lane mutation `--timeout-seconds` >= 1800; and the entire native r2 lane contract (`kind = "assay"`, `assay_lane`, ephemeral environment, `carry_over` accepted, `attach_r2_flex`'s refusal of a command-kind r2 lane, `select_r2_jobs` worker counts, `candidate_ram` >= 256 MiB, `resource_observer`/`clean_tree`/`pids`, no argv).
+- **Kept today** in `cmru/tests/test_gate_budgets.py` and `libraries/cli-extended/tests/test_r2_lane_contract.py` (CLI-EXT-45 PARTLY DONE).
+- **Wanted.** Extend `lanes --check` to these rules or accept the loss explicitly.
+Source: P-core-12.
+
+## RG-317 — two tests judge other projects from run-gate's suite
+
+**Status:** OPEN 2026-11-25 (filed by RG-297). Severity: Minor.
+
+- `run-gate-project/tests/test_lanes_check.py:383-412 test_real_repository_all_has_no_findings` duplicates step 2 of the `estate-lint/suite` lane and turns Run-Gate red for any OTHER project's bad budget.
+- `run-gate-project/tests/test_tester_unified_base_variants.py` WATCHES `tester-unified/Dockerfile` (read at `tests/test_tester_unified_base_variants.py:27`), another project's image, rather than judging one of Run-Gate's own rules.
+- **Wanted.** Decide keep/remove for the first and move the second to `tester-unified/tests`.
+Source: P-core-12.
+
+## RG-318 — the assay version pin for forwarded store flags
+
+**Status:** CLOSED IN THIS DOCUMENTATION-AND-CODE CHANGE 2026-11-25 (`assay-v12.3.0`
+is now RELEASED: tag `assay-v12.3.0`, wheel sha256
+`18b03b198830a9d2732da7f235c431118ab6567d13371c46d41dd19c3c2873ba`).
+Severity: Minor.
+
+- **The floor, as the repo expresses version floors.** Run-Gate's own
+  mechanism for a feature floor is a named tuple compared against the
+  judge's INVENTORY version (`assay_inventory_version_meets_floor`), exactly
+  as `R2_FLEX_ASSAY_FLOOR = (12, 2, 0)` holds the flexible R2 flags.
+  `ASSAY_FORWARD_ASSAY_FLOOR = (12, 3, 0)` is the new one: a lane that
+  forwards arguments after `--` is refused, exit 3 / NOT_RUN
+  `judge-floor`, with `requires assay >= 12.3.0 (RG-318)` before any
+  container starts. No new mechanism was built.
+- **The check stays at run time.** Above the floor the `capabilities --json`
+  probe decides: an unknown schema, unparseable output, a missing
+  `commands.run`, or a forwarded flag the judge does not list is refused. A
+  version claim alone never accepts a flag the judge does not advertise.
+- **An unreadable inventory is refused too (review r2 M1).** The floor is read
+  FROM the inventory version, so a judge whose `assay lanes --json` cannot
+  answer at all used to skip the floor entirely and be refused only by the
+  in-lane probe, inside a container. `plan_comparison_base` now refuses a
+  forwarding lane in that state as well, before a container starts, with its
+  own line (`arguments after '--' for lane 'x' need an inventory proving the
+  judge accepts them (assay >= 12.3.0, RG-318): <why>. Update the checkout, or
+  re-pin the judge to >= 12.3.0`); a lane that forwards nothing keeps its old
+  behaviour. Both refusals name the remedy (update the checkout, or re-pin
+  the judge to >= 12.3.0; the first starts it with a capital `Update`).
+- **tester-unified carries assay from SOURCE, not as a wheel.** The image
+  copies `assay/` (`tester-unified/Dockerfile:361`, metadata at `:203`) for
+  dependency-closure generation and denies the name to any PyPI-bound pip
+  (`tester-unified/gen-requirements.py:43`), and Run-Gate's source-backed
+  lane setup installs the SELECTED WORKTREE's `assay/` into
+  `/opt/tester-venv` at lane runtime (`run_gate.py` `assay_source_setup`).
+  There is therefore no assay version pin in the image to raise: any
+  checkout carrying `assay-v12.3.0` (or later) satisfies the floor, and a
+  checkout older than it is refused loudly by the floor above.
+- **What an image rebuild still has to do (not done here, and none of it in
+  this package):** none of it moves the judge's version. A rebuild is needed
+  only for the usual reasons (a new Run-Gate wheel, a moved cli-extended
+  pin), and after it a source-backed lane must still install the worktree's
+  `assay/` at or above `assay-v12.3.0`.
+Source: RG-297.
+
+## RG-319 — no per-run `--env` in `remote-gate`
+
+**Status:** OPEN 2026-11-25 (filed by the RG-297 fix round). Severity: Minor.
+
+- **Gap.** `scripts/netcup/runner/remote-gate.py:1323-1354` (`run`) accepts
+  `--hosts-file`, `--out-dir`, `--project-dir`, `--repo`, `--base`,
+  `--min-run-gate`, `--allow-exec-env`, `--name`, `--detach`, the resource
+  and PSI/wait flags, `--collect-store`, `--seed-store`, `--store-max-mib`,
+  `--poll` and the trailing `extra nargs="*"` (run-gate arguments after
+  `--`) — and NO flag for one run's environment. The only environment a job
+  receives is the per-repo PROFILE `env` table of the hosts file
+  (`scripts/netcup/runner/remote-gate.py:162-168` validates it, `:870`
+  renders it into `ENVX` as `docker exec -e K=V ...`, `:746` uses it), and
+  `RESERVED_ENV` (`:87`) only guards names the job itself sets.
+- **Effect.** A lane whose declared inputs change per run cannot be gated
+  remotely. Concretely, cmru's lane `r2` needs `CMRU_ASSAY_BASELINE_FACTS`
+  (`cmru/run-gate.toml:234` `required_env`, and
+  `cmru/run-gate.toml:207` forwards it into the ephemeral environment); a
+  remote run of it therefore requires editing the controller's private copy
+  of the hosts file (a repo-profile `env` entry, which then applies to EVERY
+  lane of that repo, not to this run). Run-Gate's own `preflight_required_env`
+  (`run-gate-project/run_gate.py:9009-9021`) refuses the missing variable by
+  name, so the run fails rather than misjudging — loud, but unavoidable in
+  the current surface.
+- **Wanted.** A repeatable `--env KEY=VALUE` on `remote-gate run`, rendered
+  into the job's `docker exec` environment for that run alone, with the same
+  validation the profile table already gets (`ENV_KEY_RE`, and the
+  `RESERVED_ENV` / `RUN_GATE_ALLOW_*` refusals — a per-run override must not
+  be able to displace the safety posture). The value must never be logged or
+  written into the run record.
+Source: RG-297 fix round (subtask 5); verified against the script, not inferred.
+## RG-320 — a stall watch on every watchable lane kind (P1 of the no-time-budgets design)
+
+**Status:** FIXED IN THIS BRANCH (P1 of `docs/design/no-time-budgets/DESIGN.md`,
+operator decision 2026-11-25 "no time budgets that constrain a run"). No cap is
+removed here and `budget = "unbounded"` is still refused (that is P2). Severity: Enhancement.
+
+- **What was wrong.** Silence was bounded only where somebody had declared
+  `stall_timeout`: exactly two lanes in the estate
+  (`truenas/tnt/run-gate.toml` `live-v27`, `live-update`). An assay lane at least
+  had RG-7's auto bound; a `kind = "command"` lane that declared nothing was
+  unwatched, and G1 of the design (exec/bare-host command lanes) had NO signal at
+  all — RG-58's load-time WARN said so out loud ("accepted, but inert").
+- **What ships.** (1) `stall_bound_facts(lane)` is the one derivation of the
+  bound, its SOURCE (`declared`/`auto`) and the text; a lane that declares
+  nothing is armed with `DEFAULT_STALL_BOUND_SECONDS` = 300 s (operator answer
+  Q4), disclosed as `run-gate: stall bound 300s (source: auto)` and recorded as
+  `run_record["stall_bound"] = {seconds, source, signal}` (never
+  `run_record["watch"]`, which is the cgprofile payload). (2) A NEW signal for
+  the exec and bare-host runners: `StreamWatch` over `OutputTee`'s chunk
+  arrivals (`make_output_stream_watch` returns `None` for any non-command kind —
+  an assay lane's liveness stays its progress file, and two differently shaped
+  bounds on one lane would double-report). (3) Container command lanes arm
+  `LogStreamWatch` for EVERY such lane, not only the ones declaring the key.
+  (4) Both watches pause under host memory PSI (`full avg10` above 5) — but ONLY on an auto bound: a
+  declared number is the operator's own and is never paused. (5) Doctors/load
+  WARN retire with the fact they asserted (`host_mode_stall_timeout_inert_reason`
+  survives only as an unused compatibility helper).
+- **Sequence lanes stay unwatched BY DECISION (design G2).** A sequence returns
+  from the dispatch before any runner, so nothing is disclosed or recorded for the
+  sequence itself; each member is watched by its own runner, and `_validate_lane`
+  still REFUSES `stall_timeout` by name there — no accepted-and-inert key is possible.
+  Rejected alternative: a "did the member history move" heartbeat, which is
+  written only on member completion and therefore cannot show progress.
+- **Docs in this change:** README, SPEC (`R-40f` extended, new `R-40i`, `R-08`,
+  `R-30`), CONSUMERS, LANE-AUTHORING, CHANGES.
+- **Open, reported not fixed:** no archived measurement of COMMAND-lane log
+  silence exists, so the 300 s default is a judgement for those lanes rather
+  than a measurement. Known quiet-by-design candidates that may legitimately
+  exceed it are `ciu` `enroll` and `ciu-run-os-integration` (both host-mode, 20 m)
+  and any lane whose child blocks on its own stdout buffering; a false STALL on
+  such a lane is answered by an explicit `stall_timeout` in ITS toml with the
+  measured reason, not by widening the default. The assay side of this (legit
+  1935 s inter-event gaps measured on healthy runs, saved only by the PSI pause)
+  belongs to P4.
+
+Source: vbpub-core, P1 of `docs/design/no-time-budgets/DESIGN.md`.
+
+## RG-326 — lanes that are silent by construction need a real progress signal
+
+**State:** open · **Severity:** medium · **Owner:** - · **Links:** RG-320, docs/design/no-time-budgets/DESIGN.md
+
+**Problem.** RG-320 armed a silence bound on every watchable lane kind, but a
+watch can only judge a signal that moves. Several lanes in this estate are silent
+BY CONSTRUCTION for the whole duration of one step: their script captures the
+interesting subprocess's output itself (`subprocess.run(..., capture_output=True)`
+around `docker load` / `docker build`, `docker run -d` + `docker wait` +
+`docker logs`, a shell `out="$(...)"` around a canary's pytest call), or the
+progress they emit goes to a FILE that only an `assay`-kind lane reads while the
+lane itself is `kind = "command"`. For those lanes the only sound bound is their
+own `budget`, which is why each of them now declares `stall_timeout` EQUAL to its
+`budget` (`estate-lint/stall-progress-inventory.toml` names the command lanes that stay
+unbounded, one on 2026-11-26 out of 131 outside test fixtures; annotated lanes include `assay`
+`rust-r1-qualification`/`rust-r2-qualification`/`replay-pilot` and `cmru`
+`installed-wheel`/`installed-wheel-live`; `mdt-cockpit`
+`oci-push`/`image-runtime`/`image-runtime-built`/
+`vm-system`, `ciu` `enroll`/`ciu-run-os-integration`,
+`shared-ramdisk-depot-manager` `unit`/`coverage`, `cgprofile` `r0-r1`/`gate`,
+`augeaswrap`-family r2 lanes, `wings-patchstack` `wings`/`coverage`, the
+`gate`/`gate-full` wrappers, and others — each `run-gate.toml` comment names the
+exact silent step and says that no silence bound has been measured). The
+`r3`/`assay-r3` CANARY RUNNERS are the same shape and were found in the
+fix-round audit (`run-gate-project` `assay-r3`, `cgprofile` `r3`, `augeaswrap`
+`r3`, `libraries/cli-extended` `r3`, `scripts/damon-analysis` `r3`,
+`scripts/debian-install-v2` `r3`, `scripts/gstammtisch-guide` `r3`): each
+`tools/canary-run.sh` runs its selector with output CAPTURED
+(`out="$(... pytest ... 2>&1)"`, or `>/dev/null 2>&1`) and prints only the
+verdict after it returns, so the lane is silent for the whole of every
+selector with a bound of its own `budget`. An equal-to-
+budget bound cannot fail a lane `main` would let finish, but it also does not
+detect a wedge: it converts "no progress signal" into "no protection". A false
+STALL cannot happen; a real hang is not caught either.
+
+**Wanted.** A real progress signal per lane, so the bound can be tightened below
+the budget honestly:
+- `assay` run from a `kind = "command"` lane: either run it as `kind = "assay"`
+  (so run-gate reads the progress file it already writes), or give the lane a
+  heartbeat on stdout — Assay's `ProgressStream` already records
+  `expect_next_event_within_s` per candidate, which is the fact a bound needs.
+- the `docker load`/`docker build` steps: stream instead of capture
+  (`capture_output=False`), or print a per-step marker from the driver before
+  each import, so the lane's own stdout moves.
+- the detached `docker wait` gates: `docker logs -f` in the background, or a
+  per-suite marker printed as each target finishes.
+- the `out="$(...)"` canary pattern (`tools/canary-run.sh`, seven lanes above):
+  `tee` through a file, or print the selector's name BEFORE the captured call.
+  Then each lane's `stall_timeout` can be measured and lowered; until then its
+  comment stays true and its bound stays equal to its budget.
+
+The five additions in round 2 were checked against their producers: Rust R1
+captures all Cargo output and prints no progress; Rust R2 captures each
+cargo-mutants case and reports after it returns; replay-pilot captures pytest
+and reports after each mutant/pristine pair; installed-wheel captures its
+build/install/render commands and prints after completion.
+
+Source: H1 of the RG-320 fix rounds 1 and 2 (reviews `ntb-p1-review-r1.md` and
+`ntb-p1-review-r2b.md`, controller rulings H1); every claim above was checked
+in the code that produces the output, not inferred from lane names.
+
+## RG-327 — a STALLED `exec` lane leaves the in-container command running
+
+**State:** open · **Severity:** medium · **Owner:** - · **Links:** RG-320, RG-41, run-gate-project/run_gate.py (exec stall path)
+
+**Problem.** A stall on an `exec` lane terminates the `docker exec` CLIENT
+process group. `docker exec` disconnecting does not reliably stop the
+in-container child (`run_gate.py` says so at its own exec-spawn comment, and the
+same fact is why the container path calls `docker kill`), so a stalled exec lane
+reports `STALLED`/`ERROR` while the suite it started keeps consuming the shared
+persistent runner's CPU. Before RG-320 this path was reachable only for an assay
+lane's progress watch; RG-320 arms every `exec` command lane, so the exposure
+widened from a few lanes to all of them. The STALLED message now says the
+in-container command may still be running (one sentence, added in the RG-320 fix
+round), so the operator is not misled, but nothing stops the survivor.
+
+**Wanted.** On the exec stall path, ask the runner to stop the in-container child
+before/after terminating the client — e.g. a per-invocation `timeout` wrapper
+around the in-container command (the `budget` wrapper the lane already uses when
+it declares one), or a `docker exec <container> pkill -f <marker>` using a marker
+run-gate itself put on the command line, disclosed by name in the STALLED
+message. Do NOT kill by container: the exec target is SHARED between lanes.
+Failures of the stop attempt must be reported, never swallowed — a survivor that
+nobody noticed is the defect this item exists for.
+
+Source: L1 of the RG-320 fix round 1.
+
+## RG-328 — a lane's `stall_timeout` and its `budget` are read side by side but nothing checks that the bound is fitting
+
+**State:** open · **Severity:** low · **Owner:** - · **Links:** RG-320, RG-326, RG-320 fix round 1 (H1)
+
+**Problem.** H1 of the RG-320 fix round declared `stall_timeout` EQUAL to each
+lane's own `budget` wherever a lane is silent by construction, which is an
+honest and safe bound (it can never stop a lane `main` would let finish) but it
+also means those lanes are effectively UNWATCHED: a real wedge in them is only
+noticed when the budget ends the lane, so P1 adds no protection there and RG-326
+records that as "no protection" rather than "protection". Today nothing notices
+such a pairing: `budget` and `stall_timeout` are separate keys with the same
+duration grammar, read side by side by `print_lane_bounds`, validated
+independently, and never compared. A lane that later drifts into the same shape
+(silent by construction, bound declared, bound set wrong) is invisible, and the
+reverse case — a `stall_timeout` declared SHORTER than a lane's own legitimate
+silent window — is invisible too, right up to the false STALL that H1 exists to
+prevent.
+
+**Wanted.** A load-time (or `lanes --check`) FINDING, not a refusal, that names a
+lanes whose `stall_timeout >= budget` as "this lane is silent-by-construction or
+declares a bound it can never reach: the bound protects nothing" — so the estate
+can see how many lanes are in that state, and so a new lane in the same shape is
+visible at review instead of only on a wedge. Pair it with RG-326's progress-signal
+work: the finding should disappear exactly when a lane gains a real signal and
+its bound can be lowered below its budget.
+
+**Do not** turn it into an error: a bound equal to a budget is legitimate (a lane
+of unknown cadence whose budget is the only fact anyone has), and refusing it
+would make a first-ever lane unwatchable again — the exact trade-off Q4 already
+settled in the other direction.
+
+Source: H1 of the RG-320 fix round 1, and the seven canary runners found in the
+same audit (RG-326's own note).
+
+
+## RG-321 — ephemeral gate lanes should lose host OOM races before the controller
+
+**Status:** FIXED IN THIS BRANCH (rev 76). Severity: Enhancement.
+
+The operator's 2026-11-26 host policy makes RAM the limiting resource: when
+the host OOM killer must choose, disposable gate lane containers should be
+selected before the interactive controller. `memory.low` does not steer victim
+choice, so each ephemeral lane's detached `docker run -d` now sets
+`--oom-score-adj 500` from one named module constant. Run-Gate prints the value
+and includes it in the visible/dry-run argv. The short inventory and fitness
+probe (`docker run --rm`), exec lanes (`docker exec`), and bare-host lanes are
+outside this setting.
+
+**Oracle.** The ephemeral argv test asserts `--oom-score-adj 500` before the
+image and the lane-fact disclosure. Separate assertions keep the option out of
+the probe and exec argv.
+Source: operator direction, 2026-11-26.
+
+## RG-322 — close RG-297's three Low review follow-ups
+
+**Status:** FIXED IN THIS BRANCH (rev 76). Severity: Low.
+
+- **L-a.** `CONSUMERS.md` now quotes the actual no-inventory prefix,
+  `arguments after '--' for lane ...`.
+- **L-b.** The no-inventory refusal ends with the same actionable checkout or
+  judge-pin remedy as the readable-but-too-old version refusal; the consumer
+  text and this backlog quote match the emitted line.
+- **L-c.** If the inventory is unreadable and the invocation combines Run-Gate
+  selective/flexible controls with forwarded `--` tokens, the refusal names
+  the RG-318 forwarded-arguments cause first. It still happens before the lane
+  starts; the no-forwarded-token path remains unchanged.
+- The capability-probe docstring no longer says a normally versioned
+  pre-12.3.0 Assay reaches the probe: the readable inventory floor rejects it
+  earlier. It now describes a judge that passes the inventory floor but lacks
+  the capability command.
+
+**Oracles.** Regression tests assert the quoted prefix and remedy, exercise the
+combined unreadable-inventory case with no judge run, and retain the existing
+no-forwarded-token control.
+Source: RG-297 independent final review L-a/L-b/L-c (2026-11-26), rechecked
+against the current code and docs.
+
+## RG-323 — provide effective CPU-time benchmark and host identity inputs
+
+**Status:** OPEN 2026-11-26. Severity: Enhancement.
+
+- **Wanted, first stage.** The Run-Gate launcher read-only bind-mounts
+  `/var/lib/mdt/host-facts/cpu-benchmark.json` into each gate container at the
+  same path and sets `ASSAY_HOST_ID` to a stable host name or machine-id hash.
+- **Wanted, after hostobs HOB-90.** Provide the hostobs socket and its group,
+  plus the gate container's host cgroup path and cgroup id (`cgroup_id`).
+
+These inputs let Assay derive host-relative effective CPU-time bounds and
+attribute per-cgroup measurements without a host-name-dependent resource
+summary. Source: `assay/docs/DESIGN-EFFECTIVE-CPU-TIME.md` §5 (record path),
+§8, “Packages” (core/run-gate), and §9, Q3.
+
+## RG-324 — pin the non-judgement mapping of Assay's wall stop with a test
+
+**Status:** OPEN 2026-11-26. Severity: Minor.
+
+Assay's decided wall-stop result is outcome `BUDGET_EXCEEDED` with reason
+`LANE_TIMEOUT`, exit 4; there is no wall-stop code and no `INCONCLUSIVE`
+mapping. Run-Gate already maps `BUDGET_EXCEEDED` to `BUDGET_EXCEEDED` and
+records it as resumable, so no behaviour change is expected. Open: once Assay
+ships the final reason contract, confirm it and pin that mapping with a test.
+Do not change how `INCONCLUSIVE` is mapped. Sources:
+`assay/docs/VERDICT-V21-DELTA.md` §8.1 (b) and
+`assay/docs/DESIGN-EFFECTIVE-CPU-TIME.md` §6.4, wall-time bullet.
+
+## RG-325 — if Assay bumps the lane inventory schema, accept only the new one
+
+**Status:** OPEN 2026-11-26. Severity: Minor.
+
+Today Assay defines only `LANE_INVENTORY_SCHEMA_VERSION = 1` in
+`assay/src/assay/cli.py`, and Run-Gate accepts only that inventory version.
+As decided today Assay 13.0.0 / verdict v21 does not bump it (it stays 1 and
+only removes two keys). If a later Assay release bumps it, Run-Gate must move
+to accepting only the new schema in a release that follows Assay's. Do not add
+dual-version support. Sources: `assay/src/assay/cli.py` and
+`assay/docs/VERDICT-V21-DELTA.md` §8.1 (a).
+
+## RG-329 — host runners need a private Run-Gate start and verdict event stream
+
+**Status:** FIXED IN THIS BRANCH (rev 78, P-fd-05 package A2, review r1 fix round 1). Severity: Enhancement.
+
+A fleet runner cannot trust the shared lane log for container identity or
+verdict: lane output can forge Run-Gate's anchored summary, and Run-Gate can
+exit before printing its own. Paired `--event-file` and `--job-id` flags now
+write host-owned JSONL events outside the checkout and lane mounts. Start
+events carry Docker's identity (or explicit nulls); the sole normal `finish`
+path writes the verdict only after its anchored summary. Nested member, retry,
+and worker dispatches never inherit the event file. Consumer acceptance
+requires agreement among the event, anchored log line, process status and
+container inspection: the submitted checkout mount in both modes, Docker labels
+only for a container Run-Gate started.
+
+**Oracles.** Tests cover paired-option and ID validation, path refusals and
+mode, ephemeral and adopted IDs, foreign same-name rejection, null-container
+events, a forged lane summary, abrupt exit without `finish`, JSON and plain
+output, event-write failure, and composite/worker non-inheritance. The forged
+summary and sequence-inheritance tests were observed failing before their
+implementation.
+
+Source: P-fd-05 package A2 controller rulings and design §§2.2, 4.4, 7.
+
+**Review r1 closure.** Existing event files must be single-link regular files;
+container IDs are published only as recognized lowercase 64-hex values; the
+consumer selects exec or Run-Gate-started inspection from its own resolved
+request and checks the checkout mount in both modes. A write error after a
+partial line may leave an unparseable tail, which is ignored; a missing or
+duplicate job verdict is not passed. Tests cover path and descriptor hardlink
+refusals, post-validation `ELOOP`, inspect-by-ID argv and the foreign-name red
+proof, strict mount-source refusal, a forged PASS relayed by a failing lane,
+the direct `_dispatch` PID-1 library guard, and shard-name verdict fallback.
+The consumer contract also says a cleanup-time signal status mismatch and a
+container removed after a partial start are not-pass cases.
+
+**Review r2 closure.** The re-attach record keeps a start line that is not a
+recognised id, so the same-name identity check cannot be skipped; the
+symlink-swap oracle now makes the kernel refuse because of `O_NOFOLLOW`; an
+unidentified container publishes no image id; the contract states the lane
+names of shard and composite runs, what any other unparseable line means and the
+mount-namespace assumption. Left open as RG-331.
+
+## RG-331 — the job event sink check and acceptance rule can be hardened
+
+**State:** open · **Severity:** low · **Owner:** - · **Links:** RG-329
+
+**Problem.** (1) The event path is compared with every mount source as a
+normalised string in run-gate's own mount namespace: a symlinked source, or a
+runner mounting the directory under another namespace's path, passes although the
+lane can see the file. The acceptance rule rejects extra or forged lines, so this
+is not a way to a pass; whether Docker reports a symlinked source resolved was
+not checked. (2) An existing non-empty event file is accepted and appended to;
+one fresh path per invocation is only a consumer duty. (3) An image id is
+published as Docker prints it, without a shape check.
+
+**Candidate fixes.** Resolve local sources best-effort before comparing; refuse a
+destination with `st_size > 0` at the path and descriptor checks; accept only
+`sha256:` followed by 64 lowercase hex characters, else null with a reason.
+
+Source: P-fd-05 package A2 review r2, findings N3, N4 and N5.
+
+## RG-330 — the command-lane liveness check has known escapes and untested rules
+
+**State:** open · **Severity:** low · **Owner:** - · **Links:** RG-320, RG-326
+
+**Problem.** `estate-lint/tests/test_command_liveness_inventory.py` reads only files named `run-gate.toml` (a central
+`[lanes.*]` table in `run-gate.root.toml` would escape; none exists today); its `RUN_GATE` spellings omit `run_gate.py`
+and path forms; calls made inside scripts are not followed; sequence members and derived assay bounds are not compared
+with a wrapper's bound; the progress evidence check is textual, so a false guarantee passes it. No synthetic test covers
+`_progress_errors`, a removed or renamed lane, the undeclared wrapper's 300 s default, or a stale wrapper entry.
+
+**Wanted.** Close the escapes that are cheap to close, add a synthetic test per untested rule, and review each new
+inventory entry against a gate log (longest observed gap between output lines).
+
+Source: vbpub-core, RG-320 P1 delta review, 2026-11-26.
+
+## RG-332 — the retained-container slice states what it does, where a consumer reads it
+
+**State:** done in this branch · **Severity:** enhancement · **Owner:** - ·
+**Links:** RG-329, `fleetd/docs/DESIGN-FD-067-short-lane-observation.md`
+
+`--retain-lane-container` (RG-s1) now hands a lane's container to the owning
+job's consumer when the flag, a full lowercase 64-hex container id and a
+nonempty `run-gate.job` label all hold; the in-flight record keeps a `retained`
+marker `{container, container_id, job}` (schema stays 2) and gains `recorded:
+true` only after the run's history entry exists. A marked record is reconciled
+from the RECORD: a live owner is followed, a present container with no live
+ower refuses (exit 2), a gone container is cleared silently only when `recorded`
+is exactly `true`, and any unreadable or disagreeing marker refuses. `--fresh`
+removes such a container only with a well-formed marker, owner liveness exactly
+`dead` and one inspect by the recorded full id answering the same id, the same
+name and `State.Running == false`; the removal is `docker rm <full id>` without
+`-f`.
+
+**Docs in this slice:** SPEC `R-04d` (the flag belongs to the event pair and is a
+request) and `R-39c` "Retained lane containers" (the whole contract above, plus
+the failed-`docker run` `retain: false`), CONSUMERS "Retained lane containers"
+(the consumer's own steps: verify id and `run-gate.job`, read the container's
+facts while it exists, remove by exact id; the `--fresh` escape), and CHANGES.
+No run writes `retain: true` on a `lane-started` event yet (RG-s2), so a consumer
+must not read that field's absence as "not retained".
+
+Source: core-rgs1 run 5 (2026-11-29).
+
+## RG-333 — a failed `docker run` may `docker rm -f` another client's container
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-12, RG-331
+
+A `docker run -d` that fails on a container-name conflict (or after creating
+part of a container) reaches the RG-12 cleanup, which runs
+`subprocess.run([docker, "rm", "-f", name], ...)` (`run_gate.py:20081`).
+The name is the lane's deterministic container name, so when the conflict came
+from ANOTHER client's container wearing that name — a live gate run in another
+terminal, or a retained container whose record this client never read — that
+`rm -f` destroys it. RG-12's intent was this run's own partial container; the
+code names the container by NAME, which is not an identity. RG-s1 made this
+sharper: a retained container is deliberately left standing under exactly that
+name.
+
+**Wanted.** Remove the partial container only when its id was observed on
+stdout/inspect from THIS `docker run`; otherwise preserve the logs (if they
+belong to this run) and refuse naming the foreign container instead of removing
+it. Oracle: a fake docker whose `run -d` exits nonzero while a live container
+wears the requested name — the foreign container's `rm` argv is never issued,
+and the refusal names it.
+
+Source: core-rgs1 run 5 (2026-11-29).
+
+## RG-334 — option abbreviations of the event pair escape `strip_job_event_options`
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-308(b), RG-329
+
+`RunGateArgumentParser` keeps argparse's default `allow_abbrev=True`, so every
+unambiguous prefix of `--event-file` and `--job-id` is accepted (for example
+`--event-f`, `--job-i`). `strip_job_event_options` removes only the exact
+spellings `--event-file`, `--job-id`, their `=value` forms, and the
+`--retain-lane-container` prefixes. An internal worker/retry dispatch built
+from the child argv therefore inherits an abbreviated event pair the parent
+refused to forward — the opposite of RG-329's "nested dispatches never inherit
+the event file".
+
+**Wanted.** Either disable abbreviations for the whole parser (RG-308(b)'s
+owner decision) or strip by the same acceptance rule the parser uses (every
+unambiguous prefix), with a test per prefix. No tracked caller uses an
+abbreviated event flag today.
+
+Source: core-rgs1 run 5 (2026-11-29).
+
+## RG-335 — `--retain-lane-container` is accepted and ignored on exec, host and bare-host lanes
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-329, RG-332
+
+`--retain-lane-container` reaches `run_container_lane` only (the
+`run_container_lane` dispatch in `main()`; `run_gate.py`'s own comment there
+says sequence members and the exec/bare-host runners start no container of
+run-gate's own and are not forwarded the flag in this slice). The flag is
+accepted alongside `--event-file`/`--job-id` on exec, host and bare-host lanes
+too, where nothing says so: no line names the flag and the lane runs exactly
+as without it. Those runners keep no container of their own, so this is not a
+removal hazard, but it is a request silently dropped.
+
+**Wanted.** A DISCLOSURE line, not a refusal: the design lets the flag be
+passed on those lanes, so the lane must run and the line must say the flag
+has no effect there. Take it with the slice that writes `retain` on the other
+emitters (RG-s2), where each emitter's own truth about retention lands. Oracle:
+an exec, a host and a bare-host lane invoked with the full event pair plus the
+flag each print one line naming the flag and why it does not apply, and no
+existing lane behaviour changes.
+
+Source: core-rgs1 (RG-s1 review, 2026-11-29).
+
+## RG-336 — the adopt/collect path keeps no in-flight record for a `recorded` stamp
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332
+
+`mark_retained_recorded` stamps `recorded: true` from
+`run_record["_inflight"]` after the run's history entry was written. Exactly
+two paths assign that key: the fresh `docker run -d` write and the owner-alive
+FOLLOW in `resolve_inflight`. The ADOPT/COLLECT path — dead owner, container
+still present — populates the run record through `adopt_inflight_start`
+(duration, image selection, judge, start epoch) but never `_inflight`, so a
+RETAINED record reaching it would finish without the `recorded` stamp
+(`mark_retained_recorded` returns without writing when the payload carries no
+readable marker) and leave a marker claiming a result that was recorded.
+Unreachable today: a retained record with no live owner refuses (exit 2)
+rather than adopting, so only an ordinary (unmarked) record is adopted, and
+unmarked records are never stamped.
+
+**Wanted.** Assign the record to `run_record["_inflight"]` on the adopt/collect
+path as the follow path does, so the stamp rests on the same fact. It must not
+add record rewrites for runs without the flag: the stamp function already
+returns without writing when `record_retained_container` finds no marker, so
+no unmarked run gains a write. Oracle: a fake-docker adopt of a `retained`
+record (built directly, since the live guard refuses that state) yields one
+history entry and a record whose marker carries `recorded: true`; an adopt of
+an ordinary record issues no in-flight rewrite.
+
+Source: core-rgs1 (RG-s1 review, 2026-11-29).
+
+## RG-337 — a renamed retained container is not found by the reconcile's name lookup
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332, R-39b
+
+`resolve_inflight`'s retained branch decides presence from
+`container_state(docker, name)` — a lookup by the record's CONTAINER NAME. A
+retained container belongs to the job's consumer, and that consumer may
+`docker rename` it between the run and the next invocation. After a rename the
+name lookup answers "no such object" for a container that still exists, so the
+record reads GONE: with `recorded: true` it is cleared silently while the
+container survives under the full id the record named, and without it the run
+is recorded `aborted` and a second container is started for the lane — the
+duplicate `R-39` exists to prevent.
+
+Name-based reconciliation is pre-existing for unmarked records (`R-39b`): the
+name lookup has always been the presence question there, and a renamed
+container is equally invisible to it. The marker makes the loss worse, because
+the record is the only thing naming the container by its full id.
+
+**Wanted.** Optional probe by the recorded full id before absence is declared
+(tolerant: an id that answers means present, whatever name it now wears), so a
+`recorded: true` record is not cleared while the container survives. Not
+demonstrated live; the reconcile branch and the id lookup are both in
+existence (`inspect_container_identity` already asks by id).
+
+Source: core-rgs1 (RG-s1 review r2, 2026-11-29).
+
+## RG-338 — a retained run loses the xdist isolation reason
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332
+
+When this run's container is retained (`--retain-lane-container`, `R-39c`) the
+xdist serial recheck is skipped, because the first container and its record are
+kept for the owning job and cannot be started beside. A command lane at N > 1
+that exits 1 therefore keeps its plain `FAIL` rather than being re-run serially,
+so a failure that would have passed at `{workers} = 1` is never reported
+`XDIST_ISOLATION`.
+
+**Wanted.** A serial re-run that can start beside a retained container, or
+another way to establish the reason, so the retained path keeps the isolation
+diagnosis it loses today.
+
+Source: core-rgs2 (RG-s2, 2026-11-29).
+
+## RG-339 — nested sequences can run one lane twice under --retain-lane-container
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332
+
+Direct duplicate members of a sequence are refused at load. A lane reachable
+twice through a NESTED sequence is not: with `--retain-lane-container` the
+second run of that lane meets the first run's retained in-flight record, and the
+first run's container is kept for the owning job rather than removed.
+
+Not demonstrated; read from the code. **Wanted.** Refuse that shape when the
+flag is given, or give the second run its own record.
+
+Source: core-rgs2 (RG-s2, 2026-11-29).
+
+## RG-340 — a skipped xdist recheck leaves no field in the run record
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-338
+
+When a retained run skips the serial recheck, only the printed line says so: the
+run record carries no `xdist_recheck` field, so a reader of the record cannot
+tell a failure that was never rechecked from one that did not qualify.
+
+**Wanted.** Record the skip and its reason, and describe the field in SPEC R-54.
+
+Source: core-rgs2 (RG-s2 review, 2026-11-29).
+
+## RG-341 — the retained keep line names a record that may not have been written
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** RG-332
+
+When the in-flight record write returns false (an un-ignored `.run-gate/`,
+R-36g), the lane continues and keeps the container, but the line about a retained
+container can still say the re-attach record is kept at its path.
+
+Read from the code, not demonstrated. **Wanted.** Say that no record exists.
+
+Source: core-rgs2 (RG-s2 review, 2026-11-29).

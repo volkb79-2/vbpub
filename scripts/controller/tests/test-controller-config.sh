@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config loader is sourced by path, not followed
+set -uo pipefail
+# The controller's configuration is CENTRALISED: no entrypoint invents a default
+# of its own. This check is the enforcement of that rule, and it exists because
+# the rule failed silently before: `PI_CTL_THINKING` defaulted to `max` in
+# pi-ctl-launch.sh and `high` in pi-impl.sh, and the first anyone noticed was a
+# test disagreeing with the code.
+#
+# Its three jobs:
+#   1. the loader's precedence is right (caller > host file > committed default);
+#   2. the rule is not hollow: the entrypoints must NOT carry inline config
+#      fallbacks, which is what this check reads from the files themselves;
+#   3. the committed default set is itself valid and complete enough to launch.
+unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
+LIB=$CONTROLLER_DIR/lib.sh
+DEFAULTS=$CONTROLLER_DIR/.env.controller
+ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-config-test.XXXXXX")
+cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
+trap cleanup EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+[[ -r $LIB ]] || fail 'lib.sh is missing'
+[[ -r $DEFAULTS ]] || fail '.env.controller (the committed default set) is missing'
+
+# 1. The committed default set alone decides every unset key.
+RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=print ROUTE=deepseek-pi-volker GATE_PROFILE=<unset>'
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h1
+  mkdir -p "$CONTROLLER_HOME"
+  controller_load_config
+  got="THINKING=$PI_CTL_THINKING MODEL=$PI_CTL_MODEL PIDNS=$PI_CTL_PIDNS TRANSPORT=$PI_TRANSPORT ROUTE=$PI_ROUTE GATE_PROFILE=${RUN_GATE_PROFILE-<unset>}"
+  [[ $got == "$RESULT_LINE" ]] || { echo "FAIL: committed defaults gave '$got', expected '$RESULT_LINE'" >&2; exit 1; }
+) || fail 'the committed default set did not produce the expected values'
+
+# 2. A caller's exported value beats the committed default -- the direction that
+#    a plain `. file` with `set -a` would silently invert.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h2
+  mkdir -p "$CONTROLLER_HOME"
+  export PI_CTL_THINKING=caller-max
+  controller_load_config
+  [[ $PI_CTL_THINKING == caller-max ]] \
+    || { echo "FAIL: the caller's PI_CTL_THINKING=caller-max was overwritten by the default ($PI_CTL_THINKING)" >&2; exit 1; }
+) || fail 'a caller value did not beat the committed default'
+
+# 3. The HOST file beats the committed default (else controller.local.env could
+#    not change anything the default names) ...
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h3
+  mkdir -p "$CONTROLLER_HOME"
+  printf 'PI_CTL_MODEL=host-model\nPI_CTL_THINKING=host-high\n' > "$CONTROLLER_HOME/controller.local.env"
+  controller_load_config
+  [[ $PI_CTL_MODEL == host-model ]] \
+    || { echo "FAIL: the host file did not override the committed PI_CTL_MODEL ($PI_CTL_MODEL)" >&2; exit 1; }
+  # ... and still loses to the caller, in the same load.
+) || fail 'the host file did not override the committed default'
+
+# 4. ... while the caller still beats the host file in that same load.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h4
+  mkdir -p "$CONTROLLER_HOME"
+  printf 'PI_CTL_THINKING=host-high\n' > "$CONTROLLER_HOME/controller.local.env"
+  export PI_CTL_THINKING=caller-max
+  controller_load_config
+  [[ $PI_CTL_THINKING == caller-max ]] \
+    || { echo "FAIL: the host file beat the caller's exported value ($PI_CTL_THINKING)" >&2; exit 1; }
+  [[ $PI_CTL_MODEL == deepseek-v4.1-flash-eco ]] \
+    || { echo "FAIL: the committed default was lost when the host file set one key ($PI_CTL_MODEL)" >&2; exit 1; }
+) || fail 'the caller did not beat the host file, or the default was lost'
+
+# 5. An explicitly EMPTY caller value must NOT beat the host file (L8):
+#    `PI_TRANSPORT=` has to still take controller.local.env's value, or a caller
+#    could not clear-and-fall-back and an empty value would silently mean the
+#    wrong transport. `[[ -v ]]` alone cannot see this, because it counts a
+#    set-but-empty variable as a value.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h5
+  mkdir -p "$CONTROLLER_HOME"
+  printf 'PI_TRANSPORT=rpc\nPI_CTL_MODEL=host-model\n' > "$CONTROLLER_HOME/controller.local.env"
+  export PI_TRANSPORT=
+  controller_load_config
+  [[ $PI_TRANSPORT == rpc ]] \
+    || { echo "FAIL: an explicitly EMPTY PI_TRANSPORT beat the host file's rpc ($PI_TRANSPORT)" >&2; exit 1; }
+  [[ $PI_CTL_MODEL == host-model ]] \
+    || { echo "FAIL: a set-but-empty key stopped the host file being read ($PI_CTL_MODEL)" >&2; exit 1; }
+) || fail 'an explicitly empty caller value did not fall back to the host file'
+
+# 5b. A value referencing another variable expands at load time, as the previous
+#     `set -a` + `.` loader did. Every existing controller.local.env depends on
+#     it (`PI_SESSION_DIR="$HOME/..."`), and a parser keeping `$HOME` literal
+#     would silently change what those files mean.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h5b
+  mkdir -p "$CONTROLLER_HOME"
+  printf 'PI_SESSION_DIR="$HOME/.pi/agent/sessions"\n' > "$CONTROLLER_HOME/controller.local.env"
+  controller_load_config
+  [[ $PI_SESSION_DIR == "$HOME/.pi/agent/sessions" && $PI_SESSION_DIR != *\$HOME* ]] \
+    || { echo "FAIL: a configured value did not expand at load time ($PI_SESSION_DIR)" >&2; exit 1; }
+) || fail 'a $VAR value in the host file was not expanded at load time'
+
+# 6. The rule itself, read from the entrypoints: an inline `:-literal` default for
+#    a CONFIG key is the defect this file exists to prevent. TWO forms are correct
+#    and must NOT be flagged:
+#      ${KEY:?message}  -- a loud refusal when config is missing (good)
+#      ${KEY:-some-literal}   -- a default invented in code (flagged)
+#      ${KEY:-$other_var}     -- a value DERIVED from a per-route table (not flagged)
+#    so the predicate is specifically `KEY:-<literal>` where the literal does not
+#    begin with `$`. Deriving `CODEX_MODEL` from the selected route's own table is
+#    policy that belongs to that route, not a second place to configure it.
+# `gate-run.sh` is EXCLUDED from this rule on purpose: it owns RUN_GATE_PROFILE
+# and resolves it itself. Moving it here would export `off` into every child of
+# every controller command, which chain-run.sh's own test refuses
+# (`profile=UNSET` must reach a lane when nobody set it). The rule below is
+# therefore about keys whose ONLY source may be the config files.
+for entrypoint in pi-ctl-launch.sh pi-ctl-pane.sh pi-impl.sh codex-impl.sh pi-review.sh; do
+  src=$CONTROLLER_DIR/$entrypoint
+  [[ -r $src ]] || fail "$entrypoint is missing"
+  offenders=$(grep -nE '^[^#]*\$\{(PI_CTL_(MODEL|PROVIDER|THINKING|PIDNS)|PI_THINKING|PI_MODEL|PI_ROUTE|PI_TRANSPORT|RUN_GATE_PROFILE|CODEX_EFFORT|CODEX_MODEL):?-[^}\$]' "$src" \
+    | grep -vE '^\s*[0-9]+:#' || true)
+  [[ -z $offenders ]] || fail "$entrypoint still invents an inline config default: $offenders"
+done
+
+# 7. The schema keys
+#    `${VAR:?}`, so a missing key is a loud refusal rather than a silent literal.
+for required in PI_CTL_PROVIDER PI_CTL_MODEL PI_CTL_THINKING PI_CTL_PIDNS PI_TRANSPORT; do
+  grep -qE "^${required}=" "$DEFAULTS" || fail "the committed default set does not declare $required"
+done
+
+# 8. bwrap is OFF by default (operator directive 2026-12-05). This is checked by
+#    VALUE, not by the presence of a key: a default that flipped back to `on`
+#    would be a silent change to the sandbox boundary of every controller role.
+grep -qxF 'PI_CTL_PIDNS=off' "$DEFAULTS" \
+  || fail 'the committed default set does not set PI_CTL_PIDNS=off (bwrap must default off)'
+
+echo 'PASS controller-config: committed defaults, caller>host>default precedence, no inline config in the entrypoints, bwrap off by default'

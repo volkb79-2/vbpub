@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _load_renderer():
     spec = importlib.util.spec_from_file_location(
-        "tls_edge_render_standalone", ROOT / "scripts" / "render_standalone.py"
+        "tls_edge_render_standalone", ROOT / "tools" / "render_standalone.py"
     )
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -46,7 +47,14 @@ def defaults_config() -> dict:
 
 
 def merge(cfg: dict, override: dict) -> dict:
-    return RENDER.deep_merge(cfg, override)
+    """Test-local deep merge: tables merge, while scalars and lists replace."""
+    result = copy.deepcopy(cfg)
+    for key, value in override.items():
+        if isinstance(value, Mapping) and isinstance(result.get(key), Mapping):
+            result[key] = merge(result[key], value)
+        else:
+            result[key] = copy.deepcopy(value)
+    return result
 
 
 def render_to(tmp: Path, cfg: dict) -> Path:

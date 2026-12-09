@@ -6,23 +6,36 @@ behavior lives in [`docs/design/hostobs/PLAN-v4-2026-11-08.md`](../../docs/desig
 adoption steps live in [`CONSUMERS.md`](CONSUMERS.md); open items live in
 [`../KNOWN_ISSUES_TODO_BACKLOG.md`](../KNOWN_ISSUES_TODO_BACKLOG.md).
 
+The probe's process and thread model (threads, the non-blocking backend rule, activation, shutdown, config, test harness) is decided in [`PROBE-PROCESS.md`](PROBE-PROCESS.md).
+
 ## Package boundaries
 
-`proto` and `model` are pure libraries: no I/O, no clock reads, no threads, no `unsafe`,
-no dependencies. The probe reads the host and hands facts to them; the store writes bytes
+`proto`, `serve` and `model` are pure libraries: no I/O, no clock reads, no threads and no
+`unsafe`. The probe reads the host and hands facts to them; the store writes bytes
 they produce; the client decodes bytes they describe. Purity is what makes the property
 tests deterministic and what keeps a wire bug from hiding inside a filesystem call.
 
 The workspace denies unsafe Rust by default. Only `kernel` and `act` declare the planned
 unsafe-code allowance. Cargo rejects combining a workspace-lint inheritance stanza with a
 package-level override, so those two manifests declare their allowance directly while the
-other seven inherit the workspace lint. The allowance is nominally there for `kernel`
-(`statx`, a `procfs` read) but **nothing uses it**: the crate carries its own
-`#![forbid(unsafe_code)]`, which a package lint override cannot raise, and every host read
-is `File::open`, `read_dir` and `symlink_metadata`. The allowance stays declared because
-`tools/check-lints.py` pins the workspace's expected override table, and because the first
-thing that genuinely needs a syscall (a `statx` mount id, `HOB-18`) should be a one-line
-manifest change reviewed on its own, not a crate-wide relaxation.
+other eight inherit the workspace lint. Kernel uses its allowance in exactly one audited
+module, the private `activation::raw`, which holds two `unsafe` expressions: `adopt_raw`
+claims a systemd-owned `LISTEN_FDS` descriptor after checking that it is an open listening
+`AF_UNIX` stream socket, and `peer_credentials_raw` reads the raw `SO_PEERCRED` bytes so a
+pid of 0 is rejected before any non-zero pid type exists (`HOB-90`). The crate carries
+`#![deny(unsafe_code)]` and `tools/check-lints.py` permits exactly that one
+`allow(unsafe_code)` occurrence and those two expressions outside `crates/act`. Held-fd
+adoption is the only raw-fd transfer; every ordinary host read remains `File::open`,
+`read_dir` and `symlink_metadata`.
+
+## Wire: cgroup identity selectors
+
+The `cgroup_id` selector resolves through the key index built during the sampler's walk, and the
+serve backend reads only the turn's `Arc<Tick>`. The pair therefore selects a cgroup in the tick
+being served; it is not a durable record key, and hostobs does not guarantee that a key never names
+a later cgroup, including after a reboot or on another host. A record that needs stable identity
+keeps the reply's `inc` with `boot_id` and `epoch` and compares those fields. Because the key index is
+built with the walk, a cgroup not published in that tick cannot be named by `cgroup_id`.
 
 ## Wire: why fixed-width typed columns (D4)
 
@@ -137,7 +150,7 @@ behind it. If a later package needs host-scope values that are not per-incarnati
 a deliberate schema addition (a new section kind with its own fixture), not a relaxation of
 this rule.
 
-## Cross-language conformance without a shared type
+## Cross-language conformance with one shared vocabulary
 
 `fixtures/wire/*.bin` are canonical bytes and `*.json` their decoded typed values.
 `fixtures/rates/rates.json` pins the arithmetic of the rate rules with the computation
@@ -145,18 +158,16 @@ written out in each case's `doc`. The contract binds **three** implementations: 
 encoder/decoder, the Rust rate derivation, and a standard-library-only Python reference
 codec written from the layout, not from the Rust code.
 
-`hostobs-proto` does **not** depend on `hostobs-model`. A path dependency changes
-`Cargo.lock`, and the Rust lane image deployed at the time (`tester-unified-rust:local`)
-caches exactly the committed lock and bakes its whole-file digest, so `cargo --locked`
-refuses to build ("cannot update the lock file"). Rather than hand-edit the lock
-(forbidden: the image's baked digest is the authority), the two crates are bound by
-behavior: both assert their vocabulary against `fixtures/wire/quality.json`, and the
-Python decoder asserts the same file. The cost of this choice is recorded as `HOB-3`
-together with what now allows removing it (the lanes run on an image built on the
-registry-set identity, which ignores workspace-member lock edits).
+`hostobs-proto` depends on `hostobs-model`: quality, values and the metric facts whose wire
+codes the dictionary writes have one Rust definition in `model`. The fixture is still a
+cross-language oracle, so the Rust codec, the Rust rate derivation and the independent
+standard-library Python codec all assert the same bytes and decoded JSON. The registry-set
+identity image allowed this dependency without rebuilding for a workspace-member-only
+`Cargo.lock` edit.
 
-The same constraint is why the tiny test-only JSON reader lives in `test-support/json.rs`
-(outside the workspace members) instead of pulling `serde_json` in as a dev-dependency.
+The tiny test-only JSON reader lives in `test-support/json.rs`, outside the workspace
+members, so the judged codec keeps `model` as its only dependency and its test tree does not
+pull `serde_json` into the workspace lock.
 
 ## Query views and snapshot labels
 
@@ -170,9 +181,9 @@ exit needs the integrated P5c source.
 
 ## Collecting the host: what was ported from the sampler, and what was changed
 
-The `kernel` crate is the port of the topos sampler's collectors
-(`topos-sampler-poc-20261105`, `topos/sampler/src/{collect,procs,util,fsafe,cmdline}.rs`),
-under four decisions.
+The `kernel` crate is the port of the topos sampler's collectors (tag
+`archive/topos-sampler-poc-20261105`, commit `193bf601f`, path `topos/sampler/`), under
+four decisions.
 
 **One `Fs` trait, one root, no ambient filesystem.** Every reader takes a [`Fs`] and a root;
 `RealFs` is the only implementation that touches the host and it offers exactly `read`,
@@ -200,13 +211,20 @@ missing optional file is `absent` or `unsupported` according to a code the calle
 (`Absence::Controller` versus `Absence::Feature`). Nothing in a reader writes a zero for a
 failure.
 
+`cgroup.freeze` is the cgroup's own freeze setting; `cgevents.frozen` is its effective
+state, including a frozen ancestor, and `cgevents.populated` says whether the cgroup or any
+descendant has a live process.
+Missing `cgroup.freeze` or `cgroup.events` files are `unsupported`; a missing key in a
+successfully read `cgroup.events` file is `absent`, because the quality vocabulary treats a
+missing key as absent and reserves unsupported for a fact the kernel does not provide.
+
 **Unknown device topology is a state, not a bottom device.** The sampler asked each device
 whether its `/sys/dev/block/<dev>/slaves` listing was non-empty and reused the last answer
 on failure, treating an unclassified device as bottom (`last.get(dev).copied().unwrap_or(true)`);
 a failed read therefore summed a stacked device's counters into the cgroup aggregate, and
 the aggregate double-counted. `cgroup::TopologySource` makes the answer an explicit
 three-valued input and an `Unknown` device makes the aggregate
-`QualityCode::UNKNOWN_TOPOLOGY` with **no** values at all. `HOB-20` records the fix, `HOB-21`
+`QualityCode::UnknownTopology` with **no** values at all. `HOB-20` records the fix, `HOB-21`
 the still-missing `/sys` implementation (so every production `io.*` aggregate is
 `unknown-topology` until the probe supplies one — an honest state rather than the bug
 again).
@@ -235,7 +253,8 @@ a bounded worker policy so one task cannot stall scan publication without bound.
 
 **Clock injection instead of the host clock.** `ManualClock` makes every assertion about a
 wall jump, a monotonic interval or a reboot deterministic; `SystemClock` is the only
-non-test clock and reads `Instant`/`SystemTime` without `unsafe`.
+non-test clock and reads absolute `CLOCK_MONOTONIC`, `CLOCK_BOOTTIME` and `CLOCK_REALTIME`
+through rustix's safe `time` API without adding another `unsafe` item.
 
 **A field is named by the kernel's own field number, and the index is derived.** `/proc`
 files are positional: `/proc/<pid>/stat` has no names at all, and `statm`, `loadavg` and
@@ -261,13 +280,11 @@ the whole file rather than a wrapped limit of 0 (`HOB-24`). A sum has the same r
 that overflows is `unreadable`, never clamped at `u64::MAX` — `saturating_add` is for a
 budget, `checked_add` for a reading (`HOB-25`).
 
-**What SP-2 does *not* join (`HOB-26`).** The SP-2 tests compute a rate in a local helper
-rather than through `model::derive_rate`, because `kernel` cannot depend on `model` while the
-deployed lane image pins a whole `Cargo.lock` that any path or dev dependency rewrites. The clock and
-identity half of SP-2 is evidenced here against hand-computed arithmetic, and the classifier
-half lives in `model` with `fixtures/rates/rates.json`; the two are joined by hand-checked
-numbers and the shared quality fixture, not by a call. Stating that is part of the evidence,
-not a footnote to it.
+**What SP-2 joins.** The SP-2 tests feed kernel `Reading` values directly to
+`model::derive_rate`; they do not reproduce the rate arithmetic. The clock and identity
+claims are observed through that one call across the crate boundary, while `model` keeps its
+own `fixtures/rates/rates.json` cases and the classifier test. The hand-computed answers
+therefore exercise the production derivation, not a parallel helper.
 
 ## Storing the history: one write module, four bounds, and a named tail
 
@@ -310,11 +327,14 @@ boundary's worth of a neighbouring tier.
 `payload_kind()`, `record_kind()` and `frame_type()`; the header refuses to encode a payload
 that disagrees with its kind (`TierKindMismatch`), a record's own envelope kind is checked
 against the segment it lives in (`RecordCorpus`), and the reader refuses either mismatch
-rather than decoding one corpus's bytes with the other's rules. `store` cannot call
-`hostobs_proto` to do this (`HOB-27`: a path or dev dependency rewrites the locked
-`Cargo.lock`, which the lane image bakes), so it carries its own four frame-header checks and
-its own eight-entry quality table, the latter asserted against `fixtures/wire/quality.json`
-by `crates/store/tests/quality_table.rs` — the same device `kernel` uses under `HOB-17`.
+rather than decoding one corpus's bytes with the other's rules. `store` calls
+`hostobs_proto::frame::StoredFrameFields::parse_header` for the fixed header fields, then
+applies its configured payload bound, declared length, corpus frame type, exact SECTIONED flag
+and reserved-word checks in the order its stored format has always used. The storage parser
+deliberately defers `SECTIONED`'s BLOCK-only wire rule because the canonical events segment
+stores the EVT+SECTIONED shape. `proto` and `kernel` use `model`'s quality and value types;
+`store` keeps only wire bytes and quality bytes, has no local quality or value type, and
+declares `model` for the future HOB-39 decoded-row join.
 
 **Eviction is by whole segment, oldest first, and `next_seq` is a water mark.** A tier's
 ring is ordered by `(start_s, seq)` and evicts from the front while the segment's entire span
@@ -387,20 +407,82 @@ checked length (`crc::checked_region_len` is the only arithmetic that can wrap, 
 and nothing panics on fixture-shaped corruption — the golden fixture suite decodes each file
 and the Python reference decodes the same bytes independently.
 
-**What an answer is, and is not (`HOB-39`).** A range answer is the stored payload — the whole
-`proto` BLOCK frame, byte-identical to what was written — plus the record's own time and
-incarnation list. The quality bytes are inside that payload, so nothing is lost, but decoding
-is the caller's step: the store cannot carry a column codec while `HOB-27` bans the dependency,
-and copying the entire wire decoder here would be a second implementation of the format rather
-than a join. `quality::Reading`/`QualityCode` are the store's own vocabulary, bound to
-`fixtures/wire/quality.json`, and ready for the join that the registry-set-identity image now allows.
+**What an answer is, and is not (`HOB-39`).** A range answer remains the stored payload — the
+whole `proto` BLOCK frame, byte-identical to what was written — plus the record's own time and
+incarnation list. The quality bytes are inside that payload, so nothing is lost. Decoding is
+still the caller's step; the store now has the dependency needed to join the payload to
+`model` rows, but no such API exists yet. Keeping the current range answer raw also avoids
+making every segment scan decode data the caller may not ask for.
+
+## Why the probe stamps span time
+
+`t_mono_ns` on every event is taken from the server's current turn's monotonic clock, and `real_ns` is
+derived from the wall-clock/monotonic pair read at startup (WIRE §4.12). A wall-clock step after startup
+— an NTP correction, a guest resuming from a save, a container whose clock is set late — therefore cannot
+move an event's time relative to the samples taken around it, because both halves of the join come from
+the same monotonic timeline. The server only converts to wall time at the edge, with a fixed offset.
+
+**Rejected: the client's own timestamp.** A timestamp supplied by the annotating process looks simpler
+(nothing to convert, the emitter knows when it acted), but it is wrong in exactly the cases this join
+exists for: two containers on one host can have skew of seconds, a suspended VM's clock jumps at resume,
+and a client is free to send whatever it likes. Time from the client would also have to be validated
+against a plausible range, which is a check that can only fail while the wrong value still gets stored.
+
+## Why `issuer` is the kernel-reported uid and `peer` is an unverified label
+
+At accept the probe reads `SO_PEERCRED` and records the peer's uid as `issuer`; that is the only credential
+anywhere in `annotate`, and it is the one field a non-root peer cannot forge. The advisory `peer` label —
+the `SO_PEERCRED` pid as seen from the probe's PID namespace, that pid's `comm`, and the cgroup key read
+from `/proc/<pid>/cgroup` afterwards — may describe a different process: a pid can be reused between the
+`connect()` and the read, a containerised probe sees no pid at all, and an unreadable `/proc` simply leaves
+the label null. A connection whose label is entirely null is served normally. Nothing authorizes, dedupes,
+rate-limits or quotas on that label, and no name is authorized by issuer in M3 (`HOB-106`).
+
+**Rejected: trusting the label as identity.** Recording the pid, comm and cgroup and treating them as
+"who sent this" is the attractive shortcut, because they are the names a human recognises. It is a false
+certification: the reader would report a verified subject when it holds an unverified guess, and the same
+pid reused minutes later would silently re-attribute an event. The label stays a debugging aid, and a
+reader that needs authority reads `issuer` and compares it with the uid it expected.
+
+## Why a span belongs to its connection, and closes inferred on disconnect
+
+`end` closes the innermost open span with that `key` on the same connection (WIRE §4.12). A span therefore
+survives a long quiet period: the `idle_ms` deadline is not armed while a connection owns an open span, so
+a run that never annotates again is still an open span rather than an error. When the connection closes,
+each span it left open gets one `end` with `outcome: "abandoned"` and `inferred: true`, stamped at the close; a
+probe that exits without that close (`SIGTERM` keeps its default action, `HOB-92`) leaves those spans open,
+exactly as a crash does. The connection caps — 128 open connections total and 64 per peer uid — are what
+bounds the span bookkeeping: a span that outlives its emitter costs a slot, not memory that grows forever.
+
+**Rejected: a span table keyed by name or by ctx.** Keeping open spans in a server-side map keyed by
+`ctx.run` would let two processes that claim the same run id close each other's spans, and it would need
+its own expiry policy on top of the connection's. Ownership by connection makes the close event
+unambiguous: it happens exactly when the socket does, and a one-shot `hostobs-mark begin` connection is
+recorded `abandoned` for that same reason, not as a special case.
+
+## Why `boot_id`+`seq` dedupes for the emitter while a reader matches intervals
+
+A `point` may carry `attrs.boot_id` and `attrs.seq` together (WIRE §4.12). The probe keeps the reply of each
+keyed event under `(uid, name, boot_id, seq)` for 4,096 entries and 900 s of monotonic time: a retry inside
+that window returns the first reply and records nothing, so an emitter that knows its own counter can
+safely re-send after an ambiguous failure. Outside the window the same key is a second event, and readers
+must dedupe on `(name, boot_id, seq)` themselves.
+
+**Rejected: matching spans to sampled rows by sequence number.** The tempting join is "the span's `seq`
+should line up with the sample's `seq`", but a reader never observes the emitter's counter — the emitter's
+`seq` belongs to that emitter's own boot, not to the probe's sample stream. A reader that joins
+`thrashguard.freeze`/`.thaw` to the cgroup rows must match **intervals** on `boot_id` and `cgroup_id`
+(the window the event covers, against the samples that fall inside it); using the sequence number would
+silently pair a freeze with an unrelated row. The consequence to keep in mind is the one above: a repeated
+point inside the 900 s window returns the first reply, and the same point outside it is a second event
+readers have to dedupe again.
 
 ## Gates and coverage
 
 `lint` runs formatting, Clippy with `-D warnings`, rustdoc with `-D warnings`, cargo-deny
 and the source lints; `selftest` runs nextest, doctests, llvm-cov and the per-crate
 line/region floors from `coverage-floors.toml`; `assay-r1` runs the same workspace command
-and lets assay's Rust R1 judge render the coverage verdict over 33 declared `src` files
+and lets assay's Rust R1 judge render the coverage verdict over 61 declared `src` files
 at a 95.0% line floor. `conformance` runs the standard-library-only Python tests (no cargo).
 All four run in the `tester-unified-rust` image with Docker networking disabled, and the three
 that call cargo are offline and locked.
@@ -455,9 +537,12 @@ is derived and argued in [`assay.toml`](../assay.toml)'s header. The rejected al
 their own tests reached 98.06%/97.90% and 99.45%/97.88%, `kernel` after its own tests reached
 92.19% line/93.50% region, and `store` after its own tests reached 94.87% line/93.90% region —
 a crate whose floor starts at the bootstrap value is treated as scaffold, and one with real
-tests raises its own floor instead of hiding code. The other five packages keep the bootstrap
-floor because they are still the compilable scaffold; their identity test is not a
-product-coverage claim. Floors are never lowered and code is never excluded from coverage.
+tests raises its own floor instead of hiding code. `serve` takes the stricter 98%/96% floor
+of its two P-12 move donors: `proto`, which owned the hub, rather than `probe`'s 90%/85%;
+its first post-move measurement was 98.49% line/98.50% region. The other five packages keep
+their bootstrap floor: `act`, `client`, `eval`, `bins/act` and `bins/probe` retain 90%/85%.
+Scaffold identity tests are not a product-coverage claim. Floors are never lowered and code
+is never excluded from coverage.
 The line-only Assay claim sits ON TOP of these per-crate line/region floors: the floors fire
 in the lane's argv (R0), assay judges the same artifact (R1), and neither replaces the other.
 
@@ -479,10 +564,9 @@ as `NOT-BUILT` rather than counted as a kill, because it proves nothing about th
 patch whose stored fragment no longer matches the source is `NOT APPLIED`, which is also
 not a survivor.
 
-`cargo deny` keeps duplicate-version and external wildcard checks strict. Its single
-`winnow@0.7.15` skip is tied to the imported sampler lock: `toml 0.9.8` and its
-`toml_parser 1.1.5` resolve `winnow` 0.7.15 and 1.0.4, so the skip names only the older
-exact version and becomes an unused-entry warning when that edge disappears. Workspace
+`cargo deny` keeps duplicate-version and external wildcard checks strict, with no skip
+entry: the lock holds one version of every crate. A future duplicate needs a reviewed
+`[[bans.skip]]` naming the exact older version. Workspace
 packages are explicitly unpublished; their license metadata is deferred until a
 publication decision, while registry dependencies remain license-checked.
 

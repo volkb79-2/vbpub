@@ -1,11 +1,21 @@
 #!/usr/bin/env bash
 # dr-autoinstall: runs INSIDE the live system booted from the debian-rollback ISO and installs Debian on btrfs with
 # snapshot/rollback (poc/install-btrfs.sh) on ONE disk chosen by dr-plan. Started by the live-config hook when the
-# kernel command line has dr.mode=auto; it can also be run by hand (`/run/live/medium/dr/dr-autoinstall`).
+# kernel command line has dr.mode=auto; it can also be run by hand (`/run/live/medium/dr/dr-autoinstall`), and a run by
+# hand then asks the typed confirmation on the terminal it was started from and refuses when it has none.
 #
-# Order: network (DHCP) -> config (CIDATA stick, else ISO-embedded /dr/dr-install.conf, else dr.config=https://URL)
+# The ISO build fixes the target bootloader and where the installed system's root password comes from
+# (/dr/target-bootloader, /dr/root-password-mode, and for `fixed` the crypt hash in /dr/root-password-hash). Install
+# configuration cannot override the bootloader, and it wins over the password choice only by setting one itself.
+# Order: network (DHCP) -> config (a medium labelled cidata in ANY letter case -- leading/trailing blanks padded in too --
+#        is used, and REFUSES the install when it cannot be mounted or has no top-level dr-install.conf; EXACTLY ONE such
+#        medium may be attached, two refuse before any mount; else ISO-embedded /dr/dr-install.conf, else
+#        dr.config=https://URL; a config that sets nothing is refused by dr-plan, --check-config included)
 #        -> disk decision (dr-plan: refuses when unsure) -> tools via apt -> install-btrfs.sh -> poweroff|reboot|none.
-# Console markers for test drivers: DR-AUTOINSTALL-START, -CONFIG, -PLAN, -REFUSED, -CONFIRM, -INSTALL, -DONE rc=N.
+# Console markers for test drivers: DR-AUTOINSTALL-START, -CONFIG, -PLAN, -REFUSED, -CONFIRM, -INSTALL, -ROOT-PASSWORD,
+# -DONE rc=N, and DR-AUTOINSTALL-HOSTKEY <type> <base64> per target host public key (printed by install-btrfs.sh
+# itself, so the NoCloud seed path without this script prints the same lines; parse them with dr-parse-hostkeys).
+# No password, hash or key is ever printed: DR-AUTOINSTALL-ROOT-PASSWORD names only where the password comes from.
 # It never writes to any device other than the one dr-plan returned, and it re-checks that device right before.
 #
 # Command line (all optional): dr.mode=auto  dr.after=poweroff|reboot|none (default poweroff: the ISO is still
@@ -14,11 +24,186 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+installer_payload_check() { # installer_payload_check FILESYSTEM PAYLOAD_DIR
+  local filesystem=$1 dir=$2 rel
+  local -a executables=() readable=()
+  case "$filesystem" in
+    btrfs) executables=(install-btrfs.sh dr-pick-disk) ;;
+    zfs)
+      executables=(dr-zfs-autoinstall.sh install-zfs.sh dr-pick-disk zfs-root-mountpoint.sh zfs-network-config.sh)
+      readable+=(assets/zfsbootmenu.efi assets/zbm-artifact.manifest)
+      ;;
+    *) echo "dr-autoinstall: unsupported planned FILESYSTEM='$filesystem'" >&2; return 1 ;;
+  esac
+  executables+=(files/usr/local/sbin/dr-state)
+  readable+=(files/usr/local/lib/dr-state/dr_state/core.py)
+  for rel in "${executables[@]}"; do
+    [ -f "$dir/$rel" ] && [ -x "$dir/$rel" ] \
+      || { echo "dr-autoinstall: selected FILESYSTEM=$filesystem but ISO payload lacks executable /dr/$rel" >&2; return 1; }
+  done
+  for rel in "${readable[@]}"; do
+    [ -f "$dir/$rel" ] && [ -r "$dir/$rel" ] \
+      || { echo "dr-autoinstall: selected FILESYSTEM=$filesystem but ISO payload lacks readable /dr/$rel" >&2; return 1; }
+  done
+}
+# Pure staging check used by the offline guard test; runtime calls the same function after dr-plan resolves the config.
+if [ "${1:-}" = _installer-payload ]; then
+  installer_payload_check "${2:?filesystem}" "${3:?payload directory}" || exit 1
+  exit 0
+fi
+
 # does this disk already hold a system installed by this tool (a partition with the btrfs label drroot)?
 # Fails CLOSED: if lsblk itself fails the answer is "yes, holds a system" (rc 0), so the runner refuses rather than wipes.
 holds_our_system() { local out; out=$(lsblk -nr -o LABEL "$1" 2>/dev/null) || return 0; grep -qx drroot <<<"$out"; }
 # test hook, handled before anything touches the system: `dr-autoinstall _holds-system /dev/X` (offline test stubs lsblk)
 if [ "${1:-}" = _holds-system ]; then holds_our_system "${2:?target}"; exit $?; fi
+
+target_bootloader_from_file() { # FILE -> build-time target choice; never consult install config or a fallback
+  local file=$1 value
+  [ -f "$file" ] && [ -r "$file" ] || return 1
+  value=$(cat -- "$file") || return 1
+  case "$value" in grub|systemd-boot) printf '%s\n' "$value" ;; *) return 1 ;; esac
+}
+# Pure test hook. A missing or malformed build-time choice must fail closed.
+if [ "${1:-}" = _target-bootloader ]; then
+  target_bootloader_from_file "${2:?marker file}" || { echo "dr-autoinstall: missing or invalid ISO target-bootloader marker" >&2; exit 1; }
+  exit 0
+fi
+
+# The boot CHAIN this image installs, as the ISO build fixed it. An ABSENT marker is the unsigned chain (every image built
+# before the option existed carries none); a marker saying anything but `yes` is refused by name, never read as the
+# unsigned chain, because that would install an unsigned system on a host whose operator asked for the signed one.
+secure_boot_from_dir() { # DIR -> `yes` on stdout when the signed chain was built, NOTHING for the unsigned one
+  local dir=$1 marker_file
+  # An ABSENT marker is the unsigned chain. A path that EXISTS but is not a readable regular file is refused: reading it
+  # as "absent" would silently install the unsigned chain on a host whose operator asked for the signed one.
+  if [ ! -e "$dir/secure-boot" ] && [ ! -L "$dir/secure-boot" ]; then return 0; fi
+  [ ! -L "$dir/secure-boot" ] || return 1
+  [ -f "$dir/secure-boot" ] && [ -r "$dir/secure-boot" ] || return 1
+  marker_file=$dir/secure-boot
+  # Compare whole-file bytes: a Windows-written stick may spell the one line with CRLF, but extra newlines or bytes refuse.
+  if printf 'yes\n' | cmp -s - "$marker_file" || printf 'yes\r\n' | cmp -s - "$marker_file"; then
+    printf 'yes\n'
+  else
+    return 1
+  fi
+}
+# Pure test hook: `dr-autoinstall _secure-boot DIR`.
+if [ "${1:-}" = _secure-boot ]; then
+  secure_boot_from_dir "${2:?payload directory}" \
+    || { echo "dr-autoinstall: the ISO secure-boot marker (/dr/secure-boot) must be exactly 'yes' when it is present, or absent for the unsigned chain" >&2; exit 1; }
+  exit 0
+fi
+
+# Where the installed system's root password comes from, as the ISO build fixed it. A `fixed` image without a usable
+# crypt hash would install a system nobody can log in to, so it is refused here like a missing bootloader choice.
+crypt_hash_re='^(\$[A-Za-z0-9./,=-]+){3,}$'   # $id$salt$hash (or $id$param$salt$hash, e.g. yescrypt), the shape iso/dr-plan and iso/build-iso.sh enforce
+root_password_mode_from_dir() { # DIR -> first-boot|fixed on stdout; nonzero when missing, invalid, or fixed without a hash
+  local dir=$1 mode hash
+  [ -f "$dir/root-password-mode" ] && [ -r "$dir/root-password-mode" ] || return 1
+  mode=$(cat -- "$dir/root-password-mode") || return 1
+  case "$mode" in
+    first-boot) printf '%s\n' "$mode" ;;
+    fixed)
+      [ -f "$dir/root-password-hash" ] && [ -r "$dir/root-password-hash" ] || return 1
+      hash=$(cat -- "$dir/root-password-hash") || return 1
+      [[ "$hash" =~ $crypt_hash_re ]] || return 1
+      printf '%s\n' "$mode" ;;
+    *) return 1 ;;
+  esac
+}
+# Pure test hook, handled before anything touches the system: `dr-autoinstall _root-password-mode DIR`.
+if [ "${1:-}" = _root-password-mode ]; then
+  root_password_mode_from_dir "${2:?payload directory}" \
+    || { echo "dr-autoinstall: missing or invalid ISO root-password selection (root-password-mode, and a valid root-password-hash when 'fixed')" >&2; exit 1; }
+  exit 0
+fi
+
+# BEGIN root password and key arguments (read by the offline test)
+# The installer's password options, one argument per line. Order of precedence: the config's own hash or password,
+# then the hash baked into this ISO for a `fixed` image, then the first boot of the installed system. Exactly one of
+# the three sources is chosen, so the installer never receives two password options at once.
+password_args() { # password_args MODE CONFIG_HASH CONFIG_PASSWORD BAKED_HASH
+  if [ -n "$2" ]; then printf '%s\n%s\n' --root-password-hash "$2"
+  elif [ -n "$3" ]; then printf '%s\n%s\n' --root-password "$3"
+  elif [ "$1" = fixed ]; then printf '%s\n%s\n' --root-password-hash "$4"
+  else printf '%s\n' --root-password-first-boot
+  fi
+}
+password_source() { # password_source MODE CONFIG_HASH CONFIG_PASSWORD -> config|fixed|first-boot (never a secret)
+  if [ -n "$2" ] || [ -n "$3" ]; then echo config
+  elif [ "$1" = fixed ]; then echo fixed
+  else echo first-boot
+  fi
+}
+baked_key_lines() { # baked_key_lines FILE -> the root keys baked into this ISO, one per line, CR stripped
+  local file=$1 line
+  [ -f "$file" ] && [ -r "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}
+    [ -z "$line" ] || printf '%s\n' "$line"
+  done <"$file"
+}
+# END root password and key arguments
+
+# BEGIN installer arguments (read by the offline test)
+# The first-boot password is shown through /run/issue.d above the console login prompt, which agetty prints only from
+# util-linux 2.41 (Debian trixie). An install on another suite would set a password that nothing ever displays, so a
+# first-boot install is refused there instead of producing a system nobody can log in to on the console. A config
+# password and a `fixed` image carry the password elsewhere and are allowed with any suite.
+first_boot_suite_check() { # first_boot_suite_check PASSWORD_SOURCE SUITE (refuses; nothing about a disk is touched)
+  local source=$1 suite=${2:-trixie}
+  [ "$source" = first-boot ] || return 0
+  [ "$suite" = trixie ] \
+    || refuse "the root password comes from the first boot, which shows it through /run/issue.d above the console login prompt: agetty reads that directory only from util-linux 2.41 (Debian trixie), and this install asks for SUITE=$suite. Set ROOT_PASSWORD or ROOT_PASSWORD_HASH in the config for another suite, or build the ISO with --root-password fixed"
+}
+# The installer's argv, assembled from the plan's settings and the ISO's markers. Keys: the ones baked into this ISO
+# first, then the config's. Password: the config's own hash or password, else the hash baked into this ISO, else the
+# first boot. Exactly one password option is passed, so the installer never has to choose.
+installer_args() { # installer_args -> the installer's argv in the global `args` array
+  local baked_key
+  local -a pwargs
+  # The suite rule first: it is a fact about this install, not about a disk, and it must refuse before the installer
+  # (the only thing here that writes to a disk) is started.
+  {
+    first_boot_suite_check "$(password_source "$ROOT_PASSWORD_MODE" "${S[ROOT_PASSWORD_HASH]:-}" "${S[ROOT_PASSWORD]:-}")" "${S[SUITE]:-trixie}"
+  }
+  args=(--device "$target" --yes --bootloader "$TARGET_BOOTLOADER")
+  # the chain was fixed by the ISO build, so this install must never re-decide it
+  if [ "$TARGET_BOOT_CHAIN" = signed-shim ]; then args+=(--secure-boot); fi
+  [ -z "${S[HOSTNAME]:-}" ] || args+=(--hostname "${S[HOSTNAME]}")
+  [ -z "${S[SUITE]:-}" ] || args+=(--suite "${S[SUITE]}")
+  [ -z "${S[MIRROR]:-}" ] || args+=(--mirror "${S[MIRROR]}")
+  [ -z "${S[SECURITY_MIRROR]:-}" ] || args+=(--security-mirror "${S[SECURITY_MIRROR]}")
+  # the root partition's END (dr-plan validated it against this disk and always emits it): the installer must never
+  # re-decide the geometry, so the validated value is passed through as-is
+  [ -z "${S[ROOT_GIB]:-}" ] || args+=(--root-gib "${S[ROOT_GIB]}")
+  # keys: the ones baked into this ISO first, then the config's; install-btrfs.sh writes them in this order
+  while IFS= read -r baked_key; do
+    args+=(--root-ssh-authorized-key "$baked_key")
+  done < <(baked_key_lines "$HERE/root-authorized-keys")
+  # carried through unchanged, spaces and comment included: dr-plan already validated it as one OpenSSH public key
+  [ -z "${S[ROOT_SSH_AUTHORIZED_KEY]:-}" ] || args+=(--root-ssh-authorized-key "${S[ROOT_SSH_AUTHORIZED_KEY]}")
+  BAKED_HASH=""
+  if [ "$ROOT_PASSWORD_MODE" = fixed ]; then
+    BAKED_HASH=$(cat -- "$HERE/root-password-hash") || refuse "cannot read the baked root-password hash"
+  fi
+  mapfile -t pwargs < <(password_args "$ROOT_PASSWORD_MODE" "${S[ROOT_PASSWORD_HASH]:-}" "${S[ROOT_PASSWORD]:-}" "$BAKED_HASH")
+  # No password option at all would install a system nobody can log in to on the console. That state must not depend on
+  # a helper's shape: whatever produced an empty list, the installer (the only writer of a disk) is not started.
+  [ "${#pwargs[@]}" -gt 0 ] \
+    || refuse "no root-password option could be resolved for mode '$ROOT_PASSWORD_MODE' (config hash, config password, baked hash, first boot): refusing to write a disk for a system nobody can log in to"
+  args+=("${pwargs[@]}")
+}
+# END installer arguments
+
+# The typed confirmation's console, the terminal a run by hand is started from, and the kernel's console list. Plain
+# assignments, never `${VAR:-default}` and never read from the environment or the kernel command line: a boot line must
+# not be able to move where the question is asked or which login prompt it stops (the test drives the block below with
+# its own scratch files).
+CONFIRM_CONSOLE=/dev/console
+CONFIRM_TTY=/dev/tty
+CONSOLE_ACTIVE=/sys/class/tty/console/active
 
 RUN=/run/dr
 LOG=/var/log/dr-autoinstall.log
@@ -42,6 +227,21 @@ finish() { # finish RC ; honours dr.after
 refuse() { marker "REFUSED $*"; say "REFUSED: $*; nothing was written to any disk"; finish 3; }
 
 marker START
+TARGET_BOOTLOADER=$(target_bootloader_from_file "$HERE/target-bootloader") \
+  || refuse "ISO payload has no valid build-time target-bootloader selection"
+marker "BOOTLOADER target=$TARGET_BOOTLOADER"
+TARGET_BOOT_CHAIN=os
+# The marker selects the chain, and it is read from the payload directory exactly as the bootloader choice is: a
+# malformed marker refuses here, before anything touches a disk.
+if tbc=$(secure_boot_from_dir "$HERE"); then
+  [ -z "$tbc" ] || TARGET_BOOT_CHAIN=signed-shim
+else
+  refuse "ISO payload carries a /dr/secure-boot marker that is not exactly 'yes': it selects the signed chain or nothing, never an unsigned install by accident"
+fi
+marker "BOOT-CHAIN chain=$TARGET_BOOT_CHAIN"
+ROOT_PASSWORD_MODE=$(root_password_mode_from_dir "$HERE") \
+  || refuse "ISO payload has no valid build-time root-password selection (/dr/root-password-mode, and a valid /dr/root-password-hash for 'fixed')"
+marker "PASSWORD-MODE mode=$ROOT_PASSWORD_MODE"
 mode=$(cmdline_param dr.mode || echo manual)
 say "mode=$mode payload=$HERE (the mode only decides whether the hook starts this script; once it runs, the config and dr-plan decide)"
 
@@ -53,28 +253,58 @@ done
 dhcpcd -4 -w -t 60 >/dev/null 2>&1 || say "dhcpcd returned non-zero (continuing; apt will fail clearly if there is no network)"
 
 # --- config ----------------------------------------------------------------------------------------------------
+# BEGIN config medium
 CONFIG=""; CONFIG_SRC=none; CONFIG_DISK=""
-# several sticks labelled CIDATA: take the first by device name, and say so (the order must not depend on probe timing)
-# Fail closed: a stick that cannot be seen or placed on its disk would not be excluded and could be planned as the target.
+# A medium that announces itself as the config medium is USED or the install is REFUSED: the operator's settings (target
+# disk, root password, SSH key) must never be silently replaced by the ISO-embedded or URL config, which may name
+# another disk. The label counts in ANY letter case, and one padded with leading or trailing blanks counts too (`lsblk -r`
+# writes those as the four characters \x20, a tab as \x09); a label that only contains cidata (CIDATA2, xcidata, CI DATA)
+# is not the medium. Exactly ONE such device is used: with two, nothing can tell the operator's stick from an old disk
+# or a cloud-init NoCloud seed, so the install is refused before anything is mounted and the operator is told to leave
+# exactly one. The selection is checked: a failed listing or filter refuses instead of quietly finding no medium. The
+# medium is also the only source of the config when it is present, and a medium that cannot be mounted or has no top-level
+# dr-install.conf refuses the install (see below); one that still holds the file IS USED, however old, when it is the only
+# labelled medium. A config that sets nothing (no known key with a non-empty value) is refused by dr-plan, --check-config
+# included, so it refuses this install too.
+udevadm settle --timeout=30 2>/dev/null \
+  || say "udevadm settle failed (continuing: a stick or disk may still be missing from the first listing; a stick that appears after this listing is NOT seen, because media are listed once here and the plan made later does not list them again)"
 devlist=$(lsblk -nrp -o NAME,LABEL 2>/dev/null) || refuse "cannot list block devices (lsblk failed): the config stick could not be told apart from a target"
-stick=$(awk '$2=="CIDATA" {print $1}' <<<"$devlist" | sort | sed -n 1p)
-[ "$(awk '$2=="CIDATA"' <<<"$devlist" | wc -l)" -le 1 ] || say "WARNING: more than one CIDATA medium; using $stick"
+# One checked pipeline: the label is trimmed of leading and trailing blanks (\x20 / \x09 as `lsblk -r` escapes them) and
+# compared case-insensitively, the matches are sorted and deduplicated, because lsblk lists one node under each of its
+# parents. The whole pipeline runs under LC_ALL=C: the case-insensitive comparison is `awk`'s tolower(), and a locale in
+# which tolower("I") is not "i" would skip an upper-case label silently (series review R1: only `sort` was pinned). A
+# failure anywhere in it refuses: an empty or partial selection would silently drop the operator's config.
+stick=$(LC_ALL=C awk '{ l=$2; while (l ~ /^[[:space:]]/ || l ~ /^\\x(20|09)/) l=(l ~ /^[[:space:]]/) ? substr(l,2) : substr(l,5); while (l ~ /[[:space:]]$/ || l ~ /\\x(20|09)$/) l=(l ~ /[[:space:]]$/) ? substr(l,1,length(l)-1) : substr(l,1,length(l)-4); if (tolower(l)=="cidata") print $1 }' <<<"$devlist" \
+  | LC_ALL=C sort -u) \
+  || refuse "cannot select the config medium (the label filter over the lsblk listing failed): the config stick could not be told apart from a target"
+sticks=$(wc -l <<<"$stick") || refuse "cannot count the config media selected from the lsblk listing"
+[ "$sticks" -le 1 ] \
+  || refuse "more than one CIDATA medium: $(tr '\n' ' ' <<<"$stick"). An old disk or a cloud-init NoCloud seed can carry this label too, so nothing can tell the operator's stick from it. Leave exactly one device labelled CIDATA attached: remove the other medium, or, when both names belong to one stick (the label is on its disk and on its partition, as a hybrid image shows it), rewrite that stick without the second label. Then install again"
 if [ -n "$stick" ]; then
   mkdir -p "$RUN/cidata"
+  # every refusal after a successful mount unmounts the medium first: else a rerun with the same stick mounts it again on
+  # the same directory (EBUSY) and the console blames the mount instead of the cause.
   if mount -o ro "$stick" "$RUN/cidata" 2>/dev/null; then
-    if [ -f "$RUN/cidata/dr-install.conf" ]; then
-      stype=$(lsblk -dno TYPE "$stick" 2>/dev/null) || stype=""
-      case "$stype" in
-        part) CONFIG_DISK=$(lsblk -no PKNAME "$stick" 2>/dev/null | head -n1) ;;   # the stick's whole disk, not the partition
-        disk|rom) CONFIG_DISK=${stick#/dev/} ;;
-      esac
-      [ -n "$CONFIG_DISK" ] || refuse "cannot tell which disk the CIDATA medium $stick is on"
-      cp "$RUN/cidata/dr-install.conf" "$RUN/config" || refuse "cannot copy the config from $stick"
-      CONFIG=$RUN/config; CONFIG_SRC="cidata:$stick"
-    fi
+    # A medium labelled cidata without dr-install.conf has TWO possible causes now, and the message names both: the
+    # operator's own stick (which carries dr-install.conf AND cloud-init's seed, see iso/build-cidata.sh) lost its
+    # config, or the attached medium is a cloud-init-only seed - the FIRST-BOOT data of the installed system, which this
+    # install cannot use as a configuration. The seed files themselves are never read, copied or touched here: they
+    # belong to the installed system's first boot, not to this run.
+    [ -f "$RUN/cidata/dr-install.conf" ] || { umount "$RUN/cidata" 2>/dev/null || true; refuse "the CIDATA medium $stick has no top-level dr-install.conf (a cloud-init-only seed is not an install config): put the install config in the medium's top level (one medium may carry it together with cloud-init's user-data and meta-data), or remove the medium, then install again"; }
+    stype=$(lsblk -dno TYPE "$stick" 2>/dev/null) || stype=""
+    case "$stype" in
+      part) CONFIG_DISK=$(lsblk -no PKNAME "$stick" 2>/dev/null | head -n1) ;;   # the stick's whole disk, not the partition
+      disk|rom) CONFIG_DISK=${stick#/dev/} ;;
+    esac
+    [ -n "$CONFIG_DISK" ] || { umount "$RUN/cidata" 2>/dev/null || true; refuse "cannot tell which disk the CIDATA medium $stick is on"; }
+    cp "$RUN/cidata/dr-install.conf" "$RUN/config" || { umount "$RUN/cidata" 2>/dev/null || true; refuse "cannot copy the config from $stick"; }
+    CONFIG=$RUN/config; CONFIG_SRC="cidata:$stick"
     umount "$RUN/cidata" 2>/dev/null || true
+  else
+    refuse "cannot mount the CIDATA medium $stick: fix the medium or remove it, then install again (a medium labelled cidata without a top-level dr-install.conf is refused as well; one that holds the file is used, however old, when it is the only labelled medium)"
   fi
 fi
+# END config medium
 if [ -z "$CONFIG" ] && [ -f "$HERE/dr-install.conf" ]; then CONFIG=$HERE/dr-install.conf; CONFIG_SRC="iso-embedded"; fi
 if [ -z "$CONFIG" ]; then
   url=$(cmdline_param dr.config || true)
@@ -100,7 +330,8 @@ resolve_target() {
       [[ "$spec" =~ ^/dev/disk/by-[a-z]+/[A-Za-z0-9_.:@+=-]+$ ]] || refuse "TARGET_DISK '$spec' is not a plain /dev/disk/by-*/NAME path"
       real=$(readlink -f -- "$spec" 2>/dev/null || true)
       [ -b "$real" ] || refuse "TARGET_DISK $spec does not resolve to a block device"
-      sed "0,/^TARGET_DISK=/s|^TARGET_DISK=.*|TARGET_DISK=$real|" "$CONFIG_ORIG" >"$RUN/config.resolved"   # first line only: a duplicate stays visible and dr-plan refuses it
+      sed "0,/^TARGET_DISK=/s|^TARGET_DISK=.*|TARGET_DISK=$real|" "$CONFIG_ORIG" >"$RUN/config.resolved" \
+        || refuse "cannot write the resolved config $RUN/config.resolved: the by-id TARGET_DISK $spec would be lost"   # first line only: a duplicate stays visible and dr-plan refuses it
       CONFIG=$RUN/config.resolved
       marker "TARGET-RESOLVED $spec -> $real" ;;
   esac
@@ -111,7 +342,7 @@ resolve_target() {
 # (FP = size/serial/wwn/model of the planned disk). It runs twice: now, and again after the slow tool installation,
 # and the install only goes ahead when both runs name the same disk with the same identity.
 make_plan() {
-  local med d n rc
+  local med d n rc disks mounts
   local -a busy=()
   resolve_target
   excl=()
@@ -120,9 +351,18 @@ make_plan() {
   if [ -n "$med" ]; then d=$(lsblk -no PKNAME "$med" 2>/dev/null | head -n1); [ -n "$d" ] || d=${med#/dev/}; excl+=(--exclude "$d"); fi
   [ -z "$CONFIG_DISK" ] || excl+=(--exclude "$CONFIG_DISK")
   # busy (never a target, but still COUNTED as an internal disk, so a mounted second disk cannot make the first look
-  # like the only one): every other disk with something mounted or used as swap
-  for n in $(lsblk -dnr -o NAME,TYPE | awk '$2=="disk" {print $1}'); do
-    if lsblk -nr -o MOUNTPOINTS "/dev/$n" 2>/dev/null | grep -q . ; then busy+=(--busy "$n"); fi
+  # like the only one): every other disk with something mounted or used as swap. An UNREADABLE mount state is counted as
+  # in use: it must never read as "nothing mounted", because this list decides which disk the installer may wipe.
+  disks=$(lsblk -dnr -o NAME,TYPE) \
+    || refuse "cannot list the disks (lsblk failed): a mounted disk could not be marked as in use"
+  # shellcheck disable=SC2013  # awk prints one disk name per line, never a word to split
+  for n in $(awk '$2=="disk" {print $1}' <<<"$disks"); do
+    # no pipeline into the test: grep -q would exit at its first match, lsblk would still be writing on a large listing,
+    # and pipefail would report SIGPIPE, the same non-zero status a failed lsblk gives.
+    if ! mounts=$(lsblk -nr -o MOUNTPOINTS "/dev/$n" 2>/dev/null); then
+      say "cannot read the mount state of /dev/$n (lsblk failed): treating it as in use"
+      busy+=(--busy "$n")
+    elif ! [[ "$mounts" =~ ^[[:space:]]*$ ]]; then busy+=(--busy "$n"); fi
   done
   lsblk -dnbP -o NAME,TYPE,ROTA,RM,SIZE,TRAN >"$RUN/lsblk" || refuse "lsblk failed"
   # the same without -d: raid/lvm/crypt/mpath devices stacked on disks only show up here (dr-plan --lsblk-full)
@@ -137,9 +377,43 @@ make_plan() {
 make_plan
 marker "PLAN decision=$decision target=$target"
 declare -A S=()
-while IFS='=' read -r k v; do
-  case "$k" in HOSTNAME|SUITE|MIRROR|SECURITY_MIRROR|ROOT_PASSWORD|ROOT_PASSWORD_HASH|REINSTALL) S[$k]=$v ;; esac
+# Split on the FIRST '=' only, keeping the value byte for byte: a public key may end in base64 padding ('=').
+while IFS= read -r line; do
+  k=${line%%=*}
+  v=${line#*=}
+  case "$k" in HOSTNAME|SUITE|MIRROR|SECURITY_MIRROR|ROOT_PASSWORD|ROOT_PASSWORD_HASH|ROOT_SSH_AUTHORIZED_KEY|REINSTALL|FILESYSTEM|ROOT_GIB) S[$k]=$v ;; esac
 done <<<"$PLAN"
+
+# The config source (CIDATA, ISO-embedded, or URL) was resolved above by this entry point; dr-plan's emitted setting is
+# the only filesystem selector. A legacy image has only the btrfs payload and therefore refuses a zfs selection.
+selected_filesystem=${S[FILESYSTEM]-}
+case "$selected_filesystem" in
+  btrfs|zfs) ;;
+  *) refuse "dr-plan returned missing or invalid FILESYSTEM '$selected_filesystem'" ;;
+esac
+marker "FILESYSTEM selected=$selected_filesystem"
+installer_payload_check "$selected_filesystem" "$HERE" \
+  || refuse "the selected FILESYSTEM=$selected_filesystem installer payload is incomplete"
+if [ -e "$HERE/target-filesystem" ] || [ -L "$HERE/target-filesystem" ]; then
+  if [ ! -f "$HERE/target-filesystem" ] || [ ! -r "$HERE/target-filesystem" ] \
+    || ! { printf 'combined\n' | cmp -s - "$HERE/target-filesystem" || printf 'combined\r\n' | cmp -s - "$HERE/target-filesystem"; }; then
+    refuse "ISO target-filesystem marker must be exactly 'combined' when present"
+  fi
+elif [ "$selected_filesystem" = zfs ]; then
+  refuse "FILESYSTEM=zfs requires an ISO that declares the combined installer payload"
+fi
+if [ "$selected_filesystem" = zfs ]; then
+  [ -n "$CONFIG" ] || refuse "FILESYSTEM=zfs has no resolved install config to dispatch"
+  [ -z "${S[ROOT_SSH_AUTHORIZED_KEY]:-}" ] \
+    || refuse "ROOT_SSH_AUTHORIZED_KEY is not supported by the ZFS installer path; remove it from the resolved config"
+  [ ! -s "$HERE/root-authorized-keys" ] \
+    || refuse "the ZFS installer path does not consume image-baked root SSH keys"
+  [ "$TARGET_BOOT_CHAIN" = os ] \
+    || refuse "the combined ZFS installer path does not support the btrfs signed-shim Secure Boot chain"
+  zfs_args=(--combined-dispatch --resolved-config "$CONFIG")
+  [ -z "$CONFIG_DISK" ] || zfs_args+=(--config-disk "$CONFIG_DISK")
+  exec "$HERE/dr-zfs-autoinstall.sh" "${zfs_args[@]}"
+fi
 
 # a medium that is still attached after a finished install must not wipe the installed system again
 # (REINSTALL=yes is the explicit override; with it and an attached medium the host reinstalls on EVERY boot, by design)
@@ -150,15 +424,74 @@ guard_reinstall() {
 }
 guard_reinstall
 
+# BEGIN typed confirmation
+# The unattended entry asks on /dev/console, which the kernel makes the LAST `console=` of its boot line, and a getty for
+# that same line (serial-getty@ttyS0 on our ISO) reads what is typed too: in a VM run (docs/RESULTS-VM-ISO-2026-12-01.md) the
+# login prompt echoed part of the answer, the installer refused after 120 s and nothing was erased, so the question
+# could not be answered at all. For that entry the installer therefore stops that console's getty for the duration of the
+# question and puts it back in every outcome (right answer, wrong answer, nothing typed, end of file). It does that only
+# when the unit iso/config-hook wrote for the unattended entry set DR_AUTOINSTALL_UNIT=1: a run by hand, from the shell or
+# another terminal, must not stop the getty of the session the operator is typing in. A failing systemctl is reported and
+# never changes the decision. No trap: every exit of the block below passes the restore, and a killed installer leaves
+# its getty masked only until the next boot (the mask is runtime-only).
+# A run by hand asks on the terminal it was started from (CONFIRM_TTY) and reads the answer there, and refuses before
+# the question when it has none. Observed in the 2026-12-01 guest run: `sudo` from a serial login put its command on
+# /dev/pts/0 while this installer read the serial console, and the answer was not received (nothing written; R3b and R3d
+# of docs/RESULTS-VM-CONFIRM-2026-12-01.md). That `sudo`'s relay took the typed line is INFERRED, not observed, and only
+# that way of starting a hand run was tried, on the code before this change; a run from another terminal, a monitor
+# included, is untested. That terminal belongs to the operator's login session, so nothing about it is stopped or
+# normalised and the kernel's console list is not read at all. Without a terminal to ask on (a service, or ssh without a
+# tty) the run is refused before the question: it does not fall back to the console.
 if [ "$decision" = confirm ]; then
   t=$(cmdline_param dr.confirm-timeout || echo 120)
   marker "CONFIRM target=$target"
-  printf '\nNo install config was found. ERASE ALL DATA on %s ? Type exactly "ERASE %s" within %s s: ' "$target" "${target#/dev/}" "$t" >/dev/console
-  ans=""; read -r -t "$t" ans </dev/console || true
+  console_active=""; console_name=""; getty_unit=""
+  if [ "${DR_AUTOINSTALL_UNIT:-}" = 1 ]; then
+    confirm_dev=$CONFIRM_CONSOLE
+    # which getty reads the console: the last word of the kernel's console list, eg. `tty0 ttyS0` -> ttyS0
+    console_active=$(cat -- "$CONSOLE_ACTIVE" 2>/dev/null) || console_active=""
+    # shellcheck disable=SC2086  # the file holds whitespace-separated console names, the last one is the console
+    for word in $console_active; do console_name=$word; done
+    if [ -z "$console_active" ] || [ -z "$console_name" ]; then
+      # unknown console: no getty is touched, the question is still asked (the typed text may be split, the refusal is safe)
+      say "cannot read the console list $CONSOLE_ACTIVE: the login prompt on the console is not stopped, so it may take part of what is typed here (the answer is still read)"
+    else
+      case "$console_name" in
+        tty[0-9]*) getty_unit=getty@tty1.service ;;   # a kernel virtual console: the login getty for those is getty@tty1
+        *) getty_unit="serial-getty@$console_name.service" ;;
+      esac
+    fi
+    if [ -n "$getty_unit" ]; then
+      # one call: it stops a running getty and keeps a later start from happening while the question waits
+      systemctl mask --runtime --now "$getty_unit" 2>/dev/null \
+        || say "could not stop the getty $getty_unit for the question: it may still take part of what is typed here (the answer is still read)"
+      # a getty stopped while it reads a login name can leave the line in raw mode, where Enter never ends `read`
+      # (read from code knowledge, not observed): normalise the line, and ignore its status like the mask's
+      stty sane <"$confirm_dev" 2>/dev/null || true
+    fi
+  else
+    confirm_dev=$CONFIRM_TTY
+    # /dev/tty exists as a node even when the run has no controlling terminal, and the OPEN is what fails then. The open
+    # is tested in a subshell, which opens and closes it and leaves no descriptor behind; a path whose directory is
+    # missing fails the same way and creates nothing. A failure is a refusal, never a fallback to the console.
+    if ! ( exec 3<>"$confirm_dev" ) 2>/dev/null; then
+      refuse "no terminal to ask on $target: this installer was started without a controlling terminal, so the question cannot be answered here; run the installer from a terminal"
+    fi
+  fi
+  printf '\nNo install config was found. ERASE ALL DATA on %s ? Type exactly "ERASE %s" within %s s: ' "$target" "${target#/dev/}" "$t" >>"$confirm_dev"
+  ans=""; read -r -t "$t" ans <"$confirm_dev" || true
+  if [ "${DR_AUTOINSTALL_UNIT:-}" = 1 ] && [ -n "$getty_unit" ]; then
+    # back in every outcome, before the answer is judged: the operator's login prompt is theirs again either way
+    systemctl unmask --runtime "$getty_unit" 2>/dev/null \
+      || say "could not unmask the getty $getty_unit: it stays masked until the next boot"
+    systemctl start --no-block "$getty_unit" 2>/dev/null \
+      || say "could not start the getty $getty_unit again: reboot to get the login prompt back on the console"
+  fi
   [ "$ans" = "ERASE ${target#/dev/}" ] || refuse "no confirmation typed for $target"
 elif [ "$decision" != install ]; then
   refuse "unexpected decision '$decision'"
 fi
+# END typed confirmation
 
 # --- tools, then the install -----------------------------------------------------------------------------------
 marker "INSTALL target=$target"
@@ -177,24 +510,26 @@ guard_reinstall   # again: the first check is minutes old
   || say "WARNING: $target has no serial or WWN here (virtual disk?): the identity check between the two plans is only size and model"
 [ -b "$target" ] || refuse "$target is not a block device"
 [ "$(lsblk -dno TYPE "$target" 2>/dev/null)" = disk ] || refuse "$target is not a whole disk"
-! lsblk -nr -o MOUNTPOINTS "$target" | grep -q . || refuse "$target has mounted partitions"
+# BEGIN target mount check
+# An unreadable mount state must not read as free: this line decides whether the installer may wipe the target, so a
+# FAILING lsblk refuses, and the listing is matched without a pipeline (grep -q under pipefail reads a listing still being
+# written as "nothing mounted", and so does an lsblk that failed).
+mounts=$(lsblk -nr -o MOUNTPOINTS "$target") \
+  || refuse "cannot read the mount state of $target (lsblk failed)"
+# The test refuses unless "free" is POSITIVELY shown: a whitespace-only listing is "nothing mounted", anything else is
+# mounted. The earlier form (`=~ [^[:space:]]` for mounted) passes the disk when the test itself does not succeed (status 1
+# with no match, or status 2 from a matcher failure), which is the wrong direction for a wipe guard; a one-byte 0xFF
+# listing is one such case. The anchored form is linear in the listing's size (probed here at 4.7 MB of device names: 0.05
+# s; 2 MB of blank lines: under 1 ms), a `${x//[[:space:]]/}` substitution is not (it took minutes on a few MB of lsblk
+# output).
+[[ "$mounts" =~ ^[[:space:]]*$ ]] || refuse "$target has mounted partitions"
+# END target mount check
 marker "TARGET-CONFIRMED $target"
 
-args=(--device "$target" --yes)
-[ -z "${S[HOSTNAME]:-}" ] || args+=(--hostname "${S[HOSTNAME]}")
-[ -z "${S[SUITE]:-}" ] || args+=(--suite "${S[SUITE]}")
-[ -z "${S[MIRROR]:-}" ] || args+=(--mirror "${S[MIRROR]}")
-[ -z "${S[SECURITY_MIRROR]:-}" ] || args+=(--security-mirror "${S[SECURITY_MIRROR]}")
-pw=${S[ROOT_PASSWORD]:-}
-if [ -n "${S[ROOT_PASSWORD_HASH]:-}" ]; then
-  args+=(--root-password-hash "${S[ROOT_PASSWORD_HASH]}")   # a hash: no plaintext in the ISO or the command line
-else
-  if [ -z "$pw" ]; then
-    pw=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 16)
-    marker "ROOT-PASSWORD-GENERATED $pw"   # printed once on the console; the config set none
-  fi
-  args+=(--root-password "$pw")
-fi
+# The argv is assembled and validated (suite, and one password option) before the installer runs.
+installer_args
+# The marker says where the password comes from and never what it is (DR-146).
+marker "ROOT-PASSWORD source=$(password_source "$ROOT_PASSWORD_MODE" "${S[ROOT_PASSWORD_HASH]:-}" "${S[ROOT_PASSWORD]:-}")"
 
 "$HERE/install-btrfs.sh" "${args[@]}"
 irc=$?

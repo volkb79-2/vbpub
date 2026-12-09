@@ -24,11 +24,30 @@ _WARNED_REMOVED_KEYS: set[str] = set()
 REMOVED_KEYS = {
     "zswap_zpool": "the zswap zpool knob is absent on 7.x kernels; zsmalloc is the only backend",
 }
-SCHEMA_VERSION = 1
+# Schema 1 remains the current ext4-compatible default. Schema 2 opts into
+# root-aware validation; an ISO-installed btrfs root requires it.
+SCHEMA_VERSION = layout_policy.LEGACY_SCHEMA_VERSION
+LEGACY_SCHEMA_VERSION = SCHEMA_VERSION
+BTRFS_SCHEMA_VERSION = layout_policy.ROOT_AWARE_SCHEMA_VERSION
+SUPPORTED_SCHEMA_VERSIONS = (SCHEMA_VERSION, BTRFS_SCHEMA_VERSION)
 DEFAULT_KSM_ADVISOR_MAX_CPU_PERCENT = 10
 DEFAULT_KSM_TARGET_SCAN_TIME_SECONDS = 300
 DEFAULT_KSM_SLEEP_MILLISECS = 100
 CLOUD_INIT_CLEANUP_MODES = ("retain", "userdata-only", "clean", "clean-all")
+# The install-time iobench ladder (TODO.md DIV2-BL-05, operator decision
+# 2026-11-10): one closed vocabulary of rungs and ONE outer-timeout table for
+# the installer's wait on the runner. Each timeout is iobench's own hard budget
+# for that rung (libraries/iobench/src/iobench/plan.py PROFILE_BUDGET_S: 210,
+# 720 and 3600 s) plus IOBENCH_OUTER_MARGIN_S for process startup and result
+# persistence. The values are literal because this module must stay importable
+# without the iobench package (the installer runs on a host that only carries
+# the copied iobench sources); debian_install_v2/tests/test_io_benchmark_profile.py
+# (`test_one_timeout_table_covers_every_rung_and_is_the_iobench_budget_plus_the_margin`)
+# binds every value back to PROFILE_BUDGET_S[profile] + IOBENCH_OUTER_MARGIN_S.
+IO_BENCHMARK_PROFILES = ("veryquick", "quick", "standard")
+IO_BENCHMARK_PROFILE_DEFAULT = "quick"
+IOBENCH_OUTER_MARGIN_S = 60
+IO_BENCHMARK_OUTER_TIMEOUT_S = {"veryquick": 270, "quick": 780, "standard": 3660}
 OBSOLETE_VARIABLES = {
     "SWAP_ARCH",
     "SWAP_TOTAL_GB",
@@ -105,12 +124,11 @@ class Config:
     swap_discard: bool = True
     # The explicit disk plan (README "Disk layout", docs/DESIGN-data-area-v2.md):
     #   {"root": "*"|"keep"|GiB|"N%", "reserve_gb": 0|GiB|"*",
-    #    "iobench_raw_gb": 8|GiB|false,
-    #    "data": {"kind": "partitions"|"lvm", "vg", "pv_size", "vg_free_gib",
-    #             "volumes": [{"name","size","fs","mount","label"}]}}
-    # An omitted size is "*" (the remainder); exactly one "*" per pool. The
-    # default 8 GiB raw iobench partition is reserved after data/reserve and
-    # before end-of-disk swap; false disables it.
+    #    "data": {"kind": "none"|"partitions"|"lvm"|"subvolumes", "vg", "pv_size", "vg_free_gib",
+    #             "volumes": partition/lvm: {"name","size","fs","mount","label"},
+    #                        subvolumes:   {"name","mount","nocow"}}}
+    # An omitted size is "*" (the remainder); exactly one "*" per pool.
+    # iobench temporarily uses the planned end-of-disk swap span when enabled.
     partitioning: dict = field(default_factory=dict)
     preserve_root_size_gb: int = 10
     zswap_compressor: Literal["zstd", "lz4", "lzo-rle"] = "zstd"
@@ -196,12 +214,19 @@ class Config:
     # Keep the temporary controller access line after successful stage2.
     # Failure paths always retain it for diagnosis.
     retain_controller_ssh_key: bool = False
-    # Runs iobench veryquick against the planned, unformatted iobench-raw
-    # partition, which is wiped immediately before use and remains a raw
-    # reserved partition afterward. The plan defaults it to 8 GiB;
-    # partitioning.iobench_raw_gb=false disables it when benchmarking is off.
-    # Persists the io.cost model in state_dir/io-benchmark.json.
+    # Runs iobench on the unformatted span of the planned tail swaps, then
+    # replaces the span with the regular swaps. Persists the io.cost model in
+    # state_dir/io-benchmark.json.
     run_io_benchmark: bool = False
+    # Which iobench rung that run uses: veryquick (about 3 min), quick (about
+    # 11 min) or standard (about 59 min). Default quick (operator decision
+    # 2026-11-10, TODO.md DIV2-BL-05): on the swap span its read numbers
+    # match veryquick, and it measures the sequential rates veryquick only
+    # estimates. The rung's outer timeout comes from
+    # IO_BENCHMARK_OUTER_TIMEOUT_S; the runner keeps one state directory per
+    # rung. The key is accepted, and simply unused, when run_io_benchmark is
+    # false.
+    io_benchmark_profile: Literal["veryquick", "quick", "standard"] = IO_BENCHMARK_PROFILE_DEFAULT
     # Configure io.cost for the ROOT disk from that persisted result (boot-time
     # unit). Takes effect only when a valid result exists; with none, the unit
     # is not installed and the notification says so (never a failure).
@@ -225,6 +250,7 @@ class Config:
 
 
 _SIZE_RE = re.compile(r"^[0-9]+$")
+_SAFE_STATE_DIR_RE = re.compile(r"/[A-Za-z0-9._/-]+")
 _GEEKBENCH_VERSION_RE = re.compile(r"^[0-9]{1,2}\.[0-9]{1,3}\.[0-9]{1,3}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _DOCKER_LOG_MAX_SIZE_RE =re.compile(r"^[0-9]+[bkmg]?$", re.IGNORECASE)
@@ -364,9 +390,11 @@ def validate_address_pools(pools: Any) -> None:
 
 def validate_config(config: Config) -> None:
     """Validate a Config instance with the same rules used by JSON loading."""
-    if config.schema_version != SCHEMA_VERSION:
+    if config.schema_version not in SUPPORTED_SCHEMA_VERSIONS:
         raise ConfigError(
-            f"schema_version must be {SCHEMA_VERSION}, got {config.schema_version}"
+            "schema_version must be one of "
+            + ", ".join(str(value) for value in SUPPORTED_SCHEMA_VERSIONS)
+            + f", got {config.schema_version}"
         )
     boolean_names = [item.name for item in fields(Config) if item.type == "bool" or item.type is bool]
     for name in boolean_names:
@@ -441,19 +469,45 @@ def validate_config(config: Config) -> None:
         raise ConfigError("docker_log_max_file must be a positive integer string (e.g. '3')")
     if not config.fresh_install:
         raise ConfigError("v2 install is restricted to fresh_install=true in this release")
-    for name in ("log_dir", "state_dir", "stage2_output"):
+    for name in ("log_dir", "stage2_output"):
         value = getattr(config, name)
         if "\x00" in value:
             raise ConfigError(f"{name} must not contain a NUL character")
         if not value.startswith("/") or value.endswith("/"):
             raise ConfigError(f"{name} must be an absolute path without a trailing slash")
+    if "\x00" in config.state_dir:
+        raise ConfigError(
+            "unsafe_state_path: state_dir must not contain a NUL character"
+        )
+    if (
+        not _SAFE_STATE_DIR_RE.fullmatch(config.state_dir)
+        or ".." in config.state_dir
+        or config.state_dir.endswith("/")
+    ):
+        raise ConfigError(
+            "unsafe_state_path: state_dir must be an absolute path containing only "
+            "[A-Za-z0-9._/-], with no '..' segment and no trailing slash"
+        )
     if config.swap_disk_total_gb is not None and (
         not _SIZE_RE.fullmatch(str(config.swap_disk_total_gb))
         or not 1 <= config.swap_disk_total_gb <= 10240
     ):
         raise ConfigError("swap_disk_total_gb must be an integer from 1 to 10240 or null for auto")
-    if not _SIZE_RE.fullmatch(str(config.swap_partition_count)) or not 1 <= config.swap_partition_count <= 64:
-        raise ConfigError("swap_partition_count must be an integer from 1 to 64")
+    # Keep schema 1's usual positive-count contract, but let a benchmarked
+    # zero-slot request reach root discovery so an ext4 plan can report the
+    # named tail-span refusal. A btrfs root has no config-level swap rule: the
+    # plan's own named refusal (swap_policy=on needs a partition slot) is the
+    # one place that shape is judged for every root filesystem.
+    minimum_swap_partitions = (
+        1 if config.schema_version == LEGACY_SCHEMA_VERSION and not config.run_io_benchmark else 0
+    )
+    if (
+        not _SIZE_RE.fullmatch(str(config.swap_partition_count))
+        or not minimum_swap_partitions <= config.swap_partition_count <= 64
+    ):
+        raise ConfigError(
+            f"swap_partition_count must be an integer from {minimum_swap_partitions} to 64"
+        )
     if not isinstance(config.swap_policy, str) or config.swap_policy not in {"on", "off"}:
         raise ConfigError("swap_policy must be on or off; untouched was removed because a disk plan must own the full layout")
     for name in ("preserve_root_size_gb",):
@@ -463,7 +517,10 @@ def validate_config(config: Config) -> None:
     if not isinstance(config.partitioning, dict):
         raise ConfigError("partitioning must be an object")
     try:
-        spec = layout_policy.disk_spec(config.partitioning)
+        spec = layout_policy.disk_spec(
+            config.partitioning,
+            schema_version=config.schema_version,
+        )
         layout_policy.validate_prereqs(swap_policy=config.swap_policy)
         if config.swap_policy == "on":
             swap_slots = (
@@ -473,18 +530,20 @@ def validate_config(config: Config) -> None:
             )
         else:
             swap_slots = 0
-        highest_planned_number = 1 + spec.partition_count + swap_slots
+        # GPT numbers include the boot slot and the root partition before the
+        # configured data volumes and tail swaps.
+        highest_planned_number = 2 + spec.partition_count + swap_slots
         if highest_planned_number > layout_policy.GPT_MAX_PARTITIONS:
             raise layout_policy.LayoutPolicyError(
                 f"configured partition plan needs at least partition number {highest_planned_number}, above the GPT "
-                f"limit of {layout_policy.GPT_MAX_PARTITIONS}; reduce data volumes, iobench_raw_gb, or swap slots"
-            )
-        if config.run_io_benchmark and spec.iobench_raw_gb is None:
-            raise layout_policy.LayoutPolicyError(
-                "run_io_benchmark requires partitioning.iobench_raw_gb; reserve the raw partition or disable the benchmark"
+                f"limit of {layout_policy.GPT_MAX_PARTITIONS}; reduce data volumes or swap slots"
             )
     except layout_policy.LayoutPolicyError as exc:
         raise ConfigError(str(exc)) from exc
+    if config.io_benchmark_profile not in IO_BENCHMARK_PROFILES:
+        raise ConfigError(
+            "io_benchmark_profile must be one of: " + ", ".join(IO_BENCHMARK_PROFILES)
+        )
     if not 5 <= config.zswap_pool_percent <= 60:
         raise ConfigError("zswap_pool_percent must be from 5 to 60")
     if not 0 <= config.swap_priority <= 32767:

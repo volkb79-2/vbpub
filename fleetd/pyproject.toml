@@ -30,6 +30,8 @@ dynamic = ["version"]
 # standard library, so a missing cli-extended is reported as one actionable line
 # (exit 3) instead of a ModuleNotFoundError traceback on a managed host.
 fleet = "fleetd.entry:main"
+# Host agent modules and this entry point use only the Python standard library.
+fleetd-agent = "fleetd.agent_entry:main"
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-cov>=6"]
@@ -44,7 +46,7 @@ where = ["src"]
 fleetd = ["skills/**/*"]
 
 # Surface lifecycle (cli-extended AC-16..AC-18). ONE entry covers every route:
-# the root registry mounts `facts` and `guard` as delegated groups and `skills`
+# the root registry mounts `facts` as a delegated group and `skills`
 # from the library, so a second entry would be a duplicate. Paths are relative
 # to this file; run `cli-extended surface check` from fleetd/ with the package
 # importable (PYTHONPATH=src or an installed wheel).

@@ -1,0 +1,58 @@
+#cloud-config
+# ----------------------------------------------------------------------------------------------------------------------------------
+# A NoCloud `user-data` for a system this product installed; the sibling `no-cloud-meta-data` carries its instance identity.
+#
+# This is an EXAMPLE to copy, not something any build consumes: `iso/build-iso.sh` does not stage it, and the image carries
+# nothing of it. It holds no installer, no repository URL, no branch, no template and no credential. `iso/build-cidata.sh
+# --user-data FILE --meta-data FILE` images a copy of a seed like this one onto the config medium beside `dr-install.conf`,
+# so ONE stick serves the install and the installed system's first boot.
+#
+# THE GUARD COVERS `bootcmd` AND `runcmd` ONLY. Every other top-level key -- `write_files`, `write_files-deferred`,
+# `packages`, `apt`, `users`, `ssh_authorized_keys`, `mounts`, `disk_setup`, `snap`, `set-passwords` -- is run by
+# cloud-init's own module on ANY cloud-init machine, before the bootcmd/runcmd stage or regardless of what that stage
+# decided, so a command inside `bootcmd` cannot gate it. That is why this example carries nothing but the two guarded keys:
+# the stick boots other machines too, and both `user-data` and `meta-data` on it are readable by anyone who mounts it.
+#
+# TWO STAGES; A `runcmd` STRING ENTRY IS THE OUTER SHELL, A `runcmd` LIST ENTRY IS NOT. `bootcmd` (the cloud-init-local
+# stage) and `runcmd` (the cloud-config stage) are two separate stages, so a refusal in one does not stop the other.
+# `cc_runcmd` renders the whole `runcmd` list into ONE `/bin/sh` script with `util.shellify`: a STRING entry is written
+# literally into that script, so it shares the outer shell and its `exit 1` aborts every entry after it, while a LIST entry
+# (`- [ sh, -c, "..." ]`) is rendered as `'sh' '-c' '<the string>'` -- one line that runs as its OWN process, so its
+# `exit 1` ends only itself and the next entry still runs. `cc_scripts_user` then runs that one script through
+# `runparts`, which catches a failing script and keeps going, so nothing else aborts the list either. This example therefore
+# ships its `runcmd` as a list of STRING entries whose first entry is the bare guard: the guard's line is the outer shell,
+# and it is what protects every entry added after it. A LIST entry added to this list carries NO protection from that
+# guard -- it must repeat the guard inside its own string, which is the second shape shown below.
+#
+# THE PREDICATE READS A FILE ON THE ROOT FILESYSTEM, not a mount that appears later: `test -f /etc/cloud/cloud.cfg.d/99-dr.cfg`.
+# The installer (`poc/install-btrfs.sh`) bakes that file into the root filesystem itself, so the cloud-init-local stage,
+# which runs before `local-fs.target`, already sees it, and only a system this product installed carries it: nothing else
+# creates it, and a rollback restores it with the OS state subvolume, so it also holds after a rollback; and no `/etc/cloud`
+# cache clean can fake it either, because it is a file of the install and not a cloud-init record. It is deliberately
+# NOT `/.top/.dr-state/format`: that stamp is dr-state's own control marker on the top-level btrfs subvolume, and `/.top`
+# only becomes a MOUNT at `local-fs.target`, after the cloud-init-local stage -- from there that path resolves inside the
+# root filesystem and finds nothing, so the stamp cannot stand in for this predicate. The stamp remains the STRONGER
+# identity check, for use INSIDE a guarded command once the filesystem is up. Nor is it `/etc/dr-state.conf`: DR-86 removes
+# that file in favour of the ESP marker, and a rolled-back state carries its own copy.
+#
+# IT IS INERT ON THE LIVE BOOT. The live image this build produces stages no cloud-init and no `/etc/cloud` (it adds only
+# `files/`, one config hook and `grub.cfg` to the stock Debian live squashfs), so nothing it adds reads a seed there; and
+# the guard would refuse anyway, because that root carries no `99-dr.cfg`. A stick left attached at the Live boot therefore
+# runs nothing here: the live root carries no cloud-init to read a seed at all, and no `/etc/cloud` cache exists to clear.
+#
+# Add your own first-boot commands as further STRING entries of the `runcmd` list below, after its guard. Keep this file
+# credential-free: cloud-init's own log, `journalctl -u cloud-config`, keeps every byte of a `write_files` entry, and the
+# installer's root password comes from `/usr/local/sbin/dr-firstboot-password`, never from a seed.
+bootcmd:
+  # A LIST-form entry is its own process (`'sh' '-c' '...'` in the script cloud-init writes), so it carries the guard
+  # INSIDE its own string. A string entry here would be an outer-shell line and could exit the `bootcmd` script.
+  - [ sh, -c, "test -f /etc/cloud/cloud.cfg.d/99-dr.cfg || { echo 'dr-no-cloud: this system was not installed by dr-state (no /etc/cloud/cloud.cfg.d/99-dr.cfg), so the seed does nothing' >&2; exit 1; }" ]
+
+runcmd:
+  # A STRING-first list: the guard below is the outer `/bin/sh` script's own line, so every STRING entry after it is
+  # aborted by its `exit 1`. Add your commands as further STRING entries here (this file ships one).
+  - test -f /etc/cloud/cloud.cfg.d/99-dr.cfg || exit 1
+  - "echo 'dr-no-cloud: the guard passed and no commands were added to this item'"
+  # The OTHER shape, unsafe on its own: a LIST entry runs as its own process, so the guard above cannot stop it. Repeat
+  # the guard INSIDE the string, as here -- an unguarded list entry added below the guard WOULD run on any machine:
+  #   - [ sh, -c, "test -f /etc/cloud/cloud.cfg.d/99-dr.cfg || exit 1; your command; your command" ]

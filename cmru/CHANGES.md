@@ -32,15 +32,263 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
      the `fix(cmru): ...` commit subject. -->
 
 <!-- cmru: pending release notes begin -->
-- refactor(cmru): route four process seams through `run_process` (internal change; no action needed).
-- feat(cmru): the release preflight also verifies the DinD sidecar image (KI-182): for every project in the release scope whose own release config has a `[steps.*]` command with `--enable-docker` in its argv (cmru or not), `cmru release` and `cmru release --dry-run` add a `DinD sidecar image` row for `CMRU_TESTER_DIND_IMAGE` (label suffixed ` (<project>)` when the scope has several projects or the project is not cmru), with the cgroup probe's `--pull=never` contract (never pulled; Docker unavailable is `SKIPPED` on a dry-run and a failure on a release). The wheel-builder and probe rows stay cmru-release-only (KI-183). Adoption / Migration Notes: a release of a project whose gate uses `--enable-docker` now refuses at the dry-run when its DinD image is absent; `docker pull <digest>` first. A project with no `--enable-docker` step sees no new row and no docker call.
-- fix(cmru): process every severity boundary in a multi-line `SeverityStream.write` call (KI-184).
-
-### Changed
-- cmru R2 (`cmru-first-release-r2`): `candidate_fail_fast = true` removes per-candidate coverage and stops at the first failing test; measured 2026-11-18 on v1001 (21 candidates, two workers): mean 304 s per candidate against ~570 s without it (assay P1 of the R2 time-reduction program).
+- feat(cmru): resolve each version target under its own supply-chain age window, filter
+  OCI tag pages against the target template instead of accumulating every raw tag,
+  and make every age-window refusal say how to proceed. A target may now declare
+  `age_window_days`, where `0` means no minimum age and is the declared opt-out for
+  this estate's own published artifacts; a project- or root-level value stays a
+  positive integer. The OCI ceiling now counts template matches, so an image that
+  lists thousands of raw tags resolves a template that matches a few dozen, and the
+  refusal recommends SemVer selection only after measuring that count against the
+  ceiling. The refusal keeps its cutoff date and weak-evidence warning and adds
+  `eligible from <timestamp>` plus the remedies the tool honours. SPEC S2.7, the
+  design guide and the consumer guide describe the grammar, the per-target
+  resolution order, the own-versus-external rule and the refusal's required content
+  (KI-123, KI-229, KI-230).
+- fix(cmru): a registry rate limit hit while measuring the OCI match count no longer
+  degrades the refusal into "the listing could not be read". The measured-count
+  probe now propagates `RegistryRateLimitedError` instead of folding every
+  `RegistryError` into "unknown", so a 429 during a rolling or SemVer age-window
+  refusal exits 5 with the documented rerun-after-the-window message instead of
+  exiting 2 as a policy/config error. `"unknown"` is still reachable, and still
+  only from a genuinely unreadable listing.
+- fix(cmru): a `resolved` record now carries `age_window_days`, so the window that
+  actually judged a target (its own `0` or the project's/root's inherited value) is
+  visible in the committed file, not only in the resolve report. Interoperability
+  caveat: `cmru.toml` written by this release is refused by an OLDER installed cmru
+  (its `[versions]` reader exits 2 on the unknown `resolved` key); an older record
+  without the key still loads, because the field is optional on read.
+- fix(cmru): the refusal for an exact override that is newer than the age cutoff and
+  carries no `expires` date now goes through the same builder as every other
+  age-window refusal, so it states the cutoff, the declared version's publication
+  time, `eligible from <timestamp> (<n> days remaining)` and the remedies the tool
+  honours (including the future `expires` date where the override is supported)
+  before the weak-evidence warning that stays its tail. It used to hand-roll a
+  message that said only "bypasses the N-day age window"; SPEC S2.7 requires
+  *every* age-window refusal to state the cutoff and the remedies, and scoping that
+  rule down to "most refusals" was rejected because the override is the path a
+  deliberate hold goes through, where an operator guessing is most expensive. A
+  non-OCI override gets the window and override remedies only: there is no tag
+  template to measure, so no SemVer advice and no registry page.
+- fix(cmru): an age-window refusal now exits `4` (`REFUSED`) instead of `2`
+  (`CONFIG_ERROR`), because nothing in the declaration is invalid and nothing was
+  written: the release exists, it is merely newer than the cutoff, and a rerun
+  after the window succeeds. A CI consumer could not previously tell "wait two
+  weeks" from a misconfiguration. The refusal keeps one exception type
+  (`versions.VersionsRefusedError`, a `RefusedBeforeChange`) at every refusal
+  site, so the message text is never what decides the code. Two shapes keep exit
+  `2` on purpose: a source that publishes no candidate satisfying the
+  `constraint` at all, and an aligned target whose sources share no version (this
+  run cannot distinguish that from a shared version that is merely too young, so
+  it must not promise that waiting helps). A registry rate limit still wins over
+  the policy refusal: a 429 met while measuring the match ceiling exits `5`
+  (KI-232).
+- fix(cmru): a refused `cmru versions resolve` no longer stops at its first
+  blocking target. The sweep keeps resolving after a target it could not resolve
+  and prints one report naming every blocker, in declaration order, each with
+  that target's own refusal (cutoff, `eligible from` stamp and remedies), so two
+  too-young targets cost one run instead of two (KI-232 item 2, the same shape
+  KI-176 already used for manifest contradictions). A single blocker prints
+  unwrapped, exactly as before. A prerequisite or registry failure is still not
+  collected: an unreadable source or a 429 stops the run with exit `3`/`5`, so a
+  partial report never displaces the retry answer. A multi-blocker report exits
+  `4` only when every collected blocker is an age-window refusal, and `2` as soon
+  as one of them is a declaration problem — `4` must mean "a rerun after the
+  window resolves this", and it cannot say that over a report that contains a
+  target waiting will never fix. A rejected sweep still writes no `cmru.toml` and
+  no native output; the targets it did resolve stay in the resume cache under
+  `$XDG_CACHE_HOME`, so the next run skips them.
+- test(cmru): the shared Git isolation helper disables the receiving side's
+  automatic maintenance in its global config file, so a push into a local bare
+  repository leaves no maintenance process behind (KI-227). No product change.
+- fix(cmru): transaction directory creation verifies its existing common or caller
+  checkout root and creates descendants one level at a time. Retention creates a
+  missing project directory below the resolved caller checkout and preserves an
+  in-checkout project symlink. The four KI-225 windows now reject a checkout
+  removed before each write/copy/move; e2fcfc263ad8 remains open. Per the
+  2026-11-28 controller rulings, the release-lock test replaces its assertion that
+  the lock was created under missing parents with missing-root refusal and
+  existing-root behavior, and the result-record fixture adds its missing common
+  root mkdir. The release-retention fixture is unchanged. A checkout removed
+  during a running copy/move remains a known limit: its sources are normally under
+  that checkout's `.worktrees/` and disappear with it.
+- tests(cmru): batch 3 adds cleanup, release-output retention and rollback witnesses
+  over the next 30 transaction mutation survivors: 5 killed (one of them already by an
+  earlier test), 1 recorded as equivalent (KI-226), 24 open (KI-225, KI-226, KI-227).
+  No single final probe over all 30 was run. KI-228 records a partial retained-output
+  deletion found on the way. No product code changed.
+- tests(cmru): batch 2 review fixes withdraw the unsafe d255 scope-recovery witness
+  and correct the 45f rollback witness: the caller still receives the original
+  artifact-publication error while a concurrent logs sentinel survives. The final
+  all-30 probe measured 24 KILLED, two equivalent, and four open. The
+  `14a2f1be5a86` witness is
+  `[trailing-dot]`; `[trailing-slash]` is caught by a later component check. No
+  product code changed.
+- tests: cmru's gate judges cmru again. The tester-unified image suite moved to
+  `tester-unified/tests/` (KI-194), the real-estate dependency and bootstrap-doc
+  order checks moved to the new `estate-lint/` project, and
+  `tests/test_gate_budgets.py` keeps only the budget facts `run-gate lanes --check`
+  does not decide.
+- fix(cmru): the R2 mutation fixture carries `libraries/test-policy`, so the
+  copied suite's conftest locates the estate test-policy source it imports
+  instead of failing the known-good control before any mutant is judged
+  (KI-209).
+- fix(cmru): cmru's R2 lane accepts a merge HEAD. Both R2 tools pass
+  `delegated=True` to Assay's `git.resolve_base`; the baseline checker includes
+  the result of `git.base_resolution_mode` in its refusal detail when the
+  effective base differs, but does not report it on a passing path. The
+  mutation campaign does not call that helper or report the mode.
+  The lane supplies its own comparison base (`judge.base_source` is not
+  involved: cmru's own Assay lanes are `whole_target` and declare no base),
+  so the judged diff is
+  `selected-release-tag..HEAD` on every HEAD shape instead of the merge's
+  first-parent payload; the checker still refuses any effective base that is
+  not the selected tag (KI-211).
+- tests(cmru): the upload-coordinate refusal stubs the release transport, so
+  it no longer needs api.github.com to reach its assertion (KI-210).
+- tests(cmru): the all-30 survivor probe killed 28 mutations; two text-mode
+  flips are equivalent for successful commands with decodable output. The
+  undecodable-output exception case remains unproven (KI-223). Two behaviour
+  suites cover the 28 killed mutations among the first 30
+  `transaction.py` R2 survivors over the durable scope sidecars and the Git/ref
+  guards: an
+  unchecked `_git` read returns instead of raising, a failing Git call's
+  diagnostic prefers stderr and falls back to stdout, the frozen workspace
+  record, legacy-progress refusals quoting Git's own error, the release lock
+  creating its scope directory, a failed `origin/main` fetch staying a
+  `CalledProcessError`, captured diagnostics for the build-source ancestor and
+  traced local-ref probe, legacy adoption refusing a relocated Git top, and
+  absence-proof invalidation. Tests only; no product change (bf1).
+- feat(cmru): make the standalone R2 campaign unbudgeted but stall-bounded,
+  resumable by shard, and mergeable only from three complete matching evidence
+  files; remote runs collect `.assay` with `--collect-store` (KI-213, open in
+  part).
+- fix(cmru): remove R2 and mutation child elapsed limits, bound only output
+  silence with measured candidate windows and capped RG-320 memory-pressure
+  credit, and bind shard/merge/resume to schema-8 evidence (KI-213).
+- fix(cmru): keep the candidate silence window a 120-second margin above the
+  suite's longest declared silent timeout and the control's measured gap
+  (floor 420 seconds; a wider control gap is INCONCLUSIVE), and let a resumed
+  shard merge kills judged under an earlier window (KI-213).
+- tests(cmru): cover the surviving zero-timeout, live-output flush, optional
+  Docker preflight, and captured Git-probe behaviors with reader-visible
+  assertions; the output stream's empty-string/None swap is equivalent.
+- tests(cmru): cover the control-gap-too-wide campaign result as INCONCLUSIVE
+  with exit 2, a complete progress event, and no evidence creation or resume
+  file replacement.
+- tests(cmru): cover the first-20 error diagnostic cap and watchdog process-tree
+  header flush, and keep separate caller-visible tests for both line-587
+  capture/text candidates found across R2 shards.
+- test(cmru): align captured-probe timeout polling with the process-group
+  signalling and leader-reaping contract; clarify that contract in the SPEC
+  (KI-220).
+- docs: correct the 2026-11-26 CMRU/CIU review claims. KI-215 is closed by
+  design with prose left to review and `assay.toml` lane facts structurally
+  pinned; KI-213 records the silent command-lane log, the temporary evidence
+  location and separate Run-Gate owner; CIU-231(b) distinguishes cwd root
+  discovery from CIU-228's `--dir`/`--root-folder` join.
 <!-- cmru: pending release notes end -->
 
 <!-- cmru: release history -->
+
+## [7.5.0] - 2026-11-24
+<!-- cmru: generated -->
+<!-- cmru: source-end=0f9489ac59be125cda591abf812b3a48ce5c2e30 -->
+
+### Added
+- feat(cmru): adopt cli-extended procio runner (6effddf03)
+- feat(cmru): add shared run_process wrapper (592ba6cec)
+- feat(cmru): release preflight also checks the DinD sidecar image (KI-182) (a26b6ffd7)
+
+### Fixed
+- fix(cmru): KI-141 6+7 review r1 fix-forward (96b22c5f2)
+- fix(cmru): KI-141 part 6: the R2 follow-up lane is always assay-first-release-r2 (986dc48cb)
+- fix(cmru): P-core-06 r0-r1 fix-forward 2: move the two remaining test pins of the tester-unified fetch floor to 0.8.0 (7f2244a9b)
+- fix(cmru): P-core-06 r1 fix-forward: restore the Dockerfile floor equality test, tester-unified fetch floor 0.8.0, adoption notes (9cf84316d)
+- fix(cmru): place procio test fakes on real Git boundaries (57bc20408)
+- fix(cmru): complete procio adoption repair (30cd79c0c)
+- fix(cmru): process each multiline severity boundary (54b9d3b75)
+- fix(cmru): DinD sidecar preflight runs per project in the release scope (KI-182) (649f19234)
+
+### Changed
+- refactor(cmru): KI-141 part 7: retire assay-first-release, cmru-first-release and the first-release gate branch (84ee76933)
+- cmru: KI-203/204 round-2 fix-forward (commit_generated byte-identical, the folded-notes resolution rule, references) (b85d22260)
+- cmru: KI-203/204 review fixes (the real changelog layout and folded-notes conflict, commit_generated as the protected set, builder defaults, orchestration env) (9632a2239)
+- cmru: file KI-203 (promotion refuses a clean merge when main touched the project) and KI-204 (tester-unified build-image.sh hand-run assumptions) (c25e06814)
+- cmru: file KI-202 (every release takes the repo-wide GitHub Latest; installer reads one page) and KI-201 review notes (7f1d8118b)
+- Defer estate-test-policy wheel installation (779e6730a)
+- Pin tester-unified wheels and install bootctl (c0b52e4cd)
+- cmru: P-core-13 design note records the round-2 fix-forward items F1-F8 (925f1bdb4)
+- cmru: file KI-201 (wheel-publish glob from the tag prefix; dry run never checks it) (360109576)
+- cmru(KI-141): independent-read fixes: pointer supersedes Constraint/Fix/Close-when, status row, like-for-like P2 numbers, KI-170 measurement pointer (ee993a6f1)
+- cmru(KI-141): record the P2 heavy-last measurement (mean 304 s -> 170 s, kills 182 s -> 69 s) (6a9332c14)
+- cmru(KI-141): pointer to the T3 ledger (KI-199, assay B562); part 6 follow_up_lane = assay-first-release-r2 (546373a81)
+- Repair P6b integrated R0 contracts (7d8418727)
+- Correct stale TLS Edge dependency level (1e0755b3b)
+- Correct KI-187 evidence wording (059ddc133)
+- Close KI-187 with registered gate evidence (cd00bae56)
+- refactor(cmru): route config git probe through run_process (1c4cf1628)
+- refactor(cmru): route release notes subprocess calls through run_process (aa644b595)
+- refactor(cmru): route changelog subprocess calls through run_process (4a40b3cb8)
+- refactor(cmru): route versions subprocess calls through run_process (4c6d64821)
+- refactor(cmru): route version subprocess calls through run_process (41e251b2f)
+- refactor(cmru): route git helpers through run_process (9872901d7)
+- refactor(cmru): route delegated tools through run_process (08bc832e6)
+- refactor(cmru): route doctor probes through run_process (fe5db2edc)
+- cmru: R2 lane comment: current whole-source candidate count (review fix) (60cf7af07)
+- cmru: record the measured fail-fast cost of the first-release R2 lane (KI backlog) (2f94a235d)
+- config(cmru): enable candidate fail-fast on whole-source R2 lane (72450d211)
+
+### Documentation
+- docs(backlog): KI-205 item 10: cmru.toml may only use keys the deployed cmru knows ([runner] table removed) (58d57e7ed)
+- docs(backlog): file KI-205 (P-core-06 review follow-ups: escaped PIDs, SystemExit(143) swallowed, test gaps, stale 0.3.0 prose) (04b4d8a28)
+- docs(cmru): specify procio runner behavior and close KIs (6cbff8e7b)
+- docs(cmru): P-core-13 design r1 fixes (probe row for wheel-build, review N2-N15) (a5c309752)
+- docs(cmru): P-core-13 declared preflight design (KI-190, closes KI-183) (a9d4b3eba)
+- docs(cmru): P7 note review r1 fixes; align D-178/D-179 binds (P-core-06 step 1) (44eceb424)
+- docs(cmru): cut the P7 runner/procio design note to its decisions (P-core-06 step 1) (4eeb473fc)
+- docs(cmru): KI-187 closure date and evidence paragraph; KI-180/KI-199 wording (review round 1) (ec2fd20fe)
+- docs(cmru): file KI-188..KI-200 from the 2026-11-24 design review; close KI-187 (165f7712f)
+- docs(cmru): preserve P7 holder warning format (7f381a2c7)
+- docs(cmru): close P7 design after exact-head review (47e11f872)
+- docs(cmru): close P7 procio implementation plan (36992832c)
+- docs(cmru): design note for adopting cli_extended.procio and the per-step watchdog (KI-178 items 3-4) (892737526)
+- docs(cmru): record P6b run_process slice (368bd0c7c)
+- docs(cmru): record run_process migration follow-up (9cf2a0733)
+- docs(cmru): KI-141 records the whole-source R2 claim shape (operator 2026-11-18) (afdc116bd)
+- docs: propose shared line-stream renderer (8c0dbc4c8)
+- docs(cmru): record KI-184 severity stream fix (c6cd32a82)
+- docs(cmru): DinD preflight is per project in the release scope; KI-182 updated, KI-183 filed; label test (abb2fb07f)
+- docs(cmru): DinD sidecar image preflight row, KI-182, KI-179 third and fourth instances (ee5e7f921)
+
+### Testing
+- test(cmru): cover process_run uncaptured path without optional keywords (acff93877)
+- test(cmru): unmask drain bound and settle captured group (1ea0b8f9c)
+- test(cmru): accept tester-unified's TU-XORR xorriso apt layer before the wheel COPY (08f0709ea)
+- test(cmru): make pipe holder scan deterministic (KI-187) (afd992c6d)
+- test(cmru): assert git probe environment without rendering values (28c9713f3)
+- test(cmru): pin git helper capture mapping (7de6bf937)
+- test(cmru): keep git auth seam patches scoped (2d164b2bd)
+- test(cmru): pin run_process subprocess kwargs (fa3ec0130)
+- test(cmru): cover plain lines before severity prefixes (d7350d7cd)
+- test(cmru): cover multiline severity writes (e031c9fa5)
+- test(cmru): run heavy R2 files last (019d5c0a6)
+- test(cmru): one conftest neutral for the per-project DinD preflight; marker real_dind_release_preflight for its own tests (8dd34c0c6)
+- test(cmru): stub the per-project DinD preflight in the three remaining scripted-git launcher test files (5d7eb6ff8)
+- test(cmru): pin the DinD preflight's fetched-origin revision and moved config path; stub it in the behind-main launcher tests (67aaf2ca7)
+
+<!-- cmru: pending release notes begin -->
+- feat(cmru): adopt `cli-extended>=0.8.0` procio for bounded step-output draining, whole-group no-progress watchdogs, replacement streamed decoding and group-reaping captured probes; add optional `[runner]`/step timeout controls and preserve cleanup's D-178 contract (KI-178 items 3-4, KI-180, KI-186 as re-scoped, KI-188, KI-189 routing part). Adoption / Migration Notes: a step that prints nothing for 1800 s now fails (exit 1, naming the winning `steps.<name>.no_progress_timeout_seconds` or default source) where it used to run forever; set the key higher for a step that is legitimately quiet. Captured Git calls (`ls-remote`, `fetch`, the tag-delete `push`) now run in their own session without a controlling terminal, so an SSH passphrase or first-contact host-key prompt fails instead of asking (authenticate the agent or accept the host key beforehand). Malformed output bytes from a step become U+FFFD instead of failing a zero-exit step (D-179). SIGTERM or SIGHUP delivered to cmru during a captured call now ends cmru like a step (it becomes `SystemExit`); code that wraps cmru and catches `SystemExit` as a refusal should not swallow it. The cmru floor for cli-extended is now `>=0.8.0` (the first release with `procio`); the tester-unified image's fetch floor follows it.
+- refactor(cmru): route four process seams through `run_process` (internal change; no action needed).
+- refactor(cmru): route 19 version, changelog, release-note, and Git-scope process calls through `run_process` (P6b; internal change; no action needed).
+- feat(cmru): the release preflight also verifies the DinD sidecar image (KI-182): for every project in the release scope whose own release config has a `[steps.*]` command with `--enable-docker` in its argv (cmru or not), `cmru release` and `cmru release --dry-run` add a `DinD sidecar image` row for `CMRU_TESTER_DIND_IMAGE` (label suffixed ` (<project>)` when the scope has several projects or the project is not cmru), with the cgroup probe's `--pull=never` contract (never pulled; Docker unavailable is `SKIPPED` on a dry-run and a failure on a release). The wheel-builder and probe rows stay cmru-release-only (KI-183). Adoption / Migration Notes: a release of a project whose gate uses `--enable-docker` now refuses at the dry-run when its DinD image is absent; `docker pull <digest>` first. A project with no `--enable-docker` step sees no new row and no docker call.
+- fix(cmru): process every severity boundary in a multi-line `SeverityStream.write` call (KI-184).
+- refactor(cmru): the R2 follow-up lane recorded in the release marker and snapshot is always `assay-first-release-r2`, and the first-release `assay-first-release`/`cmru-first-release` lanes, the `FIRST-RELEASE-R2` tracking id and the `_plan_gate` first-release branch are retired; a release with no stable tag now runs the ordinary `assay` gate (KI-141 parts 6-7; internal change, no action needed).
+
+### Changed
+- cmru R2 (`cmru-first-release-r2`): `candidate_fail_fast = true` removes per-candidate coverage and stops at the first failing test; measured 2026-11-18 on v1001 (21 candidates, two workers): mean 304 s per candidate against ~570 s without it (assay P1 of the R2 time-reduction program).
+- cmru R2 (`cmru-first-release-r2`): the eight slowest install/e2e/image-integration test files now run last in both baseline and candidate collection, so a fail-fast kill reaches the fast unit files first without changing suite membership (assay P2 of the R2 time-reduction program; post-ordering cost not yet measured).
+<!-- cmru: pending release notes end -->
 
 ## [7.4.0] - 2026-11-18
 <!-- cmru: generated -->

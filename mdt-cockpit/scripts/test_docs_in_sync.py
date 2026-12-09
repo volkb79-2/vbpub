@@ -29,6 +29,7 @@ LIVE_DOCS = (
     "USAGE.md",
     "DEVCONTAINER-LIFECYCLE.md",
     "docs/HOME-PERSISTENCE.md",
+    "docs/AI-HARNESSES.md",
     "templates/README.md",
     "customization/README.md",
 )
@@ -82,7 +83,9 @@ def test_the_shipped_template_declares_no_path_and_the_docs_say_so() -> None:
 
 
 def test_every_closed_vocabulary_value_a_consumer_types_is_documented() -> None:
-    corpus = "\n".join(_read(path) for path in TRIAD)
+    # A harness route's vocabulary (launcher, settings keys, base URLs) belongs to the
+    # harness guide, which is a live user-facing document; the other three still count.
+    corpus = "\n".join(_read(path) for path in TRIAD + ("docs/AI-HARNESSES.md",))
     typed = [
         *local_dev.wheel_names(ROOT / "pip" / "wheels.list"),
         *local_dev.PWMCP_NAMES,
@@ -100,6 +103,15 @@ def test_every_closed_vocabulary_value_a_consumer_types_is_documented() -> None:
         "aider-main-pin.toml", "cmru versions resolve", "docker login docker.io", "until an aider release supports Python 3.14",
         "AIDER_COMMIT", "COPILOT_VERSION",
         "ZSH_DISABLE_COMPFIX", "ZSH_CACHE_DIR",
+        "deepseek-v4.1-flash-eco", "OPENDESIGN_API_KEY_GITHUB2", "OPENDESIGN_API_KEY_VOLKER",
+        "opendesign_github2", "opendesign_volker", "model_reasoning_effort", "#high",
+        "--thinking high", "opencode-od", "pi-od", "max", "low", "high",
+        "claude-od", "CLAUDE_OD_ACCOUNT", "CLAUDE_OD_SETTINGS", "CLAUDE_OD_PYTHON",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL", "autoCompactWindow",
+        "https://amr-link.open-design.ai", "https://amr-link.open-design.ai/v1",
+        "deepseek-v4-pro", "deepseek-v4-flash", "--effort high", "--effort max",
         "/etc/xdg/nvim", "/etc/htoprc", "/etc/mc/mc.ini", "/etc/nanorc", "/etc/zsh/zshrc", "/etc/bash.bashrc",
     ]
     missing = [value for value in typed if value not in corpus]
@@ -124,7 +136,6 @@ RETIRED_EVERYWHERE = (
     "migrate_persistent_home",
     ".mdt-home-migration",
     "mdt--mounted-folders/home",
-    "~/.config/modern-debian-tools-python-debug/ai.env",
 )
 RETIRED_OUTSIDE_THE_EXPLAINERS = ("home-vscode", "~/mdt-manifest.md", "~/.oh-my-zsh-custom", "home-defaults")
 EXPLAINERS = ("docs/DESIGN-GUIDE.md", "docs/HOME-PERSISTENCE.md")

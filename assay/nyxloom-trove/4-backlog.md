@@ -203,7 +203,89 @@ items:
   - {id: B551, title: "The full `self-qualification` lane needs a same-commit `tester-unified` receipt in the SAME worktree, which a per-lane throwaway remote checkout can never have, so the lane refuses in 11 s with an opaque `container exit 2`", type: bugfix, component: "gate", context_estimate: "small"}
   - {id: B552, title: "A lane that DELEGATES its comparison base (`judge.base_source = \"request\"`) accepts the requested base and then discards it whenever HEAD is a merge commit, planning zero candidates and recording `base_resolution: \"first-parent\"` as if the request had been honoured", type: bugfix, component: "evaluate", context_estimate: "small"}
   - {id: B553, title: "An inner `die` refusal from the B105 driver scripts does not reach the lane log, so a precondition refusal is reported as `ASSAY_GATE_INCONCLUSIVE=... (container exit 2)`; the mechanism that loses the line is unverified", type: bugfix, component: "evidence", context_estimate: "small"}
-  - {id: B554, title: "A verdict carrying a real leaked-descendant `cmdline` is already invalid against the shipped v19 schema: B233 added the field to the producer and to CONSUMERS.md but never to `src/assay/schemas/verdict.schema.json` (descendant items are `additionalProperties: false` with only pid/ppid/comm). BLOCKED-ON-V20 with B234: fixing it changes a released schema's bytes, which needs an operator D2 exception (`_VERDICT_SCHEMA_SHA256`) that a peer review cannot grant", type: bugfix, component: evidence, context_estimate: small}
+  - {id: B554, title: "A verdict carrying a real leaked-descendant `cmdline` is already invalid against the shipped v19 schema: B233 added the field to the producer and to CONSUMERS.md but never to `src/assay/schemas/verdict.schema.json` (descendant items are `additionalProperties: false` with only pid/ppid/comm). BLOCKED-ON-V21 with B234: v20 shipped without it, fixing it changes a released schema's bytes, which needs an operator D2 exception (`_VERDICT_SCHEMA_SHA256`) that a peer review cannot grant", type: bugfix, component: evidence, context_estimate: small}
+  - {id: B555, title: "A file-kind ingested mutation lane whose command writes no report and exits 0 yields a payload-free R2 claim that `assay verify` rejects", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B556, title: "A non-git `OSError` during snapshot preparation or cleanup is reported as `ERROR/GIT_FAILED` without the failing call or path", type: bugfix, component: evidence, context_estimate: small}
+  - {id: B557, title: "assay carries its own per-version R2 waiver window in two places that disagree", type: bugfix, component: gate, context_estimate: small}
+  - {id: B558, title: "A request-base lane diffs the whole repository, refused above 64 MiB (FIXED 900609e3f)", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B559, title: "A mutation run with even one timeout reports no survivor verdict: timeouts outrank survivors", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B560, title: "The per-mutant timeout floor does not follow the measured baseline: hang mutants cost 120 s each", type: feature, component: mutation, context_estimate: small}
+  - {id: B561, title: "Mutation carry-over for sub-file changes: the identity is file-granular and a carried KILL can be stale", type: feature, component: mutation, context_estimate: medium}
+  - {id: B562, title: "B561 economics unmeasured; backfill and store of record unscheduled", type: feature, component: mutation, context_estimate: medium}
+  - {id: B563, title: "WP2 before merge: explicit provenance, advisory locus", type: feature, component: mutation, context_estimate: medium}
+  - {id: B564, title: "WP4 = one isolated-run primitive", type: feature, component: mutation, context_estimate: medium}
+  - {id: B565, title: "Five store-combination mechanisms", type: feature, component: mutation, context_estimate: medium}
+  - {id: B566, title: "The mutation state store has no module boundary", type: feature, component: mutation, context_estimate: medium}
+  - {id: B567, title: "Verdict v21 is the single verdict cut", type: feature, component: evidence, context_estimate: medium}
+  - {id: B568, title: "Per-project heavy-test lists", type: feature, component: mutation, context_estimate: small}
+  - {id: B569, title: "Hand-maintained lane target lists", type: feature, component: gate, context_estimate: medium}
+  - {id: B570, title: "AD2-4 provisioning ladder (B230-B232) archived unmerged", type: feature, component: gate, context_estimate: small}
+  - {id: B571, title: "Judge temp directories leak into the run-gate scratch", type: bugfix, component: runner, context_estimate: small}
+  - {id: B572, title: "Source-backed judges record no judge provenance", type: feature, component: evidence, context_estimate: small}
+  - {id: B573, title: "tooling-tests misses new tests/core files", type: bugfix, component: gate, context_estimate: small}
+  - {id: B574, title: "Carry-forward aborts on a stored hint match", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B575, title: "Carry-forward review notes (WP3a, out of contract)", type: feature, component: mutation, context_estimate: small}
+  - {id: B576, title: "mutation_store contract-test gaps (P-assay-11 review)", type: bugfix, component: gate, context_estimate: small}
+  - {id: B577, title: "A resume that rejects every record does not say why", type: feature, component: mutation, context_estimate: small}
+  - {id: B578, title: "A kill with rc!=0 and no failing test named is still counted as killed", type: bugfix, component: mutation, context_estimate: medium}
+  - {id: B579, title: "release-gate.sh needs a host, a hosts file and an output dir that nothing supplies", type: bugfix, component: gate, context_estimate: small}
+  - {id: B580, title: "A seeded run's verdict does not say how much it resumed", type: feature, component: evidence, context_estimate: medium}
+  - {id: B581, title: "release-gate.sh reads newline-packed controller values and loses fields when a value contains a newline; an explicit CONTROLLER_HOSTS_FILE at its default spelling that is missing falls through to the module default", type: bugfix, component: gate, context_estimate: small}
+  - {id: B582, title: "DECIDED for v21: a load-independent timeout counts as detected", type: feature, component: mutation, context_estimate: medium}
+  - {id: B583, title: "A missing per-candidate budget leaves the native-R2 retry guard without a threshold", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B584, title: "Synchronize the normative liveness SPEC with P4", type: bugfix, component: mutation, context_estimate: medium}
+  - {id: B585, title: "Candidate code can forge P4 liveness progress", type: bugfix, component: mutation, context_estimate: medium}
+  - {id: B586, title: "On-demand stack evidence for a suspected endless loop", type: feature, component: evidence, context_estimate: medium}
+  - {id: B590, title: "release-gate.sh can signal a reaped pid when TERM or INT arrives after the remote child's wait (also in 12.3.0)", type: bugfix, component: gate, context_estimate: small}
+  - {id: B591, title: "P-assay-14b final-review follow-ups: a test read race, a wrong CONSUMERS reason, a wrong CHANGES claim about 12.3.0, trap loose ends", type: bugfix, component: gate, context_estimate: small}
+  - {id: B592, title: "release-gate.sh can signal a reaped heartbeat pid during heartbeat shutdown", type: bugfix, component: gate, context_estimate: small}
+  - {id: B593, title: "R3 canary control failures omit the first failing test and bounded output tail", type: bugfix, component: canary, context_estimate: small}
+  - {id: B612, title: "P5: R3 canary liveness or explicit unwatched disclosure", type: feature, component: canary, context_estimate: small}
+  - {id: B613, title: "P5 note: a reclassified non-PASS canary control can have no reason code, so the diagnostic record needs the termination classification", type: bugfix, component: canary, context_estimate: small}
+  - {id: B594, title: "per-attempt canary expiry is reported as a lane-wide deadline expiry", type: bugfix, component: canary, context_estimate: small}
+  - {id: B595, title: "native R2 tail retries can start with any positive lane time when the candidate budget is disabled", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B596, title: "release gate should simulate the cmru CHANGES fold as a pre-flight", type: bugfix, component: gate, context_estimate: medium}
+  - {id: B597, title: "An armed no-progress wall stop ends the sweep and can repeat on resume", type: bugfix, component: mutation, context_estimate: medium}
+  - {id: B598, title: "P-assay-4f final-review follow-ups M1, M3 and L4-L7", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B599, title: "B105 RAM admission counts reclaimable file cache as used", type: bugfix, component: gate, context_estimate: small}
+  - {id: B604, title: "B596 changelog pre-flight does not model CMRU's real release history and version derivation", type: bugfix, component: gate, context_estimate: small}
+  - {id: B605, title: "B596 linked-worktree control does not guard a linked checkout", type: bugfix, component: gate, context_estimate: small}
+  - {id: B606, title: "Carried-survivor rejudge reminder omits the actual lane and explicit state directory", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B607, title: "B594/B606 review follow-ups: re-run command omits selection options; campaign_bounded_deadline drops expiry scope", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B611, title: "The campaign-nearer deadline test passes without the scope fix", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B610, title: "Assay merges that touch src/assay must pass self-qualification-provisional before merge", type: bugfix, component: gate, context_estimate: small}
+  - {id: B615, title: "SPEC reference validation treats linked-reference destinations as part of the token", type: bugfix, component: docs, context_estimate: small}
+  - {id: B616, title: "PUR-030 has no code citation and is exempted by the SPEC id test", type: bugfix, component: docs, context_estimate: small}
+  - {id: B617, title: "Same-judge mutation verdicts survive changed linked content and B013 infrastructure values", type: bugfix, component: mutation, context_estimate: medium}
+  - {id: B618, title: "Isolated-run state schema 1 cannot distinguish record generations through the shared shard-summary version", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B619, title: "Linked-directory digest scan can bind a state that never existed", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B620, title: "No test runs the infrastructure digest helper and judge_sha256 together for the effective-environment refusal", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B621, title: "The real-pytest test for first_failing_test has no child timeout and inherits PYTEST_* settings", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B622, title: "No test for a relayed xdist setup failure in a stream without a test record", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B623, title: "No test pins the provenance match order against the provenance match vocabulary", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B624, title: "No test takes a stored hint kill through the real validation to a hint", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B625, title: "The B620 test stays green when judge_sha256 is given no infrastructure digests", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B626, title: "No test or statement pins that a linked SPEC reference's destination is ignored", type: bugfix, component: docs, context_estimate: small}
+  - {id: B627, title: "The paired-control comment in the campaign-deadline test sits above the wrong block", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B628, title: "The real-path B624 test rewrites the stored record in a shape the store writer does not produce", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B629, title: "No test pins the strength order of the first three provenance matches", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B630, title: "The real-pytest child of the B578 test still sees ambient pytest channels", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B631, title: "The gate/tests lane coverage check misses `*_test.py` files", type: bugfix, component: gate, context_estimate: small}
+  - {id: B632, title: "The lane coverage check counts any gate/tests token in the script as run", type: bugfix, component: gate, context_estimate: small}
+  - {id: B633, title: "Not-yet-evaluated lane exclusions need no tracking", type: bugfix, component: gate, context_estimate: small}
+  - {id: B634, title: "A failed removal of the probe capture file is reported as an ownership failure", type: bugfix, component: gate, context_estimate: small}
+  - {id: B635, title: "A persistently undeletable probe capture file leaves a second temporary file", type: bugfix, component: gate, context_estimate: small}
+  - {id: B636, title: "The mutation_store import walk over-reports and misses two import forms", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B637, title: "The lane cut-off message promises a retry on resume that a cut-off tail retry does not get", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B638, title: "Decide whether an armed lane cut-off should leave a budget_exceeded record for resume", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B639, title: "Evaluate the 15 gate/tests files excluded from tooling-tests", type: bugfix, component: gate, context_estimate: medium}
+  - {id: B640, title: "A self-qualification container teardown helper fails when a process exits while it is read", type: bugfix, component: gate, context_estimate: small}
+  - {id: B641, title: "The lane coverage check cannot prove which files pytest collects", type: bugfix, component: gate, context_estimate: small}
+  - {id: B642, title: "Rust adapter design documents still state the 120 s timeout floor", type: bugfix, component: docs, context_estimate: small}
+  - {id: B643, title: "No direct test shows the cancellation trap signals a live heartbeat or covers its post-wait window", type: bugfix, component: gate, context_estimate: small}
+  - {id: B644, title: "Two B630 changes and the B636 package keyword have no oracle", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B645, title: "SPEC line citations into mutation.py point at unrelated lines", type: bugfix, component: mutation, context_estimate: small}
+  - {id: B648, title: "load-dependent assertion in tests/core/test_observer_lane.py", type: bugfix, component: tests, context_estimate: small}
 ---
 
 # assay — backlog
@@ -7384,7 +7466,7 @@ skips are the pre-existing `requires the tester-unified image's own
 
 ## B064 — progress and resume beyond R2: what R0/R1 could observably report, and why R3's canary is the one tier where both are actually feasible
 
-**Status: DEFERRED for the R3 half (operator triage 2026-09-23; coupled to B007) — PARTIAL (filed 2026-09-02, `f254b702`; R0/R1 half shipped v5.2.0, 2026-09-08) — R0/R1 phase-boundary progress stream shipped (A-444, `mutation.PROGRESS_EVENTS`); R3 per-attempt progress/resume remains unbuilt, coupled to B007's identity.**
+R3 per-attempt progress shipped under B612; per-target resume remains open.
 
 **Filed 2026-09-02** by the controller, from an operator question during Wave
 D: *do R0/R1 runtimes justify progress/resume, and could the canary (R3) have
@@ -13623,7 +13705,7 @@ raised on) is proven for every bucket.
 
 ## B186 — malformed diagnostic resources make R2 state resume fatal
 
-**Status: OPEN.** In `mutation.py:2428-2484`, malformed diagnostic-only
+**Status: FIXED on branch assay-20261129_175258-b555, merged as q429 `29b916dd8`; registered gates PASS bound to `75bb62e2e7f0`: `rgw-tester-unified-20261129T211024-r1002`, `rgw-changed-tests-20261129T211026-v1001`, `rgw-self-qualification-provisional-20261129T211029-v1001`.** Was: in the record loader (now `mutation_store._load_validated_state_record`), malformed diagnostic-only
 `resources` fields raise `MutationStateError` before judge-identity
 revalidation. Treat these fields as a cache miss so the candidate is re-run.
 
@@ -14391,7 +14473,7 @@ Both branches keep the test able to fail: accepting the repository, an unnamed o
 
 ## B234 — a zombie leaked descendant is indistinguishable from a live process with an unreadable cmdline in the `leaked-process-tree` diagnostic
 
-**Status: BLOCKED-ON-V20 (2026-11-16, pi-assay-burn review round 1).** The diagnostic defect is real and unchanged. The fix cannot land in v19: the field has to reach the WIRED record (`process_tree_evidence.descendants`) to be usable, and every such key is part of the released v19 verdict schema, whose bytes operator decision D2 freezes. Implemented, reverted, and re-scoped below.
+**Status: BLOCKED-ON-V21 (2026-11-16, pi-assay-burn review round 1; v20 shipped without it).** The diagnostic defect is real and unchanged. The fix cannot land in v19: the field has to reach the WIRED record (`process_tree_evidence.descendants`) to be usable, and every such key is part of the released v19 verdict schema, whose bytes operator decision D2 freezes. Implemented, reverted, and re-scoped below.
 
 **Why it matters.** A zombie prints `pid=N ppid=M comm=C` with no argv, the same as a live process whose `/proc/<pid>/cmdline` could not be read. The fix action differs (a zombie needs its parent to reap it; a live process needs a kill), so the current diagnostic sends the reader to the wrong remedy in exactly the case the field exists for.
 
@@ -14400,7 +14482,7 @@ Both branches keep the test able to fail: accepting the repository, an unnamed o
 **Two ways forward for the operator, and the consequences of each.**
 
 1. **A D2-style exception for v19** (the v16 precedent). It requires an operator decision recorded in `nyxloom-trove/decisions.md`, a `### Schema compatibility` line in CHANGES.md, and acceptance that a 12.2.0-era VERIFIER refuses a newer verdict that carries the key: `verify.py` checks the descendant key set exactly, and `ProcessTreeDescendant.from_dict` -- whose key-set rule cmru's `tools/mutation_campaign.py` consumes -- refuses the same document, so a consumer that pinned an older verifier cannot read a newer verdict's leaked-descendant detail. Ship-with-the-writer is then a documented release rule, not an assumption. Under this route B554 (declaring `cmdline`) must be decided with it, because shipping `state` while `cmdline` stays refused would keep invalidating every verdict that carries a real leaked argv.
-2. **Land it in v20 with B532** (the cheap, honest route, and the one assumed here). v20 already has to exist for `judgment.r2.carry_over`/`unselected_total` (B532), so both v19 holes are paid for once: `cmdline` and `state` join the descendant object together, with the cross-key rule (a `state` letter requires a complete `pid`/`ppid`/`comm` identity) stated in the schema's `allOf`, in the verifier, and in CONSUMERS' v19-to-v20 migration note. Nothing about this field requires its own version cut.
+2. **Land it in the v21 cut** (the assumed route; the earlier plan was v20 with B532, and v20 shipped without it). The cut changes the descendant object once for both keys: `cmdline` and `state` join the descendant object together, with the cross-key rule (a `state` letter requires a complete `pid`/`ppid`/`comm` identity) stated in the schema's `allOf`, in the verifier, and in CONSUMERS' v20-to-v21 migration note. Nothing about this field requires its own version cut.
 
 **Wanted (unchanged, for whoever pays for v20).** An optional `state` -- the `/proc/<pid>/stat` field-3 letter, already parsed in `_process_identity` -- on the descendant wire record, published only from the closed kernel set (`R S D T t Z X x I K W P`; an unexpected letter is absent, never free text), rendered as ` state=Z` between `comm` and `argv` in `ProcessTreeDescendant.describe()`, and accepted by `verify.py` only from that set and only alongside a complete identity. Tests: both producers (`process_tree._process_identity` and `_window_host._process_group_members`), the closed-set refusal, the wire round-trip, and the zombie-vs-live distinguishability case.
 
@@ -14759,7 +14841,7 @@ rather than in its own registered lane until that image ships `pip`.
 
 ## B525 — R2 lane explicit test-file selections silently omit newly added tests that cover the mutated target
 
-**Status:** OPEN (filed 2026-11-11); severity: high (false survivor classification and multi-hour reruns); reporter: the netcup-api-filter (naf) controller session; no implementation in this documentation-only filing.
+**Status: OPEN, partly fixed 2026-11-30 on branch `assay-20261130_011644-b646` (module `4e82c328c`, runner `b581cc9b3`, verifier `aa0662353`, lane inventories `aee3f8dc7`, record contract `f1840e397`, self-check repairs `87fe0fad1`, series review follow-up `6c6acee48`, `99ebbf761`, `5035e71e7`); registered gate evidence is recorded in the merge commit (filed 2026-11-11); severity: high** (false survivor classification and multi-hour reruns); reporter: the netcup-api-filter (naf) controller session.
 
 **Problem.** An R2 lane may select tests with an explicit file list in `assay.toml` `[lanes.<x>_r2] argv`. A test file added later to kill surviving mutants can pass in the unit lane but remain outside that list, so its mutants are reported as `survived` and the lane ends `FAIL/MUTANTS_SURVIVED`. Lane validation gives no warning that a test importing a mutated target is outside the declared selection. B144 changes per-candidate test order while preserving full suite membership; this item is the distinct selection-completeness problem.
 
@@ -14779,9 +14861,64 @@ rather than in its own registered lane until that image ships `pip`.
 
 **Close when.** Explicit-list and glob R2 lanes have focused warning/refusal oracles, the test-root rule has no hidden default, and the user documentation passes with the implementation on a clean final commit.
 
+**Decision (2026-11-30).** WARN by default, never refuse (main controller
+ruling); refusal only behind the opt-in lane key
+`judge.mutation.strict_test_selection = true`. The check applies to a native
+Python R2 lane whose effective argv invokes pytest and holds at least one
+positional test FILE selector (`path.py` or `path.py::node`); directory-only
+selections, `-k`/`-m` filters, shell or script wrappers, other languages and
+ingested R2 are unchanged, and there is no new lane key or switch that turns
+the check off. Test files are every `test_*.py` or `*_test.py` under the lane's
+project directory in the judged commit (no assumed `tests/` directory,
+dot-directories skipped, and a file the run's own command created cannot
+count). A test file "imports a mutated target" by static AST only: `import m`,
+`from m import x`, `from p import m` and a literal-string
+`importlib.import_module("m")`/`__import__("m")`. An unselected, un-ignored
+test file that cannot be read or parsed is reported too, named as such. A
+deliberate omission is declared per file with `--ignore=<path>` or the two
+tokens `--ignore <path>`, resolved the way pytest resolves it from the command's
+working directory; a directory ignore, `--ignore-glob` and `--deselect` do NOT
+count. The warning (count, each `test file -> target`, the remedy) goes to the
+diagnostics stream before the first mutant runs, and the same text is appended
+to a non-`PASS` R2 claim's `detail` after any detail it already had, under the
+existing 2048-byte bound; the run's outcomes and exit codes are unchanged.
+`strict_test_selection` turns that omission into `ERROR`/`BAD_LANE_CONFIG` with
+the same text before discovery, and the loader refuses the key where the check
+cannot run (not `judge.language = "python"`, argv that does not invoke pytest,
+a pytest option assay cannot read, ingested R2); an appended argument that makes
+the options unreadable refuses a strict lane at run time, and without the key
+such an argv is not checked. No verdict schema change, no new reason code, no new claim or
+judgment field. Implementation: `src/assay/selection_check.py` plus the
+runner's PASS-arm check; tests `tests/core/test_b525_selection_check.py`; docs
+in `docs/CONSUMERS.md` ("An explicit test-file list that omits tests of the
+mutated code (B525)"), README and DESIGN-GUIDE.
+
+**Still open.** (a) A PASSING verdict cannot carry the warning: the detail
+split is schema and verifier, and carrying it there would be a verdict model
+change (a non-`PASS`-only `detail`, or a separate advisory field). (b) A
+GLOB-DECLARED selection: argv is not glob-expanded, so nothing is built for an
+`--ignore-glob`-style list; it would need a new selection contract. (c)
+Indirect (transitive) and relative imports are documented limits, not
+findings. (d) The self-qualification lanes themselves declare directories, so
+this item's new check is inert on them. (e) A pytest option outside the shared
+option tables, or a test file named by an absolute path, is not understood (the
+first skips the check unless the lane is strict, the second reports the file).
+(f) An R2 error raised as a whole-lane refusal after the check (invalid rejudge
+id or candidate selection, invalid campaign plan, R2 command-proof failure,
+manifest write failure or R2 baseline timeout -- the re-raise tuple in
+`_run_prepared_lane`, `src/assay/runner.py`) does not carry the warning in its
+detail. (g) filed as B649.
+
+**Series review follow-up (2026-11-30).** A directory selector no longer counts
+a file that `--ignore`, `--ignore-glob` or a whole-file `--deselect` keeps out
+of it; the import name from a target's outermost package is matched; test files
+are parsed from bytes and a parse failure is reported instead of ending the
+run; dot-directories above the project directory no longer hide its tests.
+Remaining points are in B651.
+
 ## B526 — over-cap mutation runs report `candidate_total` as `max_mutants + 1` instead of the real selected inventory
 
-**Status:** OPEN (filed 2026-11-11); priority major (campaign planning and capacity decisions are made from an understated candidate count); no implementation in this documentation-only filing.
+**Status:** FIXED 2026-11-30 in `4aaa19d6e`; registered gate evidence is recorded in the merge commit (filed 2026-11-11); priority major (campaign planning and capacity decisions are made from an understated candidate count); no implementation in this documentation-only filing.
 
 **Problem.** Bounded mutation discovery stops after retaining `max_mutants + 1` candidate descriptors and writes that sentinel count as the progress `candidate_total`. When a lane has 1165 candidates but `max_mutants = 1000`, the over-cap run reports 1001 rather than 1165. A consumer therefore cannot tell whether the cap missed by one candidate or by hundreds, and cannot use the progress/end event to choose a correct cap or estimate campaign time. The exact `max_mutants + 1` sentinel is a deliberate pre-submission refusal, but that verdict requirement has accidentally become the reported inventory fact.
 
@@ -14796,6 +14933,8 @@ rather than in its own registered lane until that image ships `pip`.
 **Priority.** Major. Existing campaign records and operator capacity estimates can understate work by orders of magnitude when the cap is far below the selected inventory.
 
 **Close when.** Over-cap progress reports the real discovered candidate total while descriptor memory and verdict sentinel bounds remain intact, both 1001 and 1165 fixture shapes pass on a clean final commit, and the documentation states which field is the refusal sentinel and which is the measured inventory.
+
+**Done.** The over-cap `end` record carries the measured inventory from `count_mutation_inventory` (`src/assay/mutation.py`) and `candidate_total_exact`; tests in `tests/core/test_b526_over_cap_inventory.py` cover the 1001 and 1165 shapes. `docs/CONSUMERS.md` names the sentinel and the inventory. (Series O review H1/M1) `run_mutation` no longer materializes its context sources -- `runner._mutation_context_sources` returns a re-iterable `_ReplayableContextSources` and each pass streams it, so the B153 retention does not return -- and the over-cap count is bounded to a tenth of the remaining lane time (at most 60 s), checked between files, while a one-shot context stream is not counted at all.
 
 ## B527 — a changed judge identity reuses the same candidate-id state filename and overwrites the prior generation's records
 
@@ -14868,11 +15007,13 @@ rather than in its own registered lane until that image ships `pip`.
 
 Related: a `--only-candidates`/`--exclude-candidates` remainder is reported like a campaign-deadline remainder (not-started `budget_exceeded`), so the verdict's reason code reads `BUDGET_EXCEEDED/LANE_TIMEOUT` although nothing timed out; only the claim detail (`PARTIAL: ...`) and the `unselected_total` telemetry name the selection. The reason is re-derived from the buckets by `assay verify`, so it cannot change without a schema version (observed on v1001, 2026-11-11, one selected candidate of 1459).
 
+Seen again 2026-11-27 (reported by the debian-rollback work): a fully judged selected set reads `BUDGET_EXCEEDED` with the unselected candidates counted as `budget_exceeded_unstarted`. `rgw-r2-20261127T074327-r1002`: 45 selected (44 killed, 1 survived), 124 unstarted. `rgw-r2-20261127T081311-v1001`: 1 selected (killed), 168 unstarted, 161 s elapsed. Wanted: the verdict judges the selected set only; unselected candidates are not reported as `budget_exceeded` and do not set the verdict.
+
 **Proposed solution.** At the next verdict schema version after v19 (v19 landed with B251 / `assay-ptleak-20261110`; this item targets v20), add `judgment.r2.carry_over` (`imported_total`, per-source judge counts, reasons) and `judgment.r2.unselected_total` with a `SELECTION_PARTIAL` reason, and have verify re-derive both from the payload.
 
 **Close when.** A carry-over verdict states its imported count, a partial selection names itself in its reason code, and verify refuses a document whose counts disagree.
 
-**v20 also carries the two leaked-descendant keys (B234/B554).** B234's `state` letter and B554's `cmdline` are both blocked on this same version cut: neither may change v19's released schema bytes without an operator D2 exception (`_VERDICT_SCHEMA_SHA256`), and v20 is where they cost nothing extra. Decide them WITH this item so the descendant object is extended once, and state the cross-key rule (a `state` letter requires a complete `pid`/`ppid`/`comm` identity) in the schema's `allOf`, in `verify.py`, and in the v19-to-v20 migration note.
+**The two leaked-descendant keys (B234/B554) are held for the v21 cut.** They were planned for v20, which shipped without them. Neither B234's `state` letter nor B554's `cmdline` may change a released version's schema bytes (`_VERDICT_SCHEMA_SHA256`) without an operator D2 exception. Extend the descendant object once, in v21, and state the cross-key rule (a `state` letter requires a complete `pid`/`ppid`/`comm` identity) in the schema's `allOf`, in `verify.py`, and in the v20-to-v21 migration note.
 
 ## B533 — the pre-merge tooling-tests lane missed cross-cutting contract tests; the 12.2.0 release attempt found them red
 
@@ -15796,7 +15937,7 @@ that is the case a passing test would otherwise miss.
 
 ## B554 — a verdict carrying a real leaked-descendant `cmdline` is already invalid against the shipped v19 schema
 
-**Status: BLOCKED-ON-V20 (filed 2026-11-16, pi-assay-burn review round 1); severity: high (the shipped schema refuses the field the shipped writer emits, so a legal verdict from a real run is rejected by the schema `assay` itself packages).** `cmdline` was shipped by B233 (`pwmcp-leak2-20261105`) on the descendant wire record, in the R0 claim detail, in the `command_finished` progress event and in `docs/CONSUMERS.md`, but never in `src/assay/schemas/verdict.schema.json`: the `process_tree_evidence.descendants` items object is `additionalProperties: false` and declares only `pid`, `ppid`, `comm`. Every mutation-candidate verdict that records a leaked descendant with a readable argv is therefore schema-invalid, and no test built one to notice (B233's tests read the record and the rendered line, never the JSON Schema).
+**Status: BLOCKED-ON-V21 (schema v20 shipped without it, first in `assay-v12.3.0`; its bytes are frozen under operator decision D2) (filed 2026-11-16, pi-assay-burn review round 1); severity: high (the shipped schema refuses the field the shipped writer emits, so a legal verdict from a real run is rejected by the schema `assay` itself packages).** `cmdline` was shipped by B233 (`pwmcp-leak2-20261105`) on the descendant wire record, in the R0 claim detail, in the `command_finished` progress event and in `docs/CONSUMERS.md`, but never in `src/assay/schemas/verdict.schema.json`: the `process_tree_evidence.descendants` items object is `additionalProperties: false` and declares only `pid`, `ppid`, `comm`. Every mutation-candidate verdict that records a leaked descendant with a readable argv is therefore schema-invalid, and no test built one to notice (B233's tests read the record and the rendered line, never the JSON Schema).
 
 **Reproduction (measured on this branch after the revert, i.e. on v19 exactly as released; `origin/main` `1cbb627ae` carries the same schema bytes).** In `assay/`:
 
@@ -15830,17 +15971,17 @@ The single error is at `descendants[0]`, so the only difference between an accep
 **Two ways forward, the same pair as B234 (decide them together).**
 
 1. **A D2-style exception for v19.** An operator decision in `nyxloom-trove/decisions.md`, a `### Schema compatibility` line in CHANGES.md, and the documented release rule that a v19-era verifier and cmru's `ProcessTreeEvidence.from_dict` reader refuse a newer verdict carrying the key, so a verdict and its verifier must ship together.
-2. **Land it in v20 with B532.** v20 exists for `judgment.r2.carry_over`/`unselected_total` anyway, so `cmdline` and B234's `state` join the descendant object there. This is the assumed route.
+2. **Land it in the v21 cut.** `cmdline` and B234's `state` join the descendant object there. This is the assumed route (the earlier plan was v20 with B532, and v20 shipped without it).
 
-**Close when.** A verdict carrying a real leaked-descendant `cmdline` (built from an actual run or an equivalent fixture) validates against the packaged schema AND passes `verify`, an in-vocabulary `cmdline` bound is enforced on both sides (the producer truncates to 16 arguments of 200 characters plus the `...` marker), the v19-to-v20 migration note states the key, and the frozen digest is re-pinned to the version that actually ships it. **Do not** close it by weakening `test_the_shipped_verdict_schema_is_frozen_for_its_version` or by re-pinning v19's digest to edited bytes.
+**Close when.** A verdict carrying a real leaked-descendant `cmdline` (built from an actual run or an equivalent fixture) validates against the packaged schema AND passes `verify`, an in-vocabulary `cmdline` bound is enforced on both sides (the producer truncates to 16 arguments of 200 characters plus the `...` marker), the v21 migration note states the key, and the frozen digest is re-pinned to the version that actually ships it. **Do not** close it by weakening `test_the_shipped_verdict_schema_is_frozen_for_its_version` or by re-pinning v19's digest to edited bytes.
 
 ## B555 — a file-kind ingested mutation lane whose command writes no report and exits 0 yields a payload-free R2 claim that `assay verify` rejects
 
-**Status: OPEN (filed 2026-11-18, found while implementing B245 U5a); severity: medium (the runner emits a verdict its own verifier refuses, so the lane is a red `verify`, never a silent green).** For a FILE-kind ingested mutation lane (Stryker) whose own command writes no report and exits 0, the runner produces a payload-free R2 claim `NO_MEASUREMENT`/`EMPTY_COVERAGE` beside a PASS R0, and `verify.verify_document` rejects the document ("R2 claim status ... disagrees with the re-derived judgment from mutation buckets"): `EMPTY_COVERAGE` is in neither `_INDEPENDENT_R2_TERMINALS` nor `_POST_BASELINE_R2_TERMINALS` (`_verify_r2_judgment`, `src/assay/verify.py` ~3699-3783). Evidence: `test_a_command_that_writes_no_report_is_no_measurement_not_a_pass` in `tests/core/test_runner_ingested_r2.py` asserts the claim but never round-trips the verdict through `verify_document`. B245 U5a avoids the same defect for the directory kind by failing closed (`ERROR`/`UNREADABLE_ARTIFACT`, which `verify` accepts) until U5c synthesises the zero-mutant case. **Fix options:** (1) accept the shape as an independent R2 terminal in `verify` with a test, or (2) fail closed in the runner for the file kind as well. **Close when.** The file-kind absent-report verdict passes `verify_document`, and the test above round-trips it. The same defect class (a runner terminal that `assay verify` rejects) was also found for the directory kind with `_cargo_workspace_root` (an unusable workspace manifest produced a terminal `verify` refused) and fixed there by resolving the workspace root before the command, as a lane-level `BAD_LANE_CONFIG`.
+**Status: FIXED on branch assay-20261129_175258-b555, merged as q429 `29b916dd8`; registered gates PASS bound to `75bb62e2e7f0`: `rgw-tester-unified-20261129T211024-r1002`, `rgw-changed-tests-20261129T211026-v1001`, `rgw-self-qualification-provisional-20261129T211029-v1001` (filed 2026-11-18, found while implementing B245 U5a); severity: medium (the runner emits a verdict its own verifier refuses, so the lane is a red `verify`, never a silent green).** For a FILE-kind ingested mutation lane (Stryker) whose own command writes no report and exits 0, the runner produces a payload-free R2 claim `NO_MEASUREMENT`/`EMPTY_COVERAGE` beside a PASS R0, and `verify.verify_document` rejects the document ("R2 claim status ... disagrees with the re-derived judgment from mutation buckets"): `EMPTY_COVERAGE` is in neither `_INDEPENDENT_R2_TERMINALS` nor `_POST_BASELINE_R2_TERMINALS` (`_verify_r2_judgment`, `src/assay/verify.py` ~3699-3783). Evidence at filing: the test then named `test_a_command_that_writes_no_report_is_no_measurement_not_a_pass` asserted the claim but never round-tripped the verdict through `verify_document`; it is now `test_a_command_that_writes_no_report_is_an_unreadable_artifact_not_a_pass` in `tests/core/test_runner_ingested_r2.py` and does. The fix covers the ABSENT report only; an empty, `{}` or wrong-format report is B646. B245 U5a avoids the same defect for the directory kind by failing closed (`ERROR`/`UNREADABLE_ARTIFACT`, which `verify` accepts) until U5c synthesises the zero-mutant case. **Fix options:** (1) accept the shape as an independent R2 terminal in `verify` with a test, or (2) fail closed in the runner for the file kind as well. **Close when.** The file-kind absent-report verdict passes `verify_document`, and the test above round-trips it. The same defect class (a runner terminal that `assay verify` rejects) was also found for the directory kind with `_cargo_workspace_root` (an unusable workspace manifest produced a terminal `verify` refused) and fixed there by resolving the workspace root before the command, as a lane-level `BAD_LANE_CONFIG`.
 
 ## B556 — a non-git `OSError` during snapshot preparation or cleanup is reported as `ERROR/GIT_FAILED` without the failing call or path
 
-**Status: OPEN (filed 2026-11-18 from the CIU-215 live probe, vbpub-main-controller); severity: medium (a wrong reason code that misleads diagnosis; no wrong verdict is produced).** Found in the dstdns lane `p128_persister_lineage` run with the pinned `assay-12.0.0.pyz` as uid 1003 in `dstdns/test-runner:local`: `ERROR/GIT_FAILED: snapshot preparation or cleanup failed: [Errno 1] Operation not permitted: 12`, identical under a read-only `.git` mount, a flat read-write mount and CIU-215 rw, while the netcup lane with the same `snapshot_selection = repository` passes. **Defect.** `runner.py` (`except OSError`, the B053/DA-R8 site) turns ANY `OSError` raised inside the whole lane block (snapshot preparation, the lane command, artifact collection, descendant handling, cleanup) into `GIT_FAILED` with `str(exc)`. The `12` is an INTEGER `OSError.filename`, that is a file descriptor of a path-or-fd call (`os.utime`, `os.chmod`, `os.stat` ...), so the operator cannot tell mount, ownership or filesystem causes apart, and the reason code sends them to git and mounts (it misled the original dstdns `:ro` measurement, `dstdns@7a2c7b9c`). **Measured so far (2026-11-18, bounded reproduction in a throwaway `dstdns/test-runner:local` container, uid 1003:994, fresh root-owned 1777 volume):** cowtree `futime` is ELIMINATED (the failing lane forwards neither `COWTREE_MODE` nor `MDT_COW_ROOT`, and `_cow_workspace.open_workspace` returns `None` without cowtree); `prepare_snapshot` itself passes for a synthetic repo and for the real dstdns checkout mounted `:ro`; the whole `assay run p128_persister_lineage` with run-gate's exact flags and environment gets past snapshot preparation and ends `NO_MEASUREMENT/EMPTY_COVERAGE`; the real cause was then NOT yet identified. **ROOT CAUSE (found and reproduced 2026-11-18, second throwaway-container reproduction, uid 1003:994 with a fresh root-owned 1777 volume):** the dstdns lane command `scripts/p128-assay-schema.sh` (the same pattern is in `p129`, `p165` and `p201`) starts a sibling container `docker run -d --name "$CID-runner" ... "$RUNNER_IMAGE" sleep infinity` WITHOUT `--user`, and `docker exec`s pytest in it; the image `dstdns/test-runner:local` has an empty `Config.User`, so pytest runs as ROOT with the assay snapshot (owned by uid 1003, under the run-gate-state volume) mounted read-write and leaves ROOT-OWNED directories with contents inside it (`.pytest_cache/`, `__pycache__/`, `.assay/`). When the lane ends, assay's scratch-root cleanup (`runner.py` `default_scratch_root`, `tempfile.TemporaryDirectory.cleanup` -> `shutil.rmtree`) cannot unlink inside a root-owned directory (EPERM); the stdlib `onexc` handler (`tempfile._resetperms_fd` / `_resetperms_at`) then calls `os.chmod(fd, 0o700)` on that directory BY FILE DESCRIPTOR (`_resetperms_fd`; `_resetperms_at` goes by name and `dir_fd`), which raises `OSError(EPERM, ..., <fd>)` (the fd number follows the directory depth: 10 in the reproduction, presumably 12 in the real lane, which was never traced) and the `except OSError` handler reports it as `ERROR/GIT_FAILED`. Reproduction: a toy lane whose command runs a sibling `docker run --rm --user 0 ...` creating root-owned `.pytest_cache/f` and `.assay/coverage-x.json` in the snapshot gives `ERROR/GIT_FAILED ... Operation not permitted: 10`; an audit hook shows the three chmod-by-fd calls. The mechanism is sufficient and reproduced; a syscall trace of the REAL lane is still pending (the real lane's files were not inspected, so root-owned `__pycache__`/`.pytest_cache` there is inferred from the scripts). It is NOT cowtree (not forwarded, not imported), NOT git and NOT a mount mode. **dstdns-side fix (owner: dstdns, outside assay):** run the sibling runner as the invoker, one line in each of the four scripts; the proposed diff for `scripts/p128-assay-schema.sh` (checked with `git apply --check` against dstdns `cb2cccb1`, NOT run against the real lane) is:
+**Status: PARTIALLY FIXED on branch assay-20261118_222103-b556-oserror (message part: `"<last stage entered, best effort>: <OSError>"` plus the fd path resolved at the reporting boundary (an fd closed during unwinding, as in the rmtree case, reads unresolvable); host lane pending); reason code and cleanup a/b/c OPEN, riding B567 (filed 2026-11-18 from the CIU-215 live probe, vbpub-main-controller); severity: medium (a wrong reason code that misleads diagnosis; no wrong verdict is produced).** **Amended 2026-11-24 (operator, design review accepted):** the message part is the simplified formatter (`f"{phase}: {exc}"` plus the fd path when `filename` is an int), merged with P-assay-01; the reason code `SNAPSHOT_IO_FAILED` and the cleanup a/b/c decision ride B567 (the v21 cut). The 75-file luna attempt (branch `archive-b556-luna-860a238a3`) is dropped. Found in the dstdns lane `p128_persister_lineage` run with the pinned `assay-12.0.0.pyz` as uid 1003 in `dstdns/test-runner:local`: `ERROR/GIT_FAILED: snapshot preparation or cleanup failed: [Errno 1] Operation not permitted: 12`, identical under a read-only `.git` mount, a flat read-write mount and CIU-215 rw, while the netcup lane with the same `snapshot_selection = repository` passes. **Defect.** `runner.py` (`except OSError`, the B053/DA-R8 site) turns ANY `OSError` raised inside the whole lane block (snapshot preparation, the lane command, artifact collection, descendant handling, cleanup) into `GIT_FAILED` with `str(exc)`. The `12` is an INTEGER `OSError.filename`, that is a file descriptor of a path-or-fd call (`os.utime`, `os.chmod`, `os.stat` ...), so the operator cannot tell mount, ownership or filesystem causes apart, and the reason code sends them to git and mounts (it misled the original dstdns `:ro` measurement, `dstdns@7a2c7b9c`). **Measured so far (2026-11-18, bounded reproduction in a throwaway `dstdns/test-runner:local` container, uid 1003:994, fresh root-owned 1777 volume):** cowtree `futime` is ELIMINATED (the failing lane forwards neither `COWTREE_MODE` nor `MDT_COW_ROOT`, and `_cow_workspace.open_workspace` returns `None` without cowtree); `prepare_snapshot` itself passes for a synthetic repo and for the real dstdns checkout mounted `:ro`; the whole `assay run p128_persister_lineage` with run-gate's exact flags and environment gets past snapshot preparation and ends `NO_MEASUREMENT/EMPTY_COVERAGE`; the real cause was then NOT yet identified. **ROOT CAUSE (found and reproduced 2026-11-18, second throwaway-container reproduction, uid 1003:994 with a fresh root-owned 1777 volume):** the dstdns lane command `scripts/p128-assay-schema.sh` (the same pattern is in `p129`, `p165` and `p201`) starts a sibling container `docker run -d --name "$CID-runner" ... "$RUNNER_IMAGE" sleep infinity` WITHOUT `--user`, and `docker exec`s pytest in it; the image `dstdns/test-runner:local` has an empty `Config.User`, so pytest runs as ROOT with the assay snapshot (owned by uid 1003, under the run-gate-state volume) mounted read-write and leaves ROOT-OWNED directories with contents inside it (`.pytest_cache/`, `__pycache__/`, `.assay/`). When the lane ends, assay's scratch-root cleanup (`runner.py` `default_scratch_root`, `tempfile.TemporaryDirectory.cleanup` -> `shutil.rmtree`) cannot unlink inside a root-owned directory (EPERM); the stdlib `onexc` handler (`tempfile._resetperms_fd` / `_resetperms_at`) then calls `os.chmod(fd, 0o700)` on that directory BY FILE DESCRIPTOR (`_resetperms_fd`; `_resetperms_at` goes by name and `dir_fd`), which raises `OSError(EPERM, ..., <fd>)` (the fd number follows the directory depth: 10 in the reproduction, presumably 12 in the real lane, which was never traced) and the `except OSError` handler reports it as `ERROR/GIT_FAILED`. Reproduction: a toy lane whose command runs a sibling `docker run --rm --user 0 ...` creating root-owned `.pytest_cache/f` and `.assay/coverage-x.json` in the snapshot gives `ERROR/GIT_FAILED ... Operation not permitted: 10`; an audit hook shows the three chmod-by-fd calls. The mechanism is sufficient and reproduced; a syscall trace of the REAL lane is still pending (the real lane's files were not inspected, so root-owned `__pycache__`/`.pytest_cache` there is inferred from the scripts). It is NOT cowtree (not forwarded, not imported), NOT git and NOT a mount mode. **dstdns-side fix (owner: dstdns, outside assay):** run the sibling runner as the invoker, one line in each of the four scripts; the proposed diff for `scripts/p128-assay-schema.sh` (checked with `git apply --check` against dstdns `cb2cccb1`, NOT run against the real lane) is:
 
 ```
 --- a/scripts/p128-assay-schema.sh
@@ -15864,7 +16005,7 @@ The single error is at `descendants[0]`, so the only difference between an accep
 
 ## B557 — assay carries its own per-version R2 waiver window in two places that disagree
 
-**Status: OPEN (filed 2026-11-18, operator decision 2026-11-18 relayed by vbpub-main-controller); severity: low (the standing rule already supersedes it; the stale window would block a release it should not).** The operator decided that ANY release is R0/R1 plus R3 (full branch coverage and the canary) plus an independent review for hollow tests, with R2 running asynchronously and no per-version waiver windows (cmru KI-79 was removed in q103). assay still encodes a window: `tools/self-qualification-gate.sh` (the comment near line 799) says the provisional lane is valid only for assay `>=10.0.0 and <12.3.0` and refuses when a release at or above the upper bound exists, while `cmru.toml` (the `self-qualification-provisional` command comment) says `<12.2.0`; the two copies disagree. The enforcing constant is `WINDOW = ((10, 0, 0), (12, 3, 0))` in `tools/self-qualification-gate.sh` (near line 827), and the window is also stated in the `run-gate.toml` comment ("below assay 12.3.0", near line 245) and in `README.md` (near line 1645). **Fix.** Drop the version window from ALL of them (the constant and its refusal, and every comment and README sentence), keep the owed-R2 record `.assay/mutation-postponed-assay.json`, keep the rule that the full `self-qualification` lane deletes any postponement marker, adapt the tests and the docs that name the window. **Close when.** Neither file names a version window, the postponement record is unchanged, the tests cover the removal, and an independent review plus the host lane are bound to the head. Do it before the next assay release.
+**Status: FIXED on branch assay-20261124_055558-p05-b557-window (head given in the hand-over); host lane pending.** The operator decided that ANY release is R0/R1 plus R3 (full branch coverage and the canary) plus an independent review for hollow tests, with R2 running asynchronously and no per-version waiver windows (cmru KI-79 was removed in q103). assay still encodes a window: `tools/self-qualification-gate.sh` (the comment near line 799) says the provisional lane is valid only for assay `>=10.0.0 and <12.3.0` and refuses when a release at or above the upper bound exists, while `cmru.toml` (the `self-qualification-provisional` command comment) says `<12.2.0`; the two copies disagree. The enforcing constant is `WINDOW = ((10, 0, 0), (12, 3, 0))` in `tools/self-qualification-gate.sh` (near line 827), and the window is also stated in the `run-gate.toml` comment ("below assay 12.3.0", near line 245) and in `README.md` (near line 1645). **Fix.** Drop the version window from ALL of them (the constant and its refusal, and every comment and README sentence), keep the owed-R2 record `.assay/mutation-postponed-assay.json`, keep the rule that the full `self-qualification` lane deletes any postponement marker, adapt the tests and the docs that name the window. **Close when.** Neither file names a version window, the postponement record is unchanged, the tests cover the removal, and an independent review plus the host lane are bound to the head. Do it before the next assay release.
 
 ## B559 — a mutation run with even one timeout reports no survivor verdict: timeouts outrank survivors
 
@@ -15872,12 +16013,1320 @@ The single error is at `descendants[0]`, so the only difference between an accep
 
 ## B560 — the per-mutant timeout floor does not follow the measured baseline: hang mutants cost 120 s each
 
-**Status: OPEN (filed 2026-11-18 from the first real hostobs R2 run); severity: medium (cost, not correctness; it dominates R2 time).** The consumer template passes `--minimum-test-timeout 120` (D8, measured for a slow suite) to cargo-mutants. In the hostobs run the unmutated baseline took 2 s of test time, yet the 6 timeout mutants cost 6 x 120 s = 12 of the 17 minutes (the other 339 mutants took about 5 minutes together). **Wanted.** Derive the timeout from the measured baseline (a multiple of the baseline test time with a small floor, about 20-30 s, a ceiling for slow suites), documented in the CONSUMERS section and as the lane-template default, ideally computed by assay after the baseline run and passed to the tool through a whole-token placeholder (like `{assay.changed_diff}`), so hang mutants cost seconds. (cmru's Python R2 already derives its per-candidate budget from the baseline with `budget_per_candidate = "auto"`; this item is the cargo-mutants lane template.) **Test.** A lane whose baseline test takes about 1 s ends a hang mutant within the derived timeout, and a slow-suite lane keeps a proportionate timeout. **Close when.** The hostobs run repeated with the derived timeout takes about 5-6 minutes instead of 17.
+**Status: FIXED 2026-11-29 with an amended close condition (see "Closed" below; filed 2026-11-18 from the first real hostobs R2 run); severity: medium (cost, not correctness; it dominates R2 time).** The consumer template passes `--minimum-test-timeout 120` (D8, measured for a slow suite) to cargo-mutants. In the hostobs run the unmutated baseline took 2 s of test time, yet the 6 timeout mutants cost 6 x 120 s = 12 of the 17 minutes (the other 339 mutants took about 5 minutes together). **Wanted.** Derive the timeout from the measured baseline (a multiple of the baseline test time with a small floor, about 20-30 s, a ceiling for slow suites), documented in the CONSUMERS section and as the lane-template default, ideally computed by assay after the baseline run and passed to the tool through a whole-token placeholder (like `{assay.changed_diff}`), so hang mutants cost seconds. (cmru's Python R2 already derives its per-candidate budget from the baseline with `budget_per_candidate = "auto"`; this item is the cargo-mutants lane template.) **Test.** A lane whose baseline test takes about 1 s ends a hang mutant within the derived timeout, and a slow-suite lane keeps a proportionate timeout. **Close when.** The hostobs run repeated with the derived timeout takes about 5-6 minutes instead of 17.
+
+**Lowered (2026-11-29).** The template's floor is lowered from 120 s to 25 s (the multiplier stays 10) in `docs/CONSUMERS.md`; `hostobs/assay.toml` was not changed by this step, and the timed hostobs rerun was still owed then (see "Closed" below). Assay computing the timeout after the baseline and passing it through a new argv placeholder (the "ideally" above) is not built, by design: cargo-mutants already derives the per-mutant limit from its own baseline test time, so a placeholder would have assay re-derive a limit the tool already derives. Arithmetic only, NOT measured: the same hostobs run replaces six 120 s timeouts with six 25 s ones, which takes 6 x 120 s = 720 s off the 17-minute (about 1020 s) run and adds 6 x 25 s = 150 s back, so the predicted run was about 450 s = about 7.5 minutes (measured later: 466.5 s, see "Closed" below), above this item's about 5-6 minute close condition as first written.
+
+**Closed (2026-11-29, main controller ruling).** The close condition above is kept as written. Amended close condition: the hostobs run repeated with the 25 s floor saves about the time the arithmetic predicts against the 2026-11-18 run, with the same mutant results. The "about 5-6 minutes" figure could not be reached with the wanted 20-30 s floor (about 316 s of non-timeout work plus 6 x 25 s). Measured on v1001, run `rgw-assay-r2-20261129T153419-v1001`, head `749780997` (never merged: `87d2d6e39` with the floor 120 -> 25 and `stall_timeout = "5h"`), base `0dd7230b1`: the assay command took 466.5 s (7.8 minutes) against 1031 s, a saving of 564.5 s (arithmetic 6 x 95 s = 570 s); 345 mutants, 271 caught, 21 missed, 47 unviable, 6 timeouts, counts identical to 2026-11-18. The lane verdict is FAIL, R2 `BUDGET_EXCEEDED`/`LANE_TIMEOUT`, because cargo-mutants exits 4 when any mutant times out; no lane-level timeout occurred. A first attempt ended in ERROR at the 300 s stall bound and measured nothing. `hostobs/assay.toml` on main declares the 25 s floor.
 
 ## B558 — a request-base lane diffs the WHOLE repository: `git diff --unified=0 <base> <head>` is refused above 64 MiB, so `assay plan`/`run` cannot use a base older than the previous release in a monorepo
 
-**Status: FIXED on branch assay-20261118_175516-b558-pathspec (head given in the hand-over), merge pending (filed 2026-11-18 by session vbpub-c5 while planning the owed R2 campaigns); severity: medium (a delta or whole-source R2 of a project in a large monorepo cannot even be planned, and a campaign bound to an older base is impossible).** **Observed.** In the vbpub monorepo, `assay plan r2 --request-base run-gate-v25.6.0` (run-gate-project, `base_source = "request"`) works (102 candidates), but any older base fails with `assay: ERROR/GIT_FAILED: git --unified=0 <base> <head> produced more than 67108864 bytes on standard output; refusing to process an ...`; the same for `ciu` with base `ciu-v7.25.0` (works with `ciu-v7.25.1`: 112 candidates), and for run-gate with `run-gate-v22`, `run-gate-v24.0.0` and the repository's first commit. Between `ciu-v7.25.1` and HEAD the whole repository changed by 1806 files and 258 308 inserted lines while the lane's source root (`ciu/src`) changed by 11 files, +1108 lines. **Cause.** Three call sites run `git diff --unified=0 <base> <head>` with no pathspec: `runner.py` near line 2868 (`git.run(repo, "diff", "--unified=0", resolved.base_rev, resolved.head_rev, ...)`, the plan/R1 coverage path), `runner.py` near line 5550 (the `assay run` R2 diff on the baseline snapshot) and `cli.py` near line 4200. The diff text therefore covers every file of the repository although `evaluate.py` (`_is_considered`) discards every path outside the lane's `source_roots`/files afterwards, so only those paths can produce candidates; the bounded-output guard (`MAX_GIT_OUTPUT_BYTES = 64 MiB`, `git.py`) then refuses the whole text. **Fix.** Limit the diff at ALL THREE sites to the lane's judged paths (the declared `source_roots` and, where `source_root_files` are named, those files) with a `-- <pathspec>` list built from the same resolution `_is_considered` uses (it resolves `repo_top/path` against the roots, so a lexically built pathspec would drop a file whose own path is outside the roots but resolves inside: either build the pathspec from the same resolved paths or state the accepted narrowing), and keep the 64 MiB guard for the limited text. Rename behaviour must be stated, not assumed: an unlimited diff shows a rename from outside the roots into a root as a modification with only the changed lines, a pathspec-limited diff shows it as a whole-file add; choose either `--no-renames` on both forms with the whole-file add accepted and documented, or widen the pathspec to the rename source, and make the property test below compare under that choice. Add a test with a fixture repository whose out-of-root changes exceed the guard (a generated 70 MiB text file outside the source roots) and whose in-root change is small: before the fix the run refuses, after it plans/judges the in-root candidates only; plus a test that a rename across the source-root boundary is still seen. **Accepted narrowing.** The in-root candidate set is equivalent to the unlimited diff except for tracked symlink leaves outside the roots whose target resolves inside a root: such a leaf is not diffed under its own path, but its diff text is only the link target and its target file is diffed under its real path. **Close when.** `assay plan` and `assay run` with an old `--request-base` succeed on a monorepo whose out-of-root diff exceeds 64 MiB, the in-root candidate set is equivalent to the unlimited diff on a small repository under the chosen rename behaviour except for the accepted outside-root symlink-leaf narrowing (property test over several fixtures, including a rename across the source-root boundary, a symlinked root and an outside-root symlink leaf), all three call sites are covered by a test each, and an independent review plus the self-qualification lane are bound to the head.
+**Status: FIXED (merged to main as `900609e3f`, 2026-11-18; filed 2026-11-18 by session vbpub-c5 while planning the owed R2 campaigns); severity: medium (a delta or whole-source R2 of a project in a large monorepo cannot even be planned, and a campaign bound to an older base is impossible).** **Observed.** In the vbpub monorepo, `assay plan r2 --request-base run-gate-v25.6.0` (run-gate-project, `base_source = "request"`) works (102 candidates), but any older base fails with `assay: ERROR/GIT_FAILED: git --unified=0 <base> <head> produced more than 67108864 bytes on standard output; refusing to process an ...`; the same for `ciu` with base `ciu-v7.25.0` (works with `ciu-v7.25.1`: 112 candidates), and for run-gate with `run-gate-v22`, `run-gate-v24.0.0` and the repository's first commit. Between `ciu-v7.25.1` and HEAD the whole repository changed by 1806 files and 258 308 inserted lines while the lane's source root (`ciu/src`) changed by 11 files, +1108 lines. **Cause.** Three call sites run `git diff --unified=0 <base> <head>` with no pathspec: `runner.py` near line 2868 (`git.run(repo, "diff", "--unified=0", resolved.base_rev, resolved.head_rev, ...)`, the plan/R1 coverage path), `runner.py` near line 5550 (the `assay run` R2 diff on the baseline snapshot) and `cli.py` near line 4200. The diff text therefore covers every file of the repository although `evaluate.py` (`_is_considered`) discards every path outside the lane's `source_roots`/files afterwards, so only those paths can produce candidates; the bounded-output guard (`MAX_GIT_OUTPUT_BYTES = 64 MiB`, `git.py`) then refuses the whole text. **Fix.** Limit the diff at ALL THREE sites to the lane's judged paths (the declared `source_roots` and, where `source_root_files` are named, those files) with a `-- <pathspec>` list built from the same resolution `_is_considered` uses (it resolves `repo_top/path` against the roots, so a lexically built pathspec would drop a file whose own path is outside the roots but resolves inside: either build the pathspec from the same resolved paths or state the accepted narrowing), and keep the 64 MiB guard for the limited text. Rename behaviour must be stated, not assumed: an unlimited diff shows a rename from outside the roots into a root as a modification with only the changed lines, a pathspec-limited diff shows it as a whole-file add; choose either `--no-renames` on both forms with the whole-file add accepted and documented, or widen the pathspec to the rename source, and make the property test below compare under that choice. Add a test with a fixture repository whose out-of-root changes exceed the guard (a generated 70 MiB text file outside the source roots) and whose in-root change is small: before the fix the run refuses, after it plans/judges the in-root candidates only; plus a test that a rename across the source-root boundary is still seen. **Accepted narrowing.** The in-root candidate set is equivalent to the unlimited diff except for tracked symlink leaves outside the roots whose target resolves inside a root: such a leaf is not diffed under its own path, but its diff text is only the link target and its target file is diffed under its real path. **Close when.** `assay plan` and `assay run` with an old `--request-base` succeed on a monorepo whose out-of-root diff exceeds 64 MiB, the in-root candidate set is equivalent to the unlimited diff on a small repository under the chosen rename behaviour except for the accepted outside-root symlink-leaf narrowing (property test over several fixtures, including a rename across the source-root boundary, a symlinked root and an outside-root symlink leaf), all three call sites are covered by a test each, and an independent review plus the self-qualification lane are bound to the head.
 
 ## B561 — mutation carry-over for sub-file changes: the identity is file-granular and a carried KILL can be stale (design DESIGN-SUBFILE-CANDIDATE-IDENTITY.md)
 
-**Status: OPEN, DECIDED (filed 2026-11-18 from the P4 design note of the cmru R2 time-reduction program; operator decisions 2026-11-18: D1 yes (`witness-isolated`), D2 PASS refused while `carried-unverified` kills exist for release claims, D3 S1, D4 deferred, D5 line-window key B for kill lookup only, D6 `classifier_version`; KI-141: the R2 claim covers the whole source, assembled from carried and re-verified results). WP0 measured (tool `assay/tools/locus_churn.py`, review pending); implementation WP1-WP6 planned on the deepseek routes, each src WP with the B534 host self-qualification.** Two findings. (1) **Cost.** A candidate id hashes the whole file (`candidate_identity.py`), so one edited line re-keys every candidate of its file; the design note computes 1,627 re-keyed candidates per cmru release against 210 with a function-level locus key (C, proxy over the last 10 releases), and about 130 h serial per release today against 35-56 h (Phase 1) (E). (2) **Soundness of today's `--carry-over`.** A carried KILL is imported for an unchanged file even when a callee in ANOTHER file changed, so today's carry-over can produce a false R2 PASS for kills; the operator's `--carry-over-reason` is the only guard. A stale SURVIVOR can only make a verdict worse (any survivor fails R2). **Wanted.** The design in `assay/docs/DESIGN-SUBFILE-CANDIDATE-IDENTITY.md`: keep the candidate id, add an optional `locus` field (state `carry_over` block v2, verdict v21 with per-candidate provenance), a function-level lookup key only to FIND earlier records, isolated replay of a carried kill (the recorded failing test alone on the mutant and alone on the unmutated tree, disclosed as `witness-isolated`), survivors carried pessimistically, a verifier that refuses a `killed` outcome marked carried without replay; WP0 (offline churn measurement + 20-replay cost pilot) first. **Close when.** The design decisions D1-D6 are taken, and work packages WP0-WP8 are implemented with the 17 + 8 fault-injection tests of section 5.3, each with an independent review and the self-qualification lane bound to the head.
+**Status: OPEN, DECIDED (filed 2026-11-18 from the P4 design note of the cmru R2 time-reduction program; operator decisions 2026-11-18: D1 yes (`witness-isolated`), D2 PASS refused while `carried-unverified` kills exist for release claims, D3 S1, D4 deferred, D5 line-window key B for kill lookup only, D6 `classifier_version`; KI-141: the R2 claim covers the whole source, assembled from carried and re-verified results). WP0 measured (tool `assay/tools/locus_churn.py`, review pending); implementation WP1-WP6 planned on the deepseek routes, each src WP with the B534 host self-qualification. 2026-11-24 (operator, design review accepted): B562 precedes WP4; WP2 amended by B563; WP4 per B564 with R-a promoted; WP5 per B567 (D2 replaced: any carried-unverified kill ⇒ not PASS); WP7/D6 parked; store combine B565; extraction B566 before WP4. WP2 (with the B563 amendment) implemented on branch assay-20261118_212147-wp2-locus-record.** Two findings. (1) **Cost.** A candidate id hashes the whole file (`candidate_identity.py`), so one edited line re-keys every candidate of its file; the design note computes 1,627 re-keyed candidates per cmru release against 210 with a function-level locus key (C, proxy over the last 10 releases), and about 130 h serial per release today against 35-56 h (Phase 1) (E). (2) **Soundness of today's `--carry-over`.** A carried KILL is imported for an unchanged file even when a callee in ANOTHER file changed, so today's carry-over can produce a false R2 PASS for kills; the operator's `--carry-over-reason` is the only guard. A stale SURVIVOR can only make a verdict worse (any survivor fails R2). **Wanted.** The design in `assay/docs/DESIGN-SUBFILE-CANDIDATE-IDENTITY.md`: keep the candidate id, add an optional `locus` field (state `carry_over` block v2, verdict v21 with per-candidate provenance), a function-level lookup key only to FIND earlier records, isolated replay of a carried kill (the recorded failing test alone on the mutant and alone on the unmutated tree, disclosed as `witness-isolated`), survivors carried pessimistically, a verifier that refuses a `killed` outcome marked carried without replay; WP0 (offline churn measurement + 20-replay cost pilot) first. **Close when.** WP0-WP6 are implemented (WP8 inside WP4, B564; WP7 and D6 parked, 2026-11-24) with the Phase 1 fault-injection tests of section 5.3, each with an independent review and the self-qualification lane bound to the head; the remainder closes with the v21 cut (B567).
+
+## B562 — B561 economics unmeasured; backfill and store of record unscheduled
+
+**Status: OPEN (updated 2026-11-28).** The cmru whole-source backfill completed and was merged under one judge: run `rgw-assay-first-release-r2-20261128T013720-r1002`, source commit `5e02d731b72f`, judge `c6e270f2`, 2026-11-28; 5,054 resumed, 0 rejected, 4,328 killed, 723 survived, and 3 `budget_exceeded`. **Caveat (B609):** shard 1 ran twice with one differing verdict; the merge used run `20261124T152154-r1002`. Still open from the close condition: agreement on `docs/DESIGN-R2-STORE-OF-RECORD.md` by the run-gate and controller owners, `assay verify` on the merged result, and copying it into the store of record with its manifest. Severity: medium. The WP0b report remains required in `nyxloom-trove/MEASUREMENTS.md`. Source: `.controller-state/design-review-2026-11-24/assay.md` H1; backfill receipt supplied 2026-11-28.
+
+## B563 — WP2 before merge: explicit provenance, advisory locus
+
+**Status: FIXED on branch assay-20261118_212147-wp2-locus-record (head given in the hand-over; host lane pending) (filed 2026-11-24 from the Opus design review); severity: medium.** WP2 (branch `assay-20261118_212147-wp2-locus-record`) infers "import vs replay" from judge-hash equality: one `carry_over` block means operator import, pessimistic carry and current-judge replay, and the campaign analysis documents the `from == into` ambiguity. A locus-carried record keeps no `from_candidate_id`. A stored locus that differs from the recomputed one raises `MutationStateError` on exact-id resume, so any locus-rule fix or an `assay-locus/2` would make every existing record "corrupt", although the locus cannot affect soundness. **Wanted.** One provenance object in the state record, `{kind: fresh|resumed|imported|carried|replayed, from_candidate_id, from_judge_sha256, match: exact-id|locus|window|hint, replay_node_id?, reason?}`, defined once and projected unchanged into verdict v21 (B567); a replayed kill is a FRESH current-judge record (`kind: replayed`, no `carry_over` block); `record_effective_judge` and the campaign analysis read `provenance.kind` instead of inferring it. The locus and window key are advisory: an unknown-schema or mismatching stored value is dropped and counted as `locus_unavailable`, never raised. Schema 1 `carry_over` blocks stay readable and are never written again; the WP2 schema 2 is redefined in place (it never shipped), so there is no schema 3. **Close when.** WP2 merges with these properties (P-assay-02), tests pin that `--carry-over` writes `provenance.kind = "imported"` with `match = "exact-id"`, that a tampered or unknown locus is ignored and counted, and that schema-1 records still resume; the host self-qualification lane is bound to the merged head. Source: .controller-state/design-review-2026-11-24/assay.md H3, H4.
+
+## B564 — WP4 = one isolated-run primitive
+
+**Status: OPEN (filed 2026-11-24 from the Opus design review); severity: medium.** A matched prior kill only selects which test to try: the isolated replay is the proof, and a wrong match costs one replay. Modelling kill lookup as identity (window key B, ambiguity handling, the kill-side collision rule) protects nothing the replay does not already protect, while candidates in changed functions (about 181 of 211 per cmru release) are full-judged at about 182 s per kill although the prior witnesses of the same function would kill most of them in seconds. Survivors have the reverse gap: the function is unchanged when a test is added, so the survivor is carried again and the list never shrinks without a manual rejudge. **Wanted.** `run_isolated(tests, tree) -> outcome` with a per-run node-baseline cache and one-file collection (the node's file on argv; full collection alone is 8.3 s), the mode recorded in `provenance.kind`, not in `judge_sha256`. Three callers: a carried kill (T = {X}; fails on the mutant and passes on the pristine tree ⇒ fresh `replayed` kill, else full judge); a pending candidate with prior witnesses in the same qualname or file (top-k hints first, then the full judge); a carried survivor (test files changed since its judge, budget-capped; on a kill `witness-isolated`, else it stays carried: R-a, WP8 promoted into Phase 1). Key B is a hint-ranking input only. `LocusIndex` breaks ties by flat record, then newest generation (not `repr(payload)`). A kill with a null `first_failing_test` is fixed in the recorder if WP0b counts many. The WP6 F-tests F1-F9, F12 (R-a variant) and F16 land with this package; WP3b shrinks to the survivor-loop notice and `--rejudge-carried` becomes an alias of `--rejudge-outcome survived` or is dropped. WP7 and D6 stay parked unless WP0b measures r above about 20 s. **Close when.** P-assay-13 merges with F1-F9, F12, F16 passing, the host self-qualification lane bound to its head, and one real cmru carry-forward run measured against the cost model. Source: .controller-state/design-review-2026-11-24/assay.md H2, L1.
+
+## B565 — five store-combination mechanisms
+
+**Status: OPEN (filed 2026-11-24 from the Opus design review); severity: medium.** `--carry-over`/`--carry-over-reason` (B530), `--merge-state`, `--merge-shard-store`, `--reuse-from` (B106), `--carry-forward` (WP3a: 8 pairwise refusals) and the B544 owner manifest are each a policy for "which prior record may stand for this candidate", built and documented separately with a quadratically growing exclusion matrix, and run-gate mirrors the validation a second time (`attach_r2_flex`, `validate_r2_flex_paths`, an `assay --help` token floor), so every new assay flag costs a run-gate change. **Wanted.** One `combine(sources, policy)` with the named policies `same-judge`, `strict-shard`, `owner-manifest`, `carry-forward` and `import-unverified`; today's flags become aliases with unchanged CLI behaviour; `--carry-forward` composes with `--shard` (each shard carries forward its own jobs only); `--reuse-from` becomes a verdict-to-hints adapter for B564 and the B106 prefix path is retired. `assay capabilities --json` (a versioned, closed document of supported flags, policies and the verdict schema) lets run-gate forward assay arguments after `--` and validate only mounts and shard names (run-gate RG-297). Folds B544 and the B106 prefix path. **Close when.** `capabilities --json` is merged and pinned by a test (P-assay-10), and `combine` is merged with the five policies, all existing store-combination tests passing unchanged and `capabilities --json` listing the policies (P-assay-12); the run-gate owner is told the flag surface is final. Source: .controller-state/design-review-2026-11-24/assay.md H5.
+
+## B566 — the mutation state store has no module boundary
+
+**Status: OPEN (filed 2026-11-24 from the Opus design review); severity: low.** `mutation.py` is 8,470 lines on main and 9,474 on the WP3a branch; `_carry_forward_records` takes 15 keyword arguments, and four judge facts (`cold_witness`, `equivalence_artifact`, `baseline_equivalence_sha256`, `kill_signal_artifact`) are threaded through every record call. The state store (records, validation, effective judge, generations, combinators) is one subsystem without a boundary, and B564/B567 will add more to it. **Wanted.** Before WP4, extract `src/assay/mutation_store.py` (records, validation, `record_effective_judge`, generations, the provenance object, the carry-forward and merge combinators) with a `RecordContext` dataclass replacing the threaded judge facts; zero behaviour change. Mind the two traps: the B105 fixture line pins and the four judge target lists in `assay/assay.toml`. **Close when.** P-assay-11 merges with all existing tests green unchanged and the host self-qualification lane bound to its head. Source: .controller-state/design-review-2026-11-24/assay.md M1.
+
+## B567 — verdict v21 is the single verdict cut
+
+**Status: OPEN (filed 2026-11-24 from the Opus design review); severity: medium.** Verdict-schema cuts are serial and sha-pinned (`verdict.py`, v20), and several packages queue changes for "v21": B532, B545, the B556 reason code `SNAPSHOT_IO_FAILED` (and the cleanup a/b/c decision), B559, and the P4 modes and provenance. Separately, design-note D2 ("release claims refuse PASS while `carried-unverified` kills exist, exploratory campaigns allow it") introduces a claim-type concept that no lane, CLI, verdict or verifier carries. **Wanted.** One exhaustive v21 delta list owned by WP5 (P-assay-09), and no other package touches the verdict schema, `ReasonCode` or the closed vocabularies. Provenance (B563) is the only new per-candidate object; modes `carried`, `carried-unverified`, `witness-isolated`, `replayed`. One rule replaces D2: any `carried-unverified` kill means the R2 status is not PASS (PARTIAL or FAIL by the v21 rule), with the count disclosed; no claim-type axis. `assay verify` re-derives the provenance counts, refuses F15 and refuses `witness-isolated` without a node-baseline reference. **Close when.** P-assay-17 merges the v21 cut with a schema pin test and a v20-to-v21 migration note, closing B532, B545, B559 (as decided), the B556 reason code and the rest of B561; the P4 note is marked historical. Source: .controller-state/design-review-2026-11-24/assay.md M2, M3.
+
+## B568 — per-project heavy-test lists
+
+**Status: OPEN (filed 2026-11-24 from the Opus design review); severity: low.** cmru P2 (branch `assay-20261118_202922-cmru-r2-p2-order`) hard-codes eight heavy test files in `cmru/tests/conftest.py` (`HEAVY_LAST_FILES`), sorted last under the lane env `CMRU_TEST_ORDER=heavy-last`, with a drift-guard test. It works and is cheap, but every project would need its own hand-maintained copy, while assay already records baseline per-test durations and injects a pytest plugin. P2 is kept as the backfill interim and not replicated. **Wanted.** A generic `judge.mutation.test_order = "fast-first"`: candidate test order from the baseline durations, prior witnesses first (part of B564). cmru switches to it, and the conftest list and drift test are removed (agreed with the cmru owner). **Close when.** P-assay-15 merges with the assay and cmru gates bound to its head. Source: .controller-state/design-review-2026-11-24/assay.md M4.
+
+## B569 — hand-maintained lane target lists
+
+**Status: OPEN (filed 2026-11-24 from the Opus design review); severity: low.** Lane target lists are maintained by hand in every project: in `assay/assay.toml` every new `src/assay/*.py` must be added to four judge target lists (a recurring trap), and the same pattern exists in hostobs, cmru and tls-edge. **Wanted.** Target globs with excludes, a lane `extends` key, and a root-level `unsafe_symlink_omissions`, so a new source file is covered by default. **Close when.** The lane configuration supports globs and `extends`, assay's own four lists use them, and a test pins that a new `src/assay/*.py` file is judged without a list edit. Source: .controller-state/design-review-2026-11-24/SYNTHESIS.md T13 (hostobs F13, cmru M4, tls-edge L4).
+
+## B570 — AD2-4 provisioning ladder (B230-B232) archived unmerged
+
+**Status: OPEN (filed 2026-11-24 from the Opus design review); severity: low.** Branch `assay-ad2-4-20261105` (`8a3efa01c`: the B230 AD2-4 provisioning ladder `_ladder.py`, isolation, `--jobs` without btrfs, plus B231/B232, 1,808 lines, never Opus-read) is 19 days and about 2,900 commits stale. Cheap worker trees are not the measured R2 cost driver; test execution is. It is kept only as the tag `archive/assay-ad2-4-20261105`; worktree and branch are removed. **Wanted.** Nothing now. **Close when.** Re-decided only if the cmru backfill (B562) measures worker-tree provisioning as a material share of R2 wall time; otherwise closed as "by design" at the next backlog archive. Source: .controller-state/PROGRAM-2026-11-24/PLAN-assay.md §3.
+
+## B571 — Judge temp directories leak into the run-gate scratch
+
+**Status: OPEN (filed 2026-11-24 by vbpub-assay on a main-controller request; assay-side sweep implemented 2026-11-29, merged as q426 `0e4443429`; registered gates PASS bound to `6512699a5098`: `rgw-changed-tests-20261129T173011-v1001`, `rgw-self-qualification-provisional-20261129T174710-v1001`, `rgw-tester-unified-20261129T175110-r1002`); severity: medium (disk).** Assay creates its scratch with `tempfile.TemporaryDirectory(prefix="assay-…")`; under run-gate that lands in the repo scratch whenever the judged worktree is not the repo itself (`TMPDIR=<repo>/.run-gate`, `run_gate.py:15049`; RG-98 withholds TMPDIR when the state root lies inside the judged tree). A judge that ends without unwinding (lane deadline kill, container stop, host restart) leaves the directory behind, and no tool removes it: run-gate's `doctor --prune` knows only its own names (`SCRATCH_LEGACY_PREFIXES`/`SCRATCH_TEMP_PREFIX`, `run_gate.py:227-228`; `_scratch_prune_category`, `:11245`). Measured on the cockpit 2026-11-24: 39 `assay-liveness-*` (`runner.py:7474`, 2026-10-19..11-18, 3.0 GB, removed by exact name, inventory `.controller-state/assay/liveness-cleanup-20261124.txt`), 39 `assay-p23-*` (`runner.py:396`, 5.4 GB, still present), 12 `assay-mutation-witness-*` (`mutation.py:6529`). Same class: `assay-witness-*` (`runner.py:7478`), `assay-ff-preflight-*` (`runner.py:1542`), `assay-plan-seed-*` (`cli.py:4144`), `assay-stmtpos-*` (`adapters/go_stmtpos.py:168`). **Wanted.** One owned scratch helper for every assay temp dir: it writes an owner marker (pid, boot id, start time, lane budget) and, at judge start, removes its own prefixed directories whose owner is gone and that are older than the lane budget. Alternative: register the assay prefixes with run-gate's prune (a T2 contract: run-gate's `.owner.json` schema 1). Prefer the assay-side sweep: it also covers runs outside run-gate. **Close when.** A test kills a judge mid-run (in a lane container), and the next judge start removes the leftover directory but keeps the directory of a live concurrent judge; no judge temp directory (the prefixes listed above: `assay-p23-*`, `assay-liveness-*`, `assay-witness-*`, `assay-mutation-witness-*`, `assay-ff-preflight-*`, `assay-plan-seed-*`, `assay-stmtpos-*`) older than its lane budget remains under `.run-gate` after a gate wave; the durable `assay-state*` roots are out of scope. Source: main-controller housekeeping request 2026-11-24; `.controller-state/core/STATE.md` (P-core-01 prune measurement).
+
+**Implemented 2026-11-29.** The seven prefixes are created through assay.scratch_dirs.OwnedTemporaryDirectory, which writes .assay-owner.json (pid, boot id, start time, lane budget) and holds an exclusive flock on it. At the start of a run and of a plan the judge removes directories directly under its temporary root that carry an owned prefix and a readable marker, are not locked, and are older than the recorded budget; symbolic links are not followed. **Why this stays OPEN.** Code never removes a directory without a marker (every leftover of an earlier release, including those measured above), and keeps a directory of a lane without a budget; a one-off cleanup of the existing leftovers and a check after a gate wave are still needed before the close condition holds. The kill test ends a process that owns a scratch directory through the helper, not a complete assay run.
+
+## B572 — Source-backed judges record no judge provenance
+
+**Status: OPEN (filed 2026-11-24 by vbpub-assay on a main-controller request); severity: low.** An in-repo assay lane with `kind = "assay"` and no `assay_command` runs assay from the checkout's own source: run-gate installs it editable (`assay_source_setup`, run-gate `run_gate.py:10225`; `DESIGN-judge-provider-2026-11.md:62`). The judge is then outside the installed distribution, so every verdict warns `assay: no judge_provenance recorded -- ...` (`src/assay/cli.py:3404`), seen in the tls-edge release-gate. In that mode the judge identity is known: the worktree commit and the source tree. **Wanted.** In source-backed mode, record judge provenance from the worktree commit plus a digest of the assay source tree, and print the notice at INFO rather than as a warning. **Close when.** A source-backed lane's verdict carries a judge provenance naming the commit and source-tree digest, a test pins it, and the warning appears only when neither an installed distribution nor a source checkout identifies the judge. Source: `.controller-state/assay/STATE.md` (main controller 2026-11-24 ~10:00Z).
+
+## B573 — tooling-tests misses new tests/core files
+
+**Status: IMPLEMENTED (2026-11-29, commits `34cc5db0e` selection script and its tests, `e1dfebd13` the lane and its pin; not closed); severity: medium (gate gap).** The `tooling-tests` lane runs a fixed file list plus `"$@"` (`run-gate.toml:81-103`), about 925 tests. A new test file is in no lane except the host `self-qualification-provisional` lane (the full suite, about 11.4k tests). P-assay-06 (WP3a) showed the cost: `tests/core/test_mutation_carry_forward.py` passed every tooling-tests run and failed 8 tests on its first self-qualification. Four test-only fix rounds followed, each paying one lane round trip. **Wanted.** A fast lane that runs every test file the branch adds or changes. One way: a `changed-tests` mode that takes `--base` and selects `git diff --name-only <base>... -- 'tests/**/test_*.py'`. Another: a guard test that fails when a `tests/` file is newer than the list and not in it. Prefer the first; the guard only moves the problem. **Close when.** A branch that adds a failing test file under `tests/core/` fails a registered non-host lane, and the lane's file selection is pinned by a test. **Correction (2026-11-29).** "in no lane except the host `self-qualification-provisional` lane" is wrong above: `tester-unified` DOES run new test files — `assay/assay.toml:47` runs `pytest tests gate/tests` whole trees (ignoring only `gate/tests/test_self_hosting.py`, which the gate script runs separately), and `assay/tools/tester-unified-gate.sh` also runs the `analysis` lane. The true gap was only the SHORT pre-merge lanes: a new test file was already run by the release-sized `tester-unified` and host qualification lanes, but was in no `tooling-tests` selection, so no short pre-merge lane ran it.
+
+**Still owed.** A run that shows a branch with a failing test file failing a registered non-host lane; until then the close condition's first half is unproven. The lane itself has run: `rgw-changed-tests-20261129T024325-v1001` (`run-gate changed-tests --base 3eec6a78b`, head `59d88518d`) passed with 11 tests. The selection logic and the lane's shape are pinned by `assay/gate/tests/test_changed_tests_lane.py` (unit level, real git in `tmp_path`) only. **Residuals.** The lane selects FILE PATHS, so a conftest, helper, fixture or `src/assay` change selects nothing; an empty selection passes having run nothing; it runs in `tester-unified`, so a test needing the host qualification environment can behave differently there; and it does not replace `tooling-tests`, whose fixed list still covers contract tests a branch edit can break elsewhere. The backlog's second suggestion — a guard test that fails when a `tests/` file is newer than the fixed list — was not built, per its own preference for the first option. Source: main controller 2026-11-24 ~11:37Z; P-assay-06 runs `rgw-self-qualification-provisional-20261124T112158-r1002`, `rgw-tooling-tests-20261124T112200-v1001`.
+
+## B574 — Carry-forward aborts on a stored hint match
+
+**Status: FIXED 2026-11-29 (source `143107a86`, tests `541d3e284`); severity was low; the WP4 (B564) blocker is gone.** A chained carry keeps the weaker of the stored and the current match. It ranks them with `("exact-id", "locus", "window").index` (`src/assay/mutation.py:4753`), but `_PROVENANCE_MATCHES` (`:1915`) also accepts `"hint"`. A record whose stored provenance is `{kind: carried, match: "hint"}` passes every validation and then raises an uncaught `ValueError`, aborting the run, where every other unusable record is ignored. Nothing writes `"hint"` today; WP4 (P-assay-13) will. **Wanted.** Add `"hint"` as the weakest entry of the order tuple and to the `Literal` on `_set_carry_over_provenance`'s `match`, or treat an unknown stored match as unmatched. **Close when.** A test carries a record with a stored `"hint"` match and the run completes, with the weaker match written. Land it with or before P-assay-13. Source: `.controller-state/assay/reviews/wp3a-opus-review.md` (fix-2 read, item 4).
+**Implementation (2026-11-29).** The order is one module constant `_PROVENANCE_MATCH_ORDER = ("exact-id", "locus", "window", "hint")` beside `_PROVENANCE_MATCHES`, and the kill path (`Hint`) and the survivor path (`_set_carry_over_provenance`) both rank through it; both annotations gained `"hint"`, the provenance vocabulary keeps its four values, and a current lookup still reports only three kinds.
+**Tests.** `tests/core/test_mutation_carry_forward.py` seeds a VALID stored record with `provenance.match == "hint"` (asserted accepted by `record_provenance`) and covers the survivor path (carried record keeps `hint` with the original `from_candidate_id`/`from_judge_sha256`), the kill path with a witness (candidate stays pending, hint match `hint`), and a full run through `--carry-forward` on a stored hint kill. The survivor and kill-path tests were seen to fail without the fix on the dev host (`ValueError: tuple.index(x): x not in tuple`). The full-run kill test uses a shell judge, whose records carry no witness, so it does not reach the ranking and is not a regression test for this fix.
+
+## B575 — Carry-forward review notes (WP3a, out of contract)
+
+**Status: OPEN (filed 2026-11-24 from the P-assay-06 Opus reviews r1/r2); severity: low.** Four notes outside the WP3a contract, each safe today:
+1. **Locus collisions across judges.** Two ids with the same locus count as ambiguous even when they come from different judges (`src/assay/mutation.py:4440-4448`). That is the normal state of a store with an archived generation of a file edited twice. The candidate then re-runs in full: safe, but it is the "locus matching fails often" outcome of the design note §8 gap 3. Possible fix: count a collision only among records of the same judge.
+2. **The survivor-loop notice reads the whole store.** `carried_survivor_count` (`:4202`) re-scans the store after the run instead of using the run's `survivors_carried`. It also prints when carried records were only resumed or merged, and stays silent for a carried-survivor loop run without `--carry-forward`.
+3. **Plan and run can disagree.** The `plan --list-pending --carry-forward` labels (`src/assay/cli.py:640`, `:4555`) skip the WP2 record validation, so a malformed record can be labelled `exact-id` while the run ignores it.
+4. **Untested CONSUMERS claim.** `docs/CONSUMERS.md` says carry-forward composes with `--only-candidates`/`--exclude-candidates`; no test covers it.
+**Wanted.** Fold 1-3 into P-assay-12 (one store-combine) or P-assay-13, where the carry-forward matcher is reworked; add the test for 4 there. **Close when.** Each item is fixed with a test or closed as by design in its package's hand-over. Source: `.controller-state/assay/reviews/wp3a-opus-review.md` (r1 and r2 "Out of contract").
+
+## B576 — mutation_store contract-test gaps (P-assay-11 review)
+
+**Status: FIXED 2026-11-29 in `a699928b9`; merged as q408 `8ef40e0c9`; registered gates PASS bound to `dee38dc9828c`: `rgw-changed-tests-20261129T075015-v1001`, `rgw-tester-unified-20261129T075013-r1002`, `rgw-tooling-tests-20261129T075015-v1001`, filed 2026-11-24 from the P-assay-11 Opus r1 review, merged as q248 ba15e8dda; severity: low.** Two findings outside the P-assay-11 contract, neither with any effect today:
+1. **The store import contract misses two import forms.** `tests/core/test_import_contracts.py:150-180` enforces "`mutation_store` never imports `mutation` at runtime". It catches the relative forms and `import assay.mutation`. It misses `from assay import mutation` and `importlib.import_module("assay.mutation")`. Extend the AST walk to both, with one negative fixture each.
+2. **One contract key is misplaced.** In `dataclass-contract.json:802` the key `assay.mutation_store.FlexOptions` sits among the `assay.mutation.*` keys. The lookup is dict-based, so this is cosmetic. Move it into sorted position when the file is next regenerated.
+
+**Implementation.** The runtime-import walk is now the helper `_runtime_mutation_imports(tree)`, which also reports `from assay import mutation` and any `import_module("assay.mutation")` call, with one negative fixture per new form and a `TYPE_CHECKING` fixture that stays clean. Item 2 is closed as cosmetic; `dataclass-contract.json` was not edited.
+
+**Close when.** Item 1 is fixed with its two fixtures, and item 2 is sorted or closed as cosmetic in that package's hand-over. Source: `.controller-state/assay/reviews/p11-opus-review.md` (items 2 and 3).
+
+## B577 — A resume that rejects every record does not say why
+
+**Status: FIXED 2026-11-27 in test commits `0600b4c85`, `79136e9ff`, and `aee37b238`; implementation commits `754d2761a`, `66e3ccb6e`, and `45bff0aa6`, with the record-isolation follow-up in `ebd069b5f`; severity was medium (operational).**
+
+**Symptom.** A seeded remote-gate resume (scripts/debian-install-v2, lane r2, head 2ea1912ca, r1002, run-gate 25.7.0, image dcaf4222) rejected every prior record.
+- Chunk 1, rgw-r2-20261124T155402-r1002, collected 14 killed records.
+- Chunk 2, rgw-r2-20261124T162538-r1002, was seeded with them (STORE-SEEDED). Its `resume` event read `rejected_total: 14, resumed_total: 0`, it re-ran candidates 0-13, and it hit the budget again at candidate 13.
+- The stores are kept at `.controller-state/rollback/gates/icm1a-r2-store-c{1,2}`.
+
+**Cause (the pre-fix behavior).** `judge_sha256` fingerprinted the effective value of every present `env_passthrough` name (`src/assay/mutation.py:1603-1610`). Native liveness prepended a per-run temporary plugin directory to the candidate's `PYTHONPATH` (`src/assay/liveness.py:630-636`); cold-witness execution also prepended its receipt-plugin directory (`src/assay/mutation_witness.py:1165-1168`). The injected path changed between runs, so any `PYTHONPATH` included in `env_passthrough` changed the judge identity even when the consumer's own path spelling was relative.
+
+**Correction to the earlier advice.** The relative-path workaround recorded here does not work: it cannot remove assay's per-run injected entries from the effective value that is fingerprinted. The consumer's declared path is not the changing component; assay's injection is.
+
+**Decided design.** Fingerprint the pre-injection `PYTHONPATH` value only when the current effective value exactly matches it with every recorded assay insertion applied; otherwise fingerprint the current effective value. The child still receives the injected paths. A consumer's own passthrough value remains part of the identity. The storage limit is: “Only `PATH` and `PYTHONPATH` receive per-name passthrough value digests.” All other present passthrough variables share one aggregate digest over their names and values, with their names retained for diagnostics. Assay's own R2 lanes pass through `PATH` only and are unaffected.
+
+**Gap (the assay part).** Nothing tells the operator why. `resume` counts `rejected_total`, but neither the event nor the log names which judge component moved. Diagnosing this took a manual record diff and reading the judge docstring.
+
+**Wanted.**
+1. When a resume rejects records for a judge mismatch, report the judge-identity components that differ between the stored records and this run: tree, argv, declared env, passthrough names and values (by name only, value fingerprints never printed), cwd/prefix, link paths, tool version and fingerprints. For this, the judge's component digests must be stored in the store (for example, beside the store manifest), not only their combined hash. Store per-name passthrough value digests only for `PATH` and `PYTHONPATH`; aggregate all other present passthrough values together and retain their names. If that aggregate changes, say “one or more of” the shared names unless the aggregate has exactly one name on both sides. Name additions and removals exactly.
+2. In CONSUMERS, explain that the pre-injection `PYTHONPATH` value is used only when recorded assay insertions reproduce the current effective value, assay-injected plugin paths remain in the child environment, and the consumer's own passthrough value still changes identity. Do not recommend a relative-path workaround.
+
+**Close when.** A test proves that a mismatch caused by a single passthrough value names that variable in the resume event and on stderr, and the CONSUMERS paragraph is in place. Source: vbpub-rollback's message to vbpub-assay at ~16:58Z; record diff by vbpub-assay.
+
+**Evidence 2026-11-25: the relative-PYTHONPATH fix did not restore cross-checkout resume.**
+- Rollback's v2 seeded-resume proof `rgw-r2-20261124T230949-r1002` ran at c17b2f5f9, after `PYTHONPATH` was made checkout-relative, and it was confirmed STORE-SEEDED.
+- It took 2h26m against 2h53m for the cold run, and it re-judged most candidates.
+- Result: 194 candidates, 145 killed, the same 47 survived, and 2 `budget_exceeded` (the installer at 750/751; both were killed in the cold run).
+- Suspect: another input that changes per checkout or per run is still folded into `judge_sha256`. It is not yet identified; the stored records of the two runs have not been diffed.
+- That historical suspicion is not a finding. A later mismatch can name its changed components only when the stored judge has component metadata; older stores report that the component digests are unavailable.
+- This makes Wanted item 1 (name the judge component that moved) the way to find it, rather than another manual record diff.
+- Source: the main controller's message to vbpub-assay, ~01:35Z 2026-11-25.
+
+**Implementation note (2026-11-27).** At that time judge components used sidecar schema `/2` at `.diagnostics/judge-components/<judge>.json` inside the state-store root, outside candidate records and judge generations. Since B603 the reader accepts only schema `/3`, which also carries `binding_sha256`; a `/2` sidecar is read as absent, so it explains no mismatch at all. It travels with collected and seeded stores; a merged target store writes the current judge's sidecar after record and deadline work, and only after a successful current-judge record commit or a validated resumed record. A mismatch reports changed component names in the `resume` event and stderr. “Only `PATH` and `PYTHONPATH` receive per-name passthrough value digests.” Other passthrough values share one aggregate digest; its diagnostic names candidates as “one or more of,” while names that appear or disappear are exact. Sidecar names and diagnostic sizes are bounded and validated; malformed or oversized metadata is unavailable. A `/1` sidecar at the legacy `judges/<judge>/judge-components.json` path is not read; only this unmerged branch ever wrote `/1` (B602). The first resume after the pre-injection identity change re-executes old records whose judge included run-local assay-injected `PYTHONPATH` entries, including when `PYTHONPATH` was absent before injection and was not passed through. Older stores without usable sidecars report component digests unavailable but do not change record acceptance. A valid-format sidecar can still misname which component changed; that affects the diagnostic only, not resume acceptance (B603).
+
+## B578 — A kill with rc!=0 and no failing test named is still counted as killed
+
+**Status: OPEN (filed 2026-11-24 from the P-assay-08 backfill pilot, main controller's request); severity: medium (judge classification; it can inflate scores).**
+
+**Question.** A candidate whose suite exits non-zero (`terminal_result` FAIL, `COMMAND_FAILED`, rc 1) but whose record names no failing test (`first_failing_test: null`) is bucketed `killed`. If any rc!=0 counts as a kill, a crash, collection error, fixture or infrastructure failure, or flake is scored as a test that caught the mutant. Every mutation score is then inflated by an unknown amount.
+
+**Evidence.** cmru lane assay-first-release-r2, shard 1/64, at X=5e02d731b, same judge c6e270f2c6851ef0… on both hosts. Stores are staged at `cmru/.assay/r2-staging/rgw-assay-first-release-r2-20261124T{125223-v1001,152154-r1002}/assay-store.tgz`. A grep over both stores (150 records) finds 3 `killed` records with no test named:
+- `20fc27434d6f` `cmru/src/cmru/bundle.py:165` True->False.
+  - v1001: **survived** (rc 0, full suite 1240 s).
+  - r1002: **killed**, no test named, rc 1 after 153 s.
+  - This is a contradiction: the r1002 "kill" is not a test catching the mutant.
+- `a60ef98a3b9b` `getpy.py:259` False->True. v1001: killed with no test named (160 s). r1002: killed by `tests/test_installer_extensions.py::TestRefusals::test_b_same_stdlib_import_in_two_fragments_is_fine`.
+- `caa7954ab604` `delegate_targets.py:30` And->Or. v1001: killed by `tests/test_release_coverage_gaps.py::test_getpy_context_outputs_and_rejections`. r1002: killed with no test named (173 s).
+- So the null name occurs on real kills too (2 of 3). It is at least an extraction gap in `first_failing_test`, and at most (1 of 3) a misclassified non-kill.
+
+**Wanted.**
+1. Find why `first_failing_test` is null on a real test failure: the output parser, `-x`/fail-fast output shape, the heavy-last ordering, or output truncation. Fix the extraction.
+2. Decide the rule for rc!=0 with no identified test failure (pytest exit codes 2/3/4/5, a crash, or rc 1 with no `FAILED` line). Leave it out of `killed`: either a new closed-vocabulary bucket, or a re-run and then `error`. Name the reason in the record. A kill must be evidenced by a failing test.
+3. Count these records in the verdict, so a campaign shows how many kills are unattributed.
+
+**Close when.** A fixture with a mutant that makes the suite exit non-zero without any test failing is not bucketed `killed`, and a real failure under the lane's real pytest options always records its test id. The backfill campaign's unattributed-kill count is reported at the 64/64 combine. Source: vbpub-assay record diff of the shard-1 pilots, ~19:35Z.
+
+**Implementation note (2026-11-29, `2cc26d365`).** Wanted 1 is fixed for FAILED `setup` and `teardown` phases: `first_failing_test` (`src/assay/liveness.py:1307`) returns the first failed record in owner-stream order across both record kinds the plugin writes (`test` for `call`, `phase` for `setup`/`teardown`), with a nested-process guard for the case where the first test fails in setup and the file carries no `test` record at all. Collection errors are still not named (a collection error is not a test failure; naming it belongs to Wanted 2), and a crash before any report still yields `null`. The records keep no command output, so WHICH cause produced the three pilot records is NOT established by the stores; a setup or teardown failure is one possible explanation of the null names, not a proven one. Wanted 2 and 3 (the rule for an unattributed non-zero exit, a bucket or reason code, and a verdict count) are P-17 and not started. A setup or teardown name does not prove the mutant caused that failure, so P-17 must still decide it. **Status stays OPEN.**
+
+**Note (2026-11-30, series N cause run).** Until P-17 changes the rule, an unattributed non-zero exit still counts as killed: a clean `FAIL` that no trusted failed-call receipt proves and no other arm explains reaches the fallback `return Termination.FAILED` (`src/assay/termination.py:113`), which `_R2_BUCKETS` maps to `killed`; `first_failing_test` and the reason code are not consulted. Shard 1 of 64 of the pilot has 2 of 63 kills unattributed on r1002 and 1 of 62 on v1001. Decided 2026-11-30: no code now. The considered store-side change (in a lane with an active liveness plugin such a candidate becomes `crashed`; about 50 source and 200 test lines, one new mutation-state record field, no verdict schema change) was not built: one such candidate turns a shard from `FAIL`/`MUTANTS_SURVIVED` into `ERROR`; records written before the new field would have to be executed again, the stored cmru backfill records included; a real kill whose test name was lost would be demoted; and it closes neither this item (the unattributed count in the verdict needs a verdict schema change that the closed v21 delta list does not contain) nor B609. The rule is to change once, together with that schema change (P-17). A rule keyed on the missing name alone is wrong: a lane without the liveness plugin never has a name.
+
+## B579 — release-gate.sh needs a host, a hosts file and an output dir that nothing supplies
+
+**Status: FIXED 2026-11-25 in `38598081d` (settings) and `58ef72042` (heartbeat), round-1 corrections in `7ef807f80` (refusal sources, controller read, cancel races) and `8801bc5c3` (docs), round-2 follow-ups in `fe15f0efc` (heartbeat trap), `f6b8be0c0` (defaults reason, check order) and `c92c9556c` (tests, shellcheck, docs, CHANGES), round-3 follow-ups in `ae997bd6f` (the trap's job-table targets), `d2efe71a0` (a silent defaults import's exit status) and `ea7f6e542` (CONSUMERS exit-code split, CHANGES); severity was medium (every release stalled).**
+
+**What happened.** The cmru release transaction ran the release gate (`cmru.toml:29-34`, `tools/release-gate.sh <lane>`), and it stopped twice before it started:
+1. `ASSAY_RELEASE_GATE_HOST is unset; set it to local, v1001, or r1002` (`tools/release-gate.sh:24-25`). No default, and neither cmru.toml nor the release docs say who sets it.
+2. `release-gate.sh` drives `../scripts/netcup/runner/remote-gate.py` directly, so it inherits that tool's defaults:
+   - the hosts file `~/.config/remote-gate/hosts.json`, which is absent on the cockpit (`remote-gate.py:38`);
+   - the output dir `DEFAULT_OUT=/home/vscode/vbpub-release-program-20261027/remote-gates` (`:37`).
+   The estate's configured values live with the controller wrapper `scripts/controller/remote-gate.sh`: `$CONTROLLER_HOSTS_FILE` (= `~/vbpub-release-program-20261027/logs/host-sat-hosts.json`) and `$CONTROLLER_HOME/remote-gates` (`:102-103`, `:225`).
+
+The main controller resumed with `ASSAY_RELEASE_GATE_HOST=v1001 REMOTE_GATE_HOSTS=~/vbpub-release-program-20261027/logs/host-sat-hosts.json REMOTE_GATE_OUT=~/controller/remote-gates`.
+
+**Wanted (pick one at the right boundary, not a local workaround).**
+- (a) Preferred: `release-gate.sh` resolves its hosts file and output dir the way `scripts/controller/remote-gate.sh` does, from the controller's config when it is present: one source of truth.
+  - It refuses up front, before any work, with one message naming all three settings when any is unresolvable.
+  - The host default is documented: for example, any host in `CONTROLLER_REMOTE_GATE_HOSTS`, or an explicit refusal naming that list.
+- (b) Minimum: a precheck at the top of `release-gate.sh` that reports all three missing or unreadable settings at once (today it is one per attempt), plus a "Release gate environment" paragraph in the assay release docs. The cmru release step could set them from cmru.toml `[steps.release_gate] env`, if cmru supports that.
+
+**Close when.** A release transaction from a fresh cockpit shell runs the gate without hand-set variables, or refuses in one step naming every missing setting. A test of `release-gate.sh` pins the refusal text. Source: main controller's message to vbpub-assay, ~20:45Z.
+
+**Fixed (a), and the docs half of (b).** `tools/release-gate.sh` now resolves the host table and the output dir the way `scripts/controller/remote-gate.sh` does, read-only through `CONTROLLER_INIT_READONLY=1`: `REMOTE_GATE_HOSTS`/`REMOTE_GATE_OUT` first, then `CONTROLLER_REMOTE_HOSTS_FILE`/`CONTROLLER_HOSTS_FILE` and `CONTROLLER_REMOTE_OUT`/`CONTROLLER_HOME/remote-gates`, then `remote-gate.py`'s module defaults. Every missing or unusable setting is reported in ONE refusal (exit 2) before any work; `ASSAY_RELEASE_GATE_HOST` still has no default because the host is a load decision. Pinned by `gate/tests/test_release_gate.py::test_release_gate_reports_every_unusable_setting_in_one_refusal` and the three resolution-order tests beside it. The "Release gate environment" paragraph is in `docs/CONSUMERS.md` (`### Assay release-gate host`), with the README and DESIGN-GUIDE sections updated in step.
+
+**Related (heartbeat, cmru 7.5.0 watchdog).** The same wrapper now prints `assay release-gate: waiting for remote run <run> on <host> (<elapsed>s)` every `ASSAY_RELEASE_GATE_HEARTBEAT_S` seconds (30-1500, default 300), so a quiet 6-50 minute lane no longer trips CMRU 7.5.0's 1800 s per-step no-progress watchdog (`cmru/src/cmru/runner.py:43`) the way it killed assay 12.3.0. `cmru.toml` and the cmru setting are unchanged; the lane's exit status and the `INT`/`TERM` cancel path are untouched.
+
+## B580 — A seeded run's verdict does not say how much it resumed
+
+**Status: OPEN (filed 2026-11-25 by the main controller via vbpub-assay); severity: low (operational).**
+
+**Symptom.** Whether a seeded R2 run actually reused its store can only be read from the `resume` progress event in `r2-progress.jsonl` (`src/assay/mutation.py:3052-3065`: `resumed_total`, `rejected_total`, `rejudged_total` and the B529/B527/B530 diagnostics). The verdict JSON and its summary carry none of these counts. A remote lane does not collect `r2-progress.jsonl` today, so the seeded-resume proof `rgw-r2-20261124T230949-r1002` (B577 evidence) could only be judged from wall time and per-candidate counts.
+
+**Wanted.** The verdict summary exposes at least `resumed_total` and `rejected_total` (and preferably the other counts of the `resume` event), with a zero/absent rule for an unseeded run. Then a seeded run is readable from the verdict alone. This is a verdict-schema addition: it is P-assay-17's (v21) to place, or a later additive schema bump.
+
+**Not assay's part.** Collecting `r2-progress.jsonl` from remote lanes is the run-gate half; the main controller routed it to vbpub-core.
+
+**Close when.** A seeded run's verdict carries the resume counts, a test pins them for one resumed and one rejected record, and the schema docs list them. Source: main controller's message to vbpub-assay, ~01:35Z 2026-11-25.
+
+## B586 — On-demand stack evidence for a suspected endless loop
+
+Renumbered from B581 on 2026-11-26 at the merge with main, which had taken B581 for another entry.
+
+**Status: OPEN (filed 2026-11-26 from P-assay-P4, item (B) of the operator input `p4-operator-input-20261125.md`); severity: low (diagnosis quality, not a verdict defect); effort: undecided — the first question is whether any of it belongs in assay at all.**
+
+**Question.** P4 replaced the per-candidate wall budget with CPU-based progress bounds (`cpu-without-progress`, `per-test-cpu-bound`, both bucket `hung`). That tells you a candidate hung; it does not tell you WHERE. A suspected endless loop usually has one hot stack, and every language has a cheap way to read it — but assay's blind spot is that it has no on-demand dump, so the operator has to reproduce the hang outside the sweep to see anything.
+
+**Candidate sources, per language** (none implemented; each is a design decision first):
+
+| Runtime | Mechanism | What it needs |
+|---|---|---|
+| Python/pytest | `py-spy dump --pid <pid>` on the candidate tree | py-spy installed in the judge image; no candidate cooperation, no ptrace on modern kernels for the self-attach path |
+| Go | `go test -timeout <d>`, whose own panic dumps every goroutine | the candidate command itself carries the flag; nothing for assay to add beyond keeping it out of the timeout arithmetic |
+| native (Rust/C, R2 ingested) | `gdb -p <pid> -batch -ex 'thread apply all bt'` or `eu-stack` | ptrace permission in the judge container plus debug symbols in the binary — both are consumer facts, not assay facts |
+| Node/JS (R2 ingested via Stryker) | the inspector protocol (`--inspect` + a CDP `Debugger.pause`) | the candidate must have been started with the inspector port; Stryker owns the launch, so assay cannot set it |
+
+**The signal worth automating, and the cheap version first.** The useful output is not one stack, it is the SAME mutated line appearing on the hot stack in N consecutive samples while no test completes. `LivenessRunner` already keeps a monotonic CPU series and a completed-event count; what it lacks is any periodic stack sample. A ten-line py-spy-based sampler for the Python path only would produce exactly that signal; everything else stays a documented manual procedure.
+
+**Why it is filed rather than built.** P4's contract is "a hang is caught and bucketed correctly", which is done. Stack evidence is diagnosis, and the per-language mechanisms differ enough that a universal one would be the wrong shape. Do not add a general "dump on hang" hook before the Python-only version has been argued on its own.
+
+**Close when.** Either a decided scope (Python-only sampler, with a test that pins the "same line in N consecutive samples with no completed test" rule on a fake stack source and a real looping candidate) or a written decision that this stays a documented manual procedure per language, recorded in `docs/CONSUMERS.md`. Source: operator item (B), `p4-operator-input-20261125.md`, 2026-11-25.
+
+## B582 — DECIDED for v21: a load-independent timeout counts as detected
+
+**Status: DECIDED (operator, 2026-11-26; filed 2026-11-26 from P-assay-P4, item (C) of the operator input `p4-operator-input-20261125.md`); severity: medium (it changes how a score reads); NOT IMPLEMENTED — it belongs to the verdict-schema cut (v21) and needs a review there.** P4 itself changes no schema and no verdict vocabulary, and a hang from any bound P4 adds stays `hung`.
+
+**Question.** Assay classifies a hang as `hung` and deliberately NOT as `killed`, so a hung mutant scores exactly like a candidate that never ran: it is excluded from `killed/(killed+survived)`. That is defensible for an IDLE hang — nothing about the mutant was proved — but it is not how the two most-used mutation tools report, and P4 makes the difference sharper: a CPU-based bound that a healthy baseline satisfies is now a statement about the MUTANT, not about the host.
+
+**What the other tools do.**
+
+| Tool | A per-mutant timeout is… | Reported as |
+|---|---|---|
+| PIT (Java) | a per-mutant time limit, default derived from the baseline | **detected** ("TIMED_OUT"): PIT lists it beside KILLED and counts it as caught |
+| Stryker (JS/TS) | a per-mutant `timeoutMS` | **detected** (Timeout): counted with `Killed`, and the default timeout is derived from the baseline suite |
+| cargo-mutants (Rust) | a separate `timeout` outcome file | **SEPARATE**: `Caught` and `Timeout` are two different outcomes and the score keeps them apart |
+
+**The decided rule, precisely.** A load-independent (CPU-based) timeout counts as DETECTED, with its own per-candidate classification: `timeout_kind` is `endless-loop` only when stack evidence exists, otherwise the bound that fired (`cpu-without-progress` or `per-test-bound`). The three conditions for detection are: (1) the candidate was ended by `cpu-without-progress` or `per-test-cpu-bound`, not by the idle rule; (2) the baseline's own run completed inside the SAME bound (so the bound is a property of the mutant's loop, not of a slow host); (3) the bound is Assay's derived formula, not a declared wall clock. An idle hang, a wall-budget expiry (today's `budget_exceeded`) and a per-candidate budget on an unarmed watch all stay NON-detected, unchanged. The exact bucket name and whether `hung` survives beside it are v21's own cut to place; `PLAN-spec-followups.md` §1 item 7 records the decision.
+
+**Why it is not done in P4.** It is a verdict-schema change: a new value in a closed vocabulary, a new score rule, a new `assay analyze` reading, and a decision about whether `hung` stays (the natural shape is `timeout` for CPU-bound kills and `hung` retained only for idle stalls, which is itself a compatibility question). P4's brief forbids touching the vocabulary, so P4 keeps `hung` and files the rule here; its own DESIGN-GUIDE section states the rule as decided and says P4 does not implement it.
+
+**Close when.** v21's own cut adopts it with the three conditions above spelled out, the score arithmetic and the excluded-bucket table are updated together, and `docs/DESIGN-GUIDE.md`'s hung-vs-killed section is rewritten to match the shipped behaviour. Source: operator item (C), `p4-operator-input-20261125.md`, 2026-11-25; operator decision 2026-11-26 (`PLAN-spec-followups.md` §1 item 7).
+
+## B583 — a missing per-candidate budget leaves the native-R2 retry guard without a threshold
+
+**Status: FIXED 2026-11-29: tests `3ab9eca35`, `49ad039c9`, `666badc09`; docs `a589fcdfd`, `3dce2242b`; tester-unified `rgw-tester-unified-20261129T095013-r1002` and changed-tests `rgw-changed-tests-20261129T095015-v1001` PASS on `3dce2242b` (filed 2026-11-26 from P-assay-P4 fix round 1, item A); severity: low (retry scheduling can spend the lane tail on a retry); effort: undecided.**
+
+When `budget_per_candidate_seconds` is `None`, the first attempt receives the entire remaining lane deadline as its command timeout (`src/assay/mutation.py:3751-3768`). The tail-retry guard at `src/assay/mutation.py:4882-4884` only compares remaining time when that per-candidate value is present, so it cannot decline a retry because the lane is nearly out of time. The retry then runs with the newly remaining lane deadline and can consume it.
+
+**Wanted.** Decide a retry rule for the no-per-candidate-budget case that is derived from recorded attempt/lane facts. Keep the existing finite lane deadline; do not add a guessed duration or a new config refusal.
+
+**Close when.** A test demonstrates the no-budget retry decision near the lane deadline, the chosen rule is documented, and the retry either proceeds or is skipped for that measured reason.
+
+**Decision (2026-11-29).** With no per-candidate budget, or with the liveness
+watch armed, a positive lane remainder admits the tail retry; no reserve is
+subtracted, and a cut-off attempt is never counted killed or survived -- the
+sweep raises the lane-deadline error with no record for that attempt, an armed
+one included (an armed attempt's command deadline is the whole remainder, so a
+command that times out has spent the lane). Admission and cut-off are pinned by
+`test_no_budget_tail_retry_runs_on_a_tiny_positive_remainder`,
+`test_no_budget_tail_retry_cut_off_raises_and_saves_no_record`,
+`test_no_budget_tail_retry_never_started_at_exact_zero_remainder` and
+`test_armed_watch_lane_cut_off_raises_and_saves_no_record`.
+
+## B584 — synchronize the normative liveness SPEC with P4
+
+**Status: DONE 2026-11-28 (SPEC commits `455c070e0`..`ea863bf4a`, corrections `059dbbdc3`..`71c92aa35` and `d83ade4d3`; three reviews against the code, the last on `d83ade4d3` with no finding; gates on `d83ade4d3`: `rgw-tooling-tests-20261128T120704-r1002` PASS, `rgw-tester-unified-20261128T120704-r1002` PASS); severity: medium.**
+
+P4 changed the pytest event lifecycle, CPU-derived stop rules, per-test windows,
+and post-`session_finish` handling. This series synchronized `docs/SPEC.md`
+LIV-070/075/080 and LIV-110..140 with those changes. The P4 fix round was
+explicitly forbidden from editing the SPEC, so this entry tracks the required
+follow-up rather than treating the stale text as a second contract.
+
+**Wanted.** Update each listed LIV section to describe the shipped `test_finish`
+event and its progress-counting exclusion, the CPU bounds and their resource
+evidence, the complete per-test window lifecycle, runtime watch demotion, and
+the one-time post-`session_finish` window reset. Preserve the fixed rule that a
+stop is never `killed` and make no schema change unless a separate decision
+authorizes it.
+
+**Close when.** Every listed section is checked against code and tests; the
+SPEC no longer asserts pre-P4 behaviour; a docs test or review check pins the
+wording.
+
+## B585 — candidate code can forge P4 liveness progress
+
+**Status: OPEN (filed 2026-11-26 from P-assay-P4 fix round 1, finding 10); severity: low (trust-boundary limitation, not an ordinary candidate defect).**
+
+The candidate receives the liveness events path and can append records that
+look like progress while burning CPU. The materialized plugin is outside the
+snapshot but lives on the same accessible filesystem, so candidate code can
+also rewrite it for a later attempt. Current evidence is `src/assay/liveness.py`
+(`_append` and `PYTHONPATH` injection) and `src/assay/runner.py` (the plugin
+and event directories); the P4 design guide now discloses this boundary.
+
+An event stream breaks after at least one record has been read if the file is
+replaced (device/inode change), truncated, vanishes, or cannot be read; its
+first appearance is not a break. From the detecting poll, the
+CPU-without-progress `hung` bound, the per-test bound, and the no-progress wall
+stop are disarmed for the rest of that candidate run, even if the file
+returns. The candidate budget then binds through the same path used when
+candidate CPU is unreadable; with `budget_per_candidate = "none"`, only the
+lane deadline remains. Detection uses device/inode and length, not content
+comparison. A same-inode rewrite that is not shorter than the reader's offset
+between polls looks like an append, so candidate code can forge progress.
+
+**Wanted.** Decide and implement a candidate-inaccessible write channel or an
+authenticated event stream whose per-run key is unavailable to candidate code.
+Preserve the current read-only consumer interface and the rule that progress
+records do not alter completion counts or candidate verdict vocabulary.
+
+**Close when.** A hostile candidate test attempts to forge progress and rewrite
+the plugin, and the liveness bounds remain enforceable for later candidates
+without changing ordinary pytest event behavior.
+
+## B581 — release-gate.sh's controller read loses a field on a newline, and one default spelling falls through
+
+**Status: FIXED 2026-11-29 in `71ca4aafa`; merged as q417 `318364e9c`; registered gates PASS bound to `582d2490a2dc`: `rgw-changed-tests-20261129T120417-v1001`, `rgw-tester-unified-20261129T120415-r1002`, `rgw-tooling-tests-20261129T120417-v1001` (filed 2026-11-25 by the P14 round-2 review, finding nit 1); severity: low (edge cases, deliberate in one half).**
+
+**Symptom.** `tools/release-gate.sh:112-118` returns the four controller values as ONE `printf "%s\n%s\n%s\n%s\n"` and reads them back with `mapfile`, so a configured value that contains a newline shifts every field AFTER it: a newline in `CONTROLLER_HOME`, `CONTROLLER_HOSTS_FILE` or `CONTROLLER_REMOTE_HOSTS_FILE` pushes the later fields one line down (`CONTROLLER_REMOTE_OUT` then reads whatever line its own source moved to, or nothing), while the last field's own newline merely truncates itself. The controller file is operator-owned and a path with a newline is legal on Linux.
+
+Second half (deliberate, hence documented rather than taken here): `tools/release-gate.sh:253-262` treats a `CONTROLLER_HOSTS_FILE` whose spelling is exactly `$CONTROLLER_HOME/hosts.local.json` and does not exist as "this controller configures no host table", so the module default still applies instead of refusing a stated path. That is `controller_init`'s own default spelling (`scripts/controller/lib.sh:41`), so a controller that never set the variable takes the fallback while one that set the same string explicitly cannot be told apart.
+
+**Wanted.** Return the four values through something a newline cannot corrupt (one line per value with the newline rejected, a temp file, or a delimiter that is refused if present), and either keep the default-spelling rule with a test that pins the explicit-set case as accepted behaviour, or make an explicit `CONTROLLER_HOSTS_FILE` a stated fact like `REMOTE_GATE_HOSTS` is.
+
+**Close when.** A controller file with a newline inside `CONTROLLER_REMOTE_HOSTS_FILE` still resolves `CONTROLLER_REMOTE_OUT` correctly (the field a mapfile reader shifts), and a test pins the chosen disposition of the default-spelling fall-through. Source: P14 round-2 review (`assay/tools/release-gate.sh` finding nit 1), 2026-11-25.
+
+**Decision.** The four controller values travel NUL-separated through a temporary
+file (`mapfile -d ''`), so a newline inside one, or output printed by the controller
+file, cannot shift another. The default-spelling fall-through is kept: a
+`CONTROLLER_HOSTS_FILE` spelled exactly `$CONTROLLER_HOME/hosts.local.json` that does
+not exist still means "this controller configures no host table", documented in
+`docs/CONSUMERS.md` and pinned by a test, because a controller that never set the
+variable and one that stated the same string cannot be told apart.
+
+## B590 — release-gate.sh can signal a reaped pid when TERM or INT arrives after the remote child's `wait`
+
+**Status: FIXED (test 7792fba2d; code 6fe093201; stderr handling and strengthened test d3d828b3d; filed 2026-11-26 from the P-assay-14b final review, finding 1); severity: low. In released 12.3.0 and on main.**
+
+**Symptom.** `tools/release-gate.sh` waits for `remote-gate.py` (`if wait "$remote_gate_pid"`), then calls `stop_heartbeat`, and only then sets `remote_gate_pid=""`. A TERM or INT that arrives in between, in practice while `stop_heartbeat` waits for the heartbeat subshell, enters `handle_remote_signal`, which runs `kill -s "$signal_name" "$remote_gate_pid"` on an already reaped pid; if the kernel has reused it, an unrelated process is signalled. The handler also requests a remote cancel of a finished run (`meta.json` exists). P-assay-14b widens the window slightly because the heartbeat trap now forks `jobs -p` before it exits. Harm needs pid reuse within milliseconds. Established by reading the code; not reproduced.
+
+**Wanted.** Set `remote_gate_pid=""` immediately after the `if wait ... fi`, before `stop_heartbeat`; retain the remote cancel request when metadata exists because a failed client does not prove the host job ended.
+
+**Close when.** A gate-lane test holds the wrapper inside `stop_heartbeat` (a `BASH_ENV` override of `kill`), asserts the client is already reaped while held, and records every non-`-0` `kill` call whose arguments include the child pid; it fails on the old order at the reaped-client signal assertion. The CHANGES entry names 12.3.0 as affected.
+
+## B591 — P-assay-14b final-review follow-ups: a test read race, two wrong doc claims, trap loose ends
+
+**Status: FIXED (item 1 in 7792fba2d; remaining items fixed or declined in P-assay-14c, with the script/test follow-up in d3d828b3d; filed 2026-11-26 from the P-assay-14b final review, findings 2-4 and 6-8); severity: low.**
+
+1. `gate/tests/test_release_gate.py:787` (writer `:141`): the heartbeat-trap seam test waits for `remote-child.pid` to exist and then reads it, but the fake writes it with a plain `write_text`; a preempted writer gives `int('')` and fails a correct run under load. Publish through a side name and `replace()`, as the tick counter does.
+2. `docs/CONSUMERS.md:718-720`: the stated reason for the exit-3 / exit-2 split is false. `release_gate_problems` is created before the controller reader's `mktemp` and the same block appends to it, so the reader could join the combined refusal. Say it is a choice, or join it and drop the split.
+3. `CHANGES.md:15-18` (the P-assay-14b entry) says the heartbeat trap "had already stopped" naming the inherited pid. Released 12.3.0 still has `trap 'kill "${!:-}" ...'` without a placeholder and does signal the `remote-gate.py` child before the loop's first sleep; the unreleased entry is what fixes it. Reword before the next release.
+4. Optional: the trap now depends on a fork (`jobs -p` in a process substitution) with no builtin fallback, so under pid or memory exhaustion a live `sleep` survives for up to one interval. Use a job spec (`kill %%`) or record the limit in DESIGN-GUIDE.
+5. Optional tests and comments: no test looks at the job table after a completed `wait`; `_parent_pid`'s docstring claims None for a zombie; the trap hook's hold loop is unbounded without a parent-alive check; one comment cites `release-gate.sh:54-56` for lines `:55-57`.
+   Declined: no post-wait job-table test; the seam test catches a re-added `${!:-}` kill, other post-wait regressions stay unpinned.
+
+**Close when.** Items 1-3 are fixed (item 1 with the publish-by-rename, items 2 and 3 as text that matches the code); items 4 and 5 are fixed or declined with a line here.
+
+## B592 — release-gate.sh can signal a reaped heartbeat pid during heartbeat shutdown
+
+**Status: FIXED 2026-11-29 in `71ca4aafa`; merged as q417 `318364e9c`; registered gates PASS bound to `582d2490a2dc`: `rgw-changed-tests-20261129T120417-v1001`, `rgw-tester-unified-20261129T120415-r1002`, `rgw-tooling-tests-20261129T120417-v1001` (filed 2026-11-26 from the P-assay-14c round 1 review, finding 6); severity: low.**
+
+**Symptom.** `stop_heartbeat` sends a signal to `heartbeat_pid`, waits for that process, and only then clears the variable. A signal handled after the wait has reaped the heartbeat but before the assignment can re-enter `stop_heartbeat` and signal the stale pid; if the kernel has reused it, an unrelated process could receive the signal. This is pre-existing and narrower than B590.
+
+**Wanted.** Make heartbeat shutdown safe when the signal handler re-enters after the heartbeat has been reaped, while still stopping and waiting for a live heartbeat.
+
+**Close when.** A gate-lane test pins the post-wait, pre-clear window and proves the handler does not signal the reaped heartbeat pid, while the live-heartbeat cancellation test still proves shutdown completes.
+
+**Decision.** Both pids are signalled only while `jobs -pr` still lists them (one
+helper, `is_running_job`), which also closes the same window for the remote client
+(found by the P14b final review); the remote cancellation request stays, because a
+failed client does not prove the host job ended. Known limit: the check and the
+signal are two steps, so a child that exits between them is still signalled.
+
+## B593 — R3 canary control failures omit the first failing test and bounded output tail
+
+**Status: IMPLEMENTED in `3ec5436c0` (control diagnostics); focused canary tests pass on 2026-11-28; merged as q384 `dd33d5c59`; registered gates PASS bound to `a0e848141e64` (the one later commit in the merge is backlog-only): `rgw-tester-unified-20261128T170620-r1002`, `rgw-self-qualification-provisional-20261128T170622-v1001`.**
+
+**P5 design note.** `docs/DESIGN-CANARY-LIVENESS.md` compares verdict fields with progress-only diagnostics; recommendation: keep B593 diagnostics in canary progress records while v21 remains closed.
+
+**Symptom.** When the known-good control does not pass, the canary result retains its coarse outcome but not its reason code, the failing test identity or a bounded output tail. `CanaryAttempt` records `control_outcome` but no control reason code and no command output (`src/assay/verdict.py:1639,1651`; `expected_reason_code`/`observed_reason_code` describe the transformed half, and `control_reason_code`, computed at `src/assay/canary.py:793`, is used only for the contention classification); the isolated control call obtains a `control_unit` and then passes only `control_outcome` into the attempt (`src/assay/canary.py:773,811,932`). Established by reading; not reproduced with a live gate in this filing. The related absence of `command_started`/`command_finished` progress events for canary halves is already tracked by B064 (`src/assay/runner.py:3946-3950`) and is not duplicated here.
+
+**Wanted.** For a non-PASS control, preserve its reason code, the first failing test and a bounded tail of its output in the canary diagnostic evidence. Keep this evidence tied to the control half so it is distinguishable from a transformed-run failure.
+
+**Close when.** A registered-lane test with a failing control exposes the correct failing test and bounded output tail, and a passing control does not add failure details. The existing B064 progress work remains separate.
+
+## B594 — per-attempt canary expiry is reported as a lane-wide deadline expiry
+
+**Status: FIXED in `4ee6a6c0c` (deadline scope and expiry tests); severity: low (misleading diagnosis).**
+
+**Symptom.** `run_isolated_canary` tightens the lane deadline to the canary's `budget_per_attempt` (`src/assay/canary.py:737-740`), but `LaneDeadline.remaining()` previously raised the fixed message “the lane-wide deadline expired” for any finite deadline (`src/assay/runner.py:392`). Thus an attempt-level expiry named the wrong clock. Established by reading; no live gate was run for the filing.
+
+**Fix.** The error says “the per-attempt canary budget expired” only when that bound is strictly nearer. A nearer lane deadline, or no per-attempt bound, retains “the lane-wide deadline expired”. Tests cover both expiries and the nearer-lane case (`tests/core/test_canary_multi_target.py`, `4ee6a6c0c`).
+
+## B606 — carried-survivor rejudge reminder omits the actual lane and explicit state directory
+
+**Status: FIXED in `9e90d160b` (CLI message, exact-command assertions, consumer documentation); severity: low (misleading command).**
+
+**Symptom.** After carrying a survivor, the reminder printed a literal `<lane>` and omitted the explicit `--state-dir`, so copying the suggested rejudge command could target the wrong store. It also did not say that selection-changing `--file`, `--shard` and appended arguments must be repeated.
+
+**Fix.** The message prints the actual lane and shell-quotes the explicit state directory when supplied. It reminds the operator to repeat selection-changing options. `tests/core/test_mutation_carry_forward.py` pins the command with and without `--state-dir` (`9e90d160b`); the subsequent rejudge behavior is covered in `63f602751`.
+
+## B607 — follow-ups from the B594/B606 review: re-run command and a deadline copy
+
+**Status: CLOSED 2026-11-28. Item 2 fixed in `1bee9429a`; item 1 accepted as a limitation by the main controller decision on 2026-11-28. Gate evidence at `3b004c7d8`: `tester-unified` PASS (`rgw-tester-unified-20261128T091919-r1002`), `tooling-tests` PASS (`rgw-tooling-tests-20261128T091919-r1002`), `self-qualification-provisional` PASS (`rgw-self-qualification-provisional-20261128T091921-v1001`). Follow-up: B611. Severity: medium (item 1), low (item 2).**
+
+**Item 1 (medium): the printed re-run command is not runnable on its own.** `src/assay/cli.py:3647-3665` omits `--file`, `--shard` and appended argv from the command. A run started elsewhere with `--file /project/assay.toml` prints `assay run <name> ...` without it, so a copy can select a different lane or find no lane file. The note and `docs/CONSUMERS.md` say to repeat those options, which was the decided scope of B606. **Accepted limitation (main controller decision, 2026-11-28):** leave this behavior unchanged.
+
+**Item 2 (low): `campaign_bounded_deadline` drops the expiry scope.** `src/assay/runner.py:283-304` builds a new `LaneDeadline` without `expiry_scope`, so a copy of an attempt-tightened deadline reports "the lane-wide deadline expired". Not reachable today: the only caller (`src/assay/cli.py:3869`) runs before canary tightening, and the base printed the same text. **Fix:** carry `expiry_scope` in `campaign_bounded_deadline` (keep the input scope while the input expiry is the nearer one, lane scope when the campaign expiry wins), plus 2 tests, one for each case.
+
+**Close when.** Item 1 is fixed or recorded as accepted, and the two scope tests run in a registered lane. Met on 2026-11-28.
+
+## B611 — the campaign-nearer deadline test passes without the scope fix
+
+**Status: FIXED 2026-11-29 in `6d3e0ec76`; merged as q406 `7bd6ba650`; registered gates PASS bound to `70ab6952cbba`: `rgw-changed-tests-20261129T052329-v1001`, `rgw-tester-unified-20261129T052327-r1002`; severity: medium (test strength, no runtime defect).** The campaign-nearer and tie test (`tests/core/test_campaign_deadline.py:137`) expects the lane-wide scope, which the old constructor already supplied by default, so it stays green if the `expiry_scope` carry is removed. Only the input-nearer test is red against the base.
+
+**Wanted.** A control for the campaign-nearer case that fails on a wrong implementation, for example one that always keeps the input scope paired with an input-nearer assertion in the same test.
+
+**Implementation.** One test now asserts both directions: the campaign-nearer and tied cases keep `expiry_scope == "lane"` with "the lane-wide deadline expired", and a paired input-nearer control keeps `"attempt"` with "the per-attempt canary budget expired". Measured on the dev host: with the `expiry_scope` argument deleted, both scope tests failed; with it replaced by an unconditional `lane_deadline.expiry_scope`, only the new test failed.
+
+**Close when.** Each of the two scope tests fails against at least one wrong implementation of the carry (base behaviour, or an unconditional copy of the input scope), and both run in a registered lane.
+
+## B612 — P5: R3 canary liveness or explicit unwatched disclosure
+
+**Status: IMPLEMENTED in `69942c7c0`, `8ab930f08`, `3ec5436c0`, `910c9582a`, and `c35e97bb5`; focused affected tests pass on 2026-11-28 (310 passed); merged as q384 `dd33d5c59`; registered gates PASS bound to `a0e848141e64` (the one later commit in the merge is backlog-only): `rgw-tester-unified-20261128T170620-r1002`, `rgw-self-qualification-provisional-20261128T170622-v1001`.** Design note: `docs/DESIGN-CANARY-LIVENESS.md`. The recommendation is to retain `budget_per_attempt`, disclose that canary halves are unwatched, and carry B593's control diagnostics in progress records while the v21 verdict delta remains closed. A half that raises after `started` has no `finished` record.
+
+**Wanted.** Implement the selected P5 option, including honest per-half watch/budget disclosure and the B593 control reason, first failing test and bounded output tail.
+
+**Close when.** The chosen behavior and evidence shape pass their registered lanes, the release docs state which canary halves are watched and which bound ends them, and B593's control diagnostic is preserved without misattributing transformed-run failure.
+
+## B613 — P5 note: a reclassified non-PASS canary control can have no reason code
+
+**Status: IMPLEMENTED in `3ec5436c0`; focused null-reason regression test passes on 2026-11-28; merged as q384 `dd33d5c59`; registered gates PASS bound to `a0e848141e64` (the one later commit in the merge is backlog-only): `rgw-tester-unified-20261128T170620-r1002`, `rgw-self-qualification-provisional-20261128T170622-v1001`.** Part of the B612 implementation package.
+
+**Symptom.** `docs/DESIGN-CANARY-LIVENESS.md` option (b) item 3 takes the control diagnostic's reason from `control_reason_code`. The control is judged and then reclassified (`src/assay/canary.py:793-811`, `:189-195`): a judged PASS with a leaked process tree classifies as LEAKED (`src/assay/termination.py:86-89`), the control becomes INCONCLUSIVE and `control_reason_code` stays `None`. A record built as the note says would omit the cause.
+
+**Wanted.** After `_attribute_control`, emit `control_reason_code` when present and include the classified `control_termination` for every non-PASS control. Do not invent a `ReasonCode`.
+
+**Close when.** A registered-lane test covers a non-PASS control with a null reason code (for example a leaked process tree after `_judge_unit` returns PASS), and the note states the same rule.
+
+## B614 — The canary deadline-read witness compares an unresolved caller path
+
+**Status: IMPLEMENTED on 2026-11-28; merged as q387 `18e8033e0`; registered gate PASS bound to `41128db5fbf2`: `rgw-self-qualification-provisional-20261128T174057-v1001`; severity: medium (test portability, no source defect).**
+
+**Symptom.** `test_canary_deadline_diagnostic_reads_once_per_target_only_with_progress` (`tests/core/test_canary_multi_target.py`) compares the calling frame's raw `co_filename` with `Path(canary.__file__).resolve()`. In a checkout imported through a symlinked path the two can differ although the same file is meant. The progress half then fails with no defect in the code; the no-progress half matches nothing, so only the positive assertion keeps the test from passing vacuously. Established by reading, not reproduced.
+
+**Wanted.** Resolve the recorded caller filename (`Path(filename).resolve()`) before both comparisons.
+
+**Close when.** Both comparisons use resolved paths and the test passes in a registered lane.
+
+## B595 — native R2 tail retries can start with any positive lane time when the candidate budget is disabled
+
+**Status: FIXED 2026-11-29: tests `3ab9eca35`, `49ad039c9`, `666badc09`; docs `a589fcdfd`, `3dce2242b`; tester-unified `rgw-tester-unified-20261129T095013-r1002` and changed-tests `rgw-changed-tests-20261129T095015-v1001` PASS on `3dce2242b` (filed 2026-11-27 from vbpub-core 2026-11-26 follow-up 3); severity: low (campaign time use).**
+
+**Symptom.** The claim that `budget_per_candidate = "none"` is silently unbounded is false (established by reading): the runner warns that each mutant command is unbounded (`src/assay/runner.py:6031-6038`), and inactive pytest liveness also emits a warning that liveness and hung detection are off (`src/assay/liveness.py:585-597`). The remaining behavior is that the serial retry admission guard compares remaining time with the per-candidate budget only when that budget is non-null (`src/assay/mutation.py:4814-4821`). With the explicit `none` setting, a retry can start whenever the lane deadline has any positive time left; the lane deadline still bounds that attempt. No live gate was run for this filing.
+
+**Wanted.** Define and pin whether an unbounded per-candidate setting permits a best-effort tail retry on any positive lane remainder or whether a separate admission rule should apply. Any reserve must come from a declared or derived source, not a host-specific constant.
+
+**Close when.** A registered-lane test exercises a retry with `budget_per_candidate = "none"` and little lane time remaining, and the chosen admission policy is recorded and enforced.
+
+**Decision (2026-11-29).** Admission is unchanged and needs no reserve: the lane
+deadline bounds the attempt. An armed watch with a budget smaller than the
+remainder still admits the retry -- the armed attempt receives the whole remainder
+as its command deadline -- and when that command times out the next deadline
+check raises `BUDGET_EXCEEDED`/`LANE_TIMEOUT` with NO record for the attempt, so
+it is never recorded killed or survived. Both halves are pinned by
+`test_armed_watch_lane_cut_off_raises_and_saves_no_record`.
+
+## B596 — release gate should simulate the cmru CHANGES fold as a pre-flight
+
+**Status: IMPLEMENTED in `5db9c10de`, `9dcd0f946`, `358d4fbcd`, and `7b5fa72dd` (task-7 reader-bound test, pre-flight hardening, linked-worktree config snapshot, and second-review test controls). Gate evidence at `21daa3a2d` (2026-11-28): `tooling-tests` PASS (`rgw-tooling-tests-20261128T064027-v1001`) and `tester-unified` PASS (`rgw-tester-unified-20261128T064024-r1002`). Follow-ups: B604, B605. Severity: medium.**
+
+**Symptom.** cmru folds `[Unreleased]` into the new release section in the release candidate before the release gate runs. A docs test that reads `[Unreleased]` or assumes only branch-current sections can pass on every package head and then fail after the fold; this happened on the first 12.3.0 attempt and again in the 2026-11-26 manual simulation (`tooling-tests` run `rgw-tooling-tests-20261126T231821-v1001`). The affected test is `test_rust_baseline_docs_match_the_available_assay_surface` (`tests/core/test_docs_examples_and_vocabulary.py:230` at c06b1a829). At that base it still reads current sections only (`:236`, `:249-250`), while the entry it needs is in `[12.3.0]` (`CHANGES.md:388`), so the next fold fails it. The helper it uses, `_current_changes_text` (`[Unreleased]` plus the newest release, `:146`), and the helper's two tests (`:253`, `:267`) came from commit `08e27ea7f`. Commit `153737031` (on main through merge `a4571315c`, q342; not in this branch's base) fixes this one test by reading the whole history. Its original form, `0fb0b687b` (branch-only), also covers a P4 liveness pin of the same shape. Neither makes the release gate run the docs tests against a changelog folded by cmru.
+
+**Wanted.** Before the release gate's long lanes, or in a registered lane on every package head, make a disposable copy and fold the changelog with cmru's own functions twice: once for this release and once for the following release. Run the docs tests against both folded states. No design decision is taken here.
+
+**Close when.** A registered pre-flight exercises both consecutive release folds using cmru's implementation and the docs tests pass against both resulting changelogs without mutating the package worktree.
+
+## B604 — B596 changelog pre-flight does not model CMRU's real release history and version derivation
+
+**Status: OPEN (filed 2026-11-28 from the B596 review); severity: medium.** B596 now loads CMRU's real assay project config and passes the release-scope mappings, but its disposable Git history remains deliberately synthetic: one seed commit, an explicit `999.0.0` first version, and one synthetic following-release commit. The generated sections therefore do not contain the real release commit range and the first version is not derived from CMRU's actual tags and release plan. Building real package history is outside the bounded B596 fix.
+
+**Wanted.** Add a disposable history fixture that gives CMRU the relevant real commit range and existing tag state, and derive both consecutive release versions through the same plan CMRU uses for `cmru release assay`.
+
+**Close when.** A generated-section regression case demonstrates that a docs assertion which rejects an obsolete entry in the actual current generated section fails in the pre-flight, with the first and following versions derived by CMRU and the source checkout unchanged.
+
+## B605 — B596 linked-worktree control does not guard a linked checkout
+
+**Status: CLOSED 2026-11-28, fixed in `9f9455968`; `tooling-tests` PASS at `3b004c7d8` (`rgw-tooling-tests-20261128T091919-r1002`). That a wrong path resolution turns the controls red was established by review reading, not by a mutation run.** Filed 2026-11-28 from the B596 third review, `21daa3a2d`; severity: low. The control that lets a sibling worktree commit and tag creates a linked sibling, but it snapshots the primary repository, whose `.git` is a directory (`gate/tests/test_changes_fold_preflight.py:603-616`). No behavior defect was found; the coverage was incomplete.
+
+**Fix.** Controls in which the linked checkout (`.git` file) is the guarded subject cover detached HEAD, `extensions.worktreeConfig` off and on, sibling branch advancement, and its own HEAD, index, tracked-file, and worktree-config changes. No `_checkout_snapshot` code change was needed.
+
+**Close when.** Those controls run in the registered `tooling-tests` lane, and a wrong resolution of the linked checkout's index or `config.worktree` turns one of them red.
+
+## B597 — an armed no-progress wall stop ends the sweep and can repeat on resume
+
+**Status: FIXED 2026-11-29 in `88fcfa61f`; merged as q425 `dc144ca33`; registered gates PASS bound to `0dc9ba0322d8`: `rgw-changed-tests-20261129T170952-v1001`, `rgw-self-qualification-provisional-20261129T171413-v1001`, `rgw-tester-unified-20261129T172613-r1002` (filed 2026-11-27 from the P-assay-4f final review); severity: medium.**
+
+**Symptom.** The no-progress wall stop is an unclassified fatal lane timeout. It
+leaves no candidate result, so resume retries the missing candidate in normal
+dispatch order. In a serial run, if the stopped candidate is the first
+outstanding one, every resume encounters it again and candidates after it stay
+untried. With `jobs > 1`, already in-flight candidates drain and persist their
+results before the fatal error; unstarted work remains for a later resume.
+
+The stop initially uses wall time. Once the resource comparator has produced
+one `clear` or `stalled` interval, it uses the idle rule's existing
+pressure-credited `liveness_clock`: only `clear` intervals advance it. Any
+positive host or cgroup CPU PSI (`some`), memory or I/O PSI (`some`/`full`),
+or cgroup CPU-throttle counter (`nr_throttled`, `throttled_usec`) makes an
+interval `stalled`; unavailable, incomplete, reset, or mismatched snapshots
+are `unknown`. Both are ineligible. If pressure is unreadable throughout the
+run, the wall fallback remains active. If it is comparable once and becomes
+unreadable later, those `unknown` intervals pause the eligible clock and do
+not restore the fallback; sustained pressure can delay or prevent the stop.
+
+An event stream breaks after at least one record has been read if the file is
+replaced (device/inode change), truncated, vanishes, or cannot be read; its
+first appearance is not a break. From the detecting poll,
+the CPU-without-progress `hung` bound, the per-test bound, and the no-progress
+wall stop are disarmed for the rest of the candidate run, even if the file
+returns. The candidate budget then binds through the same path used when
+candidate CPU is unreadable. With `budget_per_candidate = "none"`, only the
+lane deadline remains. This stream-integrity limitation is separate from this
+entry's sweep-level retry limitation; B585 records the same-inode rewrite case.
+
+When pressure data is never comparable, the wall fallback can stop a
+candidate starved by host load after four times the bound if CPU remains
+readable and no completed event arrives. This ends the sweep as an
+unclassified lane timeout and cannot distinguish host starvation from a
+candidate stall.
+
+**Wanted.** Consider ending only the stopped candidate as an unclassified
+attempt and continuing the sweep, while retaining the no-bucket/no-result
+semantics and making resume safe for the candidate's retry.
+
+**Close when.** A design and tests pin the sweep and resume behavior for both
+serial and parallel jobs, including a repeated stall, without turning the
+attempt into `hung` or `budget_exceeded` and without persisting a candidate
+result for the stopped attempt.
+
+**Decision (2026-11-29).** The sweep still ends at the stop: ending only the
+stopped candidate and continuing was not taken, so the stop keeps its
+unclassified `BUDGET_EXCEEDED/LANE_TIMEOUT` shape, its exception and its
+no-result/no-bucket rule. Instead, a NON-RESULT marker (`.wall-stops.v1` in
+the state directory) remembers which candidate was wall-stopped, and the next
+resume dispatches those candidates after every other pending one, fewest
+recorded stops first, so one repeated stall no longer keeps later candidates
+from running. The marker is ordering advice only: never a result, never
+counted in any total, summary or verdict, never cleared, and ignored by a run
+without resume. Limits: one resume per stall (each further stall needs
+another resume, and an unreadable marker is ignored with an advisory while a
+missing one is silent), and no deferral at all if the marker cannot be written --
+the next resume then uses the normal order.
+
+## B598 — P-assay-4f final-review follow-ups M1, M3 and L4-L7
+
+**Status: FIXED (M1 red test `b9b4c775f`, M1 implementation `7010cc267`, M2
+implementation and tests `b34868fa7`, M3/L4/L5 code and tests `13053b72a`,
+characterization and exclusion-pin refresh `c56273ab5`, L6/L7/nit/docs
+`edb509410`); severity: small.**
+
+- **M1:** `assay/tests/core/test_liveness_runner_monitor.py:3047` pins the
+  session-owner PID and nested-pytest exclusion (`b9b4c775f`, red proof;
+  `7010cc267`, implementation). `assay/src/assay/liveness.py:1635` stores the
+  owner, and `assay/tests/core/test_w10_characterization_i4_clusters.py:181`
+  includes it in the reader defaults (`c56273ab5`).
+- **M3:** `assay/tests/core/test_mutation_progress_budget_plan.py:2465` pins
+  lane-remainder versus candidate-budget timeouts and the retry gate;
+  `assay/tests/core/test_runner_run_lane_r2.py:132` pins the injected runner's
+  calibration and advisory budget, including the empty-baseline case
+  (`13053b72a`).
+- **L4:** `assay/src/assay/runner.py:6092` retains `LivenessRunner` whenever
+  liveness is injected and disables armed bounds when calibration is absent;
+  `assay/tests/core/test_liveness_runner_monitor.py:218` pins the idle and
+  `ASSAY_LIVENESS_EXIT` behavior (`13053b72a`).
+- **L5:** `assay/src/assay/liveness.py:1719` clears the in-flight item at
+  `session_finish`; `assay/tests/core/test_liveness_runner_monitor.py:3196`
+  pins teardown survival (`13053b72a`).
+- **L6:** `assay/tools/self-qualification-gate.sh:767` sets the provisional
+  expiry to 3 hours; `assay/assay.toml:499` and `assay/CHANGES.md:6` state the
+  effective cap (`edb509410`).
+- **L7:** `assay/docs/CONSUMERS.md:410` and
+  `assay/docs/DESIGN-GUIDE.md:1181` name all six pinned hooks;
+  `assay/tests/core/test_docs_examples_and_vocabulary.py:1444` derives and
+  checks them from `_LIVENESS_PLUGIN_HOOKS` (`edb509410`).
+- **Nit 8:** `assay/src/assay/liveness.py:1391` corrects the calibration
+  comment without changing the calculation (`edb509410`).
+
+## B599 — B105 RAM admission counts reclaimable file cache as used
+
+**Status: FIXED by b427d48d9; round-1 review HOLD closed by c93755545; red
+proof f94090150 and a6b9f193a at baseline 268725a06; Docker's real
+absent-object answer handled by efa9aae16, red proof 2ee5aa9a4; exact exit-1
+single-statement rule in 6104416d6, red proof c4dc20c85; byte-exact capture
+(round-2 HOLD finding left open by round 3: extra newlines and NUL bytes were
+dropped) in aa2a1ab85, red proof a822202f4; Docker's stderr now goes to a file
+with no pipeline between Docker and its exit status (follow-up review HOLD), in
+353b1fce6, red proof 9822c7ead; severity: medium. The unchecked removal of that
+capture file is filed as B608.**
+
+Implementation: `assay/tools/cgroup-parent.sh:125` (verified probe identity and
+definite-absence classification), `:205` (ambiguous failure retains ownership),
+`:229` (bounded memory.stat reader), `:502` (validated reclaimable calculation),
+and `:568` (bounded admission). Behavioral tests:
+`assay/gate/tests/test_cgroup_parent.py:829` (admission), `:849` (single-file
+mount), `:889` (invalid stat fallback), `:929` (mount fallback), `:996`
+(definite absence), `:1044` (other inspect failures), `:1078` (inexact absence
+keeps a created probe), `:1105` (failing text tool), `:1135` (stderr warning),
+`:1149` (ambiguous inspect and EXIT cleanup), `:1174` (owner mismatch), `:1196`
+(execute generated probe script), `:1295` (dirty and writeback), `:1319`
+(clamp), and `:1340` (continued refusal). Documentation and
+changelog: `assay/docs/DESIGN-GUIDE.md:3119` and `assay/CHANGES.md:7`.
+
+Before the fix, `assay/tools/cgroup-parent.sh` computed the gates slice
+headroom as `memory.max - memory.current`. `memory.current` includes
+reclaimable file cache and reclaimable slab, so an idle-cached slice refused a
+self-qualification run although the kernel could reclaim the memory. Observed
+on v1001 at 2026-11-27T07:31Z: 2066 MB reported against the 2147 MB
+requirement, with about 3.3 GB of the slice usage in file cache and memory PSI
+full avg60 0.06
+(`rgw-self-qualification-provisional-20261127T073114-v1001`, refused before
+the lane started). The matching run-gate admission defect is RG-332.
+
+## B600 — P4 advisory-budget comments overstate when the budget binds
+
+**Status: FIXED 2026-11-29 in `0320a56f8`; merged as q410 `1183cca0b`; registered gates PASS bound to `07911adf51a4`: `rgw-changed-tests-20261129T082329-v1001`, `rgw-self-qualification-provisional-20261129T082329-v1001`, `rgw-tester-unified-20261129T082328-r1002`, `rgw-tooling-tests-20261129T082330-v1001`, filed 2026-11-27 (P-assay-4f round-4 review, low); severity:
+low.**
+
+The comments at `assay/src/assay/runner.py:6121` and
+`assay/src/assay/mutation.py:2307` say the candidate budget binds if CPU
+*becomes* unreadable. `assay/src/assay/liveness.py` sets `cpu_readable` after
+the first successful sample and never clears it, so the budget binds on this
+ground only when candidate CPU was never readable. If CPU reads start failing
+later while the event stream stays intact, the budget stays advisory, and
+continuing completed events can keep resetting the no-progress wall stop. The
+stream-break exception in both comments is accurate.
+
+**Implementation.** Both comments now say the budget binds only when candidate CPU "was never readable", so a later loss of CPU reads leaves the budget advisory.
+
+**Close when.** Both comments say "was never readable", or the runtime policy
+changes to bind on a later loss and a test pins that behaviour.
+
+## B601 — the `tooling-tests` lane runs only part of `gate/tests`
+
+**Status: FIXED 2026-11-29 in `9f7c05c9e`; merged as q408 `8ef40e0c9`; registered gates PASS bound to `dee38dc9828c`: `rgw-changed-tests-20261129T075015-v1001`, `rgw-tester-unified-20261129T075013-r1002`, `rgw-tooling-tests-20261129T075015-v1001`, filed 2026-11-27 (found while gating B599); severity:
+medium.**
+
+The `tooling-tests` lane in `assay/run-gate.toml` names its test files one by
+one. From `gate/tests` it lists `test_b105_report_check.py`,
+`test_distribution_gate.py`, `test_release_gate.py`,
+`test_self_qualification_container.py` and `test_self_lane.py`. Other files
+there, `test_cgroup_parent.py` among them, are collected only by the
+`tester-unified` lane (`pytest tests gate/tests` in `assay/assay.toml`). A
+`tooling-tests` PASS therefore says nothing about a change to
+`assay/tools/cgroup-parent.sh`: the B599 PASS
+`rgw-tooling-tests-20261127T141630-v1001` did not run its new tests.
+
+**Implementation.** `gate/tests/test_gate_lane_coverage.py` parses the lane's argv and fails when a `gate/tests/**/test_*.py` file is in neither the lane nor the exclusion table (and when an exclusion is stale or also listed in the lane); the lane now also runs `test_cgroup_parent.py`, `test_changed_tests_lane.py` and the new file itself. Fifteen of the eighteen excluded files are marked "not yet evaluated for this lane"; the other three name what they need and the lane lacks.
+
+**Close when.** The lane collects every `gate/tests` file it can run, with each
+exclusion named and explained, or a check fails when a `gate/tests` file is in
+neither the lane's list nor that exclusion list.
+
+## B602 — A `/1` judge-component sidecar at the legacy path is not read
+
+**Status: FIXED 2026-11-29 in `273952716`; merged as q410 `1183cca0b`; registered gates PASS bound to `07911adf51a4`: `rgw-changed-tests-20261129T082329-v1001`, `rgw-self-qualification-provisional-20261129T082329-v1001`, `rgw-tester-unified-20261129T082328-r1002`, `rgw-tooling-tests-20261129T082330-v1001`, filed 2026-11-27 (Assay B577 review, finding 1); severity:
+low (diagnostic only).**
+
+`read_judge_components` falls back to
+`judges/<judge>/judge-components.json` when the current
+`.diagnostics/judge-components/<judge>.json` file is absent, but validates only
+schema `/2`. A `/1` sidecar at the legacy path is therefore unavailable and
+the resume diagnostic reports component digests unavailable. Only this
+unmerged branch ever wrote `/1`; no released store was produced with it.
+
+**Implementation.** The legacy fallback is removed because the released 12.4.1 writes only the current `.diagnostics/judge-components/<judge>.json` path; the legacy `judges/<judge>/judge-components.json` path was written only by unreleased intermediate commits.
+
+**Close when.** The reader accepts valid `/1` metadata at the legacy path, or
+the fallback is removed and the documentation consistently describes the
+metadata as unavailable.
+
+## B603 — A valid-format judge-component sidecar can misname the mismatch cause
+
+**Status: FIXED 2026-11-29 in `1b43a8b26`; merged as q410 `1183cca0b`; registered gates PASS bound to `07911adf51a4`: `rgw-changed-tests-20261129T082329-v1001`, `rgw-self-qualification-provisional-20261129T082329-v1001`, `rgw-tester-unified-20261129T082328-r1002`, `rgw-tooling-tests-20261129T082330-v1001`, filed 2026-11-27 (Assay B577 review, finding 4); severity:
+low (diagnostic only).**
+
+A sidecar can pass its schema and digest-shape checks while carrying a
+component digest that does not describe the judge named by its file. Comparing
+that metadata can report the wrong changed component. This cannot change
+record acceptance or a mutation result; it only weakens the explanation shown
+for a judge mismatch.
+
+**Implementation.** The sidecar now carries a checksum binding its components to the judge it is named for, and schema `/3` is the only accepted one; the binding is not a recomputation of the judge identity, which would need environment values the sidecar never stores.
+
+**Close when.** A valid-format sidecar with an incorrect component digest is
+rejected as unavailable or its contents are bound to the recorded judge, with
+a test proving the diagnostic cannot name a false cause.
+
+## B608 — a failed removal of the probe's capture file is ignored
+
+**Status: FIXED 2026-11-29 in `b5c82d319`; merged as q408 `8ef40e0c9`; registered gates PASS bound to `dee38dc9828c`: `rgw-changed-tests-20261129T075015-v1001`, `rgw-tester-unified-20261129T075013-r1002`, `rgw-tooling-tests-20261129T075015-v1001`, filed 2026-11-27 (final B599 review, accepted as a follow-up);
+severity: low.**
+
+`inspect_owned_unit_probe` (`assay/tools/cgroup-parent.sh:155`) runs
+`rm -f -- "$stderr_file"` without checking its status. The function is called
+from `if` and `||` contexts, where `errexit` does not apply. If the removal
+fails, an exact absent-object answer still returns 1,
+`discard_failed_unit_probe` clears the probe identity, the unmounted retry
+runs, and the file stays behind.
+
+**Implementation.** The removal is now `rm -f -- "$stderr_file" || return 3`, and the new `tester-unified` case fails only the first capture-file removal: it sees one probe run, no `docker rm`, a second (EXIT-trap) capture-file removal and the "could not verify probe ownership; no container was removed" notice.
+
+**Close when.** A failed removal returns 3 (`rm -f -- "$stderr_file" || return
+3`), so there is no unmounted retry and the identity stays for the EXIT trap,
+and a `tester-unified` case that makes only this removal fail proves it.
+
+**Note (2026-11-30).** B634 later changed this: a failed removal now returns 4
+(`assay/tools/cgroup-parent.sh:163`) and is reported with its own messages, so the
+`return 3` and the quoted notice above describe the code as B608 left it.
+
+## B609 — two runs of one shard under one judge disagree on a mutant's outcome
+
+**Status: OPEN, filed 2026-11-27 (cmru R2 backfill, B562); severity: medium,
+because a stored verdict depends on which run produced it.**
+
+Shard 1 of 64 of `cmru-first-release-r2` at commit
+`5e02d731b72f43095d7bb8ec7b9be205efd2e71a` ran twice, both complete (75 of 75
+records) under judge `c6e270f2…`. One candidate differs:
+`20fc27434d6ff74b6ba6cbd9f2cd73c1882f075b51e4fac9037c93e65bd03568`,
+`cmru/src/cmru/bundle.py:165`, `python:bool-const-flip` (`True->False`).
+
+- `rgw-assay-first-release-r2-20261124T125223-v1001`: `survived`.
+- `rgw-assay-first-release-r2-20261124T152154-r1002`: `killed`, with
+  `first_failing_test` null.
+
+Stores: `cmru/.assay/r2-staging/<run>/assay-store.tgz` (untracked controller
+data). The cause is not established. A `killed` record that names no failing
+test (see B578) may be a failure unrelated to the mutant.
+
+**Close when.** The kill's cause is established from the run's evidence or a
+reproduction, and either the test or classification defect is fixed, or the
+limit is documented for consumers of resumed and merged stores.
+
+**Note (2026-11-30, series N cause run).** The cause is not establishable from the stored runs: the stores keep the candidate records but no command output and no liveness events file, and a record carries no completed-test count. Established: both records describe the same candidate, replacement bytes, judge and shard manifest; r1002 shows a clean exit with code 1 after 153 s, at least one test reaching its call phase and no limit, leak or signal evidence; v1001 passed after 1240 s. The runs staged under `cmru/.assay/r2-staging/` contain this candidate in these two stores only. Not established: which test failed, whether any did, and whether the mutant caused it. Closing needs a reproduction, or the retention step of B650 on a new run. B578 says why such a record still counts as killed.
+
+## B610 — Assay merges that touch src/assay must pass self-qualification-provisional before merge
+
+**Status: OPEN (filed 2026-11-27 after the assay 12.4.1 release lane failed); severity: high for release readiness, because a known whole-target coverage gap reached a release candidate.**
+
+The q361 B577 merge (`a4b4a3431`) passed `tooling-tests` and `tester-unified`, but did not pass `self-qualification-provisional`. The 12.4.1 candidate at `5f0bef658` then failed that lane with `FAIL/UNCOVERED_LINES` in `src/assay/mutation.py` and `src/assay/mutation_store.py`; the uncovered sidecar paths came from `754d2761a`, `66e3ccb6e`, and `ebd069b5f`.
+
+**Rule.** Every assay merge whose diff touches `assay/src/**` must pass `self-qualification-provisional` on the exact branch head before merge. This is the release lane that measures the 100% whole-target line and branch floor over `src/assay`.
+
+**Coverage gap closed in this branch.** Commit `739c3793d` adds behavioral assertions for every uncovered B577 component-sidecar line and branch from the 12.4.1 candidate. The tests pin the documented pre-injection `PYTHONPATH` identity, mismatch names and redaction, unavailable diagnostics for missing or corrupt metadata, sidecar write cleanup on I/O errors, and the reader's size and shape bounds. The process rule above remains OPEN; this branch does not establish that merge automation enforced it.
+
+**Close when.** The merge checklist mechanically runs `self-qualification-provisional` for every `assay/src/**` change against the exact branch head, and a passing receipt is required before merge.
+
+## B615 — SPEC reference validation treats linked-reference destinations as part of the token
+
+**Status: FIXED 2026-11-29 in `2d0079d54`; merged as q406 `7bd6ba650`; registered gates PASS bound to `70ab6952cbba`: `rgw-changed-tests-20261129T052329-v1001`, `rgw-tester-unified-20261129T052327-r1002`; severity: medium.** In `tests/core/test_spec_ids.py`, the reference rule falsely rejects a linked reference such as `SPEC [RIG-010](SPEC.md#rig-010)` because the link destination is consumed as part of the token. `[SPEC RIG-010](SPEC.md)` is affected by the same parsing issue through `SPEC_REFERENCE`. This fails loudly; the three documents checked for the filing use neither form on 2026-11-28.
+
+**Close when.** Validate the whole link label without its destination, with a passing linked control and a must-fail `SPEC [RIG-010x](SPEC.md#rig-010)` control.
+
+**Implementation.** `validate_spec` cuts the captured token at the first `](` or `][` before its existing `rstrip`; the attempt rule itself is unchanged. Synthetic controls pass for `SPEC [ID](SPEC.md#anchor)`, `[SPEC ID](SPEC.md)` and `SPEC [ID][ref]` (no errors, all three counted as references), and `SPEC [IDx](SPEC.md#anchor)` and `[SPEC IDx](SPEC.md)` fail with "unknown or malformed reference".
+
+## B616 — PUR-030 has no code citation and is exempted by the SPEC id test
+
+**Status: OPEN; severity: low. Owner: SPEC writer.** PUR-030 in `docs/SPEC.md` has no code citation, so `tests/core/test_spec_ids.py` exempts it in `SPEC_EXEMPTIONS`. Candidate code citations opened for this filing: `src/assay/config.py:196` (the declared rigor levels) and `src/assay/verdict.py:5882` (the verdict's declared-rigor validation).
+
+**Close when.** SPEC cites the implementation of every claim in PUR-030: the
+accepted ordered ladder (`src/assay/config.py:1764-1779`), R0
+(`src/assay/runner.py:2382`), R1 (`src/assay/runner.py:2813`), R2
+(`src/assay/mutation.py:5999`), and R3 (`src/assay/canary.py:1350`); then
+remove `PUR-030` from `SPEC_EXEMPTIONS`. An in-range line citation alone does
+not establish the whole claim.
+
+## B617 — Same-judge mutation verdicts survive changed linked content and B013 infrastructure values
+
+**Status: FIXED in this wave; severity was high.** `judge_sha256` now includes digests of linked-directory contents and SHA-256 digests of resolved infrastructure values by default (`src/assay/mutation.py:1512-1515,1662-1700,3283-3313`). A per-fact `identity = false` table declaration with a required non-empty reason opts out. The release's `tool_version` component causes the one-time cache miss for existing records; every lane with `link_paths` or hashed infrastructure facts re-executes stored candidates once.
+
+The CLI combine path consumes state records and admits same-judge records only after validating them against the current judge (`src/assay/mutation.py:3364-3388`; `src/assay/mutation_store.py:4676-4705,4505-4535`). End-to-end tests prove changed hashed infrastructure values are refused through `--merge-state` for both KILL and SURVIVOR (`tests/core/test_flex_r2_campaigns.py:719-748`), and changed linked content is refused through `--resume` (`tests/core/test_mutation_judge_identity.py:1988-2021`) and `--merge-state` for both outcomes (`tests/core/test_flex_r2_campaigns.py:751-778`). These controls would have reused the stale records before the new identity components because the Git tree and linked path declaration stayed fixed.
+
+**Residuals.** Linked content can still change during a campaign; a change during the digest scan can produce a digest of a state that never existed, including a prior state, allowing a stored kill or survivor to be reused (`src/assay/isolation.py:381-442`; B619). Symlinks leading outside the linked directory are not followed; writing into a linked directory makes the next resume miss. Facts explicitly opted out remain outside identity by owner assertion. The separate per-candidate-budget residual remains: increasing the budget can still replay `budget_exceeded` records. Run-Gate's R2 lane hashes `GIT_CEILING_DIRECTORIES` (the host scratch path) through `env_passthrough`; shard workers need the same effective value or cross-host merge refuses (`run-gate-project/assay.toml:95`; `run-gate-project/run_gate.py:16032`).
+
+## B618 — Isolated-run state schema 1 cannot distinguish record generations through the shared shard-summary version
+
+**Status: OPEN (known limit); severity: low.** The controller ruled that isolated-run node-baseline receipts remain optional additions to state-record schema 1. The shared shard-summary version therefore cannot distinguish record generations. The note records the optional receipt and shared version at `docs/DESIGN-ISOLATED-RUN.md:241-250`; the governing constants and shard-summary validation are `src/assay/mutation_store.py:97-111,3002-3018`.
+
+**Close when.** A future state-format design gives record generations an unambiguous version boundary without breaking reads of existing schema-1 records.
+
+## B619 — Linked-directory digest scan can bind a state that never existed
+
+**Status: OPEN (known limit); severity: medium.** `linked_directory_sha256` reads linked files while building the judge identity. If linked content changes during that scan, the digest can combine bytes from different states and can equal a state from before the campaign; a stored kill or survivor can then be reused (`src/assay/isolation.py:381-442`; `judge_sha256` consumes it at `src/assay/mutation.py:3324-3346`). The operator ruled out a second scan and a seed copy for this wave.
+
+**Close when.** A future design detects mutation during digesting or provides a stable linked-content snapshot without doubling the scan or copying the seed for every campaign.
+
+## B620 — No test runs the infrastructure digest helper and judge_sha256 together for the effective-environment refusal
+
+**Status: FIXED 2026-11-29 in `a8d7ab9be`; merged as q406 `7bd6ba650`; registered gates PASS bound to `70ab6952cbba`: `rgw-changed-tests-20261129T052329-v1001`, `rgw-tester-unified-20261129T052327-r1002`; severity: low (test gap).** The effective-environment refusal has two halves, tested separately. `judge_sha256` refuses a required infrastructure identity name that has a SHA-256 digest but is absent from `env_effective` (`src/assay/mutation.py:1716-1721`), and `_infrastructure_identity_digests` (`src/assay/mutation.py:1539`, hashing the pre-injection values) is how the lane supplies the digests to that call (`src/assay/mutation.py:3370`). The helper half is tested by `test_infrastructure_digest_requires_declared_value_before_injection` (`tests/core/test_mutation_judge_identity.py`, near line 497) and the refusal half by `test_declared_infrastructure_fact_requires_effective_environment_name` (same file, near line 458), but no test calls the helper first and passes its result to `judge_sha256` with that mismatch, so the composition the lane actually performs -- digest a pre-injection value, then judge the plan whose `env_effective` lacks that name -- is untested.
+
+**Close when.** One test calls `_infrastructure_identity_digests` and passes its result to `judge_sha256` for the case where a hashed infrastructure name is absent from `env_effective`, and asserts the refusal names the fact and not its value. Component mutation, small.
+
+**Implementation.** `test_infrastructure_digest_of_a_pre_injection_value_reaches_the_effective_refusal` digests the pre-injection `NETWORK` value, asserts the helper returned exactly that digest, then passes it to `judge_sha256` and asserts "absent from the effective environment: NETWORK" while neither the value nor the digest appears in the message.
+
+## B621 — The real-pytest test for first_failing_test has no child timeout and inherits PYTEST_* settings
+
+**Status: FIXED 2026-11-29 in 330c66a01; merged as q407 `ea37b0031`; registered gates PASS bound to `8d3697fdec40`: `rgw-changed-tests-20261129T065938-v1001`, `rgw-tester-unified-20261129T065936-r1002` (filed 2026-11-29); severity: medium (test gap).** The B578 real-behaviour test in `tests/core/test_mutation_resource_evidence.py` calls `subprocess.run` without `timeout=` and copies `os.environ`, removing only `ASSAY_LIVENESS_EXIT` and `PYTEST_XDIST_WORKER`. Ambient `PYTEST_ADDOPTS`, `PYTEST_PLUGINS` or `PYTEST_DEBUG` therefore reach the child, and a hung child hangs the suite. **Wanted.** A timeout with a clear failure, those variables (and `PYTEST_CURRENT_TEST`) removed, and config discovery pinned to the temporary project. **Close when.** The test has both and passes. **Implementation.** The test now passes `timeout=120` and turns `subprocess.TimeoutExpired` into an `AssertionError` carrying the child's stdout and stderr, pops `PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, `PYTEST_DEBUG` and `PYTEST_CURRENT_TEST` with the two it already removed, and writes a `pytest.ini` in the temporary project passed with `-c` plus `--rootdir`. Source: pi review assay-b578-review1, finding 1.
+
+## B622 — No test for a relayed xdist setup failure in a stream without a test record
+
+**Status: FIXED 2026-11-29 in 330c66a01; merged as q407 `ea37b0031`; registered gates PASS bound to `8d3697fdec40`: `rgw-changed-tests-20261129T065938-v1001`, `rgw-tester-unified-20261129T065936-r1002` (filed 2026-11-29); severity: medium (test gap).** When no `test` record exists, `liveness.first_failing_test` ignores a record whose pid differs from the session owner; the parallel shape (owner `session_start` pid 9, failed `setup` phase record written by worker pid 8, the controller's relayed twin stamped pid 9) is untested. By reading, the relayed record is the one named. **Close when.** A test with that file order asserts the name. **Implementation.** `test_first_failing_test_names_the_relayed_twin_of_a_worker_setup_failure` uses owner `session_start` pid 9, the worker's failed `setup` record pid 8 and the controller's relayed twin pid 9 with a second node id, and asserts the relayed (owner-stamped) name; a paired file with an unstamped worker record first shows the pid rule and not file order is what decides. Source: pi review assay-b578-review1, finding 2.
+
+## B623 — No test pins the provenance match order against the provenance match vocabulary
+
+**Status: FIXED 2026-11-29 in 5cd364b5794c; merged as q407 `ea37b0031`; registered gates PASS bound to `8d3697fdec40`: `rgw-changed-tests-20261129T065938-v1001`, `rgw-tester-unified-20261129T065936-r1002` (filed 2026-11-29); severity: medium (test gap).** `_PROVENANCE_MATCHES` and `_PROVENANCE_MATCH_ORDER` (`src/assay/mutation_store.py:643-647`) are two hand-maintained literals: a frozenset of the match values and an ordered tuple that ranks a chained carry. A value added to the first only would again rank through the tuple that omits it and raise `ValueError` in carry-forward -- the B574 failure -- and no test would go red, because nothing compares the two.
+
+**Close when.** A test asserts that both literals hold the same values, that the order has no duplicate, and that `hint` is last. **Implementation.** `test_provenance_match_order_covers_the_provenance_match_vocabulary` asserts the two literals hold the same set, that `_PROVENANCE_MATCH_ORDER` repeats nothing, and that `hint` is last; it goes red on a vocabulary-only addition. Component mutation, small. Source: pi review assay-b574-review1, finding 1.
+
+## B624 — No test takes a stored hint kill through the real validation to a hint
+
+**Status: FIXED 2026-11-29 in 60175fe46ba2; merged as q407 `ea37b0031`; registered gates PASS bound to `8d3697fdec40`: `rgw-changed-tests-20261129T065938-v1001`, `rgw-tester-unified-20261129T065936-r1002` (filed 2026-11-29); severity: medium (test gap).** `test_stored_hint_kill_with_a_witness_produces_a_hint_match` stubs `_carry_forward_match_candidates` and `_validate_carry_forward_match`, so it pins the ranking arithmetic and not the path a lane takes: the unstubbed full-run kill test has no witness (shell judge) and never reaches the ranking at all.
+
+**Close when.** A test with a witness reaches `Hint.match == "hint"` through the real matcher and the real validation, with no stub of either. **Implementation.** `test_stored_hint_kill_with_a_witness_is_a_hint_through_the_real_path` lets a REAL run write the prior killed record (so its terminal and resource evidence validates), stamps only the chained `hint` provenance and the witness, and calls `_carry_forward_records` unstubbed: the stored match is `hint` while the current exact-id lookup is `exact-id`, so a current-match-only ranking reports `exact-id` and goes red. Component mutation, small. Source: pi review assay-b574-review1, finding 2.
+
+## B625 — The B620 test stays green when judge_sha256 is given no infrastructure digests
+
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: medium (test gap).** `judge_sha256` checks `missing_environment` before `missing_digests` (`src/assay/mutation.py`, about lines 1714-1721), so a caller passing `infrastructure_identity_sha256=None` raises the same error in the B620 test (`tests/core/test_mutation_judge_identity.py`, about line 508) and nothing shows that the helper's result is consumed.
+
+**Close when.** A control with the name present in `env_effective` shows the supplied digest changes the judge digest, or a paired assertion shows `None` gives the distinct "missing SHA-256 digests" message. Component mutation, small, severity medium (test gap). Source: pi review assay-b611-review1, finding 1.
+
+## B626 — No test or statement pins that a linked SPEC reference's destination is ignored
+
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (test gap).** Since B615 `validate_spec` in `tests/core/test_spec_ids.py` checks only the label, so `SPEC [ID](other.md)` and `SPEC [ID](SPEC.md#other-id)` pass.
+
+**Close when.** A test pins that accepted set and a comment states that destinations are not validated. Component docs, small, severity low (test gap). Source: pi review assay-b611-review1, finding 2.
+
+## B627 — The paired-control comment in the campaign-deadline test sits above the wrong block
+
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (comment).** In `tests/core/test_campaign_deadline.py` (about lines 150-155) the "Paired control" comment is inside the loop above the campaign-nearer assertion, but describes the `expires_at=40.0` block after the loop.
+
+**Close when.** The comment stands above that block. Component mutation, small, severity low (comment). Source: pi review assay-b611-review1, finding 3.
+
+## B628 — The real-path B624 test rewrites the stored record in a shape the store writer does not produce
+
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: medium (test gap).** In
+`tests/core/test_mutation_carry_forward.py` the B624 test replaces the real run's
+`execution` block with only `mode` and `witness`, so the record validates but no
+longer has the shape the store writer produces. `_stamp_hint_provenance` sets
+`carry_over.into_judge_sha256` to `"f"*64` and to a source path that never
+existed, so the record is rewritten non-canonically, and the current lookup kind
+(`exact-id`) is never asserted (finding 3), so a run whose lookup reported
+another kind would still pass.
+
+**Close when.** The test keeps the real execution block and only adds the
+witness, the carry block matches what `_carry_forward_records` writes, and the
+`exact_id`/`locus`/`window` counts are asserted. Component mutation, small,
+severity medium (test gap). Source: pi review assay-b621-review1, finding 3.
+
+## B629 — No test pins the strength order of the first three provenance matches
+
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (test gap).**
+`_PROVENANCE_MATCH_ORDER` is documented strongest to weakest (`exact-id`,
+`locus`, `window`, `hint`) and both carry sites rank through it with
+`max(..., key=index)`. The B623 test compares the constant's values with
+`_PROVENANCE_MATCHES` only, so the test would stay green if `exact-id` and
+`locus` were swapped, and the wrong stored match would win.
+
+**Close when.** A test pins the full order, not only its value set. Component
+mutation, small, severity low (test gap). Source: pi review assay-b621-review1.
+
+## B630 — The real-pytest child of the B578 test still sees ambient pytest channels
+
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (test gap).** In the B578 real-behaviour test the pytest child is built from the ambient environment:
+entry-point plugin autoload stays on (`PYTEST_DISABLE_PLUGIN_AUTOLOAD` is never
+set), the inherited `PYTHONPATH` is kept, and only the four named `PYTEST_*`
+values are dropped (every other `PYTEST_*` name still passes through), so a
+host setting can change the child's behaviour. The timeout message prints the
+child's output as bytes or `None` and names no argv, so a timeout does not say
+what ran.
+
+**Close when.** The child drops every `PYTEST_*` name, disables plugin autoload
+with the needed plugins named explicitly, and its timeout message prints the
+argv and readable output. Done. `PYTHONPATH` was still inherited when this item closed; B644 later set it to the plugin directory only. Component mutation, small, severity low (test gap).
+Source: pi review assay-b621-review1.
+
+## B631 — The gate/tests lane coverage check misses `*_test.py` files
+
+**Status: FIXED 2026-11-29 in `7d3c368fd`, `7661d5abb`; merged as q413 `e45ac4308`; registered gates PASS bound to `5d74cfd25074`: `rgw-changed-tests-20261129T105316-v1001`, `rgw-tester-unified-20261129T105315-r1002`, `rgw-tooling-tests-20261129T105315-v1001` (filed 2026-11-29); severity: medium (test gap).**
+`gate/tests/test_gate_lane_coverage.py` collects only `test_*.py` files, but
+pytest also collects `*_test.py` and the `tester-unified` lane runs the whole
+tree (`pytest tests gate/tests`), so a `gate/tests/**/*_test.py` file would be
+run by the release lane and never checked against the `tooling-tests` lane or
+its exclusion table. No such file exists today, so the gap is latent.
+
+**Close when.** Both name patterns are collected by the coverage check.
+Component gate, small, severity medium (test gap). Source: pi review
+assay-b601-review1.
+
+## B632 — The lane coverage check counts any gate/tests token in the script as run
+
+**Status: FIXED 2026-11-29 in `7d3c368fd`, `7661d5abb`; merged as q413 `e45ac4308`; registered gates PASS bound to `5d74cfd25074`: `rgw-changed-tests-20261129T105316-v1001`, `rgw-tester-unified-20261129T105315-r1002`, `rgw-tooling-tests-20261129T105315-v1001` (filed 2026-11-29); severity: medium (false negative).**
+`gate/tests/test_gate_lane_coverage.py` splits the lane's whole `bash -c` script
+into words, so a `gate/tests` path after `--deselect` or `--ignore` counts as
+run, and so does a path in a shell comment; conversely `--ignore=<path>` is not
+recognised as naming a file. A path that is not actually run can therefore
+satisfy the check, which is the false certification the check exists to
+prevent.
+
+**Close when.** Only pytest's positional arguments count as run, and
+ignore/deselect arguments naming `gate/tests` paths are refused.
+Component gate, small, severity medium (false negative). Source: pi review
+assay-b601-review1.
+
+## B633 — Not-yet-evaluated lane exclusions need no tracking
+
+**Status: FIXED 2026-11-29 in `7d3c368fd`, `7661d5abb`; merged as q413 `e45ac4308`; registered gates PASS bound to `5d74cfd25074`: `rgw-changed-tests-20261129T105316-v1001`, `rgw-tester-unified-20261129T105315-r1002`, `rgw-tooling-tests-20261129T105315-v1001` (filed 2026-11-29); severity: medium (process gap).** 15 of the 18
+exclusion reasons in `gate/tests/test_gate_lane_coverage.py` are the identical
+string "not yet evaluated for this lane; collected by tester-unified", and the
+check only requires a non-empty one-line reason. The exclusion table therefore
+records that a file was never triaged without recording that anyone owns the
+triage.
+
+**Close when.** Reason kinds are a closed set, a not-yet-evaluated reason
+carries a backlog id, and the 15 files are evaluated or tracked. The 15 files
+are tracked, not yet evaluated: B639.
+Component gate, small, severity medium (process gap). Source: pi review
+assay-b601-review1.
+
+## B634 — A failed removal of the probe capture file is reported as an ownership failure
+
+**Status: FIXED 2026-11-29 in `71ca4aafa`; merged as q417 `318364e9c`; registered gates PASS bound to `582d2490a2dc`: `rgw-changed-tests-20261129T120417-v1001`, `rgw-tester-unified-20261129T120415-r1002`, `rgw-tooling-tests-20261129T120417-v1001` (filed 2026-11-29); severity: medium (misleading diagnostic).**
+Since B608, `assay/tools/cgroup-parent.sh` returns 3 when
+`rm -f -- "$stderr_file"` fails, but the callers print "could not verify probe
+ownership; no container was removed" for that status, and neither the `rm` stderr nor the
+inspect stderr is shown, so an operator is told a container-ownership fact that
+the failure never established. `gate/tests/test_cgroup_parent.py` asserts that
+message, so the wrong wording is pinned.
+
+**Close when.** The message names the capture-file removal failure, and the
+test asserts that message.
+Component gate, small, severity medium (misleading diagnostic). Source: pi
+review assay-b601-review1.
+
+**Decision.** A failed capture-file removal is exit status 4, reported at the point of
+failure with a message naming the file and the captured inspect stderr
+(`could not remove the probe capture file <path> ...`); the cleanup helper says
+ownership was not established because of that removal, never that ownership failed.
+
+## B635 — A persistently undeletable probe capture file leaves a second temporary file
+
+**Status: FIXED 2026-11-29 in `71ca4aafa`; merged as q417 `318364e9c`; registered gates PASS bound to `582d2490a2dc`: `rgw-changed-tests-20261129T120417-v1001`, `rgw-tester-unified-20261129T120415-r1002`, `rgw-tooling-tests-20261129T120417-v1001` (filed 2026-11-29); severity: low (leak).** When the capture file
+cannot be removed at all, the EXIT trap runs the same inspect path again, which
+creates a second `mktemp` capture file and fails to remove that one too, so a
+failed run leaks temporary files instead of cleaning up or naming them.
+
+**Close when.** The leftover paths are removed or reported.
+Component gate, small, severity low (leak). Source: pi review
+assay-b601-review1.
+
+**Decision.** Each leftover path is reported with its own message (the helper and then
+the EXIT trap, so a persistent failure names both files); nothing retries the removal,
+because a `rm` that keeps failing will not start succeeding.
+
+## B636 — The mutation_store import walk over-reports and misses two import forms
+
+**Status: FIXED 2026-11-29 in `f79394fc`; registered gates PASS on `89d0f2ea2` (`rgw-tester-unified-20261129T130214-r1002`, `rgw-changed-tests-20261129T130216-v1001`), merged q419 (filed 2026-11-29); severity: low (test gap).**
+`tests/core/test_import_contracts.py` flags `from <any module> import mutation`
+and `import_module("mutation")`, including modules that are not assay's, and it
+misses `__import__("assay.mutation")` and `import_module(".mutation", "assay")`
+entirely, although the test name says it walks every import form.
+
+**Close when.** The condition is limited to assay's module, and the two missed
+forms are covered or the test name states the covered set.
+Component mutation, small, severity low (test gap). Source: pi review
+assay-b601-review1.
+
+## B637 — The lane cut-off message promises a retry on resume that a cut-off tail retry does not get
+
+**Status: FIXED 2026-11-29 in `c3ebdef7c`; merged as q421 `5f388ead6`; registered gates PASS bound to `336e8c97528f`: `rgw-changed-tests-20261129T135000-v1001`, `rgw-self-qualification-provisional-20261129T135000-v1001`, `rgw-tester-unified-20261129T134958-r1002` (filed 2026-11-29); severity: low.**
+`src/assay/mutation.py:4364-4382` raises "the attempt is unclassified and will
+be retried on resume". That holds for a first attempt, but a tail retry's first
+attempt record is already saved, and `--resume` reuses it unless
+`--rejudge-outcome` selects its bucket or the resource settings changed, so the
+cut-off retry itself is not retried on resume. Established by reading, no test.
+
+**Close when.** The message states which record is kept, or resume re-executes
+the candidate, pinned by a test.
+Component mutation, small, severity low (message). Source: B583/B595
+documentation.
+
+## B638 — Decide whether an armed lane cut-off should leave a budget_exceeded record for resume
+
+**Status: FIXED 2026-11-29 in `c3ebdef7c`; merged as q421 `5f388ead6`; registered gates PASS bound to `336e8c97528f`: `rgw-changed-tests-20261129T135000-v1001`, `rgw-self-qualification-provisional-20261129T135000-v1001`, `rgw-tester-unified-20261129T134958-r1002` (filed 2026-11-29); severity: low.**
+Today an armed attempt cut off by the lane remainder is raised with NO record,
+because the deadline checks raise before the classifier ever sees the run
+(`test_armed_watch_lane_cut_off_raises_and_saves_no_record` pins the raise and
+the absent record). Resume therefore runs that candidate again -- correct for a
+first attempt, but a cut-off TAIL retry leaves the first attempt's record in
+place, so resume does not re-execute the retry (B637). The classifier would map
+a lane-timeout run to `budget_exceeded`, but it is never reached. No source
+change was made; this is a decision, not a defect report.
+
+**Close when.** The decision is recorded and the chosen behaviour is pinned by
+a test.
+
+**Decision (2026-11-29, main controller).** Keep today's behaviour: a cut-off
+attempt writes no record and resume runs a first attempt again. A saved
+`budget_exceeded` record would be reused although the candidate never produced
+that result. The error reaches the caller only for a tail retry; a cut-off
+first attempt is caught by the sweep and listed under `budget_exceeded` in the
+lane result. A cut-off tail retry keeps the first attempt's record (B637).
+Pinned by `test_armed_first_attempt_cut_off_saves_no_record_and_resume_runs_it_again`,
+`test_armed_watch_lane_cut_off_raises_and_saves_no_record` and
+`test_no_budget_tail_retry_cut_off_raises_and_saves_no_record`.
+
+## B639 — Evaluate the 15 gate/tests files excluded from tooling-tests
+
+**Status: OPEN (filed 2026-11-29); severity: low (process).** 15 files in
+`gate/tests/test_gate_lane_coverage.py` carry the reason kind
+`not-yet-evaluated`: `tester-unified` collects them, and nobody has checked
+whether the `tooling-tests` lane should run them.
+
+The 15 files, all under `gate/tests/`: `test_analysis_r2_pilot.py`,
+`test_b105_report_check_real_plan.py`, `test_b110_pilot_report_check.py`,
+`test_b110_screen_report_check.py`, `test_dependency_purity.py`,
+`test_distribution_build_release.py`, `test_distribution_release_wheel.py`,
+`test_gate_failure_diagnostics.py`, `test_go_helper_is_packaged.py`,
+`test_qualify_sql.py`, `test_self_hosting.py`, `test_standalone.py`,
+`test_verdict_schema_wheel.py`, `qualification/test_go_r1_real.py`,
+`qualification/test_javascript_real_vitest.py`.
+
+**Close when.** Each of the 15 files is either listed in the lane or excluded
+with a specific reason kind. The coverage check fails if this entry is closed
+while a file still names it.
+
+## B640 — A self-qualification container teardown helper fails when a process exits while it is read
+
+**Status: FIXED 2026-11-29 in `71ca4aafa`; merged as q417 `318364e9c`; registered gates PASS bound to `582d2490a2dc`: `rgw-changed-tests-20261129T120417-v1001`, `rgw-tester-unified-20261129T120415-r1002`, `rgw-tooling-tests-20261129T120417-v1001` (filed
+2026-11-29); severity: low (flaky test).** `_process_starttime` in
+`gate/tests/test_self_qualification_container.py` caught only `FileNotFoundError`,
+but reading `/proc/<pid>/stat` can raise `ProcessLookupError` when the process exits
+while it is being read, so a teardown helper failed on a correct run. Seen once in
+`tooling-tests` run `rgw-tooling-tests-20261129T103237-v1001` (1 failed of 1084:
+`ProcessLookupError` raised out of this helper under
+`test_cancellation_cleanup_signals_every_client_before_it_waits_for_any`); the
+rerun passed.
+
+**Close when.** The helper accepts both errors (done: it returns `None`, which the
+caller's identity comparison already reads as "the process is gone").
+Component gate, small, severity low. Source: `tooling-tests` run 2026-11-29.
+
+## B641 — The lane coverage check cannot prove which files pytest collects
+
+**Status: OPEN (filed 2026-11-29); severity: low (check strength).**
+`gate/tests/test_gate_lane_coverage.py` parses the lane script and the pytest
+configuration statically (positional arguments, `--ignore`/`--deselect`, addopts,
+collection hooks), and a static parse cannot be complete: a conftest, an option the
+parser does not know or a future pytest feature can change what is collected
+without the check seeing it.
+
+**Close when.** The lane compares the check against `pytest --collect-only` for its
+own arguments, or the static limit is recorded as accepted.
+Component gate, small, severity low. Source: pi review of B631/B632/B633.
+
+## B642 — Rust adapter design documents still state the 120 s timeout floor
+
+**Status: OPEN (filed 2026-11-29); severity: low (stale docs).** B560 lowered the
+cargo-mutants lane template floor to 25 s (`docs/CONSUMERS.md`), but
+`docs/DESIGN-RUST-ADAPTER.md` lines 199 and 207 and the dated
+`docs/DESIGN-RUST-ADAPTER-2026-11-08.md` lines 146 and 152 still state
+`--minimum-test-timeout 120` or a 120 s floor, and `docs/DESIGN-RUST-ADAPTER.md`
+line 135 mentions the 120 s test timeout of a past measurement.
+
+**Close when.** Current statements say 25 s and dated or measured statements are
+marked as historical.
+This includes `docs/RUST-R3A-SPIKES.md` lines 241-244: its "D8 Flags (DECIDED)"
+paragraph still names `--minimum-test-timeout 120`, while `docs/CONSUMERS.md`
+line 3297 names 25 (checked at `29b916dd8`).
+Component docs, small, severity low. Source: B560 follow-up.
+
+## B643 — No direct test shows the cancellation trap signals a live heartbeat or covers its post-wait window
+
+**Status: OPEN (filed 2026-11-29); severity: low (test gap).** B592 made
+`tools/release-gate.sh` signal a pid only while `is_running_job` lists it. The
+live-client direction is asserted by
+`test_release_gate_forwards_real_signals_and_cancels_before_waiting`.
+`test_release_gate_heartbeat_still_cancels_the_remote_run_on_term` relies on the
+heartbeat being stopped but records no delivered signal, and the `heartbeat_pid`
+case of `test_release_gate_does_not_signal_a_pid_reaped_before_it_was_cleared`
+holds inside `stop_heartbeat` and was not shown to fail with an unguarded `kill`.
+Neither the heartbeat kill nor its window after `wait` and before the pid is
+cleared has a direct oracle, and no run with the fix reverted proves one.
+
+**Close when.** A test records the signal delivered to a live heartbeat, a test
+holds the normal-path `stop_heartbeat` window and sends TERM, and both are shown
+to fail against a script with the guard removed or inverted.
+Component gate, small, severity low (test gap). Source: pi review
+assay-b634-review1, finding 3.
+
+## B644 — Two B630 changes and the B636 package keyword have no oracle
+
+**Status: FIXED 2026-11-29 in `6677133b6`, review follow-up tests 2026-11-30 in `725693976`; registered gate evidence is recorded in the merge commit (filed 2026-11-29); severity: medium (test gap).** In
+`tests/core/test_mutation_resource_evidence.py` the real child's environment
+(every `PYTEST_*` name dropped, plugin autoload disabled) is only input to the
+child, so restoring the old five-name drop loop passes in an image that exports
+no `PYTEST_*` name. The readable timeout message is tested as a helper only:
+replacing the raise in the except branch with a fixed text passes. The child
+still inherits `PYTHONPATH`. In `tests/core/test_import_contracts.py`, deleting
+the `package=` keyword read leaves every test passing. Established by reading.
+
+**Close when.** The child environment is built by a helper whose output is
+asserted; a test reaches the except branch's message; `PYTHONPATH` is set to
+what the child needs or the open channel is recorded as accepted;
+`import_module(".mutation", package="other")` is listed as not reported. Each
+new assertion is shown to fail against the removed behaviour.
+Source: pi review assay-b625-review1, findings 1, 2, 4 and 7.
+B630 stays marked FIXED (main controller, 2026-11-29), but its close condition
+has no test oracle: the change meets it in code only.
+
+**Done (2026-11-29).** The child environment is built by `_real_child_env`, the
+child is run by `_run_real_child`, and `PYTHONPATH` is now set to the plugin
+directory only. `import_module(".mutation", package="other")` is listed as not
+reported. Each of these temporary edits made a test fail (dev-host test runs, not
+gate evidence; every edit reverted): dropping only `PYTEST_ADDOPTS` instead of
+every `PYTEST_*` name; removing the plugin autoload setting; raising a fixed text
+instead of the readable timeout message; joining the inherited `PYTHONPATH`;
+setting `PYTHONPATH` to the events file's directory; `setdefault` for the events
+variable; passing `env=None` or `cwd=None` to `subprocess.run`; and not reading
+the `package=` keyword.
+
+## B645 — SPEC line citations into mutation.py point at unrelated lines
+
+**Status: OPEN (filed 2026-11-29); severity: low (documentation).**
+`docs/SPEC.md` cites source as `path:line`. At `89d0f2ea2` the LIV-145
+citations `src/assay/mutation.py:4164` and `src/assay/mutation.py:5131`
+already point at lines unrelated to the wall stop (a comment about arming
+reservations, and a `for event in events:` loop), and B637 adds 8 lines near
+line 245, which shifts later citations further. `tests/core/test_spec_ids.py`
+checks only that a cited line is inside the file, so nothing reports the drift.
+Other citations were not surveyed.
+
+**Close when.** The citations into `src/assay/mutation.py` are corrected or
+replaced by symbol names, and either a check covers future drift or the
+decision not to add one is recorded.
+Source: pi review assay-b637-review1, finding 2.
+
+## B646 — an empty, `{}` or wrong-format ingested mutation report yields a verdict `assay verify` rejects
+
+**Status: FIXED 2026-11-30 in `a27c0f745`; registered gate evidence is recorded in the merge commit (filed 2026-11-29); severity: medium (a defect, not by design: the runner emits a verdict its own verifier refuses; red, never a silent green).**
+For a file-kind ingested mutation lane, a report that exists but is empty, is
+`{}` or does not match the declared format gives `ERROR`/`FORMAT_MISMATCH`.
+`src/assay/verify.py` lists `FORMAT_MISMATCH` in neither R2 terminal set, so
+`verify_document` rejects the document. Older than the B555 fix, which covers
+the absent report only. Reported by review; no test reproduces it yet.
+
+**Decision (2026-11-30).** `verify` accepts `FORMAT_MISMATCH` as a payload-free
+R2 terminal reachable only after a passing baseline; the runner is unchanged.
+`tests/core/test_runner_ingested_r2.py`'s parametrized `empty`,
+`empty-object` and `wrong-format` cases prove each shape end to end through
+`run_lane` and `verify_document`, and
+`tests/core/test_verify_layer_independence.py` adds `FORMAT_MISMATCH` to
+`_POST_BASELINE_ONLY`, which proves it is rejected beside a failing R0 and
+accepted beside a passing one.
+
+**Close when.** Each of the three report shapes produces a verdict that passes
+`verify_document`, with a test per shape.
+Source: pi review assay-b555-review1, finding 1.
+
+## B647 — Three review observations on mutation record loading and campaign analysis (unverified)
+
+**Status: OPEN (filed 2026-11-29); severity: low (unverified review observations).**
+Reported by review as older than the B186/B555 change. None is reproduced by a
+test. A second review's reading of the code supports all three and narrowed items
+1 and 3.
+
+1. A huge integer is accepted in the plain integer fields (`peak_rss_bytes`,
+   `write_bytes`, `judge_rss_bytes`) of a mutation-state record's `resources`
+   value.
+2. A record that is rejected from the flat store but accepted from a generation
+   is not counted in `rejected_total`.
+3. `analyze campaign` treats every ingested R2 lane as `not_supported`, with or
+   without a payload.
+
+**Close when.** Each of the three is reproduced by a test and then fixed, or
+recorded as by design with a reason.
+Source: pi review assay-b555-review1; items 1 and 3 narrowed after pi review
+assay-m-review1.
+
+## B648 — load-dependent assertion in tests/core/test_observer_lane.py
+
+**Status: OPEN (filed 2026-11-30); severity: medium (a suite that fails under
+host load reports a product defect that is not there, and a rerun is not a
+resolution).**
+
+`tests/core/test_observer_lane.py::test_each_failure_reason_is_recorded_per_candidate_and_never_changes_the_verdict`
+failed for the `OBSERVER_REFUSED` and `OBSERVER_ERROR` cases only: line 160
+asserts `len(opens) == asked` and read `1 == 2`, where `asked` is 2 for those
+two reasons, on `rgw-tester-unified-20261130T014409-r1002` at `59e81904e`. The
+same lane passed at `6b7458d4a` (`rgw-tester-unified-20261130T020359-r1002`) and
+on a rerun of `59e81904e`.
+
+Cause (not yet proven). The fake observer (`tests/core/observer_support.py`)
+serves one request line per connection from a background thread, and both
+failing replies carry no window handle the client keeps; the count is taken by
+sampling `observer.requests` after the run returns. Whether the second
+candidate's `window-open` had reached the socket by then is then a function of
+scheduling, which is exactly a result that must not depend on host load. The
+assertion is the contract (each candidate is asked once) and must not be
+weakened; the repair is to make the observation wait for the request (or serve
+it deterministically), not to loosen the count.
+
+**Close when.** The assertion holds on a loaded host without a rerun, with the
+timing dependence removed rather than the count loosened.
+
+Source: remote-gate run `rgw-tester-unified-20261130T014409-r1002` (r1002).
+
+## B649 — `assay verify` rejects a payload-free R2-only `BUDGET_EXCEEDED`/`LANE_TIMEOUT` claim beside a passing R0
+
+**Status: FIXED 2026-11-30 in `aec95efd804ddba7b1d458bdb935b22da2af73ce`; registered
+gate evidence is recorded in the merge commit (filed 2026-11-30, found during B525); severity: medium (a
+truthful red verdict is refused by the consumer's verify step; never a false
+green).**
+
+`run_lane` can render such a claim when the lane deadline ends in an R2 step
+before the mutation payload exists (the B525 selection walk is one such step;
+a deadline during mutation discovery or the mutation run may render the same
+shape, not verified). `LANE_TIMEOUT` is in
+neither `_INDEPENDENT_R2_TERMINALS` nor `_POST_BASELINE_R2_TERMINALS` in
+`src/assay/verify.py`, so verification reports a disagreement with the
+re-derived judgment (seen in remote-gate run
+`rgw-changed-tests-20261130T071748-v1001`).
+
+**Close when.** A `run_lane` test whose lane deadline ends in an R2 step after a
+passing R0 yields a verdict `verify_document` accepts, and a claim that
+disagrees with a non-passing R0 is still refused.
+
+**Done.** `LANE_TIMEOUT` is in both terminal sets of `src/assay/verify.py`.
+`run_lane` tests in `tests/core/test_b525_selection_check.py` cover a deadline in
+the selection walk and one escaping the mutation run;
+`tests/core/test_verify_layer_independence.py` keeps a disagreeing claim beside a
+non-passing R0 refused. The cleanup case is B652.
+
+## B650 — keep output and test events for a mutation kill that names no test
+
+**Status: OPEN (filed 2026-11-30 from B609; not built); severity: medium (a
+disputed outcome cannot be diagnosed afterwards).**
+
+For a candidate recorded `killed` with a null `first_failing_test`, keep a
+bounded tail of the command output and the candidate's liveness events file in
+the mutation store, and include them in what a campaign collects.
+
+**Schema.** Keeping files beside the records needs no verdict schema change;
+referring to them from the verdict would. A new key in the mutation-state
+record needs a decision on `MUTATION_STATE_SCHEMA_VERSION`. Separately, a shard
+summary has a closed key set today: `merge_mutation_shards` (`src/assay/mutation_store.py:3002`)
+refuses any key outside `_SHARD_REQUIRED_KEYS` and `_SHARD_OPTIONAL_KEYS`
+outright (`invalid shard summary: unknown keys [...]`), so a new key added to a
+shard summary would be rejected by a merge until those sets are extended in the
+same change.
+
+**Close when.** A fixture kill without a named test leaves both, bounded in size,
+retrievable after the run and after a shard merge; a kill with a named test keeps
+nothing new.
+
+## B651 — B525 selection check: silent skips, infrastructure faults and long warnings
+
+**Status: OPEN (filed 2026-11-30, series review); severity: low (advisory
+check).**
+
+1. A non-strict lane whose pytest options assay cannot read is skipped without
+   any output; one diagnostics line per run (files read and omitted, or why
+   nothing was checked) would show this.
+2. Any non-budget `AssayError` while reading a test blob, a git or object-store
+   failure included, is reported as an unreadable test file, so a strict lane
+   answers `BAD_LANE_CONFIG` for an infrastructure fault.
+3. The blob is read in full before the size bound applies.
+4. The warning puts the remedy last, so a long list cuts it from the bounded
+   `detail`, and an existing detail that fills the bound drops the whole warning.
+5. A whole-file `--deselect` of a file the argv names itself is not seen (the
+   named file counts as selected), nor is a `--deselect` value written relative
+   to a rootdir other than the lane's `cwd` or without the `.py` suffix. No test
+   runs real pytest to pin whether a named file below an `--ignore`d directory is
+   collected; if it is not, the warning stays silent and its "add each file to
+   the lane argv" remedy only silences it.
+6. A namespace package under a nested or `"."` source root: the real import name
+   of its modules is not matched.
+7. Test gaps: no runner test with an `__init__.py` under a nested source root
+   (the `package_dirs` wiring), none for a file selector beside `-k`, none for a
+   directory-kind `{}` report; the non-UTF-8 test asserts no exact reason; the
+   `test_a_`..`test_f_` names do not follow the module docstring's row mapping.
+
+**Close when.** Points 1-6 are each fixed with a test that fails without the fix,
+or documented in `docs/CONSUMERS.md` as a limit; the tests of point 7 exist.
+
+## B652 — a lane deadline in cleanup after a non-passing R0 renders an R2 claim `assay verify` rejects
+
+**Status: OPEN (filed 2026-11-30, series O, found by reading while fixing B649);
+severity: low (a truthful red verdict is refused; never a false green).**
+
+When only the outer cleanup fails and the cause is the lane deadline,
+`_replace_highest_higher_rigor_claim_with_git_failed` (`src/assay/runner.py`)
+replaces the highest higher-rigor claim with `BUDGET_EXCEEDED`/`LANE_TIMEOUT` and
+leaves R0 as it was. With a failed R0 and R2 as the highest level, `assay verify`
+refuses the result, as it did before B649. Not driven by a test. The shape cannot
+be told apart from a forged claim by its two pairs alone.
+
+**Close when.** A `run_lane` test with a failing R0 and a lane-timeout cleanup
+failure yields a verdict `verify_document` accepts without accepting other
+disagreeing R2 claims, or the producer renders a shape the verifier already
+accepts.
+
+## B653 — `assay plan` reports the capped candidate count for an over-cap lane
+
+**Status: OPEN (filed 2026-11-30, series O review); severity: low.**
+
+`assay plan` (`src/assay/cli.py`, about lines 4482, 4894 and 4980) collects with
+`limit = max_mutants + 1`, so an over-cap plan prints `max_mutants + 1`
+candidates as the count. The measured inventory (`count_mutation_inventory`) is
+not reachable from a plan: it needs a full run with a progress stream, which is
+where the `end` record's `candidate_total` comes from. `docs/CONSUMERS.md` about
+line 4765 says "The candidate IDs and counts are the SAME ones a real `assay
+run` of that lane executes", which over the cap is not so: the real run executes
+nothing and reports `max_mutants + 1` as its sentinel, so the plan's figure is
+the cap plus one, not a count of the work.
+
+**Close when.** `assay plan` reports the measured inventory, or marks the figure
+as a lower bound, with a test over the cap.

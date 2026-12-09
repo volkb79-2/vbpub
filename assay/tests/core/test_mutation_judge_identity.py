@@ -29,17 +29,27 @@ all.
 from __future__ import annotations
 
 import copy
+import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import pytest
 from conftest import GitRepo, make_lane, make_plan, zero_resource_limit_evidence_dict
 
-from assay import isolation, mutation, observer_windows
+from assay import (
+    isolation,
+    liveness,
+    mutation,
+    mutation_store,
+    mutation_witness,
+    observer_windows,
+)
 from assay.cli import main
 from assay.errors import Outcome, ReasonCode
 from assay.mutation import MutationStateError, judge_sha256
@@ -354,6 +364,15 @@ def test_a_changed_passthrough_value_is_a_different_judge():
     )
 
 
+def test_absent_and_empty_passthrough_pythonpath_are_different_judges():
+    lane = make_lane(argv=("pytest", "tests"), env={}, env_passthrough=("PYTHONPATH",))
+    absent = make_plan(lane, passthrough_source={})
+    empty = make_plan(lane, passthrough_source={"PYTHONPATH": ""})
+    assert judge_sha256(tree_sha256="a" * 64, plan=absent) != judge_sha256(
+        tree_sha256="a" * 64, plan=empty
+    )
+
+
 def test_surrogateescaped_passthrough_bytes_have_a_stable_judge_identity():
     """POSIX environment values can carry non-UTF-8 bytes, represented by
     Python's surrogateescape range. Hash their original bytes rather than
@@ -367,6 +386,247 @@ def test_surrogateescaped_passthrough_bytes_have_a_stable_judge_identity():
     digest = judge_sha256(tree_sha256="a" * 64, plan=first)
     assert digest == judge_sha256(tree_sha256="a" * 64, plan=same)
     assert digest != judge_sha256(tree_sha256="a" * 64, plan=other)
+
+
+def test_component_digests_accept_surrogateescaped_passthrough_values():
+    """Component metadata hashes the same original POSIX bytes as the judge."""
+    lane = make_lane(argv=("pytest",), env={}, env_passthrough=("DSN",))
+    plan = make_plan(lane, passthrough_source={"DSN": "dsn-\udcff-value"})
+    components = {}
+
+    judge_sha256(tree_sha256="a" * 64, plan=plan, _component_digests=components)
+
+    assert components["passthrough_names"] == ["DSN"]
+    assert len(components["passthrough_other_values_sha256"]) == 64
+
+
+def test_infrastructure_values_are_hashed_unless_fact_opts_out():
+    lane = make_lane(argv=("pytest",), env={}, env_passthrough=())
+    first = make_plan(lane, passthrough_source={})
+    first = replace(
+        first,
+        env_effective={"NETWORK": "secret-a"},
+        pre_injection_env_effective={"NETWORK": "secret-a"},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    second = replace(
+        first,
+        env_effective={"NETWORK": "secret-b"},
+        pre_injection_env_effective={"NETWORK": "secret-b"},
+    )
+    a_components = {}
+    b_components = {}
+    a = judge_sha256(
+        tree_sha256="a" * 64,
+        plan=first,
+        infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"secret-a").hexdigest()},
+        _component_digests=a_components,
+    )
+    b = judge_sha256(
+        tree_sha256="a" * 64,
+        plan=second,
+        infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"secret-b").hexdigest()},
+        _component_digests=b_components,
+    )
+    assert a != b
+    assert "secret-a" not in repr(a_components)
+    assert "secret-b" not in repr(b_components)
+    assert "infrastructure_values_sha256" in a_components
+    assert judge_sha256(
+        tree_sha256="a" * 64,
+        plan=first,
+        infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"secret-a").hexdigest()},
+        infrastructure_identity_opt_outs=("NETWORK",),
+    ) == judge_sha256(
+        tree_sha256="a" * 64,
+        plan=second,
+        infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"secret-b").hexdigest()},
+        infrastructure_identity_opt_outs=("NETWORK",),
+    )
+
+
+def test_declared_infrastructure_fact_requires_digest():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "configured"},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="missing SHA-256 digests: NETWORK"):
+        judge_sha256(tree_sha256="a" * 64, plan=plan)
+
+
+def test_declared_infrastructure_fact_requires_effective_environment_name():
+    plan = replace(
+        _plan(),
+        env_effective={},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="absent from the effective environment: NETWORK"):
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=plan,
+            infrastructure_identity_sha256={"NETWORK": hashlib.sha256(b"x").hexdigest()},
+        )
+
+
+def test_infrastructure_identity_digest_must_be_sha256_hex():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "configured"},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="infrastructure identity values must be SHA-256 hex digests"):
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=plan,
+            infrastructure_identity_sha256={"NETWORK": "not-a-digest"},
+        )
+
+
+def test_infrastructure_digest_requires_pre_injection_environment():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "configured"},
+        pre_injection_env_effective=None,
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="pre-injection environment is required"):
+        mutation._infrastructure_identity_digests(plan)
+
+
+def test_infrastructure_digest_requires_declared_value_before_injection():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "injected"},
+        pre_injection_env_effective={},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="absent from the pre-injection environment: NETWORK"):
+        mutation._infrastructure_identity_digests(plan)
+
+
+def test_infrastructure_digest_of_a_pre_injection_value_reaches_the_effective_refusal():
+    # (B620) The lane digests the pre-injection value first and hands that
+    # result to the judge, so exercise the composition rather than each half.
+    value = "distinctive-network-value-9f2c"
+    plan = replace(
+        _plan(),
+        env_effective={},
+        pre_injection_env_effective={"NETWORK": value},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    digests = mutation._infrastructure_identity_digests(plan)
+    assert set(digests) == {"NETWORK"}
+    assert digests["NETWORK"] == hashlib.sha256(value.encode()).hexdigest()
+
+    with pytest.raises(ValueError, match="absent from the effective environment: NETWORK") as error:
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=plan,
+            infrastructure_identity_sha256=digests,
+        )
+    assert value not in str(error.value)
+    assert digests["NETWORK"] not in str(error.value)
+
+
+def test_a_supplied_infrastructure_digest_is_consumed_by_the_judge_digest():
+    # (B625) With the name present in the effective environment the missing
+    # environment refusal cannot fire first, so these see the digests argument.
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "configured"},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="missing SHA-256 digests: NETWORK"):
+        judge_sha256(
+            tree_sha256="a" * 64, plan=plan, infrastructure_identity_sha256=None
+        )
+    first, second = (
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=plan,
+            infrastructure_identity_sha256={"NETWORK": digit * 64},
+        )
+        for digit in ("1", "2")
+    )
+    assert first != second
+
+
+def test_infrastructure_digest_refuses_unrecorded_effective_value_rewrite():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "child-value"},
+        pre_injection_env_effective={"NETWORK": "saved-value"},
+        infrastructure_identity_names=("NETWORK",),
+    )
+    with pytest.raises(ValueError, match="NETWORK") as error:
+        mutation._infrastructure_identity_digests(plan)
+    assert "saved-value" not in str(error.value)
+    assert "child-value" not in str(error.value)
+
+
+def test_infrastructure_digest_refuses_unrecorded_pythonpath_rewrite():
+    plan = replace(
+        _plan(),
+        env_effective={"PYTHONPATH": "/child/rewrite"},
+        pre_injection_env_effective={"PYTHONPATH": "/saved/path"},
+        infrastructure_identity_names=("PYTHONPATH",),
+    )
+    with pytest.raises(ValueError, match="PYTHONPATH"):
+        mutation._infrastructure_identity_digests(plan)
+
+
+def test_opted_out_infrastructure_digest_skips_environment_consistency_check():
+    plan = replace(
+        _plan(),
+        env_effective={"NETWORK": "child-value"},
+        pre_injection_env_effective={"NETWORK": "saved-value"},
+        infrastructure_identity_names=("NETWORK",),
+        infrastructure_identity_opt_outs=("NETWORK",),
+    )
+    assert mutation._infrastructure_identity_digests(plan) == {}
+
+
+def test_infrastructure_pythonpath_identity_ignores_run_local_injections():
+    lane = make_lane(argv=("pytest",), env={}, env_passthrough=())
+    first = make_plan(lane, passthrough_source={})
+    first = replace(
+        first,
+        env_effective={"PYTHONPATH": "/consumer/src"},
+        pre_injection_env_effective={"PYTHONPATH": "/consumer/src"},
+        infrastructure_identity_names=("PYTHONPATH",),
+    )
+    second = replace(
+        first,
+        env_effective={"PYTHONPATH": "/liveness/two:/consumer/src"},
+        pre_injection_env_effective={"PYTHONPATH": "/consumer/src"},
+        assay_pythonpath_insertions=("/liveness/two",),
+    )
+    other_user_value = replace(
+        second,
+        env_effective={"PYTHONPATH": "/liveness/two:/consumer/other"},
+        pre_injection_env_effective={"PYTHONPATH": "/consumer/other"},
+    )
+    assert mutation._infrastructure_identity_digests(first) == mutation._infrastructure_identity_digests(second)
+    assert mutation._infrastructure_identity_digests(first) != mutation._infrastructure_identity_digests(other_user_value)
+    assert judge_sha256(
+        tree_sha256="a" * 64,
+        plan=first,
+        infrastructure_identity_sha256=mutation._infrastructure_identity_digests(first),
+    ) == judge_sha256(
+        tree_sha256="a" * 64,
+        plan=second,
+        infrastructure_identity_sha256=mutation._infrastructure_identity_digests(second),
+    )
+    assert judge_sha256(
+        tree_sha256="a" * 64,
+        plan=first,
+        infrastructure_identity_sha256=mutation._infrastructure_identity_digests(first),
+    ) != judge_sha256(
+        tree_sha256="a" * 64,
+        plan=other_user_value,
+        infrastructure_identity_sha256=mutation._infrastructure_identity_digests(other_user_value),
+    )
 
 
 def test_an_identical_passthrough_value_still_resumes_across_plans():
@@ -428,8 +688,8 @@ def test_the_real_sweep_folds_the_real_assay_version():
     be assay's actual version, or the dimension above is decorative."""
     from assay import __version__
 
-    assert mutation._tool_version() == __version__
-    assert isinstance(mutation._tool_version(), str)
+    assert mutation_store._tool_version() == __version__
+    assert isinstance(mutation_store._tool_version(), str)
 
 
 def test_an_empty_environment_is_accepted_and_distinct():
@@ -467,19 +727,55 @@ def test_a_different_declared_cwd_is_a_different_judge():
 
 def test_declared_link_paths_are_part_of_the_judge_identity():
     """`[isolation] link_paths` (B041(b)) links directories into the snapshot
-    from the invoking checkout, so declaring, dropping or re-pointing one
-    changes what judges the mutant. Their CONTENT is a documented residual --
-    untracked by construction, and CONSUMERS.md already says a lane declaring
-    them is only as reproducible as the linked directory -- but the
-    DECLARATION is knowable and is folded in."""
+    from the invoking checkout, so declaring, dropping, re-pointing or
+    changing one changes what judges the mutant."""
     plan = _plan()
     bare = judge_sha256(tree_sha256="a" * 64, plan=plan)
     assert bare != judge_sha256(
-        tree_sha256="a" * 64, plan=plan, link_paths=("app/node_modules",)
+        tree_sha256="a" * 64,
+        plan=plan,
+        link_paths=("app/node_modules",),
+        linked_content_sha256={"app/node_modules": "b" * 64},
     )
     assert judge_sha256(
-        tree_sha256="a" * 64, plan=plan, link_paths=("a", "b")
-    ) != judge_sha256(tree_sha256="a" * 64, plan=plan, link_paths=("a",))
+        tree_sha256="a" * 64,
+        plan=plan,
+        link_paths=("a", "b"),
+        linked_content_sha256={"a": "a" * 64, "b": "b" * 64},
+    ) != judge_sha256(
+        tree_sha256="a" * 64,
+        plan=plan,
+        link_paths=("a",),
+        linked_content_sha256={"a": "a" * 64},
+    )
+
+
+def test_linked_content_digest_is_required_and_must_match_declarations():
+    with pytest.raises(ValueError, match="exactly the declared"):
+        judge_sha256(tree_sha256="a" * 64, plan=_plan(), link_paths=("linked",))
+    with pytest.raises(ValueError, match="exactly the declared"):
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=_plan(),
+            linked_content_sha256={"linked": "b" * 64},
+        )
+
+
+def test_linked_content_digest_rejects_non_sha256_value():
+    with pytest.raises(ValueError, match="values must be SHA-256 hex digests"):
+        judge_sha256(
+            tree_sha256="a" * 64,
+            plan=_plan(),
+            link_paths=("linked",),
+            linked_content_sha256={"linked": "not-a-digest"},
+        )
+
+
+def test_link_digest_argument_does_not_change_lanes_without_link_paths():
+    baseline = judge_sha256(tree_sha256="a" * 64, plan=_plan())
+    assert judge_sha256(
+        tree_sha256="a" * 64, plan=_plan(), linked_content_sha256={}
+    ) == baseline
 
 
 def test_link_path_declaration_order_does_not_reach_the_judge_identity():
@@ -487,8 +783,16 @@ def test_link_path_declaration_order_does_not_reach_the_judge_identity():
     agree, or the same lane digests two ways depending on how the list was
     spelled."""
     assert judge_sha256(
-        tree_sha256="a" * 64, plan=_plan(), link_paths=("b", "a")
-    ) == judge_sha256(tree_sha256="a" * 64, plan=_plan(), link_paths=("a", "b"))
+        tree_sha256="a" * 64,
+        plan=_plan(),
+        link_paths=("b", "a"),
+        linked_content_sha256={"a": "a" * 64, "b": "b" * 64},
+    ) == judge_sha256(
+        tree_sha256="a" * 64,
+        plan=_plan(),
+        link_paths=("a", "b"),
+        linked_content_sha256={"a": "a" * 64, "b": "b" * 64},
+    )
 
 
 def test_the_judge_serialization_cannot_be_forged_by_field_injection():
@@ -537,7 +841,7 @@ def _record(job, *, judge: str, **overrides) -> dict:
         else "exited"
     )
     payload = {
-        "schema_version": mutation.MUTATION_STATE_SCHEMA_VERSION,
+        "schema_version": mutation_store.MUTATION_STATE_SCHEMA_VERSION,
         "candidate_id": mutation.candidate_id(job),
         "path": job.path,
         "operator": job.site.operator,
@@ -692,7 +996,7 @@ def test_state_record_resources_roundtrip(tmp_path: Path):
     }
     root = _store(tmp_path, job, _record(job, judge="j" * 64, resources=resources))
 
-    loaded = mutation._load_validated_state_record(root, job, judge="j" * 64)
+    loaded = mutation_store._load_validated_state_record(root, job, judge="j" * 64)
 
     assert isinstance(loaded, dict)
     assert loaded["resources"] == resources
@@ -712,7 +1016,7 @@ def test_state_record_resources_roundtrip_with_unavailable_measurements(
     }
     root = _store(tmp_path, job, _record(job, judge="j" * 64, resources=resources))
 
-    loaded = mutation._load_validated_state_record(root, job, judge="j" * 64)
+    loaded = mutation_store._load_validated_state_record(root, job, judge="j" * 64)
 
     assert isinstance(loaded, dict)
     assert loaded["resources"] == resources
@@ -738,6 +1042,14 @@ def test_state_record_resources_roundtrip_with_unavailable_measurements(
         (
             {"cpu_seconds": -1.0},
             "resources.cpu_seconds must be a non-negative number or null",
+        ),
+        (
+            {"peak_rss_bytes": -1},
+            "resources.peak_rss_bytes must be a non-negative integer or null",
+        ),
+        (
+            {"judge_rss_bytes": 1.5},
+            "resources.judge_rss_bytes must be a non-negative integer or null",
         ),
         (
             {"write_bytes": 1.5},
@@ -779,10 +1091,12 @@ def test_state_record_resources_roundtrip_with_unavailable_measurements(
             "resources.startup_seconds.to_session_start must be a non-negative number or null",
         ),
     ],
+    ids=lambda value: value if isinstance(value, str) else None,
 )
-def test_state_record_resources_are_strictly_validated(
+def test_state_record_with_malformed_resources_is_rejected(
     tmp_path: Path, resources, message: str
 ):
+    """(B186) ``message`` names the malformation in the test id."""
     job = _job()
     root = _store(
         tmp_path,
@@ -790,8 +1104,63 @@ def test_state_record_resources_are_strictly_validated(
         _record(job, judge="j" * 64, resources=resources),
     )
 
+    assert (
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
+        is mutation_store._RECORD_REJECTED
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        (
+            {
+                "outcome_bucket": "budget_exceeded",
+                "execution": {"mode": "full"},
+                "evidence": None,
+                "mutated_file_sha256": "f" * 64,
+            },
+            "stale mutated_file_sha256",
+        ),
+        ({"resource_observation": "bad"}, "invalid resource_observation"),
+        ({"worker_count": 0}, "worker_count must be a positive integer"),
+    ],
+)
+def test_malformed_resources_do_not_hide_a_fatal_record_defect(
+    tmp_path: Path, overrides: dict, message: str
+):
+    """(B186) The rejection comes after every fatal check."""
+    job = _job()
+    root = _store(
+        tmp_path,
+        job,
+        _record(job, judge="j" * 64, resources="not-an-object", **overrides),
+    )
+
     with pytest.raises(MutationStateError, match=message):
-        mutation._load_validated_state_record(root, job, judge="j" * 64)
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
+
+
+def test_a_record_with_malformed_resources_is_rejected_and_rerun(
+    git_repo: GitRepo,
+    tmp_path: Path,
+):
+    """(B186) A resume counts the record, re-executes it and does not fail."""
+    _seed(git_repo, _BLIND_JUDGE)
+    state_dir = tmp_path / "state"
+    _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    record_path = next(state_dir.glob("*.json"))
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["resources"] = "not-an-object"
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+
+    resume = next(event for event in second if event.get("event") == "resume")
+    assert resume["resumed_total"] == 0
+    assert resume["rejected_total"] == 1
+    assert [event["outcome_bucket"] for event in _candidates(second)] == ["survived"]
+    assert _records(state_dir)[0].get("resources") != "not-an-object"
 
 
 def test_hung_record_without_resource_evidence_is_rejected(tmp_path: Path):
@@ -803,8 +1172,8 @@ def test_hung_record_without_resource_evidence_is_rejected(tmp_path: Path):
     )
 
     assert (
-        mutation._load_validated_state_record(root, job, judge="j" * 64)
-        is mutation._RECORD_REJECTED
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
+        is mutation_store._RECORD_REJECTED
     )
 
 
@@ -821,9 +1190,9 @@ def test_hung_record_with_complete_resource_evidence_resumes(tmp_path: Path):
         ),
     )
 
-    record = mutation._load_validated_state_record(root, job, judge="j" * 64)
+    record = mutation_store._load_validated_state_record(root, job, judge="j" * 64)
 
-    assert record is not mutation._RECORD_REJECTED
+    assert record is not mutation_store._RECORD_REJECTED
     assert record["liveness_resource_evidence"]["decision"] == "idle-hang"
 
 
@@ -849,8 +1218,8 @@ def test_session_finish_hang_evidence_needs_a_full_clean_grace(tmp_path: Path):
     )
 
     assert (
-        mutation._load_validated_state_record(root, job, judge="j" * 64)
-        is not mutation._RECORD_REJECTED
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
+        is not mutation_store._RECORD_REJECTED
     )
 
 
@@ -873,7 +1242,7 @@ def test_session_finish_hang_evidence_requires_a_quiet_complete_cpu_window(
         for sample in evidence["samples"][:-2]:
             sample["candidate_cpu_s"] = None
 
-    assert not mutation._valid_hung_resource_evidence(evidence)
+    assert not mutation_store._valid_hung_resource_evidence(evidence)
 
 
 @pytest.mark.parametrize("sample_count, accepted", [(32, False), (42, True)])
@@ -890,7 +1259,7 @@ def test_finish_hang_cache_cpu_window_restarts_after_tree_sum_drops(
     for sample in evidence["samples"][10:]:
         sample["candidate_cpu_s"] = 1.0
 
-    assert mutation._valid_hung_resource_evidence(evidence) is accepted
+    assert mutation_store._valid_hung_resource_evidence(evidence) is accepted
 
 
 @pytest.mark.parametrize("version", [0, 2])
@@ -899,9 +1268,9 @@ def test_hung_resource_evidence_with_a_non_current_schema_version_is_refused(ver
     (`liveness.py` writes `schema_version: 1`; resume re-reads it through
     `_valid_hung_resource_evidence`). A non-current version is never trusted."""
     evidence = _hung_evidence()
-    assert mutation._valid_hung_resource_evidence(evidence) is True
+    assert mutation_store._valid_hung_resource_evidence(evidence) is True
     evidence["schema_version"] = version
-    assert mutation._valid_hung_resource_evidence(evidence) is False
+    assert mutation_store._valid_hung_resource_evidence(evidence) is False
 
 
 def test_idle_hang_evidence_may_also_retain_a_candidate_finish_event():
@@ -911,7 +1280,7 @@ def test_idle_hang_evidence_may_also_retain_a_candidate_finish_event():
         session_finish_eligible_s=10.0,
     )
 
-    assert mutation._valid_hung_resource_evidence(evidence) is True
+    assert mutation_store._valid_hung_resource_evidence(evidence) is True
 
 
 def test_first_retained_clean_interval_carries_its_prior_snapshot():
@@ -919,58 +1288,58 @@ def test_first_retained_clean_interval_carries_its_prior_snapshot():
     first = evidence["samples"][0]
     first["resource_interval"] = "clear"
 
-    assert mutation._valid_hung_resource_evidence(evidence) is False
+    assert mutation_store._valid_hung_resource_evidence(evidence) is False
 
     first["previous_resources"] = _available_resource_snapshot()
 
-    assert mutation._valid_hung_resource_evidence(evidence) is True
+    assert mutation_store._valid_hung_resource_evidence(evidence) is True
 
 
 def test_hung_trace_accepts_pressure_then_a_complete_clean_cpu_window():
     evidence = _pressure_then_clean_hung_evidence()
-    assert mutation._valid_hung_resource_evidence(evidence) is True
+    assert mutation_store._valid_hung_resource_evidence(evidence) is True
 
 
 def test_hung_trace_rejects_pressure_labeled_as_eligible():
     evidence = _pressure_then_clean_hung_evidence()
     evidence["samples"][0]["eligible_interval_s"] = 1.0
 
-    assert mutation._valid_hung_resource_evidence(evidence) is False
+    assert mutation_store._valid_hung_resource_evidence(evidence) is False
 
 
 def test_hung_trace_rejects_mismatched_pressure_delta():
     evidence = _pressure_then_clean_hung_evidence()
     evidence["samples"][0]["resource_deltas"]["host_psi.memory.full_us"] = 2
 
-    assert mutation._valid_hung_resource_evidence(evidence) is False
+    assert mutation_store._valid_hung_resource_evidence(evidence) is False
 
 
 def test_hung_trace_rejects_inconsistent_eligible_time():
     evidence = _hung_evidence()
     evidence["samples"][1]["eligible_interval_s"] = 2.0
 
-    assert mutation._valid_hung_resource_evidence(evidence) is False
+    assert mutation_store._valid_hung_resource_evidence(evidence) is False
 
 
 def test_hung_trace_rejects_unproved_idle_or_intervening_progress():
     inflated = _hung_evidence()
     inflated["samples"] = inflated["samples"][1:]
-    assert mutation._valid_hung_resource_evidence(inflated) is False
+    assert mutation_store._valid_hung_resource_evidence(inflated) is False
 
     progressed = _hung_evidence()
     progressed["samples"][15]["event_count"] = 1
-    assert mutation._valid_hung_resource_evidence(progressed) is False
+    assert mutation_store._valid_hung_resource_evidence(progressed) is False
 
     missing = _hung_evidence()
     missing["samples"][15].pop("stdout_bytes")
-    assert mutation._valid_hung_resource_evidence(missing) is False
+    assert mutation_store._valid_hung_resource_evidence(missing) is False
 
 
 def test_hung_trace_rejects_idle_span_shorter_than_claimed():
     evidence = _hung_evidence()
     evidence["idle_eligible_s"] = 30.0
 
-    assert mutation._valid_hung_resource_evidence(evidence) is False
+    assert mutation_store._valid_hung_resource_evidence(evidence) is False
 
 
 def test_maximum_complete_hung_trace_fits_mutation_state_record_limit():
@@ -984,8 +1353,8 @@ def test_maximum_complete_hung_trace_fits_mutation_state_record_limit():
     )
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
-    assert mutation._valid_hung_resource_evidence(evidence) is True
-    assert len(encoded) <= mutation.MUTATION_STATE_RECORD_LIMIT
+    assert mutation_store._valid_hung_resource_evidence(evidence) is True
+    assert len(encoded) <= mutation_store.MUTATION_STATE_RECORD_LIMIT
 
 
 @pytest.mark.parametrize(
@@ -1027,8 +1396,8 @@ def test_incomplete_or_inconsistent_hung_evidence_is_rejected(
     )
 
     assert (
-        mutation._load_validated_state_record(root, job, judge="j" * 64)
-        is mutation._RECORD_REJECTED
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
+        is mutation_store._RECORD_REJECTED
     )
 
 
@@ -1111,7 +1480,7 @@ def test_hung_evidence_validator_rejects_incomplete_or_inconsistent_trace(damage
     evidence = copy.deepcopy(_hung_evidence())
     damage(evidence)
 
-    assert mutation._valid_hung_resource_evidence(evidence) is False
+    assert mutation_store._valid_hung_resource_evidence(evidence) is False
 
 
 @pytest.mark.parametrize(
@@ -1123,7 +1492,7 @@ def test_non_object_resume_records_are_unreadable_artifacts(
     job = _job()
     root = _store(tmp_path, job, payload)
     with pytest.raises(MutationStateError) as refused:
-        mutation._load_validated_state_record(root, job, judge="j" * 64)
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
     assert refused.value.outcome is Outcome.ERROR
     assert refused.value.reason_code is ReasonCode.UNREADABLE_ARTIFACT
 
@@ -1146,12 +1515,12 @@ def test_numeric_resume_record_exceeding_decoder_limit_is_unreadable(
     root = _store(tmp_path, job, None)
     record, = root.glob("*.json")
     raw = "1" * (bounded_integer_decoder + 1)
-    assert len(raw) < mutation.MUTATION_STATE_RECORD_LIMIT
+    assert len(raw) < mutation_store.MUTATION_STATE_RECORD_LIMIT
     record.write_text(raw, encoding="utf-8")
     with pytest.raises(ValueError, match="integer string conversion"):
         json.loads(raw)
     with pytest.raises(MutationStateError) as refused:
-        mutation._load_validated_state_record(root, job, judge="j" * 64)
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
     assert refused.value.outcome is Outcome.ERROR
     assert refused.value.reason_code is ReasonCode.UNREADABLE_ARTIFACT
     assert record.read_text(encoding="utf-8") == raw
@@ -1166,7 +1535,7 @@ def test_decoder_recursion_refusal_is_an_unreadable_artifact(tmp_path: Path, mon
 
     monkeypatch.setattr(mutation.json, "loads", recursion_refusal)
     with pytest.raises(MutationStateError) as refused:
-        mutation._load_validated_state_record(root, job, judge="j" * 64)
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
     assert refused.value.outcome is Outcome.ERROR
     assert refused.value.reason_code is ReasonCode.UNREADABLE_ARTIFACT
 
@@ -1217,7 +1586,7 @@ def test_cli_writes_structured_verdict_for_non_object_resume_record(
 def test_a_matching_judge_resumes_the_record(tmp_path: Path):
     job = _job()
     root = _store(tmp_path, job, _record(job, judge="j" * 64))
-    loaded = mutation._load_validated_state_record(root, job, judge="j" * 64)
+    loaded = mutation_store._load_validated_state_record(root, job, judge="j" * 64)
     assert loaded is not None and loaded["outcome_bucket"] == "survived"
 
 
@@ -1231,27 +1600,31 @@ def test_equivalent_record_requires_matching_declared_artifact_evidence(
         _record(job, judge="j" * 64, outcome_bucket="equivalent"),
     )
 
-    loaded = mutation._load_validated_state_record(
+    loaded = mutation_store._load_validated_state_record(
         root,
         job,
         judge="j" * 64,
-        equivalence_artifact=".assay/schema-dump.sql",
-        baseline_equivalence_sha256="a" * 64,
+        context=mutation_store.RecordContext(
+            equivalence_artifact=".assay/schema-dump.sql",
+            baseline_equivalence_sha256="a" * 64,
+        ),
     )
-    assert loaded is not mutation._RECORD_REJECTED
+    assert loaded is not mutation_store._RECORD_REJECTED
     assert (
-        mutation._load_validated_state_record(root, job, judge="j" * 64)
-        is mutation._RECORD_REJECTED
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
+        is mutation_store._RECORD_REJECTED
     )
     assert (
-        mutation._load_validated_state_record(
+        mutation_store._load_validated_state_record(
             root,
             job,
             judge="j" * 64,
-            equivalence_artifact=".assay/other.sql",
-            baseline_equivalence_sha256="a" * 64,
+            context=mutation_store.RecordContext(
+                equivalence_artifact=".assay/other.sql",
+                baseline_equivalence_sha256="a" * 64,
+            ),
         )
-        is mutation._RECORD_REJECTED
+        is mutation_store._RECORD_REJECTED
     )
 
 
@@ -1269,14 +1642,14 @@ def test_forced_crash_cannot_be_relabelled_as_killed(tmp_path: Path):
         },
     )
     root = _store(tmp_path, job, payload)
-    loaded = mutation._load_validated_state_record(root, job, judge="j" * 64)
+    loaded = mutation_store._load_validated_state_record(root, job, judge="j" * 64)
     assert isinstance(loaded, dict) and loaded["outcome_bucket"] == "crashed"
 
     payload["outcome_bucket"] = "killed"
     root = _store(tmp_path / "relabelled", job, payload)
-    assert mutation._load_validated_state_record(
+    assert mutation_store._load_validated_state_record(
         root, job, judge="j" * 64
-    ) is mutation._RECORD_REJECTED
+    ) is mutation_store._RECORD_REJECTED
 
 
 def test_hung_cleanup_descendants_follow_shared_leak_precedence():
@@ -1307,7 +1680,7 @@ def test_hung_cleanup_descendants_follow_shared_leak_precedence():
         process_tree_evidence=evidence.to_dict(),
     )
 
-    assert mutation._terminal_result_matches_bucket(
+    assert mutation_store._terminal_result_matches_bucket(
         payload, process_tree_evidence=evidence
     )
     failures: list[str] = []
@@ -1357,7 +1730,7 @@ def test_normal_exit_with_descendants_cannot_be_a_functional_kill():
         outcome_bucket="killed",
         process_tree_evidence=evidence.to_dict(),
     )
-    assert not mutation._terminal_result_matches_bucket(
+    assert not mutation_store._terminal_result_matches_bucket(
         payload, process_tree_evidence=evidence
     )
 
@@ -1382,7 +1755,7 @@ def test_present_malformed_terminal_evidence_is_corruption(
     )
 
     with pytest.raises(MutationStateError, match="invalid terminal evidence"):
-        mutation._load_validated_state_record(root, job, judge="j" * 64)
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
 
 
 def test_a_pass_with_a_limit_event_is_reused_as_survived(tmp_path: Path):
@@ -1403,7 +1776,7 @@ def test_a_pass_with_a_limit_event_is_reused_as_survived(tmp_path: Path):
         _record(job, judge="j" * 64, resource_limit_evidence=evidence),
     )
 
-    loaded = mutation._load_validated_state_record(root, job, judge="j" * 64)
+    loaded = mutation_store._load_validated_state_record(root, job, judge="j" * 64)
     assert isinstance(loaded, dict) and loaded["outcome_bucket"] == "survived"
 
 
@@ -1431,9 +1804,9 @@ def test_a_crashed_pass_with_a_limit_event_is_rejected_and_rerun(tmp_path: Path)
         ),
     )
 
-    assert mutation._load_validated_state_record(
+    assert mutation_store._load_validated_state_record(
         root, job, judge="j" * 64
-    ) is mutation._RECORD_REJECTED
+    ) is mutation_store._RECORD_REJECTED
 
 
 def test_a_current_judge_record_without_b145_evidence_is_rejected(tmp_path: Path):
@@ -1443,8 +1816,8 @@ def test_a_current_judge_record_without_b145_evidence_is_rejected(tmp_path: Path
     root = _store(tmp_path, job, payload)
 
     assert (
-        mutation._load_validated_state_record(root, job, judge="j" * 64)
-        is mutation._RECORD_REJECTED
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
+        is mutation_store._RECORD_REJECTED
     )
 
 
@@ -1461,7 +1834,7 @@ def test_unobserved_resource_record_is_reused_with_explicit_state_marker(
     }
     root = _store(tmp_path, job, payload)
 
-    loaded = mutation._load_validated_state_record(root, job, judge="j" * 64)
+    loaded = mutation_store._load_validated_state_record(root, job, judge="j" * 64)
 
     assert isinstance(loaded, dict)
     assert loaded["outcome_bucket"] == bucket
@@ -1478,9 +1851,9 @@ def test_unobserved_kill_record_without_clean_report_is_rejected(tmp_path: Path)
     }
     root = _store(tmp_path, job, payload)
 
-    assert mutation._load_validated_state_record(
+    assert mutation_store._load_validated_state_record(
         root, job, judge="j" * 64
-    ) is mutation._RECORD_REJECTED
+    ) is mutation_store._RECORD_REJECTED
 
 
 def test_unobserved_kill_record_with_clean_report_is_reused(tmp_path: Path):
@@ -1507,7 +1880,7 @@ def test_unobserved_kill_record_with_clean_report_is_reused(tmp_path: Path):
     }
     root = _store(tmp_path, job, payload)
 
-    loaded = mutation._load_validated_state_record(root, job, judge="j" * 64)
+    loaded = mutation_store._load_validated_state_record(root, job, judge="j" * 64)
 
     assert isinstance(loaded, dict)
     assert loaded["outcome_bucket"] == "killed"
@@ -1526,7 +1899,7 @@ def test_resource_state_cannot_claim_observed_and_unobserved_windows(
     root = _store(tmp_path, job, payload)
 
     with pytest.raises(MutationStateError, match="cannot carry both"):
-        mutation._load_validated_state_record(root, job, judge="j" * 64)
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
 
 
 @pytest.mark.parametrize(
@@ -1559,8 +1932,8 @@ def test_pre_current_b145_state_shapes_are_validated_then_rejected(
     root = _store(tmp_path, job, payload)
 
     assert (
-        mutation._load_validated_state_record(root, job, judge="n" * 64)
-        is mutation._RECORD_REJECTED
+        mutation_store._load_validated_state_record(root, job, judge="n" * 64)
+        is mutation_store._RECORD_REJECTED
     )
 
 
@@ -1583,7 +1956,7 @@ def test_corrupt_pre_current_b145_state_shape_is_still_an_error(tmp_path: Path):
     root = _store(tmp_path, job, payload)
 
     with pytest.raises(MutationStateError, match="invalid resource-limit evidence"):
-        mutation._load_validated_state_record(root, job, judge="n" * 64)
+        mutation_store._load_validated_state_record(root, job, judge="n" * 64)
 
 
 def test_b251_advances_judge_identity_for_durable_candidate_errors():
@@ -1605,8 +1978,8 @@ def test_a_different_judge_is_rejected_not_treated_as_tampering(tmp_path: Path):
     job = _job()
     root = _store(tmp_path, job, _record(job, judge="j" * 64))
     assert (
-        mutation._load_validated_state_record(root, job, judge="k" * 64)
-        is mutation._RECORD_REJECTED
+        mutation_store._load_validated_state_record(root, job, judge="k" * 64)
+        is mutation_store._RECORD_REJECTED
     )
 
 
@@ -1619,8 +1992,8 @@ def test_a_pre_b088_record_with_no_judge_at_all_is_rejected(tmp_path: Path):
     del payload["judge_sha256"]
     root = _store(tmp_path, job, payload)
     assert (
-        mutation._load_validated_state_record(root, job, judge="j" * 64)
-        is mutation._RECORD_REJECTED
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
+        is mutation_store._RECORD_REJECTED
     )
 
 
@@ -1639,8 +2012,8 @@ def test_a_non_string_judge_field_is_rejected_even_against_a_none_judge(tmp_path
     payload["judge_sha256"] = None
     root = _store(tmp_path, job, payload)
     assert (
-        mutation._load_validated_state_record(root, job, judge=None)  # type: ignore[arg-type]
-        is mutation._RECORD_REJECTED
+        mutation_store._load_validated_state_record(root, job, judge=None)  # type: ignore[arg-type]
+        is mutation_store._RECORD_REJECTED
     )
 
 
@@ -1650,7 +2023,7 @@ def test_an_absent_record_is_absent_not_rejected(tmp_path: Path):
     job = _job()
     root = tmp_path / "empty-state"
     root.mkdir()
-    assert mutation._load_validated_state_record(root, job, judge="j" * 64) is None
+    assert mutation_store._load_validated_state_record(root, job, judge="j" * 64) is None
 
 
 def test_a_corrupt_record_still_raises_even_when_the_judge_also_moved(tmp_path: Path):
@@ -1663,7 +2036,7 @@ def test_a_corrupt_record_still_raises_even_when_the_judge_also_moved(tmp_path: 
     job = _job()
     root = _store(tmp_path, job, _record(job, judge="j" * 64, source_sha256="0" * 64))
     with pytest.raises(MutationStateError, match="stale source_sha256"):
-        mutation._load_validated_state_record(root, job, judge="k" * 64)
+        mutation_store._load_validated_state_record(root, job, judge="k" * 64)
 
 
 def test_a_stale_schema_version_is_still_rerun_and_not_a_lane_failure(tmp_path: Path):
@@ -1675,15 +2048,15 @@ def test_a_stale_schema_version_is_still_rerun_and_not_a_lane_failure(tmp_path: 
     job = _job()
     root = _store(tmp_path, job, _record(job, judge="j" * 64, schema_version=99))
     assert (
-        mutation._load_validated_state_record(root, job, judge="j" * 64)
-        is mutation._RECORD_REJECTED
+        mutation_store._load_validated_state_record(root, job, judge="j" * 64)
+        is mutation_store._RECORD_REJECTED
     )
 
 
 def test_the_shard_summary_schema_version_is_unchanged():
     """The reason the bump was declined, stated as a fact rather than a
     comment: a consumer's existing shard summary documents still merge."""
-    assert mutation.MUTATION_STATE_SCHEMA_VERSION == 1
+    assert mutation_store.MUTATION_STATE_SCHEMA_VERSION == 1
 
 
 # --- two real repositories, the real CLI --------------------------------------
@@ -1877,6 +2250,73 @@ def test_an_unchanged_suite_resumes_exactly_as_before(git_repo: GitRepo, tmp_pat
     second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
     assert _resumed(second) == 1
     assert _candidates(second) == [], "an unchanged suite must re-execute nothing"
+
+
+@pytest.mark.parametrize(("judge", "bucket"), [(_BLIND_JUDGE, "survived"), (_STRICT_JUDGE, "killed")])
+def test_resume_reexecutes_after_linked_content_changes(
+    git_repo: GitRepo, tmp_path: Path, judge: str, bucket: str
+):
+    """Before linked bytes entered judge identity this resumed the old record:
+    the declared path name and Git tree stayed fixed, so combine accepted the
+    same-judge candidate. The changed bytes now produce a new judge identity."""
+    lane = _LANE.replace(
+        'snapshot_selection = "repository"\n',
+        'snapshot_selection = "repository"\nlink_paths = ["linked"]\n',
+    )
+    _seed(git_repo, judge, lane=lane)
+    git_repo.write(".gitignore", "linked\n")
+    git_repo.commit_all("ignore generated linked input")
+    linked_file = git_repo.write("linked/input.txt", "version one\n")
+    state_dir = tmp_path / "state"
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert [event["outcome_bucket"] for event in _candidates(first)] == [bucket]
+
+    linked_file.write_text("version two\n", encoding="utf-8")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    assert _resumed(second) == 0
+    assert [event["outcome_bucket"] for event in _candidates(second)] == [bucket]
+
+
+@pytest.mark.parametrize(("judge", "bucket"), [(_BLIND_JUDGE, "survived"), (_STRICT_JUDGE, "killed")])
+def test_resume_reexecutes_after_hashed_infrastructure_changes(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    judge: str, bucket: str,
+):
+    lane = _LANE + '''\
+
+[lanes.unit.infrastructure]
+NETWORK = "required-env:NETWORK_FOR_JUDGE"
+'''
+    _seed(git_repo, judge, lane=lane)
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-a")
+    state_dir = tmp_path / "state"
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert [event["outcome_bucket"] for event in _candidates(first)] == [bucket]
+
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-b")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    assert _resumed(second) == 0
+    assert [event["outcome_bucket"] for event in _candidates(second)] == [bucket]
+
+
+def test_resume_reuses_record_when_only_opted_out_infrastructure_changes(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    lane = _LANE + '''\
+
+[lanes.unit.infrastructure]
+NETWORK = { source = "required-env:NETWORK_FOR_JUDGE", identity = false, reason = "external network transport" }
+'''
+    _seed(git_repo, _STRICT_JUDGE, lane=lane)
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-a")
+    state_dir = tmp_path / "state"
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert [event["outcome_bucket"] for event in _candidates(first)] == ["killed"]
+
+    monkeypatch.setenv("NETWORK_FOR_JUDGE", "network-b")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    assert _resumed(second) == 1
+    assert _candidates(second) == []
 
 
 def test_relabelled_survivor_without_equivalence_artifact_reexecutes(
@@ -2155,7 +2595,7 @@ _INSTANCE_LANE = _LANE.replace(
 
 
 def test_two_instances_with_different_passthrough_values_do_not_resume(
-    git_repo: GitRepo, tmp_path: Path, monkeypatch
+    git_repo: GitRepo, tmp_path: Path, monkeypatch, capsys
 ):
     """B142's resume identity binds each present passthrough value.
 
@@ -2172,11 +2612,988 @@ def test_two_instances_with_different_passthrough_values_do_not_resume(
     monkeypatch.setenv("INSTANCE_ROOT", "/workspaces/instance-a")
     first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
     assert len(_candidates(first)) == 1
+    capsys.readouterr()
 
     monkeypatch.setenv("INSTANCE_ROOT", "/workspaces/instance-b")
     second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
     assert _resumed(second) == 0, "changed passthrough values must invalidate resume"
     assert len(_candidates(second)) == 1
+    resume = next(event for event in second if event.get("event") == "resume")
+    assert resume["judge_mismatch_components_available"] is True
+    assert resume["judge_mismatch_components"] == ["passthrough_values"]
+    assert resume["judge_mismatch_passthrough_names"] == ["INSTANCE_ROOT"]
+    stderr = capsys.readouterr().err
+    assert "passthrough_values" in stderr
+    assert "INSTANCE_ROOT" in stderr
+    assert "/workspaces/instance-a" not in stderr
+    assert "/workspaces/instance-b" not in stderr
+
+
+def test_other_passthrough_value_digests_are_not_written_to_the_sidecar(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch
+):
+    _seed(git_repo, _BLIND_JUDGE, lane=_INSTANCE_LANE)
+    value = "low-entropy-instance-secret"
+    monkeypatch.setenv("INSTANCE_ROOT", value)
+    state_dir = tmp_path / "state"
+    _run(git_repo, state_dir, tmp_path / "progress.jsonl")
+
+    sidecars = tuple(
+        (state_dir / ".diagnostics" / "judge-components").glob("*.json")
+    )
+    assert len(sidecars) == 1
+    raw = sidecars[0].read_bytes()
+    assert hashlib.sha256(value.encode("utf-8")).hexdigest().encode("ascii") not in raw
+    components = json.loads(raw)["components"]
+    assert "INSTANCE_ROOT" in components["passthrough_names"]
+    assert set(components["passthrough_values"]) <= {"PATH", "PYTHONPATH"}
+    assert len(components["passthrough_other_values_sha256"]) == 64
+
+
+def test_sidecar_write_failure_does_not_undo_candidate_records(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch
+):
+    _seed(git_repo, _BLIND_JUDGE)
+    state_dir = tmp_path / "state"
+    real_fsync = mutation._durable.fsync
+    state_directory_syncs = 0
+
+    def fail_diagnostic_directory_sync(descriptor):
+        nonlocal state_directory_syncs
+        if os.readlink(f"/proc/self/fd/{descriptor}") == str(state_dir):
+            state_directory_syncs += 1
+            if state_directory_syncs == 2:
+                raise OSError("injected diagnostic directory sync failure")
+        return real_fsync(descriptor)
+
+    monkeypatch.setattr(mutation._durable, "fsync", fail_diagnostic_directory_sync)
+    events = _run(git_repo, state_dir, tmp_path / "progress.jsonl")
+
+    records = _records(state_dir)
+    assert len(_candidates(events)) == 1
+    assert len(records) == 1
+    assert state_directory_syncs == 2
+    assert not (
+        state_dir
+        / ".diagnostics"
+        / "judge-components"
+        / f"{records[0]['judge_sha256']}.json"
+    ).exists()
+
+
+_TWO_INSTANCE_LANE = _LANE.replace(
+    'env_passthrough = ["PATH"]',
+    'env_passthrough = ["PATH", "INSTANCE_A", "INSTANCE_B"]',
+)
+
+
+def test_aggregated_passthrough_mismatch_names_candidates(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch, capsys
+):
+    _seed(git_repo, _BLIND_JUDGE, lane=_TWO_INSTANCE_LANE)
+    monkeypatch.setenv("INSTANCE_A", "value-a-one")
+    monkeypatch.setenv("INSTANCE_B", "value-b-one")
+    state_dir = tmp_path / "state"
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert len(_candidates(first)) == 1
+    capsys.readouterr()
+
+    monkeypatch.setenv("INSTANCE_A", "value-a-two")
+    monkeypatch.setenv("INSTANCE_B", "value-b-two")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    resume = next(event for event in second if event.get("event") == "resume")
+    assert resume["judge_mismatch_passthrough_names"] == []
+    assert resume["judge_mismatch_passthrough_name_candidates"] == [
+        "INSTANCE_A",
+        "INSTANCE_B",
+    ]
+    stderr = capsys.readouterr().err
+    assert "one or more of: INSTANCE_A, INSTANCE_B" in stderr
+
+
+def test_passthrough_name_appearing_is_named_exactly(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch, capsys
+):
+    _seed(git_repo, _BLIND_JUDGE, lane=_TWO_INSTANCE_LANE)
+    monkeypatch.setenv("INSTANCE_A", "same-a")
+    monkeypatch.delenv("INSTANCE_B", raising=False)
+    state_dir = tmp_path / "state"
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert len(_candidates(first)) == 1
+    capsys.readouterr()
+
+    monkeypatch.setenv("INSTANCE_B", "new-b")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    resume = next(event for event in second if event.get("event") == "resume")
+    assert "INSTANCE_B" in resume["judge_mismatch_passthrough_names"]
+    assert "INSTANCE_B" in capsys.readouterr().err
+
+
+def _judge_components_for_sidecar(passthrough: tuple[str, ...] = ()):
+    components = {}
+    judge = judge_sha256(
+        tree_sha256="a" * 64,
+        plan=_plan(passthrough=passthrough),
+        _component_digests=components,
+    )
+    return judge, components
+
+
+def test_linked_content_component_is_reported_and_old_sidecars_remain_readable(
+    tmp_path: Path,
+):
+    components = {}
+    judge = judge_sha256(
+        tree_sha256="a" * 64,
+        plan=_plan(),
+        link_paths=("linked",),
+        linked_content_sha256={"linked": "b" * 64},
+        _component_digests=components,
+    )
+    previous = {**components, "linked_content": "c" * 64}
+    difference = mutation._judge_component_differences(
+        components, {"c" * 64: previous}
+    )
+    assert difference["components_available"] is True
+    assert difference["components"] == ["linked_content"]
+
+    state_dir = tmp_path / "state"
+    mutation_store.write_judge_components(
+        state_dir, judge=judge, components=components
+    )
+    assert mutation_store.read_judge_components(state_dir, judge=judge) == components
+
+    # Simulate a valid pre-change components sidecar: all old required keys,
+    # with the new optional linked-content component removed.
+    sidecar = state_dir / ".diagnostics" / "judge-components" / f"{judge}.json"
+    document = json.loads(sidecar.read_text(encoding="utf-8"))
+    document["components"].pop("linked_content")
+    document["binding_sha256"] = mutation_store.judge_components_binding(
+        judge, document["components"]
+    )
+    sidecar.write_text(json.dumps(document), encoding="utf-8")
+    assert mutation_store.read_judge_components(state_dir, judge=judge) == document[
+        "components"
+    ]
+
+
+def test_pythonpath_preinjection_snapshot_requires_valid_exact_insertions():
+    lane = make_lane(
+        argv=("pytest",), env={}, env_passthrough=("PYTHONPATH",)
+    )
+    original = make_plan(lane, passthrough_source={"PYTHONPATH": "consumer"})
+    injected = replace(
+        original,
+        env_effective={"PYTHONPATH": "/run/plugin:consumer"},
+        assay_pythonpath_insertions=("/run/plugin",),
+    )
+    original_judge = judge_sha256(tree_sha256="a" * 64, plan=original)
+    assert judge_sha256(tree_sha256="a" * 64, plan=injected) == original_judge
+
+    rewritten = replace(
+        injected, env_effective={"PYTHONPATH": "/run/plugin:rewritten"}
+    )
+    assert judge_sha256(tree_sha256="a" * 64, plan=rewritten) != original_judge
+
+    malformed_insertions = replace(injected, assay_pythonpath_insertions=("",))
+    assert (
+        judge_sha256(tree_sha256="a" * 64, plan=malformed_insertions)
+        != original_judge
+    )
+
+    no_snapshot = replace(injected, pre_injection_env_effective=None)
+    assert judge_sha256(tree_sha256="a" * 64, plan=no_snapshot) != original_judge
+
+
+def _resign_sidecar(document, judge: str | None = None) -> None:
+    """Recompute a hand-edited sidecar's binding so a SHAPE check is judged.
+
+    Every test that edits a valid sidecar and expects the reader to reject it
+    for its shape must re-sign, or the binding check hides the shape check.
+    """
+    document["binding_sha256"] = mutation_store.judge_components_binding(
+        document["judge_sha256"] if judge is None else judge,
+        document["components"],
+    )
+
+
+def _rewrite_sidecar_names(document, names: list[str]) -> None:
+    components = document["components"]
+    components["passthrough_names"] = sorted(names)
+    components["passthrough_values"] = {
+        name: "b" * 64 for name in names if name in {"PATH", "PYTHONPATH"}
+    }
+    _resign_sidecar(document)
+
+
+def test_sidecar_writer_refuses_invalid_judges_and_oversized_metadata(
+    tmp_path: Path,
+):
+    state_dir = tmp_path / "invalid-judge-state"
+    with pytest.raises(
+        ValueError, match="judge identity must be a SHA-256 digest"
+    ):
+        mutation_store.write_judge_components(
+            state_dir, judge="not-a-digest", components={}
+        )
+    assert not state_dir.exists()
+
+    judge, components = _judge_components_for_sidecar()
+    oversized = {**components, "padding": "x" * mutation_store._JUDGE_COMPONENTS_LIMIT}
+    large_state_dir = tmp_path / "oversized-state"
+    with pytest.raises(ValueError, match="metadata exceeds its size limit"):
+        mutation_store.write_judge_components(
+            large_state_dir, judge=judge, components=oversized
+        )
+    assert large_state_dir.is_dir()
+    assert not (large_state_dir / ".diagnostics").exists()
+
+
+@pytest.mark.parametrize("remove_temp_first", [False, True])
+def test_sidecar_writer_closes_and_removes_temp_after_stream_open_failure(
+    tmp_path: Path, monkeypatch, remove_temp_first: bool
+):
+    judge, components = _judge_components_for_sidecar()
+    state_dir = tmp_path / "state"
+    opened_descriptors: list[int] = []
+
+    def fail_fdopen(descriptor, mode):
+        assert mode == "wb"
+        opened_descriptors.append(descriptor)
+        if remove_temp_first:
+            temporary_path = Path(os.readlink(f"/proc/self/fd/{descriptor}"))
+            temporary_path.unlink()
+        raise OSError("injected sidecar stream-open failure")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(mutation_store.os, "fdopen", fail_fdopen)
+        with pytest.raises(OSError, match="injected sidecar stream-open failure"):
+            mutation_store.write_judge_components(
+                state_dir, judge=judge, components=components
+            )
+
+    assert len(opened_descriptors) == 1
+    with pytest.raises(OSError):
+        os.fstat(opened_descriptors[0])
+    sidecar_dir = state_dir / ".diagnostics" / "judge-components"
+    assert sidecar_dir.is_dir()
+    assert list(sidecar_dir.iterdir()) == []
+
+
+def test_sidecar_writer_removes_temp_when_atomic_replace_fails(
+    tmp_path: Path, monkeypatch
+):
+    judge, components = _judge_components_for_sidecar()
+    state_dir = tmp_path / "state"
+    real_unlink = mutation_store.os.unlink
+
+    def remove_source_then_fail(source, destination, *, src_dir_fd, dst_dir_fd):
+        assert destination == f"{judge}.json"
+        real_unlink(source, dir_fd=src_dir_fd)
+        raise OSError("injected sidecar replace failure")
+
+    monkeypatch.setattr(mutation_store.os, "replace", remove_source_then_fail)
+    with pytest.raises(OSError, match="injected sidecar replace failure"):
+        mutation_store.write_judge_components(
+            state_dir, judge=judge, components=components
+        )
+
+    sidecar_dir = state_dir / ".diagnostics" / "judge-components"
+    assert list(sidecar_dir.iterdir()) == []
+
+
+def test_sidecar_writer_removes_temp_after_file_fsync_failure(
+    tmp_path: Path, monkeypatch
+):
+    judge, components = _judge_components_for_sidecar()
+    state_dir = tmp_path / "state"
+    real_fsync = mutation_store._durable.fsync
+
+    def fail_sidecar_file_sync(descriptor):
+        target = os.readlink(f"/proc/self/fd/{descriptor}")
+        if target.endswith(".tmp"):
+            raise OSError("injected sidecar file sync failure")
+        return real_fsync(descriptor)
+
+    monkeypatch.setattr(
+        mutation_store._durable, "fsync", fail_sidecar_file_sync
+    )
+    with pytest.raises(OSError, match="injected sidecar file sync failure"):
+        mutation_store.write_judge_components(
+            state_dir, judge=judge, components=components
+        )
+
+    sidecar_dir = state_dir / ".diagnostics" / "judge-components"
+    assert list(sidecar_dir.iterdir()) == []
+
+
+def test_read_sidecar_reports_invalid_or_missing_sources_as_unavailable(
+    tmp_path: Path,
+):
+    missing_state = tmp_path / "missing-state"
+    assert mutation_store.read_judge_components(
+        missing_state, judge="not-a-digest"
+    ) is None
+    assert not missing_state.exists()
+    assert mutation_store.read_judge_components(
+        missing_state, judge="a" * 64
+    ) is None
+    assert not missing_state.exists()
+
+    empty_state = tmp_path / "empty-state"
+    empty_state.mkdir()
+    assert mutation_store.read_judge_components(
+        empty_state, judge="a" * 64
+    ) is None
+    assert not (empty_state / ".diagnostics").exists()
+
+
+def test_legacy_generation_path_sidecar_is_unavailable(tmp_path: Path):
+    # (B602) A fully VALID current sidecar document, written by the real
+    # writer, is unavailable when it sits at the legacy generation path.
+    judge, components = _judge_components_for_sidecar()
+    source_state = tmp_path / "source-state"
+    mutation_store.write_judge_components(
+        source_state, judge=judge, components=components
+    )
+    written = (
+        source_state / ".diagnostics" / "judge-components" / f"{judge}.json"
+    ).read_bytes()
+    state_dir = tmp_path / "state"
+    legacy_dir = state_dir / "judges" / judge
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "judge-components.json").write_bytes(written)
+
+    assert mutation_store.read_judge_components(state_dir, judge=judge) is None
+    # The same bytes at the current path ARE readable, so the refusal above
+    # is about the legacy location, not about the document.
+    current_dir = state_dir / ".diagnostics" / "judge-components"
+    current_dir.mkdir(parents=True)
+    (current_dir / f"{judge}.json").write_bytes(written)
+    assert mutation_store.read_judge_components(state_dir, judge=judge) == components
+
+
+@pytest.mark.parametrize("sidecar_kind", ["directory", "oversized"])
+def test_reader_refuses_nonregular_or_oversized_sidecars(
+    tmp_path: Path, sidecar_kind: str, monkeypatch
+):
+    judge = "a" * 64
+    components = None
+    if sidecar_kind == "oversized":
+        judge, components = _judge_components_for_sidecar()
+    sidecar_dir = tmp_path / ".diagnostics" / "judge-components"
+    sidecar_dir.mkdir(parents=True)
+    sidecar = sidecar_dir / f"{judge}.json"
+    if sidecar_kind == "directory":
+        sidecar.mkdir()
+    else:
+        mutation_store.write_judge_components(
+            tmp_path, judge=judge, components=components
+        )
+        sidecar.write_bytes(
+            sidecar.read_bytes()
+            + b" "
+            * (mutation_store._JUDGE_COMPONENTS_LIMIT + 1 - sidecar.stat().st_size)
+        )
+        real_fdopen = mutation_store.os.fdopen
+        read_boundary_calls = []
+
+        def record_fdopen(descriptor, mode="r", *args, **kwargs):
+            if os.readlink(f"/proc/self/fd/{descriptor}") == str(sidecar):
+                read_boundary_calls.append(descriptor)
+            return real_fdopen(descriptor, mode, *args, **kwargs)
+
+        monkeypatch.setattr(mutation_store.os, "fdopen", record_fdopen)
+
+    assert mutation_store.read_judge_components(
+        tmp_path, judge=judge
+    ) is None
+    if sidecar_kind == "oversized":
+        assert read_boundary_calls == [], "oversized sidecar reached fdopen before refusal"
+
+
+def test_reader_rechecks_the_size_after_reading_a_growing_sidecar(
+    tmp_path: Path, monkeypatch
+):
+    judge, components = _judge_components_for_sidecar()
+    sidecar_dir = tmp_path / ".diagnostics" / "judge-components"
+    sidecar_dir.mkdir(parents=True)
+    sidecar = sidecar_dir / f"{judge}.json"
+    mutation_store.write_judge_components(
+        tmp_path, judge=judge, components=components
+    )
+    sidecar.write_bytes(
+        sidecar.read_bytes()
+        + b" "
+        * (mutation_store._JUDGE_COMPONENTS_LIMIT + 1 - sidecar.stat().st_size)
+    )
+    real_fstat = mutation_store.os.fstat
+
+    def stale_fstat(descriptor):
+        info = real_fstat(descriptor)
+        if os.readlink(f"/proc/self/fd/{descriptor}") == str(sidecar):
+            return SimpleNamespace(st_mode=info.st_mode, st_size=0)
+        return info
+
+    monkeypatch.setattr(mutation_store.os, "fstat", stale_fstat)
+    assert mutation_store.read_judge_components(tmp_path, judge=judge) is None
+
+
+def test_reader_io_error_closes_sidecar_descriptor_and_degrades_to_unavailable(
+    tmp_path: Path, monkeypatch
+):
+    judge, components = _judge_components_for_sidecar()
+    mutation_store.write_judge_components(
+        tmp_path, judge=judge, components=components
+    )
+    opened_descriptors: list[int] = []
+
+    def fail_fdopen(descriptor, mode):
+        assert mode == "rb"
+        opened_descriptors.append(descriptor)
+        raise OSError("injected sidecar read failure")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(mutation_store.os, "fdopen", fail_fdopen)
+        result = mutation_store.read_judge_components(tmp_path, judge=judge)
+
+    assert result is None
+    assert len(opened_descriptors) == 1
+    with pytest.raises(OSError):
+        os.fstat(opened_descriptors[0])
+
+
+@pytest.mark.parametrize("raw", [b"\xff", b"{", b"[" * 2000 + b"]" * 2000])
+def test_reader_refuses_invalid_utf8_json_and_nested_sidecars(
+    tmp_path: Path, raw: bytes
+):
+    judge = "a" * 64
+    sidecar_dir = tmp_path / ".diagnostics" / "judge-components"
+    sidecar_dir.mkdir(parents=True)
+    (sidecar_dir / f"{judge}.json").write_bytes(raw)
+
+    assert mutation_store.read_judge_components(tmp_path, judge=judge) is None
+
+
+def test_reader_refuses_wrong_schema_shape_and_component_digests(tmp_path: Path):
+    judge, components = _judge_components_for_sidecar()
+    mutation_store.write_judge_components(
+        tmp_path, judge=judge, components=components
+    )
+    sidecar = (
+        tmp_path / ".diagnostics" / "judge-components" / f"{judge}.json"
+    )
+    baseline = json.loads(sidecar.read_bytes())
+    # Each variant below is malformed in its SHAPE, so each is re-signed first:
+    # otherwise the binding check would reject it and hide the shape check.
+    malformed_documents = (
+        [],
+        {**baseline, "schema": "assay-judge-components/1"},
+        {**baseline, "judge_sha256": "b" * 64},
+        {**baseline, "components": []},
+        {
+            **baseline,
+            "components": {**baseline["components"], "unexpected": "field"},
+        },
+        {
+            **baseline,
+            "components": {**baseline["components"], "tree": "not-a-digest"},
+        },
+    )
+    for document in malformed_documents:
+        if isinstance(document, dict):
+            _resign_sidecar(document, judge)
+        sidecar.write_text(json.dumps(document), encoding="utf-8")
+        assert mutation_store.read_judge_components(
+            tmp_path, judge=judge
+        ) is None
+
+
+def test_sidecar_binding_refuses_a_replaced_component_digest(
+    tmp_path: Path,
+):
+    # (B603) A damaged sidecar (one well-formed component digest replaced,
+    # binding untouched) is unavailable and names NO cause -- the diagnostic
+    # reports the component digests as unavailable rather than guessing.
+    judge, components = _judge_components_for_sidecar()
+    state_dir = tmp_path / "state"
+    mutation_store.write_judge_components(
+        state_dir, judge=judge, components=components
+    )
+    sidecar = state_dir / ".diagnostics" / "judge-components" / f"{judge}.json"
+    document = json.loads(sidecar.read_bytes())
+    document["components"]["tree"] = "b" * 64
+    sidecar.write_text(json.dumps(document), encoding="utf-8")
+
+    previous = mutation_store.read_judge_components(state_dir, judge=judge)
+    assert previous is None
+    result = mutation._judge_component_differences(
+        components, {judge: previous}
+    )
+    assert result["components_available"] is False
+    assert result["components"] == []
+    assert result["passthrough_names"] == []
+
+
+def test_sidecar_binding_refuses_components_copied_from_another_judge(
+    tmp_path: Path,
+):
+    # (B603) Judge A's components AND binding, stored under judge B's own
+    # name with judge B's `judge_sha256`: unavailable, because the binding is
+    # recomputed from the requested judge.
+    judge_a, components_a = _judge_components_for_sidecar()
+    judge_b, _ = _judge_components_for_sidecar(("PATH",))
+    state_dir = tmp_path / "state"
+    source_state = tmp_path / "source-state"
+    mutation_store.write_judge_components(
+        source_state, judge=judge_a, components=components_a
+    )
+    document = json.loads(
+        (
+            source_state
+            / ".diagnostics"
+            / "judge-components"
+            / f"{judge_a}.json"
+        ).read_bytes()
+    )
+    document["judge_sha256"] = judge_b
+    sidecar_dir = state_dir / ".diagnostics" / "judge-components"
+    sidecar_dir.mkdir(parents=True)
+    (sidecar_dir / f"{judge_b}.json").write_text(
+        json.dumps(document), encoding="utf-8"
+    )
+
+    assert judge_a != judge_b
+    assert mutation_store.read_judge_components(
+        state_dir, judge=judge_b
+    ) is None
+    assert mutation_store.read_judge_components(
+        state_dir, judge=judge_a
+    ) is None
+
+
+def test_judge_components_binding_is_pinned_to_a_fixed_digest():
+    # (B603) The binding is used by both the writer and the reader, so a
+    # change of its encoding would leave every other test green while making
+    # every stored sidecar unreadable. The digest below was derived outside
+    # the production code, never from a failing assertion: the payload is
+    # `assay-judge-components-binding/1`, a NUL byte, then the sorted, unspaced
+    # JSON `{"components":{"argv":"<64 c>","tree":"<64 b>"},
+    # "judge_sha256":"<64 a>"}`, piped into sha256sum. The mapping below is
+    # handed over in non-sorted order on purpose.
+    judge = "a" * 64
+    components = {"tree": "b" * 64, "argv": "c" * 64}
+    assert mutation_store.judge_components_binding(judge, components) == (
+        "c545e5612247e7e92c221b9b3d84b780bb69d645eccd5656be7314f6a1c9de32"
+    )
+
+
+def test_reader_refuses_sidecars_without_or_with_a_wrong_binding(
+    tmp_path: Path,
+):
+    # (B603) Neither a missing binding key nor a wrong binding value is read.
+    judge, components = _judge_components_for_sidecar()
+    mutation_store.write_judge_components(
+        tmp_path, judge=judge, components=components
+    )
+    sidecar = (
+        tmp_path / ".diagnostics" / "judge-components" / f"{judge}.json"
+    )
+    baseline = json.loads(sidecar.read_bytes())
+    assert baseline["binding_sha256"] == (
+        mutation_store.judge_components_binding(judge, components)
+    )
+    without_binding = copy.deepcopy(baseline)
+    del without_binding["binding_sha256"]
+    wrong_binding = {**baseline, "binding_sha256": "0" * 64}
+    wrong_judge_binding = {
+        **baseline,
+        "binding_sha256": mutation_store.judge_components_binding(
+            "b" * 64, components
+        ),
+    }
+    for document in (without_binding, wrong_binding, wrong_judge_binding):
+        sidecar.write_text(json.dumps(document), encoding="utf-8")
+        assert mutation_store.read_judge_components(
+            tmp_path, judge=judge
+        ) is None
+
+
+def test_reader_refuses_an_older_v2_sidecar_document(tmp_path: Path):
+    # (B603) A `/2` sidecar is unavailable: there is no compatibility reading.
+    judge, components = _judge_components_for_sidecar()
+    mutation_store.write_judge_components(
+        tmp_path, judge=judge, components=components
+    )
+    sidecar = (
+        tmp_path / ".diagnostics" / "judge-components" / f"{judge}.json"
+    )
+    baseline = json.loads(sidecar.read_bytes())
+    older_with_binding = {**baseline, "schema": "assay-judge-components/2"}
+    _resign_sidecar(older_with_binding)
+    older_without_binding = {
+        key: baseline[key]
+        for key in ("schema", "judge_sha256", "components")
+    }
+    older_without_binding["schema"] = "assay-judge-components/2"
+    for document in (older_with_binding, older_without_binding):
+        sidecar.write_text(json.dumps(document), encoding="utf-8")
+        assert mutation_store.read_judge_components(
+            tmp_path, judge=judge
+        ) is None
+
+
+def test_judge_component_difference_rejects_nonmapping_passthrough_values():
+    _, current = _judge_components_for_sidecar()
+    previous_components = {**current, "passthrough_values": []}
+
+    result = mutation._judge_component_differences(
+        current, {"a" * 64: previous_components}
+    )
+
+    assert result["components_available"] is False
+    assert result["components"] == []
+    assert result["passthrough_names"] == []
+
+
+def test_judge_component_difference_names_changed_path_values_exactly():
+    _, current = _judge_components_for_sidecar(("PATH",))
+    previous_components = {
+        **current,
+        "passthrough_values": {**current["passthrough_values"], "PATH": "f" * 64},
+    }
+
+    result = mutation._judge_component_differences(
+        current, {"a" * 64: previous_components}
+    )
+
+    assert result["components_available"] is True
+    assert result["components"] == ["passthrough_values"]
+    assert result["passthrough_names"] == ["PATH"]
+    assert result["passthrough_name_diagnostic"] == "passthrough name: PATH"
+
+
+def test_hostile_sidecar_names_make_components_unavailable(tmp_path: Path):
+    judge, components = _judge_components_for_sidecar(("PATH",))
+    state_dir = tmp_path / "state"
+    mutation_store.write_judge_components(
+        state_dir, judge=judge, components=components
+    )
+    sidecar = state_dir / ".diagnostics" / "judge-components" / f"{judge}.json"
+    baseline = json.loads(sidecar.read_bytes())
+    hostile_name_sets = (
+        ["PATH", "BAD\nNAME"],
+        ["PATH", "BAD\x1b[31mNAME"],
+        ["PATH", "A" * 129],
+        ["PATH", *(f"X{index:03d}" for index in range(128))],
+    )
+    for names in hostile_name_sets:
+        document = copy.deepcopy(baseline)
+        _rewrite_sidecar_names(document, names)
+        sidecar.write_text(json.dumps(document), encoding="utf-8")
+        assert mutation_store.read_judge_components(state_dir, judge=judge) is None
+
+
+def test_judge_component_diagnostic_bounds_generation_count(tmp_path: Path):
+    _, components = _judge_components_for_sidecar()
+    previous = {f"{index:064x}": components for index in range(33)}
+    result = mutation._judge_component_differences(components, previous)
+    assert result["components_available"] is False
+    assert result["components"] == []
+    assert result["passthrough_names"] == []
+
+
+def test_judge_component_diagnostic_bounds_output_size(tmp_path: Path):
+    judge, components = _judge_components_for_sidecar()
+    state_dir = tmp_path / "state"
+    mutation_store.write_judge_components(
+        state_dir, judge=judge, components=components
+    )
+    sidecar = state_dir / ".diagnostics" / "judge-components" / f"{judge}.json"
+    document = json.loads(sidecar.read_bytes())
+    names = [f"N{index:03d}" + "A" * 124 for index in range(64)]
+    _rewrite_sidecar_names(document, names)
+    sidecar.write_text(json.dumps(document), encoding="utf-8")
+    previous = mutation_store.read_judge_components(state_dir, judge=judge)
+    assert previous is not None
+    result = mutation._judge_component_differences(
+        components, {judge: previous}
+    )
+    assert result["components_available"] is False
+    assert result["components"] == []
+    assert result["passthrough_names"] == []
+
+
+def test_resume_over_a_tampered_sidecar_reports_digests_unavailable(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch, capsys
+):
+    # (B603) End to end: a sidecar whose component digest was replaced (binding
+    # untouched) makes the resume report the component digests as unavailable
+    # instead of naming a cause.
+    _seed(git_repo, _BLIND_JUDGE)
+    git_repo.write("assay.toml", _INSTANCE_LANE)
+    git_repo.commit_all("pass an instance-scoped fact through")
+    state_dir = tmp_path / "state"
+
+    monkeypatch.setenv("INSTANCE_ROOT", "/workspaces/instance-a")
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert len(_candidates(first)) == 1
+    component_files = tuple(
+        (state_dir / ".diagnostics" / "judge-components").glob("*.json")
+    )
+    assert len(component_files) == 1
+    document = json.loads(component_files[0].read_bytes())
+    assert document["components"]["tree"] != "b" * 64
+    document["components"]["tree"] = "b" * 64
+    component_files[0].write_text(json.dumps(document), encoding="utf-8")
+    capsys.readouterr()
+
+    monkeypatch.setenv("INSTANCE_ROOT", "/workspaces/instance-b")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    assert _resumed(second) == 0
+    assert len(_candidates(second)) == 1
+    resume = next(event for event in second if event.get("event") == "resume")
+    assert resume["rejected_total"] == 1
+    assert resume["judge_mismatch_components_available"] is False
+    assert resume["judge_mismatch_components"] == []
+    stderr = capsys.readouterr().err
+    assert "judge component digests are unavailable" in stderr
+    assert "/workspaces/instance-a" not in stderr
+    assert "/workspaces/instance-b" not in stderr
+
+
+def test_legacy_resume_store_without_component_digests_still_rejects_safely(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch, capsys
+):
+    _seed(git_repo, _BLIND_JUDGE)
+    git_repo.write("assay.toml", _INSTANCE_LANE)
+    git_repo.commit_all("pass an instance-scoped fact through")
+    state_dir = tmp_path / "state"
+
+    monkeypatch.setenv("INSTANCE_ROOT", "/workspaces/instance-a")
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert len(_candidates(first)) == 1
+    component_files = tuple(
+        (state_dir / ".diagnostics" / "judge-components").glob("*.json")
+    )
+    assert len(component_files) == 1
+    component_files[0].unlink()
+    capsys.readouterr()
+
+    monkeypatch.setenv("INSTANCE_ROOT", "/workspaces/instance-b")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    assert _resumed(second) == 0
+    assert len(_candidates(second)) == 1
+    resume = next(event for event in second if event.get("event") == "resume")
+    assert resume["rejected_total"] == 1
+    assert resume["judge_mismatch_components_available"] is False
+    assert resume["judge_mismatch_components"] == []
+    stderr = capsys.readouterr().err
+    assert "judge component digests are unavailable" in stderr
+    assert "/workspaces/instance-a" not in stderr
+    assert "/workspaces/instance-b" not in stderr
+
+
+def test_resume_over_component_generation_bound_reports_unavailable(
+    git_repo: GitRepo, tmp_path: Path, monkeypatch, capsys
+):
+    _seed(git_repo, _BLIND_JUDGE)
+    git_repo.write("assay.toml", _INSTANCE_LANE)
+    git_repo.commit_all("pass an instance-scoped fact through")
+    state_dir = tmp_path / "state"
+
+    monkeypatch.setenv("INSTANCE_ROOT", "/workspaces/instance-a")
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    assert len(_candidates(first)) == 1
+    capsys.readouterr()
+
+    # The direct diagnostic test pins the production cap of 32. Tighten it
+    # here so this resume exercises the over-cap run path with one generation.
+    monkeypatch.setattr(mutation, "MAX_JUDGE_MISMATCH_GENERATIONS", 0)
+    monkeypatch.setenv("INSTANCE_ROOT", "/workspaces/instance-b")
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+
+    assert _resumed(second) == 0
+    assert len(_candidates(second)) == 1
+    resume = next(event for event in second if event.get("event") == "resume")
+    assert resume["rejected_total"] == 1
+    assert resume["judge_mismatch_components_available"] is False
+    assert resume["judge_mismatch_components"] == []
+    assert "judge component digests are unavailable" in capsys.readouterr().err
+
+
+def test_different_assay_injected_pythonpath_dirs_keep_one_judge_identity(
+    tmp_path: Path,
+):
+    """Liveness and cold-witness prepend run-local plugins for the child.
+
+    Those paths differ across runs, while the consumer's own passthrough
+    PYTHONPATH remains identical and must be the only path value folded into
+    the judge identity.
+    """
+    plan = make_plan(
+        make_lane(
+            argv=("pytest", "tests"),
+            env_passthrough=("PYTHONPATH",),
+        ),
+        passthrough_source={"PYTHONPATH": "/checkout/src"},
+    )
+
+    first_liveness_dir = tmp_path / "run-one" / "liveness"
+    first_receipt_dir = tmp_path / "run-one" / "receipt"
+    first_liveness = liveness.inject_liveness_plugin(
+        plan,
+        liveness_dir=first_liveness_dir,
+        diagnostics=None,
+        liveness_policy="true",
+    ).plan
+    first = mutation_witness.inject_witness_plugin(
+        first_liveness,
+        plugin_dir=first_receipt_dir,
+        liveness_plugin_path=first_liveness_dir / "assay_liveness_plugin.py",
+    ).plan
+
+    second_liveness_dir = tmp_path / "run-two" / "liveness"
+    second_receipt_dir = tmp_path / "run-two" / "receipt"
+    second_liveness = liveness.inject_liveness_plugin(
+        plan,
+        liveness_dir=second_liveness_dir,
+        diagnostics=None,
+        liveness_policy="true",
+    ).plan
+    second = mutation_witness.inject_witness_plugin(
+        second_liveness,
+        plugin_dir=second_receipt_dir,
+        liveness_plugin_path=second_liveness_dir / "assay_liveness_plugin.py",
+    ).plan
+
+    assert first.env_effective["PYTHONPATH"] != second.env_effective["PYTHONPATH"]
+    assert str(first_receipt_dir) in first.env_effective["PYTHONPATH"].split(os.pathsep)
+    assert str(first_liveness_dir) in first.env_effective["PYTHONPATH"].split(os.pathsep)
+    assert str(second_receipt_dir) in second.env_effective["PYTHONPATH"].split(os.pathsep)
+    assert str(second_liveness_dir) in second.env_effective["PYTHONPATH"].split(os.pathsep)
+    assert judge_sha256(tree_sha256="a" * 64, plan=first) == judge_sha256(
+        tree_sha256="a" * 64, plan=second
+    )
+
+    other_consumer_plan = make_plan(
+        make_lane(
+            argv=("pytest", "tests"),
+            env_passthrough=("PYTHONPATH",),
+        ),
+        passthrough_source={"PYTHONPATH": "/checkout/other-src"},
+    )
+    other_liveness = liveness.inject_liveness_plugin(
+        other_consumer_plan,
+        liveness_dir=first_liveness_dir,
+        diagnostics=None,
+        liveness_policy="true",
+    ).plan
+    other = mutation_witness.inject_witness_plugin(
+        other_liveness,
+        plugin_dir=first_receipt_dir,
+        liveness_plugin_path=first_liveness_dir / "assay_liveness_plugin.py",
+    ).plan
+    assert judge_sha256(tree_sha256="a" * 64, plan=first) != judge_sha256(
+        tree_sha256="a" * 64, plan=other
+    )
+
+
+def test_consumer_pythonpath_entry_equal_to_injected_path_is_preserved(
+    tmp_path: Path,
+):
+    liveness_dir = tmp_path / "same-entry"
+    lane = make_lane(
+        argv=("pytest", "tests"), env_passthrough=("PYTHONPATH",), env={}
+    )
+    plan = make_plan(
+        lane, passthrough_source={"PYTHONPATH": str(liveness_dir)}
+    )
+    injected = liveness.inject_liveness_plugin(
+        plan,
+        liveness_dir=liveness_dir,
+        diagnostics=None,
+        liveness_policy="true",
+    ).plan
+    assert injected.env_effective["PYTHONPATH"].split(os.pathsep) == [
+        str(liveness_dir),
+        str(liveness_dir),
+    ]
+
+    changed_plan = make_plan(
+        lane, passthrough_source={"PYTHONPATH": "/consumer/other"}
+    )
+    changed = liveness.inject_liveness_plugin(
+        changed_plan,
+        liveness_dir=liveness_dir,
+        diagnostics=None,
+        liveness_policy="true",
+    ).plan
+    assert judge_sha256(tree_sha256="a" * 64, plan=injected) != judge_sha256(
+        tree_sha256="a" * 64, plan=changed
+    )
+
+
+def test_rewritten_pythonpath_after_resolution_uses_the_current_value(
+    tmp_path: Path,
+):
+    lane = make_lane(
+        argv=("pytest", "tests"), env_passthrough=("PYTHONPATH",), env={}
+    )
+    plan = make_plan(
+        lane, passthrough_source={"PYTHONPATH": "/consumer/original"}
+    )
+    liveness_dir = tmp_path / "liveness"
+    injected = liveness.inject_liveness_plugin(
+        plan,
+        liveness_dir=liveness_dir,
+        diagnostics=None,
+        liveness_policy="true",
+    ).plan
+    rewritten = replace(
+        injected,
+        env_effective={
+            **injected.env_effective,
+            "PYTHONPATH": "/consumer/rewritten",
+        },
+    )
+    assert judge_sha256(tree_sha256="a" * 64, plan=injected) != judge_sha256(
+        tree_sha256="a" * 64, plan=rewritten
+    )
+
+
+_PYTEST_LANE = _LANE.replace(
+    'argv = ["/bin/sh", "tests/judge.sh"]',
+    'argv = ["python", "-m", "pytest", "-q", "tests"]',
+).replace("env = {}", 'env = { PYTHONDONTWRITEBYTECODE = "1" }')
+
+
+def test_real_resume_restores_records_across_run_local_liveness_dirs(
+    git_repo: GitRepo, tmp_path: Path
+):
+    _seed(git_repo, _BLIND_JUDGE, lane=_PYTEST_LANE)
+    git_repo.write(
+        "tests/test_flag.py",
+        "from pkg.flags import a\n\ndef test_flag_is_true():\n    assert a is True\n",
+    )
+    git_repo.commit_all("add pytest judgment for liveness resume")
+    state_dir = tmp_path / "state"
+
+    first = _run(git_repo, state_dir, tmp_path / "first.jsonl")
+    first_plan = next(event for event in first if event.get("event") == "plan")
+    first_plugin = first_plan["liveness"]["plugin"]
+    assert first_plan["liveness"]["active"] is True
+    assert first_plugin
+    assert len(_candidates(first)) == 1
+
+    second = _run(git_repo, state_dir, tmp_path / "second.jsonl")
+    second_plan = next(event for event in second if event.get("event") == "plan")
+    second_plugin = second_plan["liveness"]["plugin"]
+    assert second_plan["liveness"]["active"] is True
+    assert second_plugin != first_plugin
+    assert _resumed(second) == 1
+    assert _candidates(second) == []
+    assert len(_records(state_dir)) == 1
 
 
 def test_dropping_a_passthrough_declaration_re_executes(
@@ -2238,7 +3655,7 @@ def test_the_worst_case_record_still_fits_the_readers_own_limit():
     object.__setattr__(result, "stdout_tail", worst)
     object.__setattr__(result, "stderr_tail", worst)
     payload = {
-        "schema_version": mutation.MUTATION_STATE_SCHEMA_VERSION,
+        "schema_version": mutation_store.MUTATION_STATE_SCHEMA_VERSION,
         "candidate_id": "0" * 64,
         "judge_sha256": "0" * 64,
         "path": "infra/db-init/init-scripts/03c-create-workflow-core.sql",
@@ -2251,7 +3668,7 @@ def test_the_worst_case_record_still_fits_the_readers_own_limit():
         **mutation._crash_diagnostic_tails("crashed", result),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    assert len(encoded) < mutation.MUTATION_STATE_RECORD_LIMIT, len(encoded)
+    assert len(encoded) < mutation_store.MUTATION_STATE_RECORD_LIMIT, len(encoded)
 
 
 @pytest.mark.parametrize(
@@ -2283,7 +3700,7 @@ def test_real_10_0_1_state_records_are_rejected_for_a_new_judge(
         / fixture_name
     )
     payload = json.loads(fixture.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == mutation.MUTATION_STATE_SCHEMA_VERSION
+    assert payload["schema_version"] == mutation_store.MUTATION_STATE_SCHEMA_VERSION
     assert payload["outcome_bucket"] == expected_bucket
 
     job = SimpleNamespace(
@@ -2298,7 +3715,7 @@ def test_real_10_0_1_state_records_are_rejected_for_a_new_judge(
         ),
         original_text="fixture-source",
     )
-    real_hashlib = mutation.hashlib
+    real_hashlib = mutation_store.hashlib
 
     def fixture_hash(data: bytes, *args, **kwargs):
         if data == b"fixture-source":
@@ -2310,10 +3727,10 @@ def test_real_10_0_1_state_records_are_rejected_for_a_new_judge(
         return SimpleNamespace(hexdigest=lambda: digest)
 
     monkeypatch.setattr(
-        mutation, "hashlib", SimpleNamespace(sha256=fixture_hash)
+        mutation_store, "hashlib", SimpleNamespace(sha256=fixture_hash)
     )
     monkeypatch.setattr(
-        mutation, "candidate_id", lambda candidate: candidate.candidate_id
+        mutation_store, "candidate_id", lambda candidate: candidate.candidate_id
     )
 
     state_root = tmp_path / "state"
@@ -2323,7 +3740,7 @@ def test_real_10_0_1_state_records_are_rejected_for_a_new_judge(
     assert payload["judge_sha256"] != current_judge
 
     try:
-        loaded = mutation._load_validated_state_record(
+        loaded = mutation_store._load_validated_state_record(
             state_root, job, judge=current_judge
         )
     except mutation.MutationStateError as exc:
@@ -2332,4 +3749,4 @@ def test_real_10_0_1_state_records_are_rejected_for_a_new_judge(
             f"raise {type(exc).__name__}: {exc}"
         )
 
-    assert loaded is mutation._RECORD_REJECTED
+    assert loaded is mutation_store._RECORD_REJECTED

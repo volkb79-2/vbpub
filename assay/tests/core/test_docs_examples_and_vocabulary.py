@@ -40,6 +40,7 @@ from typing import NamedTuple
 import pytest
 
 from assay.cli import _built_in_registry
+from assay import mutation_witness
 from assay.config import (
     EVIDENCE_SOURCES,
     JUDGE_BASE_SOURCES,
@@ -143,7 +144,14 @@ def _assert_recent_verdict_migrations_are_documented(
     )
 
 
-def _assert_current_verdict_schema_is_documented(changes: str, version: int) -> None:
+def _current_changes_text(changes: str) -> str:
+    """The text a current-release check may read: [Unreleased] plus the newest release.
+
+    cmru folds [Unreleased] into the new release section before the release gate
+    runs, so a check that reads [Unreleased] alone fails in the release tree. Reading
+    these two sections only still refuses an entry that survives solely in an OLDER
+    release, so a stale entry cannot mask a missing one.
+    """
     headings = list(re.finditer(
         r"^## \[([^\]]+)\](?: - \d{4}-\d{2}-\d{2})?$",
         changes,
@@ -161,8 +169,12 @@ def _assert_current_verdict_schema_is_documented(changes: str, version: int) -> 
     ]
     unreleased = next((body for name, body in sections if name == "Unreleased"), "")
     latest_release = next((body for name, body in sections if name != "Unreleased"), "")
+    return unreleased + latest_release
+
+
+def _assert_current_verdict_schema_is_documented(changes: str, version: int) -> None:
     note = f"verdict schema v{version}"
-    current_sections = unreleased + latest_release
+    current_sections = _current_changes_text(changes)
     if note in current_sections:
         return
     # A release that does not change the verdict schema carries no schema note of its own: the
@@ -179,11 +191,11 @@ def _assert_current_verdict_schema_is_documented(changes: str, version: int) -> 
 def test_consumers_covers_the_latest_two_verdict_schema_cuts():
     changes = (REPO_ROOT / "CHANGES.md").read_text(encoding="utf-8")
     consumer_text = CONSUMERS.read_text(encoding="utf-8")
-    # CMRU owns release history and requires [Unreleased] to remain empty in
-    # an untagged worktree. Before release, the adopter migration in
-    # CONSUMERS.md is the current-schema source. If the generated changelog
-    # already contains this schema note, require it in the current section so
-    # an older release cannot mask a stale generated entry.
+    # CMRU may fold [Unreleased] into the newest release section before the
+    # gate runs. Current notes may be in either location, so do not rely on an
+    # entry staying under [Unreleased]. If the generated changelog already
+    # contains this schema note, require it in the current section so an older
+    # release cannot mask a stale generated entry.
     if f"verdict schema v{VERDICT_SCHEMA_VERSION}" in changes:
         _assert_current_verdict_schema_is_documented(
             changes, VERDICT_SCHEMA_VERSION
@@ -191,6 +203,18 @@ def test_consumers_covers_the_latest_two_verdict_schema_cuts():
     _assert_recent_verdict_migrations_are_documented(
         consumer_text, VERDICT_SCHEMA_VERSION
     )
+
+
+def test_b577_migration_note_names_the_one_time_resume_miss():
+    changes = (REPO_ROOT / "CHANGES.md").read_text(encoding="utf-8")
+    consumer_text = CONSUMERS.read_text(encoding="utf-8")
+    # This one-time migration behavior remains part of public history after
+    # later releases; its documentation must not depend on the note staying
+    # under [Unreleased] or in the newest section.
+    for text in (consumer_text, changes):
+        assert "run-local assay-injected `PYTHONPATH`" in text
+        assert "re-execute once" in text
+        assert "including when `PYTHONPATH` was absent before injection" in text
 
 
 def test_unreleased_history_structure_passes_cmru_checker():
@@ -203,7 +227,8 @@ def test_unreleased_history_structure_passes_cmru_checker():
         SimpleNamespace(name="assay"), path, path.read_text(encoding="utf-8")
     )
     assert len(markers) == 1
-    assert span is not None
+    # CMRU permits the canonical history marker with no current section.
+    # Docs that need to add a note create [Unreleased] in their disposable copy.
 
 
 def test_readme_documents_current_native_r2_parallel_worker_contract():
@@ -221,8 +246,9 @@ def test_rust_baseline_docs_match_the_available_assay_surface():
     design = (REPO_ROOT / "docs/DESIGN-GUIDE.md").read_text(encoding="utf-8")
     consumers = CONSUMERS.read_text(encoding="utf-8")
     methodology = (REPO_ROOT / "docs/RUST-METHODOLOGY.md").read_text(encoding="utf-8")
+    # One-time entries stay in the release that shipped them, so they are read from
+    # the whole history: a "current sections" read fails the second release after them.
     changes = (REPO_ROOT / "CHANGES.md").read_text(encoding="utf-8")
-    unreleased = changes.split("## [Unreleased]", 1)[1].split("<!-- cmru: release history -->", 1)[0]
 
     assert "Rust is supported at **R1 natively; R2 only by ingestion**" in readme
     assert "hostobs keeps" in readme.casefold() and "90% line / 85% region" in readme
@@ -232,11 +258,42 @@ def test_rust_baseline_docs_match_the_available_assay_surface():
     assert "Rust R2 is not adopted yet" in consumers
     assert "not a per-release waiver" in consumers
     assert "## Rust lanes (R1)" in consumers
+    assert "`rust-r2-qualification`" in readme
+    assert "passed 12/12 cases" in readme
+    assert "real-toolchain qualification is open" not in readme
+    assert "hand-run consumer lane" in readme
     assert "run-gate lint" in consumers and "run-gate selftest" in consumers
     assert "Status: R-2 registers the Assay adapter at R1." in methodology
     assert "R3 remains unregistered; Rust R2 only by\ncargo-mutants ingestion (B245)" in methodology
-    assert "R-1 `tester-unified-rust` image" in unreleased
-    assert "Rust R2 is a known issue, not a per-release waiver." in unreleased
+    assert "R-1 `tester-unified-rust` image" in changes
+    assert "Rust R2 is a known issue, not a per-release waiver." in changes
+
+
+def test_current_changes_text_reads_an_entry_folded_into_the_newest_release():
+    # cmru's release step folds [Unreleased] into the new section before the gate
+    # runs; a current entry then lives in the released section below.
+    entry = "R-1 `tester-unified-rust` image and Rust R2 is a known issue, not a per-release waiver."
+    changes = (
+        "## [Unreleased]\n\n"
+        "<!-- cmru: release history -->\n\n"
+        "## [12.3.0] - 2026-11-25\n"
+        f"{entry}\n\n"
+        "## [12.2.0] - 2026-11-12\nOlder release.\n"
+    )
+    assert entry in _current_changes_text(changes)
+
+
+def test_current_changes_text_does_not_read_an_entry_only_an_older_release_holds():
+    # A stale entry in an older release must not mask a missing current one.
+    entry = "R-1 `tester-unified-rust` image and Rust R2 is a known issue, not a per-release waiver."
+    changes = (
+        "## [Unreleased]\n\n"
+        "<!-- cmru: release history -->\n\n"
+        "## [12.3.0] - 2026-11-25\n\n"
+        "## [12.2.0] - 2026-11-12\n"
+        f"{entry}\n"
+    )
+    assert entry not in _current_changes_text(changes)
 
 
 def test_hostobs_changelog_passes_cmru_history_validation():
@@ -687,9 +744,9 @@ def test_the_rust_r2_consumer_template_loads_and_carries_the_documented_flags(
     assert lane.judge.language == "rust"
     argv = list(lane.argv)
     assert argv[:2] == ["cargo", "mutants"]
-    # the decided D8 timeout set, and no fixed --timeout (measured nowhere)
+    # D8's multiplier 10 and B560's 25 s floor, and no fixed --timeout (measured nowhere)
     assert argv[argv.index("--timeout-multiplier") + 1] == "10"
-    assert argv[argv.index("--minimum-test-timeout") + 1] == "120"
+    assert argv[argv.index("--minimum-test-timeout") + 1] == "25"
     assert "--timeout" not in argv
     assert argv[argv.index("--test-tool") + 1] == "nextest"
     assert "--test-workspace=true" in argv
@@ -1295,36 +1352,13 @@ def test_provisional_self_qualification_is_documented_across_the_public_docs():
         assert "self-qualification-provisional" in text, (
             f"{document.name} does not name the provisional qualification lane"
         )
-    # The waiver window has one source (WINDOW in the gate script); derive the
-    # documented spellings from it so the next extension cannot leave any public
-    # document stale.
-    window = re.search(
-        r"^WINDOW = \(\((\d+), (\d+), (\d+)\), \((\d+), (\d+), (\d+)\)\)",
-        (REPO_ROOT / "tools" / "self-qualification-gate.sh").read_text(encoding="utf-8"),
-        re.MULTILINE,
-    )
-    assert window is not None, "WINDOW definition not found in self-qualification-gate.sh"
-    low = ".".join(window.group(1, 2, 3))
-    high = ".".join(window.group(4, 5, 6))
+    gate = (REPO_ROOT / "tools" / "self-qualification-gate.sh").read_text(encoding="utf-8")
+    assert re.search(r"^WINDOW", gate, re.MULTILINE) is None
     normalized = {
         document: " ".join(document.read_text(encoding="utf-8").split())
         for document in DOCS
     }
-    window_texts = {
-        README: f"assay >={low}, <{high}",
-        CONSUMERS: f"{low} <= version < {high}",
-        DESIGN_GUIDE: f"{low} <= version < {high}",
-    }
-    missing = [
-        f"{document.name}: {window_text}"
-        for document, window_text in window_texts.items()
-        if window_text not in normalized[document]
-    ]
-    for document in (CONSUMERS, DESIGN_GUIDE):
-        upper_bound = f"below {high}"
-        if upper_bound not in normalized[document]:
-            missing.append(f"{document.name}: {upper_bound}")
-    assert missing == [], f"public docs omit the derived R2 waiver window: {missing}"
+    assert all("12.3.0" not in text for text in normalized.values())
 
     for required in (
         "R0, R1 over all of `src/assay`",
@@ -1352,9 +1386,155 @@ def test_native_r2_resume_and_progress_contract_is_documented_across_public_docs
         assert build_note in " ".join(text.split()), (
             f"{document.name} omits the new-build resume behavior"
         )
-        assert "--resume --rejudge crashed" in text, (
+        assert "--resume --rejudge-outcome crashed" in text, (
             f"{document.name} omits the crashed-candidate recovery command"
+        )
+        assert "--rejudge crashed" not in " ".join(text.split()), (
+            f"{document.name} uses candidate IDs where an outcome bucket is required"
         )
         assert "resource_limit_changes" in text, (
             f"{document.name} omits the candidate progress field"
         )
+
+
+def test_p4_liveness_issues_and_plan_only_progress_disclosure_are_pinned():
+    # Whole history, not the current sections: the P4 entry stays in its release.
+    changes = " ".join((REPO_ROOT / "CHANGES.md").read_text(encoding="utf-8").split())
+    consumers = " ".join(CONSUMERS.read_text(encoding="utf-8").split())
+    design = " ".join(DESIGN_GUIDE.read_text(encoding="utf-8").split())
+    readme = " ".join(README.read_text(encoding="utf-8").split())
+    assay_toml = " ".join((REPO_ROOT / "assay.toml").read_text(encoding="utf-8").split())
+    config = " ".join(
+        (REPO_ROOT / "src" / "assay" / "config.py")
+        .read_text(encoding="utf-8")
+        .split()
+    )
+    backlog = " ".join(
+        (REPO_ROOT / "nyxloom-trove" / "4-backlog.md")
+        .read_text(encoding="utf-8")
+        .split()
+    )
+
+    assert "max(3 x baseline wall, baseline wall + 60s)" in changes
+    assert "parallel suite can consume more baseline tree CPU than wall time" in changes
+    assert "never counts as `killed`" in changes
+    assert "max(10 x that test's baseline seconds, 60s)" in changes
+    assert "randomized test order can stop a healthy candidate as `hung`" in changes
+    assert "four times the CPU-without-progress bound" in changes
+    assert "unclassified as `BUDGET_EXCEEDED`/`LANE_TIMEOUT`" in changes
+    assert "same stop repeats on every resume" in changes
+    assert "The `plan` record reports plan-time eligibility only" in changes
+    assert "Whether a candidate's budget is advisory is decided at runtime after its CPU reads" in changes
+    assert "150-minute assay-command budget" in changes
+    assert "3-hour inner command cap" in changes
+    assert "effective total is therefore at most 3 hours from container entry" in changes
+    assert "effective whole-container bound is 3h" in assay_toml
+
+    for text, paragraph in (
+        (
+            readme,
+            "Where the progress watch is not armed (see the P4 migration note), "
+            "a configured candidate budget that expires before a complete clean "
+            "idle window remains an incomplete `budget_exceeded` result",
+        ),
+        (
+            readme,
+            "Where the progress watch is not armed (see the P4 migration note), "
+            "continued CPU work reaches the configured budget",
+        ),
+        (
+            consumers,
+            "Where the progress watch is not armed (see the P4 migration note), "
+            "if CPU keeps growing, the candidate remains incomplete until its "
+            "configured budget",
+        ),
+    ):
+        assert paragraph in text
+
+    assert (
+        "progress_bound` on the `plan` progress event only; it is not included "
+        "in the verdict"
+    ) in consumers
+    assert "`candidate-cpu-unreadable` is not a `progress_bound.reason`" in consumers
+    assert "`budget-expired-watch-unarmed`" in consumers
+    assert "The first `session_finish` closes the per-test window" in consumers
+    assert "session or module fixture cost moving to another nodeid under randomized order" in consumers
+    assert (
+        "the time to a `hung` stop is about that bound divided by the candidate's "
+        "average process-tree CPU share"
+    ) in consumers
+    assert "unclassified fatal `BUDGET_EXCEEDED`/`LANE_TIMEOUT`" in consumers
+    assert "writes no candidate result or mutation bucket" in consumers
+    assert "The stop is remembered in `.wall-stops.v1`" in consumers
+    assert (
+        "dispatches every remembered candidate after the other pending ones"
+    ) in consumers
+    assert "Only `clear` intervals advance `liveness_clock`" in changes
+    assert "Before the first comparable interval the stop uses plain wall time" in changes
+    assert "later unreadable intervals remain `unknown` and pause the eligible clock" in changes
+    assert "The wall fallback can stop a candidate starved by host load when pressure data is never comparable" in changes
+    assert "does not identify whether the candidate stalled or the host starved it" in changes
+    stream_break = (
+        "An event stream breaks after at least one record has been read if the "
+        "file is replaced (device/inode change), truncated, vanishes, or cannot "
+        "be read; its first appearance is not a break."
+    )
+    disarmed_bounds = (
+        "the CPU-without-progress `hung` bound, the per-test bound, and the "
+        "no-progress wall stop are disarmed for the rest of that candidate run"
+    )
+    binding_budget = (
+        "The candidate budget then binds through the same path used when "
+        "candidate CPU is unreadable"
+    )
+    same_inode_limit = (
+        "same-inode rewrite that is not shorter than the reader's offset "
+        "between polls looks like an append, so candidate code can forge progress"
+    )
+    for text in (changes, consumers, design, config, backlog):
+        assert stream_break in text
+        assert disarmed_bounds in text
+        assert binding_budget in text
+    for text in (changes, consumers, design, config):
+        assert same_inode_limit in text
+        assert "With `budget_per_candidate = \"none\"`, only the lane deadline remains" in text
+        assert "The idle rule keeps its origin/main current-file counting" in text
+    assert "After a stream break, `tests_completed` covers only the current event file" in consumers
+    assert "Before the first comparable pressure interval (`clear` or `stalled` from the resource comparator), it uses plain wall time" in consumers
+    assert "only `clear` intervals advance it" in consumers
+    assert "without restoring the wall fallback" in consumers
+    assert "Continuous pressure can delay or prevent the stop" in consumers
+    assert "candidate starved by host load can still be stopped after four times the bound" in consumers
+    assert "cannot distinguish host starvation from a candidate stall" in consumers
+    assert "separate no-progress wall backstop is a fatal `BUDGET_EXCEEDED`/`LANE_TIMEOUT`" in design
+    assert "only `clear` intervals advance" in design
+    assert "does not become `budget_exceeded`" in design
+    assert "candidate starved by host load can still be stopped after four times the bound" in design
+    assert "cannot distinguish host starvation from a candidate stall" in design
+    assert "ends the sweep as an unclassified lane timeout" in design
+    assert "The fallback can stop a candidate starved by host load when pressure data is never comparable" in config
+    assert "This ends the sweep as an unclassified attempt" in config
+    assert "candidate starved by host load after four times the bound" in backlog
+
+
+def test_p4_liveness_hook_docs_follow_the_pinned_hook_list():
+    consumers = " ".join(CONSUMERS.read_text(encoding="utf-8").split())
+    design = " ".join(DESIGN_GUIDE.read_text(encoding="utf-8").split())
+    plugin_namespace: dict[str, object] = {}
+    exec(
+        compile(
+            mutation_witness._PLUGIN_SOURCE,
+            "assay_mutation_witness_plugin.py",
+            "exec",
+        ),
+        plugin_namespace,
+    )
+    hooks = plugin_namespace["_LIVENESS_PLUGIN_HOOKS"]
+
+    assert len(hooks) == 6
+    for text in (consumers, design):
+        assert "six pinned hooks" in text
+        for hook in hooks:
+            assert f"`{hook}`" in text
+    assert "`pytest_runtest_logfinish`" in consumers
+    assert "`pytest_runtest_logfinish`" in design

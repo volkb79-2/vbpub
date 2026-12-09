@@ -264,3 +264,44 @@ process-level acceptance test.
 
 **Status: IMPLEMENTED in Run-Gate 25.6.0 (tagged 2026-11-12; RG-273).** tester-base builds the checked copy of CIU's libc-free shim at `/usr/local/lib/ksm-optin.so` and advertises it through `org.vbpub.tester.ksm-optin`. Run-Gate composes it into an ephemeral lane's read-only `/etc/ld.so.preload` mount by default. The canonical shim stays silent regardless of the `prctl` result, with subprocess coverage for real and test-forced results; missing local images follow the missing-label notice path so Docker can pull on `run`. The base source hash covers both the Dockerfile and mirrored C source. tester-base/tester-unified were rebuilt and deployed on 2026-11-12; controller smoke confirmed preload, while host lane-level KSM smoke remains unrecorded.
 
+
+## TB-18 - a tracked inventory of unpinned external base images, found during the 2026-12-05 base-pin series
+
+**Status:** OPEN (filed 2026-12-05). Discovered by the independent review of the
+`estate-base-pins-20261205` series, which pinned `pwmcp`, `cgprofile`, `vm-lab` and `nyxloom`
+only. The reviewer enumerated tracked Dockerfiles estate-wide and listed every external
+`FROM` that carries a moving tag with no digest. This entry exists so the remainder is
+tracked rather than re-discovered per series.
+
+**In scope of this backlog item (moving tags, no digest):**
+
+- `tester-unified-go/Dockerfile:61` — `golang:1.25`
+- `tester-unified/Dockerfile:45` — `${WINGS_GO_TOOLCHAIN_IMAGE}`, supplied from
+  `wings-patchstack/stack.conf:9` as `golang:1.27.2-alpine`
+- `mdt-cockpit/Dockerfile:8,18,40,56` — `${BASE_IMAGE}`; the Dockerfile default and several
+  bake variants use external version tags rather than digests
+- `mdt-cockpit/scripts/iomon-bpf/Dockerfile:4-5` — `mcr.microsoft.com/devcontainers/python:dev-3.14-trixie`
+- `wings-cgroups/v1-legacy/t3a-slice-manager/Dockerfile:1` — `golang:1.25` (the series pinned
+  only the distroless RUNTIME stage, line 8-10)
+- `wings-cgroups/v1-legacy/test/e2e-systemd/Dockerfile:5,13` — `golang:1.25` and `debian:13-slim`
+- `scripts/debian-install-v2/testing/vm/Dockerfile:28` — `debian:trixie-slim`
+- `legacy-experiments/voice2text-ai/*` — `python:3.13-slim`, `python:3.11-slim`,
+  `node:18-alpine`, `ubuntu:22.04` (several files)
+- `ciu/docs/v8-dstdns-demo/examples/monorepo/tester-unified/Dockerfile:5` — `python:3.12-slim`
+
+**Deliberately excluded, with the reason:** `mdt-cockpit/benchmarks/recompression/Dockerfile:6-7`
+takes a caller-supplied `${SOURCE_IMAGE}` with no default; it is a generic re-export wrapper, so
+the caller owns the source reference's immutability. `scratch`, internal build stages, and
+local-image arguments are not external base sites at all.
+
+**Two constraints any fix must respect.** (a) `debian:13-slim` is a MOVING MINOR (Trixie on
+`13`) and is worse than an obvious `latest`, because the tag looks deliberate; it needs a
+digest pin plus a comment saying why. (b) A tree with no `cmru.toml` and no `run-gate.toml`
+cannot enforce a pin, so a pin there is UNENFORCED unless it is documented as such — the
+`wings-cgroups/v1-legacy` case, where the P3 series added exactly that comment.
+
+**Also relevant:** KI-235 in `cmru/KNOWN_ISSUES_TODO_BACKLOG.md` — a `selection = "semver"`
+CMRU OCI target cannot record a digest at all (`oci_candidates()` never sets `Candidate.digest`),
+so pinning a semver-selected base to a CMRU record needs that gap closed first. Until then a
+hand-resolved digest in a comment is the only option, which is what most of the list above
+would need.

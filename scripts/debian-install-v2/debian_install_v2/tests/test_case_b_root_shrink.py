@@ -51,10 +51,8 @@ def make_case_b_installer(tmp_path: Path, **config_overrides) -> tuple[Installer
         "auto_reboot_after_stage1": False,
         "swap_disk_total_gb": 32,
         "swap_partition_count": 8,
-        # This fixture exercises a 50 GiB shrink plan with 32 GiB swap; the
-        # benchmark partition is explicitly disabled to leave that test shape
-        # physically feasible.
-        "partitioning": {"iobench_raw_gb": False},
+        # This fixture exercises a 50 GiB shrink plan with 32 GiB swap.
+        "partitioning": {},
     }
     defaults.update(config_overrides)
     config = Config(
@@ -63,7 +61,7 @@ def make_case_b_installer(tmp_path: Path, **config_overrides) -> tuple[Installer
         **defaults,
     )
     actions = FakeHostActions()
-    actions.outputs[("/usr/bin/findmnt", "-n", "-o", "SOURCE", "/")] = "/dev/vda3\n"
+    actions.outputs[("/usr/bin/findmnt", "-n", "-o", "SOURCE,FSTYPE", "--nofsroot", "/")] = "/dev/vda3 ext4\n"
     actions.outputs[("/usr/bin/findmnt", "-rn", "-o", "SOURCE,TARGET,FSTYPE")] = "/dev/vda3 / ext4\n"
     actions.outputs[("/usr/sbin/blockdev", "--getsize64", "/dev/vda")] = str(DISK_GIB * 1024 ** 3)
     actions.outputs[("/usr/sbin/sfdisk", "--dump", "/dev/vda")] = CASE_B_DUMP
@@ -87,7 +85,7 @@ def make_case_a_installer(tmp_path: Path) -> tuple[Installer, FakeHostActions]:
         swap_partition_count=8,
     )
     actions = FakeHostActions()
-    actions.outputs[("/usr/bin/findmnt", "-n", "-o", "SOURCE", "/")] = "/dev/vda3\n"
+    actions.outputs[("/usr/bin/findmnt", "-n", "-o", "SOURCE,FSTYPE", "--nofsroot", "/")] = "/dev/vda3 ext4\n"
     actions.outputs[("/usr/sbin/blockdev", "--getsize64", "/dev/vda")] = str(512 * 1024 ** 3)
     installer = Installer(config, actions)
     StateStore(config.state_dir).save_new(StateStore.new(config))

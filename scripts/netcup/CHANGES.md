@@ -4,7 +4,34 @@ All notable changes to scripts/netcup are recorded here.
 
 ## [Unreleased]
 
+### Fixed
+- `run-gate.toml` `[lanes.suite]` budget 5m -> 11m (P-plat-25): measured need, not a flakiness margin. Of 22 registered runs on 2026-11-24 before this change, 17 completed in 127-289 s and 5 on v1001 ended BUDGET_EXCEEDED at 300 s at 75-88% of their tests (slowest extrapolated need about 390 s); 11m = that need x 1.6, rounded up.
+- `runner/remote-gate.py` ships the controller checkout's `origin/main` (after `git fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main`; `--base main` resolves to it too), not its local `main` branch, and the
+  host job creates both `refs/remotes/origin/main` and `refs/heads/main` at it (NC-66). A lane with `base = "origin/main"` failed in 4 s with
+  GIT_FAILED on every host, and `base = "main"` lanes judged against a local main that was 36 commits behind. A failed fetch warns and uses the
+  existing origin/main; an assay lane whose declared `judge.base` does not resolve is refused locally (exit 2) before anything is shipped.
+  Tests: `tests/test_remote_gate_seams.py`.
+- The `install-fleetd.sh` examples in `runner/README.md` and `CONSUMERS.md` name the published wheels (fleetd 0.1.0, cli-extended 0.8.0) instead of the `0.3.0`/`0.5.0` placeholders (P-fd-03). fleetd 0.1.0 was installed with it on v1001 and r1002 on 2026-11-24 (hash-verified from the published release assets; `fleet --version` = 0.1.0 as the runner user).
+- The `install-augeaswrap.sh` examples in `runner/README.md` and `CONSUMERS.md` name cli-extended 0.8.0 (the version installed on v1001 and r1002) instead of 0.6.0; the first P-fd-03 pass fixed only the `install-fleetd.sh` blocks (found by the assay AW-2 reviewer). augeaswrap 0.2.0 requires `cli-extended>=0.5.3`, so 0.8.0 satisfies it. `tests/test_install_augeaswrap.py` keeps its own 0.6.0 fixture wheel names on purpose (fixtures, not the documented example).
+- `runner/lib.sh` `load_host_endpoints` accepts `MDT_BUILDKIT_GID` equal to `MDT_HOST_DOCKER_GID` (NC-43): mdt-buildkitd
+  hands its socket to group docker, so on a real host the two are the same GID and `start-cockpit-runner.sh` refused
+  to start (r1002, 2026-11-12 and again 2026-11-24). cgprofile and topos GIDs must still differ from docker and from
+  each other. The host-local lib.sh patch from 2026-11-12 is no longer needed.
+
 ### Added
+- `runner/remote-gate.py run --collect-store <rel>` (repeatable, `--store-max-mib`, default 512; RG-298 part 1) packs a directory
+  of the run's own host checkout into `assay-store.tgz` + `assay-store.tgz.sha256` after the lane exits and BEFORE the throwaway
+  checkout is removed, and `collect` fetches both into the run dir and verifies the sha256. Absent, oversize (uncompressed tar bytes)
+  and failed stores are reported as `STORE-ABSENT` / `STORE-TOO-LARGE` / `STORE-COLLECT-FAILED` job-log lines and never change the
+  lane verdict or the job's exit code; absolute, `..` and symlinked paths are refused (exit 2 locally, again on the host); a
+  checksum mismatch makes only `collect` fail (exit 77, archive kept as `.rejected`). Before this, every remote run's Assay store
+  records died with the checkout. Tests: `tests/test_remote_gate_store.py`.
+- `runner/remote-gate.py run --seed-store <local dir>=<rel>` (repeatable; RG-298 part 2) uploads a local store directory (tar +
+  sha256, regular files and directories only, bounded by `--store-max-mib`) and unpacks it at `<rel>` of the run's own host
+  checkout after the checkout is prepared and before the lane starts. A host-side refusal (checksum, size, special or outside
+  members, symlinked component, tracked files at the target) ends the job as exit 78 / verdict `STORE_SEED_FAILED`, a transport
+  error and never a lane FAIL. `scripts/controller/remote-gate.sh` forwards `--collect-store`, `--seed-store` and
+  `--store-max-mib` to the runner (test: `scripts/controller/tests/test-remote-gate.sh`).
 - `runner/remote-gate-cache.sh` (CTL-12) resolves a ref and publishes a cached copy of `runner/remote-gate.py` for a
   controller helper to run, under a per-invocation staging name and one atomic rename to a content-addressed
   `remote-gate-<blob>.py`, with the refresh serialised by `flock` on `<cache-dir>/.refresh.lock`. It replaces a
@@ -60,6 +87,11 @@ All notable changes to scripts/netcup are recorded here.
   real-flock ticket, the default-no-peak path, and the `MEM_REFUSED` verdict including its two negative cases).
 
 ### Changed
+- `runner/start-cockpit-runner.sh` starts the cockpit with the image's keepalive CMD (MDT-107) instead of a trailing
+  `sleep infinity`, which overrode it: under `--init --restart unless-stopped` a killed `sleep` made tini exit, the
+  runner restarted and every lane inside died (`P-plat-19f`). It reads `docker image inspect -f '{{json .Config.Cmd}}'`
+  before removing the old cockpit and matches the `while :; do sleep` loop text; an older image keeps `sleep infinity`
+  with one `WARN ... no keepalive CMD (MDT-107)` line on stderr, and an inspect failure exits 2 before `docker rm`/`run`.
 - The no-host-setup path's `MemoryMax=6G` instruction is superseded: the memory values come from
   `provision-gates-limits.sh`, and the unit fragment carries only what makes the slice a loaded installed slice for
   `cgroup-parent.sh` (`NC-59`).

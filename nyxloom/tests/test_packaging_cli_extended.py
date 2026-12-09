@@ -139,6 +139,7 @@ def test_no_gate_config_puts_cli_extended_source_on_a_path(relative):
 
 
 def test_every_gate_pythonpath_is_the_project_source_only():
+    """CX-D1/D3: each gate uses only the project's own `src` tree."""
     found = re.findall(r"PYTHONPATH\s*=\s*\"?([^\s\"',}]+)", _code_lines(PROJECT / "assay.toml"))
     assert found
     assert set(found) == {"src"}, found

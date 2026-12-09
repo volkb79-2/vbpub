@@ -864,7 +864,8 @@ def test_the_zipapp_can_stage_the_go_oracle_into_a_real_directory(built):
 
     assert result["staged_is_a_real_directory"] is True, result
     assert str(artifacts.zipapp) not in result["staged"], result
-    assert result["names"] == ["go.mod", "stmtpos.go"], result
+    # The owner marker is B571's; the go command ignores dot files.
+    assert result["names"] == [".assay-owner.json", "go.mod", "stmtpos.go"], result
 
     source_dir = PROJECT_ROOT / "src" / "assay" / "helpers" / "go" / "stmtpos"
     assert result["source"] == (source_dir / "stmtpos.go").read_text(encoding="utf-8")

@@ -1,9 +1,9 @@
 """Offline installer test: the committed get.py installs a fixture bundle into a temp root.
 
 No network (sockets are blocked in-process, pip runs with --no-index inside get.py), a stub
-`docker` on PATH, fake ciu/dependency wheels. What is REAL: the committed get.py, the real
-installer/adapter.py, the real ciu-stack templates, the real manifest writer
-(scripts/write-bundle-manifest.py) and a real `git init` of the instance root.
+`docker` on PATH, fake ciu/dependency wheels. What is REAL: the committed get.py,
+the real installer/adapter.py, the real ciu-stack templates, cmru's generic
+bundle manifest writer, and a real `git init` of the instance root.
 """
 from __future__ import annotations
 
@@ -13,11 +13,13 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import json
 import os
 import socket
 import subprocess
 import sys
 import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 from unittest import mock
@@ -51,7 +53,7 @@ def _load(name: str, path: Path):
 
 
 ADAPTER = _load("tls_edge_adapter", ROOT / "installer" / "adapter.py")
-MANIFEST = _load("tls_edge_write_manifest", ROOT / "scripts" / "write-bundle-manifest.py")
+from cmru.manifest import build_bundle_manifest, write_manifest
 
 
 def make_wheel(directory: Path, dist: str, version: str, console: str | None = None) -> Path:
@@ -76,8 +78,8 @@ def make_wheel(directory: Path, dist: str, version: str, console: str | None = N
     return path
 
 
-def make_bundle(workdir: Path, tag: str, variant: str, marker: str) -> None:
-    """A bundle shaped like build-artifact.sh's: real templates + adapter, fake wheels."""
+def make_bundle(workdir: Path, tag: str, variant: str, marker: str) -> dict:
+    """A bundle shaped like cmru handler bundle-build's output."""
     stage = workdir / "stage" / tag
     for rel in (
         "ciu-stack/ciu.compose.yml.j2", "ciu-stack/traefik.yml.j2",
@@ -88,7 +90,9 @@ def make_bundle(workdir: Path, tag: str, variant: str, marker: str) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((ROOT / rel).read_bytes())
     (stage / "marker.txt").write_text(marker, encoding="utf-8")
-    (stage / ".gitignore").write_bytes((ROOT / "installer" / "instance.gitignore").read_bytes())
+    (stage / ".gitignore").write_bytes(
+        (ROOT / "packaging" / "instance-root" / ".gitignore").read_bytes()
+    )
     wheels = stage / "wheels"
     make_wheel(wheels, "ciu", "7.0.0", console="ciu")
     make_wheel(wheels, "tls_edge_cli", "1.0.0", console="tls-edge")
@@ -99,13 +103,14 @@ def make_bundle(workdir: Path, tag: str, variant: str, marker: str) -> None:
         make_wheel(wheels, dist, "1.0.0")
     (stage / "ciu.sh").write_text("#!/bin/sh\n", encoding="utf-8")
     os.chmod(stage / "ciu.sh", 0o755)
-    manifest = MANIFEST.build(tag, stage, config=ROOT / "cmru.toml")
-    MANIFEST.write_manifest(manifest, stage / "manifest.json")
+    manifest = build_bundle_manifest(project="tls-edge", tag=tag, bundle_root=stage)
+    write_manifest(manifest, stage / "manifest.json")
     asset = workdir / f"{tag}-{variant}.tar.xz"
     with tarfile.open(asset, "w:xz") as archive:
         archive.add(stage, arcname=tag)
     digest = hashlib.sha256(asset.read_bytes()).hexdigest()
     (workdir / f"{asset.name}.sha256").write_text(f"{digest}  {asset.name}\n", encoding="utf-8")
+    return manifest
 
 
 @pytest.fixture()
@@ -236,6 +241,128 @@ def test_adapter_bootstraps_only_the_git_root(tmp_path):
     assert (tmp_path / "stack" / ".git").is_dir()
     assert not (tmp_path / "stack" / "ciu-stack" / "ciu.toml.j2").exists()
     assert not (tmp_path / "stack" / "consumer.env").exists()
+    assert not (tmp_path / "shared" / "acme").exists()
+
+
+def test_adapter_bootstrap_creates_hostdir_for_root(tmp_path):
+    calls: list[tuple[Path, int, int]] = []
+    chmods: list[tuple[Path, int]] = []
+
+    def record_chown(path, uid, gid):
+        calls.append((Path(path), uid, gid))
+
+    def record_chmod(path, mode):
+        chmods.append((Path(path), mode))
+
+    ADAPTER.bootstrap(
+        tmp_path,
+        euid=0,
+        chown_fn=record_chown,
+        chmod_fn=record_chmod,
+    )
+
+    hostdir = tmp_path / "shared" / "acme"
+    assert hostdir.is_dir() and not hostdir.is_symlink()
+    assert calls == [(hostdir, 0, 0)]
+    assert chmods == [(hostdir, 0o700)]
+
+
+def test_adapter_bootstrap_preserves_existing_hostdir(tmp_path):
+    hostdir = tmp_path / "shared" / "acme"
+    hostdir.mkdir(parents=True)
+    marker = hostdir / "acme.json"
+    marker.write_text("existing state", encoding="utf-8")
+    calls: list[tuple[Path, int, int]] = []
+    chmods: list[tuple[Path, int]] = []
+
+    ADAPTER.bootstrap(
+        tmp_path,
+        euid=0,
+        chown_fn=lambda path, uid, gid: calls.append((Path(path), uid, gid)),
+        chmod_fn=lambda path, mode: chmods.append((Path(path), mode)),
+    )
+
+    assert marker.read_text(encoding="utf-8") == "existing state"
+    assert calls == [(hostdir, 0, 0)]
+    assert chmods == [(hostdir, 0o700)]
+
+
+@pytest.mark.parametrize("kind", ["symlink", "file"])
+def test_adapter_bootstrap_refuses_non_directory_hostdir(
+    tmp_path: Path, kind: str
+) -> None:
+    hostdir = tmp_path / "shared" / "acme"
+    hostdir.parent.mkdir(parents=True)
+    if kind == "symlink":
+        target = tmp_path / "hostdir-target"
+        target.mkdir()
+        hostdir.symlink_to(target)
+    else:
+        hostdir.write_text("not a directory", encoding="utf-8")
+    calls: list[tuple[Path, int, int]] = []
+    chmods: list[tuple[Path, int]] = []
+
+    with pytest.raises(FileExistsError, match="must be a plain directory"):
+        ADAPTER.bootstrap(
+            tmp_path,
+            euid=0,
+            chown_fn=lambda path, uid, gid: calls.append((Path(path), uid, gid)),
+            chmod_fn=lambda path, mode: chmods.append((Path(path), mode)),
+        )
+
+    assert calls == []
+    assert chmods == []
+
+
+def test_adapter_bootstrap_sets_fixed_modes_independent_of_umask(tmp_path):
+    previous_umask = os.umask(0o002)
+    try:
+        ADAPTER.bootstrap(
+            tmp_path,
+            euid=0,
+            chown_fn=lambda _path, _uid, _gid: None,
+            chmod_fn=lambda _path, _mode: None,
+        )
+
+        shared = tmp_path / "shared"
+        hostdir = shared / "acme"
+        assert shared.stat().st_mode & 0o777 == 0o755
+        assert hostdir.stat().st_mode & 0o777 == 0o700
+    finally:
+        os.umask(previous_umask)
+
+
+def test_adapter_bootstrap_does_nothing_for_non_root(tmp_path):
+    calls: list[tuple[Path, int, int]] = []
+
+    def refuse_chown(path, uid, gid):
+        calls.append((Path(path), uid, gid))
+
+    ADAPTER.bootstrap(
+        tmp_path,
+        euid=1000,
+        chown_fn=refuse_chown,
+        chmod_fn=lambda _path, _mode: None,
+    )
+
+    assert calls == []
+    assert not (tmp_path / "shared" / "acme").exists()
+
+
+@pytest.mark.parametrize("action", ["apply", "rollback"])
+def test_adapter_apply_and_rollback_never_create_acme_hostdir(
+    tmp_path: Path, action: str
+) -> None:
+    tree = tmp_path / "releases" / "tls-edge-v9.9.9" / "tree"
+    tree.mkdir(parents=True)
+    result = ADAPTER.main([
+        action,
+        "--release-root", str(tree),
+        "--config", str(tmp_path / "host.toml"),
+        "--manifest", str(tmp_path / "manifest.json"),
+    ])
+    assert result == 0
+    assert not (tmp_path / "shared" / "acme").exists()
 
 
 def _repack(served: Path, tag: str, mutate) -> None:
@@ -290,6 +417,50 @@ def test_wheel_replaced_after_manifest_is_refused(env, tmp_path):
     with pytest.raises(SystemExit):
         run(ns, "do_install", answers, version=TAG)
     assert not (root / "stack").exists()
+
+
+def test_extra_wheel_is_refused_even_when_the_generic_manifest_lists_it(
+    env, tmp_path, capsys,
+):
+    ns, root, answers = env
+
+    def add_wheel(stage: Path) -> None:
+        wheel = make_wheel(stage / "wheels", "evil", "1.0.0")
+        manifest_path = stage / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        rel = wheel.relative_to(stage).as_posix()
+        manifest["files"][rel] = {
+            "sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+            "size": wheel.stat().st_size,
+            "mode": 0o644,
+        }
+        manifest_path.write_text(
+            json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
+
+    _repack(tmp_path / "served", TAG, add_wheel)
+    with pytest.raises(SystemExit):
+        run(ns, "do_install", answers, version=TAG)
+    assert not (root / "stack").exists()
+    assert (
+        "bundle contains wheel(s) absent from [[project.installer.wheels]]: "
+        "wheels/evil-1.0.0-py3-none-any.whl"
+    ) in capsys.readouterr().err
+
+
+def test_cmru_generic_manifest_still_lacks_seam_3_distribution_entries(tmp_path, monkeypatch):
+    # cmru backlog: KI-208. bundle-build writes no per-distribution entry for the declared
+    # [[project.installer.wheels]], so tools/bundle_contract.py verifies wheels against the
+    # generic files map and get.py cannot fall back to the core verifier. When cmru owns the
+    # per-distribution manifest contract, drop this oracle together with that shim.
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
+    manifest = make_bundle(tmp_path / "served", TAG, "py313", "one")
+    installer = tomllib.loads((ROOT / "cmru.toml").read_text(encoding="utf-8"))["project"]["installer"]
+    distributions = {wheel["distribution"] for wheel in installer["wheels"]}
+
+    assert set(manifest) == {"schema_version", "project", "tag", "created", "files"}
+    assert distributions.isdisjoint(manifest)
 
 
 def test_locally_modified_synced_file_blocks_update_until_overwrite_local(env):

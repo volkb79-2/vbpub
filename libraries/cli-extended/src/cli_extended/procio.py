@@ -38,12 +38,13 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import IO, Any
+from typing import IO, Any, Literal
 
 __all__ = [
     "DEFAULT_DRAIN_SECONDS",
     "DEFAULT_TERM_GRACE_SECONDS",
     "OUTCOMES",
+    "Outcome",
     "CaptureResult",
     "ProcessEntry",
     "StreamResult",
@@ -58,7 +59,8 @@ __all__ = [
 
 DEFAULT_DRAIN_SECONDS = 2.0
 DEFAULT_TERM_GRACE_SECONDS = 5.0
-OUTCOMES = ("exited", "watchdog")
+Outcome = Literal["exited", "watchdog"]
+OUTCOMES: tuple[Outcome, ...] = ("exited", "watchdog")
 
 _PROC_ROOT = "/proc"
 _POLL_SECONDS = 0.2
@@ -118,19 +120,25 @@ class StreamResult:
     """The outcome of :func:`run_streaming`.
 
     ``returncode`` is always the child's own (a negative signal number after a watchdog kill).
-    ``abandoned_holders`` is ``()`` when nothing was abandoned, the pids that still held the
-    pipe when reading stopped, or ``None`` when the ``/proc`` scan failed. ``()`` is ambiguous
-    by itself ("nothing abandoned" or "abandoned, none found"): only ``warning`` says a pipe
-    was abandoned. ``warning`` is the
-    one-line WARN text (without a level prefix) when reading was abandoned, else ``None``.
+    ``abandoned`` is true exactly when reading stopped with an output pipe still open, whether
+    or not the holder scan found a pid. ``abandoned_holders`` is ``()`` when nothing was
+    abandoned, the pids that still held the pipe when reading stopped, or ``None`` when the
+    ``/proc`` scan failed. ``warning`` is the one-line WARN text (without a level prefix) when
+    reading was abandoned, else ``None``.
     """
 
     returncode: int
-    outcome: str
+    outcome: Outcome
     abandoned_holders: tuple[int, ...] | None
     warning: str | None
     last_line: str | None
     watchdog: WatchdogReport | None
+
+    @property
+    def abandoned(self) -> bool:
+        """Whether reading stopped while an output pipe was still open."""
+
+        return self.warning is not None
 
 
 class CaptureResult(subprocess.CompletedProcess):
@@ -148,6 +156,12 @@ class CaptureResult(subprocess.CompletedProcess):
         super().__init__(args, returncode, stdout, stderr)
         self.abandoned_holders = abandoned_holders
         self.warning = warning
+
+    @property
+    def abandoned(self) -> bool:
+        """Whether reading stopped while an output pipe was still open."""
+
+        return self.warning is not None
 
 
 # ---------------------------------------------------------------------- /proc helpers
@@ -235,12 +249,13 @@ def process_tree(pid: int) -> list[ProcessEntry]:
 class _SignalScope:
     """Turn termination signals into exceptions so ``finally`` cleanup (the group reap) runs.
 
-    SIGTERM and SIGHUP become ``SystemExit(128 + signum)``; SIGINT (only when it still has
-    Python's default handler) becomes ``KeyboardInterrupt``. Handlers are installed from the
-    main thread only. A signal that is ``SIG_IGN`` when the scope starts, such as the SIGHUP
-    ``nohup`` sets, stays ignored, for the caller and, since the disposition survives exec, for
-    the child. Only what was installed here is restored on exit, even when a later install
-    fails.
+    SIGTERM and SIGHUP become ``SystemExit(128 + signum)`` and SIGINT becomes
+    ``KeyboardInterrupt``; each is taken over only while its disposition is the default
+    (``SIG_DFL``, for SIGINT Python's default handler) or an enclosing scope's handler. A
+    handler the caller installed stays, and so does ``SIG_IGN`` (the SIGHUP ``nohup`` sets),
+    for the caller and, since the disposition survives exec, for the child. Handlers are
+    installed from the main thread only. Only what was installed here is restored on exit,
+    even when a later install fails.
 
     While :meth:`spawn` runs, a signal is *deferred* instead of raised and delivered as soon as
     the new process is recorded in :attr:`process`, so a signal can never land between the fork
@@ -262,11 +277,11 @@ class _SignalScope:
             try:
                 for signum in self._signals:
                     current = signal.getsignal(signum)
-                    if signum == signal.SIGINT:
-                        skip = current is not signal.default_int_handler
-                    else:
-                        skip = current == signal.SIG_IGN
-                    if not skip:
+                    # Take over only the default disposition, or an enclosing scope's handler
+                    # (so a nested call keeps its own spawn deferral). A caller's own handler,
+                    # SIG_IGN and a handler not installed from Python (None) stay.
+                    unowned = signal.default_int_handler if signum == signal.SIGINT else signal.SIG_DFL
+                    if current is unowned or isinstance(current, _SignalScope):
                         self._previous[signum] = signal.signal(signum, self)
             except BaseException:
                 self._restore()
@@ -341,7 +356,8 @@ def terminate_as_exit() -> Iterator[None]:
     instead takes the caller's ``finally``/reap path. ``signal.signal`` only works in the main
     thread: in any other thread nothing is installed and the caller's signal policy stands. A
     signal that is ``SIG_IGN`` at entry (a SIGHUP set by ``nohup``) stays ignored, for the
-    caller and for children. Only what was installed here is restored, even when a later
+    caller and for children. A handler the caller installed for either signal is left in place
+    (CLI-EXT-51). Only what was installed here is restored, even when a later
     install fails. :func:`run_streaming` and :func:`run_capture` already do this (and the same
     for SIGINT) around their own work.
     """
@@ -695,6 +711,7 @@ def run_capture(
     cwd: Any,
     env: Mapping[str, str] | None,
     input: str | bytes | None = None,
+    stdin: int | None = None,
     timeout: float | None = None,
     text: bool = True,
     drain_seconds: float = DEFAULT_DRAIN_SECONDS,
@@ -708,13 +725,19 @@ def run_capture(
     ``abandoned_holders`` and carries the WARN text in ``warning``. ``text=True`` decodes like
     a text pipe (locale encoding, universal newlines) and, like ``subprocess.run``, is strict:
     undecodable output raises ``UnicodeDecodeError`` after the child has been reaped; ``False``
-    returns the ``bytes`` intact. With ``input is None`` stdin is inherited. ``timeout`` (seconds, from
-    the start) reaps the whole process group and raises ``subprocess.TimeoutExpired`` with the
-    partial output as bytes. Signals to the caller reap the group like :func:`run_streaming`.
+    returns the ``bytes`` intact. ``stdin=None`` inherits the caller's stdin when ``input`` is
+    also ``None``; ``input`` opens a pipe. ``stdin=subprocess.DEVNULL`` gives the child immediate
+    EOF, and no other value is accepted. ``timeout`` (seconds, from the start) reaps the whole
+    process group and raises ``subprocess.TimeoutExpired`` with the partial output as bytes.
+    Signals to the caller reap the group like :func:`run_streaming`.
     """
     _require_seconds("drain_seconds", drain_seconds, positive=False)
     if timeout is not None:
         _require_seconds("timeout", timeout, positive=True)
+    if stdin is not None and stdin != subprocess.DEVNULL:
+        raise ValueError("stdin must be None or subprocess.DEVNULL")
+    if stdin == subprocess.DEVNULL and input is not None:
+        raise ValueError("input cannot be combined with stdin=subprocess.DEVNULL")
     encoding = "utf-8" if sys.flags.utf8_mode else locale.getencoding()
     if input is None:
         data = None
@@ -726,6 +749,13 @@ def run_capture(
         raise TypeError(
             f"input must be {'str' if text else 'bytes'} when text={text}; got {type(input).__name__}"
         )
+    child_stdin = (
+        subprocess.PIPE
+        if data is not None
+        else subprocess.DEVNULL
+        if stdin == subprocess.DEVNULL
+        else None
+    )
     start = time.monotonic()
     buffers: dict[int, list[bytes]] = {}
     state = {"timed_out": False}
@@ -733,7 +763,7 @@ def run_capture(
         try:
             try:
                 proc = scope.spawn(
-                    argv, cwd=cwd, env=env, stdin=None if data is None else subprocess.PIPE,
+                    argv, cwd=cwd, env=env, stdin=child_stdin,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
                 )
                 assert proc.stdout is not None and proc.stderr is not None

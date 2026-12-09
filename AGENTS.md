@@ -54,7 +54,7 @@ not know the file. The table shows the plain locations it declares.
 - Warning: `git clean -x` (or `-xdf`) deletes every ignored `artifacts/` directory and every `vm-lab/` directory, including all VM disks, and `downloads/`. Never run it in a checkout that holds VM files.
 - Relaxed fsync is the default for disposable VM run disks (`cache=unsafe`); durable only where a test judges storage durability, and for installed-base images while they are being built (cowtree COW-BL-05). A host crash may corrupt an unsafe run disk; killing QEMU does not, because the host page cache survives it.
 - Compression: `<project>/vm-lab/` is compressed (`zstd`) because storage is scarce; `downloads/iso/` is not. The concerns about random guest writes into compressed extents stay recorded in `mdt-cockpit/docs/BTRFS-COW-OPTIONS.md` 4.6 until a benchmark settles them.
-- Path standard status (COW-BL-11 in `libraries/cowtree/BACKLOG.md` holds the table): the resolver, the `vm-lab/` project, truenas/tnt, the debian-install-v2 harness and the other consumers are on it (RP-01, RP-01b, RP-02, RP-03, RP-04, RP-06 merged; RP-05 was folded into RP-04). Still open: the RP-02 leftovers (release registration of vm-lab and vmscreen, the vmscreen floor, image and wheel never built) and RP-07 (design only).
+- Path standard status (COW-BL-11 in `libraries/cowtree/BACKLOG.md` holds the table): the resolver, the `vm-lab/` project, truenas/tnt, the debian-install-v2 harness and the other consumers are on it (RP-01, RP-01b, RP-02, RP-03, RP-04, RP-06 merged; RP-05 was folded into RP-04). RP-02's release registration, the vmscreen floor and the wheels are done (vm-lab VML-BL-01..03; vbpub@beea8b8a2, vbpub@caf11e2c6, vbpub@8aa68be60). Still open: the QEMU image has never been built (VML-BL-06), vm-lab has no first release yet (VML-BL-03), and RP-07 (design only; its image-distribution part is VML-BL-10).
 
 ## Writing a handoff / dispatch prompt — honor AUTHORING.md
 When you are asked to **start an agent for a task**, or to **write a prompt or a
@@ -79,27 +79,25 @@ caller records the route evidence and corrects or relaunches a mismatched
 invocation before assigning repository work; an agent's self-report is not the
 route evidence.
 
-For programmatic Codex invocations in this environment, always set
-`CODEX_SQLITE_HOME="$HOME/.codex/sqlite-shared"`. Also set `CODEX_HOME`
-explicitly to `$HOME/.codex` or `$HOME/.codex2`, exactly as the operator
-directs; do not rely on an inherited value. Ordinary tasks use GPT-6-Luna at
-xhigh when that is the operator's route; programmatic reviews and plans use
-GPT-6-Sol at xhigh when directed. Keep the route, shared session database, and
-Codex home explicit:
+For programmatic Codex invocations in this environment, repository work MUST
+be launched through the controller wrapper with the route selected by name.
+Use `scripts/controller/codex-impl.sh` with `CODEX_ROUTE=luna`,
+`CODEX_ROUTE=deepseek-volker`, or `CODEX_ROUTE=deepseek-github2`; reviews use
+`scripts/controller/codex-review.sh`, or `scripts/controller/pi-review.sh` for a
+pi review on the other Open Design account. The wrapper owns the profile-home and
+shared-session details. Do not export a Codex home by hand. Ordinary tasks use
+GPT-6-Luna at xhigh when that is the operator's route; programmatic reviews and
+plans use GPT-6-Sol at xhigh when directed.
 
 ```bash
-export CODEX_SQLITE_HOME="$HOME/.codex/sqlite-shared"
-# Use "$HOME/.codex2" instead only when the operator directs.
-export CODEX_HOME="$HOME/.codex"
 printf '%s' "$PROMPT" |
   codex exec -m gpt-6-sol \
     -c 'model_reasoning_effort="xhigh"' \
     -
 ```
 
-For a Luna-routed task, use the same stdin form with `-m gpt-6-luna` and
-`-c 'model_reasoning_effort="xhigh"'`; choose `.codex` or `.codex2` as the
-operator directs.
+The direct form above is only for ad-hoc Codex work outside repository work,
+using the operator's active profile settings.
 
 ### Claude sessions
 
@@ -148,9 +146,6 @@ read-only sandbox first.
 Example, from the review worktree:
 
 ```bash
-export CODEX_SQLITE_HOME="$HOME/.codex/sqlite-shared"
-# Use "$HOME/.codex2" instead only when the operator directs.
-export CODEX_HOME="$HOME/.codex"
 git rev-parse HEAD
 git status --short
 printf '%s' "$PROMPT" |
@@ -169,6 +164,16 @@ git status --short
   `SendMessage` for follow-ups, never a fresh reviewer per round) or, when the
   operator names it, to reasonix. Before any release, the delta since the
   tool's last release goes through that same Opus session.
+- **Series review for controller packages (operator, 2026-11-30).** This
+  supersedes the older routing for packages delivered by a controller within
+  one series (the named batch of related packages): implementers run and
+  self-check their own work, there are no per-step reviews, and each series
+  gets ONE final review before its hand-over to the main controller -- a fresh
+  Sonnet agent, read-only, bound to a head, with blocking findings re-checked
+  by the same reviewer. That reviewer changes nothing: the fixes in the next
+  bullet describe other reviews, not this series review. It does not change the
+  pre-release review in the bullet above, which concerns releases, not
+  hand-overs. Stated in `scripts/controller/BRIEF-TEMPLATE.md` 9h-9i.
 - **A review is more than a defect list.** The reviewer may fix low-hanging
   fruit and obvious improvements directly (on the tool's branch, never on
   `main`), AND must critique the chosen design: say plainly when a simpler or
@@ -255,7 +260,46 @@ overcommit capacity.
 the host's CPU and memory pressure, not to a per-lane constant. When a tool needs a limit, it asks the host
 policy. Pressure (PSI) and heavy swapping are the signals that bound work.
 
-## Defaults and fallbacks are hazards (MANDATORY, estate-wide)
+## Configuration is centralised and externalised — no default lives in code (MANDATORY, estate-wide, operator 2026-12-05)
+
+> **A default written inline in a script is not configuration. It is an
+> undocumented decision, invisible to the next script, ungreppable as policy,
+> and impossible to review in one place.**
+
+Configuration for a tool's own scripts lives in **ONE committed, versioned file**,
+and a host overrides it beside that file (never committed). For the controller kit
+those are `scripts/controller/.env.controller` (the shipped default, which IS
+estate policy, so a change to it is a reviewable change) and
+`$CONTROLLER_HOME/controller.local.env` (host-owned). Precedence, and it is
+tested: **caller environment > host file > committed default**, and an
+explicitly *empty* caller value falls back to the file (`VAR=` must be able to
+mean "use the configured value").
+
+Rules that follow, each of which was a real defect:
+
+- **No script invents a default for a config key.** `KEY=${KEY:-literal}` is the
+  anti-pattern; `KEY=${KEY:?message}` (a loud refusal) and `KEY=${KEY:-$derived}`
+  (a DERIVATION) are fine. A check reads the entrypoints and fails on the former.
+- **Do not flatten a value its owner derives.** `CODEX_MODEL`, `CODEX_EFFORT` and
+  `CODEX_AUTO_CONTINUE` are per-ROUTE in `codex-impl.sh`; a flat value in the
+  shared file overrode DeepSeek's intended two auto-resumes with zero. Same for
+  `RUN_GATE_PROFILE` (owned by `gate-run.sh`, and `chain-run.sh` must pass its
+  environment through untouched) and `CONTROLLER_REMOTE_GATE_HOSTS` (owned by the
+  host table, which `ctl-doctor` validates it against). A shared default here is
+  a default standing in for a fact that exists elsewhere.
+- **Do not split one setting across several scripts.** The evidence: thinking
+  effort defaulted to `max` in `pi-ctl-launch.sh` and `high` in `pi-impl.sh`, and
+  nobody noticed until a test disagreed with the code. One key, one source.
+- **A hardened boundary is a config value, not a code decision.** `PI_CTL_PIDNS`
+  (the bwrap sandbox around a controller's tool shells) defaults to **`off`** and
+  is switchable; a typo in its value refuses the launch rather than silently
+  choosing a boundary.
+
+Incident behind this: the operator's directive *"this is a config setting — never
+hard code in code ... ALL config needs to be externalized and centralized"*, after
+the `max`/`high` divergence was found spread over several scripts.
+
+### Defaults and fallbacks are hazards (MANDATORY, estate-wide)
 
 > **A default is legitimate only when it is a policy choice that is correct in
 > the absence of information. It is a hazard the moment it substitutes for a
@@ -293,6 +337,10 @@ identity (passwd+group+HOME+XDG). "Green in the devcontainer venv" is not a ship
 signal.
 `tester-unified` builds FROM `tester-base` (`tester-base/`: python:3.14-trixie
 plus docker client, minisign and shellcheck), not from the MDT cockpit image.
+Estate-wide checks (the real release graph, Run-Gate lane budgets) live in
+**`estate-lint/`** (lane `suite`), not in any one project's lane: each tool judges
+only its own rules (P-core-12, KI-194). A change that edits only a `run-gate.toml`
+or `assay.toml` also runs `estate-lint/suite`.
 
 **Do not execute tests from the devcontainer cockpit.** This includes pytest,
 Hypothesis, unittest, project test scripts, and focused test selections. Run
@@ -303,6 +351,18 @@ tester-unified lane before executing it. The cockpit may inspect files, run
 static analysis that does not execute tests, and drive the registered gate.
 Installing pytest or Hypothesis in the cockpit venv does not make a test run a
 valid gate and must not be used as a fallback.
+
+**How to drive that gate from here, and the rest of the agent-infrastructure
+facts, are in [`docs/AGENT-INFRA-FACTS.md`](docs/AGENT-INFRA-FACTS.md)** — the
+exact `remote-gate.sh` command, how to choose a lane, which intermediate reds are
+normal (`UNCOVERED_LINES` on a code-before-tests commit, `COMMAND_FAILED` on a
+deliberately red-first one), why `pi-run-ctl.sh steer` refuses a `print`-transport
+run, what a YIELD looks like before you treat it as a failure, and — for the
+session itself — **which of the three context numbers is actually yours**: the
+`autoCompactWindow` the harness reads at process start, the 200k/250k/300k
+pressure ladder that does *not* read it, and the pi yield thresholds. Read it
+before your first tool call in a gate or a pi-run role: it exists so an agent
+does not spend its first twenty calls deriving them.
 
 When installing a locally built wheel for inspection, use the estate venv:
 `/opt/mdt/venv/bin/python -m pip install ...` (the image's primary venv, group
@@ -515,6 +575,17 @@ commit — HEAD may have already moved under concurrent commits; leave the bad o
 buried and land a correct new commit instead. (Inside a private worktree none of
 this applies — commit normally.)
 
+**Never `git stash push`/`pop` in the shared checkout either (measured 2026-12-05).**
+It looks scoped and is not. `git stash push -- <pathspec>` stashes whatever that
+pathspec matches, including another agent's uncommitted work and *not* only your
+own, and a bare `git stash pop` takes the NEWEST entry — which in this repo may be
+weeks old. Both happened in one step: a push that captured nothing of mine, followed
+by a pop that replayed a two-month-old stash over a live checkout and conflicted.
+The owner could not have told the resurrected work from their own. To answer "is
+this failure pre-existing?", read `git show HEAD:<file>` or run the test in a
+throwaway worktree; if applying is genuinely needed, use `git stash apply <ref>`
+with an explicit ref, never bare `pop`, and only in a private worktree.
+
 ## User-facing docs are part of the change, not a follow-up (MANDATORY, estate-wide)
 
 > **A capability is not shipped when its code is green. It is shipped when a
@@ -651,20 +722,88 @@ verdict tables, and do not restate any behaviour they do not record.
 
 ### Interactive controller session (a person sits in it)
 
-Nobody outside compacts or restarts this session, so it **cannot terminate itself**. It
-relies on its harness's auto-compaction (or the operator's manual compaction) and on the
-recovery setup: `plan.yaml`, `.controller-state/` and its readbacks in the repo, plus
-hooks that print the read order after a compaction.
+Nobody outside compacts or restarts this session, so it never waits for an outside
+compaction: it **restarts itself** through `compact-resume.sh` on its own tmux pane
+(operator 2026-11-24), from the ladder below. Auto-compaction by the harness remains the
+other route, and the recovery setup is what both rely on: `plan.yaml`, `.controller-state/`,
+its readbacks in the repo, plus the hooks that print the read order after a compaction (and
+drop the forced-yield grace count: `PreCompact` and `SessionStart` both do, and the fill
+scan stops at the `compact_boundary`).
 
 It does not stand still in anticipation of a compaction — neither an automatic one nor the
-operator's `/compact`. On a pressure note it persists its working state at the next
-semantic boundary and CONTINUES; the compaction happens when the harness or the operator
-makes it happen, and the recovery files plus the readback are what survive it. (This rule
-exists because a controller read "stop at a semantic boundary" as an instruction to stand
-still until the operator compacted, and lost hours in which work was ready to run.)
+operator's `/compact`. Below 200k a pressure note is a "persist at the next semantic boundary
+and CONTINUE" note. From 200k the ladder below asks it to reach a voluntary stop for
+compaction at a good compaction point and to launch `compact-resume.sh` itself: 200k INFORM,
+250k URGE. From 300k the yield is FORCED: 5 more tool calls pass, then `pre-tool-use` DENIES
+every call except the handover (writes under the state directory, `plan.yaml`, the hook's
+`scratchpad_dir`; reads of the state dir, `plan.yaml` and `scripts/controller/`; the
+`controller-handover` skill) and one bare launch of the checkout's own `compact-resume.sh`.
+The deny reason carries a copy-paste template; the guidance and prompt files go under the
+state directory. (This rule exists because a controller read "stop at a semantic boundary" as
+an instruction to stand still until the operator compacted, and lost hours in which work was
+ready to run; and because a hook that only *suggests* a stop can be ignored past 300k.)
+
+The forced yield applies to every top-level session of the checkout, not only to
+controllers: a reviewer or "2-3 sessions per tool" session that is not a controller must
+export `CTX_HOOK_ROLE=agent` with the swapped settings, or it is denied at 300k like a
+controller.
 
 Before it ends a turn it keeps one monitor armed over every running job, so a job cannot
 finish or fail unnoticed while the session sits idle.
+
+### Successor restart of an interactive session (`compact-resume.sh`, `clear-resume.sh`)
+
+An interactive Claude Code session in a tmux pane can be restarted without the operator's
+click. Both helpers wait until the pane is idle (no busy marker for 3 checks, max 30 min), act,
+then type the prompt file's text and Enter. Exit codes are in each script header
+(0: prompt sent; 2: bad arguments or no pane, nothing sent; 3: never idle;
+compact only, 4: compaction unfinished; 5: the input line never emptied, or
+the pane stayed busy before the second send; 6: a `tmux send-keys` call failed;
+7: per-pane lock timeout; compact only, 8: no changed compaction receipt for
+the expected session was confirmed, so the resume prompt was not sent).
+Compact sends `/compact ` separately, then guidance and prompt text in
+UTF-8-safe chunks of at most 400 characters. Receipt confirmation defaults
+to a 120-second window (60 polls at 2 seconds). The expected session id comes
+from `COMPACT_RESUME_SESSION_ID`, or from `CLAUDE_CODE_SESSION_ID` when the
+caller's `TMUX_PANE` is the resolved target pane. Without a known id, any
+changed receipt for that pane is accepted, so another session sharing the
+pane can confirm it. Before EVERY typed send both
+helpers wait until the pane is idle AND the input row (the last line starting
+with `❯`) is empty, so nothing is typed over text someone has in the input line.
+
+- **Default: `/compact` via `scripts/controller/compact-resume.sh <pane-id> <guidance-file>
+  <prompt-file> <log>`.** Sends `/compact <guidance>`, waits for the compaction to finish, then
+  types the resume prompt after a changed receipt from the session's `SessionStart(compact)` hook.
+  The pane's session must run this checkout's hook; if it is missing or points at another
+  checkout, the compaction may complete but no receipt arrives and the helper exits 8 without
+  sending the resume prompt. The context is kept as a summary and background work (subagents,
+  Monitors, background shells, codex runs) survives. Measured 2026-11-24: 442k -> ~60k in ~46 s.
+- **Clean slate: `/clear` via `scripts/controller/clear-resume.sh <pane-id> <prompt-file> <log>`.**
+  Use it when the summary itself is untrustworthy or a different role takes the pane. Background
+  work dies with the session. Proven 5 times on 2026-11-24 (nonce/canary test, then the assay,
+  rollback, platform and edge successors).
+- **Both:** the session writes its handover file FIRST (`controller-handover` skill; the
+  PreCompact hook text is capped at 10,000 characters, so the file carries the content) and a
+  resume prompt that points at it and its read-first list.
+- **The agent's side of a compact (controller-driven):** (a) the agent chooses a clean
+  boundary (nothing half-edited); (b) it writes its handover/STATE first; (c) it replies
+  "ready for compact" and ends its turn; (d) the controller launches `compact-resume.sh` for its
+  pane DETACHED (`setsid nohup ... >log 2>&1 &`, never a foreground or `run_in_background` Bash
+  call: the tool timeout is 2-10 min, the helper may wait up to 90 min, possibly between
+  `/compact` and the resume prompt) with a guidance file (keep only the handover pointer and the in-flight list: subagents
+  and runs with their report paths, open hand-overs) and a resume prompt (read the handover's
+  newest block, check each in-flight run's report, continue, report back). A sub-controller
+  reporting "at boundary, ready for successor" for a `/clear` restart is handled the same way.
+- **Self-compaction:** the same, except the session launches the helper itself on its own pane,
+  DETACHED (`setsid nohup scripts/controller/compact-resume.sh "$TMUX_PANE" <guidance>
+  <prompt-file> <log> >/dev/null 2>&1 &`, never Bash `run_in_background`, which dies with the
+  session), then ends its turn; the helper acts once it has ended.
+- **Limits:** the footer markers (`esc to interrupt`, `Compacting`, `ctx ?`, the input-row `❯`; one copy in
+  `scripts/controller/resume-lib.sh`) are tied to Claude Code 2.1.331 and must be re-measured
+  after an upgrade. Whether a cross-session message arriving in the gap between the restart and
+  the prompt survives is untested, so a successor asks its peers to resend anything sent around
+  the restart. Future verb: `agctl successor <pane> <prompt-file> [--clear]`
+  (`docs/design/agctl/DESIGN.md` section 6a).
 
 ### Spawned or non-interactive session (subagent, Codex/opencode/pi job, worker)
 
@@ -685,6 +824,15 @@ an external compaction is then the worse choice.
 A spawned session never keeps working past 200k at a boundary. The 200k mark is the point
 from which the note tells it to stop, not a target to reach.
 
+**Pi implementers are the exception: the wrapper states their yield rule.** A
+`deepseek-pi` implementer launched through `scripts/controller/pi-impl.sh` follows the
+E-021 yield block that wrapper appends to every implementer prompt (soft 120000 tokens,
+hard 250000, set with `E021_SOFT`/`E021_HARD`), not the 200k sentence above: it yields at
+a subtask boundary from the soft threshold, and writes the priming brief the block
+defines. Review mode carries no block and keeps its own rules. How a controller briefs
+the run, reads the YIELD line and starts a successor is in
+`scripts/controller/BRIEF-TEMPLATE.md` section 9.
+
 ### Context pressure ladder
 
 A note, not a checkpoint: it arrives with a tool result, so it costs no extra model
@@ -694,20 +842,32 @@ some other way on a harness that has no such channel. The ladder is a rule about
 and cadence.
 
 - **From 100k on**: a note every 50k tokens of context.
-- **Below 200k**: the wording prefers finishing the current unit of work.
-- **From 200k on**: the wording names the next semantic boundary, and differs by role (below).
+- **Below 200k** (controller): the wording prefers finishing the current unit of work, persisting
+  state at semantic boundaries and planning a voluntary stop for compaction from 200k on.
+- **From 200k on**: the wording differs by role (below).
 
-The hook sends one wording per role (`ctx.py`; an Agent-tool subagent has `agent_id` in the hook
-input, and `CTX_HOOK_ROLE=agent|controller` overrides the detection for a spawned top-level
-session):
+The hook (`scripts/controller/hooks/ctx-hooks.py`) sends one wording per role (an Agent-tool
+subagent has `agent_id` in the hook input, and `CTX_HOOK_ROLE=agent|controller` overrides the
+detection for a spawned top-level session). The thresholds are named values, no ceiling and no
+`autoCompactWindow` enters them (operator 2026-11-24; the 500k/650k tiers are gone): controller
+`CTX_INFORM_AT` 200k, `CTX_URGE_AT` 250k, `CTX_FORCE_AT` 300k with `CTX_FORCE_GRACE` 5 tool calls;
+agent `CTX_SOFT_AGENT` 200k:
 
-- **Controller / interactive session**: auto-compaction is the only limit. At the next semantic
-  boundary persist state to the plan and handoff files and CONTINUE; never stop, stand still or
-  wait for a compaction. The controller decides how its agents are guided.
-- **Agent session**: follow the dispatch brief's context rule if it has one. Otherwise decide at the
-  next semantic boundary: a small remainder is finished and reported; a large one ends the session
-  with a report that is the handoff (done and verified, half-known, the exact next step, facts that
-  exist only in the conversation). The controller decides who continues.
+- **Controller / interactive session**: at 200k INFORM: reach a voluntary stop for compaction at
+  the next semantic boundary (a good compaction point): write the handover (controller-handover
+  skill), sync the plan, launch `scripts/controller/compact-resume.sh` DETACHED on your own pane
+  (see "Successor restart" above) and end the turn. At 250k the same reminder, with a stronger
+  urge. At 300k the yield is FORCED: after a grace of `CTX_FORCE_GRACE` (5) more tool calls a
+  PreToolUse hook DENIES every tool call except the handover itself (Write/Edit of a file under
+  `.controller-state/`, `plan.yaml`, and a Bash call that is only the launch of
+  `compact-resume.sh`/`clear-resume.sh`), until the context is below 300k again. The deny
+  message tells the session to write the handover, launch compact-resume and end the turn. The
+  controller decides how its agents are guided.
+- **Agent session**: marker only below its soft threshold. From it, follow the dispatch brief's
+  context rule if it has one; otherwise decide at the next semantic boundary: a small remainder is
+  finished and reported; a large one ends the session with a report that is the handoff (done and
+  verified, half-known, the exact next step, facts that exist only in the conversation). The
+  controller decides who continues.
 
 Both roles are told to weigh the same three things, not to count tokens: the remaining effort, what
 already lives in tools and files versus only in conversation prose, and how well the work resumes
@@ -773,11 +933,22 @@ remains for Codex run finals.
 
 Per-harness situations (interactive, headless, opencode, pi, Codex) with what builds a readback, what makes a session ingest it, whether each row is tested, and the command lines: [docs/design/ctlstat/HARNESS-COMPACTION-CHECKLIST.md](docs/design/ctlstat/HARNESS-COMPACTION-CHECKLIST.md).
 
-The compaction prompt, and the recovery hook after a compaction, name this read order and
-nothing else: (0) `plan.yaml`, (1) `operator-decisions.md`, (2) the newest `readback-N.md`
-IN FULL, (3) the `RESUME HERE` section of `HANDOFF.md`; older material only by grep. After
-the compaction, check reality before acting (job status, `git worktree list`, host
-campaigns) and re-arm the watches.
+The recovery hook after a compaction (`SessionStart`) prints ONE first command,
+`scripts/controller/resume-read.sh <role>` (`main`, or the topic: platform, core, assay,
+hostobs, edge, rollback). It prints, in one tool call and each slice under a header with its
+size and cap, exactly what a restarted session needs and nothing else: for `main` the
+programme `PRIME-main-controller.md`, the newest `RESUME HERE #N` block of `HANDOFF.md` with
+its `(#N ...)` update lines, the last 40 lines of `PROGRAM.md` section 8, the last 3 sections
+of `operator-decisions.md`, `git log --oneline -8 origin/main` and the worktree count; for a
+topic its `STATE.md` (platform and assay also the newest RESUME block of their `HANDOFF.md`),
+its successor handover only when newer than `STATE.md`, `PRIME-<topic>.md`, and the
+`PROGRAM.md` section 1-3 headings plus the section 8 tail. It is read-only and offline; a
+missing file is a `MISSING` header, not a failure. The hook then prints the handover's
+`FIRST ACTION` and `READ FIRST` lines (main controller only) and the session's own readback
+`readback-<session_id>-N.md` (read IN FULL after the slices; the state is in
+`.controller-state/hooks/readback-state-<session_id>.json`; the newest 3 readbacks per session
+stay). After the compaction, check reality before acting (job status, `git worktree list`,
+host campaigns) and re-arm the watches.
 
 ### Harness support matrix (measured 2026-11-14; X6 measured 2026-11-15; UNTESTED stated per row)
 
@@ -811,7 +982,7 @@ readback is worth building at all.
 - **`.controller-state/`** holds `HANDOFF.md` (append-only ticks with real `date -u`
   timestamps and, before a compaction, a `RESUME HERE #n` section: standing rules, what
   is merged, in flight, hosts, next priorities, lessons), `operator-decisions.md`
-  (EVERY operator turn and interview answer, VERBATIM) and `readback-N.md`.
+  (EVERY operator turn and interview answer, VERBATIM) and `readback-<session_id>-N.md`.
 - **Read-back recipe:** built per [Readback after a compaction or resume](#readback-after-a-compaction-or-resume).
 - **Plan consistency** is checked by a validator in the controller kit
   (`scripts/controller`, planned: parses `plan.yaml`, checks schema and states, flags items
@@ -825,8 +996,205 @@ readback is worth building at all.
   (`scripts/controller/docs/DESIGN-GUIDE.md`): run records, queue state, host facts,
   credentials and evidence archives still live under `CONTROLLER_HOME`.
 
+### Pi sub-controller harness (`scripts/controller/pi-ctl/`)
+
+Launch a long-running pi sub-controller with `scripts/controller/pi-ctl-launch.sh <role>`.
+The launcher starts tmux session `vbpub-<role>`, keeps one pi session id per role, and
+refuses a matching live lock or tmux session. Use `--fresh` to choose a new session id;
+use `--print-command` to inspect the resolved launch without starting anything. The
+launch uses explicit extensions with `--no-extensions` and `--no-approve`; it does not
+write project `.pi/settings.json` or wait for a trust dialog. Pi's `--no-approve` ignores
+trust-gated project-local resources, while the explicitly named extensions still load.
+
+Every component of the configured `PI_CTL_ROOT` path is checked as written before
+normalization; any symlink component is refused, including a final symlink followed by
+`/` or a symlink before `..`. This applies to system-owned components too. If one is a
+symlink, choose an absolute physical path with no symlink components. The parent-directory
+swap race after checking is BY DESIGN: it requires a hostile process with the same user
+identity, which already has read and write access to the state root. This check is not a
+tamper boundary against that user.
+
+The pane requires util-linux `flock` and holds the kernel lock on the persistent
+`locks/<role>.lock` file for the full pi process lifetime. The file is never unlinked or
+replaced; the kernel releases the lock when pi exits or crashes. Symlink and non-regular
+lock paths are refused. Before creating state, the extension checks its inherited file
+descriptor against this role's lock path and inode and requires an exclusive flock record
+in `/proc/self/fdinfo/<fd>`. A hand-started pi without the pane descriptor is refused.
+`--print-command` shows the lock path and requirement without starting anything. The
+registered suite checks that tester-unified provides `flock`.
+
+Use the pi-ctl `start_job` tool to launch `codex-impl.sh`, `pi-impl.sh`, or
+`pi-review.sh` in a worktree under the repository's `.worktrees/` directory.
+Codex implementation jobs run inside `pi-pidns-bash`; pi launchers start
+directly because nesting that wrapper fails, and `pi-impl.sh` puts its agent's
+bash calls inside the wrapper itself. Pi implementer jobs must be started with
+`start_job`, not from a bash tool call or under `start_monitor`. Codex and pi
+implementer jobs have no `start_job` lifetime cap or stop tool. `pi-review`
+keeps its own review budget: `PI_REVIEW_MAX_SECONDS` (default 7200) and the
+`PI_REVIEW_MAX_STREAM_BYTES` stream-size limit (default 268435456 bytes); it
+stops its review when either limit is exceeded. Watch for the `pi-ctl-job` end notice, or use
+`scripts/controller/job-check.sh '<run>' '<worktree>' '<route>' [ '<report>' ]`
+after a restart or when you need the recorded result. `start_job` prints this
+complete shell-quoted command; the route is the launcher's effective route, and
+the optional report argument is included when supplied.
+`controller.local.env` is sourced by `controller_init`, but route precedence is
+launcher-specific. `codex-impl.sh` sources it after launch setup, so its
+`CODEX_ROUTE` overrides an inherited or `start_job` route. `pi-impl.sh` restores
+nonempty caller values for `PI_ROUTE`, `PI_MODEL`, `PI_THINKING`, and
+`PI_SESSION_DIR`; for `PI_EXTRA_ARGS` and `PI_RUN_MODE`, any caller-set value,
+including empty, wins. Otherwise those pi fields can come from the local file.
+`pi-review.sh` passes its account-derived `PI_ROUTE` to `pi-impl.sh` and sets
+review mode with empty extra args, so those explicit values win. Other local
+configuration values remain available unless a launcher pins them later.
+
+```bash
+scripts/controller/pi-ctl-launch.sh hostobs
+PI_CTL_PROVIDER=opendesign_github2 scripts/controller/pi-ctl-launch.sh hostobs
+scripts/controller/pi-ctl-launch.sh --fresh hostobs
+scripts/controller/pi-ctl-launch.sh --print-command hostobs
+```
+
+The defaults are provider `opendesign_volker`, model `deepseek-v4.1-flash-eco`, thinking
+`max`, and the repository root as the working directory. Set `PI_CTL_PROVIDER` to
+`opendesign_github2` to switch accounts; the pane sources `$HOME/.env.ai` and exports
+only the matching `OPENDESIGN_API_KEY_*` key. `PI_CTL_MODEL`, `PI_CTL_THINKING`,
+`PI_CTL_CWD`, `PI_CTL_SESSION_DIR`, `PI_CTL_ROOT`, and `PI_CTL_PRIME` override the
+corresponding defaults. Keep `PI_CTL_ROOT` outside every checkout; it defaults to
+`$HOME/controller/pi-ctl`. State directories are mode 0700 and state files mode 0600.
+
+The extension polls `inbox/<role>/` once per second. A peer message is renamed into a
+processing claim before injection and carries a stable id. Since pi's `sendMessage()`
+returns `void` and pi persists a custom message only when a running turn consumes it, a
+claim keeps its id and is never injected twice into the same session runtime: the
+duplicate bug seen in the 2026-11-28 smoke was the extension retrying a message pi had
+already accepted. The claim stays on disk until pi's persisted `custom_message` entry
+shows the same custom type and id, or until a fresh session runtime (`startup`, `resume`,
+`new`, `fork`) proves the old agent-level queue is gone and re-delivers it exactly once;
+a `/reload` keeps the live agent, so it re-delivers nothing. Only a synchronous refusal
+(pi did not accept the message) counts as a failed attempt, and only those attempts
+produce the durable report to main. Wake-ups follow the same rule.
+
+At each `agent_end`, the extension logs the count and queues one line when any
+claimed inbox messages are not yet found in pi's persisted entries. It does not start
+a turn, and the claim is never re-injected into the same live runtime because
+pi may still hold it or may have dropped it during abort. Polling also reports a
+queued id missing from persisted entries after two idle/no-pending observations at
+least 30 seconds apart; the claim stays on disk for a fresh runtime. Restarting
+the session replays the durable claim. Unobservable abort-drop uncertainty while
+busy remains tracked in CTL-71.
+
+At `session_start`, the extension arms one-time role context for the first model
+turn: a persistent context message with a bounded `PI_CTL_PRIME` excerpt and the
+first prompt, which may be typed input, a peer message or a wake-up. It adds
+that message before the model runs, without starting a turn, and saves the
+original goal in the session log so compaction and restart can recover it. A
+persisted marker prevents repeating the role context on resume.
+
+`send_message` writes atomically to `inbox/<to>/`; use `to=main` to reach the Claude main
+controller. A shell outside pi uses `scripts/controller/pi-ctl-send.sh <role> <text|->`, which
+writes the same envelope atomically, prints the message id, and refuses an invalid name, an
+empty or oversized body, and a state root that is relative, inside the checkout or has a
+symlink in any component through `inbox/<role>` (sender `main` by default,
+`PI_CTL_SEND_FROM`/`--from` to change it). It checks before directory creation and again
+before publication; a check-then-use filesystem swap remains a known race. Main uses the tested bridge, which replays claims after restart, prints a fixed
+peer-message/not-operator-approval header and retains each claim until the explicit id ack:
+
+```bash
+# Start this in the main controller's monitor, from the repository root.
+node scripts/controller/pi-ctl/bridge.mjs watch
+# Later, from a main shell after recording the message id:
+node scripts/controller/pi-ctl/bridge.mjs ack "$message_id"
+```
+
+Run `watch` in the main controller's monitor. Copy the id from the fixed header into
+`message_id`, record the message in main's own state, then run the one `ack` command above.
+A successful print is the delivery: the watch process records the claim it handed over and
+never prints it again, however long the ack takes. A restarted `watch` replays every
+unacknowledged claim once, and reports one once if it was printed but still unacknowledged
+after a real timeout (default 30 minutes, `PI_CTL_BRIDGE_ACK_TIMEOUT_SECONDS` from 1 to
+604800 seconds). The timeout is measured from the first print of any process, so a restart
+cannot postpone it; only `ack` ends a claim, and a report never deletes one.
+
+Inbox bodies are capped at 16 KiB and sends at 64 KiB by default. The send and inbound
+limits default to 10 messages per peer per hour; `PI_CTL_SEND_LIMIT`,
+`PI_CTL_INBOUND_LIMIT`, and `PI_CTL_LOOP_WINDOW_SECONDS` adjust them. Excess inbound
+messages stay queued with one notice per rate window. There is no automatic reply. Wake-ups
+persist across restarts, fire once, and allow 10 seconds through 24 hours with at most 32
+pending. Monitors run only through `pi-pidns-bash`; `start_monitor` waits for an
+in-namespace readiness marker before reporting success. They allow up to four watchers for
+at most one hour each, cap lines at 2 KiB, and batch/rate-limit output. Monitor processes
+are not persisted; a restart reports which ones ended and asks the controller to re-arm
+needed watchers. Stop affects only a child process started by that extension.
+
+Self-compaction starts only from `agent_end` at 150,000 context tokens by default. Its
+instructions preserve the original goal, in-flight identifiers and up to 8 KiB of the
+role's `PI_CTL_PRIME` file; after completion the session runs
+`scripts/controller/resume-read.sh <role>`. Pi's automatic compaction hook accepts a
+`CompactionResult`, so the extension supplies a readback summary through that supported
+result instead of returning unsupported custom instructions. A compaction that fails or
+leaves context above the threshold backs off; after three failures the controller writes a
+stable-id notice to `inbox/main/`. The launcher only saves a new session id after the pi
+extension signals successful `session_start`; a failed pane leaves the previous resumable id
+intact. The event log records lifecycle facts and token counts, never message bodies or
+environment values.
+The controller suite covers the harness with a fake pi API; live provider and TUI behavior
+still need an operator smoke run after account access is available.
+
+Every command behind `pi-pidns-bash` -- the model-facing bash tool, `!`/`!!` user
+commands and monitors started by the extension -- loses every `OPENDESIGN_API_KEY*`
+variable: `pi-pidns-bash-worker.sh` unsets them by prefix before `bwrap` starts, and the
+extension's monitor environment drops the same names. Pi itself keeps its key. A shell
+that reads `$HOME/.env.ai` explicitly can still recover one; that is the documented
+limit, and no repository code needs the variable in a tool shell.
+
+The installed pi 1.6.0 bash tool starts its shell with only standard input, output and
+error in the Node `stdio` array (`dist/core/tools/bash.js:75-79`). Node 26 treats
+unspecified child descriptors 3 and above as `ignore` ([child-process stdio
+documentation](https://nodejs.org/api/child_process.html#optionsstdio)). The monitor
+spawn explicitly sets the controller lock descriptor to `ignore` in an extended stdio
+array, so neither a tool shell nor a monitor launched through `pi-pidns-bash` can keep
+the lock after pi exits.
+
 ## Persist reusable work in the repository
 
 Outside the repo is scratch: anything reusable, cited, or decided lives in the
 repo. See [`scripts/controller/README.md`](scripts/controller/README.md) for
 the controller operating procedure and local configuration boundary.
+
+## When you hit an infra or setup gap, fix it and record it in the project's own docs (MANDATORY, estate-wide, operator 2026-12-05)
+
+> **An infra stumble that leaves only a one-off command, a temporary flag, or a
+> note buried in `.controller-state/` will cost the next agent the same
+> investigation. The durable home is the subproject's OWN canonical doc.**
+
+This binds every agent, tool, controller and implementer — not just product
+capabilities (that is the section above). Any time you hit, or answer, one of:
+
+- **a setup/infra gap** — a missing package, firmware, credential, mount, tool
+  flag, or an environment assumption nothing documents;
+- **"how was this done before?"** — a question about prior method whose answer
+  lives only in someone's head, a scratch note, or a chat log;
+
+do two things in the SAME work item, before it is done:
+
+1. **Fix the canonical project doc** (the subproject's `README.md`, `docs/`,
+   `CHANGES.md`/backlog — whichever a future reader of *that project* would open)
+   with the fact needed to make the work efficient next time. Verify the fact
+   against the real files, not from memory or a plausible-looking source.
+2. **If a hazard is still reachable from code**, file it in THAT subproject's
+   own backlog for a coded run. Never a local workaround, never a silent-failure
+   left for a human to remember. (Controllers do not hand-edit engine code —
+   the doc/backlog fix is the controller's, the code fix is a dispatched run;
+   see [Worktree protocol](#worktree-protocol) and the sub-controller rule.)
+
+A scratch/operator-state note is a POINTER, never the sole record. The name of
+the game is: the next agent opens the project, finds the fact where they look
+for that project's truth, and does not re-derive it.
+
+Incident behind this: the vm-lab run needed a Secure Boot guest, but the
+`vm-lab` README documented only the plain OVMF pair, so a guest meant to prove a
+signed chain could silently run non-SB and prove nothing; the fact (which
+firmware pair is SB-capable, and how to verify the VARS carries the Microsoft
+keys) lived nowhere a reader would look. Recorded 2026-12-05: docs fixed in
+`vm-lab/README.md` + `CHANGES.md`, the still-reachable `start` hazard filed as
+`VML-BL-33`.
