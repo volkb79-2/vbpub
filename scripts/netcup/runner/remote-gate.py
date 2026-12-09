@@ -489,7 +489,8 @@ STORE_DEADLINE=0
 STORE_WINDOW_LEFT=0
 STORE_PACKING=0
 STORE_DONE=0
-# store_window_left: recompute STORE_WINDOW_LEFT; 1 while a window is open, 0 when there is none or it is spent.
+# store_window_left: recompute STORE_WINDOW_LEFT and succeed (0) unless a window is open and spent (1); with no window it always
+# succeeds, which is the same answer as "no time lost".
 store_window_left() {
   (( STORE_DEADLINE )) || return 0
   STORE_WINDOW_LEFT=$(( STORE_DEADLINE - SECONDS ))
@@ -688,8 +689,9 @@ trap finish EXIT
 # half-written archive is worse than none: `collect` would reject it). A signal that arrives while the run's OWN normal
 # collection runs finds STORE_PACKING=1: it records the cancel and RETURNS, so that collection finishes untouched and the job
 # then exits 143 (a handler that exited there would cut it short or lose the archive it was writing).
-# STORE_CANCEL_CAP_S bounds both halves (stop the lane, pack the store) so a cancel can never hang the job. A run without
-# --collect-store logs exactly what it logged before this change (the handler's own "terminated by cancel" line).
+# STORE_CANCEL_CAP_S bounds the wait for the stopped lane and the pack, so a cancel cannot hang the job on a lane that ignores
+# TERM or on a huge store tree; the cockpit-side `kill` itself is one local docker client call and is not bounded (NC-72).
+# A run without --collect-store logs exactly what it logged before this change (the handler's own "terminated by cancel" line).
 # shellcheck disable=SC2329  # invoked from the TERM/INT trap
 on_term() {
   trap '' TERM INT
@@ -705,20 +707,20 @@ on_term() {
   fi
   cancel_lane
   if (( STORE_DONE )); then
-    log "the store was collected before this signal; nothing to add"
+    log "the store collection already ran before this signal; nothing to add"
   elif (( ${#STORES[@]} )); then
     if [[ ! -d $CKDIR ]]; then
       log "STORE-COLLECT-SKIPPED no-checkout"
     else
-      # ONE window for the whole handler; both halves spend from it (`store_window_left` recomputes on every step)
+      # ONE window for the whole handler; every step below spends from it (`store_window_left` recomputes)
       STORE_DEADLINE=$(( STORE_CANCEL_CAP_S > 0 ? SECONDS + STORE_CANCEL_CAP_S : 0 ))
       if (( LANE_STARTED )) && [[ -n $lanepid ]]; then
         # cancel_lane signals the wrapper inside the cockpit; this `docker exec` client is still our child, and it returns
         # when that wrapper is gone. Waiting is what makes the pack read a tree nobody writes any more — bounded, and SAID
         # when the bound is what stopped it (the lane may ignore TERM; the pack then reports what the tree held by then).
         while kill -0 "$lanepid" 2>/dev/null && store_window_left; do sleep 0.2; done
-        if kill -0 "$lanepid" 2>/dev/null; then log "the lane did not stop within ${STORE_CANCEL_CAP_S}s; packing the store as it stands"; fi
-        wait "$lanepid" 2>/dev/null || true
+        if kill -0 "$lanepid" 2>/dev/null; then log "the lane did not stop within ${STORE_CANCEL_CAP_S}s; packing the store as it stands"
+        else wait "$lanepid" 2>/dev/null || true; fi  # reap only an EXITED client: `wait` on a live one would outlive the window
       fi
       if (( STORE_DEADLINE )); then log "collecting the store before the checkout is removed (cancel window ${STORE_CANCEL_CAP_S}s)"; fi
       collect_stores
@@ -1418,7 +1420,7 @@ def cmd_cancel(ctx: Ctx, a: argparse.Namespace) -> int:
     script = (f"test -s {rgd}/pid && p=$(cat {rgd}/pid) && case \"$p\" in ''|*[!0-9]*) false;; esac && "
               f"tr '\\0' ' ' < /proc/$p/cmdline | grep -qF -- {shlex.quote(meta['remote_dir'] + '/job.sh')} && kill -TERM \"$p\"")
     r = remote(ctx, host, script)
-    ctx.say(f"cancel {meta['name']}: {'SIGTERM sent to the job (it stops the lane, removes its containers and checkout)' if r.rc == 0 else 'job not running'}")
+    ctx.say(f"cancel {meta['name']}: {'SIGTERM sent to the job (it stops the lane, packs the --collect-store store while the checkout still exists, then removes its containers and checkout)' if r.rc == 0 else 'job not running'}")
     return 0 if r.rc == 0 else 1
 
 
@@ -1443,7 +1445,7 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--mem-floor-mb", type=int, default=1024, help="MiB of MemAvailable that must remain for the control plane after the lane's expected peak (default 1024; a lane larger than RAM runs alone and pages)")
     r.add_argument("--wait-mem", type=int, default=900, help="seconds the host job may wait for memory admission before refusing with exit 75 (default 900)")
     r.add_argument("--collect-store", action="append", default=[], metavar="REL",
-                   help="repeatable: pack this directory of the run's OWN host checkout (path relative to the repository root, e.g. scripts/netcup/.run-gate/assay-shards) into assay-store.tgz + assay-store.tgz.sha256 before the checkout is removed; `collect` fetches and verifies them into the run dir. Absent -> STORE-ABSENT, above --store-max-mib -> STORE-TOO-LARGE, failure -> STORE-COLLECT-FAILED; none changes the lane verdict")
+                   help="repeatable: pack this directory of the run's OWN host checkout (path relative to the repository root, e.g. scripts/netcup/.run-gate/assay-shards) into assay-store.tgz + assay-store.tgz.sha256 before the checkout is removed; `collect` fetches and verifies them into the run dir. Absent -> STORE-ABSENT, above --store-max-mib -> STORE-TOO-LARGE, failure -> STORE-COLLECT-FAILED; none changes the lane verdict. A `cancel` packs it too, inside the job's 120 s cancel window, before the checkout is removed")
     r.add_argument("--seed-store", action="append", default=[], metavar="LOCALDIR=REL",
                    help="repeatable: upload this local directory (regular files and directories only; tar + sha256) and unpack it at REL of the run's own host checkout after the checkout is prepared and before the lane starts, replacing what is there (never tracked files). Any failure ends the run as exit 78 (STORE_SEED_FAILED), never a lane FAIL; the bound is --store-max-mib")
     r.add_argument("--store-max-mib", type=int, default=STORE_MAX_MIB, help=f"bound on the uncompressed tar bytes of each --collect-store directory (default {STORE_MAX_MIB})")

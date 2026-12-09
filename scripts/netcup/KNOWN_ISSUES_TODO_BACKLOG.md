@@ -77,6 +77,8 @@ docs landed together.
 | NC-69 | Concurrent remote-gate runs from one controller checkout share the temporary ref `refs/remote-gate/base`, so one run can ship another run's base and fail rc 72 | Should-fix | OPEN 2026-11-24 |
 | NC-70 | `--base main~1` / `main^` (and a declared `judge.base = "main~1"`) still resolve against the stale local `main`; carries the plat-24 nits N2-N4 | Minor | OPEN 2026-11-24 |
 | NC-71 | `remote-gate.py` status/logs/collect/cancel read the host table only from the default hosts file, so a gate launched through `scripts/controller/remote-gate.sh` cannot be cancelled without `--hosts-file` | Should-fix | OPEN 2026-11-24 |
+| NC-72 | the cancel handler's cockpit-side lane stop is not bounded by the 120 s cancel window | Minor | OPEN 2026-12-09 |
+| NC-73 | `runner/README.md`'s store section does not document the cancel behaviour or the two new `STORE-*` lines | Minor | OPEN 2026-12-09 |
 
 ---
 
@@ -2051,3 +2053,27 @@ which this estate forbids. Fix: these verbs resolve the host table the way launc
 grows `status`/`logs`/`collect`/`cancel` verbs that pass the table and the out-dir. Workaround: pass the global options before the verb,
 `remote-gate.py --hosts-file <table> --out-dir <dir> cancel <id>`, or export `REMOTE_GATE_HOSTS`. Close when a test launches with a non-default table
 and cancels the run without naming the table again.
+
+## NC-72 — the cancel handler's cockpit-side lane stop is not bounded by the 120 s cancel window
+
+**Status:** OPEN (filed 2026-12-09, plat-29); Minor. Source: the plat-29 implementer, reading `runner/remote-gate.py`'s own claim.
+
+`STORE_CANCEL_CAP_S` (`runner/remote-gate.py:STORE_CANCEL_CAP_S`) bounds the *wait* for the stopped lane and the store pack
+(`on_term`, `store_window_left`/`store_run`), but not `cancel_lane` itself: that is one local `docker exec ... sh -c 'kill -TERM <pid>'`
+client call, run synchronously before the window is opened, so a wedged docker client (or a wedged cockpit) would hold the handler
+before the window starts. The job could then hang on a cancel, which the feature exists to prevent. The code comment says so
+(`remote-gate.py`, the `on_term` header block, "the cockpit-side `kill` itself is one local docker client call and is not bounded
+(NC-72)"). Fix: open the window before the stop and run the stop through a bounded call (`timeout` cannot run a shell function, so
+`cancel_lane` needs its own `store_run`-style body), then log one line when the window is what ended it. It cannot be proven at the
+fake seams: the hang needs a real docker client, so the acceptance is a live host probe (a stopped cockpit container).
+
+## NC-73 — `runner/README.md`'s store section predates the cancel behaviour
+
+**Status:** OPEN (filed 2026-12-09, plat-29); Minor. Source: the plat-29 implementer; the runner guide was outside that package's allowed files.
+
+`runner/README.md` "Collecting and seeding a run's store directory (remote-gate `--collect-store` / `--seed-store`, RG-298)" lists the
+`STORE-*` vocabulary and the `collect` checksum rule but says nothing about a cancelled run: the 120 s `STORE_CANCEL_CAP_S` window, the
+fact that `cancel` packs the store while the checkout still exists, the two lines `STORE-COLLECT-CUT-SHORT <rel> cancel-window` and
+`STORE-COLLECT-SKIPPED no-checkout`, and that `collect` exits 143 (verdict `CANCELLED`) for a cancelled run, never `STORE_RC` 77.
+`CONSUMERS.md` ("Cancelled run: the store survives") documents it; the runner guide, which a runner-host operator opens, does not.
+Fix: one paragraph plus the two lines in that section, linking `CONSUMERS.md`. Close when the guide names both lines and the 143/77 split.
