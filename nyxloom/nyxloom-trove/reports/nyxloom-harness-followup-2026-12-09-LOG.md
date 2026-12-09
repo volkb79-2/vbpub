@@ -74,6 +74,11 @@ session-extract surfaces (NL-75). Add behavioral tests, run the registered
   executable lines and 474/474 changed branches covered. Receipt:
   `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T171003-v1001.log`;
   verdict JSON is beside it.
+- The evidence-log update at `417d07453542386e47a132cbfb33380c1740a7f9`
+  also passed `tester-unified` on `v1001` with R0 and R1 passing and the same
+  1673/1673 executable lines and 474/474 branches covered. Receipt:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T171428-v1001.log`;
+  verdict JSON is beside it.
 
 Pending: Pi OpenDesign Volker review of these follow-ups, final Codex2
 GPT-6-Sol medium series review, local merge, and post-merge verification.
