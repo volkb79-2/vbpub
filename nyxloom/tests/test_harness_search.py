@@ -1760,6 +1760,23 @@ def test_documents_skips_only_transcript_that_disappears_during_fallback_read(
     assert documents[0].term_counts == Counter(needle=1)
 
 
+def test_jsonl_content_preserves_missing_file_error_from_full_read(
+    tmp_path, monkeypatch,
+):
+    path = tmp_path / "vanished-content.jsonl"
+    original_open = Path.open
+
+    def disappear_on_read(candidate, *args, **kwargs):
+        if candidate == path:
+            raise FileNotFoundError("fixture content transcript disappeared")
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", disappear_on_read)
+
+    with pytest.raises(FileNotFoundError, match="fixture content transcript disappeared"):
+        search._jsonl_content(path)
+
+
 def test_documents_skips_transcript_that_disappears_during_activity_read(
     tmp_path, monkeypatch,
 ):
