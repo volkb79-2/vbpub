@@ -6,6 +6,23 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### A missing pi role rules file explains itself; a stale subscription token can be reseeded (2026-12-09)
+- The operator ran `pi-ctl-launch.sh vbpub-assay` (the tmux session name) and got `role rules file
+  is missing: .../PRIME-vbpub-assay.md`: true, but it did not say that the role is the bare topic,
+  which roles exist, or how a new role is started. The refusal now prints all three, including
+  `PI_CTL_PRIME=<abs path>` for a new role; the launch still refuses rather than starting a role with
+  no rules (a role's rules are the contract its context is built from).
+- `pi-impl.sh`'s subscription-route refusal now names `pi-auth-reseed.py`: a `codex login` refreshes
+  only the codex copy, so pi's per-account `auth.json` can stay stale (`invalid`) while the codex
+  route is live. The tool (committed here, previously untracked in the main checkout) re-seeds it, refuses
+  an API-key or already-expired source, and never prints a token.
+- Readiness is measured per agent dir: `PI_CODING_AGENT_DIR=... pi auth check`, not `HOME=...`, whose
+  `credentials_not_configured` is indistinguishable from a dead route (measured 2026-12-09: github2
+  ready/oauth, volker invalid, and a codex `sol` 401 `token_expired` is a codex-route fact only).
+- `tests/test-pi-ctl.sh`: the pane-dies fixture no longer writes the ready file it is meant to die
+  without (the launcher reported success and the lane went red), and the new refusal wording is pinned
+  (session name -> bare role, `PI_CTL_PRIME`). `run-suite.sh` syntax-checks `pi-auth-reseed.py`.
+
 ### A tmux session that already exists no longer blocks a pi restart (operator 2026-12-09)
 - The operator held three windows in `vbpub-hostobs` and found the restart refused: `pi-ctl-launch.sh` treated tmux `has-session` as "a pi is running", so quitting pi left no supported way back into the role.
 - The role's liveness fact is its kernel flock (`locks/<role>.lock`, taken by the pane and inherited by pi), which is also what the pane's extension verifies in `/proc/self/fdinfo`. Now: a live lock still refuses (same message, naming the lock); with no session the launcher creates one as before; with a session it adds a DETACHED new window (`tmux new-window -d -P -F '#{window_id}'`), leaving the operator's windows and their current window untouched. It prints `added-window-to-existing-session` or `created-session` on stderr.

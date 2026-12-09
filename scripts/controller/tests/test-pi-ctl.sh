@@ -306,6 +306,20 @@ grep -Fq 'signalled extension session_start but its pane is no longer running' "
 [[ $(<"$STATE_ROOT/sessions/hostobs.session") == "$fresh_id" ]] \
   || fail 'a pane that exited after signalling replaced the saved session id'
 
+# A missing role rules file must say what to do, naming the knob and the mistake the operator made:
+: > "$TMUX_ARGV"
+if env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_ROOT="$STATE_ROOT" PI_CTL_CWD="$WORK_DIR" \
+  PI_CTL_PRIME="$ROOT/no-such-dir/PRIME-vbpub-assay.md" PI_CTL_BIN="$BIN/pi" \
+  PI_CTL_SESSION_DIR="$ROOT/sessions" PI_CTL_TEST_TMUX_ARGV="$TMUX_ARGV" \
+  PI_CTL_TEST_TMUX_KEYS="$ROOT/tmux.keys" PI_CTL_TEST_TMUX_STATE="$TMUX_STATE" \
+  "$CONTROLLER_DIR/pi-ctl-launch.sh" --fresh vbpub-assay > "$ROOT/missing-prime.out" 2>&1; then
+  fail 'launcher accepted a missing role rules file'
+fi
+grep -Fq 'is the tmux session name' "$ROOT/missing-prime.out" || fail 'missing rules refusal did not name the session-name mistake'
+grep -Fq "the ROLE is 'assay'" "$ROOT/missing-prime.out" || fail 'missing rules refusal did not give the bare role'
+grep -Fq 'PI_CTL_PRIME=' "$ROOT/missing-prime.out" || fail 'missing rules refusal did not name PI_CTL_PRIME'
+[[ ! -s $TMUX_ARGV && ! -e $STATE_ROOT/locks/vbpub-assay.lock ]] || fail 'missing rules refusal created state or called tmux'
+
 mkdir -p "$STATE_ROOT/locks"
 : > "$TMUX_ARGV"
 : > "$TMUX_LAUNCH"
