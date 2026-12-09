@@ -184,6 +184,8 @@ and the complete config pair is in [CONSUMERS.md](docs/CONSUMERS.md#1-the-two-fi
 cmru status                       # preview changed projects + next versions (read-only)
 cmru release                      # isolated: prepare → gate → tag → build → publish → promote
 cmru release --dry-run            # preview release plan and known gate preconditions
+cmru release --resolve-versions   # explicitly refresh selected version pins in the transaction
+cmru release --allow-dev-versions # explicitly accept and print internal dev-build pins
 cmru release ciu                  # one project
 cmru changelog assay --backfill-tag assay-v0.1.0  # catalog a pre-history release
 cmru standards                    # strict config + project-framework conformance
@@ -204,9 +206,9 @@ cmru run ciu --dry-run            # preview selected/default steps and commands
 cmru tool-deps                    # verify declared tool dependencies: integrity/authenticity/freshness
 cmru tool-deps --allow-stale-tool-deps   # proceed despite a stale (behind-latest) pin
 cmru tool-deps --refresh <provider-project>  # deliberate external/copy artifact re-vendor + pin/hash update
-cmru versions init [all|P[,P...]] [--dry-run]    # derive registry targets from manifests
+cmru versions adopt [all|P[,P...]] [--dry-run]   # derive registry targets from manifests
 cmru versions resolve [all|P[,P...]] [--target ID ...] [--request-budget N] [--dry-run] # resolve eligible versions and write native artifacts
-cmru versions check [all|P[,P...]] [--json]      # read-only comparison with fresh registry state
+cmru versions preview [all|P[,P...]] [--json]    # compare fresh state and explain declined candidates
 cmru publish <name> --from-checkout    # explicit: caller-worktree push step
 cmru publish <name> --build-output ID  # publish exact retained build bytes
 cmru resolve <name>               # resolve the current "latest" (version/tag/url/sha256)
@@ -347,17 +349,23 @@ authorizes an in-place transaction.
 default) for `.pypi`, `.npm`, `.go`, and `.oci` targets. OCI targets use `selection = "semver"`
 by default; set `.oci.selection = "rolling"` to age-check a literal rolling tag such as
 `26-slim` or `bookworm-slim`. Rolling-tag records include the registry manifest digest, and
-`check` detects a digest change even when the tag is unchanged. `init` derives package targets from
+`preview` detects a digest change even when the tag is unchanged. `adopt` derives package targets from
 project manifests using the configurable discovery scope: shipped dependencies by default,
 including explicitly selected Python extras, or all supported manifest groups when opted in.
+Adoption writes target declarations only. `resolve` assigns `resolved_regime` when it records a
+selected version: `released` by default, or `dev-build` with `--dev-build`. Legacy records without
+the field stay unclassified.
 `resolve` is the explicit write step for resolved state and native lock or
-constraint outputs; `check` queries registries and reports the current recorded and eligible
+constraint outputs; `preview` queries registries and reports the current recorded and eligible
 versions without writing. A release timestamp exactly at the age cutoff is eligible; only later
 timestamps are refused. Go `.info` times are VCS commit times, and OCI image-created timestamps
 are publisher supplied; CMRU calls both out in warnings and the report. For multi-platform OCI
 indexes, known Docker attestation manifests are excluded from runtime age calculation. Go targets
 also check a constrained pseudo-version and use
-the proxy's `@latest` fallback when no listed version matches. A resolve inside a Go workspace can
+the proxy's `@latest` fallback when no listed version matches. An OCI target may declare
+`.oci.internal = true` when the estate publishes that image. This defaults its target age window to
+zero; an explicit target `age_window_days` still wins. CMRU never infers internal status from an
+image name. A resolve inside a Go workspace can
 update `go.work` and `go.work.sum` along with module files; inconsistent Go timestamps fail closed.
 These commands do not run as part of
 build, release, gate, or a schedule. An age-window refusal (a target whose only candidates are
@@ -713,6 +721,19 @@ whole Git worktree: a harmless edit in another project can otherwise make a whee
 The release child reads registered project configs from this isolated snapshot; when the central
 orchestration file is external, CMRU maps its project paths from the source Git root into the
 snapshot.
+
+Release reads the committed version records at that snapshot and never refreshes them implicitly.
+Pass `--resolve-versions` to run `cmru versions resolve` once inside the new transaction and
+commit its generated inputs before preparation and build. The refresh is refused with `--resume`;
+`--from-worktree` still requires the source branch and fetched `origin/<branch>` to name the same
+commit. A dry run performs resolver reads without writing the candidate.
+The selected config must be tracked inside the candidate; resolve external CMRU config before
+launching release so the refresh stays in the committed transaction.
+An internal target whose committed record says `resolved_regime = "dev-build"` is refused and
+named with the remedies `cmru versions resolve` or `--resolve-versions`. Use
+`--allow-dev-versions` to accept the exception; CMRU prints each target, its regime and the
+reason, and leaves the record unchanged. External dev-build records remain protected by the
+age window and need no override.
 
 cmru ignores every uncommitted caller path, including a selected project's files: none can
 enter the remote snapshot. It instead rejects only committed local `main` changes not yet on

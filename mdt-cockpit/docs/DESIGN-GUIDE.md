@@ -565,7 +565,7 @@ and with `INSTALL_CLAUDE_CODE=false` the registry is not consulted. The tools th
 user-updatable in this sense follow the estate's 14-day rule, enforced by `cmru versions` rather than by
 a resolver of our own: copilot, openclaw and claudelink (npm targets in `cmru.toml`, which needs a
 `package.json` beside it in cmru 6.1.0) install the newest release at least 14 days old, and staging reads
-the committed record offline (`cmru versions check` queries every target of the project, including
+the committed record offline (`cmru versions preview` queries every target of the project, including
 rate-limited OCI registries, so a build would fail on an unrelated 429). Environment pins are refused, not
 silently ignored; cmru's reasoned `version` + `reason` override is the one supported pin. The OCI targets of
 the project are literal patch tags (a rolling family tag younger than the window makes `resolve` refuse the

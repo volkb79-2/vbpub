@@ -562,7 +562,7 @@ def _scan(monkeypatch, tags: list[str], stamps: dict[str, datetime], cutoff, con
         asked.append(tag)
         return stamps[tag], "fixture"
 
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", stamp)
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda self, tag: (*stamp(self, tag), "sha256:" + "a" * 64))
     found = registry.oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, constraint, cutoff)
     return found, asked
 
@@ -598,7 +598,8 @@ def test_cutoff_scan_falls_back_when_merged_spelling_is_too_new(monkeypatch, old
     asked: list[str] = []
     monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [list(stamps)])
     monkeypatch.setattr(
-        registry._OCIClient, "tag_timestamp", lambda _self, tag: (asked.append(tag) or stamps[tag], "fixture"),
+        registry._OCIClient, "tag_evidence",
+        lambda _self, tag: (asked.append(tag) or stamps[tag], "fixture", "sha256:" + "a" * 64),
     )
     found = registry.oci_candidates(
         {"image": "ghcr.io/acme/app", "tag": "{version}"}, "*", NOW - timedelta(days=14),
@@ -634,6 +635,56 @@ def test_single_oci_target_gets_the_age_cutoff(monkeypatch):
     result = versions._resolve_target("oci.alpine", _oci_target(), age_window_days=14, resolved_at=NOW, owner="root")
     assert result.version == "1.0.0"
     assert seen == [(NOW - timedelta(days=14),)]
+
+
+def test_semver_oci_digest_opt_out_does_not_add_manifest_requests(monkeypatch):
+    digest = "sha256:" + "a" * 64
+    requests: list[str] = []
+
+    class Response:
+        def __init__(self):
+            self.headers = {
+                "docker-content-digest": digest,
+                "last-modified": "Tue, 01 Sep 2026 00:00:00 GMT",
+            }
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self, _limit=-1):
+            return b"{}"
+
+    def open_manifest(request, *, timeout):
+        requests.append(request.full_url)
+        return Response()
+
+    monkeypatch.setattr(registry._OCIClient, "iter_pages", lambda _self: [["v1.2.3"]])
+    monkeypatch.setattr(registry, "_urlopen", open_manifest)
+    results = []
+    request_counts = []
+    for oci in (
+        {"image": "ghcr.io/acme/app", "tag": "v{version}"},
+        {
+            "image": "ghcr.io/acme/app", "tag": "v{version}", "digest": False,
+            "reason": "Upstream does not publish digest records.",
+        },
+    ):
+        registry.reset_request_state()
+        registry.install_request_budget(registry.RequestBudget(10))
+        results.append(versions._resolve_target(
+            "oci.app", {"mode": "single", "constraint": "*", "oci": oci},
+            age_window_days=0, resolved_at=NOW, owner="project",
+        ))
+        request_counts.append(registry.request_count())
+
+    assert request_counts == [1, 1]
+    assert len(requests) == 2
+    assert results[0].sources["oci"].digest == digest
+    assert results[1].sources["oci"].digest is None
+    assert results[1].digest_reason == "Upstream does not publish digest records."
 
 
 def test_multi_source_target_keeps_the_full_scan(monkeypatch):
@@ -679,6 +730,7 @@ def _result(target_id: str = "oci.alpine", resolved_at: datetime = NOW) -> versi
         age_cutoff=resolved_at - timedelta(days=14),
         sources={"oci": registry.Candidate("3.20.1", OLD, "oci-registry-last-modified", "3.20.1", "sha256:" + "a" * 64)},
         override=True, reason="why", expires="2026-12-01", owner="root", age_window_days=14,
+        record_digest=True, resolved_regime="released",
     )
 
 
@@ -713,6 +765,35 @@ def test_resume_store_round_trip_and_staleness(tmp_path):
     again.clear()
     again.clear()
     assert not path.exists()
+
+
+def test_legacy_semver_oci_resume_without_digest_policy_is_resolved_again(monkeypatch, tmp_path):
+    store = versions._ResumeStore(tmp_path / "resume.json", NOW)
+    target = _oci_target()
+    legacy = versions._result_record(_result())
+    legacy.pop("record_digest")
+    legacy.pop("digest_reason", None)
+    legacy.pop("resolved_regime", None)
+    fingerprint = versions._ResumeStore.fingerprint(target, 14, "root")
+    store.entries[store._key("root", "oci.alpine")] = {
+        "fingerprint": fingerprint, "result": legacy,
+    }
+    store.save()
+    calls: list[str] = []
+    monkeypatch.setattr(
+        versions, "_resolve_target",
+        lambda target_id, _target, **kwargs: (
+            calls.append(target_id) or _result(target_id, kwargs["resolved_at"])
+        ),
+    )
+
+    resolved = versions._resolve_targets(
+        {"oci.alpine": target}, age_window_days=14, resolved_at=NOW,
+        owner="root", resume=store,
+    )
+
+    assert calls == ["oci.alpine"]
+    assert resolved["oci.alpine"].record_digest is True
 
 
 def test_narrow_success_consumes_only_resolved_resume_entry(tmp_path):
