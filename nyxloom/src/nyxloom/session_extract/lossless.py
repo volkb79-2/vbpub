@@ -40,10 +40,12 @@ Two use cases this exists for:
    verbatim. See the session_extract README's "Future" section.
 
 Claude Code, Codex, pi, opencode, and Reasonix are supported today
-(`dump_claude_code`, `dump_codex`, `dump_pi`, `dump_opencode`, `dump_reasonix`) -- each
-independently reads its own format's
-raw records rather than sharing code with that format's adapters/*.py
-parse(), per this module's own "unbiased ground-truth" design point above.
+(`dump_claude_code`, `dump_codex`, `dump_pi`, `dump_opencode`, `dump_reasonix`).
+Each dumper decides what prose to emit from its format's raw records rather
+than reusing that format's adapters/*.py parse() classification path, per this
+module's own "unbiased ground-truth" design point above. Pure accessors for
+record types, message wrappers, and content blocks may be shared to keep field
+interpretation aligned with the adapter.
 None of the Codex/opencode dumpers has been exercised against a real
 hand-curated reference the way `dump_claude_code` has (see that function's
 own history, docstring point 1 above) -- they are validated against real
@@ -59,6 +61,9 @@ case point 1 above names. `_item_text` is also shared as a pure
 content-block-text extractor, not a classification decision). Everything
 about WHAT counts as prose to
 keep is independently re-derived here, same as `dump_claude_code`.
+
+The Pi dumper uses `adapters/pi.py`'s record, message, timestamp and block
+accessors; the keep/drop decision remains local to `pi_blocks`.
 
 The per-record block functions (`claude_code_blocks`, `codex_blocks`,
 `reasonix_blocks`, `opencode_blocks` -- see `LosslessBlock`) are the whole-file dumpers' own

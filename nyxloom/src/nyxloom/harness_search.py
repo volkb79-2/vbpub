@@ -2016,12 +2016,35 @@ def _opencode_term_counts(
     try:
         connection = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
         with closing(connection):
-            rows = connection.execute(
+            query = (
                 "SELECT session_id, data FROM message "
                 "UNION ALL "
                 "SELECT m.session_id, p.data FROM part AS p "
                 "JOIN message AS m ON m.id = p.message_id "
             )
+            if search_filters:
+                # SQLite does not promise a useful order for this UNION. Find
+                # search-call IDs before counting so a result row returned
+                # before its call is filtered just like one returned after it.
+                call_query = (
+                    "SELECT session_id, data FROM message "
+                    "WHERE instr(lower(CAST(data AS TEXT)), 'nyxloom-harness') > 0 "
+                    "UNION ALL "
+                    "SELECT m.session_id, p.data FROM part AS p "
+                    "JOIN message AS m ON m.id = p.message_id "
+                    "WHERE instr(lower(CAST(p.data AS TEXT)), 'nyxloom-harness') > 0 "
+                )
+                for session_id, raw_data in connection.execute(call_query):
+                    search_filter = search_filters.get(session_id)
+                    if search_filter is None:
+                        continue
+                    try:
+                        record = json.loads(raw_data)
+                    except (TypeError, json.JSONDecodeError):
+                        continue
+                    _search_record_is_self(record, search_filter)
+
+            rows = connection.execute(query)
             for row_index, (session_id, raw_data) in enumerate(rows, 1):
                 if record_counts is not None:
                     record_counts[session_id] = record_counts.get(session_id, 0) + 1

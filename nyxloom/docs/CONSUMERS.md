@@ -377,7 +377,7 @@ catalog for the installed version.
 | `nyxloom backlog new --context-estimate` | `small`, `medium`, `large` |
 | `nyxloom backlog set-status STATUS` | `open`, `carved`, `fixed`, `withdrawn`, `obsolete` (`merged` is written only by merge auto-tick) |
 | `nyxloom backlog list --status` | `open`, `carved`, `merged`, `fixed`, `withdrawn`, `obsolete` |
-| `nyxloom-harness extract* --format` | `claude-code`, `codex`, `pi`, `opencode`, `reasonix`; `extract-report` supports `claude-code`, `codex`, `pi`, `opencode`; `extract-sessions` includes flat Pi listings |
+| `nyxloom-harness extract* --format` | `claude-code`, `codex`, `codex-exec`, `pi`, `opencode`, `reasonix`; `extract-report` supports `claude-code`, `codex`, `pi`, `opencode`; `extract-sessions` includes flat Pi listings |
 | `nyxloom-harness extract* --profile` | `all`, `operator-review` (`extract` and `extract-debug`) |
 | `nyxloom-harness extract* --gap-marker` | `full`, `inline`, `inline2`, `inline-short`, `none` |
 | `nyxloom-harness extract* --show-timestamps` | `pre`, `post`, `both`, `none` |
@@ -539,12 +539,15 @@ are explicitly selected, provide a compatible root for each one. Without
 `--source-root`, configured/default harness stores are used. `--word-match all`
 requires every query word, and `--term-match prefix` lets `qcow` match `qcow2`;
 defaults are `any` and `exact`. The current session is excluded when its ID is
-available; otherwise the newest transcript modified in the previous five
-minutes that contains the search command is excluded. This fallback can hide a
-neighboring session when multiple recent transcripts contain that command.
-Use `--include-current` to disable current-session exclusion; the search call
-and paired result remain filtered. Search exits 1 if no stores are searchable
-and 3 if it can search only some selected stores. Search words are case-insensitive and
+provided by a selected client through a recognized environment variable.
+Without an ID, the five-minute modification-time fallback applies to Claude
+Code and Codex JSONL transcripts. OpenCode rows have no per-session file mtime;
+without an ID, search may still return other matching records from that
+session. Recognized search-call/result pairs are filtered separately. The
+JSONL fallback can hide a neighboring session when multiple recent transcripts
+contain the command. Use `--include-current` to disable current-session
+exclusion. Search exits 1 if no stores are searchable and 3 if it can search
+only some selected stores. Search words are case-insensitive and
 punctuation-delimited, so a hyphenated term contributes each component word.
 Search reports progress on stderr and creates no index; when ripgrep is
 installed, it uses ripgrep to stream candidate records, and otherwise uses a
@@ -555,13 +558,14 @@ if same-ID results need disambiguation.
 `--fast` is an approximate raw-text mode for ASCII queries against Codex or
 Claude JSONL. It requires ripgrep and an explicit `--client codex` and/or
 `--client claude`; it refuses OpenCode and the default all-client selection.
-It counts whole tokens emitted by ripgrep without parsing candidate transcript
-records for matching or reading matched-file tails. Since it scans serialized
-JSON, keys and metadata can match, while JSON-escaped query letters or Unicode
-case-fold equivalents can be missed. Its date column is `FILE MTIME (UTC)`, a
-filesystem proxy.
-Session discovery still reads identifying metadata. Use the default mode when
-matching only the usual text-bearing fields matters.
+It counts raw tokens in matching serialized records emitted by ripgrep. It
+parses candidate records only to filter the search call/result pair and makes
+a separate record-count pass for ranking; it does not read matched-file
+activity tails. Since it scans serialized JSON, keys and metadata can match,
+while JSON-escaped query letters or Unicode case-fold equivalents can be
+missed. Its date column is `FILE MTIME (UTC)`, a filesystem proxy. Session
+discovery still reads identifying metadata. Use the default mode when matching
+only the usual text-bearing fields matters.
 
 Start with a normal compact brief:
 

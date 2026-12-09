@@ -356,6 +356,24 @@ def test_pi_session_file_rejects_missing_header_and_invalid_fields(tmp_path):
         sessions.list_agents(tmp_path / "not-pi.jsonl", fmt="pi")
 
 
+def test_pi_session_file_reports_unreadable_sniff_instead_of_non_session(
+    tmp_path, monkeypatch,
+):
+    path = tmp_path / "candidate.jsonl"
+    path.write_text("", encoding="utf-8")
+
+    def unreadable(_path, *, strict=False):
+        assert strict
+        raise PermissionError("fixture denied sniff")
+
+    monkeypatch.setattr(pi, "sniff", unreadable)
+    with pytest.raises(
+        ValueError,
+        match=r"could not read .*/candidate\.jsonl.*fixture denied sniff",
+    ):
+        sessions.list_agents(path, fmt="pi")
+
+
 def test_pi_session_listing_translates_root_entry_and_file_resolution_errors(
     tmp_path, monkeypatch,
 ):
@@ -463,6 +481,27 @@ def test_pi_session_listing_skips_entries_that_disappear_before_resolution(
 
     monkeypatch.setattr(Path, "resolve", disappear)
     assert sessions._list_pi_directory(root, recurse=True) == []
+
+
+def test_pi_session_listing_skips_child_directory_that_disappears_before_visit(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "sessions"
+    root.mkdir()
+    survivor = _write(root / "survivor.jsonl", _header())
+    disappearing = root / "2026-12-09"
+    _write(disappearing / "session.jsonl", _header())
+    original_stat = Path.stat
+
+    def disappear(candidate, *args, **kwargs):
+        if candidate == disappearing:
+            raise FileNotFoundError("fixture directory disappeared before visit")
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", disappear)
+    nodes = sessions._list_pi_directory(root, recurse=True)
+    assert [node.id for node in nodes] == [SESSION_ID]
+    assert nodes[0].path == str(survivor)
 
 
 def test_pi_session_listing_skips_non_pi_files_and_reports_incomplete_entry_reads(

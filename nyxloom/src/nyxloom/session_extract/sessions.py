@@ -180,6 +180,10 @@ def _list_pi_directory(
         directory = pending.pop()
         try:
             directory_stat = directory.stat()
+        except FileNotFoundError:
+            # A child can disappear after enumeration and before it is
+            # visited. Other metadata errors still make the listing partial.
+            continue
         except OSError as exc:
             raise ValueError(
                 f"session lookup is indeterminate; could not inspect {directory}: "
@@ -254,9 +258,16 @@ def _pi_session_file(
     from .adapters import pi
 
     path = Path(path).expanduser()
-    if records is None and not pi.sniff(path):
-        return None
-    records = records if records is not None else pi.records(path)
+    if records is None:
+        try:
+            if not pi.sniff(path, strict=True):
+                return None
+            records = pi.records(path)
+        except OSError as exc:
+            raise ValueError(
+                f"session lookup is indeterminate; could not read {path}: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
     header = next((rec for _index, rec in records if pi.record_type(rec) == "session"), None)
     if header is None:
         return None
