@@ -1187,8 +1187,8 @@ mutant("scripts/controller/pi-impl.sh", "pi-pidns-off-still-wraps.sh",
        '  if [[ $pidns_mode == on ]]; then\n    base_pi_args+=(-e "$pidns_extension")\n  fi',
        '  base_pi_args+=(-e "$pidns_extension")')
 mutant("scripts/controller/pi-impl.sh", "pi-pidns-typo-accepted.sh",
-       '  *) printf 'ERROR: PI_CTL_PIDNS=%s; use on or off\n' "$pidns_mode" >&2; exit 2 ;;',
-       '  *) : ;;')
+       "  *) printf 'ERROR: PI_CTL_PIDNS=%s; use on or off\\n' \"$pidns_mode\" >&2; exit 2 ;;",
+       "  *) : ;;")
 mutant("scripts/controller/pi-impl.sh", "pi-pidns-preflight-dropped.sh",
        '  if pidns_probe_output=$(/usr/bin/env -u SHELLOPTS -u BASHOPTS "$pidns_wrapper" -c true 2>&1); then',
        '  if true; then')
