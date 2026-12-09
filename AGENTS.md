@@ -526,10 +526,45 @@ same-review-discipline dependency. Pinning stays correct for a consumer
 OUTSIDE this repo (`assay/docs/CONSUMERS.md`) — the two docs are for two
 different trust boundaries, not two options for the same one.
 
+## Stacked branches (operator 2026-12-09)
+
+**A unit of work branches from the base that makes its landing coherent, not from `main` by
+reflex.** The decision test is **dependency, not chronology**: *does this unit need the parent's
+changes to build, run or be tested?*
+
+- **Dependent work** → base on the **parent's current tip**. U1 stays in its worktree taking
+  fixes; the next Ux is cut from U1's tip and the fixes are integrated DOWN into it.
+- **Independent work** (different paths, no shared API) → base on current `main`. Stacking there
+  buys a dependency nobody needs and makes the child hostage to the parent's restacks — but see
+  the landing constraint below: a ONE-release invariant can force the stack anyway.
+
+**When is the parent "good enough" to base a child on?** When its **first independent review has
+returned without blocking findings** — design settled, only local fixes left. Not before review
+(the design still moves under the child). Not after the full gate (that serialises every child
+behind the parent's whole gate run, which is the wall time stacking exists to reclaim).
+
+**Restack** = integrate the parent's new fixes into the child (`git merge <parent-tip>` in the
+child worktree). **Never a rebase**: a rebase rewrites the child's commits and forces a fresh
+review of work already reviewed. A merge keeps both histories and each unit's boundary visible.
+
+**Gate economy.** A verdict binds to ONE commit, so **every restack invalidates the child's
+verdict**. Do not gate a child eagerly; gate it when its restack window closes for that release,
+then read the verdict keyed on that head. Docs-only commits touch no judged path (`tests/`,
+`src/<pkg>/`) and cannot invalidate a verdict; a commit under a judged path always does.
+
+**Landing.** When several units ship as ONE release, they land as **a single `--no-ff` merge of
+the verified tip** — the invariant is *the tree that lands is the tree that was gated*. Units
+released separately are gated at their own heads and landed in order.
+
+**Risk accepted knowingly.** A child inherits the parent's design risk: if the parent's approach
+is later rejected, the child's work is partly invalid. Stack only when the dependency is real,
+not as a generic speed move.
+
 ## Worktree protocol
 Use isolated Git worktrees for parallel implementation. In vbpub, the default
-is `.worktrees/<branch>`, based on the task's declared base (normally current
-`main`). When a task needs a CIU-managed identity or a CIU/gate-visible checkout,
+is `.worktrees/<branch>`, based on the task's declared base — current `main`
+for independent work, or the parent's tip for dependent work (see *Stacked
+branches* above). When a task needs a CIU-managed identity or a CIU/gate-visible checkout,
 use the supported `ciu worktree create` or `adopt` flow and read
 `ciu/docs/CONSUMERS.md` first. CIU treats its generated identity record and live
 Git path/branch as one contract: inspect with `ciu worktree inspect`, and do not
@@ -752,6 +787,15 @@ Before it ends a turn it keeps one monitor armed over every running job, so a jo
 finish or fail unnoticed while the session sits idle.
 
 ### Successor restart of an interactive session (`compact-resume.sh`, `clear-resume.sh`)
+
+**pi parity (2026-12-09).** A pi session in a tmux pane is restarted by `pi-compact-resume.sh`
+`<pane-id> <guidance-file> <prompt-file> <log>` and `pi-new-resume.sh` `<pane-id> <prompt-file>
+<log>`, the pi counterparts of the two helpers: same arguments, same exit codes, same detached
+launch, same per-pane lock. pi has no `/clear`, so its clean-slate verb is `/new` (a fresh session;
+the previous one stays resumable by id), and a bare pi session has no `SessionStart` hook, so the
+compaction receipt is the footer percentage drop (`NN.N%/NNNk (auto)`, measured 94.6% -> 19.7%)
+rather than a changed receipt file. Pane logic and test seams: `pi-resume-lib.sh`; the markers were
+measured on pi 1.8.0.
 
 An interactive Claude Code session in a tmux pane can be restarted without the operator's
 click. Both helpers wait until the pane is idle (no busy marker for 3 checks, max 30 min), act,

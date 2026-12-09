@@ -11,6 +11,7 @@ priority: 3
 provenance: "cgp2 package 1 and 2 gate runs, 2026-11-04 (failed under load, passed on rerun)"
 filed_by: "cgp2-pkg2"
 filed_date: "2026-11-04"
+closed_reason: "FIXED in a6b354d4a (cgp2 package 3, test-only): the crash is keyed on the request and the test waits for both handler threads."
 ---
 
 ## Observed mechanism

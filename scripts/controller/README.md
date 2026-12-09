@@ -130,9 +130,11 @@ copying it into the shared programme directory. The derivation requires the
 exit 2, so a typo cannot become a silent empty read. A role whose `PI_CTL_NAME`
 does not match it is not consulted.
 
-## Successor restart (`compact-resume.sh`, `clear-resume.sh`)
+## Successor restart (`compact-resume.sh`, `clear-resume.sh`, `pi-compact-resume.sh`, `pi-new-resume.sh`)
 
-`compact-resume.sh <tmux-pane-id> <guidance-file> <prompt-file> <log-file>` (default: `/compact`, background work survives) and `clear-resume.sh <tmux-pane-id> <prompt-file> <log-file>` (clean slate: `/clear`) restart an interactive Claude Code session in a tmux pane and type the prompt file; both share `resume-lib.sh`; launch detached with `setsid nohup`; procedure, exit codes and limits: AGENTS.md "Successor restart of an interactive session".
+`compact-resume.sh <tmux-pane-id> <guidance-file> <prompt-file> <log-file>` (default: `/compact`, background work survives) and `clear-resume.sh <tmux-pane-id> <prompt-file> <log-file>` (clean slate: `/clear`) restart an interactive Claude Code session in a tmux pane and type the prompt file; both share `resume-lib.sh`.
+
+The pi parity is `pi-compact-resume.sh <tmux-pane-id> <guidance-file> <prompt-file> <log-file>` and `pi-new-resume.sh <tmux-pane-id> <prompt-file> <log-file>`: same arguments, exit codes and detached launch, and the same per-pane lock as the Claude helpers and `ctl-keepalive.sh`. pi has no `/clear`, so the clean-slate verb is `/new` (a fresh session; the previous one stays resumable by id). A bare pi session has no `SessionStart` hook, so the compaction receipt is the footer percentage drop (`NN.N%/NNNk (auto)`) instead of a receipt file. Both share `pi-resume-lib.sh`; the markers were measured on pi 1.8.0.
 
 `ctl-keepalive.sh [--once]` is the prompt-cache keep-alive watcher: one detached process (`setsid nohup`, singleton lock, log `~/controller/logs/keepalive.log`) that types a short ping into the idle, empty prompt box of the named controller panes 55-59 min after their last API request, at most `KEEPALIVE_MAX` (3) in a row; spec `docs/design/agctl/CONTEXT-ECONOMY.md` section 2. It takes the same per-pane lock as the two resume helpers.
 
@@ -435,6 +437,20 @@ under that dir also runs luna — pass the flags explicitly when it matters. Che
 `PI_CODING_AGENT_DIR` at `~/.codex2/agent`: sharing one token file with the codex CLI invites silent
 refresh-token clobbering (pi refreshes and rewrites its own file; the codex copy is a safe re-seed
 source, not a shared live file).
+
+**Readiness is per agent dir, not per `HOME`.** pi selects the credential file with
+`PI_CODING_AGENT_DIR`, so `HOME=~/.pi-codex-github2 pi auth check` answers
+`credentials_not_configured` even for a healthy account — indistinguishable from a dead route.
+Always probe as `PI_CODING_AGENT_DIR=~/.pi-codex-<account> pi auth check --provider openai-codex`.
+Measured 2026-12-09: github2 ready (oauth), volker invalid, and `CODEX_ROUTE=sol` a 401 `token_expired`
+(a codex-route fact, not evidence about the pi accounts).
+
+**A `codex login` refreshes only the codex copy.** pi keeps its own `auth.json` and rewrites it on
+refresh, so after a login in one codex profile pi's copy can stay stale and `pi auth check` answers
+`invalid`. Re-seed it from the codex home with
+`scripts/controller/pi-auth-reseed.py --from-codex-home ~/.codex2 --pi-account github2`
+(`--dry-run` first): it refuses an API-key source and an already-expired token, and prints presence and
+expiry only, never a token. `pi-impl.sh` points at this tool when a subscription route is not ready.
 
 The existing `luna` route remains available for side-by-side implementation
 runs while the favored Pi route gathers operating experience.
@@ -1031,6 +1047,19 @@ file and that `/proc/self/fdinfo/<fd>` reports a held exclusive flock. Starting
 pi by hand without the pane descriptor is refused. `--print-command` shows the
 lock path and flock requirement without starting a process. The gate suite
 checks that tester-unified provides `flock`.
+
+That lock is also the launcher's liveness test, and the tmux session is not: a
+session outlives the pi that ran in one of its windows, so a session that
+already exists (the operator's own windows, a pane that ran and exited, a stale
+client) is reused rather than refused. The launcher refuses only a live lock,
+creates the session when there is none, and otherwise adds a DETACHED new
+window and waits for readiness in that window. It prints
+`added-window-to-existing-session` or `created-session` on stderr; a pane that
+times out is reported as `did not signal ... within N seconds` and a pane that
+exited is `exited before signalling extension session_start`, and neither
+touches the saved session id. Restart recipe: `docs/CONSUMERS.md` "Restart a pi
+sub-controller whose tmux session already exists"; rationale:
+`docs/DESIGN-GUIDE.md` "Why the tmux session is not a liveness fact".
 
 Use the pi-ctl `start_job` tool to launch `codex-impl.sh`, `pi-impl.sh`, or
 `pi-review.sh` in a worktree under the repository's `.worktrees/` directory.

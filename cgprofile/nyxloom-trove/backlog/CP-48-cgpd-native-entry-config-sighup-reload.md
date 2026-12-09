@@ -12,6 +12,7 @@ filed_by: "vbpub maintenance"
 spec_owner: "cgroup-profiler daemon"
 priority: 2
 filed_date: "2026-11-04"
+closed_reason: "FIXED in cgp2 package 3 (branch feat-cgp2-pkg3-20261104): 994ecb972 daemon_config, 1c7df3d53 / d9347fe21 contract-2 plumbing (negotiation, ownership, config verbs, gc arguments, status states, report removed), 837194e67 `export`, bef71678a …"
 ---
 
 ## Problem

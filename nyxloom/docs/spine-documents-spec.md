@@ -67,7 +67,7 @@ schema_version: 1
 items:
   - id: B001
     title: "..."
-    type: feature|bugfix
+    type: feature|bugfix|docs|cleanup|decision|enhancement
     component: "<slug>"               # optional; cheap proxy for wave-grouping (P42)
     context_estimate: small|medium|large   # carver's read-context estimate (scheduler input, task #29)
     folds_into: F001                  # optional; the product-def feature / milestone it belongs to

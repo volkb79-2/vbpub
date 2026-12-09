@@ -94,7 +94,7 @@ schema_version: 1            # const
 id: CIU-41                   # required, unique, grammar above
 title: "env generate silently inherits ambient DOCKER_NETWORK_INTERNAL"
 status: open                 # required; vocabulary below
-type: bugfix                 # optional: feature | bugfix (spine-aligned)
+type: bugfix                 # optional: feature | bugfix | docs | cleanup | decision | enhancement
 severity: medium             # optional: low | medium | high
 priority: 2                  # optional int; lower = sooner
 component: workspace-env     # optional, free string (carve grouping hint)

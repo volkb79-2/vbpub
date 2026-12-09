@@ -478,6 +478,31 @@ that the brief is written from the full context. Before that pi compacts as
 usual and the compaction itself forces the yield. Overflow recovery is never
 cancelled: without it the run just dies.
 
+### Why the tmux session is not a liveness fact
+
+`pi-ctl-launch.sh` used to refuse to start whenever tmux reported `has-session` for the role's
+session, reading that as "a pi is already running". The two facts are not the same: the session
+is a container of WINDOWS and it outlives the pi that was once in one of them — the operator's
+own shells, a pane whose command ran and exited, a stale client. On 2026-12-09 the operator held
+three windows in `vbpub-hostobs`; after quitting pi the session stayed, the restart was refused
+with `tmux session vbpub-hostobs already exists`, and there was no supported way back.
+
+The liveness fact is the role's kernel flock (`locks/<role>.lock`): the pane's bash takes it and
+`exec`s pi, so the kernel releases it when pi exits or crashes, and the pane's extension
+re-derives the same fact from `/proc/self/fdinfo` before it lets pi run. The launcher therefore
+refuses only on a live lock, creates the session when there is none, and otherwise attaches a
+DETACHED new window (`tmux new-window -d -P -F '#{window_id}'`) to the session it found — the
+operator's windows and their current window stay untouched, because a restart must not cost them
+their shells.
+
+The readiness loop probes THAT window (`list-panes -t @N`), not the session: with a session that
+may hold unrelated windows, `has-session` never goes false, so a pane that died would have been
+reported as a slow start after the whole startup timeout. The window id comes from `-P -F` and is
+validated as an id (`@N` or `N`); a value that is not one is a refusal, never a target the loop
+guesses at. The two failures are distinct words: `exited before signalling extension session_start`
+versus `did not signal ... within N seconds`, so the reader knows whether to look at the pane's
+errors or at a slow model/provider handshake.
+
 ### Why liveness is a file, not a poll of the process
 
 The controller needs to see a stalled run within seconds, not when a `.done`

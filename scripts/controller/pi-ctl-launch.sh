@@ -179,6 +179,7 @@ if (( print_command )); then
   printf 'tmux session: %s\nworking directory: %q\nactive pi session id: %s\nsession lock: %s (flock held by the pane until pi exits)\n' \
     "$session_name" "$cwd" "$session_id" "$root/locks/$role.lock"
   echo 'lock requirement: util-linux flock must be available; pi started by hand without the pane lock is refused'
+  echo 'restart rule: the role flock, not the tmux session, says whether a pi is live; an existing session gets a new window'
   printf 'pi command: %q' "$pi_bin"
   for argument in "${pi_args[@]}"; do printf ' %q' "$argument"; done
   printf '\npane command: %s\n' "$pane_command"
@@ -190,6 +191,20 @@ unset OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
 
 [[ -r $prime && -f $prime && ! -L $prime ]] || {
   printf 'ERROR: role rules file is missing or not a regular file: %s\n' "$prime" >&2
+  case $role in
+    vbpub-*) printf "ERROR: '%s' is the tmux session name; the launcher prefixes it, so the ROLE is '%s'\n" "$role" "${role#vbpub-}" >&2 ;;
+  esac
+  prime_dir=${prime%/*}
+  roles=()
+  for f in "$prime_dir"/PRIME-*.md; do
+    [[ -f $f ]] || continue
+    name=${f##*/}
+    roles+=("${name#PRIME-}")
+  done
+  if (( ${#roles[@]} )); then
+    printf 'ERROR: roles with a default rules file in %s: %s\n' "$prime_dir" "${roles[*]}" >&2
+  fi
+  printf 'ERROR: to start a new role, name its rules file explicitly: PI_CTL_PRIME=/abs/path/PRIME-<role>.md %s --fresh <role>\n' "${0##*/}" >&2
   exit 2
 }
 command -v tmux >/dev/null 2>&1 || { echo 'ERROR: tmux is not available on PATH' >&2; exit 2; }
@@ -207,16 +222,33 @@ if ! flock -n "$lock_file" true; then
   exit 2
 fi
 
-if tmux has-session -t "$session_name" 2>/dev/null; then
-  printf 'ERROR: tmux session %s already exists\n' "$session_name" >&2
-  exit 2
-fi
-
 rm -f -- "$ready_file"
-if ! tmux new-session -d -s "$session_name" -c "$cwd" "$pane_command"; then
-  printf 'ERROR: tmux could not create controller session %s\n' "$session_name" >&2
-  exit 2
+if tmux has-session -t "$session_name" 2>/dev/null; then
+  # A session that exists is NOT a live pi: it can be the operator's own
+  # windows, a window whose pane ran and exited, or a stale client. The role's
+  # liveness fact is the kernel flock proven free above, so attach a NEW window
+  # (detached, so the operator's current window and their own windows stay
+  # exactly as they were). Refusing on the session made a restart impossible
+  # from a multi-window session (operator, 2026-12-09).
+  if ! pane_window=$(tmux new-window -d -P -F '#{window_id}' -t "$session_name" -n "pi-$role" -c "$cwd" "$pane_command"); then
+    printf 'ERROR: tmux could not add a pi window to the existing session %s\n' "$session_name" >&2
+    exit 2
+  fi
+  launch_mode="added-window-to-existing-session"
+else
+  if ! pane_window=$(tmux new-session -d -P -F '#{window_id}' -s "$session_name" -c "$cwd" "$pane_command"); then
+    printf 'ERROR: tmux could not create controller session %s\n' "$session_name" >&2
+    exit 2
+  fi
+  launch_mode=created-session
 fi
+# `-P -F '#{window_id}'` is the readiness loop's handle: it must name a window,
+# or a parsed-instead-of-read value would send the loop after the wrong pane.
+[[ ${pane_window:-} =~ ^(@[0-9]+|[0-9]+)$ ]] || {
+  printf 'ERROR: tmux reported no usable window id for %s (%s)\n' "$session_name" "${pane_window:-empty}" >&2
+  exit 2
+}
+printf 'pi-ctl-launch: %s in tmux session %s, window %s\n' "$launch_mode" "$session_name" "$pane_window" >&2
 
 ready=0
 for ((tick = 0; tick < ready_timeout * 10; tick++)); do
@@ -224,11 +256,28 @@ for ((tick = 0; tick < ready_timeout * 10; tick++)); do
     IFS= read -r observed_token < "$ready_file" || :
     if [[ $observed_token == "$ready_token" ]]; then ready=1; break; fi
   fi
-  if ! tmux has-session -t "$session_name" 2>/dev/null; then break; fi
+  # The pane's OWN window is the liveness probe: with a session that may hold
+  # unrelated windows, `has-session` never goes false, so a dead pane would
+  # wait out the whole timeout and be reported as a slow start.
+  if ! tmux list-panes -t "$pane_window" >/dev/null 2>&1; then break; fi
   sleep 0.1
 done
 if (( ! ready )); then
-  printf 'ERROR: pi pane %s did not signal extension session_start within %s seconds; saved session id was not changed\n' "$session_name" "$ready_timeout" >&2
+  if ! tmux list-panes -t "$pane_window" >/dev/null 2>&1; then
+    printf 'ERROR: pi pane for role %s (window %s of tmux session %s) exited before signalling extension session_start; saved session id was not changed\n' \
+      "$role" "$pane_window" "$session_name" >&2
+  else
+    printf 'ERROR: pi pane for role %s (window %s of tmux session %s) did not signal extension session_start within %s seconds; saved session id was not changed\n' \
+      "$role" "$pane_window" "$session_name" "$ready_timeout" >&2
+  fi
+  exit 2
+fi
+# Readiness is a signal, not a life: a pane that wrote its token and then exited
+# would otherwise be announced as `Started` for a controller that is not running,
+# and a conclusion ("Started") may never claim more than the comparison behind it.
+if ! tmux list-panes -t "$pane_window" >/dev/null 2>&1; then
+  printf 'ERROR: pi for role %s (window %s of tmux session %s) signalled extension session_start but its pane is no longer running; saved session id was not changed\n' \
+    "$role" "$pane_window" "$session_name" >&2
   exit 2
 fi
 

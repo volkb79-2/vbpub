@@ -73,6 +73,8 @@ constraint = ">=1.28.0,<2.0.0"
 name = "mcp"
 registry = "https://pypi.org"
 
+# Our own pwmcp release. The `.oci.internal` declaration supplies a zero-day default;
+# only declared internal targets receive it, never targets inferred from their image names.
 [versions.targets."oci.pwmcp"]
 mode = "single"
 constraint = ">=1.61.0-r6,<2.0.0"
@@ -80,3 +82,4 @@ constraint = ">=1.61.0-r6,<2.0.0"
 [versions.targets."oci.pwmcp".oci]
 image = "ghcr.io/volkb79-2/pwmcp"
 tag = "{version}"
+internal = true

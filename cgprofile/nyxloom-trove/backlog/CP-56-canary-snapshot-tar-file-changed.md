@@ -11,6 +11,7 @@ priority: 3
 provenance: "cgprofile r3 lane on v1001, 2026-11-04 (campaign cgprofile-r3-20261104, log run.log)"
 filed_by: "rg-154"
 filed_date: "2026-11-04"
+closed_reason: "Fixed in the rg-154 branch (minimal change to the one line group in `tools/canary-run.sh`)."
 ---
 
 ## Observed mechanism

@@ -10,6 +10,7 @@ priority: 2
 provenance: "rigor-evidence design memo 2026-11-05 sections 4.4, 4.6, 7.4 row CP-1; depends on HB-1 (cpu-benchmark.json schema)"
 filed_by: "rigor-cp1"
 filed_date: "2026-11-05"
+closed_reason: "Delivered on rigor-cp1-20261105: machine/1 plus the packaged cgprofile-scores/1 fallback are in src/cgprofile/machine.py on main (DEFAULT_BENCHMARK_PATH, SCORES_SCHEMA); the entry's own 'not merged' heading is stale."
 ---
 
 ## Delivered (branch rigor-cp1-20261105, not merged)

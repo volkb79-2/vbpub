@@ -79,8 +79,8 @@ Changed (`4ac345491`, tests `7b0111124`/`80708bc27`/`4c77247b3`, docs `98e3ad839
   instant, so every candidate is eligible and the comparison is skipped — rolling (`:750`),
   override (`:780-782`) and SemVer (`:816-821`) alike. The record still carries a real
   `age_cutoff` and a real rolling digest.
-- `versions.py:909` / `:1156`: `age_window_days` is in the result record, so it reaches
-  `check --json`.
+- `versions.py:909` / `:1156`: `age_window_days` is in the result record, so it reached the then-current
+  `check --json` interface (renamed `preview --json`).
 - `versions.py:1574-1579`: the resolve report's `AGE WINDOW` column prints the applied window as
   `<n>d`, so a `0` is visible in review.
 - `versions.py:1043-1047`: `_ResumeStore.fingerprint` (`:980-982`) is called with the EFFECTIVE

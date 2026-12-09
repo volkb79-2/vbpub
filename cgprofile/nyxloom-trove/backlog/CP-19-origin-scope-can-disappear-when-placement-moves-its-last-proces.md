@@ -12,6 +12,8 @@ provenance: "RG-55 P3 live placement probe, 2026-10-10"
 filed_by: "RG-55 controller"
 spec_owner: "cgroup-profiler placement"
 filed_date: "2026-10-10"
+closed_date: "2026-11-04"
+closed_reason: "FIXED 2026-11-04 (fix-cgp-2-20261104, hygiene; stale entry). `lib/placement.py:512` defines `REFUSED_ORIGIN_SCOPE_WOULD_EMPTY` and `:1750` applies it before any move; covered by `tests/test_serve_placement.py:1766` and `:1871`."
 ---
 
 ## Observed mechanism and reproduction
