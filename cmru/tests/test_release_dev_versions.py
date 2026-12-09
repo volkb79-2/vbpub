@@ -242,3 +242,57 @@ def test_root_internal_dev_build_record_is_reported_once(tmp_path):
 
     assert findings == [("root:oci.private", findings[0][1])]
     assert "does not prove a released artifact" in findings[0][1]
+
+
+def test_missing_project_config_has_no_dev_build_records(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    assert cli._release_dev_build_internal_targets(
+        repo / "cmru.orchestration.toml", repo, (), ["demo"],
+    ) == []
+
+
+@pytest.mark.parametrize("configs", [{}, ()], ids=["missing-entry", "non-mapping"])
+def test_project_config_fallback_finds_internal_dev_build_record(tmp_path, configs):
+    repo, config_path, _ = _project_config(tmp_path, internal=True)
+
+    findings = cli._release_dev_build_internal_targets(
+        config_path, repo, configs, ["demo"],
+    )
+
+    assert [name for name, _reason in findings] == ["demo:oci.private"]
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "[versions\n",
+        '[versions]\nunknown = 1\n',
+    ],
+    ids=["invalid-toml", "invalid-versions-section"],
+)
+def test_existing_unparseable_project_config_is_a_typed_refusal(tmp_path, contents):
+    repo = tmp_path / "repo"
+    project_root = repo / "demo"
+    project_root.mkdir(parents=True)
+    config_path = project_root / "cmru.toml"
+    config_path.write_text(contents, encoding="utf-8")
+
+    with pytest.raises(ReleasePlanRefused, match="cannot parse release version records"):
+        cli._release_dev_build_internal_targets(
+            config_path, repo, {}, ["demo"],
+        )
+
+
+def test_existing_non_utf8_project_config_is_a_typed_refusal(tmp_path):
+    repo = tmp_path / "repo"
+    project_root = repo / "demo"
+    project_root.mkdir(parents=True)
+    config_path = project_root / "cmru.toml"
+    config_path.write_bytes(b"\xff")
+
+    with pytest.raises(ReleasePlanRefused, match="cannot decode release version records"):
+        cli._release_dev_build_internal_targets(
+            config_path, repo, {}, ["demo"],
+        )

@@ -13,9 +13,9 @@ loadable pair in [CONSUMERS.md](CONSUMERS.md#1-the-two-files).
 Version selection is an explicit data refresh. Builds and releases consume committed native
 artifacts, so an upstream publication cannot silently change the dependency graph during a
 release. `cmru versions preview` performs a read-only registry query and explains candidates
-declined by the age cutoff; `cmru versions resolve`
-records the decision and writes the language-native outputs. There is no build, release, gate,
-or scheduled refresh hook.
+declined by the age cutoff; `cmru versions resolve` records the decision and writes the language-native
+outputs. Builds, gates, and scheduling do not refresh versions implicitly; a release can refresh
+them only with the explicit `--resolve-versions` option.
 
 The 14-day default is a policy window, not a claim that age alone proves safety. A `single`
 target chooses the newest eligible release from one source. An `aligned` target chooses the

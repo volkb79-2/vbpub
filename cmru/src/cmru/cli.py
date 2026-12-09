@@ -8120,20 +8120,38 @@ def _resolve_versions_for_release(
 
 
 def _release_dev_build_internal_targets(
-    config_path: Path, candidate_root: Path, configs, project_names: Sequence[str],
+    config_path: Path | None, candidate_root: Path, configs, project_names: Sequence[str],
 ) -> list[tuple[str, str]]:
     """Find selected internal targets whose committed records carry dev-build."""
     from cmru.version_config import deep_merge_versions, parse_versions_section
+    from cmru.version import ReleasePlanRefused
 
     def versions_at(path: Path) -> dict:
-        document = tomllib.loads(path.read_text(encoding="utf-8"))
-        return parse_versions_section(
-            document.get("versions"), f"{path} [versions]",
-        )
+        try:
+            contents = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}
+        except UnicodeDecodeError as exc:
+            raise ReleasePlanRefused(
+                f"cannot decode release version records in {path}: {exc}"
+            ) from exc
+        except OSError as exc:
+            raise ReleasePlanRefused(
+                f"cannot read release version records from {path}: {exc}"
+            ) from exc
+        try:
+            document = tomllib.loads(contents)
+            return parse_versions_section(
+                document.get("versions"), f"{path} [versions]",
+            )
+        except (tomllib.TOMLDecodeError, ValueError) as exc:
+            raise ReleasePlanRefused(
+                f"cannot parse release version records in {path}: {exc}"
+            ) from exc
 
     root_versions = (
         versions_at(config_path)
-        if config_path.name == ORCHESTRATION_CONFIG_FILENAME else {}
+        if config_path is not None and config_path.name == ORCHESTRATION_CONFIG_FILENAME else {}
     )
     root_targets = root_versions.get("targets", {})
     if not isinstance(root_targets, dict):
@@ -8162,7 +8180,8 @@ def _release_dev_build_internal_targets(
             records.append((f"root:{target_id}", reason))
 
     for name in project_names:
-        project_root = getattr(configs[name], "project_root", None)
+        project = configs.get(name) if isinstance(configs, Mapping) else None
+        project_root = getattr(project, "project_root", None)
         if project_root is None:
             project_config = candidate_root / name / PROJECT_CONFIG_FILENAME
         else:
@@ -8193,7 +8212,7 @@ def _release_dev_build_internal_targets(
 
 
 def _check_release_dev_versions(
-    config_path: Path, candidate_root: Path, configs, project_names: Sequence[str], vargs,
+    config_path: Path | None, candidate_root: Path, configs, project_names: Sequence[str], vargs,
 ) -> None:
     """Refuse internal dev-build pins unless this release explicitly accepts them."""
     from cmru.version import ReleasePlanRefused
@@ -8283,7 +8302,7 @@ def _release_child(
         log_error(str(exc))
         transaction.mark_plan_refused(repo_root, _transaction_workspace_from_env(repo_root))
         sys.exit(exit_codes.REFUSED)
-    if vargs.dry_run:
+    if vargs.dry_run and getattr(vargs, "resolve_versions", False):
         _resolve_versions_for_release(
             repo_root, Path(workspace.path), vargs, selected_names,
             expected_base=workspace.base,
@@ -8376,16 +8395,22 @@ def _release_child(
         transaction.mark_plan_refused(repo_root, _transaction_workspace_from_env(repo_root))
         sys.exit(exit_codes.REFUSED)
 
-    _resolve_versions_for_release(
-        repo_root, Path(workspace.path), vargs, release_names,
-        expected_base=workspace.base,
-    )
-    release_config = Path(vargs.config).expanduser()
-    if not release_config.is_absolute():
+    # A dry run that requested resolution has already performed its read-only
+    # refresh before external prepare and plan computation. Do not resolve it a
+    # second time here; real releases reach this call after recording the plan.
+    if not getattr(vargs, "_release_versions_resolved", False):
+        _resolve_versions_for_release(
+            repo_root, Path(workspace.path), vargs, release_names,
+            expected_base=workspace.base,
+        )
+    config_reference = getattr(vargs, "config", None)
+    release_config = Path(config_reference).expanduser() if config_reference else None
+    if release_config is not None and not release_config.is_absolute():
         release_config = Path(workspace.path) / release_config
     try:
         _check_release_dev_versions(
-            release_config.resolve(), Path(workspace.path), configs,
+            release_config.resolve() if release_config is not None else None,
+            Path(workspace.path), configs,
             release_names, vargs,
         )
     except ReleasePlanRefused as exc:

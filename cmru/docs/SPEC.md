@@ -2428,8 +2428,8 @@ generated result plus native outputs: Python constraints, npm direct versions/ov
 lockfile, Go `go.mod`/`go.sum`, OCI JSON, and any configured strict Jinja2 output. `cmru versions
 preview` performs a fresh read-only comparison and explains candidates declined by the age cutoff;
 it reports the candidates the resolver examined, not tags an early stop never read.
-None of these actions is coupled to build, release,
-gates, or scheduling.
+These actions are not run implicitly by build, release, gates, or scheduling. A release resolves
+versions only when `release --resolve-versions` is explicitly requested.
 
 `cmru versions resolve` and `cmru versions adopt` edit `cmru.toml` as text. They change only the
 values and tables they own inside the `[versions]` region (the `resolved` tables, and the target

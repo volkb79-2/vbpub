@@ -352,10 +352,9 @@ by default; set `.oci.selection = "rolling"` to age-check a literal rolling tag 
 `preview` detects a digest change even when the tag is unchanged. `adopt` derives package targets from
 project manifests using the configurable discovery scope: shipped dependencies by default,
 including explicitly selected Python extras, or all supported manifest groups when opted in.
-Newly adopted targets carry a `resolved_regime = "released"` marker until `resolve` selects their
-version; it does not claim that a version has already been selected. Resolved records identify
-their `resolved_regime` as `released` or `dev-build`, while legacy records without the field stay
-unclassified.
+Adoption writes target declarations only. `resolve` assigns `resolved_regime` when it records a
+selected version: `released` by default, or `dev-build` with `--dev-build`. Legacy records without
+the field stay unclassified.
 `resolve` is the explicit write step for resolved state and native lock or
 constraint outputs; `preview` queries registries and reports the current recorded and eligible
 versions without writing. A release timestamp exactly at the age cutoff is eligible; only later
