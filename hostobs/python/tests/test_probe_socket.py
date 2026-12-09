@@ -212,9 +212,21 @@ class RealProbeSocket(unittest.TestCase):
                 self.address, "observe", client="p09-real-socket", timeout_s=CHILD_WAIT_S
             )
             self.assertEqual(connection.level, "observe")
+            # The served list, in `crates/serve/src/verbs.rs`'s table order.
             self.assertEqual(
                 connection.verbs,
-                ["hello", "status", "current", "subscribe", "unsubscribe", "events", "spans"],
+                [
+                    "hello",
+                    "status",
+                    "current",
+                    "subscribe",
+                    "unsubscribe",
+                    "snapshot_at",
+                    "series_batch",
+                    "events",
+                    "spans",
+                    "procs",
+                ],
             )
             self.assertEqual(connection.limits["tick_ms"], 100)
             self.assertEqual(connection.limits["min_interval_ms"], 1_000)
