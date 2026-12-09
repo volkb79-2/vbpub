@@ -79,6 +79,7 @@ docs landed together.
 | NC-71 | `remote-gate.py` status/logs/collect/cancel read the host table only from the default hosts file, so a gate launched through `scripts/controller/remote-gate.sh` cannot be cancelled without `--hosts-file` | Should-fix | OPEN 2026-11-24 |
 | NC-72 | the cancel handler's cockpit-side lane stop is not bounded by the 120 s cancel window | Minor | OPEN 2026-12-09 |
 | NC-73 | `runner/README.md`'s store section does not document the cancel behaviour or the two new `STORE-*` lines | Minor | OPEN 2026-12-09 |
+| NC-74 | the `scripts/netcup` `suite` lane is red on `origin/main`: two `debian-install-v2` plan-layout tests disagree with the shipped `debian_install_v2` source | Should-fix | OPEN 2026-12-09 |
 
 ---
 
@@ -2058,14 +2059,14 @@ and cancels the run without naming the table again.
 
 **Status:** OPEN (filed 2026-12-09, plat-29); Minor. Source: the plat-29 implementer, reading `runner/remote-gate.py`'s own claim.
 
-`STORE_CANCEL_CAP_S` (`runner/remote-gate.py:STORE_CANCEL_CAP_S`) bounds the *wait* for the stopped lane and the store pack
-(`on_term`, `store_window_left`/`store_run`), but not `cancel_lane` itself: that is one local `docker exec ... sh -c 'kill -TERM <pid>'`
+`STORE_CANCEL_CAP_S` (`runner/remote-gate.py:94`) bounds the *wait* for the stopped lane and the store pack (`on_term`, `:698`, via
+`store_window_left`/`store_run` at `:494`/`:504`), but not `cancel_lane` itself (`:656`): that is one local `docker exec ... sh -c 'kill -TERM <pid>'`
 client call, run synchronously before the window is opened, so a wedged docker client (or a wedged cockpit) would hold the handler
 before the window starts. The job could then hang on a cancel, which the feature exists to prevent. The code comment says so
-(`remote-gate.py`, the `on_term` header block, "the cockpit-side `kill` itself is one local docker client call and is not bounded
-(NC-72)"). Fix: open the window before the stop and run the stop through a bounded call (`timeout` cannot run a shell function, so
-`cancel_lane` needs its own `store_run`-style body), then log one line when the window is what ended it. It cannot be proven at the
-fake seams: the hang needs a real docker client, so the acceptance is a live host probe (a stopped cockpit container).
+(`remote-gate.py:694-695`, "the cockpit-side `kill` itself is one local docker client call and is not bounded (NC-72)"). Fix: open
+the window before the stop and run the stop through a bounded call (`timeout` cannot run a shell function, so `cancel_lane` needs its
+own `store_run`-style body), then log one line when the window is what ended it. It cannot be proven at the fake seams: the hang
+needs a real docker client, so the acceptance is a live host probe (a stopped cockpit container).
 
 ## NC-73 — `runner/README.md`'s store section predates the cancel behaviour
 
@@ -2077,3 +2078,25 @@ fact that `cancel` packs the store while the checkout still exists, the two line
 `STORE-COLLECT-SKIPPED no-checkout`, and that `collect` exits 143 (verdict `CANCELLED`) for a cancelled run, never `STORE_RC` 77.
 `CONSUMERS.md` ("Cancelled run: the store survives") documents it; the runner guide, which a runner-host operator opens, does not.
 Fix: one paragraph plus the two lines in that section, linking `CONSUMERS.md`. Close when the guide names both lines and the 143/77 split.
+
+## NC-74 — the netcup `suite` lane is red on `origin/main` (two debian-install-v2 layout tests)
+
+**Status:** OPEN (filed 2026-12-09, plat-29); Should-fix. Source: the plat-29 implementer's gate runs; it blocked a PASS on the code head.
+
+Not caused by plat-29 and not fixable inside that package's allowed files (`tests/test_debian_install_layout_examples.py` and
+`tests/test_pre_reinstall_preflight.py` are outside it). Both the branch base (= `origin/main` tip, `f6c231b32541ffe499ae31a0da989a6ac041e03d`)
+and the plat-29 code head (`2a934109b045842c4ca0682ddac2cf74b58cc013`) fail exactly these two on v1001:
+
+- `tests/test_debian_install_layout_examples.py::test_r1002_and_v1001_install_examples_resolve_to_the_netcup_layout`
+  — `At index 1 diff: ('data', 4, 338044928, 702140416) != ('data', 4, 338044928, 685363200)`; `Right contains one more item: ('swap', 9, 1065351168, 8388608)`.
+- `tests/test_pre_reinstall_preflight.py::test_preflight_validates_config_bundle_offline_plan_and_sha256`
+  — `assert [3, 4, 5, 6, 7, 8] == [3, 4, 5, 6, 7, 8, 9]` (`Right contains one more item: 9`).
+
+Evidence: v1001 `rgw-suite-20261209T230405-v1001` (base, `2 failed, 1915 passed`, log
+`artifacts/release-program-20261027/logs/rgw-suite-20261209T230405-v1001.log`) and `rgw-suite-20261209T230047-v1001` (head,
+`2 failed, 1923 passed`). Both tests derive the plan from the worktree's OWN `debian-install-v2/`
+(`debian_install_v2.plan_preview.resolve_plan`), so the shipped expectations were left behind by a layout change in that sibling
+project: the plan table now has six rows (one fewer swap entry) and a `data` partition of 702140416 rather than 685363200 sectors.
+Fix: decide which side is right (the shipped example JSON or the plan resolver), then update the other and re-baseline both tests;
+`estate-lint`/`suite` for `debian-install-v2` is the natural lane for the resolver half. Close when the netcup `suite` lane passes on
+`origin/main`.
