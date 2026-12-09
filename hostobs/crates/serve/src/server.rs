@@ -5866,4 +5866,197 @@ mod tests {
         assert_series_release_count(&d, series_view, 1);
         assert_clean(&d, "fatal close");
     }
+
+    /// One refused snapshot answered by a poisoned fixed backend: exactly one error REP whose
+    /// payload says the refusal, and no BLOCK, so a caller can tell every branch apart.
+    fn refused_snapshot(backend: FixedBackend, args: &str) -> Vec<(u8, u32, Vec<u8>)> {
+        let mut d = Driver {
+            server: Server::new(query_limits(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        };
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "snapshot_at", args));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1, "a refused snapshot answers one REP, no BLOCK");
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert!(!check_rep(frame_payload(&raw[0].2), false).expect("REP").ok);
+        d.server.finish(id);
+        raw
+    }
+
+    /// Each snapshot refusal keeps its own wire code: an unconfigured explicit tier is
+    /// `not_found`, each source error keeps its mapping, metadata that disagrees with the
+    /// request or lies outside the row bound is refused before any value is read, too many
+    /// provenance cells are a `provenance` budget, a frame above the block bound is a `block`
+    /// budget, and a candidate that contradicts its metadata is internal.
+    #[test]
+    fn snapshot_refusals_are_distinct_wire_codes() {
+        let meta = snapshot_meta();
+        let request = snapshot_request();
+        let tier = || TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        };
+        let view = |meta: SnapshotMeta, id: u64| SnapshotView {
+            id: SnapshotViewId(id),
+            meta,
+        };
+
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(tier());
+        let raw = refused_snapshot(backend, &snapshot_args(false).replace("\"hot\"", "\"cold\""));
+        assert!(is_error(&raw[0].2, Code::NotFound));
+
+        for (error, code) in [
+            (QuerySourceError::DataGap, Code::DataGap),
+            (QuerySourceError::BucketOutOfRange, Code::BadRequest),
+            (QuerySourceError::Budget(Pool::Rows), Code::Budget),
+            (QuerySourceError::ViewInvalid, Code::Internal),
+        ] {
+            let mut backend = FixedBackend::new();
+            backend.status.tiers.push(tier());
+            backend.snapshot_open.insert(request.clone(), Err(error));
+            let raw = refused_snapshot(backend, &snapshot_args(false));
+            assert!(is_error(&raw[0].2, code), "{error:?}");
+        }
+
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(tier());
+        let mut wrong_step = meta.clone();
+        wrong_step.step_ms = 500;
+        backend
+            .snapshot_open
+            .insert(request.clone(), Ok(view(wrong_step, 41)));
+        let raw = refused_snapshot(backend, &snapshot_args(false));
+        assert!(is_error(&raw[0].2, Code::Internal));
+
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(tier());
+        let mut wide = meta.clone();
+        wide.subjects = (0..1_025u64)
+            .map(|offset| SnapshotSubjectMeta {
+                inc: 7 + offset,
+                label_len: 2,
+            })
+            .collect();
+        backend
+            .snapshot_open
+            .insert(request.clone(), Ok(view(wide, 42)));
+        let raw = refused_snapshot(backend, &snapshot_args(false));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"rows\""));
+
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(tier());
+        let mut many = meta.clone();
+        many.subjects = (0..65u64)
+            .map(|offset| SnapshotSubjectMeta {
+                inc: 7 + offset,
+                label_len: 2,
+            })
+            .collect();
+        backend
+            .snapshot_open
+            .insert(request.clone(), Ok(view(many, 43)));
+        let raw = refused_snapshot(backend, &snapshot_args(true));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"provenance\""));
+
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(tier());
+        let mut long_label = meta.clone();
+        long_label.subjects[0].label_len = 256;
+        backend
+            .snapshot_open
+            .insert(request.clone(), Ok(view(long_label, 44)));
+        let raw = refused_snapshot(backend, &snapshot_args(false));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"block\""));
+
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(tier());
+        backend
+            .snapshot_open
+            .insert(request.clone(), Ok(view(meta.clone(), 45)));
+        backend
+            .snapshot_read
+            .insert(SnapshotViewId(45), Err(QuerySourceError::Budget(Pool::Rows)));
+        let raw = refused_snapshot(backend, &snapshot_args(false));
+        assert!(is_error(&raw[0].2, Code::Budget));
+        assert!(text(&raw[0].2).contains("\"pool\":\"rows\""));
+
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(tier());
+        backend
+            .snapshot_open
+            .insert(request, Ok(view(meta.clone(), 46)));
+        let mut bad = snapshot_candidate(&meta);
+        bad.tick.header.real_ns = 0;
+        backend
+            .snapshot_read
+            .insert(SnapshotViewId(46), Ok(bad));
+        let raw = refused_snapshot(backend, &snapshot_args(false));
+        assert!(is_error(&raw[0].2, Code::Internal));
+    }
+
+    /// The `procs` source outcomes are distinct wire codes, and every one answers a single
+    /// error REP and no BLOCK: a missing row mid-scan and a lost view are both internal, while
+    /// the open seam keeps its own `procs` budget and `not_found`.
+    #[test]
+    fn procs_source_refusals_are_distinct_and_send_no_block() {
+        let source_request = ProcsRequest {
+            subject_inc: 1,
+            descendants: true,
+            fields: vec![ProcField::Cmdline],
+        };
+        let view = ProcScanView {
+            id: ProcProjectionId(41),
+            scan_id: ProcScanId(3),
+            published_mono_ns: 0,
+            row_count: 3,
+            scanned: 3,
+            total: 3,
+            complete: true,
+        };
+        let expect = |backend: FixedBackend, code: Code| {
+            let raw = procs_reply_once(backend, &proc_args(None));
+            assert_eq!(raw.len(), 1, "a refused page sends one REP, no BLOCK");
+            assert!(is_error(&raw[0].2, code));
+            raw
+        };
+
+        let mut backend = FixedBackend::new();
+        backend.procs_open.insert(source_request.clone(), Ok(view.clone()));
+        backend.procs_read.insert((view.id, 0), Ok(Some(proc_row(10, 10, 1)));
+        backend.procs_read.insert((view.id, 1), Ok(None));
+        expect(backend, Code::Internal);
+
+        let mut backend = FixedBackend::new();
+        backend.procs_open.insert(source_request.clone(), Ok(view.clone()));
+        backend
+            .procs_read
+            .insert((view.id, 0), Err(QuerySourceError::ViewInvalid));
+        expect(backend, Code::Internal);
+
+        let mut backend = FixedBackend::new();
+        backend
+            .procs_open
+            .insert(source_request.clone(), Err(QuerySourceError::Budget(Pool::Procs)));
+        let raw = expect(backend, Code::Budget);
+        assert!(text(&raw[0].2).contains("\"pool\":\"procs\""));
+
+        let mut backend = FixedBackend::new();
+        backend
+            .procs_open
+            .insert(source_request, Err(QuerySourceError::NotFound));
+        expect(backend, Code::NotFound);
+    }
 }
