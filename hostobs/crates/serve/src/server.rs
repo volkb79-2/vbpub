@@ -4533,6 +4533,13 @@ mod tests {
         );
         d.pump(id, usize::MAX);
         let raw = raw_frames(&d.take_out(id));
+        assert!(
+            raw.len() >= 3,
+            "replay frames: {:?}",
+            raw.iter()
+                .map(|frame| (frame.0, text(frame_payload(&frame.2))))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(raw[0].0, FrameType::Rep.code());
         assert_eq!(raw.last().map(|frame| frame.0), Some(FrameType::End.code()));
         assert_end_ok(
@@ -5699,9 +5706,8 @@ mod tests {
         backend
             .snapshot_open
             .insert(source_request, Ok(view.clone()));
-        backend
-            .snapshot_read
-            .insert(view.id, Ok(snapshot_candidate(&meta)));
+        // Deliberately no `snapshot_read` answer: a read would be refused with its own code, so
+        // the pool refusal below proves the refusal is judged before any value is read.
         let mut d = Driver {
             server: Server::new(query_limits(), backend),
             now: 0,
@@ -5715,14 +5721,23 @@ mod tests {
         let snapshot = d.open(Level::Observe, 1);
         d.ready(snapshot);
         let snapshot_frame = crate::query::snapshot_frame_len(&meta).expect("snapshot frame");
-        let filler = fill_query_short_of_frame(&mut d, snapshot, snapshot_frame);
+        // Four blockers fill the shared Query pool exactly; the connection's own pool stays
+        // empty, so `classify`'s connection-pool step passes and `serve_snapshot` judges the
+        // shared pool after `snapshot_open`.
+        let pool = usize::try_from(d.server.limits().probe.query_queue_bytes).expect("query pool");
+        let mut blockers = Vec::new();
+        for uid in [2, 3, 4, 5] {
+            let blocker = d.open(Level::Observe, uid);
+            fill_query(&mut d, blocker, pool);
+            blockers.push(blocker);
+        }
+        assert!(!d.server.hub().query_room(snapshot, snapshot_frame));
         d.send(snapshot, &request(2, "snapshot_at", &snapshot_args(false)));
         d.pump(snapshot, usize::MAX);
-        // The synthetic filler is written ahead of the reply and carries no frame header.
-        let out = d.take_out(snapshot);
-        let raw = raw_frames(&out[filler..]);
+        let raw = raw_frames(&d.take_out(snapshot));
         assert_eq!(raw.len(), 1);
-        assert!(text(&raw[0].2).contains("\"code\":\"too-many-requests\""));
+        assert!(text(&raw[0].2).contains("\"code\":\"budget\""));
+        assert!(text(&raw[0].2).contains("\"pool\":\"query\""));
         assert_eq!(d.server.view_references(snapshot_view), 0);
         assert_eq!(
             d.server
@@ -5734,6 +5749,9 @@ mod tests {
                 .count(),
             1
         );
+        for blocker in blockers {
+            d.server.finish(blocker);
+        }
 
         let series = d.open(Level::Observe, 1);
         d.ready(series);
