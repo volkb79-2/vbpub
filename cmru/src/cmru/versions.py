@@ -1682,9 +1682,9 @@ def _native_output_files(
     previous_oci_targets: dict[str, object] = {}
     dated_oci_targets: dict[str, object] = {}
     oci_paths: tuple[Path, Path] | None = None
-    if oci_items or outputs and target_ids is not None:
+    if oci_items or target_ids is None or outputs and target_ids is not None:
         stable_oci_path = _safe_relative_path(project_root, "versions/oci-images.json", label="generated OCI path")
-    if oci_items:
+    if oci_items or target_ids is None:
         assert stable_oci_path is not None
         oci_paths = (
             _safe_relative_path(project_root, f"versions/oci-images-{date_string}.json", label="generated OCI path"),
@@ -1711,7 +1711,8 @@ def _native_output_files(
     if not previous_oci_targets:
         previous_oci_targets = dated_oci_targets
 
-    if oci_items:
+    if oci_items or target_ids is None:
+        assert oci_paths is not None
         merged_oci_items = {**previous_oci_targets, **oci_items} if target_ids is not None else oci_items
         payload = {
             "schema_version": 1,
@@ -1720,7 +1721,7 @@ def _native_output_files(
             "targets": merged_oci_items,
         }
         content = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-        files.extend((path, content) for path in oci_paths)
+        files.extend((path, content) for path in oci_paths if oci_items or path.exists())
 
     template_targets: dict[str, dict[str, object]] = {}
     owners = target_owners or {}
