@@ -5292,7 +5292,7 @@ mod tests {
         let replay_one = raw_frames(&d.take_out(id));
         let replay_one_value = procs_reply(&replay_one);
         let replay_one_body = frame_payload(&replay_one[0].2).to_vec();
-        assert_eq!(replay_one_value["result"]["procs"][0]["pid"], 20);
+        assert_eq!(replay_one_value["result"]["procs"][0]["pid"].as_u64(), Some(20));
         assert_eq!(replay_one_value["result"]["procs"][0]["comm"], Value::Null);
 
         d.send(
@@ -5321,7 +5321,7 @@ mod tests {
         d.pump(id, usize::MAX);
         let replay_two = procs_reply(&raw_frames(&d.take_out(id)));
         assert_eq!(replay_two["result"]["procs"].as_array().unwrap().len(), 2);
-        assert_eq!(replay_two["result"]["procs"][0]["pid"], 20);
+        assert_eq!(replay_two["result"]["procs"][0]["pid"].as_u64(), Some(20));
         assert_eq!(replay_two["result"]["next"], Value::Null);
 
         d.send(
@@ -5334,8 +5334,8 @@ mod tests {
         );
         d.pump(id, usize::MAX);
         let b_replay = procs_reply(&raw_frames(&d.take_out(id)));
-        assert_eq!(b_replay["result"]["procs"][0]["pid"], 22);
-        assert_eq!(b_replay["result"]["procs"][0]["state"], "Z");
+        assert_eq!(b_replay["result"]["procs"][0]["pid"].as_u64(), Some(22));
+        assert_eq!(b_replay["result"]["procs"][0]["state"].as_str(), Some("Z"));
         assert_eq!(b_replay["result"]["next"], Value::Null);
 
         d.send(
