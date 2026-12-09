@@ -871,7 +871,7 @@ impl<B: Backend + QueryBackend> Server<B> {
             conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
             return;
         };
-        let binding = self.cursor_binding(conn, "series_batch", arguments.clone());
+        let binding = self.cursor_binding(conn, "series_batch", arguments);
         let (view, start, owns_active_ref) = if let Some(token) = args.cursor.as_deref() {
             match self.cursors.lookup(token, &binding, now_ns) {
                 Ok(CursorTarget::Series { view, position }) => (view, position, false),
@@ -1004,9 +1004,7 @@ impl<B: Backend + QueryBackend> Server<B> {
         page.blocks.truncate(take);
         let (next_token, next_token_owned) = if let Some(position) = continuation {
             match self.cursors.reserve(
-                // ORACLE BREAK (red-first evidence, reverted later): the reservation is
-                // bound to a verb other than the one its continuation is looked up under.
-                &self.cursor_binding(conn, "snapshot_at", arguments),
+                &binding,
                 CursorTarget::Series {
                     view: view.clone(),
                     position,
