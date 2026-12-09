@@ -533,11 +533,65 @@ TNT-60 and TNT-61 (`truenas/tnt/BACKLOG.md`).
 
 **Observed.** On a debian-install-v2 host (r1002) the unit text `DOCKER_CLEANUP_SERVICE` (defined in `debian_install_v2/templates.py`, written by `installer.py`, which enables only its timer) fails every run since 2026-11-16 with `status=2/INVALIDARGUMENT`. Its first two `ExecStart=` lines (`docker container prune`, `docker image prune`) succeed (the journal shows `Total reclaimed space: 457.2MB`); the third, `/usr/bin/docker builder prune -af --filter until=240h`, goes through the mdt docker-buildx shim, which refuses with `MDT_BUILDKIT_SOCKET is unset; install or repair the mdt-host-setup endpoint record before building`. Result: the unit is `failed` after every timer run and build cache is never pruned.
 
+**Related.** DIV2-BL-27 (same unit; which images must survive a prune, and who owns that knowledge).
+
 **Do.** Decide the owner of build-cache pruning on a host that has the mdt shim: either (a) the unit supplies the endpoint the shim needs (`MDT_BUILDKIT_SOCKET` together with `BUILDKIT_HOST=unix://$MDT_BUILDKIT_SOCKET`, e.g. from the `/etc/host-endpoints.d/mdt-host-setup.env` record that mdt-host-setup publishes) and names the governed builder (`--builder NAME`) so the prune reaches the governed cache; `MDT_BUILDX_PASSTHROUGH=1` would prune only the default builder's cache and is not the same thing, or (b) the third `ExecStart=` is dropped or prefixed with `-` so a missing builder endpoint is a recorded skip rather than a failed unit, with the skip visible in the install result. Whichever is chosen, a host without buildx or without the endpoint record must not show a failed unit after a normal install.
 
 **Acceptance idea.** A fake-root install test renders the service text and asserts the chosen behaviour for both a host with and a host without the shim endpoint; removing the guard (or the `-` prefix) makes it fail.
 
 **Close when.** A fresh install shows `systemctl is-failed vbpub-docker-cleanup.service` false after one timer run on a host with the mdt shim, and the unit text and its test are in the repo.
+
+## OPEN (DIV2-BL-27, 2026-12-09): the cleanup unit prunes the tester images the gate estate depends on
+
+**Source.** TB-19 in `tester-base/KNOWN_ISSUES_TODO_BACKLOG.md` (cause found 2026-12-09), found through the hostobs
+P5b-3 wave: `tester-unified-rust:rs-20261124b` had vanished from `v1001` and `r1002`, every hostobs lane died in
+seconds with `Unable to find image 'tester-unified-rust:rs-20261124b'` plus `pull access denied` and
+`docker run failed (exit 125)`, and the failure read as a lane defect rather than a missing input. TB-19 records the
+mechanism: both hosts run this unit's `docker image prune -af --filter until=240h` weekly (next run
+2026-12-14 00:04 CET) and the image was exactly 240 h old at the 2026-12-07 run.
+
+**The ownership split, which is why this is not a one-file fix.** The prune *policy* is owned here
+(`debian_install_v2/templates.py`, `DOCKER_CLEANUP_SERVICE`, written by `installer.py`); the knowledge of *what must
+survive* is not owned here at all — it is the rest of the estate's declarations, today `run-gate.root.toml`
+(`[environments.*] image = ...`) plus the cmru-released families (`tester-base/cmru.toml` + `VERSION`, and the
+`:prev-<date>` rollback alias `promote-image.sh` keeps). A keep-list hand-copied into the unit would be a shadowing
+default and would go stale silently (AGENTS.md, "Defaults and fallbacks are hazards").
+
+**Concept (do not shrink this to a label filter).** Exempt image *instances*, never an image *family*:
+
+1. **Derive the keep-set on every run; never type it.** Resolve the declared images from the estate's own files
+   (the `run-gate.root.toml` environment images, the released family version, and the one rollback alias per family)
+   to immutable ids with `docker image inspect --format '{{.Id}}'`, and refuse loudly when a declared image cannot
+   be resolved — an unresolvable declaration is a fact to report, not a keep-set to guess.
+2. **Prune by exact-id exclusion.** Enumerate candidates with
+   `docker image ls -q --filter until=<hours>h --filter dangling=false`, subtract the resolved ids and remove the
+   rest by id. Superseded generations then still go at the age bound. A `--filter label!=org.vbpub.tester` exemption
+   would instead make every generation immortal and delete the disk lever this unit exists for.
+3. **The pin must be a mutable alias, not a baked label.** Image labels are immutable, so a "keep" label written at
+   build time stays on the old generation the moment a new one is promoted. The pin has to move at promote time
+   (a `<family>:keep` alias beside the existing `:prev-<date>`), and the prune resolves it fresh each run.
+4. **Treat the exemption as interim and schedule its deletion.** The durable answer is a published family
+   (`ghcr.io/volkb79-2/tester-unified-rust:<VERSION>` — the cmru project `tester-base` already has and
+   `tester-unified-rust` does not): with a registry the host copy is disposable, the age policy stays exactly as
+   written today, and a missing image is re-pulled by digest. TB-19's contradiction ("cannot be both protected and
+   prunable") then dissolves: the image is neither, it is *fetchable*.
+5. **Independent of all of the above, add the preflight.** When a declared image is absent, the gate spawner must
+   fail naming the condition ("tester image <tag> missing; pull or rebuild"), not surface
+   `docker run failed (exit 125)`. That exit code is what let this look like a product defect for half a day.
+
+**Do.** Record the decision on ownership: either the unit grows a derived keep-set whose only inputs are the estate
+files (with a loud refusal when one cannot be resolved), or the families are published and the unit's age policy
+stays untouched while the pull happens on demand. Either way add the preflight in the gate spawners (run-gate and
+the `cmru tester-gate` path).
+
+**Acceptance idea.** A fake-root install test renders the service text and asserts the exclusion mechanism (a declared
+image id is in the rendered keep-set, an undeclared id is not); a preflight test proves the refusal names the missing
+image tag and its remedy instead of the docker exit code; and a host run shows a generation older than the age bound
+removed while the declared one survives.
+
+**Close when.** A timer run on a fresh install leaves the declared image in place and removes a superseded generation
+past the age bound, the preflight names a missing image by tag, and the unit's own docs record who owns the keep-set
+input.
 
 ## OPEN (DIV2-BL-15, 2026-11-24): the `MemoryMin` readback must accept a host-setup raise
 
