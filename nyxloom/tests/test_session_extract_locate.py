@@ -680,6 +680,33 @@ def test_codex_match_scan_skips_a_child_that_disappears_during_descent(
     assert locate._codex_matches(_UUID) == []
 
 
+def test_codex_match_scan_skips_entries_and_files_that_disappear(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "sessions"
+    root.mkdir()
+    vanished_entry = root / f"rollout-a-{_UUID}.jsonl"
+    vanished_entry.write_text("{}\n", encoding="utf-8")
+    vanished_file = root / f"rollout-b-{_UUID}.jsonl"
+    vanished_file.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(locate, "_codex_sessions_roots", lambda: [root])
+
+    original_stat = Path.stat
+    stat_calls = {vanished_entry: 0, vanished_file: 0}
+
+    def disappear_during_scan(path, *args, **kwargs):
+        if path in stat_calls:
+            stat_calls[path] += 1
+            if path == vanished_entry and stat_calls[path] == 1:
+                raise FileNotFoundError("entry vanished before inspection")
+            if path == vanished_file and stat_calls[path] == 2:
+                raise FileNotFoundError("file vanished before identity")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(locate.Path, "stat", disappear_during_scan)
+    assert locate._codex_matches(_UUID) == []
+
+
 def test_wanted_session_that_vanishes_before_resolution_is_not_found(
     home, monkeypatch,
 ):
@@ -1113,3 +1140,27 @@ def test_a_pi_store_symlink_cycle_neither_recurses_forever_nor_double_reports(ho
     # so it is reported once and the walk terminates.
     assert len(matches) == 1
     assert matches[0].stat().st_ino == real.stat().st_ino
+
+
+def test_reasonix_session_scan_skips_a_session_that_disappears(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "projects"
+    session = root / "project" / "sessions" / "wanted.jsonl"
+    session.parent.mkdir(parents=True)
+    session.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(locate, "_reasonix_projects_root", lambda: root)
+
+    original_stat = Path.stat
+    session_calls = 0
+
+    def disappear_before_inspection(path, *args, **kwargs):
+        nonlocal session_calls
+        if path == session:
+            session_calls += 1
+            if session_calls == 1:
+                raise FileNotFoundError("session vanished before inspection")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(locate.Path, "stat", disappear_before_inspection)
+    assert locate._reasonix_matches("wanted") == []
