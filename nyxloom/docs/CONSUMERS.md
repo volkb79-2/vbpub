@@ -531,8 +531,10 @@ nyxloom-harness search debian iso cloud qcow --fast --client codex --source-root
 
 `--sort-by best` is the default and uses length-normalized BM25 over distinct
 matching transcript records; matched-word count and activity break ties.
-Each query term contributes at most 2,000 matching records per session to
-bound scan work. `date` puts the newest recorded activity first.
+Each query term contributes at most 2,000 distinct matching records per
+session to its score. This caps ranking contribution; selected stores are
+still scanned. OpenCode counts one message and its parts as one record.
+`date` puts the newest recorded activity first.
 Repeat `--client` to select a list of harnesses. Repeat `--source-root` to
 limit the scan to listed locations; each selected client looks for its own
 format in each root. Claude Code and Codex use directory roots. OpenCode
@@ -541,19 +543,26 @@ an incompatible path type are ignored when `--client` is omitted; if clients
 are explicitly selected, provide a compatible root for each one. Without
 `--source-root`, configured/default harness stores are used. `--word-match all`
 requires every query word, and `--term-match prefix` lets `qcow` match `qcow2`;
-defaults are `any` and `exact`. Nyxloom reads current-session IDs from
+defaults are `any` and `exact`. Nyxloom recognizes current-session IDs from
 `CLAUDE_CODE_SESSION_ID`, `CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`,
-`CODEX_THREAD_ID`, and `OPENCODE_SESSION_ID`; the repository's controller
-integration confirms `CLAUDE_CODE_SESSION_ID`, while callers must export the
-other names themselves. Without an ID, a five-minute modification-time
+`CODEX_THREAD_ID`, and `OPENCODE_SESSION_ID`; only
+`CLAUDE_CODE_SESSION_ID` is confirmed by the repository's controller
+integration. The other names still need validation (Claude/Codex: NL-88;
+OpenCode: NL-86). Without an ID, a five-minute modification-time
 fallback checks Claude Code and Codex JSONL transcripts. It excludes a
 transcript only when exactly one recent transcript contains this search
-invocation; if several qualify, it excludes none and reports the ambiguity.
-OpenCode rows have no per-session file mtime; without an ID, search may still
-return other matching records from that session. Recognized search-call/result
-pairs are filtered separately. Use `--include-current` to disable
-current-session exclusion. Search exits 1 if no stores are searchable and 3 if it can search
-only some selected stores. Search words are case-insensitive and
+invocation; if several qualify, it excludes none and reports the ambiguity. A
+single historical invocation in the window can still be mistaken for the
+current session, so an exported ID is the reliable choice. OpenCode rows have
+no per-session file mtime; without an ID, search may still return other
+matching records from that session. Recognized search-call/result pairs are
+filtered in every session when their records match Nyxloom's search signature,
+including historical invocations. `--include-current` disables session
+exclusion but keeps the call/result-pair filter. Only
+`CLAUDE_CODE_SESSION_ID` is confirmed by the controller integration; secondary
+Claude/Codex names and the OpenCode name still need validation (NL-88 and
+NL-86). Search exits 1 if no stores are searchable and 3 if it can search only
+some selected stores. Search words are case-insensitive and
 punctuation-delimited, so a hyphenated term contributes each component word.
 Search reports progress on stderr and creates no index; when ripgrep is
 installed, it uses ripgrep to stream candidate records, and otherwise uses a

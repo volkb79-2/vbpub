@@ -117,6 +117,9 @@ def test_pi_prime_state_skips_bad_lines_and_stops_before_partial_record(tmp_path
         "type": "toolCall", "id": "primed-call", "name": "bash",
         "arguments": {"command": "echo primed"},
     }])) + "\n"
+    unknown_role = json.dumps({
+        "type": "message", "message": {"role": "synthetic_unknown", "content": []},
+    }) + "\n"
     malformed = "{not-json\n"
     non_object = "[]\n"
     later = json.dumps(_message("assistant", [{
@@ -124,17 +127,19 @@ def test_pi_prime_state_skips_bad_lines_and_stops_before_partial_record(tmp_path
         "arguments": {"command": "echo later"},
     }])) + "\n"
     path = tmp_path / "stream.jsonl"
-    path.write_text(first + malformed + non_object + later, encoding="utf-8")
+    path.write_text(first + unknown_role + malformed + non_object + later, encoding="utf-8")
     state = pi.PiStreamState()
 
     pi.prime_stream_state(
         path, state,
-        len(first.encode()) + len(malformed.encode()) + len(non_object.encode()),
+        len(first.encode()) + len(unknown_role.encode())
+        + len(malformed.encode()) + len(non_object.encode()),
         ExtractConfig(),
     )
 
     assert "primed-call" in state.calls
     assert "not-primed" not in state.calls
+    assert state.report.unknown_roles == {}
 
 
 def test_pi_lossless_dump_keeps_source_prose_and_summaries_with_line_bounds(tmp_path):
@@ -308,6 +313,21 @@ def test_pi_sessions_skip_dangling_aliases_and_refuse_incomplete_directory_scans
         assert "could not scan" in str(exc)
     else:
         raise AssertionError("an incomplete Pi directory scan must be reported")
+
+
+def test_pi_directory_with_jsonl_candidates_does_not_fall_back_to_project_roots(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "jsonl-store"
+    _write(root / "other-app.jsonl", {"type": "other"})
+    _write(root / "another-app.jsonl", {"type": "not-pi"})
+    monkeypatch.setattr(
+        sessions, "list_pi_sessions_from_roots",
+        lambda *_args, **_kwargs: pytest.fail("must not treat this store as a project cwd"),
+    )
+
+    with pytest.raises(ValueError, match="no valid Pi session files found under"):
+        sessions.list_agents(root, fmt="pi")
 
 
 def test_pi_session_listing_handles_non_directories_recursion_aliases_and_project_filter(
@@ -522,7 +542,7 @@ def test_pi_directory_walk_skips_a_disappeared_pending_directory(tmp_path, monke
     )
     monkeypatch.setattr(
         locate, "_scan_directory",
-        lambda path: [disappearing] if path == root else [],
+        lambda path, **_kwargs: [disappearing] if path == root else [],
     )
     original_stat = Path.stat
     stat_calls = 0
@@ -538,6 +558,27 @@ def test_pi_directory_walk_skips_a_disappeared_pending_directory(tmp_path, monke
 
     assert sessions._list_pi_directory(root, recurse=True) == []
     assert stat_calls == 1
+
+
+def test_pi_directory_walk_skips_child_that_disappears_during_scan(tmp_path, monkeypatch):
+    root = tmp_path / "sessions"
+    survivor = _write(root / "survivor.jsonl", _header())
+    disappearing = root / "vanished-during-scan"
+    _write(disappearing / "session.jsonl", _header())
+    from nyxloom.session_extract import locate
+
+    original_iterdir = Path.iterdir
+
+    def disappear_during_scan(path):
+        if path == disappearing:
+            raise FileNotFoundError("fixture directory disappeared during scan")
+        return original_iterdir(path)
+
+    monkeypatch.setattr(locate.Path, "iterdir", disappear_during_scan)
+
+    nodes = sessions._list_pi_directory(root, recurse=True)
+
+    assert [node.path for node in nodes] == [str(survivor)]
 
 
 def test_pi_session_listing_skips_non_pi_files_and_reports_incomplete_entry_reads(

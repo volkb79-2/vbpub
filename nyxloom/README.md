@@ -160,18 +160,26 @@ query words, reports progress, and prints session IDs plus matching metadata,
 never transcript text. It uses ripgrep when available and keeps no index.
 Clients and source roots can be limited; any/all query words and exact/prefix
 matching are selectable. Best order scores distinct matching records with
-length-normalized BM25; the 2,000-record per-term ceiling bounds scan work.
+length-normalized BM25; each term contributes at most 2,000 distinct matching
+records per session. This caps its ranking contribution; selected stores are
+still scanned.
 Nyxloom reads current-session IDs from `CLAUDE_CODE_SESSION_ID`,
 `CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID`, and
-`OPENCODE_SESSION_ID`; the repository's controller integration confirms the
-first name, while callers must export the others themselves. Without an ID, a
+`OPENCODE_SESSION_ID`; only `CLAUDE_CODE_SESSION_ID` is confirmed by the
+repository's controller integration. The other names still need validation
+against their harnesses (Claude/Codex: NL-88; OpenCode: NL-86); callers must
+export any recognized name themselves. Without an ID, a
 five-minute modification-time fallback checks Claude Code and Codex JSONL
 transcripts. It excludes a transcript only when exactly one recent transcript
 contains this search invocation; if several qualify, it excludes none and
-reports the ambiguity. OpenCode rows have no per-session file mtime, so
-without an ID search may return other matching records from that session.
-Recognized search-call/result pairs are filtered separately. Pass
-`--include-current` to disable current-session exclusion.
+reports the ambiguity. A single historical invocation in the time window can
+still be mistaken for the current session, so an exported ID is the reliable
+choice. OpenCode rows have no per-session file mtime, so without an ID search
+may return other matching records from that session. Recognized search
+call/result pairs are filtered in every session when their records match the
+Nyxloom search signature, including historical invocations. Pass
+`--include-current` to disable session exclusion; the search call/result pair
+filter still applies.
 For a quicker approximate search of Codex or Claude JSONL stores, `--fast`
 decodes and tokenizes candidate serialized record lines emitted by ripgrep. It
 JSON-parses candidates only to filter the search call/result pair, and makes a

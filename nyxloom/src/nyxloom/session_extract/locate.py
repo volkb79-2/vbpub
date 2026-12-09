@@ -329,13 +329,6 @@ def _scan_directory(path: Path, *, missing_ok: bool = False) -> list[Path]:
         raise _scan_indeterminate(path, "scan", exc) from exc
 
 
-def _entry_mode(path: Path) -> int:
-    try:
-        return path.stat().st_mode
-    except OSError as exc:
-        raise _scan_indeterminate(path, "inspect", exc) from exc
-
-
 def _entry_mode_if_present(path: Path) -> int | None:
     """Inspect a listed candidate, skipping entries that vanished or dangle.
 

@@ -522,11 +522,6 @@ def test_scan_directory_treats_a_disappearing_directory_as_configured(tmp_path, 
         locate._scan_directory(disappearing)
 
 
-def test_entry_mode_reports_metadata_failure(tmp_path):
-    with pytest.raises(LocateError, match="could not inspect"):
-        locate._entry_mode(tmp_path / "missing")
-
-
 def test_optional_entry_mode_skips_missing_targets_but_reports_permission_errors(
     tmp_path, monkeypatch,
 ):

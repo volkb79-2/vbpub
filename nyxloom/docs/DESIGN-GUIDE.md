@@ -746,9 +746,11 @@ selected tree remain a possible separate cleanup if that layout appears.
 
 The default `best` order scores distinct matching records with length-normalized
 BM25, then uses matched-word count and activity as tie-breakers. Each query
-term contributes at most 2,000 matching records per session; the ceiling bounds
-scan work. Repeating a word many times in one record does not increase its
-record count. `date` puts newer recorded activity first.
+term contributes at most 2,000 matching records per session. This caps its
+ranking contribution; selected stores are still scanned. Repeating a word many
+times in one record does not increase its record count. OpenCode counts one
+message and its parts as one record, matching the JSONL line unit used by
+Claude Code and Codex. `date` puts newer recorded activity first.
 Results include the exact source path so a same-ID collision across local
 clients remains distinguishable. The
 [consumer recipe](CONSUMERS.md#search-local-session-history) shows the
@@ -757,10 +759,15 @@ copyable command and output fields.
 The invoking session is removed when a selected client provides its ID through
 a recognized environment variable. Without an ID, the five-minute
 modification-time fallback applies to Claude Code and Codex JSONL transcripts.
+It excludes a transcript only when exactly one recent transcript contains the
+search invocation; if several qualify, it excludes none and reports the
+ambiguity. A single historical invocation in the window can still be mistaken
+for the current session, so an exported ID is the reliable choice (D-024).
 OpenCode rows have no per-session file mtime; without an ID, search may still
 return other matching records from that session. Recognized search-call/result
-pairs are filtered separately, though the OpenCode record shape has fixture
-coverage only (NL-86). The JSONL fallback can hide a neighboring session if
-multiple recent transcripts contain the command; `--include-current` disables
-session exclusion. The summary line states that subagent family roll-up is not
-implemented (NL-48).
+pairs are filtered in every session when their records match Nyxloom's search
+signature, including historical invocations. The OpenCode ID and record shape
+have fixture coverage only (NL-86); the secondary Claude and Codex ID variable
+names also need validation (NL-88). `--include-current` disables session
+exclusion but keeps the call/result-pair filter. Subagent family roll-up
+remains tracked by NL-48 and is not included in the summary line.
