@@ -1,6 +1,12 @@
 .vscode/**
+.gitignore
+.vscodeignore
 src/**
 test/**
+docs/**
+scripts/**
+cmru.toml
+run-gate.toml
 tsconfig.json
 package-lock.json
 node_modules/**

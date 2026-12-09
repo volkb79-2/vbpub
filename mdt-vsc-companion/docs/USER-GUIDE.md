@@ -12,30 +12,37 @@ may restore its own terminals, so automatic extension restore could create
 duplicate tmux clients. Start a restore when you want it from the Command
 Palette (`Ctrl+Shift+P` / `F1`).
 
-## Install a local VSIX trial
+## Install a VSIX from GitHub Releases
 
-The extension is currently supplied as a local `.vsix`; it is not in the
-Marketplace.
+After the first CMRU release, the extension will be available as a `.vsix`
+asset in the [vbpub GitHub Releases](https://github.com/volkb79-2/vbpub/releases).
+It is not listed in the Visual Studio Marketplace, so VS Code will not install
+or update it automatically. No GitHub Release has been published yet.
 
-1. Connect the VS Code window to the running `mdt-cockpit` devcontainer.
-2. Obtain a decoded `mdt-cockpit-companion-0.1.0.vsix` from the developer. The
-   tester lane exports a base64 artifact that must be decoded first; the
-   [developer guide](DEVELOPER-GUIDE.md#compile-test-and-package) describes it.
-3. In that connected window, run **Extensions: Install from VSIX…** and select
-   the file. Install it into the remote devcontainer window, not only into the
-   local VS Code extension host.
-4. Reload the window if VS Code asks.
-5. Run **Developer: Show Running Extensions** and confirm MDT Cockpit
-   Companion is running remotely.
+1. On the Releases page, open the release whose tag begins
+   `mdt-vsc-companion-v`.
+2. Download its `mdt-vsc-companion-v<version>-vscode.vsix` asset and the
+   matching `.sha256` file.
+3. Verify the download from a terminal in the folder containing both files:
 
-An extension installed from a VSIX does not receive Marketplace auto-updates.
-Install a newer VSIX manually when one is provided. To remove the trial, use
-the Extensions view in the connected window and uninstall **MDT Cockpit
-Companion**.
+   ```sh
+   sha256sum -c mdt-vsc-companion-v*-vscode.vsix.sha256
+   ```
+
+4. Connect the VS Code window to the running `mdt-cockpit` devcontainer.
+5. In that window, open Extensions, choose **…** → **Install from VSIX…**,
+   and select the downloaded VSIX. If VS Code asks where to install it, choose
+   the connected devcontainer.
+6. Reload the window if prompted. Run **Developer: Show Running Extensions**
+   and confirm MDT Cockpit Companion is running remotely.
+
+To update it, download and install a newer VSIX from its GitHub Release. To
+remove it, use the Extensions view in the connected window and uninstall
+**MDT Cockpit Companion**.
 
 VS Code's [remote extension guide](https://code.visualstudio.com/api/advanced-topics/remote-extensions)
-describes installing an unpublished VSIX into a window connected to a remote
-environment. See also [Install from a VSIX](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix).
+describes installing a VSIX into a window connected to a remote environment.
+See also [Install from a VSIX](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#_install-from-a-vsix).
 
 ## Commands
 
@@ -50,7 +57,7 @@ environment. See also [Install from a VSIX](https://code.visualstudio.com/docs/c
 To leave a tmux session without ending its processes, detach with the configured
 tmux prefix followed by `d` (the default prefix is `Ctrl+Space`). The client
 keybinding snippets and tmux window bindings are documented in
-[`templates/vscode/README.md`](../../templates/vscode/README.md). Those keys
+[`templates/vscode/README.md`](../../mdt-cockpit/templates/vscode/README.md). Those keys
 switch tmux windows inside the current session; the extension's session picker
 chooses among separate tmux sessions.
 
@@ -99,4 +106,4 @@ deliberately want another client attached to that same session.
 | A gathered session's other client changes or detaches | This can happen when explicitly including an attached source and moving its last window. Let `mdt-tmux` show its plan; cancel at a prompt if the move is not wanted. |
 
 For CLI-level classification, keep rules, and safeguards, see the
-[`mdt-tmux` consumer documentation](../../docs/CONSUMERS.md#persistent-vs-code-terminals).
+[`mdt-tmux` consumer documentation](../../mdt-cockpit/docs/CONSUMERS.md#persistent-vs-code-terminals).

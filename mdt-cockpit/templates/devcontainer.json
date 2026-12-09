@@ -347,9 +347,10 @@
         "search.followSymlinks": false
       },
       "extensions": [
-        // Local VSIX trial: package `mdt-cockpit/vsc-extension/*.vsix`, then use
-        // “Extensions: Install from VSIX…” in VS Code. This list installs extension
-        // IDs, not local file paths. Once the companion is published, uncomment:
+        // Local VSIX trial: download the mdt-vsc-companion GitHub Release asset,
+        // then use “Extensions: Install from VSIX…” in VS Code. This list installs extension
+        // IDs, not local file paths. Once the companion is published to the
+        // Visual Studio Marketplace, uncomment:
         // "vbpub.mdt-cockpit-companion",
         // Python & linting
         "ms-python.python",
