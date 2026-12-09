@@ -2936,6 +2936,57 @@ def test_narrow_python_constraints_allow_selection_covering_every_pypi_target(
     assert (project_root / "constraints" / "constraints.txt").exists()
 
 
+def test_full_resolve_removes_deleted_oci_target_but_narrow_resolve_preserves_it(
+    monkeypatch, tmp_path,
+):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "_resolve_target", lambda target_id, _target, **_kwargs: _result(
+        target_id, "oci", "1.2.0", now - timedelta(days=30), tag="v1.2.0",
+    ))
+    project_versions = '''[versions]
+age_window_days = 14
+
+[versions.targets."oci.x"]
+mode = "single"
+constraint = "*"
+
+[versions.targets."oci.x".oci]
+image = "ghcr.io/acme/x"
+tag = "v{version}"
+'''
+    previous_targets = {
+        "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0", "tag": "v1.0.0"},
+        "oci.y": {"image": "ghcr.io/acme/y", "version": "2.0.0", "tag": "v2.0.0"},
+    }
+    for narrowed in (False, True):
+        root_config, project_root = _estate(
+            tmp_path / ("narrow" if narrowed else "full"), project_versions=project_versions,
+        )
+        versions_dir = project_root / "versions"
+        versions_dir.mkdir()
+        for name in ("oci-images.json", "oci-images-20260924.json"):
+            (versions_dir / name).write_text(json.dumps({
+                "generated_by": "cmru versions resolve", "targets": previous_targets,
+            }), encoding="utf-8")
+
+        args = ["resolve", "all", "--config", str(root_config)]
+        if narrowed:
+            args.extend(("--target", "oci.x"))
+        assert versions.main(args) == 0
+        expected = {"oci.x", "oci.y"} if narrowed else {"oci.x"}
+        for name in ("oci-images.json", "oci-images-20260924.json"):
+            payload = json.loads((versions_dir / name).read_text(encoding="utf-8"))
+            assert set(payload["targets"]) == expected
+            assert payload["targets"]["oci.x"]["version"] == "1.2.0"
+
+
 def test_versions_resolve_unknown_target_lists_valid_ids_and_exits_two(monkeypatch, tmp_path, capsys):
     root_config, _project_root = _estate(
         tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
