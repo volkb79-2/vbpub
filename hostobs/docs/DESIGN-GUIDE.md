@@ -179,6 +179,16 @@ source-side pinning and must bound any retained label generations along with its
 P5b serving tests prove the typed boundary, not the production pinning or collection path; M2 live-data
 exit needs the integrated P5c source.
 
+## Query views and snapshot labels
+
+The probe's serving core consumes typed immutable query views through `QueryBackend`; production
+collection and store/procfs adapters live behind that seam. A snapshot view pins the exact entity-label
+bytes selected at open so a delayed read cannot silently change its dictionary. The serving request
+retains only the incarnation and UTF-8 label byte length needed for exact frame preflight. P5c owns the
+source-side pinning and must bound any retained label generations along with its other view state.
+P5b serving tests prove the typed boundary, not the production pinning or collection path; M2 live-data
+exit needs the integrated P5c source.
+
 ## Collecting the host: what was ported from the sampler, and what was changed
 
 The `kernel` crate is the port of the topos sampler's collectors (tag
