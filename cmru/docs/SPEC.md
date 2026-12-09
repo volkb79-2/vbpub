@@ -2323,11 +2323,15 @@ resolution instant itself, so no candidate is too young and the cutoff compariso
 the SemVer, rolling and override paths alike; the record keeps a real timestamp and a real digest.
 The applied window is recorded per target (`resolved.age_window_days`) and printed in the resolve
 report's `AGE WINDOW` column and in `preview --json`, so a `0` is visible in review.
-Resolved records also record `internal` and MAY record `resolved_regime`, whose only values are
-`dev-build` and `released`; an unknown value is a configuration error (exit 2). A legacy record
-without `resolved_regime` remains absent when loaded. When `versions adopt` adds a new target, its
-`resolved` table contains only `resolved_regime = "released"` until `versions resolve` selects and
-writes a version. This marker is not a selected version or registry result.
+Resolved records include `internal = true` for a declared internal OCI target and carry
+`resolved_regime`; the only regime values are `dev-build` and `released`, and an unknown value is a
+configuration error (exit 2). Every `resolved` table MUST carry `version`, `resolved_at`,
+`age_cutoff`, and a non-empty `sources` table. A missing `resolved_regime` means no regime has
+been established; a legacy record without that field remains absent when loaded and MUST NOT be
+treated as `released`. `versions adopt` writes a new target's declaration (`mode`, `constraint`,
+and source tables) and no `resolved` table. Only a resolution establishes a regime:
+`versions resolve` records `released` by default, and `versions resolve --dev-build` records
+`dev-build`.
 
 Every age-window refusal MUST state, in the one message it prints, the cutoff date and the
 remedies CMRU itself would honour, each with the value to write — a literal versioned tag
@@ -2370,10 +2374,11 @@ contract, not a target's property.
 | History artifact | none | the commit it built from |
 | A dev version may ship | n/a | only behind an explicit override |
 
-Each resolved result records its regime. `versions resolve` and new targets created by
-`versions adopt` record `resolved_regime = "released"`; a resolution performed in the build
-context records `resolved_regime = "dev-build"`. Readers preserve a legacy record's missing field
-as absent rather than assigning a regime.
+Each resolved result records its regime. `versions resolve` records `resolved_regime = "released"`
+by default, including the refresh requested by `release --resolve-versions`; `versions resolve
+--dev-build` records `resolved_regime = "dev-build"`. `versions adopt` writes declarations only
+and creates no `resolved` table. Readers preserve a legacy record's missing field as absent; it
+means no regime has been established, never `released`.
 
 `cmru release` refuses an internal target whose committed record says `dev-build`, naming the
 target and the remedies `cmru versions resolve` or `--resolve-versions`. The only override is
