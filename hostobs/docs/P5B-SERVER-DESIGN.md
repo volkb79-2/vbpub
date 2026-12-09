@@ -312,12 +312,13 @@ backend cannot prove.
 
 Keep responsibilities single-sourced:
 
-- `Conn` owns parsed request state, correlation ordering, REP/BLOCK/END transitions, and the typed
-  state needed to resume a request after Query backpressure or while Draining.
-- `Server` owns cursor tokens and their bounded canonical-argument bindings, source-view identifiers,
-  expiry, and Query rotation position. It derives pending requests from the one `Conn` request-record
-  authority; it does not keep a duplicate pending-request map. There is one cursor authority; a backend
-  does not mint or interpret wire cursor strings.
+- `Conn` owns parsed request state, correlation ordering, REP/BLOCK/END transitions, and typed query
+  arguments accepted in the current read. A request does not survive the serving turn after Query
+  pressure; EOF and Draining keep their separate connection lifecycle.
+- `Server` owns cursor tokens and their bounded canonical-argument bindings, source-view identifiers
+  and expiry. `Conn` is the authority for typed queries accepted in the current read; no retry position
+  or duplicate pending-request map survives that turn. There is one cursor authority; a backend does
+  not mint or interpret wire cursor strings.
 - The existing `Backend` stays narrow for identity, status and `current`; the independent `QueryBackend`
   exposes a metadata-only snapshot view, ordered history-group metadata and one-bounded-block reads,
   plus an immutable process scan/page. Neither interface encodes JSON or decides protocol errors. A
@@ -325,9 +326,9 @@ Keep responsibilities single-sourced:
 - `Server` owns exact snapshot/history frame sizing and the series block partition, using one checked
   frame-length helper shared with encoding. `SendHub` owns encoded queued bytes and Query byte pools.
   The Server preflights `query_room(c, exact_frame_bytes)` before every value read, builds at most one
-  candidate BLOCK at a time, and queues it directly without a staged encoded block. Retry turns rotate
-  by peer uid and request; this limits scheduler preference across uids but does not guarantee
-  starvation-free service within one uid. The existing D-W30 rule for `current` remains.
+  candidate BLOCK at a time, and queues it directly without a staged encoded block. It refuses when
+  the first block cannot fit and ends a series page at the first later block that cannot fit. No retry
+  turn is scheduled; the existing D-W30 rule for `current` remains.
 - The P5b-4 driver owns `LISTEN_FDS`, nonblocking socket reads/writes, mode detection plumbing,
   `SO_PEERCRED`/`SO_PEERPIDFD` capture at accept, and configuration. It passes immutable peer facts
   into `Server`; it never supplies identity from REQ JSON and never re-reads a peer by numeric PID
@@ -336,6 +337,12 @@ Keep responsibilities single-sourced:
   P5b-3 only consumes the optional resolved fact, and P5c's process membership scan remains separate.
   Review this resolver boundary before P5b-4 implementation. The core remains sans-IO and fake-clock
   testable.
+
+> **Historical scheduler rationale (retired by commit `2da7813fffbf9c3161ba2b2825ffbce216a1200b`).**
+> The earlier design retained requests after Query backpressure and rotated retries by peer uid and
+> request. Rotation limited scheduler preference across uids but could not guarantee starvation-free
+> service within one uid. D-W49 replaced that scheduler with same-turn refusal or page truncation, so
+> request records and retry turns no longer survive the read turn.
 
 P5b-3's fixed backend proves decoded wire results and refusal precedence, not production `/proc` or
 store behavior. Its behavioral oracles belong to `hostobs:selftest` and `hostobs:assay-r1`; the
@@ -349,9 +356,9 @@ floor; do not use `conformance` as a proxy for those tests.
 P5b-3 adds an independent query seam. The existing `Backend` stays narrow for identity, status and
 `current`; `QueryBackend` is called by `Server` for the three new query verbs. Do not make
 `Backend: QueryBackend`: the existing `StatusView` adapter forwards core methods and must not become a
-blanket forwarding adapter for every query method. `Server` is the sole cursor and retry-scheduler
-authority; `Conn` owns wire reply order; `SendHub` owns encoded queue bytes. `query_ready` is a wakeup
-hint, not a second producer queue.
+blanket forwarding adapter for every query method. `Server` is the sole cursor authority; `Conn`
+owns wire reply order; `SendHub` owns encoded queue bytes. `query_ready` is a wakeup hint, not a
+second producer queue. Requests are served or refused in their read turn under D-W49.
 
 The Server's immutable `TierCatalog` is derived from the parsed configuration facts that also produce
 `StatusInfo.tiers`. Do not copy tier-step literals into `Limits` or `Server`. Each query validates
@@ -480,10 +487,10 @@ out-of-order subject id, or `label_len > 256`, is an invalid source view and map
 the source label facts in its immutable view; `snapshot_read` must return those exact label bytes. The
 Server checks each candidate subject id and label byte length against `SnapshotMeta`; content stability
 within the view is the backend's source-view guarantee. The source owns and bounds any retained label
-storage, while the Server retains only ids and lengths. Across at most 96 active snapshot views the
-conservative source-owned label ceiling is `96 × max_rows × 256 B` (96 MiB at default
-`max_rows=4096`); P5c may use a tighter shared/versioned representation but must state and test its
-explicit bound. These bytes are outside the Server's <56 MiB query-payload bound. The column names
+storage, while the Server retains only ids and lengths. The single-threaded serving loop has at most
+one active snapshot view at a time, so the source-owned label ceiling is `max_rows × 256 B` (256 KiB
+at the default `max_rows=1024`). P5c may use a tighter shared/versioned representation but must state
+and test its explicit bound. These bytes are separate from the Server's request metadata. The column names
 must equal the complete
 canonical set of requested metrics; missing, extra or repeated columns are an invalid source view and
 map to `Internal` before REP. Columns are sorted `QueryColumnMeta` facts for those selected metrics.
@@ -495,9 +502,10 @@ dictionary-bearing frame length from row
 count, columns, subject label byte lengths and the shared checked frame-length helper. If one legal
 BLOCK exceeds
 `max_block_bytes`, it returns `budget {"pool":"block"}` before values or success REP. It calls
-`query_room(c, exact_frame_bytes)` before `snapshot_read`; while waiting it retains only the view and
-bounded metadata, with no success REP and no candidate values. Once admitted, `snapshot_read` returns
-the bounded TickData plus requested provenance. The Server requires exact subject-id/label-byte-length/column/value-type agreement with
+`query_room(c, exact_frame_bytes)` before `snapshot_read`; if the Query pool has no room, it refuses
+before REP and releases the view instead of retaining a request for retry. Once admitted,
+`snapshot_read` returns the bounded TickData plus requested provenance. The Server requires exact
+subject-id/label-byte-length/column/value-type agreement with
 `SnapshotMeta` (the source view guarantees the corresponding exact label bytes), exactly one row per
 resolved subject in ascending `inc` order,
 and no missing/duplicate/foreign row before queuing success REP then BLOCK.
@@ -560,10 +568,11 @@ Before success REP, the Server performs metadata-only lookahead for at most `max
 plan proves continuation. Terminal pages need no cursor slot and succeed when the cursor table is full.
 Before success REP, the Server uses metadata and the shared checked frame-length helper to establish
 the exact dictionary-bearing size of the first planned block and returns `budget {"pool":"block"}` if
-it cannot fit the configured maximum. While Query room is unavailable, the request retains only the
-immutable view handle, bounded canonical args, block plans, current position and any reserved cursor;
-no values or encoded BLOCK bytes are held. After REP, each `series_read` preflights the exact planned
-frame length, then produces at most one typed candidate and one encoded BLOCK before handing it
+it cannot fit the configured maximum. It also checks Query room for the first block before REP; if that
+block cannot fit, it returns the connection or probe Query refusal. If a later planned block does not
+fit, the page ends at that boundary and its continuation starts at the first omitted block. No request
+state survives this serving turn. After REP, each `series_read` preflights the exact planned frame
+length, then produces at most one typed candidate and one encoded BLOCK before handing it
 directly to SendHub. Preflight and push happen in the same single-threaded Server turn. A returned
 `Backpressure` after exact preflight is `internal`; D-W30's current-tick re-resolution remains the
 explicit exception. The planner and encoder call the same checked frame-length helper; code review or
@@ -650,6 +659,13 @@ cursor remains valid across connection close while its token and source view rem
 silently revokes an independently issued token.
 
 ### Query state and memory accounting
+
+> **Historical scheduler memory model (retired by commit `2da7813fffbf9c3161ba2b2825ffbce216a1200b`).**
+> The estimates in this subsection describe the pre-D-W49 design: up to 96 retained active requests
+> and a default `max_rows=4096`. D-W49 removed cross-turn request retention, and the shipped default
+> is now 1,024 rows, so these totals are not current memory bounds. They remain to preserve the
+> scheduler's original accounting rationale. Current row and queue limits are in WIRE §5.1 and
+> `crates/serve/src/limits.rs`.
 
 There are at most 256 cursor entries, with the exact 4,325,376 B cursor-payload cap in WIRE §4.2. The
 maximum outstanding observe/operator requests are 24 connections × 4 = 96. Each unbound canonical
