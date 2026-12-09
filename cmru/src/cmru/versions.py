@@ -1700,7 +1700,7 @@ def _native_output_files(
             previous_oci_targets = previous_targets
 
     if oci_items:
-        merged_oci_items = {**previous_oci_targets, **oci_items}
+        merged_oci_items = {**previous_oci_targets, **oci_items} if target_ids is not None else oci_items
         payload = {
             "schema_version": 1,
             "generated_by": "cmru versions resolve",
