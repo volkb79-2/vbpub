@@ -730,7 +730,7 @@ def _result(target_id: str = "oci.alpine", resolved_at: datetime = NOW) -> versi
         age_cutoff=resolved_at - timedelta(days=14),
         sources={"oci": registry.Candidate("3.20.1", OLD, "oci-registry-last-modified", "3.20.1", "sha256:" + "a" * 64)},
         override=True, reason="why", expires="2026-12-01", owner="root", age_window_days=14,
-        record_digest=True,
+        record_digest=True, resolved_regime="released",
     )
 
 
@@ -773,6 +773,7 @@ def test_legacy_semver_oci_resume_without_digest_policy_is_resolved_again(monkey
     legacy = versions._result_record(_result())
     legacy.pop("record_digest")
     legacy.pop("digest_reason", None)
+    legacy.pop("resolved_regime", None)
     fingerprint = versions._ResumeStore.fingerprint(target, 14, "root")
     store.entries[store._key("root", "oci.alpine")] = {
         "fingerprint": fingerprint, "result": legacy,

@@ -142,6 +142,7 @@ class TargetResult:
     record_digest: bool | None = None
     digest_reason: str | None = None
     internal: bool = False
+    resolved_regime: str | None = None
 
     def state(self) -> dict[str, object]:
         return {
@@ -153,6 +154,7 @@ class TargetResult:
             # the committed record instead of only from the printed report.
             "age_window_days": self.age_window_days,
             "internal": self.internal,
+            **({"resolved_regime": self.resolved_regime} if self.resolved_regime is not None else {}),
             **({"record_digest": self.record_digest} if self.record_digest is not None else {}),
             **({"digest_reason": self.digest_reason} if self.digest_reason else {}),
             "sources": {
@@ -840,7 +842,10 @@ def _resolve_target(
     age_window_days: int,
     resolved_at: datetime,
     owner: str,
+    resolved_regime: str = "released",
 ) -> TargetResult:
+    if resolved_regime not in {"dev-build", "released"}:
+        raise VersionsError(f"resolved_regime must be 'dev-build' or 'released', got {resolved_regime!r}")
     source_tables = _target_sources(target)
     if not source_tables:
         raise VersionsError(f"target {target_id!r} has no configured registry sources")
@@ -904,6 +909,7 @@ def _resolve_target(
                 expires=None, owner=owner, age_window_days=age_window_days,
                 record_digest=record_digest, digest_reason=digest_reason,
                 internal=internal,
+                resolved_regime=resolved_regime,
             )
         if override is not None:
             version = str(override)
@@ -970,6 +976,7 @@ def _resolve_target(
                 age_window_days=age_window_days,
                 record_digest=record_digest, digest_reason=digest_reason,
                 internal=internal,
+                resolved_regime=resolved_regime,
             )
 
         pools: dict[str, dict[str, Candidate]] = {}
@@ -1083,6 +1090,7 @@ def _resolve_target(
             declined_candidates=tuple(declined),
             record_digest=record_digest, digest_reason=digest_reason,
             internal=internal,
+            resolved_regime=resolved_regime,
         )
     except RegistryRequestBudgetExceeded:
         raise
@@ -1106,6 +1114,7 @@ def _result_record(result: TargetResult) -> dict[str, object]:
         "age_cutoff": _timestamp(result.age_cutoff),
         "age_window_days": result.age_window_days,
         "internal": result.internal,
+        **({"resolved_regime": result.resolved_regime} if result.resolved_regime is not None else {}),
         **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
         **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
         "override": result.override,
@@ -1130,6 +1139,9 @@ def _parse_timestamp(value: str) -> datetime:
 
 
 def _result_from_record(record: Mapping[str, Any]) -> TargetResult:
+    resolved_regime = record.get("resolved_regime")
+    if resolved_regime is not None and resolved_regime not in {"dev-build", "released"}:
+        raise ValueError("resolved_regime must be one of: dev-build, released")
     return TargetResult(
         target_id=record["target_id"], version=record["version"],
         resolved_at=_parse_timestamp(record["resolved_at"]),
@@ -1140,6 +1152,7 @@ def _result_from_record(record: Mapping[str, Any]) -> TargetResult:
         record_digest=record.get("record_digest"),
         digest_reason=record.get("digest_reason"),
         internal=bool(record.get("internal", False)),
+        resolved_regime=resolved_regime,
         sources={
             source_type: Candidate(
                 version=item["version"], released_at=_parse_timestamp(item["released_at"]),
@@ -1181,9 +1194,12 @@ class _ResumeStore:
             pass
 
     @staticmethod
-    def fingerprint(target: Mapping[str, object], age_window_days: int, owner: str) -> str:
+    def fingerprint(
+        target: Mapping[str, object], age_window_days: int, owner: str,
+        resolved_regime: str = "released",
+    ) -> str:
         declared = {key: value for key, value in target.items() if key != "resolved"}
-        text = json.dumps([declared, age_window_days, owner], sort_keys=True, default=str)
+        text = json.dumps([declared, age_window_days, owner, resolved_regime], sort_keys=True, default=str)
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     @staticmethod
@@ -1325,6 +1341,7 @@ def _resolve_targets(
     age_window_days: int,
     resolved_at: datetime,
     owner: str,
+    resolved_regime: str = "released",
     resume: _ResumeStore | None = None,
     failures: list[TargetFailure] | None = None,
     progress: bool = False,
@@ -1356,7 +1373,9 @@ def _resolve_targets(
             # entry instead of silently reusing a result resolved under the old one.
             effective_window = _target_age_window(target, age_window_days)
             usable = bool(resume) and resume.reusable(target)
-            fingerprint = _ResumeStore.fingerprint(target, effective_window, owner) if usable else ""
+            fingerprint = _ResumeStore.fingerprint(
+                target, effective_window, owner, resolved_regime,
+            ) if usable else ""
             cached = resume.get(owner, target_id, fingerprint) if usable else None
             oci_declaration = target.get("oci")
             expected_record_digest = (
@@ -1372,6 +1391,7 @@ def _resolve_targets(
             if cached is not None and (
                 cached.record_digest != expected_record_digest
                 or cached.digest_reason != expected_digest_reason
+                or cached.resolved_regime != resolved_regime
             ):
                 # Resume records written before digest recording was added do not
                 # carry the policy or semver OCI manifest digest. Resolve those
@@ -1382,9 +1402,13 @@ def _resolve_targets(
                 reused += 1
                 report_progress(target_id, "reused")
                 continue
+            resolve_context = (
+                {"resolved_regime": resolved_regime}
+                if resolved_regime != "released" else {}
+            )
             results[target_id] = _resolve_target(
                 target_id, target, age_window_days=effective_window,
-                resolved_at=resolved_at, owner=owner,
+                resolved_at=resolved_at, owner=owner, **resolve_context,
             )
             if usable:
                 resume.put(owner, fingerprint, results[target_id])
@@ -2239,7 +2263,12 @@ def _versions_adopt(forge: ForgeConfig, projects: list[str], *, dry_run: bool) -
                     )
                 shared.append(target_id)
                 continue
-            targets[target_id] = {"mode": "single", "constraint": constraint, family: source}
+            targets[target_id] = {
+                "mode": "single",
+                "constraint": constraint,
+                "resolved": {"resolved_regime": "released"},
+                family: source,
+            }
             added.append(target_id)
         if not added:
             if shared:
@@ -3038,11 +3067,12 @@ def _resolve_all_for_command(
     resume: _ResumeStore | None = None,
     target_ids: set[str] | None = None,
     progress: bool = False,
+    resolved_regime: str = "released",
 ) -> tuple[dict[str, TargetResult], dict[str, dict[str, TargetResult]], dict[str, dict[str, dict[str, object]]]]:
     try:
         return _resolve_all_targets(
             forge, projects, resolved_at=resolved_at, resume=resume,
-            target_ids=target_ids, progress=progress,
+            target_ids=target_ids, progress=progress, resolved_regime=resolved_regime,
         )
     except VersionsRateLimitedError as exc:
         if resume is None:
@@ -3068,6 +3098,7 @@ def _resolve_all_targets(
     resume: _ResumeStore | None,
     target_ids: set[str] | None = None,
     progress: bool = False,
+    resolved_regime: str = "released",
 ) -> tuple[dict[str, TargetResult], dict[str, dict[str, TargetResult]], dict[str, dict[str, dict[str, object]]]]:
     root_targets = forge.versions.get("targets", {})
     if not isinstance(root_targets, dict):
@@ -3083,6 +3114,7 @@ def _resolve_all_targets(
         age_window_days=_age_window(forge.versions),
         resolved_at=resolved_at,
         owner="root",
+        resolved_regime=resolved_regime,
         resume=resume,
         failures=failures,
         progress=progress,
@@ -3104,6 +3136,7 @@ def _resolve_all_targets(
             age_window_days=_age_window(versions),
             resolved_at=resolved_at,
             owner=name,
+            resolved_regime=resolved_regime,
             resume=resume,
             failures=failures,
             progress=progress,
@@ -3200,6 +3233,7 @@ def _run_resolve(
     *,
     dry_run: bool,
     target_ids: set[str] | None = None,
+    resolved_regime: str = "released",
 ) -> list[str]:
     resolved_at = datetime.now(timezone.utc).replace(microsecond=0)
     resume = _ResumeStore(_resume_path(context.config_path), resolved_at, persist=not dry_run)
@@ -3207,6 +3241,7 @@ def _run_resolve(
         root_results, project_results, declarations = _resolve_all_for_command(
             forge, projects, resolved_at=resolved_at, resume=resume,
             target_ids=target_ids, progress=registry.request_budget_enabled(),
+            resolved_regime=resolved_regime,
         )
     except RegistryRequestBudgetExceeded as exc:
         saved = len(resume.entries)

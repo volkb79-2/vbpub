@@ -4021,6 +4021,8 @@ def test_root_and_project_resolved_records_have_their_selected_policy(tmp_path, 
     project_after = tomllib.loads((project_root / "cmru.toml").read_text(encoding="utf-8"))
     assert root_after["versions"]["targets"]["pypi.requests"]["resolved"]["version"] == "2.32.0"
     assert project_after["versions"]["targets"]["pypi.requests"]["resolved"]["version"] == "2.31.0"
+    assert root_after["versions"]["targets"]["pypi.requests"]["resolved"]["resolved_regime"] == "released"
+    assert project_after["versions"]["targets"]["pypi.requests"]["resolved"]["resolved_regime"] == "released"
     before = (root_config.read_bytes(), (project_root / "cmru.toml").read_bytes(), (project_root / "constraints" / "constraints.txt").read_bytes())
     assert versions.main(["preview", "all", "--config", str(root_config), "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
@@ -4131,7 +4133,9 @@ def test_versions_adopt_standalone_writes_and_validates_the_project_config(tmp_p
     summary = versions._versions_adopt(forge, ["demo"], dry_run=False)
     assert any("added pypi.requests" in line for line in summary)
     assert validated == [config]
-    assert tomllib.loads(config.read_text(encoding="utf-8"))["versions"]["targets"]["pypi.requests"]["constraint"] == ">=2.31.0,<3.0.0"
+    loaded = tomllib.loads(config.read_text(encoding="utf-8"))["versions"]["targets"]["pypi.requests"]
+    assert loaded["constraint"] == ">=2.31.0,<3.0.0"
+    assert loaded["resolved"] == {"resolved_regime": "released"}
 
     no_op = versions._versions_adopt(forge, ["demo"], dry_run=False)
     assert any("no new targets derived" in line for line in no_op)
@@ -4303,6 +4307,62 @@ def test_written_record_carries_the_effective_window_and_its_reader_accepts_it(
     assert versions.main(["resolve", "all", "--config", str(inherited_root)]) == 0
     inherited = tomllib.loads((inherited_project / "cmru.toml").read_text(encoding="utf-8"))
     assert inherited["versions"]["targets"]["pypi.requests"]["resolved"]["age_window_days"] == 21
+
+
+def test_legacy_record_round_trips_without_inventing_a_resolved_regime():
+    legacy = versions._result_record(_result(
+        "requests", "pypi", "2.32.0", datetime(2026, 9, 1, tzinfo=timezone.utc),
+    ))
+    assert "resolved_regime" not in legacy
+    loaded = versions._result_from_record(legacy)
+    assert loaded.resolved_regime is None
+    assert "resolved_regime" not in loaded.state()
+    assert "resolved_regime" not in versions._result_record(loaded)
+
+
+def test_build_context_resolution_stamps_dev_build_and_does_not_share_resume_entries(
+    monkeypatch,
+):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    target = {
+        "mode": "single", "constraint": ">=2.31.0,<3.0.0",
+        "version": "2.32.0", "reason": "fixture pin",
+        "pypi": {"name": "requests", "registry": "https://pypi.org"},
+    }
+    candidate = _candidate("2.32.0", now - timedelta(days=30))
+    monkeypatch.setattr(versions, "candidate_for", lambda *_args, **_kwargs: candidate)
+    released = versions._resolve_targets(
+        {"pypi.requests": target}, age_window_days=14, resolved_at=now,
+        owner="demo", resolved_regime="released",
+    )["pypi.requests"]
+    dev_build = versions._resolve_targets(
+        {"pypi.requests": target}, age_window_days=14, resolved_at=now,
+        owner="demo", resolved_regime="dev-build",
+    )["pypi.requests"]
+    assert released.state()["resolved_regime"] == "released"
+    assert dev_build.state()["resolved_regime"] == "dev-build"
+    assert versions._result_record(dev_build)["resolved_regime"] == "dev-build"
+    assert versions._ResumeStore.fingerprint(target, 14, "demo", "released") != versions._ResumeStore.fingerprint(
+        target, 14, "demo", "dev-build",
+    )
+
+
+def test_unknown_resolved_regime_in_checked_config_exits_two(tmp_path, capsys):
+    project_versions = _versions_table(14) + '''
+[versions.targets."pypi.requests".resolved]
+version = "2.32.0"
+resolved_at = "2026-09-24T00:00:00Z"
+age_cutoff = "2026-09-10T00:00:00Z"
+resolved_regime = "future"
+
+[versions.targets."pypi.requests".resolved.sources.pypi]
+version = "2.32.0"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+'''
+    root_config, _project_root = _estate(tmp_path, project_versions=project_versions)
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == 2
+    assert "resolved_regime must be one of: dev-build, released" in capsys.readouterr().err
 
 
 # Only a DECLARED opt-out records a policy. `digest = true` is the default and must read
