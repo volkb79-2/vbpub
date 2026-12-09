@@ -940,19 +940,18 @@ def test_search_counting_excludes_invocation_and_its_tool_result_at_record_level
 
 
 def test_streaming_record_filter_keeps_unsaturated_terms_after_one_term_caps(
-    tmp_path, monkeypatch,
+    tmp_path,
 ):
-    monkeypatch.setattr(search, "_RECORD_FREQUENCY_CAP", 3)
     path = tmp_path / "saturated-term.jsonl"
     path.write_text(
-        ''.join('{"content":"qcow"}\n' for _ in range(8))
-        + ''.join('{"content":"cloud"}\n' for _ in range(3)),
+        ''.join('{"content":"qcow"}\n' for _ in range(2_000))
+        + '{"content":"qcow cloud"}\n',
         encoding="utf-8",
     )
 
     assert search._filtered_jsonl_counts(
         path, ("qcow", "cloud"), "exact",
-    ) == Counter(qcow=3, cloud=3)
+    ) == Counter(qcow=2_000, cloud=1)
 
 
 def test_streaming_record_filter_keeps_records_whose_query_crosses_a_chunk(
@@ -1013,13 +1012,16 @@ def test_ripgrep_candidate_stream_parses_records_and_preserves_exact_path(
     assert calls[0][0][-1] == str(path)
 
 
-def test_fast_ripgrep_counts_only_returned_tokens_and_caps_each_term(
+def test_fast_ripgrep_counts_each_candidate_record_only_once(
     tmp_path, monkeypatch,
 ):
     path = tmp_path / "rollout-fast.jsonl"
     output = b"".join(
         os.fsencode(path) + b"\0" + token + b"\n"
-        for token in (b"QCOW", b"qcow2", b"cloud", b"qcow")
+        for token in (
+            b'{"content":"QCOW qcow"}', b'{"content":"qcow2"}',
+            b'{"content":"cloud"}', b'{"content":"qcow"}',
+        )
     )
     calls = []
 
@@ -1042,7 +1044,6 @@ def test_fast_ripgrep_counts_only_returned_tokens_and_caps_each_term(
 
     monkeypatch.setattr(search.shutil, "which", lambda _name: "/usr/bin/rg")
     monkeypatch.setattr(search.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(search, "_RECORD_FREQUENCY_CAP", 2)
     monkeypatch.setattr(
         search.json, "loads", lambda *_args, **_kwargs: pytest.fail("fast mode parsed source JSON"),
     )
@@ -1050,7 +1051,7 @@ def test_fast_ripgrep_counts_only_returned_tokens_and_caps_each_term(
     prefix = search._ripgrep_raw_counts(
         (path,), ("qcow", "qc", "cloud"), "prefix", client="codex",
     )
-    assert prefix == {str(path): Counter(qcow=2, qc=2, cloud=1)}
+    assert prefix == {str(path): Counter(qcow=3, qc=3, cloud=1)}
     assert "--only-matching" not in calls[0]
     assert "--json" not in calls[0]
     assert calls[0][-1] == str(path)
@@ -1110,7 +1111,7 @@ def test_fast_ripgrep_reports_many_matches_and_refuses_bad_exit_status(
         (path,), ("qcow",), "exact", client="codex",
         progress=lambda message, current, total: progress.append((message, current, total)),
     )
-    assert result == {str(path): Counter(qcow=search._RECORD_FREQUENCY_CAP)}
+    assert result == {str(path): Counter(qcow=2_000)}
     assert any("4,096 records" in message for message, _, _ in progress)
 
     def fail_exit(_args, **kwargs):
@@ -1207,13 +1208,12 @@ def test_ripgrep_candidate_stream_uses_bounded_process_workers(
     monkeypatch.setattr(search, "_RIPGREP_BATCH_RECORD_LIMIT", 2)
     monkeypatch.setattr(search, "_RIPGREP_MAX_PENDING_PER_WORKER", 1)
     monkeypatch.setattr(search, "_search_process_worker_count", lambda: 2)
-    monkeypatch.setattr(search, "_RECORD_FREQUENCY_CAP", 3)
 
     result = search._ripgrep_jsonl_counts(
         (path,), ("qcow", "cloud"), "exact", client="codex",
     )
 
-    assert result == {str(path): Counter(qcow=3, cloud=3)}
+    assert result == {str(path): Counter(qcow=9, cloud=3)}
 
 
 def test_count_ripgrep_batch_skips_capped_terms_and_raw_record_misses():
@@ -1457,22 +1457,18 @@ def test_opencode_term_counts_reads_messages_and_parts_and_skips_malformed_json(
     }
 
 
-def test_opencode_targeted_counts_cap_two_terms_and_omit_empty_sessions(
-    tmp_path, monkeypatch,
-):
+def test_opencode_targeted_counts_distinct_records_and_omits_empty_sessions(tmp_path):
     database = _opencode_db(
         tmp_path / "opencode-capped.db",
         messages=(
-            ("m1", "matched", json.dumps({"content": "qcow cloud"})),
+            ("m1", "matched", json.dumps({"content": "qcow qcow cloud"})),
             ("m2", "matched", json.dumps({"content": "qcow cloud"})),
             ("m3", "metadata-only", json.dumps({"timestamp": "qcow"})),
         ),
     )
-    monkeypatch.setattr(search, "_RECORD_FREQUENCY_CAP", 1)
-
     assert search._opencode_term_counts(
         database, ("qcow", "cloud"),
-    ) == {"matched": Counter(qcow=1, cloud=1)}
+    ) == {"matched": Counter(qcow=2, cloud=2)}
 
 
 def test_opencode_term_counts_rejects_non_store_and_database_errors(tmp_path):
@@ -1640,6 +1636,59 @@ def test_search_default_clients_returns_partial_hits_when_one_store_fails(monkey
     assert [(item.client, item.reason) for item in results.skipped] == [
         ("claude", "Claude store is unreadable"),
     ]
+
+
+def test_search_probes_broken_opencode_before_scanning_valid_clients(tmp_path, monkeypatch):
+    claude_root = tmp_path / "claude-projects"
+    codex_root = tmp_path / "codex-sessions"
+    _write_jsonl(
+        claude_root / "claude.jsonl",
+        {
+            "type": "user", "sessionId": "claude-hit", "parentUuid": None,
+            "message": {"content": "needle"},
+        },
+    )
+    _write_jsonl(
+        codex_root / "rollout-2026-01-01T00-00-00-codex.jsonl",
+        {"type": "session_meta", "payload": {
+            "id": "codex-hit", "session_id": "codex-hit", "cli_version": "1.0",
+        }},
+        {"type": "response_item", "payload": {"content": "needle"}},
+    )
+    broken_opencode = tmp_path / "broken.db"
+    broken_opencode.touch()
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    opencode_probe_finished = False
+    original_list_agents = search.opencode.list_agents
+
+    def observe_broken_probe(path):
+        nonlocal opencode_probe_finished
+        try:
+            return original_list_agents(path)
+        finally:
+            opencode_probe_finished = True
+
+    monkeypatch.setattr(search.opencode, "list_agents", observe_broken_probe)
+    progress_messages = []
+
+    def progress(message, _current, _total):
+        progress_messages.append(message)
+        if message.startswith("Discovering"):
+            assert opencode_probe_finished
+
+    results = search.search_sessions(
+        "needle",
+        source_roots=(claude_root, codex_root, broken_opencode),
+        progress=progress,
+    )
+
+    assert {row.session_id for row in results} == {"claude-hit", "codex-hit"}
+    assert results.searched_clients == ("codex", "claude")
+    assert [item.client for item in results.skipped] == ["opencode"]
+    assert "no such table" in results.skipped[0].reason
+    assert any("Discovering Claude Code sessions" in item for item in progress_messages)
 
 
 def test_search_explicit_broken_store_remains_strict(monkeypatch):
@@ -2292,7 +2341,7 @@ def test_filtered_jsonl_handles_empty_invalid_incomplete_and_large_progress_file
     progress.clear()
     assert search._filtered_jsonl_counts(
         path, ("qcow",), "exact", progress=lambda *event: progress.append(event),
-    ) == Counter(qcow=search._RECORD_FREQUENCY_CAP)
+    ) == Counter(qcow=2_000)
     assert any("candidate records" in event[0] for event in progress)
 
     monkeypatch.setattr(search, "_PROGRESS_FILE_THRESHOLD", 8)
@@ -2406,7 +2455,7 @@ def test_ripgrep_candidate_stream_skips_nonmatching_and_bad_records_and_reports_
         progress=lambda *event: progress.append(event),
     )
     assert result == {
-        str(path): Counter(qcow=search._RECORD_FREQUENCY_CAP),
+        str(path): Counter(qcow=2_000),
     }
     assert any("candidate records" in event[0] for event in progress)
 
