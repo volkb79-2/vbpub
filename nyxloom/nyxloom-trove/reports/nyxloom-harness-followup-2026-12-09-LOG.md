@@ -66,12 +66,17 @@ session-extract surfaces (NL-75). Add behavioral tests, run the registered
 - The first gate of the review follow-up (`d3490c5d758885821607a56e972864883f03348a`)
   passed R1 at 100% but failed R0 because the progress-context test still
   returned a plain list instead of the `SearchResults` type now consumed by
-  the CLI. The test double is corrected in the next commit. Receipt:
+  the CLI. The test double was corrected in the next commit. Receipt:
   `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T170331-v1001.log`;
   verdict JSON is beside it.
+- After that correction, `6528d734dc069862b8212fe027ac56bc5fe990a7` passed
+  `tester-unified` on `v1001`: R0 and R1 passed, with 1673/1673 changed
+  executable lines and 474/474 changed branches covered. Receipt:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T171003-v1001.log`;
+  verdict JSON is beside it.
 
-Pending: rerun the gate, final Codex2 GPT-6-Sol medium series review, local
-merge, and post-merge verification.
+Pending: Pi OpenDesign Volker review of these follow-ups, final Codex2
+GPT-6-Sol medium series review, local merge, and post-merge verification.
 
 ### First implementation gate
 
