@@ -111,15 +111,17 @@ environment and can contribute commands, keybindings, and terminal UI. See
 The registered `vsc-extension` lane in `mdt-cockpit/run-gate.toml` uses the
 existing `tester-unified` image's pinned Node/npm toolchain. It compiles the
 extension, runs the Node built-in behavioral tests, packages a VSIX, and
-declares the VSIX as a collected gate artifact. Keep compilation and tests in
-that tester lane, not in the cockpit shell. The same lane runs the `mdt-tmux`
-CLI test module, checking its session-list and cleanup behavior alongside the
-extension.
+declares a base64 transfer log for the VSIX as a collected gate artifact.
+Keep compilation and tests in that tester lane, not in the cockpit shell. The
+same lane runs the `mdt-tmux` CLI test module, checking its session-list and
+cleanup behavior alongside the extension.
 
-For a local trial, install the collected VSIX with VS Code's **Extensions:
-Install from VSIX…** command and select the artifact. The devcontainer template
-extension list accepts extension identifiers, not local file paths, so the
-local VSIX install is a one-time VS Code action. The template has a commented
+For a local trial, decode the collected
+`artifacts/.run-gate/vsc-extension-vsix.log` from the remote-gate run into
+`vsc-extension/mdt-cockpit-companion-0.1.0.vsix`, then install it with VS Code's
+**Extensions: Install from VSIX…** command. The devcontainer template extension
+list accepts extension identifiers, not local file paths, so the local VSIX
+install is a one-time VS Code action. The template has a commented
 `vbpub.mdt-cockpit-companion` entry to enable after publishing to a registry.
 VS Code also supports `code --install-extension <path-to-vsix>`; use it in the
 VS Code client/extension host that owns the remote devcontainer window.
