@@ -2987,6 +2987,76 @@ tag = "v{version}"
             assert payload["targets"]["oci.x"]["version"] == "1.2.0"
 
 
+def test_full_resolve_clears_last_oci_target_records_and_narrow_preserves(
+    monkeypatch, tmp_path,
+):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(
+        versions, "_resolve_target",
+        lambda target_id, _target, *, resolved_at, owner, **_kwargs:
+            _target_result_at(target_id, owner, resolved_at),
+    )
+    root_versions = _root_pypi_targets("pypi.alpha")
+    dated_name = "oci-images-20260924.json"
+    stable_name = "oci-images.json"
+    old_targets = {
+        "oci.x": {"image": "ghcr.io/acme/x", "version": "1.0.0"},
+        "oci.y": {"image": "ghcr.io/acme/y", "version": "2.0.0"},
+    }
+    old_payload = {
+        "schema_version": 1,
+        "generated_by": "cmru versions resolve",
+        "resolved_at": "2026-09-01T00:00:00Z",
+        "targets": old_targets,
+    }
+
+    seeded_root, seeded_project = _estate(
+        tmp_path / "seeded", root_versions=root_versions,
+    )
+    seeded_versions = seeded_project / "versions"
+    seeded_versions.mkdir()
+    for name in (dated_name, stable_name):
+        (seeded_versions / name).write_text(json.dumps(old_payload), encoding="utf-8")
+
+    assert versions.main(["resolve", "all", "--config", str(seeded_root)]) == 0
+    for name in (dated_name, stable_name):
+        payload = json.loads((seeded_versions / name).read_text(encoding="utf-8"))
+        assert payload["targets"] == {}
+        assert payload["schema_version"] == 1
+        assert payload["generated_by"] == "cmru versions resolve"
+        assert payload["resolved_at"] == "2026-09-24T00:00:00Z"
+
+    empty_root, empty_project = _estate(
+        tmp_path / "empty", root_versions=root_versions,
+    )
+    assert versions.main(["resolve", "all", "--config", str(empty_root)]) == 0
+    assert not (empty_project / "versions" / stable_name).exists()
+    assert not (empty_project / "versions" / dated_name).exists()
+
+    narrow_root, narrow_project = _estate(
+        tmp_path / "narrow", root_versions=root_versions,
+    )
+    narrow_versions = narrow_project / "versions"
+    narrow_versions.mkdir()
+    original = json.dumps(old_payload)
+    for name in (dated_name, stable_name):
+        (narrow_versions / name).write_text(original, encoding="utf-8")
+
+    assert versions.main([
+        "resolve", "all", "--config", str(narrow_root), "--target", "pypi.alpha",
+    ]) == 0
+    for name in (dated_name, stable_name):
+        payload = json.loads((narrow_versions / name).read_text(encoding="utf-8"))
+        assert payload["targets"] == old_targets
+
+
 def test_versions_resolve_unknown_target_lists_valid_ids_and_exits_two(monkeypatch, tmp_path, capsys):
     root_config, _project_root = _estate(
         tmp_path, root_versions=_root_pypi_targets("pypi.alpha", "pypi.beta"),
