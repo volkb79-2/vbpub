@@ -4786,3 +4786,388 @@ mod render_tests {
         assert!(last.ends_with("\"next\":null}"), "{last}");
     }
 }
+
+/// The candidate and provenance validators: what each refusal distinguishes, and that a
+/// disagreeing candidate is refused rather than served.
+#[cfg(test)]
+mod validation_tests {
+    use super::{
+        series_plan_frame_len, validate_provenance, validate_snapshot_data, validate_series_view,
+        CellProvenance, ConstraintFact, ConstraintValue, MonoInterval, QueryColumnMeta,
+        QuerySourceError, RawInput, RawNumber, SeriesRequest, SeriesView, SeriesViewId,
+        SnapshotData, SnapshotMeta, SnapshotRequest, SnapshotSubjectMeta, Tier, TierCatalog,
+        TierCatalogEntry, TierChoice,
+    };
+    use crate::backend::TickData;
+    use crate::codes::Pool;
+    use crate::selection::{Sel, Selection};
+    use hostobs_proto::dict::{
+        Aggregation, Entry, MetricFacts, MetricKind, MetricScope, MetricSource, MetricUnit,
+        MetricValueType,
+    };
+    use hostobs_proto::quality::Quality;
+
+    fn facts(kind: MetricKind) -> MetricFacts {
+        MetricFacts {
+            unit: MetricUnit::None,
+            kind,
+            scope: MetricScope::Cgroup,
+            source: MetricSource::CgroupFs,
+        }
+    }
+
+    fn column(name: &str, kind: MetricKind) -> QueryColumnMeta {
+        QueryColumnMeta {
+            metric: name.to_string(),
+            facts: facts(kind),
+            value_type: MetricValueType::U64,
+        }
+    }
+
+    fn raw(metric: &str) -> RawInput {
+        RawInput {
+            metric: metric.to_string(),
+            value_type: MetricValueType::U64,
+            value: Some(RawNumber::U64(1)),
+            quality: Quality::Ok,
+            source: MetricSource::CgroupFs,
+            unit: MetricUnit::None,
+            source_ref: None,
+            observed_mono_ns: None,
+            interval_mono_ns: None,
+        }
+    }
+
+    fn constraint(name: &str, value: ConstraintValue) -> ConstraintFact {
+        ConstraintFact {
+            name: name.to_string(),
+            value,
+            unit: None,
+            source_ref: None,
+            observed_mono_ns: None,
+        }
+    }
+
+    fn cell() -> CellProvenance {
+        CellProvenance {
+            inc: 7,
+            metric: "cpu".to_string(),
+            quality: Quality::Ok,
+            source: MetricSource::CgroupFs,
+            source_ref: Some("cgroup.cpu".to_string()),
+            observed_mono_ns: Some(5),
+            interval_mono_ns: None,
+            raw_inputs: Some(vec![raw("cpu")]),
+            constraints: Some(vec![constraint(
+                "mode",
+                ConstraintValue::String("shared".to_string()),
+            )]),
+        }
+    }
+
+    fn provenance_meta() -> SnapshotMeta {
+        SnapshotMeta {
+            tier: Tier::Hot,
+            bucket_real_ns: 0,
+            step_ms: 1_000,
+            covered_ms: 1_000,
+            subjects: vec![SnapshotSubjectMeta {
+                inc: 7,
+                label_len: 0,
+            }],
+            columns: vec![column("cpu", MetricKind::Gauge)],
+        }
+    }
+
+    fn snapshot_fixture() -> (SnapshotMeta, SnapshotRequest, TickData) {
+        let meta = provenance_meta();
+        let request = SnapshotRequest {
+            selection: Selection::new(vec![Sel::Inc(7)], vec!["cpu".to_string()])
+                .expect("selection"),
+            real_ns: 0,
+            tier: TierChoice::Explicit(Tier::Hot),
+            provenance: false,
+        };
+        let mut tick = TickData::example(1, &[7], &["cpu"]);
+        tick.header.real_ns = 0;
+        tick.entries[0] = Entry::Entity {
+            inc: 7,
+            label: String::new(),
+        };
+        tick.entries[1] = Entry::Metric {
+            facts: meta.columns[0].facts,
+            name: "cpu".to_string(),
+        };
+        tick.columns[0].metric = 1;
+        tick.columns[0].kind = MetricKind::Gauge;
+        tick.columns[0].value_type = MetricValueType::U64;
+        tick.columns[0].values = vec![1];
+        tick.columns[0].quality = vec![0];
+        (meta, request, tick)
+    }
+
+    /// The candidate's header, entries, rows and columns are checked against the metadata's
+    /// own facts: a disagreement in any one of them is refused as internal, so a backend
+    /// cannot answer a snapshot with a different bucket, subject or column set.
+    #[test]
+    fn a_snapshot_candidate_disagreeing_with_its_metadata_is_refused() {
+        let (meta, request, tick) = snapshot_fixture();
+        let refuse = |meta: &SnapshotMeta, data: SnapshotData| {
+            assert_eq!(
+                validate_snapshot_data(meta, &data, &request, 10),
+                Err(QuerySourceError::Internal)
+            );
+        };
+
+        let mut header = tick.clone();
+        header.header.real_ns = 1;
+        refuse(&meta, SnapshotData {
+            tick: header,
+            provenance: None,
+        });
+
+        let mut rows = tick.clone();
+        rows.rows.pop();
+        refuse(&meta, SnapshotData {
+            tick: rows,
+            provenance: None,
+        });
+
+        let mut label = tick.clone();
+        label.entries[0] = Entry::Entity {
+            inc: 7,
+            label: "x".to_string(),
+        };
+        refuse(&meta, SnapshotData {
+            tick: label,
+            provenance: None,
+        });
+
+        let mut incarnation = tick.clone();
+        incarnation.entries[0] = Entry::Entity {
+            inc: 8,
+            label: String::new(),
+        };
+        refuse(&meta, SnapshotData {
+            tick: incarnation,
+            provenance: None,
+        });
+
+        let mut row_entity = tick.clone();
+        row_entity.rows[0].ent = 5;
+        refuse(&meta, SnapshotData {
+            tick: row_entity,
+            provenance: None,
+        });
+
+        let mut row_time = tick.clone();
+        row_time.rows[0].t_off_us = 1;
+        refuse(&meta, SnapshotData {
+            tick: row_time,
+            provenance: None,
+        });
+
+        let mut metric = tick.clone();
+        metric.entries[1] = Entry::Metric {
+            facts: meta.columns[0].facts,
+            name: "other".to_string(),
+        };
+        refuse(&meta, SnapshotData {
+            tick: metric,
+            provenance: None,
+        });
+
+        let mut column_index = tick.clone();
+        column_index.columns[0].metric = 0;
+        refuse(&meta, SnapshotData {
+            tick: column_index,
+            provenance: None,
+        });
+
+        let mut values = tick.clone();
+        values.columns[0].values.push(2);
+        refuse(&meta, SnapshotData {
+            tick: values,
+            provenance: None,
+        });
+
+        let mut quality = tick.clone();
+        quality.columns[0].quality.push(0);
+        refuse(&meta, SnapshotData {
+            tick: quality,
+            provenance: None,
+        });
+
+        let mut columns = tick.clone();
+        columns.columns.pop();
+        refuse(&meta, SnapshotData {
+            tick: columns,
+            provenance: None,
+        });
+
+        // The request did not ask for provenance, so a candidate that carries it is refused
+        // rather than silently trimmed.
+        let mut requested = request.clone();
+        requested.provenance = true;
+        let data = SnapshotData {
+            tick,
+            provenance: Some(vec![cell()]),
+        };
+        refuse(&meta, data.clone());
+        assert_eq!(
+            validate_snapshot_data(&meta, &data, &requested, 10),
+            Ok(())
+        );
+    }
+
+    /// Every malformed member of one provenance cell is refused on its own: a raw input's
+    /// reference, interval, metric name and number, a constraint's name, reference and value,
+    /// the cell's own reference and interval, and a list longer than four items.
+    #[test]
+    fn a_provenance_cell_refuses_each_malformed_member() {
+        let meta = provenance_meta();
+        let good = cell();
+        let refuse = |cells: Vec<CellProvenance>| {
+            assert_eq!(
+                validate_provenance(&meta, Some(&cells), 10),
+                Err(QuerySourceError::Internal)
+            );
+        };
+
+        let raw_cases = [
+            RawInput {
+                source_ref: Some("bad ref".to_string()),
+                ..raw("cpu")
+            },
+            RawInput {
+                interval_mono_ns: Some(MonoInterval { start: 2, end: 1 }),
+                ..raw("cpu")
+            },
+            RawInput {
+                metric: "bad metric".to_string(),
+                ..raw("cpu")
+            },
+            RawInput {
+                value_type: MetricValueType::F64,
+                value: Some(RawNumber::F64(f64::INFINITY)),
+                ..raw("cpu")
+            },
+        ];
+        for bad in raw_cases {
+            refuse(vec![CellProvenance {
+                raw_inputs: Some(vec![bad]),
+                ..good.clone()
+            }]);
+        }
+
+        let fact_cases = [
+            ConstraintFact {
+                name: "bad name".to_string(),
+                ..constraint("mode", ConstraintValue::U64(1))
+            },
+            ConstraintFact {
+                source_ref: Some("bad ref".to_string()),
+                ..constraint("mode", ConstraintValue::U64(1))
+            },
+            constraint("mode", ConstraintValue::F64(f64::NAN)),
+        ];
+        for bad in fact_cases {
+            refuse(vec![CellProvenance {
+                constraints: Some(vec![bad]),
+                ..good.clone()
+            }]);
+        }
+
+        refuse(vec![CellProvenance {
+            source_ref: Some("bad ref".to_string()),
+            ..good.clone()
+        }]);
+        refuse(vec![CellProvenance {
+            interval_mono_ns: Some(MonoInterval { start: 2, end: 1 }),
+            ..good.clone()
+        }]);
+        refuse(vec![CellProvenance {
+            raw_inputs: Some((0..5).map(|_| raw("cpu")).collect()),
+            ..good.clone()
+        }]);
+        refuse(vec![CellProvenance {
+            constraints: Some((0..5).map(|_| constraint("mode", ConstraintValue::U64(1))).collect()),
+            ..good.clone()
+        }]);
+
+        // An integer constraint value is a legal constraint: only the string form is checked
+        // against the text vocabulary.
+        let integer = CellProvenance {
+            constraints: Some(vec![constraint("c", ConstraintValue::U64(1))]),
+            ..good.clone()
+        };
+        assert_eq!(validate_provenance(&meta, Some(&[integer]), 10), Ok(()));
+    }
+
+    fn catalog() -> TierCatalog {
+        TierCatalog {
+            entries: vec![TierCatalogEntry {
+                tier: Tier::Hot,
+                step_ms: 1_000,
+            }],
+        }
+    }
+
+    fn series_request() -> SeriesRequest {
+        SeriesRequest {
+            selection: Selection::new(vec![Sel::Inc(7)], vec!["cpu".to_string()])
+                .expect("selection"),
+            from_real_ns: 0,
+            to_real_ns: 1_000,
+            step_ms: 0,
+            aggs: vec![Aggregation::Last],
+        }
+    }
+
+    fn series_view(subjects: Vec<u64>) -> SeriesView {
+        SeriesView {
+            id: SeriesViewId(13),
+            tier: Tier::Hot,
+            step_ms: 1_000,
+            subjects,
+            columns: vec![column("cpu", MetricKind::Gauge)],
+            first: None,
+        }
+    }
+
+    /// The view's subjects are refused when they repeat or descend, and a view above the
+    /// request's row bound is a `rows` budget rather than an internal defect.
+    #[test]
+    fn a_series_view_refuses_unsorted_subjects_and_a_row_budget() {
+        let request = series_request();
+        let catalog = catalog();
+        assert_eq!(
+            validate_series_view(&series_view(vec![7]), &request, &catalog, 4_096),
+            Ok(())
+        );
+        assert_eq!(
+            validate_series_view(&series_view(vec![9, 7]), &request, &catalog, 4_096),
+            Err(QuerySourceError::Internal)
+        );
+        assert_eq!(
+            validate_series_view(&series_view(vec![7, 7]), &request, &catalog, 4_096),
+            Err(QuerySourceError::Internal)
+        );
+        assert_eq!(
+            validate_series_view(&series_view(vec![7, 8]), &request, &catalog, 1),
+            Err(QuerySourceError::Budget(Pool::Rows))
+        );
+    }
+
+    /// A page plan exists only when at least one permitted column carries the aggregation;
+    /// a state metric permits `last` only, so `mean` has no frame to plan.
+    #[test]
+    fn a_page_with_no_column_for_its_aggregation_has_no_frame() {
+        let permitted = [column("state", MetricKind::State)];
+        assert_eq!(
+            series_plan_frame_len(2, &permitted, Aggregation::Mean, None),
+            None
+        );
+        assert!(series_plan_frame_len(2, &permitted, Aggregation::Last, None).is_some());
+    }
+}
