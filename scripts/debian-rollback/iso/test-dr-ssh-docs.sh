@@ -663,16 +663,18 @@ for pair in \
   'cloud-init-local.service:the cloud-init-local stage (which carries bootcmd)' \
   'network-pre.target:the stage before the network exists' \
   'cloud-config.service:the config stage (which carries runcmd)' \
-  'network-online.target:the packaged direct dependency that the drop-in clears' \
-  'cloud-config.target:the stage target retained for runcmd' \
-  'cloud-init-network.service:the bounded stage target that can otherwise hold cloud-config.target open'; do
+  'network-online.target:the packaged target cloud-config.service follows' \
+  'cloud-config.target:the cloud-init target that keeps the seed pipeline active' \
+  'cloud-init-network.service:the bounded cloud-init network stage' \
+  'ifupdown-wait-online.service:the ifupdown network-online provider'; do
   term=${pair%%:*}; what=${pair#*:}
   cases=$((cases + 1))
   grep -Fq -- "$term" "$ROOT/poc/install-btrfs.sh" \
     || bad "poc/install-btrfs.sh does not name '$term', so it does not say which unit runs $what"
 done
 for statement in \
-  'removes its direct network-online ordering while retaining cloud-config.target' \
+  'network-online.target still gates cloud-config.service' \
+  'ifupdown-wait-online.service with WAIT_ONLINE_TIMEOUT=2' \
   'A seed'\''s config stage and runcmd stay in the pipeline'; do
   cases=$((cases + 1))
   grep -Fq -- "$statement" "$ROOT/poc/install-btrfs.sh" \
