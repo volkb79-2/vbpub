@@ -269,10 +269,7 @@ impl Parser<'_> {
                             body.extend_from_slice(ch.to_string().as_bytes());
                         }
                         other => {
-                            return Err(format!(
-                                "unknown escape `{}`",
-                                char::from(other)
-                            ));
+                            return Err(format!("unknown escape `{}`", char::from(other)));
                         }
                     }
                 }
@@ -357,8 +354,14 @@ mod tests {
     /// An empty object and an empty array are legal and carry no members.
     #[test]
     fn empty_object_and_array_parse() {
-        assert_eq!(parse(b"{}").expect("an object"), Value::Obj(Default::default()));
-        assert_eq!(parse(b"{ }").expect("an object"), Value::Obj(Default::default()));
+        assert_eq!(
+            parse(b"{}").expect("an object"),
+            Value::Obj(Default::default())
+        );
+        assert_eq!(
+            parse(b"{ }").expect("an object"),
+            Value::Obj(Default::default())
+        );
         assert_eq!(parse(b"[]").expect("an array"), Value::Arr(Vec::new()));
         assert_eq!(parse(b"[ ]").expect("an array"), Value::Arr(Vec::new()));
     }
@@ -376,10 +379,7 @@ mod tests {
     /// Truncated input is refused at the point it ran out: the whole document is required.
     #[test]
     fn truncated_input_names_where_it_ran_out() {
-        assert_eq!(
-            parse(b"").expect_err("empty"),
-            "unexpected end of input"
-        );
+        assert_eq!(parse(b"").expect_err("empty"), "unexpected end of input");
         assert_eq!(
             parse(b"  ").expect_err("whitespace only"),
             "unexpected end of input"
@@ -470,9 +470,15 @@ mod tests {
             parse(text).expect("escapes").as_str(),
             Some("\"\\/\n\t\r\u{8}\u{c}")
         );
-        assert_eq!(parse(br#""\u00e9\u0041""#).expect("unicode").as_str(), Some("éA"));
+        assert_eq!(
+            parse(br#""\u00e9\u0041""#).expect("unicode").as_str(),
+            Some("éA")
+        );
         // A raw non-ASCII byte is kept as written; only the bytes are unescaped.
-        assert_eq!(parse(b"\"\xc3\xa9\"").expect("utf8 body").as_str(), Some("é"));
+        assert_eq!(
+            parse(b"\"\xc3\xa9\"").expect("utf8 body").as_str(),
+            Some("é")
+        );
     }
 
     /// A malformed escape is refused with its own reason: truncated, non-hex, surrogate, and
