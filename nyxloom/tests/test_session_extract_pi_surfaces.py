@@ -330,6 +330,25 @@ def test_pi_directory_with_jsonl_candidates_does_not_fall_back_to_project_roots(
         sessions.list_agents(root, fmt="pi")
 
 
+def test_empty_configured_pi_root_does_not_fall_back_to_project_roots(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "pi-store"
+    root.mkdir()
+    monkeypatch.setattr("nyxloom.session_extract.locate._pi_sessions_roots", lambda: [root])
+    monkeypatch.setattr(
+        sessions, "list_pi_sessions_from_roots",
+        lambda *_args, **_kwargs: pytest.fail(
+            "a Pi store root must not be treated as a project cwd"
+        ),
+    )
+
+    with pytest.raises(
+        ValueError, match="no Pi sessions found under configured Pi session root",
+    ):
+        sessions.list_agents(root, fmt="pi")
+
+
 def test_pi_session_listing_handles_non_directories_recursion_aliases_and_project_filter(
     tmp_path, monkeypatch,
 ):

@@ -2024,11 +2024,11 @@ def cmd_search(args) -> int:
             )
             progress.finish(
                 "Session search complete with skipped stores"
-                if getattr(results, "skipped", ())
+                if results.skipped
                 else "Session search complete"
             )
-    skipped_stores = getattr(results, "skipped", ())
-    searched_clients = getattr(results, "searched_clients", None)
+    skipped_stores = results.skipped
+    searched_clients = results.searched_clients
     for skipped in skipped_stores:
         print(f"skipped {skipped.client}: {skipped.reason}", file=sys.stderr)
     searched = tuple(searched_clients or ())
@@ -2040,7 +2040,7 @@ def cmd_search(args) -> int:
         f"searched stores: {', '.join(searched) if searched else 'none'}; "
         f"skipped stores: {', '.join(skipped_clients) if skipped_clients else 'none'}"
     )
-    current_session_ambiguity = getattr(results, "current_session_ambiguity", 0)
+    current_session_ambiguity = results.current_session_ambiguity
     if current_session_ambiguity:
         summary += (
             "; current-session exclusion was ambiguous across "
@@ -2049,7 +2049,7 @@ def cmd_search(args) -> int:
     print(
         summary
     )
-    if not searched_clients and (skipped_stores or searched_clients is not None):
+    if not searched_clients:
         print("error: no session stores could be searched", file=sys.stderr)
         return 1
     if not results:

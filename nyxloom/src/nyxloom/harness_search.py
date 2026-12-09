@@ -2496,15 +2496,19 @@ def search_sessions(
     transcript record count. Date order sorts by recorded last activity,
     newest first, with relevance breaking ties. ``word_match`` selects any/all
     query words, and ``term_match`` selects exact word matches or token prefixes.
-    ``fast`` opts into raw ripgrep token matching for ASCII Codex/Claude queries;
-    it skips transcript JSON parsing and uses file mtime as an activity proxy.
+    ``fast`` decodes and tokenizes candidate serialized record lines emitted by
+    ripgrep for ASCII Codex/Claude queries. It JSON-parses candidates only to
+    filter search call/result pairs and makes a separate record-count pass for
+    ranking; it does not read matched-file activity tails.
     The returned list also reports default-client stores that were skipped;
     explicit client selections still raise on an unusable store.
 
     The invoking session is excluded unless ``include_current`` is true. An
-    exported session ID is authoritative; when none is available, the newest
-    transcript modified in the previous five minutes that contains this search
-    command is treated as current.
+    exported session ID is authoritative. When none is available, a five-minute
+    modification-time fallback looks for transcripts containing this search
+    command. It excludes a transcript only when exactly one qualifies; when
+    several qualify, none are excluded and
+    ``SearchResults.current_session_ambiguity`` reports the count.
     """
     terms = _terms(query)
     if fast and not all(token.isascii() for token in _WORD.findall(query)):
