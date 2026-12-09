@@ -46,6 +46,19 @@ for datum in report["data"]:
 rows.sort(reverse=True)
 for missing, filename, lines, regions in rows:
     print(f"COV {missing} missing lines {lines['covered']}/{lines['count']} {regions['covered']}/{regions['count']} regions {filename}")
+edges = {}
+path = ""
+for line in open("lcov.info"):
+    if line.startswith("SF:"):
+        path = line[3:].strip()
+        edges[path] = []
+    elif line.startswith("DA:") and path.endswith(".rs"):
+        fields = line[3:].strip().split(",")
+        if len(fields) >= 2 and fields[1] == "0":
+            edges[path].append(fields[0])
+for found in sorted(edges):
+    if "/crates/serve/src/" in found:
+        print("UNCOV " + found.split("/")[-1] + " " + " ".join(edges[found]))
 PY
 python3 tools/crate-floors.py cov-summary.json coverage-floors.toml''',
 ]
