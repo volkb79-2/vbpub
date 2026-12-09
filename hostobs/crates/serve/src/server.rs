@@ -4523,23 +4523,29 @@ mod tests {
         d.send(id, &request(3, "series_batch", &series_args(None, 1)));
         d.pump(id, usize::MAX);
         let raw = raw_frames(&d.take_out(id));
-        let token = end_next(&raw[2].2).expect("first page token");
+        let first_token = end_next(&raw[raw.len() - 1].2).expect("first page token");
         assert_eq!(d.server.cursor_count(), 1);
-        fill_cursor_slots(&mut d, 1);
-
+        // From the first page's token two blocks fit the Query pool whole, so the second page
+        // ends with a token at the one-bucket tail of the fixture, where a page is terminal.
         d.send(
             id,
-            &request(4, "series_batch", &series_args(Some(&token), 64)),
+            &request(4, "series_batch", &series_args(Some(&first_token), 2)),
         );
         d.pump(id, usize::MAX);
         let raw = raw_frames(&d.take_out(id));
-        assert!(
-            raw.len() >= 3,
-            "replay frames: {:?}",
-            raw.iter()
-                .map(|frame| (frame.0, text(frame_payload(&frame.2))))
-                .collect::<Vec<_>>()
+        assert_eq!(raw.len(), 4);
+        let token = end_next(&raw[raw.len() - 1].2).expect("second page token");
+        assert_eq!(d.server.cursor_count(), 2);
+        fill_cursor_slots(&mut d, 2);
+
+        // The tail page fits the Query pool whole and ends complete, so it needs no new
+        // reservation and succeeds while the cursor table is full.
+        d.send(
+            id,
+            &request(5, "series_batch", &series_args(Some(&token), 64)),
         );
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
         assert_eq!(raw[0].0, FrameType::Rep.code());
         assert_eq!(raw.last().map(|frame| frame.0), Some(FrameType::End.code()));
         assert_end_ok(
@@ -4549,9 +4555,11 @@ mod tests {
             "complete",
         );
 
+        // One block of this token leaves a continuation, and a fresh reservation finds the
+        // table full.
         d.send(
             id,
-            &request(5, "series_batch", &series_args(Some(&token), 1)),
+            &request(6, "series_batch", &series_args(Some(&token), 1)),
         );
         d.pump(id, usize::MAX);
         let raw = raw_frames(&d.take_out(id));
