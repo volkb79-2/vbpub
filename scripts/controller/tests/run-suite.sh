@@ -18,6 +18,7 @@ command -v flock >/dev/null 2>&1 || {
 queue_test=$REPO_ROOT/scripts/netcup/runner/tests/test-queue.sh
 files=(
   "$SCRIPT_DIR/../ctl-status.sh"
+  "$SCRIPT_DIR/../ctl-limits.sh"
   "$SCRIPT_DIR/../job-check.sh"
   "$SCRIPT_DIR/../lib.sh"
   "$SCRIPT_DIR/../hx.sh"
@@ -59,6 +60,7 @@ files=(
   "$REPO_ROOT/scripts/netcup/runner/remote-gate-cache.sh"
   "$REPO_ROOT/scripts/netcup/runner/tests/test_remote_gate_cache.sh"
   "$SCRIPT_DIR/test-ctl-status.sh"
+  "$SCRIPT_DIR/test-ctl-limits.sh"
   "$SCRIPT_DIR/test-job-check.sh"
   "$SCRIPT_DIR/test-wrappers.sh"
   "$SCRIPT_DIR/test-pi-impl.sh"
@@ -107,6 +109,7 @@ fi
 # suites of the other tools have already run.
 bash "$SCRIPT_DIR/test-pi-rpc.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-status.sh" || exit $?
+bash "$SCRIPT_DIR/test-ctl-limits.sh" || exit $?
 bash "$SCRIPT_DIR/test-job-check.sh" || exit $?
 bash "$SCRIPT_DIR/test-codex-parity.sh" || exit $?
 bash "$SCRIPT_DIR/test-wrappers.sh" || exit $?

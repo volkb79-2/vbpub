@@ -333,6 +333,8 @@ Use this order for each implementation task.
    review report at an absolute path outside the worktree; an existing report
    file is refused, so a retried review uses a fresh path or deletes the old
    file.
+   The review wrapper records the `sol` route; `ctl-limits.sh --route sol` shows
+   its remaining limits.
 5. **Update the work branch.** Commit only the task's paths, with exactly one
    route trailer on each commit. After implementation and review fixes, fetch
    fresh `origin/main` and merge it into the task branch as the final content
@@ -387,6 +389,55 @@ scripts/controller/start-after.sh 1430 /path/to/worktree /absolute/path/to/brief
 
 See the [recovery and scheduling design](docs/DESIGN-GUIDE.md#recover-and-schedule-codex-work)
 for the safety checks.
+
+## Codex routes and remaining limits
+
+`scripts/controller/ctl-limits.sh` reports the current Luna, Sol/review, and
+Open Design Codex routes from recorded controller runs. It is read-only and
+does not use the network or start Codex. It prints the route's Codex home, newest
+matching run and end time, 5h and weekly usage with UTC resets, credits, plan,
+and for the DeepSeek routes the Open Design `blocked_until` fact.
+
+```bash
+scripts/controller/ctl-limits.sh
+scripts/controller/ctl-limits.sh --json --route luna
+scripts/controller/ctl-limits.sh --max-age-hours 12
+scripts/controller/ctl-limits.sh --runs-dir /absolute/controller/runs
+```
+
+The two Codex profiles have separate accounts but share a session store, so a
+rollout file does not identify the account that produced it. The reader uses a
+run's own `<run>.route` and `<run>.thread` records to select the newest matching
+run, then follows that thread's rollout through the configured home. It never
+attributes limits by the directory where a rollout happened to be found.
+`luna` uses `CODEX_HOME_LUNA` (default `$HOME/.codex2`); `codex-review.sh` keeps
+its Sol default and uses `CODEX_HOME_REVIEW` (default `$HOME/.codex`). A reset
+in the past is reported as `window renewed: usage since then unknown`.
+
+Luna and Sol launches start this reader as a best-effort, detached background
+job and immediately launch Codex without waiting for it. If the job finishes in
+time, it may print one informational line to the wrapper's original stderr when
+the newest recorded weekly usage is at least 90% or its reset is past; losing
+that line is fine. The job's own stdin, stdout, stderr, and reader output are
+detached from the wrapper's capture; it retains only a duplicate of original
+stderr for that optional line. It never changes the launch or exit status, and
+it is not reaped or counted by the wrapper. The job has a five-second timeout
+with a one-second SIGKILL fallback after SIGTERM. The run proceeds until the
+provider's limit actually hits; the controller uses the recorded facts to choose
+the route. DeepSeek routes keep their existing Open Design blocked-account
+behavior.
+
+A documented informational limitation: if the same thread is resumed under
+different routes, both run records identify the same rollout and the reader has
+no launch offsets. The newest recorded limit facts can therefore be inherited
+by the earlier route too. This affects reporting only; the controller chooses
+the route, and a run proceeds until the provider's limit actually hits.
+
+`--probe ROUTE` is the only mode that starts Codex: it asks the selected wrapper
+for one tiny response, `ok`, with a prompt that instructs the model not to call
+tools. Exit 0 means the route answered; exit 2 means the wrapper refused or the
+route failed, and the available refusal/error text is printed. It is never run
+by default.
 
 ## Open Design account selection
 
