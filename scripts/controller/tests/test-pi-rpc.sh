@@ -436,7 +436,10 @@ contains() { # $1 file, $2 needle, $3 description
 }
 absent() { ! grep -qF -- "$2" "$1" || fail "$3 (unexpected: $2 in ${1#"$ROOT"/})"; }
 
-TRANSPORT_ENV=(PI_TRANSPORT=rpc)
+# The rpc cases exercise the implementer shell WITH the PID-namespace wrapper; the
+# off default (CTL-109) is covered by test-pi-impl.sh's switch case, and the argv
+# shape asserted below is the wrapper's own.
+TRANSPORT_ENV=(PI_TRANSPORT=rpc PI_CTL_PIDNS=on)
 while_launch() { # $1 = run, $2 = scenario, rest = extra env assignments
   local run=$1 scenario=$2
   shift 2

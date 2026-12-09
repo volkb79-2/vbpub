@@ -6,6 +6,24 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### PI_CTL_PIDNS now decides the implementer shell too (CTL-109, operator 2026-12-05/09)
+- Before this, the committed default said `PI_CTL_PIDNS=off` while `pi-impl.sh` loaded
+  `pi-pidns-extension.js` for every implementer run and refused a launch whose wrapper probe failed:
+  the switch was honoured by the pane and ignored by the implementer, so an implementer always ran
+  sandboxed (and every implementer bash lost the tmux socket, the Docker socket and any detached
+  `setsid nohup`). That is the masked-default shape AGENTS.md forbids.
+- Now one value decides both: `off` adds no wrapper extension and runs no probe; `on` keeps the
+  sandbox and refuses when the probe fails; anything else refuses every launch, naming the value.
+  The context extension is still loaded on both paths. The pi-ctl **monitor** path keeps its own
+  containment (`pi-ctl/core.mjs`); joining it to the switch is an open operator question, filed
+  rather than guessed.
+- Tests: the pidns contract runs with `PI_CTL_PIDNS=on`; a new `check_pidns_switch` pins off (no
+  probe, no wrapper extension, context extension intact), on (one probe), and a typo (refused before
+  the run name is claimed). Four mutants follow the new anchors (args dropped, discovery enabled,
+  off-still-wraps, typo accepted).
+- Docs: README's sandbox paragraph and `docs/CONFIGURATION.md` state the one default and the monitor
+  gap; AGENTS.md's boundary rule names the implementer path.
+
 ### A missing pi role rules file explains itself; a stale subscription token can be reseeded (2026-12-09)
 - The operator ran `pi-ctl-launch.sh vbpub-assay` (the tmux session name) and got `role rules file
   is missing: .../PRIME-vbpub-assay.md`: true, but it did not say that the role is the bare topic,
