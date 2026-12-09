@@ -4005,33 +4005,6 @@ mod tests {
         })
     }
 
-    /// Fill `id`'s Query pool until an exact `frame` cannot fit. The occupancy is derived from
-    /// the declared pool and frame bounds, and every synthetic block obeys `max_block_bytes`.
-    fn fill_query_short_of_frame(d: &mut Driver, id: ConnId, frame: usize) -> usize {
-        let limits = d.server.limits().probe;
-        let pool = usize::try_from(limits.query_queue_bytes).expect("query pool");
-        let max_block = usize::try_from(limits.max_block_bytes).expect("block bound");
-        assert!(
-            frame > 0 && frame <= max_block,
-            "frame must fit its block bound"
-        );
-        let occupied = pool
-            .checked_sub(frame)
-            .and_then(|remaining| remaining.checked_add(1))
-            .expect("frame fits the query pool");
-
-        let mut pushed = 0;
-        let mut stream = 99;
-        while pushed < occupied {
-            let len = (occupied - pushed).min(max_block);
-            assert_eq!(d.push_query(id, stream, len), QueryOutcome::Queued);
-            pushed += len;
-            stream += 1;
-        }
-        assert_eq!(d.server.hub().queued(id).query, occupied);
-        occupied
-    }
-
     /// The package gated an Observer connection on a captured cgroup issuer. Main's
     /// `Server::accept` consults only `max_connections` and `max_connections_per_uid`; the
     /// `cgroup_id` selector is refused by `classify` below minor 2 instead, so the package fact
@@ -4646,9 +4619,11 @@ mod tests {
         backend
             .snapshot_open
             .insert(source_request.clone(), Ok(view.clone()));
+        // A poisoned read answer: if the refused request read a value, its reply would be
+        // `internal` instead of the shared-pool budget below.
         backend
             .snapshot_read
-            .insert(view.id, Ok(snapshot_candidate(&meta)));
+            .insert(view.id, Err(QuerySourceError::NotFound));
         let mut d = Driver {
             server: Server::new(query_limits(), backend),
             now: 0,
@@ -4660,7 +4635,28 @@ mod tests {
         d.ready(id);
         let snapshot_frame =
             crate::query::snapshot_frame_len(&meta).expect("snapshot frame length");
-        let snapshot_fill = fill_query_short_of_frame(&mut d, id, snapshot_frame);
+        // Fill the shared Query pool to exactly `snapshot_frame - 1` bytes of room while the
+        // connection's own pool stays empty: `classify`'s connection rule passes, so
+        // `serve_snapshot` opens the view, is refused by `query_room` and releases it.
+        let pool = usize::try_from(d.server.limits().probe.query_queue_bytes).expect("query pool");
+        let shared = usize::try_from(d.server.limits().queue_limits().global_query_bytes)
+            .expect("shared query pool");
+        let target = shared.saturating_sub(snapshot_frame.saturating_sub(1));
+        let mut blockers = Vec::new();
+        let mut chunks = Vec::new();
+        let mut pushed = 0;
+        while pushed < target {
+            let len = (target - pushed).min(pool);
+            let uid = u32::try_from(2 + blockers.len()).expect("uid");
+            let blocker = d.open(Level::Observe, uid);
+            fill_query(&mut d, blocker, len);
+            blockers.push(blocker);
+            chunks.push(len);
+            pushed += len;
+        }
+        assert_eq!(pushed, target);
+        assert!(d.server.hub().conn_query_room(id, snapshot_frame));
+        assert!(!d.server.hub().query_room(id, snapshot_frame));
         d.send(id, &request(3, "snapshot_at", &snapshot_args(false)));
         d.pump(id, usize::MAX);
         let refused = raw_frames(&d.take_out(id));
@@ -4674,8 +4670,9 @@ mod tests {
                 .expect("REP")
                 .ok
         );
-        assert!(text(&refused[0].2).contains("\"code\":\"too-many-requests\""));
-        assert_eq!(d.server.hub().queued(id).query, snapshot_fill);
+        assert!(text(&refused[0].2).contains("\"code\":\"budget\""));
+        assert!(text(&refused[0].2).contains("\"pool\":\"query\""));
+        assert_eq!(d.server.hub().queued(id).query, 0);
         assert_eq!(
             d.server
                 .view_references(QueryViewId::Snapshot(SnapshotViewId(21))),
@@ -4685,6 +4682,10 @@ mod tests {
             d.server.backend().released.borrow().as_slice(),
             &[QueryViewId::Snapshot(SnapshotViewId(21))]
         );
+        d.server
+            .backend_mut()
+            .snapshot_read
+            .insert(view.id, Ok(snapshot_candidate(&meta)));
         let mut newer = snapshot_candidate(&meta);
         newer.tick.entries[0] = Entry::Entity {
             inc: 7,
@@ -4695,9 +4696,11 @@ mod tests {
             .current
             .insert(source_request.selection.clone(), Ok(newer.tick));
 
-        // Drain exactly the blocker; that frees the query room and the same request serves.
-        assert_eq!(d.pump(id, snapshot_fill), snapshot_fill);
-        d.take_out(id);
+        // Drain one blocker exactly; that frees the missing byte and the same request serves.
+        let last = blockers.pop().expect("a blocker");
+        let chunk = chunks.pop().expect("a chunk");
+        assert_eq!(d.pump(last, chunk), chunk);
+        d.take_out(last);
         d.send(id, &request(4, "snapshot_at", &snapshot_args(false)));
         d.pump(id, usize::MAX);
         let out = d.take_out(id);
