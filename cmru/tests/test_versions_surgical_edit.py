@@ -256,7 +256,7 @@ def test_versions_adopt_dry_run_and_no_new_targets_write_nothing(tmp_path):
     assert project_path.read_bytes() == text.encode("utf-8")
 
 
-def test_init_creates_the_versions_region_at_the_end_of_a_file_without_one(tmp_path):
+def test_adopt_creates_the_versions_region_at_the_end_of_a_file_without_one(tmp_path):
     text = _cmru_text("")
     root_config, project_root = _estate(tmp_path)
     project_path = project_root / "cmru.toml"

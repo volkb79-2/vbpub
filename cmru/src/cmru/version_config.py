@@ -19,7 +19,7 @@ SOURCE_FIELDS = {
     "npm": {"name", "registry", "token_env", "username_env", "password_env"},
     "pypi": {"name", "registry", "token_env", "username_env", "password_env"},
     "go": {"module", "proxy", "token_env", "username_env", "password_env"},
-    "oci": {"image", "tag", "selection", "token_env", "username_env", "password_env"},
+    "oci": {"image", "tag", "selection", "digest", "reason", "token_env", "username_env", "password_env"},
 }
 
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -152,6 +152,23 @@ def _source(raw: object, source_type: str, where: str, *, allow_partial: bool) -
         selection = raw.get("selection", "semver")
         if not isinstance(selection, str) or selection not in {"semver", "rolling"}:
             _fail(f"{where}.selection must be one of: semver, rolling")
+        digest = raw.get("digest", True)
+        if not isinstance(digest, bool):
+            _fail(f"{where}.digest must be a boolean")
+        digest_reason = raw.get("reason")
+        if digest is False:
+            if not allow_partial:
+                if selection != "semver":
+                    _fail(f"{where}.digest = false is supported only for semver selection")
+                result["reason"] = _nonempty(digest_reason, f"{where}.reason")
+            elif digest_reason is not None:
+                result["reason"] = _nonempty(digest_reason, f"{where}.reason")
+        elif digest_reason is not None and not allow_partial:
+            _fail(f"{where}.reason requires digest = false")
+        elif digest_reason is not None:
+            result["reason"] = _nonempty(digest_reason, f"{where}.reason")
+        if "digest" in raw:
+            result["digest"] = digest
         image = _nonempty(raw.get("image"), f"{where}.image") if "image" in raw or not allow_partial else None
         if image is not None:
             if not _IMAGE.fullmatch(image) or ".." in image.split("/"):
@@ -192,7 +209,10 @@ def _resolved(raw: object, where: str) -> dict:
         _fail(f"{where} must be a table")
     _keys(
         raw,
-        {"version", "resolved_at", "age_cutoff", "age_window_days", "sources", "provenance"},
+        {
+            "version", "resolved_at", "age_cutoff", "age_window_days", "record_digest",
+            "digest_reason", "sources", "provenance",
+        },
         where,
     )
     version = _nonempty(raw.get("version"), f"{where}.version")
@@ -241,6 +261,16 @@ def _resolved(raw: object, where: str) -> dict:
         not isinstance(window, int) or isinstance(window, bool) or window < 0
     ):
         _fail(f"{where}.age_window_days must be an integer >= 0 (0 = no minimum age)")
+    record_digest = raw.get("record_digest")
+    digest_reason = raw.get("digest_reason")
+    if record_digest is not None and not isinstance(record_digest, bool):
+        _fail(f"{where}.record_digest must be a boolean")
+    if record_digest is not None and "oci" not in raw["sources"]:
+        _fail(f"{where}.record_digest is supported only for OCI sources")
+    if record_digest is False:
+        _nonempty(digest_reason, f"{where}.digest_reason")
+    elif digest_reason is not None:
+        _fail(f"{where}.digest_reason requires record_digest = false")
     return copy.deepcopy(raw)
 
 

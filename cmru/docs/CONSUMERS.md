@@ -140,7 +140,7 @@ constraint = ">=2.31.0,<3.0.0"
 name = "requests"
 registry = "https://pypi.org"
 
-# Optional: age-check a non-SemVer image tag and record its registry digest.
+# Optional: age-check a non-SemVer image tag; rolling selections record its registry digest.
 [versions.targets."oci.node"]
 mode = "single"
 constraint = "*"
@@ -149,6 +149,12 @@ constraint = "*"
 image = "docker.io/library/node"
 tag = "26-slim"
 selection = "rolling"
+
+# For a SemVer target's `.oci` table (with `tag = "v{version}"`), digest
+# recording defaults to true. To opt that target out, add these fields there;
+# do not use this exception for rolling selection:
+# digest = false
+# reason = "Upstream does not publish digest records."
 
 # Go module target example for a project with a Go helper or submodule.
 [versions.targets."go.golang.org.x.text"]
@@ -816,11 +822,11 @@ selection = "rolling"
 tag = "trixie-latest"
 ```
 
-A freshly published `oci.own-base` resolves immediately and records its digest, so `check` still
+A freshly published `oci.own-base` resolves immediately and records its digest, so `preview` still
 reports a moved tag. The external `npm.left-pad` target keeps the project's 21 days, and raising
 `age_window_days` for one target never lowers the window for another. `age_window_days = 0` on
 `[versions]` itself is refused (exit 2): a project-wide `0` would exempt every external target in
-that project. The resolve report's `AGE WINDOW` column and `check --json`'s `age_window_days` show
+that project. The resolve report's `AGE WINDOW` column and `preview --json`'s `age_window_days` show
 the window each target actually used, so the `0` above is visible in review. See
 [the design guide](DESIGN-GUIDE.md#the-window-covers-external-tools-not-our-own-releases) for why
 the window covers external tools and not this estate's own releases.
@@ -1006,8 +1012,9 @@ and `@latest`, CMRU refuses the result. OCI targets
 write a dated and stable JSON record at `versions/oci-images-YYYYMMDD.json` and
 `versions/oci-images.json`; each record has
 `schema_version`, `generated_by`, `resolved_at`, and a `targets` mapping containing image, chosen
-version/tag, timestamp, evidence source, and override reason. Existing built-in constraints and
-OCI outputs are overwritten only when they carry CMRU's generated marker.
+version/tag, timestamp, evidence source, and override reason. SemVer OCI entries include their
+digest by default; opted-out entries show `record_digest = false` and the opt-out reason.
+Existing built-in constraints and OCI outputs are overwritten only when they carry CMRU's generated marker.
 
 Target selection and request budget. Repeat `--target ID` to resolve the union of those target IDs within the selected
 projects; for example, `cmru versions resolve nyxloom --target oci.node-agent --request-budget 50`. `--request-budget N`
@@ -1034,7 +1041,7 @@ Configured `token_env` or `username_env`/`password_env` sources, tag listings, a
 fallback; a mirror request failure or missing, invalid, or mismatched digest still stops the resolve. The retry bound is
 per request (3 retries of at most 60 s each, so at most 180 s for one request), not per run: there is no cumulative
 sleep budget.
-`cmru versions resolve` and `init` edit `cmru.toml` as text: only the `resolved` values and the target tables they
+`cmru versions resolve` and `adopt` edit `cmru.toml` as text: only the `resolved` values and the target tables they
 create change, and every comment, blank line, multi-line value and key order stays byte-identical. When a target is
 written in a shape they cannot edit as text they refuse before writing and name the edit to make by hand. cmru does not
 rewrite `package.json` to get past the manifest refusal: if several `constraint = "*"` npm targets resolve past what the

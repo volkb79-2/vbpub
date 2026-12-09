@@ -2253,8 +2253,14 @@ the target's cutoff. OCI source tables name a fully-qualified image. Their `sele
 `{version}` placeholder; every other tag character is literal. Rolling selection uses one
 literal OCI tag, requires `mode = "single"` and `constraint = "*"`, and MUST NOT be aligned with
 other sources or use an exact version override. CMRU MUST record a valid `Docker-Content-Digest`
-sha256 digest for a rolling tag, and `check` MUST treat a digest change as a refresh even when
-the tag string is unchanged.
+sha256 digest for a rolling tag, and `preview` MUST treat a digest change as a refresh even when
+the tag string is unchanged. SemVer OCI targets also record the Docker-Content-Digest returned by
+the manifest request used for age evidence; digest recording adds no registry request. It is on by
+default. A SemVer target MAY opt out with `.oci.digest = false`, but that declaration MUST include
+a non-empty `.oci.reason`; `.oci.digest = true` is accepted without a reason. Rolling targets MUST
+not opt out. An opted-out SemVer target's resolved state records `record_digest = false` and
+`digest_reason`; other OCI targets retain their existing record shape. `preview` reports the
+SemVer digest policy and opt-out reason.
 When an OCI index contains Docker attestation descriptors marked
 `vnd.docker.reference.type = "attestation-manifest"`, CMRU MUST exclude those descriptors from
 runtime-platform age calculation. Every remaining runtime platform MUST have a usable registry or
@@ -2290,7 +2296,7 @@ target stays on the root's. For a target whose effective window is `0` the cutof
 resolution instant itself, so no candidate is too young and the cutoff comparison is skipped in
 the SemVer, rolling and override paths alike; the record keeps a real timestamp and a real digest.
 The applied window is recorded per target (`resolved.age_window_days`) and printed in the resolve
-report's `AGE WINDOW` column and in `check --json`, so a `0` is visible in review.
+report's `AGE WINDOW` column and in `preview --json`, so a `0` is visible in review.
 
 Every age-window refusal MUST state, in the one message it prints, the cutoff date and the
 remedies CMRU itself would honour, each with the value to write — a literal versioned tag
@@ -2385,12 +2391,12 @@ equal the requested document before it replaces the file. `cmru.toml` is the onl
 commands write with this rule; cmru does not rewrite `package.json` to get past the manifest
 refusal: when one or more resolved targets contradict the committed manifest (typically
 `constraint = "*"` npm targets whose exact pin is older than the registry's eligible version)
-`resolve`, `resolve --dry-run` and `check` report every such target in one run (target, resolved
+`resolve`, `resolve --dry-run` and `preview` report every such target in one run (target, resolved
 version, manifest requirement and the exact `package.json` edit) and exit non-zero without writing
 a partial record. (Once the compatibility check passes, the npm lockfile step does update the
 `overrides` and the dependency fields of `package.json` for the resolved packages.)
 
-`resolve` and `check` do not stop at their first blocker either: a sweep over the selected
+`resolve` and `preview` do not stop at their first blocker either: a sweep over the selected
 projects keeps resolving after a target could not be resolved, and reports every blocker it
 collected in one run, in declaration order, as `<owner>/<target>` — or `<owner>` alone when the
 blocker covers the whole project, as a manifest contradiction does — followed by that reason. A
@@ -2422,12 +2428,14 @@ writer fails.
 
 The built-in OCI output is JSON schema 1 at `versions/oci-images-YYYYMMDD.json` and the stable
 `versions/oci-images.json`; existing files may be replaced only when their `generated_by` marker
-is `cmru versions resolve`. Rolling OCI entries include the recorded `digest`. A configured
+is `cmru versions resolve`. OCI entries include `digest` by default; opted-out SemVer entries
+include `record_digest = false` and `digest_reason`. A configured
 `[versions.outputs.<id>]` requires `template`, `path`,
 and `dated_path` (with `{date}`), all project-relative. It renders with Jinja2 `StrictUndefined`
 and is an optional feature requiring the `versions-templates` extra. The context contains
 `resolved_at` and `targets`, whose entries contain `version`, `override`, `reason`, `expires`,
-`owner`, `age_cutoff`, and per-source `version`, `released_at`, `age_source`, and optional `tag`.
+`owner`, `age_cutoff`, SemVer OCI `record_digest` and optional `digest_reason`, and per-source `version`,
+`released_at`, `age_source`, and optional `tag` and `digest`.
 With `versions resolve --target`, an existing OCI record MUST retain every unselected entry and
 retain an old selected entry if the new results omit it; the file-wide `resolved_at` is updated.
 Templates receive unselected targets from their existing `resolved` state or the prior OCI record.

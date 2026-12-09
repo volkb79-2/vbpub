@@ -24,8 +24,8 @@ grammar is a SemVer-compatible subset so one target means the same version acros
 Go, and SemVer OCI tags. OCI `selection = "semver"` is the default; `selection = "rolling"`
 accepts a literal non-SemVer tag. Rolling selection is limited to one OCI source with
 `constraint = "*"`, cannot be aligned with package versions, and requires a registry manifest
-digest. The recorded digest makes a moved tag visible to `check` even when its name remains the
-same. A release timestamp exactly at the age cutoff is eligible for both SemVer and rolling OCI
+digest. `preview` makes a moved tag visible even when its name remains the same. A release timestamp
+exactly at the age cutoff is eligible for both SemVer and rolling OCI
 selection; only timestamps later than the cutoff are rejected. An exact override requires a
 reason; when its source timestamp is newer than the cutoff, it also requires a future expiry date.
 An age-window refusal is one message that names the cutoff, when the rejected candidate becomes

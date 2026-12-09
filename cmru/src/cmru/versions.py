@@ -19,7 +19,7 @@ import sys
 import tempfile
 import tomllib
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -139,6 +139,8 @@ class TargetResult:
     # 0 means "no minimum age", and it is reported so a review can see it.
     age_window_days: int = DEFAULT_AGE_WINDOW_DAYS
     declined_candidates: tuple[DeclinedCandidate, ...] = ()
+    record_digest: bool | None = None
+    digest_reason: str | None = None
 
     def state(self) -> dict[str, object]:
         return {
@@ -149,6 +151,8 @@ class TargetResult:
             # (no minimum age) and an inherited window are both reviewable from
             # the committed record instead of only from the printed report.
             "age_window_days": self.age_window_days,
+            **({"record_digest": self.record_digest} if self.record_digest is not None else {}),
+            **({"digest_reason": self.digest_reason} if self.digest_reason else {}),
             "sources": {
                 source_type: {
                     "version": candidate.version,
@@ -844,11 +848,25 @@ def _resolve_target(
     # timestamp for the uv/npm exclusion arithmetic.
     no_minimum_age = age_window_days == 0
     cutoff = resolved_at if no_minimum_age else resolved_at - timedelta(days=age_window_days)
+    oci_source = source_tables.get("oci")
+    record_digest = (
+        bool(oci_source.get("digest", True))
+        if isinstance(oci_source, dict) and oci_source.get("selection", "semver") == "semver"
+        else None
+    )
+    digest_reason = str(oci_source["reason"]) if isinstance(oci_source, dict) and record_digest is False else None
+
+    def apply_digest_policy(source_type: str, candidate: Candidate) -> Candidate:
+        if source_type == "oci" and record_digest is False:
+            return replace(candidate, digest=None)
+        return candidate
+
     override = target.get("version")
     selected: dict[str, Candidate] = {}
     try:
-        oci_source = source_tables.get("oci")
         if isinstance(oci_source, dict) and oci_source.get("selection", "semver") == "rolling":
+            if oci_source.get("digest", True) is False:
+                raise VersionsError(f"target {target_id!r} rolling OCI selection cannot opt out of digest recording")
             if set(source_tables) != {"oci"} or target.get("mode") != "single" or constraint != "*":
                 raise VersionsError(
                     f"target {target_id!r} rolling OCI selection requires one OCI source, mode='single', and constraint='*'"
@@ -874,6 +892,7 @@ def _resolve_target(
                 target_id=target_id, version=candidate.version, resolved_at=resolved_at,
                 age_cutoff=cutoff, sources={"oci": candidate}, override=False, reason=None,
                 expires=None, owner=owner, age_window_days=age_window_days,
+                record_digest=record_digest, digest_reason=digest_reason,
             )
         if override is not None:
             version = str(override)
@@ -882,7 +901,9 @@ def _resolve_target(
                     f"target {target_id!r} exact override {version!r} violates {constraint!r}"
                 )
             for source_type, source in source_tables.items():
-                selected[source_type] = candidate_for(source_type, source, version)
+                selected[source_type] = apply_digest_policy(
+                    source_type, candidate_for(source_type, source, version),
+                )
                 if normalized_version(selected[source_type].version) != normalized_version(version):
                     raise VersionsError(
                         f"target {target_id!r} source {source_type} does not publish exact version {version!r}"
@@ -936,6 +957,7 @@ def _resolve_target(
                 age_cutoff=cutoff, sources=selected, override=True, reason=reason,
                 expires=str(expires) if expires is not None else None, owner=owner,
                 age_window_days=age_window_days,
+                record_digest=record_digest, digest_reason=digest_reason,
             )
 
         pools: dict[str, dict[str, Candidate]] = {}
@@ -949,6 +971,10 @@ def _resolve_target(
                 else ()
             )
             records = candidates(source_type, source, constraint, *scan_args)
+            records = {
+                key: apply_digest_policy(source_type, candidate)
+                for key, candidate in records.items()
+            }
             compatible = {
                 key: candidate for key, candidate in records.items()
                 if version_satisfies(candidate.version, constraint)
@@ -1043,6 +1069,7 @@ def _resolve_target(
             age_cutoff=cutoff, sources=selected, override=False, reason=None,
             expires=None, owner=owner, age_window_days=age_window_days,
             declined_candidates=tuple(declined),
+            record_digest=record_digest, digest_reason=digest_reason,
         )
     except RegistryRequestBudgetExceeded:
         raise
@@ -1065,6 +1092,8 @@ def _result_record(result: TargetResult) -> dict[str, object]:
         "resolved_at": _timestamp(result.resolved_at),
         "age_cutoff": _timestamp(result.age_cutoff),
         "age_window_days": result.age_window_days,
+        **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
+        **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
         "override": result.override,
         "reason": result.reason,
         "expires": result.expires,
@@ -1094,6 +1123,8 @@ def _result_from_record(record: Mapping[str, Any]) -> TargetResult:
         override=bool(record["override"]), reason=record["reason"], expires=record["expires"],
         owner=record["owner"],
         age_window_days=int(record.get("age_window_days", DEFAULT_AGE_WINDOW_DAYS)),
+        record_digest=record.get("record_digest"),
+        digest_reason=record.get("digest_reason"),
         sources={
             source_type: Candidate(
                 version=item["version"], released_at=_parse_timestamp(item["released_at"]),
@@ -1312,6 +1343,25 @@ def _resolve_targets(
             usable = bool(resume) and resume.reusable(target)
             fingerprint = _ResumeStore.fingerprint(target, effective_window, owner) if usable else ""
             cached = resume.get(owner, target_id, fingerprint) if usable else None
+            oci_declaration = target.get("oci")
+            expected_record_digest = (
+                bool(oci_declaration.get("digest", True))
+                if isinstance(oci_declaration, dict)
+                and oci_declaration.get("selection", "semver") == "semver"
+                else None
+            )
+            expected_digest_reason = (
+                str(oci_declaration["reason"])
+                if isinstance(oci_declaration, dict) and expected_record_digest is False else None
+            )
+            if cached is not None and (
+                cached.record_digest != expected_record_digest
+                or cached.digest_reason != expected_digest_reason
+            ):
+                # Resume records written before digest recording was added do not
+                # carry the policy or semver OCI manifest digest. Resolve those
+                # targets again instead of committing an incomplete cached result.
+                cached = None
             if cached is not None:
                 results[target_id] = cached
                 reused += 1
@@ -1441,6 +1491,15 @@ def _report_record(result: TargetResult, declaration: Mapping[str, object], curr
     recorded_version = current.get("version") if isinstance(current, dict) else current
     recorded_sources = current.get("sources", {}) if isinstance(current, dict) else {}
     matches = recorded_version == result.version
+    if matches and result.record_digest is not None:
+        matches = (
+            isinstance(current, dict)
+            and current.get("record_digest") is result.record_digest
+            and (
+                result.record_digest is not False
+                or current.get("digest_reason") == result.digest_reason
+            )
+        )
     if matches:
         for source_type, candidate in result.sources.items():
             if candidate.digest is None:
@@ -1461,6 +1520,8 @@ def _report_record(result: TargetResult, declaration: Mapping[str, object], curr
         "expires": result.expires,
         "resolved_at": _timestamp(result.resolved_at),
         "age_window_days": result.age_window_days,
+        **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
+        **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
         "age_cutoff": _timestamp(result.age_cutoff),
         "sources": {
             source_type: {
@@ -1674,6 +1735,8 @@ def _template_artifacts(
             "override": result.override,
             "reason": result.reason,
             "expires": result.expires,
+            **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
+            **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
             "owner": result.owner,
             "age_cutoff": _timestamp(result.age_cutoff),
             "sources": {
@@ -1759,6 +1822,8 @@ def _native_output_files(
                     "released_at": _timestamp(candidate.released_at),
                     "age_source": candidate.age_source,
                     "reason": result.reason,
+                    **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
+                    **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
                     **({"digest": candidate.digest} if candidate.digest else {}),
                 }
 
@@ -2019,17 +2084,26 @@ def _apply_resolved_state(path: Path, results: Mapping[str, TargetResult]) -> No
 def _render_report(records: list[dict]) -> str:
     if not records:
         return "No version targets are configured. Run cmru versions adopt after declaring project dependencies."
+    has_digest_policy = any(record.get("record_digest") is not None for record in records)
     headers = ("OWNER", "TARGET", "RECORDED", "ELIGIBLE", "STATUS", "AGE WINDOW", "AGE SOURCE")
+    if has_digest_policy:
+        headers += ("RECORD DIGEST", "DIGEST REASON")
     rows = []
     for record in records:
         age_sources = ",".join(sorted({source["age_source"] for source in record["sources"].values()}))
         # KI-229: the window that was actually applied, so a target's own
         # `age_window_days = 0` (no minimum age) is visible in review.
-        rows.append((
+        row = (
             str(record["owner"]), str(record["target"]), str(record["recorded_version"] or "—"),
             str(record["eligible_version"]), str(record["status"]),
             f"{record['age_window_days']}d", age_sources,
-        ))
+        )
+        if has_digest_policy:
+            row += (
+                "—" if record.get("record_digest") is None else "yes" if record["record_digest"] else "no",
+                str(record.get("digest_reason") or "—"),
+            )
+        rows.append(row)
     widths = [max(len(headers[i]), *(len(row[i]) for row in rows)) for i in range(len(headers))]
     lines = ["  ".join(headers[i].ljust(widths[i]) for i in range(len(headers)))]
     lines.append("  ".join("-" * widths[i] for i in range(len(headers))))
