@@ -13,6 +13,7 @@
 #   ────────────────────────────────     <- flat bottom rule
 #   /tmp • probe                         <- cwd • session name
 #   0.0%/328k (auto)          model • thinking  <- footer; the percentage is the compaction receipt
+#   (a new session, or an unreadable count, renders '?/328k' instead of 'NN.N%/328k')
 # There is no `❯` input-row marker (a Claude marker), so the editor content is the line(s) BETWEEN the two
 # rules. A recognized box with empty content is the only ready answer; anything else is busy.
 #
@@ -45,7 +46,7 @@ pi_parse() { # one capture (no -e needed: pi's chrome carries no SGR in a plain 
   local i f=-1 b=-1 t=-1
   mapfile -t PI_LINES < <(pi_capture)
   for ((i = ${#PI_LINES[@]} - 1; i >= 0; i--)); do
-    [[ ${PI_LINES[i]} =~ ([0-9?]+(\.[0-9]+)?)%/([0-9]+)k ]] || continue
+    [[ ${PI_LINES[i]} =~ ([0-9]+(\.[0-9]+)?%|\?)/([0-9]+)k ]] || continue
     f=$i
     break
   done
@@ -61,7 +62,7 @@ pi_parse() { # one capture (no -e needed: pi's chrome carries no SGR in a plain 
   PI_FOOT_IDX=$f; PI_TOP=$t; PI_BOT=$b
   PI_FOOT_LINE=${PI_LINES[f]}
   PI_PERCENT=
-  [[ ${PI_LINES[f]} =~ ([0-9]+(\.[0-9]+)?)%/([0-9]+)k ]] && PI_PERCENT=${BASH_REMATCH[1]}
+  [[ ${PI_LINES[f]} =~ ([0-9]+(\.[0-9]+)?)%/([0-9]+)k ]] && PI_PERCENT=${BASH_REMATCH[1]}   # '?' stays empty
   return 0
 }
 
@@ -82,7 +83,7 @@ pane_state() { # OVERRIDES resume-lib.sh's Claude check: 0 ready, 1 busy, 2 the 
   pi_parse; st=$?
   case $st in
     0) pi_state_of; return $? ;;
-    1) say_once "WARN pi pane not ready: no '%/NNNk (auto)' footer captured (failed or empty capture, or not a pi pane); footer: $(pi_foot_of | tr '\n' '|')"; return 1 ;;
+    1) say_once "WARN pi pane not ready: no 'NN.N%/NNNk (auto)' or '?/NNNk (auto)' footer captured (failed or empty capture, or not a pi pane); footer: $(pi_foot_of | tr '\n' '|')"; return 1 ;;
     2) say_once "WARN pi pane not ready: no flat bottom rule in the footer window; footer: $(pi_foot_of | tr '\n' '|')"; return 1 ;;
     *) say_once "WARN pi pane not ready: no top rule above the editor; footer: $(pi_foot_of | tr '\n' '|')"; return 1 ;;
   esac
