@@ -141,6 +141,7 @@ class TargetResult:
     declined_candidates: tuple[DeclinedCandidate, ...] = ()
     record_digest: bool | None = None
     digest_reason: str | None = None
+    internal: bool = False
 
     def state(self) -> dict[str, object]:
         return {
@@ -151,6 +152,7 @@ class TargetResult:
             # (no minimum age) and an inherited window are both reviewable from
             # the committed record instead of only from the printed report.
             "age_window_days": self.age_window_days,
+            "internal": self.internal,
             **({"record_digest": self.record_digest} if self.record_digest is not None else {}),
             **({"digest_reason": self.digest_reason} if self.digest_reason else {}),
             "sources": {
@@ -616,15 +618,16 @@ def _target_sources(target: Mapping[str, object]) -> dict[str, Mapping[str, str]
 def _target_age_window(target: Mapping[str, object], default: int) -> int:
     """The window this target is judged by: its own value, else the inherited one.
 
-    KI-229: `age_window_days = 0` is the only way to say "no minimum age", and
-    it is declared per target on purpose. An own tool or own release is supposed
-    to be the latest, so its target opts out; an external tool keeps the
-    project's (or root's) window. A project-level 0 stays refused
-    (:func:`_age_window`), because it would exempt every external target in
-    that project at once.
+    An explicit target value always wins. Otherwise an explicitly declared
+    internal OCI source defaults to zero; external targets keep the project's
+    (or root's) window. A project-level 0 stays refused (:func:`_age_window`),
+    because it would exempt every external target in that project at once.
     """
     value = target.get("age_window_days")
     if value is None:
+        oci = target.get("oci")
+        if isinstance(oci, dict) and oci.get("internal", False):
+            return 0
         return default
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise VersionsError(
@@ -849,6 +852,7 @@ def _resolve_target(
     no_minimum_age = age_window_days == 0
     cutoff = resolved_at if no_minimum_age else resolved_at - timedelta(days=age_window_days)
     oci_source = source_tables.get("oci")
+    internal = bool(oci_source.get("internal", False)) if isinstance(oci_source, dict) else False
     # Recorded ONLY for a DECLARED OPT-OUT. Recording the digest is the default and is
     # implied by an `.oci` table that does not say `digest = false`; emitting
     # `record_digest: true` for every semver OCI target would churn every committed record
@@ -899,6 +903,7 @@ def _resolve_target(
                 age_cutoff=cutoff, sources={"oci": candidate}, override=False, reason=None,
                 expires=None, owner=owner, age_window_days=age_window_days,
                 record_digest=record_digest, digest_reason=digest_reason,
+                internal=internal,
             )
         if override is not None:
             version = str(override)
@@ -964,6 +969,7 @@ def _resolve_target(
                 expires=str(expires) if expires is not None else None, owner=owner,
                 age_window_days=age_window_days,
                 record_digest=record_digest, digest_reason=digest_reason,
+                internal=internal,
             )
 
         pools: dict[str, dict[str, Candidate]] = {}
@@ -1076,6 +1082,7 @@ def _resolve_target(
             expires=None, owner=owner, age_window_days=age_window_days,
             declined_candidates=tuple(declined),
             record_digest=record_digest, digest_reason=digest_reason,
+            internal=internal,
         )
     except RegistryRequestBudgetExceeded:
         raise
@@ -1098,6 +1105,7 @@ def _result_record(result: TargetResult) -> dict[str, object]:
         "resolved_at": _timestamp(result.resolved_at),
         "age_cutoff": _timestamp(result.age_cutoff),
         "age_window_days": result.age_window_days,
+        "internal": result.internal,
         **({"record_digest": result.record_digest} if result.record_digest is not None else {}),
         **({"digest_reason": result.digest_reason} if result.digest_reason else {}),
         "override": result.override,
@@ -1131,6 +1139,7 @@ def _result_from_record(record: Mapping[str, Any]) -> TargetResult:
         age_window_days=int(record.get("age_window_days", DEFAULT_AGE_WINDOW_DAYS)),
         record_digest=record.get("record_digest"),
         digest_reason=record.get("digest_reason"),
+        internal=bool(record.get("internal", False)),
         sources={
             source_type: Candidate(
                 version=item["version"], released_at=_parse_timestamp(item["released_at"]),
