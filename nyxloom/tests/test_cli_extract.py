@@ -618,6 +618,32 @@ def test_empty_pi_report_keeps_the_pi_json_shape_when_format_is_detected(tmp_pat
     assert payload == {"blocks": [], "pi_call_ledger": []}
 
 
+def test_pi_extract_lossless_dispatch_and_readable_report_ledger(tmp_path, capsys):
+    fp = tmp_path / "pi-session.jsonl"
+    fp.write_text("\n".join(json.dumps(record) for record in (
+        {"type": "session", "version": 3, "id": "pi-one", "cwd": str(tmp_path)},
+        {"type": "message", "message": {
+            "role": "user", "content": [{"type": "text", "text": "Synthetic prompt."}],
+        }},
+        {"type": "message", "message": {
+            "role": "assistant", "timestamp": "2026-01-01T00:00:01Z",
+            "content": [{"type": "text", "text": "Synthetic answer."}],
+            "usage": {"input": 7, "output": 2}, "cost": {"total": 0.125},
+        }},
+    )) + "\n", encoding="utf-8")
+
+    assert harness_main(["extract-lossless", str(fp), "--format", "pi"]) == 0
+    dump = capsys.readouterr().out
+    assert "Synthetic prompt." in dump
+    assert "Synthetic answer." in dump
+
+    assert harness_main(["extract-report", str(fp), "--type", "report-sheet"]) == 0
+    report = capsys.readouterr().out
+    assert "Pi recorded per-call usage and cost" in report
+    assert 'usage={"input":7,"output":2}' in report
+    assert 'cost={"total":0.125}' in report
+
+
 def test_extract_report_works_for_codex_too(tmp_path, capsys):
     # codex is now a supported extract-report format (was errored-out once).
     fp = _write_codex_fixture(tmp_path)
@@ -1174,6 +1200,55 @@ def test_extract_sessions_empty_directory_without_a_hint_is_explicit(tmp_path, c
     assert exit_code == 1
     assert "no Claude Code" in err
     assert "pass a specific session-log file instead" in err
+
+
+def test_extract_sessions_pi_infers_roots_and_reports_flat_listing(tmp_path, capsys, monkeypatch):
+    root = tmp_path / "pi-sessions"
+    record = {
+        "type": "session", "version": 3, "id": "pi-session",
+        "timestamp": "2026-01-01T00:00:00Z", "cwd": str(tmp_path),
+    }
+    path = root / "encoded" / "session.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr("nyxloom.session_extract.locate._pi_sessions_roots", lambda: [root])
+
+    assert harness_main(["extract-sessions", "pi"]) == 0
+    output = capsys.readouterr()
+    assert "pi-session" in output.out
+    assert "flat session listing" in output.err
+
+    assert harness_main(["extract-sessions", str(root), "--format", "pi", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert [item["id"] for item in payload] == ["pi-session"]
+
+
+def test_extract_sessions_pi_rejects_conflict_and_empty_configured_store(
+    tmp_path, capsys, monkeypatch,
+):
+    assert harness_main(["extract-sessions", "pi", "--format", "codex"]) == 1
+    assert "conflicting with --format" in capsys.readouterr().err
+
+    empty_root = tmp_path / "empty-pi"
+    empty_root.mkdir()
+    monkeypatch.setattr(
+        "nyxloom.session_extract.locate._pi_sessions_roots", lambda: [empty_root],
+    )
+    assert harness_main(["extract-sessions", "pi"]) == 1
+    assert "no Pi sessions found" in capsys.readouterr().err
+
+
+def test_extract_sessions_pi_accepts_a_single_session_file(tmp_path, capsys):
+    path = tmp_path / "pi-session.jsonl"
+    path.write_text(json.dumps({
+        "type": "session", "version": 3, "id": "single-pi",
+        "timestamp": "2026-01-01T00:00:00Z", "cwd": str(tmp_path),
+    }) + "\n", encoding="utf-8")
+
+    assert harness_main(["extract-sessions", str(path), "--format", "pi"]) == 0
+    output = capsys.readouterr()
+    assert "single-pi" in output.out
+    assert "flat session listing" in output.err
 
 
 def test_session_discovery_rejects_an_unsupported_directory_format(tmp_path):

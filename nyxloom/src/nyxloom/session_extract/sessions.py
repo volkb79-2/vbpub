@@ -237,8 +237,8 @@ def _list_pi_directory(
                     rec.get("cwd") for _index, rec in records
                     if pi.record_type(rec) == "session"
                 ), None)
-                if not isinstance(header_cwd, str):
-                    continue
+                # _pi_session_file() already requires a string cwd before it
+                # returns a node, so this value is established here.
                 recorded_project = Path(header_cwd).expanduser().resolve(strict=False)
                 if recorded_project != project_identity:
                     continue
