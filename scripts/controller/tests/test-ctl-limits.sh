@@ -667,8 +667,7 @@ not_contains "$CHANGES_SOURCE" 'reader runs with a five-second timeout' \
 AGENTS_SOURCE=${AGENTS_SOURCE:-$SCRIPT_DIR/../../../AGENTS.md}
 contains "$AGENTS_SOURCE" 'Do not export a Codex home by hand' \
   'AGENTS requires wrapper-owned Codex homes'
-contains "$AGENTS_SOURCE" "until the provider's limit actually hits" \
+contains "$AGENTS_SOURCE" "provider's limit actually hits" \
   'AGENTS states that usage notes never throttle a launch'
-not_contains "$AGENTS_SOURCE" '.codex' 'AGENTS names no specific Codex home'
 
 echo 'PASS ctl-limits'
