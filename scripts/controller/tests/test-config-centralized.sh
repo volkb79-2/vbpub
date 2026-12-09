@@ -347,11 +347,19 @@ def main():
                 % (rel(EXCEPTIONS), entry["path"], entry["reason"], entry["owner"])
             )
 
-    # Dead configuration: a declared key no controller file names.
+    # Dead configuration: a declared key no controller file READS. The scan uses
+    # COMMENT-MASKED text on purpose: a key that survives only in a comment is
+    # still dead, and counting it would certify a knob that does nothing.
     all_text = ""
     for path in code_files():
         with open(path, "r", errors="replace") as handle:
-            all_text += handle.read() + "\n"
+            text = handle.read()
+        if path.endswith(".py"):
+            all_text += mask_comments_and_single_quotes(text, "py") + "\n"
+        elif path.endswith((".mjs", ".js")):
+            all_text += mask_comments_and_single_quotes(text, "js") + "\n"
+        else:
+            all_text += mask_comments_and_single_quotes(text, "bash") + "\n"
     external = []
     for key, why in defaults_keys():
         if why is not None:
