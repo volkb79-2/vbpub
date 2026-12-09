@@ -46,3 +46,7 @@ Scoring is `harness_search.py`. The cap is a cost bound on counting. It is a rea
 - Golden set in the test fixtures: query plus expected session, scored by mean reciprocal rank. First case: `debian rollback` must rank the discussion session above a newer session that only mentions the topic in passing. Add `get-py` (NL-47) and a query that matches only a subagent.
 - Controlled wrong implementation: keep the cap and the recency tie-break; the first golden case must fail.
 - Saturation: a session with 10 operator turns about the topic must outrank a session with 500 matches in one pasted log.
+
+## Updates
+
+**2026-12-09** — Real Claude-store measurement on 2026-12-09: debian rollback with all-words matched 910 sessions in 24 s. Session 30cb3a5f-61a6-42f1-8f1c-07b095dc7506 ranked 22nd with subagent transcripts included and 3rd when subagent rows were omitted from the captured output. The P0 record-counting and length-normalized BM25 implementation does not meet the plan's rank-1/2 oracle, so NL-81 remains open for better field and family ranking.
