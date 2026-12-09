@@ -77,7 +77,7 @@ pub struct Prefix {
 }
 
 /// The connection facts that join the pure precedence after the verb table.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConnFacts {
     /// The binary frame `corr` is a live subscription.
     pub corr_in_use: bool,
