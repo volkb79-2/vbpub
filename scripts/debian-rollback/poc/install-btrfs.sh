@@ -799,7 +799,8 @@ install_cloud_init_identity() { # install_cloud_init_identity TARGET
   #   datasource_list        NoCloud is a LABEL on a local medium, so the datasource search never asks a metadata service
   #                          over the network; `None` last ends the search after it, so a seedless boot records "no
   #                          datasource" instead of walking to EC2/OpenStack with their timeouts. `bootcmd` is the
-  #                          cloud-init-local stage and runs before network-pre.target. The cloud-config drop-in below
+  #                          cloud-init-local stage (`cloud-init-local.service`, before network-pre.target). The
+  #                          cloud-config drop-in below
   #                          removes the packaged direct network-online ordering while retaining cloud-config.target,
   #                          so a seed's config stage and runcmd remain reachable without a DHCP lease.
   #   growpart/resize_rootfs  the root's size is this installer's and later debian-install-v2's decision. v2 writes its
@@ -830,8 +831,9 @@ system_info:
     lock_passwd: true
     shell: /bin/bash
 # NoCloud is a LABEL on a local medium: no metadata service is searched over the network, and None last stops the search
-# and records the miss. The cloud-config.service drop-in removes its direct network-online ordering while retaining
-# cloud-config.target, so the config stage and seed runcmd stay reachable without a DHCP lease.
+# and records the miss. `bootcmd` is the cloud-init-local stage (`cloud-init-local.service`, before network-pre.target).
+# The cloud-config.service drop-in removes its direct network-online ordering while retaining cloud-config.target, so
+# the config stage and seed runcmd stay reachable without a DHCP lease.
 datasource_list: [ NoCloud, None ]
 # The root partition is sized by this installer and later by debian-install-v2, never grown on a boot.
 growpart: {mode: off}
