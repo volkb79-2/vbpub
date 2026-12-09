@@ -5,6 +5,17 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 ## [Unreleased]
 
 ### Added
+- **`scripts/rollout-cockpit-tools.sh` — carry a newer published first-party tool into a running
+  cockpit without an image rebuild.** The image is rebuilt on its own cadence, so `/opt/mdt/venv`
+  drifts behind published `cmru`/`run-gate`/`ciu` wheels. The venv is root:`mdt` 2775 and the
+  runtime user is in group `mdt`, so an in-place `pip install` works without sudo and persists
+  until the container is recreated. The script fetches each `--tag <name>-v<version>` wheel from
+  its public GitHub Release, verifies it against the release's own `.whl.sha256`, installs with
+  `--no-index --no-deps`, and records the result in `/opt/mdt/venv/.cockpit-tool-rollouts.json`;
+  the image's `first-party-wheels.json` is left untouched because it records what the image
+  shipped. Documented in `docs/DEVCONTAINER-MECHANISMS.md`; a container recreate reverts a
+  rollout, so it is re-run after a recreate until a rebuild carries the newer wheels.
+  Applied 2026-12-09 to v1001 and r1002 (cmru 7.4.0→7.5.0, run-gate 25.7.0→25.10.0, ciu 7.26.0→7.28.0).
 - **tmux extended keys: Shift+Enter now inserts a newline in `pi` (and terminal-features `extkeys`).**
   `customization/tmux.conf` (installed to `/etc/tmux.conf` by the Dockerfile) never set `extended-keys`,
   so tmux ran at its default `off` and, per tmux(1), "reports only standard keys": the outer terminal's
