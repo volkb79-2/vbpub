@@ -74,7 +74,7 @@ stores only the executable bit (see 2.1 below).
 $ git log --format='%H %ai%n  %s%n%b' -S 'umask 077' -- scripts/controller | head -60
 93168fdfd8930db60ce722cef2c86455ab2c71a8 2026-11-28 06:56:30 +0000
   pi-ctl-send: queue one peer message from any local shell
-  ... (its own `umask 077` for the inbox temporaries) ...
+  ...                                    [note] its own umask, for its own inbox
 
 fca68922f07f427f78f7d19b1da301ac52161bc7 2026-11-27 23:44:59 +0000
   controller: secure pi controller root and flock
@@ -94,9 +94,9 @@ Co-Authored-By: GPT-6 Luna <noreply@openai.com>
 ```
 $ git log -L 80,95:scripts/controller/pi-pidns-bash-worker.sh --format='COMMIT %h %ai %s'
 COMMIT 3a9e874be 2026-11-27 06:57:48 +0000 fix(controller): satisfy shellcheck for namespace wrapper
-(diff: only the `# shellcheck disable=SC2329` comment added above cleanup())
+  [note] the diff adds only the `# shellcheck disable=SC2329` comment above cleanup()
 COMMIT 628472a61 2026-11-27 06:53:40 +0000 fix(controller): sanitize bash startup environment
-(diff: "new file mode 100644" -- the worker, including `umask 077`, appears here first)
+  [note] the diff says "new file mode 100644": the worker, including `umask 077`, appears here first
 ```
 
 So the line entered the tree with the **worker file itself**, in
@@ -284,7 +284,7 @@ explicitly, and this is provable from the code, not from the current umask:
 | inbox dir and message temporaries + published `.msg` | `umask 077` before each `mkdir`/`mktemp` + `chmod 0700` | `pi-ctl-send.sh:154-166` |
 | state archive + sidecar | own `umask 077` at the top, then `chmod 600` on the staged file and the `.sha256` | `ctl-state-backup.sh:117,136,138` |
 | SSH keys | *checked*, not assumed: `ctl-doctor.sh:214` FAILs with `chmod 600 '<file>'` when a key is group/other readable | `ctl-doctor.sh:214` |
-| `.controller-state/` files | **not** 0600 today: `drwxr-xr-x` dir, `644 readback-*.md` (measured) — they are written by the pi process, not by a tool shell, and they do not depend on 077 at all | measured |
+| `.controller-state/` files | **not** 0600 today: `drwxr-xr-x` dir, `644 readback-*.md` (measured) — a 077 process cannot produce 0644, so they are not subject to the worker's umask and nothing re-reads them through it | measured |
 | `~/.env.ai` | read-only for every controller path (`pi-ctl-pane.sh:90,96`, `pi-impl.sh:1322-1350`); no script writes it | grep above |
 | host-access secret write | the recipe carries its own inline umask: `umask 077; cat > "<DESTINATION>"` | `docs/runbooks/host-access-template.md:67` |
 | the two "must be readable" precedents in the estate | scoped *the other way*: `( umask 022; … )` around exactly the write that has to be readable | `mdt-cockpit/host-setup/scripts/mdt-io-reassert-pause.sh:31`, `mdt-cockpit/host-setup/tools/accept/accept-restore.sh:61` |
@@ -359,8 +359,8 @@ on a host that has a daemon — appears in **no** document: `grep -rn 'type=dock
 the whole repo finds only `mdt-cockpit/plan-image-info-do-not-use-home.md:74`, which is an argument to use
 `type=oci` instead, not a recipe.
 
-**Size of the gap: two paragraphs and one table row** — a "profile C: no Docker endpoint in an agent tool
-shell" note in BUILDKITD-FLOWS §1/§2, a `--output type=docker,dest=<tar>` row with "then `docker load` on
+**Size of the gap: two paragraphs and one table row** — a "no Docker endpoint in an agent tool shell"
+profile note in BUILDKITD-FLOWS §1/§2 (not "profile C": that document already uses `C` for the `--load` path), a `--output type=docker,dest=<tar>` row with "then `docker load` on
 the target host", and one sentence in the `--load` row saying it presupposes a reachable dockerd. Filed as
 `MDT-118`, documented as a documentation gap, not a defect.
 
