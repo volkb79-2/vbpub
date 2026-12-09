@@ -129,6 +129,7 @@ def _render_dump(
     format_name: str,
     last_marker: str | None,
     block_render: Callable[[str], str] | None = None,
+    notices: list[str] | None = None,
 ) -> str:
     """Render a dump and, when it has a cursor, make it resumable.
 
@@ -137,6 +138,8 @@ def _render_dump(
     block prose so the footer remains machine-readable under ``--highlight``.
     """
     text = "\n\n".join(block.render(block_render) for block in blocks) + "\n"
+    if notices:
+        text += "\n" + "\n".join(notices) + "\n"
     if last_marker is not None:
         text += "\n" + _MARKER_FOOTER.format(format=format_name, marker=last_marker) + "\n"
     return text
@@ -355,11 +358,15 @@ def pi_blocks(rec: dict, marker: str) -> list[LosslessBlock]:
         role = message.get("role")
         if role in ("user", "assistant"):
             label = "USER" if role == "user" else "ASSISTANT"
-            for block in pi.blocks(message):
-                if block.get("type") == "text" and isinstance(block.get("text"), str):
-                    add(block["text"], label)
-                elif block.get("type") == "thinking" and isinstance(block.get("thinking"), str):
-                    add(block["thinking"], "THINKING")
+            content = message.get("content")
+            if isinstance(content, str):
+                add(content, label)
+            else:
+                for block in pi.blocks(message):
+                    if block.get("type") == "text" and isinstance(block.get("text"), str):
+                        add(block["text"], label)
+                    elif block.get("type") == "thinking" and isinstance(block.get("thinking"), str):
+                        add(block["thinking"], "THINKING")
         elif role == "custom":
             add(pi.custom_message_text(message.get("content")), "CUSTOM")
         elif role == "branchSummary":
@@ -665,8 +672,9 @@ def dump_pi(
     bookkeeping records that do not themselves contribute prose.
     """
     from .adapters import pi
+    from .config import ExtractConfig
 
-    records = pi.records(path)
+    records, unparseable_lines = pi.records_and_skips(path)
     by_marker = {f"line{index}": index for index, _rec in records}
 
     def resolve(marker: str | None, flag: str) -> int | None:
@@ -692,7 +700,18 @@ def dump_pi(
         if record_blocks:
             last_marker = marker
 
-    return _render_dump(blocks, "pi", last_marker, block_render)
+    _events, skip_report = pi.parse_records_with_stats(
+        records,
+        unparseable_lines,
+        path,
+        ExtractConfig(since_marker=since_marker, until_marker=until_marker),
+    )
+    skip_lines = skip_report.lines()
+    notices = (
+        ["[pi lossless companion skip report:]"] + skip_lines
+        if skip_lines else None
+    )
+    return _render_dump(blocks, "pi", last_marker, block_render, notices)
 
 
 def dump_opencode(

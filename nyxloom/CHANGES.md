@@ -66,11 +66,22 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   unusable clients. Default searches keep hits from usable stores, report each
   skipped store, and return status 3 for a partial search; an explicit
   `--client` selection still fails when its selected store is unusable (NL-79).
+  When no store can be searched, it reports that fact and exits 1 instead of
+  presenting an empty result as a successful search.
 - Search excludes its invocation and paired tool result from record counts,
   excludes the current session by default with `--include-current` as an opt-in,
   and prints match/store totals even for zero hits (NL-80). Best ranking now
   uses distinct matching records and length-normalized BM25, with a 2,000-record
   per-term ceiling only as a scan-cost bound (NL-81 P0).
+- Current-session exclusion recognizes `OPENCODE_SESSION_ID`; its fallback
+  selects the newest transcript modified in the previous five minutes that
+  contains this command. That fallback can hide a neighboring recent session;
+  `--include-current` disables the exclusion. OpenCode shell calls stored as
+  `type: "tool"` with `callID` are filtered with their paired result.
+- Pi lossless output now handles string-form message content and includes the
+  adapter's deliberate/unknown skip counts. Pi report output keeps only known,
+  finite numeric ledger dimensions; it leaves generic `cost_usd` blank because
+  the source schema does not establish a currency.
 - Claude session lookup skips vanished and dangling transcript aliases rather
   than letting an unrelated stale symlink make a UUID lookup indeterminate.
 - The pi adapter's `parentId` "tree break" count no longer compares a

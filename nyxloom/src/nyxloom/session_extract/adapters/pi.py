@@ -899,6 +899,21 @@ def parse_with_stats(
     pi defines can disappear without the document saying so.
     """
     records_, unparseable = records_and_skips(path)
+    return parse_records_with_stats(records_, unparseable, path, config)
+
+
+def parse_records_with_stats(
+    records_: list[tuple[int, dict[str, Any]]],
+    unparseable_lines: int,
+    path: Path,
+    config: ExtractConfig,
+) -> tuple[list[NormalizedEvent], PiSkipReport]:
+    """Parse an existing record snapshot and count every deliberate/unknown skip.
+
+    Lossless rendering already reads the complete file to preserve source
+    blocks, so it passes that snapshot here instead of reopening and decoding
+    the file a second time just to build the companion skip report.
+    """
     since_line = _resolve_bound(records_, config.since_marker, "--since", path)
     until_line = _resolve_bound(records_, config.until_marker, "--until", path)
     # How the FILE is shaped is a fact about the file, not about which records
@@ -906,7 +921,10 @@ def parse_with_stats(
     tree_breaks = count_tree_breaks(records_)
 
     events: list[NormalizedEvent] = []
-    report = PiSkipReport(unparseable_lines=unparseable, tree_breaks=tree_breaks)
+    report = PiSkipReport(
+        unparseable_lines=unparseable_lines,
+        tree_breaks=tree_breaks,
+    )
     state = PiStreamState(report=report)
     for index, rec in records_:
         if since_line is not None and index <= since_line:

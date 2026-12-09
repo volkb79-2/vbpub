@@ -103,6 +103,13 @@ review = "docs/cli-review.toml"
 manifest = "docs/cli-surface.json"
 spec = "docs/SPEC.md"
 
+[[tool.cli-extended.clis]]
+id = "nyxloom-harness"
+factory = "nyxloom.cli_registry:harness_cli"
+review = "docs/harness-cli-review.toml"
+manifest = "docs/harness-cli-surface.json"
+spec = "docs/HARNESS-CLI-SPEC.md"
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]

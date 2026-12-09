@@ -719,13 +719,11 @@ Progress uses cli-extended's existing renderer on stderr with the standard
 ripgrep, ASCII query words, and an explicit `--client codex` and/or
 `--client claude`; it refuses OpenCode and refuses the all-client default
 instead of silently omitting a client. Ripgrep emits only complete matching
-tokens with `--only-matching`; Nyxloom counts those occurrences directly and
-does not parse candidate transcript records for matching or read matched-file
-tails. The 64-hit cap,
-any/all filter, exact/prefix matching, and relevance ranking still apply. File
-modification time supplies the date sort and is labeled `FILE MTIME (UTC)`;
-it is a filesystem proxy for activity, not the transcript's recorded last
-activity.
+tokens and Nyxloom counts at most one hit per matching serialized record for
+each query term, up to 2,000 records. It does not parse candidate transcript
+records for text-field matching or read matched-file tails. File modification
+time supplies the date sort and is labeled `FILE MTIME (UTC)`; it is a
+filesystem proxy for activity, not the transcript's recorded last activity.
 
 Raw mode searches serialized JSON, including keys and metadata, so a match may
 come from text the regular search deliberately excludes. Escaped query letters
@@ -745,12 +743,20 @@ single-root `extract-sessions` walk does not union the default Codex homes, so
 it does not need this particular root-alias check; file aliases inside one
 selected tree remain a possible separate cleanup if that layout appears.
 
-The default `best` order favors sessions matching more distinct query words,
-then weights rare terms more heavily and modestly rewards repeats. Counts
-saturate at 64 occurrences of each query word per session: matching presence
-and matched-word output stay exact, while further repetitions no longer raise
-that word's relevance score. `date` puts newer recorded activity first.
+The default `best` order scores distinct matching records with length-normalized
+BM25, then uses matched-word count and activity as tie-breakers. Each query
+term contributes at most 2,000 matching records per session; the ceiling bounds
+scan work. Repeating a word many times in one record does not increase its
+record count. `date` puts newer recorded activity first.
 Results include the exact source path so a same-ID collision across local
 clients remains distinguishable. The
 [consumer recipe](CONSUMERS.md#search-local-session-history) shows the
 copyable command and output fields.
+
+The invoking session is removed when a client exposes its session ID,
+including `OPENCODE_SESSION_ID`. If no ID is available, Nyxloom chooses the
+newest transcript modified in the previous five minutes that contains the
+search command. This fallback can hide a neighboring session if multiple
+recent transcripts contain that command; `--include-current` disables the
+session exclusion. The search call and paired result remain filtered either
+way. The footer states that subagent family roll-up is not implemented (NL-48).
