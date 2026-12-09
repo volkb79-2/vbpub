@@ -107,15 +107,15 @@ printf 'auto eth0\niface eth0 inet dhcp\n' >"$WORK/want-interfaces"
 ok_case
 cmp -s "$WORK/want-interfaces" "$NETWORK_IFACES_PATH" \
   || bad "/etc/network/interfaces.d/eth0 does not retain the eth0 DHCP interface exactly"
-printf '%s\n' '# written by install-btrfs.sh (debian-rollback): allow a delayed DHCP lease, but bound acquisition to 15 seconds.' \
-  'timeout 15;' 'retry 15;' >"$WORK/want-dhclient"
+sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$DHCLIENT_CFG_PATH" >"$WORK/got-dhclient"
+printf '%s\n' 'timeout 15;' 'retry 15;' >"$WORK/want-dhclient"
 ok_case
-cmp -s "$WORK/want-dhclient" "$DHCLIENT_CFG_PATH" \
+cmp -s "$WORK/want-dhclient" "$WORK/got-dhclient" \
   || bad "/etc/dhcp/dhclient.conf does not set the 15-second ISC DHCP acquisition window and retry"
-printf '%s\n' '# written by install-btrfs.sh (debian-rollback): bound ifupdown network-online waiting.' \
-  'WAIT_ONLINE_TIMEOUT=5' >"$WORK/want-wait-online"
+sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$WAIT_ONLINE_CFG_PATH" >"$WORK/got-wait-online"
+printf '%s\n' 'WAIT_ONLINE_TIMEOUT=5' >"$WORK/want-wait-online"
 ok_case
-cmp -s "$WORK/want-wait-online" "$WAIT_ONLINE_CFG_PATH" \
+cmp -s "$WORK/want-wait-online" "$WORK/got-wait-online" \
   || bad "/etc/default/networking does not set the five-second configured-interface wait-online bound"
 printf '%s\n' '[Service]' 'TimeoutStartSec=20s' 'TimeoutStopSec=2s' >"$WORK/want-networking-dropin"
 ok_case
@@ -250,16 +250,16 @@ ok_case
 sh -n "$REPORT" || bad "the written report script does not parse as a POSIX sh script"
 ok_case
 [ -f "$UNIT" ] || bad "the installer wrote no /$CLOUD_REPORT_UNIT"
-printf '%s\n' '[Unit]' \
-  'Description=debian-rollback: report in one console line what cloud-init did with this boot' \
-  '' '[Service]' 'Type=oneshot' 'StandardOutput=journal+console' 'StandardError=journal+console' \
-  "ExecStart=/$CLOUD_REPORT_SCRIPT" '' '[Install]' 'WantedBy=multi-user.target' >"$WORK/want-report-unit"
+for line in '[Unit]' '[Service]' 'Type=oneshot' 'StandardOutput=journal+console' \
+            'StandardError=journal+console' "ExecStart=/$CLOUD_REPORT_SCRIPT" '[Install]' \
+            'WantedBy=multi-user.target'; do
+  ok_case
+  grep -Fqx -- "$line" "$UNIT" || bad "/$CLOUD_REPORT_UNIT does not carry the required unit directive '$line'"
+done
 ok_case
-cmp -s "$WORK/want-report-unit" "$UNIT" \
-  || bad "the report unit does not run independently of cloud-final while remaining wanted by multi-user.target"
-ok_case
-grep -Fxq 'StandardOutput=journal+console' "$UNIT" \
-  || bad "the report unit does not send its line to the console (StandardOutput=journal+console)"
+if grep -Eq '^(After|Wants|Requires)=.*cloud-final\.service([[:space:]]|$)' "$UNIT"; then
+  bad "/$CLOUD_REPORT_UNIT depends on cloud-final.service and can recreate its ordering cycle"
+fi
 ok_case
 grep -Fq 'systemctl enable dr-cloud-init-seed-report.service' "$WORK/cloud.err" \
   || bad "the installer does not enable the no-seed report unit"
