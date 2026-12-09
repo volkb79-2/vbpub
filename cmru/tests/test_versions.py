@@ -4553,13 +4553,13 @@ tag = "v1.2.3"
     assert "targets.oci.node-agent.oci.internal = false" in error
 
 
-def test_recorded_internal_matches_oci_declaration_and_legacy_external_record_loads():
-    resolved_record = '''
+def test_recorded_internal_false_exits_two_when_oci_target_is_internal(tmp_path, capsys):
+    project_versions = _semver_oci_project_versions("internal = true\n") + '''
 [versions.targets."oci.node-agent".resolved]
 version = "1.2.3"
 resolved_at = "2026-09-24T00:00:00Z"
 age_cutoff = "2026-09-10T00:00:00Z"
-internal = true
+internal = false
 
 [versions.targets."oci.node-agent".resolved.sources.oci]
 version = "1.2.3"
@@ -4567,11 +4567,51 @@ released_at = "2026-09-01T00:00:00Z"
 age_source = "fixture"
 tag = "v1.2.3"
 '''
-    internal_project = _semver_oci_project_versions("internal = true\n") + resolved_record
-    internal_versions = tomllib.loads(internal_project)["versions"]
-    internal_target = parse_versions_section(internal_versions, "project")[
+    root_config, _project_root = _estate(tmp_path, project_versions=project_versions)
+
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.CONFIG_ERROR
+    ) == 2
+    error = capsys.readouterr().err
+    assert "targets.oci.node-agent.resolved.internal = false" in error
+    assert "targets.oci.node-agent.oci.internal = true" in error
+
+
+def test_recorded_internal_matches_oci_declaration_and_legacy_external_record_loads():
+    resolved_record = '''
+[versions.targets."oci.node-agent".resolved]
+version = "1.2.3"
+resolved_at = "2026-09-24T00:00:00Z"
+age_cutoff = "2026-09-10T00:00:00Z"
+
+[versions.targets."oci.node-agent".resolved.sources.oci]
+version = "1.2.3"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+tag = "v1.2.3"
+'''
+
+    for declaration, record in ((False, False), (True, True)):
+        internal_project = (
+            _semver_oci_project_versions(f"internal = {str(declaration).lower()}\n")
+            + resolved_record.replace(
+                'version = "1.2.3"\n',
+                f'version = "1.2.3"\ninternal = {str(record).lower()}\n',
+                1,
+            )
+        )
+        internal_versions = tomllib.loads(internal_project)["versions"]
+        internal_target = parse_versions_section(internal_versions, "project")[
+            "targets"]["oci.node-agent"]
+        assert internal_target["resolved"]["internal"] is record
+
+    legacy_internal_project = (
+        _semver_oci_project_versions("internal = true\n") + resolved_record
+    )
+    legacy_internal_versions = tomllib.loads(legacy_internal_project)["versions"]
+    legacy_internal_target = parse_versions_section(legacy_internal_versions, "project")[
         "targets"]["oci.node-agent"]
-    assert internal_target["resolved"]["internal"] is True
+    assert "internal" not in legacy_internal_target["resolved"]
 
     legacy_record = resolved_record.replace("internal = true\n", "")
     external_project = _semver_oci_project_versions() + legacy_record
