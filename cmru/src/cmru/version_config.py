@@ -230,10 +230,6 @@ def _resolved(raw: object, where: str) -> dict:
         or raw["resolved_regime"] not in _RESOLVED_REGIMES
     ):
         _fail(f"{where}.resolved_regime must be one of: dev-build, released")
-    # `versions adopt` creates a target declaration without selecting a version.
-    # This marker records its regime until `versions resolve` writes the full state.
-    if set(raw) == {"resolved_regime"}:
-        return copy.deepcopy(raw)
     version = _nonempty(raw.get("version"), f"{where}.version")
     resolved_at = _nonempty(raw.get("resolved_at"), f"{where}.resolved_at")
     age_cutoff = _nonempty(raw.get("age_cutoff"), f"{where}.age_cutoff")
