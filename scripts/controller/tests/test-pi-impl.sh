@@ -924,6 +924,7 @@ check_live_snapshot() {
   local ctl=$ROOT/live-ctl
   rm -rf "$ctl"; mkdir "$ctl"
   ln -s "$(dirname -- "$SRC")"/* "$ctl"/
+  ln -s "$(dirname -- "$SRC")/.env.controller" "$ctl/.env.controller"
   ln -sf "$PILIVE" "$ctl/pi-live.py"
   PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
     CONTROLLER_OD_STATE="$ROOT/live-state.json" \
