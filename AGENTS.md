@@ -291,9 +291,11 @@ Rules that follow, each of which was a real defect:
   effort defaulted to `max` in `pi-ctl-launch.sh` and `high` in `pi-impl.sh`, and
   nobody noticed until a test disagreed with the code. One key, one source.
 - **A hardened boundary is a config value, not a code decision.** `PI_CTL_PIDNS`
-  (the bwrap sandbox around a controller's tool shells) defaults to **`off`** and
-  is switchable; a typo in its value refuses the launch rather than silently
-  choosing a boundary.
+  (the bwrap sandbox around a model-facing shell: the controller pane and, since
+  CTL-109, the implementer path) defaults to **`off`** and is switchable; a typo
+  in its value refuses the launch rather than silently choosing a boundary. The
+  pi-ctl monitor path keeps its own wrapper until the operator decides whether it
+  joins the switch.
 
 Incident behind this: the operator's directive *"this is a config setting — never
 hard code in code ... ALL config needs to be externalized and centralized"*, after
