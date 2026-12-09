@@ -361,7 +361,7 @@ def test_dry_release_child_resolves_requested_versions_only_once(monkeypatch, tm
 
 
 def test_release_child_converts_dev_build_record_to_typed_plan_refusal(
-    monkeypatch, tmp_path,
+    monkeypatch, tmp_path, capsys,
 ):
     repo, _config_path, configs = _project_config(tmp_path, internal=True)
     workspace = _stub_dry_release_child(
@@ -382,6 +382,8 @@ def test_release_child_converts_dev_build_record_to_typed_plan_refusal(
 
     assert workspace.path == repo
     assert exited.value.code == cli.exit_codes.REFUSED == 4
+    error = capsys.readouterr().err
+    assert "internal target(s): demo:oci.private (resolved_regime=dev-build)" in error
 
 def test_missing_project_config_has_no_dev_build_records(tmp_path):
     repo = tmp_path / "repo"
