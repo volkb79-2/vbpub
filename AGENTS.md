@@ -89,6 +89,16 @@ shared-session details. Do not export a Codex home by hand. Ordinary tasks use
 GPT-6-Luna at xhigh when that is the operator's route; programmatic reviews and
 plans use GPT-6-Sol at xhigh when directed.
 
+| Route | Launch | Model / effort | Remaining limits |
+|---|---|---|---|
+| `luna` | `CODEX_ROUTE=luna scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `gpt-6-luna` / `xhigh` | `scripts/controller/ctl-limits.sh --route luna` |
+| `deepseek-volker` | `CODEX_ROUTE=deepseek-volker scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `deepseek-v4.1-flash-eco` / `high` | `scripts/controller/ctl-limits.sh --route deepseek-volker` |
+| `deepseek-github2` | `CODEX_ROUTE=deepseek-github2 scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `deepseek-v4.1-flash-eco` / `high` | `scripts/controller/ctl-limits.sh --route deepseek-github2` |
+| `sol/review` | `scripts/controller/codex-review.sh <worktree> <brief> <run>` | `gpt-6-sol` / `xhigh` | `scripts/controller/ctl-limits.sh --route sol` |
+
+`ctl-limits.sh` is read-only and informational: a run proceeds until the
+provider's limit actually hits, and the controller chooses the route.
+
 ```bash
 printf '%s' "$PROMPT" |
   codex exec -m gpt-6-sol \
@@ -98,7 +108,6 @@ printf '%s' "$PROMPT" |
 
 The direct form above is only for ad-hoc Codex work outside repository work,
 using the operator's active profile settings.
-
 ### Claude sessions
 
 For Claude CLI work, do not pass `--permission-mode plan`: it enters a

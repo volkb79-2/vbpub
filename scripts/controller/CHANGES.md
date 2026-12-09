@@ -468,6 +468,26 @@ no separate version number, so entries are grouped by the work that landed.
 - `gate-run.sh`: after it holds a slot and before it starts `run-gate`, it waits while memory PSI `full` avg10 is >= 3 (CTL-57): one line a minute, bounded by `CONTROLLER_GATE_PSI_WAIT_S` (default 1800), then exit 75 "not admitted ... nothing ran" (never a lane verdict). An unreadable PSI file exits 75 at once. `CONTROLLER_GATE_PSI_FILE` is the test seam. Same rule as `dev` host-admission/1. Tests in `tests/test-gate-slots.sh` (the other gate-run tests run against a quiet PSI file); 9 new hand mutants.
 - `rules.md`: "House rules for every implementer brief" (CTL-50): remote dev container before each commit (interim `hostobs/tools/dev` for Rust), no direct `hx.sh`/`ssh`/`docker` and no tests in the devcontainer, contract plus target size with at most 2 review rounds, explicit launch effort, unique run names with resumed runs verified from git, DONE/PARTIAL/BLOCKED with a finalization. `BRIEF-TEMPLATE.md`, `finisher-generic.md` and the README point to it; the README records the bash freeze (CTL-40).
 - `remote-gate.sh`: `CONTROLLER_REMOTE_GATE_WORKROOT` sets where the per-run throwaway worktree lives (default unchanged: `$CONTROLLER_HOME/remote-gate-work`). A workroot under an IDE workspace folder makes the editor's Git extension adopt every scratch worktree as a repository ("too many active changes" popup) and lets language servers index it; point it outside every workspace folder.
+- `ctl-limits.sh`: read-only reporting of 5h/weekly Codex usage, resets, credits,
+  plan, newest run evidence, and Open Design `blocked_until` for Luna, Sol/review,
+  and both pinned DeepSeek routes. Rollout attribution starts from the wrapper's
+  `.route`/`.thread` records, never from a shared session directory; it resolves
+  the shared session root once, does not follow nested links, reads only regular
+  rollout files, inspects at most the final 2 MiB of each, and has a three-second
+  wall budget. Supports `--json`, `--route`, `--max-age-hours`, `--runs-dir`,
+  and an explicit wrapper-backed `--probe`; new `tests/test-ctl-limits.sh`.
+- `codex-impl.sh`: Luna and Sol may print one informational stderr line from the
+  newest recorded run's weekly usage. It never refuses, warns, sleeps, or
+  changes the launch exit status; a run proceeds until the provider's actual
+  limit hits. The reader starts as a best-effort detached background job before
+  Codex launches, with no pre-launch rendezvous: the wrapper does not wait for,
+  reap, or count it; the line may be lost; the job's own I/O and reader output
+  own no caller pipe, while a duplicated original stderr carries only the
+  optional line; it excludes the in-flight new run so it reads prior completed
+  evidence; and the job uses a five-second timeout with a one-second SIGKILL
+  fallback after SIGTERM. `codex-review.sh` pins the explicit `sol` route. A
+  same thread resumed under another route is documented as an informational
+  attribution limitation rather than guessed around.
 - `gate-run.sh`: `CONTROLLER_GATE_SLOTS` (integer 1 to 8, default 2) sets the number
   of local gate slots (CTL-33). Slot 1 is `CONTROLLER_GATE_LOCK`, slot 2 is
   `CONTROLLER_GATE2_LOCK`, slots 3.. are `gate<N>.lock` in `CONTROLLER_GATE_LOCK_DIR`
@@ -513,6 +533,12 @@ no separate version number, so entries are grouped by the work that landed.
   gate slot count is hardcoded to two).
 
 ### Changed
+- Luna Codex runs now default to `CODEX_HOME_LUNA="$HOME/.codex2"`; the shared
+  session database keeps its existing default. `codex-review.sh` keeps its Sol
+  model and review-home default, and records the `sol` route so its recorded
+  limits and informational note are not attributed to Luna. AGENTS.md and the
+  controller README now route repository Codex work by wrapper and route name
+  instead of asking an agent to choose a profile home.
 - `gate-run.sh` defaults `RUN_GATE_PROFILE` to `off` (the caller can still set
   `on`): local gates run without profiling data so they behave the same before
   and after the resource-observer cutover. Reconciled from the program-directory
