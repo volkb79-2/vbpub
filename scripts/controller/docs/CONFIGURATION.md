@@ -121,6 +121,7 @@ Useful settings:
 | `PI_REPORT` | Optional absolute expected report path for `pi-impl.sh`; equivalent to `--report`, unset skips the report check. |
 | `PI_LIVE_INTERVAL_SECONDS` | Snapshot interval for a run's `.live` liveness file; defaults to `30`, must be a positive integer. |
 | `PI_LIVE` | `0` starts no liveness sidecar at all (tests and inspection runs); defaults to `1`. |
+| `PI_COROUTE_THINKING` | Thinking level for the OpenAI-subscription coroute (`PI_CODEX_PROVIDER`/`PI_COROUTE_MODEL`), where an ambient `PI_THINKING` is deliberately not reused; defaults to `xhigh`. |
 | `JOB_STATUS_STALL_SECONDS` | `job-status.sh`: no pi-event age that reads as `STALLED`; defaults to `600`. |
 | `JOB_STATUS_HUNG_TOOL_SECONDS` | `job-status.sh`: one tool call in flight longer than this reads as `HUNG-TOOL`; defaults to `1800`. |
 | `RESUME_SKIP` | Space-separated run names excluded by `resume-usage-limited.sh`. |
@@ -181,6 +182,7 @@ full old-literal → key → line mapping.
 | `PI_CTL_BIN`, `PI_CTL_STARTUP_TIMEOUT_SECONDS` | `pi`, `30` | `pi-ctl-launch.sh` |
 | `PI_CTL_SEND_FROM`, `PI_CTL_MAX_SEND_BYTES` | `main`, `65536` | `pi-ctl-send.sh` (which now loads this configuration too) |
 | `PI_REVIEW_POLL_SECONDS`, `PI_REVIEW_KILL_WAIT_SECONDS` | `15`, `10` | `pi-review.sh` |
+| `PI_EMPTY_RETRY_LIMIT`, `PI_LIVE_INTERVAL_SECONDS`, `PI_LIVE`, `PI_COROUTE_THINKING` | `2`, `30`, `1`, `xhigh` | `pi-impl.sh` (phase 2) |
 | `PI_RUN_CTL_FROM` | `controller` | `pi-run-ctl.sh` |
 | `CONTROLLER_BASE_REF` | `origin/main` | `job-check.sh`, `job-status.sh` |
 | `JOB_STATUS_STALL_SECONDS`, `JOB_STATUS_HUNG_TOOL_SECONDS` | `600`, `1800` | `job-status.sh` |
