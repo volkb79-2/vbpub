@@ -65,6 +65,8 @@ reset() { # $1 = the phase the stub switches to on the FIRST Enter (compact|new)
     "$ROOT/log" "$ROOT/guid" "$ROOT/prompt" "$ROOT/nosession" "$ROOT/sendfail"
   mkdir -p "$ROOT/frames"
   echo start >"$ROOT/phase"
+  printf 'keep the handover' >"$ROOT/guid"    # reset() removes them too: a case must always start with them
+  printf 'resume now' >"$ROOT/prompt"
   export STUB_NEXT_PHASE=${1:-compact}
 }
 seams() { # $1 = the helper's prefix: short polls/tries and a private lock dir
@@ -80,7 +82,12 @@ run() { # <script> <args…>: prints the exit code; stdout+stderr go to $ROOT/ou
   printf '%s' "$rc"
 }
 expect() { # <got> <want> <case>
-  [[ $1 == "$2" ]] || { cat "$ROOT/out" >&2; fail "$3: exit $1, want $2"; }
+  [[ $1 == "$2" ]] || {
+    { echo "--- script output ---"; cat "$ROOT/out" 2>/dev/null
+      echo "--- script log ---"; cat "$ROOT/log" 2>/dev/null
+      echo "--- tmux calls ---"; cat "$ROOT/calls.log" 2>/dev/null; } >&2
+    fail "$3: exit $1, want $2"
+  }
 }
 last_text() { local n; n=$(cat "$ROOT/nsent" 2>/dev/null || echo 0); cat "$ROOT/raw.$n" 2>/dev/null; }
 text_count() { cat "$ROOT/nsent" 2>/dev/null || echo 0; }
@@ -90,9 +97,6 @@ unset PI_COMPACT_START_TRIES PI_COMPACT_DONE_TRIES PI_COMPACT_QUIET_TRIES PI_COM
   PI_COMPACT_MIN_DROP PI_COMPACT_RATIO PI_NEW_NEW_TRIES
 seams PI_COMPACT
 export PI_COMPACT_START_TRIES=5 PI_COMPACT_DONE_TRIES=40 PI_COMPACT_QUIET_TRIES=6
-printf 'keep the handover' >"$ROOT/guid"
-printf 'resume now' >"$ROOT/prompt"
-
 # happy path: idle, /compact sent, compaction visible, footer drops, prompt sent
 reset compact
 for i in 1 2 3 4 5; do frame start "$i" I; done
