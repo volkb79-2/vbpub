@@ -619,6 +619,7 @@ mod tests {
     use hostobs_serve::conn::{CgroupKey, Peer};
     use hostobs_serve::encode::{control_frame, server_prefix};
     use hostobs_serve::limits::Level;
+    use hostobs_serve::query::QueryBackend;
     use hostobs_serve::selection::Selection;
     use hostobs_serve::server::{Server, ServerLimits};
     use hostobs_serve::tick::{query_block, BlockBounds};
