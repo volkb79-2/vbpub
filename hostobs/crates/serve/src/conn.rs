@@ -622,6 +622,18 @@ impl Conn {
         hub.push_query(self.id, corr, block, now_ns)
     }
 
+    /// Push one already exact-preflighted `series_batch` BLOCK.
+    pub(crate) fn push_series_block(
+        &mut self,
+        corr: u32,
+        block: Arc<[u8]>,
+        now_ns: u64,
+        hub: &mut SendHub,
+    ) -> QueryOutcome {
+        self.timers.on_enqueue();
+        hub.push_query_history(self.id, corr, block, now_ns)
+    }
+
     /// Queue the terminal query END.
     pub(crate) fn push_query_end(
         &mut self,
