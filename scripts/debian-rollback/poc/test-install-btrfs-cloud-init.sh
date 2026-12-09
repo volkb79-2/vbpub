@@ -203,6 +203,8 @@ owned() { # owned PATH -> the installer asserted root:root on it (through its ru
 ok_case
 owned "$CLOUD_CFG" || bad "the installer did not own /$CLOUD_CFG"
 ok_case
+owned "$CLOUD_CONFIG_DROPIN" || bad "the installer did not own /$CLOUD_CONFIG_DROPIN"
+ok_case
 owned "$CLOUD_REPORT_SCRIPT" || bad "the installer did not own /$CLOUD_REPORT_SCRIPT"
 ok_case
 owned "$CLOUD_REPORT_UNIT" || bad "the installer did not own /$CLOUD_REPORT_UNIT"
