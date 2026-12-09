@@ -71,7 +71,7 @@ every level.
 **Retargeting.** Until `resource-limits` ships, the interim is cgpd extended: add `cpu.max` and one
 generic unit/pid fact verb. When this verb ships, vm-lab drops the bridge's D-Bus mount and `/hostproc`.
 The design keeps one privileged path, never both. See [the rationale](DESIGN-GUIDE.md#observer-host-facts-hob-124)
-and [HOB-124](../KNOWN_ISSUES_TODO_BACKLOG.md#hob-124--host-facts-for-containerised-consumers-the-requirement-is-hostobss-resource-limits-is-the-delivery-vm-lab-is-the-first-consumer).
+and [HOB-124](../KNOWN_ISSUES_TODO_BACKLOG.md#hob-124-host-facts-for-containerised-consumers-the-requirement-is-hostobss-resource-limits-is-the-delivery-vm-lab-is-the-first-consumer).
 
 # Using the hostobs Rust lanes
 
