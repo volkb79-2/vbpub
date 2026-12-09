@@ -17,7 +17,6 @@ export function planDetachedRestore(
   const detached = sessions.filter(
     (session) =>
       !session.attached &&
-      session.cls !== "IDLE" &&
       !openingSessionIds.has(session.id),
   );
   return { detached, attachedCount, alreadyOpeningCount };
