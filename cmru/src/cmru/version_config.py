@@ -284,6 +284,11 @@ def _resolved(
     target_internal = target_oci.get("internal", False) if target_oci is not None else False
     if validate_target_internal and internal is not None and internal is not target_internal:
         target_where = where.removesuffix(".resolved")
+        if target_oci is None:
+            _fail(
+                f"{where}.internal = {str(internal).lower()} has no "
+                f"{target_where}.oci table to declare it internal"
+            )
         _fail(
             f"{where}.internal = {str(internal).lower()} disagrees with "
             f"{target_where}.oci.internal = {str(target_internal).lower()}"
