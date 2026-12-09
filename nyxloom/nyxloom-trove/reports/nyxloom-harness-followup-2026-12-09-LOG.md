@@ -97,10 +97,50 @@ session-extract surfaces (NL-75). Add behavioral tests, run the registered
   approved them, with one final correction to the gate ordering phrase above.
   Verification report:
   `nyxloom-trove/reports/nyxloom-pi-review-2026-12-09-harness-record-fix-verification.md`.
-- Add the `dc178918` receipt (`T173523`) to the final merge entry.
 
-Pending: final Codex2 GPT-6-Sol medium series review, local merge, and
-post-merge verification.
+### Disappearing-candidate review closure
+
+- The Codex2 GPT-6-Sol medium review of
+  `eb101e2904cb5381d08c8581f522098af57bedc6` rejected two races: Pi candidates
+  vanishing during adapter reads, and Claude/Codex/search candidates vanishing
+  during discovery. Its exact report is archived at
+  `nyxloom-trove/reports/nyxloom-codex2-sol-medium-review-2026-12-09-harness-initial-rejection.md`.
+  The run used Codex2 route `gpt-6-sol`, effort `medium`, audit
+  `/tmp/nyxloom-codex2-sol-medium-series-readonly-20261209.audit`; its saved
+  session is being reused for the final recheck.
+- Commit `2c9bbd96c76beb31ed837503825bc8c41a768f2c` fixed those candidate-read
+  boundaries and added deterministic survivor tests. `tester-unified` passed
+  on `v1001` with R0/R1 PASS, 1686/1686 changed executable lines, and 474/474
+  branches. Receipt: `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T180950-v1001.log`;
+  verdict JSON is beside it. Pi OpenDesign Volker approved the exact delta
+  from `eb101e29` through `2c9bbd96` with five minor observations; report:
+  `nyxloom-trove/reports/nyxloom-pi-review-2026-12-09-harness-disappearance-fix.md`.
+- Commit `d9bd342ab96d42ec0ff89bdd30228d0aeebce3b0` resolved all five Volker
+  observations: metadata readers now propagate ENOENT to caller-owned
+  decisions; Codex alias bookkeeping occurs after a successful metadata read;
+  race fixtures visit the vanished entry before survivors; Pi's invalid-file
+  diagnosis no longer counts a vanished candidate; and fast-mode mtime ranking
+  skips vanished transcripts. Its `tester-unified` gate passed R0/R1 with
+  1702/1702 changed executable lines and 476/476 branches. Receipt:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T182741-v1001.log`;
+  verdict JSON is beside it. Volker's same-session follow-up approved all five
+  fixes; report:
+  `nyxloom-trove/reports/nyxloom-pi-review-2026-12-09-harness-disappearance-follow-up.md`.
+- Commit `90b8e0e8fbb079251438e624003d3b9cde151340` adds direct ENOENT
+  propagation assertions for both metadata readers, complementing the
+  discovery-level survivor tests. Its `tester-unified` gate passed R0/R1 with
+  1702/1702 changed executable lines and 476/476 branches. Receipt:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261209T184020-v1001.log`;
+  verdict JSON is beside it. Volker's same-session verification approved the
+  test delta and closed N2; report:
+  `nyxloom-trove/reports/nyxloom-pi-review-2026-12-09-harness-reader-contract-follow-up.md`.
+- The earlier record-fix head `dc1789189d70d21879113c7676a094240d0aa6c4`
+  also passed `tester-unified` on `v1001` at receipt `T173523`; that exact-head
+  receipt remains part of the final merge record as requested by Volker's
+  prior verification report.
+
+Pending: final Codex2 GPT-6-Sol medium series review on the evidence-complete
+head, local merge, and post-merge verification.
 
 ### First implementation gate
 
