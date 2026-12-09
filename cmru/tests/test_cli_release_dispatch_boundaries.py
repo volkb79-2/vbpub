@@ -2,11 +2,132 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import subprocess
+import tomllib
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from cmru import cli
 from cmru import runner
+from cmru import version_registry, versions
+
+
+def _two_project_orchestration_repo(tmp_path: Path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    project_names = ("demo", "other")
+    root = '''schema_version = 1
+
+[github]
+owner = "example"
+repo = "example"
+owner_type = "user"
+token_source = "cmru"
+
+[targets]
+host = "github"
+registry = ["ghcr.io"]
+
+[orchestration]
+project_order = ["demo", "other"]
+default_projects = ["demo", "other"]
+default_steps = ["run-tests", "build", "push"]
+execution_mode = "project-first"
+
+[orchestration.project.demo]
+config = "demo/cmru.toml"
+depends_on = []
+
+[orchestration.project.other]
+config = "other/cmru.toml"
+depends_on = []
+
+[cleanup]
+release_tag_prefixes = ["*"]
+keep_release_tags = ["demo-latest"]
+ghcr_packages = ["*"]
+ghcr_delete_packages = []
+'''
+    orchestration = repo / "cmru.orchestration.toml"
+    orchestration.write_text(root, encoding="utf-8")
+    for name in project_names:
+        project_root = repo / name
+        project_root.mkdir()
+        (project_root / "cmru.toml").write_text(
+            f'''schema_version = 1
+
+[runtime]
+kind = "none"
+
+[project]
+id = "{name}"
+description = "Test project"
+prefix = "{name}-v"
+artifacts = ["wheel"]
+template_revision = 4
+
+[project.version]
+strategy = "scm"
+bump = "conventional"
+
+[project.release]
+git_tag = true
+build_step = "build"
+artifact_dirs = ["dist"]
+
+[versions]
+age_window_days = 14
+
+[versions.targets."oci.{name}"]
+mode = "single"
+constraint = "*"
+version = "1.2.3"
+reason = "fixture pin"
+
+[versions.targets."oci.{name}".oci]
+image = "registry.example.test/team/{name}"
+tag = "v{{version}}"
+
+[versions.targets."oci.{name}".resolved]
+version = "0.8.0"
+resolved_at = "2026-11-01T00:00:00Z"
+age_cutoff = "2026-10-18T00:00:00Z"
+age_window_days = 14
+resolved_regime = "released"
+
+[versions.targets."oci.{name}".resolved.sources.oci]
+version = "0.8.0"
+released_at = "2026-10-01T00:00:00Z"
+age_source = "fixture"
+tag = "v0.8.0"
+
+[steps.run-tests]
+quiet = true
+commands = [{{ label = "test", argv = ["true"], cwd = "." }}]
+
+[steps.build]
+quiet = true
+commands = [{{ label = "build", argv = ["true"], cwd = "." }}]
+
+[steps.push]
+quiet = true
+commands = [{{ label = "push", argv = ["true"], cwd = "." }}]
+''',
+            encoding="utf-8",
+        )
+    git_env = os.environ.copy()
+    git_env.update({
+        "GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    })
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "initial"], cwd=repo, check=True, env=git_env)
+    base = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True,
+        capture_output=True, text=True,
+    ).stdout.strip()
+    return repo, orchestration, base, git_env
 
 
 def test_child_release_args_replaces_parent_only_options_and_preserves_operations(tmp_path):
@@ -151,6 +272,79 @@ def test_release_version_resolution_is_opt_in_and_commits_only_resolver_outputs(
         ["git", "status", "--porcelain"], cwd=repo, check=True,
         capture_output=True, text=True,
     ).stdout == ""
+
+
+def test_release_resolve_versions_refreshes_all_orchestration_records(
+    monkeypatch, tmp_path,
+):
+    repo, orchestration, base, git_env = _two_project_orchestration_repo(tmp_path)
+    for key, value in git_env.items():
+        if key.startswith("GIT_"):
+            monkeypatch.setenv(key, value)
+
+    resolved_at = datetime.now(timezone.utc).replace(microsecond=0)
+    selected_sources = []
+
+    def candidate_for(_family, source, version):
+        selected_sources.append(source["image"])
+        return version_registry.Candidate(
+            version, resolved_at - timedelta(days=30), "fixture", f"v{version}",
+        )
+
+    monkeypatch.setattr(versions, "candidate_for", candidate_for)
+    real_versions_main = versions.main
+    resolver_argv = []
+
+    def track_resolution(argv):
+        resolver_argv.append(list(argv))
+        return real_versions_main(argv)
+
+    monkeypatch.setattr(versions, "main", track_resolution)
+    vargs = SimpleNamespace(
+        resolve_versions=True, dry_run=False,
+        config="cmru.orchestration.toml",
+    )
+
+    assert cli._resolve_versions_for_release(
+        repo, repo, vargs, ["demo"], expected_base=base,
+    )
+
+    assert selected_sources == [
+        "registry.example.test/team/demo", "registry.example.test/team/other",
+    ]
+    assert resolver_argv == [["resolve", "--config", str(orchestration)]]
+    for name in ("demo", "other"):
+        config_path = repo / name / "cmru.toml"
+        written = tomllib.loads(config_path.read_text(encoding="utf-8"))
+        state = written["versions"]["targets"][f"oci.{name}"]["resolved"]
+        assert state["version"] == "1.2.3"
+        assert state["resolved_regime"] == "released"
+
+
+def test_release_without_resolve_versions_keeps_orchestration_records_stale(
+    monkeypatch, tmp_path,
+):
+    repo, _orchestration, base, _git_env = _two_project_orchestration_repo(tmp_path)
+    before = {
+        name: (repo / name / "cmru.toml").read_bytes()
+        for name in ("demo", "other")
+    }
+    monkeypatch.setattr(
+        versions, "main",
+        lambda _argv: pytest.fail("release resolved versions without --resolve-versions"),
+    )
+    vargs = SimpleNamespace(
+        resolve_versions=False, dry_run=False,
+        config="cmru.orchestration.toml",
+    )
+
+    assert not cli._resolve_versions_for_release(
+        repo, repo, vargs, ["demo"], expected_base=base,
+    )
+    assert {
+        name: (repo / name / "cmru.toml").read_bytes()
+        for name in ("demo", "other")
+    } == before
 
 
 def test_cleanup_project_step_dry_run_and_execution_pass_version_and_environment(monkeypatch, tmp_path, capsys):

@@ -8090,8 +8090,6 @@ def _resolve_versions_for_release(
             "release transaction's committed base"
         )
     argv = ["resolve"]
-    if config_path.name == ORCHESTRATION_CONFIG_FILENAME:
-        argv.append(",".join(release_names))
     argv.extend(("--config", str(config_path)))
     if dry_run:
         argv.append("--dry-run")
