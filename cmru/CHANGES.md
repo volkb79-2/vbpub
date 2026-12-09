@@ -4,10 +4,6 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
-- 8.0.0 (MAJOR) removes two `versions` verbs: `versions check` is renamed to `versions preview`, and `versions init` is removed. Two live release gates call the removed verb and will fail until migrated: `dstdns/cmru.toml:144` and `netcup-api-filter/cmru.toml:63` (KI-237). See `docs/UPGRADING-8.0.md` (upgrade guide, and the only place the full breaking set is stated).
-- The build/release regime model: a resolution records `resolved_regime` (`released` by default, `dev-build` via `versions resolve --dev-build`); `release` pins to the committed record and refuses dev-build internal targets unless `--allow-dev-versions`; `release --resolve-versions` is the deliberate refresh and there is no `--no-resolve`.
-- `internal = true` on `.oci` declares an estate-owned image's zero-day window, replacing a hand-written `age_window_days = 0`; a record's `resolved.internal` must now agree with `.oci.internal` (exit 2 otherwise).
-
 <!-- KI-30 originally refused a tagged release while this body was non-empty. KI-78 now
      folds pending notes into the version section in the disposable release candidate.
      KI-23 still refuses a hand-authored `## [6.0.0] - UNRELEASED` heading, so this file
@@ -36,6 +32,239 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
      the `fix(cmru): ...` commit subject. -->
 
 <!-- cmru: pending release notes begin -->
+
+<!-- cmru: pending release notes end -->
+
+<!-- cmru: release history -->
+
+## [8.0.0] - 2026-12-09
+<!-- cmru: generated -->
+<!-- cmru: source-end=7d5a6b2d174d4cbc3208724d2f34c22cd2415572 -->
+
+### Added
+- feat(cmru): require explicit internal dev version override (74a696e0d)
+- feat(cmru): add explicit release version refresh (e312cabf9)
+- feat(cmru): record resolved version regimes (0300c07fd)
+- feat(cmru): classify internal OCI targets (1dd575c36)
+- feat(cmru): budget version resolution requests (46d8f4d6a)
+- feat(nyxloom): the agent-cli base comes from the resolver's record (a47c1ac22)
+- feat(cmru): make every age-window refusal say how to proceed (KI-230) (8ff5ad8fb)
+- feat(cmru): resolve each target under its own effective age window (KI-229) (4ac345491)
+- feat(cmru): shard mutation R2 campaigns (b3334b56b)
+- feat(tls-edge): build release bundles with cmru (ae9f8a5f2)
+
+### Fixed
+- fix(cmru): describe missing OCI declarations accurately (67ccf9d2a)
+- fix(cmru): validate resolved internal symmetrically (6973e88ec)
+- fix(cmru): validate recorded internal target facts (3b5077bd0)
+- fix(cmru): validate internal resume facts (02c6864b5)
+- fix(cmru): handle release version config fallbacks (889bb22c7)
+- fix(cmru): resolve all orchestration versions for release (7798df87c)
+- fix(cmru): expose explicit dev-build resolution (291f50bda)
+- fix(cmru): keep adopted targets unresolved (8d7a7361f)
+- fix(cmru): omit false internal state (e1f33a6e2)
+- fix(cmru): record the digest policy only when a target opts out, and finish the rename (ecfac927e)
+- fix(estate): our own pwmcp image opts out of the age window at both consumers (737cd3384)
+- fix(cmru): refuse partial Python constraints refresh (e26c5cb87)
+- fix(cmru): refuse ported Docker Hub mirror mapping (394c7ce5b)
+- fix(cmru): retain unselected resume progress (c3e67a698)
+- fix(cmru): classify 429 by responding URL (53a800108)
+- fix(cmru): count registry redirect hops (948d1b2ce)
+- fix(cmru): preserve unselected OCI resolve outputs (33a436b04)
+- fix(cmru): verify Docker Hub mirror manifests (786b18b0d)
+- fix(cmru): close registry coverage gaps (830c3f318)
+- fix(cmru): describe request resume state accurately (a947affc7)
+- fix(cmru): preserve Hub URL on body-bearing 429 (2e1056fef)
+- fix(cmru): read x-prefixed registry rate headers (3c55d8371)
+- fix(cmru): fall back for Docker Hub manifest reads (74930ffda)
+- fix(cmru): drop the per-project try block the sweep never needed, and fix the witness (c85cbdbde)
+- fix(cmru): keep a prerequisite failure out of the sweep's collected report (083fa0317)
+- fix(cmru): one resolve sweep reports every blocker, not only the first (KI-232 item 2) (03a2ffb40)
+- fix(cmru): an age-window refusal is a policy refusal (exit 4), not a config error (33213d1b8)
+- fix(cmru): put the weak-evidence warning at the tail of the SemVer age-window refusal (e92f478e6)
+- fix(cmru): route the too-new exact-override refusal through the one age-window builder (6caaa0131)
+- fix(cmru): a 429 during the OCI match-count probe exits 5, not 2 (REV-C3) (46af3d411)
+- fix(cmru): a refusal never prints a match count it did not obtain (F4) (a0598af19)
+- fix(cmru): write the effective age window into the `resolved` record (F1) (89c3b605c)
+- fix(cmru): filter OCI tag pages against the target template (KI-123) (bb38ecaeb)
+- fix(cmru): root retention writes at the checkout (aaa91ea7a)
+- fix(cmru): check the release project root only when there is something to retain (a4be4195b)
+- fix(cmru): guard all transaction directory roots (3f82fcc33)
+- fix(cmru): prevent transaction root recreation (ecd61425a)
+- fix(cmru): close R2 lane review r2: candidate window keeps a margin, resumed kills merge (a29742116)
+- fix(run-gate): bound silent command lanes across estate (18b12369d)
+- fix(run-gate): close RG-320 P1 review findings (3b2076056)
+- fix(cmru): count non-killed shard outcomes accurately (9ccc9a76c)
+- fix(cmru): make r2 progress bounded but unbudgeted (7b6090bcb)
+- fix(run-gate): arm container stall watch by runner (2e84cedaf)
+- fix(cmru): close KI-215 by design (3460b85de)
+- fix(run-gate): H1 — declare an explicit silence bound on lanes that are silent by construction (RG-320 fix round 1) (ed9a28248)
+- fix(cmru): review r1 of the R2 repairs (M1, M2/L3, M3, L1, L2) (30d28a520)
+- fix(cmru): R2 lane accepts a merge HEAD by delegating its base (KI-209, KI-210, KI-211, KI-212) (51986743c)
+- fix(cmru): carry libraries/test-policy in the mutation fixture (KI-209) (350e9a325)
+
+### Changed
+- Review CMRU resolve regime cases (29163a651)
+- cmru: record semver OCI digests with opt-out (72291185e)
+- cmru: rename versions verbs and explain declines (084cc9242)
+- Exclude deleted OCI targets from full templates (8f2624120)
+- Clear stale OCI files after full resolve (13ffe66ae)
+- Refuse missing template targets accessed with get (442771d92)
+- Preserve dated OCI targets when stable record is empty (5b4554468)
+- Fix full OCI resolve dropping deleted targets (851587a74)
+- cmru: check receiver config is repo-local (ba87feb96)
+- cmru: isolate local bare receiver maintenance (9a10f6152)
+- cmru: identify KI-227 local remote process leak (0b7e09a2b)
+- tests(cmru): batch 3 review fixes: reopen two equivalence claims, order-independent errno witness, drop lost-logs assertion (68cbf276e)
+- tests(cmru): finish release retention mutation window (ff54ea141)
+- tests(cmru): cover release retention survivors (9a4bee6a3)
+- tests(cmru): cover first batch 3 cleanup survivors (6636e0f67)
+- tests(cmru): add batch 3 cleanup witnesses (e095a9fab)
+- wip(cmru): review fixes for the transaction.py survivor tests, unproven (bf1b-fix1 stopped by main) (80cd21dbc)
+- cmru: document output silence bounds and partial R2 records (97c21158e)
+- cmru: guard shard runs and validate merges (429f44090)
+- cmru: bound R2 children by output silence (0c5bb8df0)
+- P-core-12 final-review fixes: DESIGN-DECLARED-PREFLIGHT names estate-lint (not a test-policy lane), tester-unified conftest premise, KI-194 residual and layout limits (f8b5b4b73)
+- P-core-12 r1 fixes: estate-lint lane guards PYTHONPATH under set -u, README lane command, KI-190 layout sentence, 'seven' heavy-last files, conftest wording (7b8b27811)
+- cmru: drop the moved suite from HEAVY_LAST (its oracle asserts every name exists) (3f1d960e3)
+- docs and backlog: estate-lint owns the estate checks, budget tests slimmed (P-core-12 subtask 4) (6c779c3b4)
+- budget tests lose the groups 'run-gate lanes --check' already decides (CLI-EXT-45) (f5b405543)
+- estate-lint owns the estate-wide checks (KI-194/P-core-12 subtask 2) (1fd5772c1)
+- tester-unified judges its own image suite (pure move, KI-194/P-core-12 subtask 1) (0f64aaa5f)
+- run-gate: raise the 14 estate assay-wrapper budgets to inner + 5m (RG-307) (892d86ffa)
+
+### Documentation
+- docs(cmru): the 8.0.0 upgrade guide and changelog summary (1716f4daf)
+- docs(cmru): record the consumer regimes remainders and update the draft (c5191f747)
+- docs(cmru): correct version regime record contract (57a4be799)
+- docs(cmru): KI-237 — retitle and correct the third clause (U3 already fixed the init message) (7a126a580)
+- docs(cmru): KI-237 — two live gates (dstdns + netcup) call versions check, plus a stale init message in versions.py (683ae75d4)
+- docs(cmru): file KI-237 — the check→preview rename breaks netcup-api-filter's live release gate (0b140a44a)
+- docs(cmru): preview's decline list is what the resolver examined, not what the scan never read (0e349c5b4)
+- docs(cmru): design note for the build/release regimes (S-VER.7) (68e1b0e33)
+- docs(cmru): S-VER.7 - build and release are regimes, and internal targets resolve differently in each (402e6a6e4)
+- docs(cmru): file KI-236 - a narrowed resolve shrinks constraints.txt (85a10ae4c)
+- docs(cmru): document registry fallback and resolve selection (a14372e2f)
+- docs(cmru): sync versions resolve CLI surface (bacb1a16b)
+- docs(cmru): file KI-235 - a semver OCI target cannot record a digest (a72574bfb)
+- docs(cmru): file KI-234 - a 429 can be reported with no window detail (b3eac4e69)
+- docs(cmru): name intermediate OCI variants in the spec (b6bf0bf04)
+- docs(cmru): scope OCI prerelease ceiling behavior (caa13f629)
+- docs(cmru): record KI-232's fix commits and the lane binding in its rows (38667798e)
+- docs(cmru): reflow the two sweep paragraphs in SPEC S2.7 and CONSUMERS (d9fd6e8ba)
+- docs(cmru): say what a project-level sweep blocker actually is (bb6ae48e7)
+- docs(cmru): reflow the SPEC S8 clause and mark KI-232's exit-code item historical (62720c15a)
+- docs(cmru): record the report defects the self-review found (21b564f16)
+- docs(cmru): drop a stale row label from the lane table (5116f1680)
+- docs(cmru): add the last bound lane row and drop an inferred detail (5ded76716)
+- docs(cmru): state exactly what certifies the suite, not a sub-lane count (847439dd7)
+- docs(cmru): make the report's lane table head-agnostic (843c7ff73)
+- docs(cmru): bind the report table to the head lane run (3fb9d082a)
+- docs(cmru): report the versions age-window package (25c4ea666)
+- docs(cmru): scope the eligible-from requirement to a named candidate (7e289841a)
+- docs(cmru): close KI-123, KI-229 and KI-230 in the backlog (7c4e04d0d)
+- docs(cmru): specify the per-target age window and the refusal's content (98e3ad839)
+- docs(cmru): file KI-229/KI-230/KI-232/KI-233 and extend KI-123 for the 2026-12-04 age-window decision (b9c401dec)
+- docs(cmru): record KI-225 partial root guards (3e872881e)
+- docs(cmru): record the unreached batch 3 candidates and measured totals (dcef59a6d)
+- docs(cmru): record open batch 3 abandon mutations (7e8355842)
+- docs(cmru): record final survivor counts (f56cf2a20)
+- docs(cmru): correct transaction survivor records (0d572633c)
+- docs(cmru): record corrected batch two probe results (817e23fc7)
+- docs(cmru): reopen batch two review findings (77848433a)
+- docs(cmru): close transaction R2 batch two survivors (7dc68dbe3)
+- docs(cmru): prove remaining transaction survivor equivalences (8e698e1cb)
+- docs(cmru): record all-30 transaction survivor proof (4d2b5bf30)
+- docs(cmru): document unbudgeted sharded R2 runs (54f9d7420)
+- docs(cmru,ciu): close the round 2 documentation findings (controller fix-forward) (c1cfa2eed)
+- docs: correct CMRU and CIU review findings (89fa5084d)
+- docs: close cmru and ciu review findings (0b2da473e)
+- docs: file open core backlog notes (1d9a595cc)
+- docs(cmru): file KI-208 (bundle-build writes no Seam-3 per-distribution manifest entries; edge P-edge-08 review M1/S1) (8ef714aa8)
+- docs: file B576 (P-assay-11 review Lows), cmru KI-206 (release-gate needs gh auth, local or release-only) and KI-207 (KI-141 stale comments) (7088403e0)
+
+### Testing
+- test(cmru): split missing OCI declaration assertion (42fa438d4)
+- test(cmru): assert typed dev-build refusal details (028460896)
+- test(cmru): cover version and release refusal paths (68b3f0239)
+- test(cmru): scan all own OCI targets for internal policy (fb4d3b87d)
+- test(cmru): expect adopt to stay unresolved (dbe5851aa)
+- test(cmru): cover template target get success paths (6c7afac0d)
+- test(cmru): cover the non-refusal side of the narrowed-constraints guard (a0b2eebc0)
+- test(cmru): cover uncovered resolve branches (4afb7025b)
+- test(cmru): keep auth rate limits off mirror path (56de1c7af)
+- test(cmru): the exit-4 witness asserts the SemVer refusal's own wording (c08df74c5)
+- test(cmru): the F1 witness resolves the declared target; the owned-key edit is expected (bbb173c03)
+- test(cmru): a written `resolved` record carries its effective age window (F1, red-first) (6b6678a44)
+- test(cmru): cover the age-window refusal's remedies, red first (KI-230) (0f95b96e1)
+- test(cmru): cover the resolver guard on a target age window (4c77247b3)
+- test(cmru): give the two age-window targets their own release history (80708bc27)
+- test(cmru): cover the per-target age window (KI-229), red first (7b0111124)
+- test(cmru): tighten the KI-227 witness (exact not-found status, reject auto gc) and cite the probe record (922fbd980)
+- test(cmru): keep only the verified KI-227 witness; park the batch 3b survivors (aedb7e1a6)
+- test(cmru): disable receive auto gc in the isolated global config file (2f571fc7b)
+- test(cmru): cover KI-225 retention root boundaries (1d03467b5)
+- test(cmru): cover evidence root recreation (4831a4d96)
+- test(cmru): withdraw unsafe scope recovery witness (d4cd638af)
+- test(cmru): cover batch two removal interleavings (06ea6eef7)
+- test(cmru): cover remote stdout diagnostic survivor (2b2a01ab4)
+- test(cmru): record batch two survivor probe (9a0bd0e6c)
+- test(cmru): cover retained build output survivors (b1dbbcdbb)
+- test(cmru): cover transaction R2 branch guards (365e8ed61)
+- test(cmru): add transaction R2 batch two survivors (cb3e3647b)
+- test(cmru): capture traced local ref diagnostics (b81fee6bc)
+- test(cmru): isolate Git helper and config overrides (5454d7a4b)
+- test(cmru): refuse disallowed fetch before helper launch (d90c97475)
+- test(cmru): restore shared conftest from origin main (d1d0cc668)
+- test(cmru): run transaction Git helpers through isolated fixture (a79c382bf)
+- test(cmru): isolate and correct transaction survivor witnesses (6e684a29b)
+- test(cmru): kill the remaining transaction.py R2 survivors of lines 200-466, 786, 966-977, 1016-1213 (8d5093f5a)
+- test(cmru): durable-scope sidecar witnesses for transaction.py (r2 survivors bf1) (1cea8e880)
+- test(cmru): reap the adopted holder in the captured-timeout test (7d752b110)
+- test(cmru): assert watchdog header flush (46650778f)
+- test(cmru): pin quiet error diagnostic cap (d9e75ef64)
+- test(cmru): pin Git diagnostic text contracts (2b28375f7)
+- test(cmru): cover wide control-gap campaign exit (338692852)
+- test(cmru): align captured timeout contract (ac9742cce)
+- test(cmru): cover semantic R2 survivors (9ee893d89)
+- test(cmru): show child output for KI-143 cleanup failure (52d0bf8bd)
+- test(cmru): cover delegated output and doctor probe failures (9367b5105)
+- test(cmru): pin the DinD preflight argument defaults and reserved env refusal (32b4791e9)
+- test(cmru): stub the release transport in the upload-coordinate refusal (KI-210) (078f34b92)
+
+<!-- cmru: pending release notes begin -->
+- 8.0.0 (MAJOR) removes two `versions` verbs: `versions check` is renamed to `versions preview`, and `versions init` is removed. Two live release gates call the removed verb and will fail until migrated: `dstdns/cmru.toml:144` and `netcup-api-filter/cmru.toml:63` (KI-237). See `docs/UPGRADING-8.0.md` (upgrade guide, and the only place the full breaking set is stated).
+- The build/release regime model: a resolution records `resolved_regime` (`released` by default, `dev-build` via `versions resolve --dev-build`); `release` pins to the committed record and refuses dev-build internal targets unless `--allow-dev-versions`; `release --resolve-versions` is the deliberate refresh and there is no `--no-resolve`.
+- `internal = true` on `.oci` declares an estate-owned image's zero-day window, replacing a hand-written `age_window_days = 0`; a record's `resolved.internal` must now agree with `.oci.internal` (exit 2 otherwise).
+
+                                                                                       
+                                                                                      
+                                                                                        
+                                                                                       
+                                                                              
+
+                                                                                          
+                                                                                             
+                                                                                               
+                                                                                             
+                                                                                              
+                                                                                        
+                                                                                     
+                                                
+
+                                                                                      
+                                                                                      
+                                                                                                  
+                                                                                                
+                                                                                              
+                                         
+
+                                                                                              
+                                                                                            
+                                                                                            
+                                             
+
+                                          
 - feat(cmru): `release --resolve-versions` explicitly refreshes selected version records against
   the transaction's committed base and commits the generated inputs before release preparation
   and build. Release remains pinned by default; the option is rejected with `--resume`, requires
@@ -228,8 +457,6 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   location and separate Run-Gate owner; CIU-231(b) distinguishes cwd root
   discovery from CIU-228's `--dir`/`--root-folder` join.
 <!-- cmru: pending release notes end -->
-
-<!-- cmru: release history -->
 
 ## [7.5.0] - 2026-11-24
 <!-- cmru: generated -->
