@@ -4337,6 +4337,67 @@ def test_legacy_record_round_trips_without_inventing_a_resolved_regime():
     assert "resolved_regime" not in versions._result_record(loaded)
 
 
+def test_resume_record_internal_requires_a_json_boolean():
+    record = versions._result_record(_result(
+        "oci.demo", "oci", "1.2.3", datetime(2026, 9, 1, tzinfo=timezone.utc),
+    ))
+    record["internal"] = "false"
+
+    with pytest.raises(ValueError, match="internal must be a boolean"):
+        versions._result_from_record(record)
+
+    store = versions._ResumeStore(Path("resume.json"), datetime(2026, 9, 24, tzinfo=timezone.utc))
+    store.entries[store._key("demo", "oci.demo")] = {
+        "fingerprint": "current",
+        "result": record,
+    }
+    assert store.get("demo", "oci.demo", "current") is None
+
+
+def test_resume_re_resolves_internal_mismatch_and_reuses_matching_result(
+    monkeypatch, tmp_path,
+):
+    now = datetime(2026, 9, 24, tzinfo=timezone.utc)
+    target = {
+        "mode": "single", "constraint": "*",
+        "oci": {"image": "ghcr.io/example/demo", "tag": "v{version}"},
+    }
+    fingerprint = versions._ResumeStore.fingerprint(target, 14, "demo", "released")
+    internal_result = replace(
+        _result("oci.demo", "oci", "1.2.3", now - timedelta(days=30)),
+        internal=True, record_digest=True, resolved_regime="released",
+    )
+    external_result = replace(
+        internal_result, internal=False,
+    )
+    resolved: list[str] = []
+
+    def resolve_one(target_id, _target, **_kwargs):
+        resolved.append(target_id)
+        return external_result
+
+    monkeypatch.setattr(versions, "_resolve_target", resolve_one)
+
+    stale_store = versions._ResumeStore(tmp_path / "stale.json", now, persist=False)
+    stale_store.put("demo", fingerprint, internal_result)
+    stale = versions._resolve_targets(
+        {"oci.demo": target}, age_window_days=14, resolved_at=now,
+        owner="demo", resume=stale_store,
+    )["oci.demo"]
+    assert resolved == ["oci.demo"]
+    assert stale.internal is False
+
+    resolved.clear()
+    matching_store = versions._ResumeStore(tmp_path / "matching.json", now, persist=False)
+    matching_store.put("demo", fingerprint, external_result)
+    reused = versions._resolve_targets(
+        {"oci.demo": target}, age_window_days=14, resolved_at=now,
+        owner="demo", resume=matching_store,
+    )["oci.demo"]
+    assert resolved == []
+    assert reused.internal is False
+
+
 def test_build_context_resolution_stamps_dev_build_and_does_not_share_resume_entries(
     monkeypatch,
 ):
