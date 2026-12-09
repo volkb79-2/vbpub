@@ -65,8 +65,10 @@ $ stat -c '%a %U %n' /workspaces/vbpub/scripts/controller/pi-pidns-bash-worker.s
 644 vscode /workspaces/vbpub/scripts/controller/pi-pidns-bash-worker.sh
 ```
 
-The second file's 0644 is not a git mode either: it was created by a process whose umask was 022. Git
-stores only the executable bit (see 2.1 below).
+The second file's 0644 is not a git mode either: it was created by a process with a wider umask. (The
+main checkout is consistent with 022 -- measured: 29 of the 65 regular files in `scripts/controller` are
+0644 and the rest are 0755 executables, and no file there is 0600.) Git stores only the executable bit
+(see 2.1 below).
 
 ### 1.2 Which commit introduced it, and what the message says
 
@@ -111,7 +113,7 @@ here: a claim without its command is not evidence, so I will not invent one. Wha
 code is the only nearby statement of intent:
 
 - the line sits immediately above `mktemp -d /tmp/pi-pidns-bash.XXXXXXXX`, whose failure message is
-  `'cannot create private namespace status storage'` (worker:89), and immediately above the creation of
+  `'cannot create private namespace status storage'` (worker:89), and a few lines above the creation of
   `status_file=$scratch_dir/status.jsonl` (worker:95-97) — the "namespace status" bwrap reports through
   fd 3;
 - that is the whole "why" the source carries: **the private scratch directory and its status file must not
@@ -152,7 +154,7 @@ $ git ls-tree $SHA            # what Git records: only the executable bit
 040000 tree 2ac25e3...  d
 100644 blob 7898192...  f.txt
 
-SAME COMMIT c42a24a485a3a9053936171ad2836e3feee3351f checked out twice:
+  [note] same commit c42a24a485a3a9053936171ad2836e3feee3351f, checked out twice with --detach:
   umask 077 -> f.txt=600 d=700 d/g.txt=600      (worktree ROOT=700)
   umask 022 -> f.txt=644 d=755 d/g.txt=644      (worktree ROOT=755)
 ```
@@ -212,7 +214,7 @@ tree could fix for others: a fresh `git checkout`/`git worktree add`/`git reset 
 | registered gate lane (`run-gate … tester-unified`) | **No, not through the supported route.** `remote-gate.sh` bundles the commit (`scripts/controller/remote-gate.sh:14-15`) and the on-host job starts with `umask 022` (`scripts/netcup/runner/remote-gate.py:563`, `JOB_TEMPLATE`, `set -Euo pipefail` / `umask 022` / then `git -C "$CKDIR" fetch … in.bundle`), so the host-side checkout and therefore the lane mount are 0644/0755 whatever the controller's umask was. | `remote-gate.sh:14-15`, `remote-gate.py:563`, `:661-672` (bundle fetch into `CKDIR`) |
 | `cmru` release packaging | **No.** The deterministic bundle normalises every member. | `cmru/src/cmru/bundle.py:10-13` ("mode=0o644 (files) / 0o755 (dirs) … executable bit preserved"), `:274` `info.mode = 0o755 if member.executable else 0o644` |
 | `pwmcp` serving | **No.** Exact modes are set on write, independent of umask. | `pwmcp/get.py:1086-1095` `_atomic_write(..., mode: int = 0o644)` + `os.fchmod(fh.fileno(), mode)  # exact mode, whatever the umask` (same code in `tls-edge/get.py:1094`) |
-| a *local* `run-gate` in this cockpit | not measured — not the supported route here (gates are launched through `remote-gate.sh`); if it were, the tester-unified uid is not `vscode` and would fail to read a 0600 worktree | `docs/AGENT-INFRA-FACTS.md:49` gives the remote form as the way to run a lane |
+| a *local* `run-gate` in this cockpit | **not measured, and probably not affected by modes:** the lane image carries the same uid-1003 identity as this checkout's owner (measured `id -u` = 1003; `tester-unified/README.md:31` "the uid-1003 identity"), so a 0600 file is readable by its owner; it is not the supported route here for other reasons (no Docker endpoint, above) | `docs/AGENT-INFRA-FACTS.md:49` gives `remote-gate.sh` as the way to run a lane |
 | existing `chmod -R`/`a+rX` workarounds in the tree | the count of them is the finding | `grep -rn 'a+rX'`: `mdt-cockpit/Dockerfile:48`, plus two historical release notes that record the same workaround (`docs/design/dstdns/R2-PILOT-2026-11-04.md:66`, `run-gate-project/KNOWN_ISSUES_TODO_BACKLOG.md:7752`) |
 
 **What is actually broken for other uids, plainly:** nothing *reads* a 0600 checkout at the same uid —
@@ -268,7 +270,7 @@ is set: the controller wrapper (CTL-109).
 
 ## 4. Does anything depend on 077 today?
 
-Searched: `grep -rn 'umask' scripts/controller/` (7 hits, listed in §1.3 and this table),
+Searched: `grep -rn 'umask' scripts/controller/` (7 hits: the worker's own is §1.1, the other six are the rows below),
 `grep -rn 'umask' --include='*.sh' --include='Dockerfile*' --include='*.py' --include='*.toml'` over the whole
 repo, `grep -rn '\.ssh\|authorized_keys\|id_ed25519\|\.netrc\|chmod 600\|chmod 0600' scripts/controller/*.sh`,
 `grep -rn '.env.ai'` over `scripts/controller/` and `mdt-cockpit/`.
