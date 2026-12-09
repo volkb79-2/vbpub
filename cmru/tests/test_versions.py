@@ -58,7 +58,8 @@ def _result(
         expires=None,
         owner=owner,
         age_window_days=age_window_days,
-        record_digest=True if family == "oci" else None,
+        # `record_digest` stays at its default: the policy is recorded only when the
+        # target DECLARED one, so an undeclared OCI target must not gain the key.
     )
 
 
@@ -4304,11 +4305,13 @@ def test_written_record_carries_the_effective_window_and_its_reader_accepts_it(
     assert inherited["versions"]["targets"]["pypi.requests"]["resolved"]["age_window_days"] == 21
 
 
+# Only a DECLARED opt-out records a policy. `digest = true` is the default and must read
+# exactly like an undeclared `.oci` table, so neither one gains `record_digest`.
 @pytest.mark.parametrize(
     ("digest_fields", "record_digest", "digest_reason"),
     [
-        ("", True, None),
-        ("digest = true", True, None),
+        ("", None, None),
+        ("digest = true", None, None),
         (
             'digest = false\nreason = "Upstream does not publish digest records."',
             False, "Upstream does not publish digest records.",
@@ -4340,17 +4343,22 @@ def test_semver_oci_digest_policy_is_written_to_config_and_output(
     capsys.readouterr()
     document = tomllib.loads((project_root / "cmru.toml").read_text(encoding="utf-8"))
     resolved = document["versions"]["targets"]["oci.node-agent"]["resolved"]
-    assert resolved["record_digest"] is record_digest
-    if record_digest:
+    if record_digest is None:
+        # Undeclared (or explicitly `true`): no policy key, and the digest IS recorded.
+        assert "record_digest" not in resolved
+        assert resolved["sources"]["oci"]["digest"] == digest
+    elif record_digest:
+        assert resolved["record_digest"] is True
         assert resolved["sources"]["oci"]["digest"] == digest
     else:
+        assert resolved["record_digest"] is False
         assert "digest" not in resolved["sources"]["oci"]
         assert resolved["digest_reason"] == digest_reason
 
     native = json.loads((project_root / "versions" / "oci-images.json").read_text(encoding="utf-8"))
     native_target = native["targets"]["oci.node-agent"]
-    assert native_target["record_digest"] is record_digest
-    if record_digest:
+    assert native_target.get("record_digest") is record_digest
+    if record_digest is None or record_digest:
         assert native_target["digest"] == digest
     else:
         assert "digest" not in native_target
@@ -4358,14 +4366,19 @@ def test_semver_oci_digest_policy_is_written_to_config_and_output(
 
     assert versions.main(["preview", "all", "--config", str(root_config)]) == 0
     text_report = capsys.readouterr().out
-    assert "RECORD DIGEST" in text_report
-    assert ("yes" if record_digest else "no") in text_report
+    if record_digest is None:
+        # No declared policy anywhere, so the optional column is absent, exactly as for
+        # every other incidentals-only report.
+        assert "RECORD DIGEST" not in text_report
+    else:
+        assert "RECORD DIGEST" in text_report
+        assert ("yes" if record_digest else "no") in text_report
     if digest_reason:
         assert digest_reason in text_report
     assert versions.main(["preview", "all", "--config", str(root_config), "--json"]) == 0
     json_report = json.loads(capsys.readouterr().out)
     record = next(item for item in json_report["targets"] if item["target"] == "oci.node-agent")
-    assert record["record_digest"] is record_digest
+    assert record.get("record_digest") is record_digest
     if digest_reason:
         assert record["digest_reason"] == digest_reason
     else:
