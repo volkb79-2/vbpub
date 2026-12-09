@@ -2116,8 +2116,9 @@ def _opencode_term_counts(
                 if terms is None:
                     for record in records:
                         _add_text(session_counts, record)
-                elif active_terms:
+                else:
                     message_hits: Counter[str] = Counter()
+                    assert active_terms is not None
                     _add_record_text(
                         message_hits, records, active_terms, term_match,
                     )
