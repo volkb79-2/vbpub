@@ -1454,10 +1454,10 @@ mod tests {
     use crate::query::{
         CursorBinding, CursorTarget, HistoryBlockData, HistoryBucket, HistoryColumn, ProcField,
         ProcProjectionId, ProcRow, ProcScanId, ProcScanView, ProcsRequest, QueryBackend,
-        QueryBounds, QueryColumnMeta, QuerySourceError, QueryViewId, SeriesGroup,
-        SeriesPlanInput, SeriesPosition, SeriesRequest, SeriesView, SeriesViewId, SnapshotData,
-        SnapshotMeta, SnapshotRequest, SnapshotSubjectMeta, SnapshotView, SnapshotViewId, Tier,
-        TierChoice, CURSOR_LIFETIME_NS, MAX_CURSOR_ENTRIES,
+        QueryBounds, QueryColumnMeta, QuerySourceError, QueryViewId, SeriesGroup, SeriesPlanInput,
+        SeriesPosition, SeriesRequest, SeriesView, SeriesViewId, SnapshotData, SnapshotMeta,
+        SnapshotRequest, SnapshotSubjectMeta, SnapshotView, SnapshotViewId, Tier, TierChoice,
+        CURSOR_LIFETIME_NS, MAX_CURSOR_ENTRIES,
     };
     use crate::registry::{Delivery, SelectionCaps, SubKey};
     use crate::selection::{Sel, Selection};
@@ -4630,7 +4630,11 @@ mod tests {
             1,
             "a refused snapshot sends one REP and no BLOCK"
         );
-        assert!(!check_rep(frame_payload(&refused[0].2), false).expect("REP").ok);
+        assert!(
+            !check_rep(frame_payload(&refused[0].2), false)
+                .expect("REP")
+                .ok
+        );
         assert!(text(&refused[0].2).contains("\"code\":\"too-many-requests\""));
         assert_eq!(d.server.hub().queued(id).query, snapshot_fill);
         assert_eq!(
@@ -5712,7 +5716,6 @@ mod tests {
         d.server.finish(snapshot);
         assert_clean(&d, "shutdown release");
     }
-
 
     /// The package's waiting pages (`waiting_series*`) held a view and a cursor while a page
     /// waited for Query room; main refuses such a page in the turn it arrives (D-W49). A page
