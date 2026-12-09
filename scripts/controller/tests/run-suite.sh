@@ -79,6 +79,7 @@ files=(
   "$SCRIPT_DIR/test-compact-resume.sh"
   "$SCRIPT_DIR/test-resume-read.sh"
   "$SCRIPT_DIR/test-ctl-keepalive.sh"
+  "$SCRIPT_DIR/test-config-centralized.sh"
   "$SCRIPT_DIR/run-suite.sh"
   "$queue_test"
 )
@@ -125,6 +126,9 @@ bash "$SCRIPT_DIR/test-clear-resume.sh" || exit $?
 bash "$SCRIPT_DIR/test-compact-resume.sh" || exit $?
 bash "$SCRIPT_DIR/test-resume-read.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-keepalive.sh" || exit $?
+# last, because it scans every file above: a config default this change swept out
+# cannot be reported by a check that ran before the sweep.
+bash "$SCRIPT_DIR/test-config-centralized.sh" || exit $?
 bash "$SCRIPT_DIR/test-mutation-runner.sh" || exit $?
 bash "$queue_test" || exit $?
 bash "$REPO_ROOT/scripts/netcup/runner/tests/test_remote_gate_cache.sh" || exit $?
