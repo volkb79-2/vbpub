@@ -808,6 +808,11 @@ impl<B: Backend + QueryBackend> Server<B> {
         }
         let provenance = data.provenance.clone();
         let result = query::snapshot_result(&view.meta, provenance.as_deref(), now_ns);
+        if !reply_fits(conn, corr, &result) {
+            self.release_view(QueryViewId::Snapshot(view.id));
+            conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+            return;
+        }
         let limits = conn.limits();
         let block_bounds = BlockBounds {
             max_rows: limits.probe.max_rows,
@@ -1064,6 +1069,21 @@ impl<B: Backend + QueryBackend> Server<B> {
             (None, false)
         };
         let result = query::series_result(&view, &dictionary.omitted);
+        if !reply_fits(conn, corr, &result) {
+            if next_token_owned {
+                let token = next_token
+                    .as_deref()
+                    .expect("a created reservation has a token");
+                if let Some(view) = self.cursors.abort_reservation(token) {
+                    self.backend.release_view(view);
+                }
+            }
+            if owns_active_ref {
+                self.release_view(QueryViewId::Series(view.id));
+            }
+            conn.push_query_error(corr, Code::Internal, &Detail::Empty, now_ns, &mut self.hub);
+            return;
+        }
         conn.push_query_rep(corr, &result, now_ns, &mut self.hub);
         if conn.is_closed() {
             if owns_active_ref {
@@ -2379,7 +2399,8 @@ mod tests {
             assert_eq!(d.push_query(id, 2, QUERY_LEN), QueryOutcome::Queued);
         }
         assert_eq!(d.push_live(id, 3, LIVE_LEN), LiveOutcome::Queued);
-        d.send(id, &req(2, "status"));
+        // The synthetic Query block above uses corr=2; keep the status request's corr distinct.
+        d.send(id, &req(4, "status"));
         let held = pools(2 * LIVE_LEN, QUERY_LEN);
         let queued = d.server.hub().queued(id);
         assert_eq!((queued.live, queued.query), (held.live, held.query));
@@ -4274,6 +4295,10 @@ mod tests {
     /// A driver whose catalog knows the `hot` tier at the fixture's 1 s step, so a
     /// `series_batch` request reaches the page planner instead of the `step_ms` refusal.
     fn query_driver() -> Driver {
+        query_driver_with_limits(query_limits())
+    }
+
+    fn query_driver_with_limits(limits: ServerLimits) -> Driver {
         let mut backend = FixedBackend::new();
         backend.status.tiers.push(TierInfo {
             name: "hot".to_string(),
@@ -4283,7 +4308,7 @@ mod tests {
             cap_bytes: 0,
         });
         Driver {
-            server: Server::new(query_limits(), backend),
+            server: Server::new(limits, backend),
             now: 0,
             out: BTreeMap::new(),
             opened: Vec::new(),
@@ -4730,6 +4755,10 @@ mod tests {
     }
 
     fn snapshot_query_driver() -> Driver {
+        snapshot_query_driver_with_limits(query_limits())
+    }
+
+    fn snapshot_query_driver_with_limits(limits: ServerLimits) -> Driver {
         let mut backend = FixedBackend::new();
         backend.status.tiers.push(TierInfo {
             name: "hot".to_string(),
@@ -4750,12 +4779,56 @@ mod tests {
             .snapshot_read
             .insert(view.id, Ok(snapshot_candidate(&meta)));
         Driver {
-            server: Server::new(query_limits(), backend),
+            server: Server::new(limits, backend),
             now: 0,
             out: BTreeMap::new(),
             opened: Vec::new(),
             uids: Vec::new(),
         }
+    }
+
+    #[test]
+    fn snapshot_reply_cap_refuses_before_stream_frames() {
+        let mut limits = query_limits();
+        limits.observe.max_reply_bytes = 32;
+        let mut d = snapshot_query_driver_with_limits(limits);
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "snapshot_at", &snapshot_args(false)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        let rep = raw
+            .iter()
+            .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 3)
+            .expect("snapshot REP");
+        assert!(is_error(&rep.2, Code::Internal));
+        assert_eq!(raw.len(), 1, "an over-cap REP must not precede BLOCK and END");
+        assert_eq!(d.server.view_references(QueryViewId::Snapshot(SnapshotViewId(41))), 0);
+        d.server.finish(id);
+        assert_clean(&d, "snapshot reply cap");
+    }
+
+    #[test]
+    fn series_reply_cap_refuses_before_stream_frames() {
+        let mut limits = query_limits();
+        limits.observe.max_reply_bytes = 32;
+        let mut d = query_driver_with_limits(limits);
+        install_series(&mut d);
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "series_batch", &series_args(None, 1)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        let rep = raw
+            .iter()
+            .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 3)
+            .expect("series REP");
+        assert!(is_error(&rep.2, Code::Internal));
+        assert_eq!(raw.len(), 1, "an over-cap REP must not precede BLOCK and END");
+        assert_eq!(d.server.view_references(QueryViewId::Series(SeriesViewId(11))), 0);
+        assert_eq!(d.server.cursor_count(), 0);
+        d.server.finish(id);
+        assert_clean(&d, "series reply cap");
     }
 
     /// A snapshot one byte short of its exact frame is refused in the turn it arrives (D-W49),
