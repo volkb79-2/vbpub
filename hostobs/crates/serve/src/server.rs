@@ -926,41 +926,34 @@ impl<B: Backend + QueryBackend> Server<B> {
                 return;
             }
         };
-        let page = if view.first.is_none() {
-            query::PagePlan {
-                blocks: Vec::new(),
-                continuation: None,
-            }
-        } else {
-            match query::plan_series_page(
-                &self.backend,
-                query::SeriesPlanInput {
-                    view: &view,
-                    request: &args.request,
-                    permitted_columns: &dictionary.permitted,
-                    dictionary_len: dictionary.body.len(),
-                    bounds: self.query_bounds(conn),
-                    max_blocks: args.max_blocks,
-                    start,
-                },
-            ) {
-                Ok(page) => page,
-                Err(error) => {
-                    if owns_active_ref {
-                        self.release_view(QueryViewId::Series(view.id));
-                    }
-                    if error == QuerySourceError::ViewInvalid {
-                        self.invalidate_view(QueryViewId::Series(view.id));
-                    }
-                    let (code, detail) = match error {
-                        QuerySourceError::Budget(Pool::Block) => {
-                            (Code::Budget, Detail::Pool(Pool::Block))
-                        }
-                        other => query::series_group_error(other, args.cursor.is_some()),
-                    };
-                    conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
-                    return;
+        let page = match query::plan_series_page(
+            &self.backend,
+            query::SeriesPlanInput {
+                view: &view,
+                request: &args.request,
+                permitted_columns: &dictionary.permitted,
+                dictionary_len: dictionary.body.len(),
+                bounds: self.query_bounds(conn),
+                max_blocks: args.max_blocks,
+                start,
+            },
+        ) {
+            Ok(page) => page,
+            Err(error) => {
+                if owns_active_ref {
+                    self.release_view(QueryViewId::Series(view.id));
                 }
+                if error == QuerySourceError::ViewInvalid {
+                    self.invalidate_view(QueryViewId::Series(view.id));
+                }
+                let (code, detail) = match error {
+                    QuerySourceError::Budget(Pool::Block) => {
+                        (Code::Budget, Detail::Pool(Pool::Block))
+                    }
+                    other => query::series_group_error(other, args.cursor.is_some()),
+                };
+                conn.push_query_error(corr, code, &detail, now_ns, &mut self.hub);
+                return;
             }
         };
         // No request waits (D-W49): choose now how many of the planned blocks fit the Query
@@ -3869,9 +3862,11 @@ mod tests {
             .iter()
             .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 2)
             .expect("first snapshot REP");
-        assert!(check_rep(frame_payload(&first.2), false)
-            .expect("first snapshot REP")
-            .ok);
+        assert!(
+            check_rep(frame_payload(&first.2), false)
+                .expect("first snapshot REP")
+                .ok
+        );
         let second = raw
             .iter()
             .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 3)
@@ -4602,7 +4597,14 @@ mod tests {
 
         let replay = d.open(Level::Observe, 1);
         d.ready(replay);
-        d.send(replay, &request(4, "procs", &proc_args(Some(&token))));
+        d.send(
+            replay,
+            &request(
+                4,
+                "procs",
+                &proc_args_page(Some(&token), 256, 1, true, &["state"]),
+            ),
+        );
         d.pump(replay, usize::MAX);
         let mismatch = raw_frames(&d.take_out(replay));
         assert_eq!(mismatch.len(), 1);
@@ -4813,8 +4815,16 @@ mod tests {
             .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 3)
             .expect("snapshot REP");
         assert!(is_error(&rep.2, Code::Internal));
-        assert_eq!(raw.len(), 1, "an over-cap REP must not precede BLOCK and END");
-        assert_eq!(d.server.view_references(QueryViewId::Snapshot(SnapshotViewId(41))), 0);
+        assert_eq!(
+            raw.len(),
+            1,
+            "an over-cap REP must not precede BLOCK and END"
+        );
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Snapshot(SnapshotViewId(41))),
+            0
+        );
         d.server.finish(id);
         assert_clean(&d, "snapshot reply cap");
     }
@@ -4835,8 +4845,16 @@ mod tests {
             .find(|(kind, corr, _)| *kind == FrameType::Rep.code() && *corr == 3)
             .expect("series REP");
         assert!(is_error(&rep.2, Code::Internal));
-        assert_eq!(raw.len(), 1, "an over-cap REP must not precede BLOCK and END");
-        assert_eq!(d.server.view_references(QueryViewId::Series(SeriesViewId(11))), 0);
+        assert_eq!(
+            raw.len(),
+            1,
+            "an over-cap REP must not precede BLOCK and END"
+        );
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Series(SeriesViewId(11))),
+            0
+        );
         assert_eq!(d.server.cursor_count(), 0);
         d.server.finish(id);
         assert_clean(&d, "series reply cap");
@@ -6469,6 +6487,10 @@ mod tests {
             .backend_mut()
             .series_open
             .insert(series_request(), Ok(empty));
+        d.server
+            .backend_mut()
+            .series_group
+            .insert((SeriesViewId(11), SeriesPosition(0)), Ok(None));
         let id = d.open(Level::Observe, 1);
         d.ready(id);
         d.send(id, &request(3, "series_batch", &series_args(None, 1)));
@@ -6485,6 +6507,35 @@ mod tests {
         );
         d.server.finish(id);
         assert_clean(&d, "empty series page");
+    }
+
+    /// An empty view that still reports a group at ordinal zero is contradictory and is
+    /// refused as internal instead of being served as an empty successful page.
+    #[test]
+    fn series_empty_view_with_group_at_zero_is_refused() {
+        let mut d = series_driver(tier_backend());
+        install_series(&mut d);
+        let mut empty = series_view();
+        empty.first = None;
+        d.server
+            .backend_mut()
+            .series_open
+            .insert(series_request(), Ok(empty));
+        let id = d.open(Level::Observe, 1);
+        d.ready(id);
+        d.send(id, &request(3, "series_batch", &series_args(None, 1)));
+        d.pump(id, usize::MAX);
+        let raw = raw_frames(&d.take_out(id));
+        assert_eq!(raw.len(), 1, "a contradictory view gets one error REP");
+        assert_eq!(raw[0].0, FrameType::Rep.code());
+        assert!(is_error(&raw[0].2, Code::Internal));
+        assert_eq!(
+            d.server
+                .view_references(QueryViewId::Series(SeriesViewId(11))),
+            0
+        );
+        d.server.finish(id);
+        assert_clean(&d, "empty series view with ordinal-zero group");
     }
 
     /// The page planner's refusals keep their own codes: a block bound too small for one
