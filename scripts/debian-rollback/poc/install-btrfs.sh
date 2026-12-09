@@ -486,30 +486,41 @@ DHCP_INTERFACES=etc/network/interfaces.d/eth0
 DHCP_CLIENT_CFG=etc/dhcp/dhclient.conf
 DHCP_WAIT_ONLINE_CFG=etc/default/networking
 NETWORKING_DROPIN=etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf
+WAIT_ONLINE_DROPIN=etc/systemd/system/ifupdown-wait-online.service.d/10-dr-after-networking.conf
 install_network_boot_policy() { # install_network_boot_policy TARGET
   local target=$1
+  local dhcp_window=15 networking_margin=5 networking_timeout wait_online_timeout=5
+  networking_timeout=$((dhcp_window + networking_margin))
   run mkdir -p "$target/$(dirname "$DHCP_INTERFACES")" "$target/$(dirname "$DHCP_CLIENT_CFG")" \
     "$target/$(dirname "$DHCP_WAIT_ONLINE_CFG")" \
-    "$target/$(dirname "$NETWORKING_DROPIN")"
+    "$target/$(dirname "$NETWORKING_DROPIN")" \
+    "$target/$(dirname "$WAIT_ONLINE_DROPIN")"
   printf 'auto eth0\niface eth0 inet dhcp\n' | write_file "$target/$DHCP_INTERFACES"
   run chmod 644 "$target/$DHCP_INTERFACES"
   run own_target "$target/$DHCP_INTERFACES"
-  write_file "$target/$DHCP_CLIENT_CFG" <<'DR_DHCLIENT_CONF_HEREDOC'
-# written by install-btrfs.sh (debian-rollback): keep a missing DHCP server from holding boot open.
-timeout 10;
-retry 10;
-DR_DHCLIENT_CONF_HEREDOC
+  # ISC dhclient gets a deliberate 15-second acquisition window for slow physical-host DHCP. Give ifupdown five
+  # additional seconds to finish its startup and cleanup, so networking.service's cap cannot cut that window short.
+  printf '%s\n' \
+    "# written by install-btrfs.sh (debian-rollback): allow a delayed DHCP lease, but bound acquisition to ${dhcp_window} seconds." \
+    "timeout ${dhcp_window};" "retry ${dhcp_window};" | write_file "$target/$DHCP_CLIENT_CFG"
   run chmod 644 "$target/$DHCP_CLIENT_CFG"
   run own_target "$target/$DHCP_CLIENT_CFG"
-  # Trixie's ifupdown package ships this network-online provider disabled. Its script reads this setting from
-  # /etc/default/networking; two seconds bounds the post-DHCP check while allowing a successful ifup to pass at once.
+  # The provider polls ifquery --state, so it checks whether ifupdown configured the interface, not whether a route
+  # exists or how long DHCP may take. Start it after networking.service; five seconds bounds this post-configuration
+  # readiness check and tolerates a slow ifquery without delaying a successful interface.
   printf '%s\n' '# written by install-btrfs.sh (debian-rollback): bound ifupdown network-online waiting.' \
-    'WAIT_ONLINE_TIMEOUT=2' | write_file "$target/$DHCP_WAIT_ONLINE_CFG"
+    "WAIT_ONLINE_TIMEOUT=${wait_online_timeout}" | write_file "$target/$DHCP_WAIT_ONLINE_CFG"
   run chmod 644 "$target/$DHCP_WAIT_ONLINE_CFG"
   run own_target "$target/$DHCP_WAIT_ONLINE_CFG"
-  printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' | write_file "$target/$NETWORKING_DROPIN"
+  printf '%s\n' '[Service]' "TimeoutStartSec=${networking_timeout}s" 'TimeoutStopSec=2s' \
+    | write_file "$target/$NETWORKING_DROPIN"
   run chmod 644 "$target/$NETWORKING_DROPIN"
   run own_target "$target/$NETWORKING_DROPIN"
+  # This is deliberately an ordering drop-in: ifupdown-wait-online only checks ifquery state after interface
+  # configuration has finished. It then succeeds promptly with a lease and fails boundedly when no interface came up.
+  printf '%s\n' '[Unit]' 'After=networking.service' | write_file "$target/$WAIT_ONLINE_DROPIN"
+  run chmod 644 "$target/$WAIT_ONLINE_DROPIN"
+  run own_target "$target/$WAIT_ONLINE_DROPIN"
   run chroot "$target" systemctl enable ifupdown-wait-online.service
 }
 # END network boot policy
@@ -845,7 +856,8 @@ system_info:
 # NoCloud is a LABEL on a local medium: no metadata service is searched over the network, and None last stops the search
 # and records the miss. `bootcmd` is the cloud-init-local stage (`cloud-init-local.service`, before network-pre.target).
 # Cloud-init leaves interface configuration to ifupdown; datasource discovery and seed user-data remain enabled. The
-# enabled ifupdown network-online provider has a two-second bound, and cloud-init-network.service has a finite fallback
+# enabled ifupdown network-online provider checks the configured interface after networking.service, and
+# cloud-init-network.service has a finite fallback
 # timeout. A seed's config stage and runcmd stay in the pipeline.
 datasource_list: [ NoCloud, None ]
 # Network configuration belongs to ifupdown (auto eth0 plus isc-dhcp-client), not cloud-init's fallback activator.
@@ -858,8 +870,8 @@ manual_cache_clean: true
 DR_CLOUD_CFG_HEREDOC
   run chmod 644 "$target/$CLOUD_CFG"
   run own_target "$target/$CLOUD_CFG"
-  # network-online.target still gates cloud-config.service; install_network_boot_policy enables
-  # ifupdown-wait-online.service with WAIT_ONLINE_TIMEOUT=2. This separate limit also prevents cloud-config.target's
+  # network-online.target still gates cloud-config.service; install_network_boot_policy orders
+  # ifupdown-wait-online.service after networking.service and sets a five-second interface-state check. This separate limit also prevents cloud-config.target's
   # cloud-init-network dependency from holding the seed pipeline open. A failure does not disable cloud-init or skip
   # local seed data.
   printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' \
