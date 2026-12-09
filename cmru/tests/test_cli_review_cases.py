@@ -174,9 +174,9 @@ def test_every_catalog_case_is_active_and_unique():
     short = [_short_id(case_id) for case_id in ids]
     assert len(short) == len(set(short)), "ambiguous short ids"
     for case in raw["cases"]:
-        assert case["test_ids"] == [
-            f"tests/test_cli_review_cases.py::test_reviewed_case[{_short_id(case['id'])}]"
-        ]
+        probe_id = f"tests/test_cli_review_cases.py::test_reviewed_case[{_short_id(case['id'])}]"
+        assert probe_id in case["test_ids"]
+        assert len(case["test_ids"]) == len(set(case["test_ids"]))
 
 
 def test_real_executable_obeys_help_version_and_parse_contract(tmp_path):

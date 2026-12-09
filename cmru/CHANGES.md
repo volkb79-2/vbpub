@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+- 8.0.0 (MAJOR) removes two `versions` verbs: `versions check` is renamed to `versions preview`, and `versions init` is removed. Two live release gates call the removed verb and will fail until migrated: `dstdns/cmru.toml:144` and `netcup-api-filter/cmru.toml:63` (KI-237). See `docs/UPGRADING-8.0.md` (upgrade guide, and the only place the full breaking set is stated).
+- The build/release regime model: a resolution records `resolved_regime` (`released` by default, `dev-build` via `versions resolve --dev-build`); `release` pins to the committed record and refuses dev-build internal targets unless `--allow-dev-versions`; `release --resolve-versions` is the deliberate refresh and there is no `--no-resolve`.
+- `internal = true` on `.oci` declares an estate-owned image's zero-day window, replacing a hand-written `age_window_days = 0`; a record's `resolved.internal` must now agree with `.oci.internal` (exit 2 otherwise).
+
 <!-- KI-30 originally refused a tagged release while this body was non-empty. KI-78 now
      folds pending notes into the version section in the disposable release candidate.
      KI-23 still refuses a hand-authored `## [6.0.0] - UNRELEASED` heading, so this file
@@ -32,6 +36,20 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
      the `fix(cmru): ...` commit subject. -->
 
 <!-- cmru: pending release notes begin -->
+- feat(cmru): `release --resolve-versions` explicitly refreshes selected version records against
+  the transaction's committed base and commits the generated inputs before release preparation
+  and build. Release remains pinned by default; the option is rejected with `--resume`, requires
+  a tracked config inside the candidate, and uses resolver no-write mode during dry runs.
+- feat(cmru): release refuses internal `dev-build` version records unless `--allow-dev-versions`
+  is explicit. The override prints every target, regime and reason and leaves records unchanged;
+  external dev-build records remain governed by their age window.
+- feat(cmru) [BREAKING]: OCI source tables may declare `internal = true`; an internal target defaults to a
+  zero-day age window unless it declares an explicit target window. The fact is recorded with each
+  resolved result and is never inferred from the image name; older CMRU readers reject the new key.
+- feat(cmru) [BREAKING]: resolved results record `resolved_regime` as `dev-build` or `released`;
+  `versions adopt` writes declarations only, and `versions resolve` assigns the regime when it
+  records a selected version (`released` by default, `dev-build` with `--dev-build`). Legacy records
+  without the field remain unclassified, and unknown values are refused as configuration errors.
 - feat(cmru): `versions resolve` accepts repeatable target-ID filters and a
   per-run registry request budget; when a budget stops resolution, the command
   exits 5 with per-target progress and preserves a resume file (KI-122).
@@ -370,7 +388,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: pending release notes begin -->
 - feat(cmru): replace the KI-79 per-minor R2 waiver window by the standing release rule (KI-79, KI-159; operator decision 2026-11-18: a release needs R1 full branch coverage, R3 canary and an independent review, and R2 runs asynchronously). The gate lane `gate-provisional` is renamed `release-gate` (no alias), no release version is refused for its number any more, and the `KI-79 waiver window` row of `cmru release --dry-run` is gone. Adoption / Migration Notes: change a consumer `cmru.toml` `[steps.run-tests]` command from `run-gate gate-provisional` to `run-gate release-gate` and rename the lane in its `run-gate.toml`; the `--postpone-mutation KI-79` flag, the tracking id `KI-79`, the marker `.assay/mutation-postponed-cmru.json` and the snapshot manifest (`schema_version` 4, `state: "provisional"`, `deferred_lanes`) keep their names and shapes, so retained evidence stays readable; the marker's `reason` text changed. R2 stays owed on the latest release (ledger KI-141).
-- fix(cmru): make `cmru versions resolve` and `cmru versions init` edit `cmru.toml` as text, changing only the `resolved` values and the target tables they own (KI-161, KI-177), and report every manifest-contradicting target in one run with the exact `package.json` edit (KI-176). Adoption / Migration Notes: comments, blank-line runs, multi-line values, key order and line endings of `cmru.toml` now survive a resolve or init byte for byte, and a new table is inserted after the last `[versions...]` block instead of being hoisted; a target written as an inline table, a dotted key, a multi-line value or a duplicated header makes the command refuse before writing, naming the table and the edit to make by hand. `resolve`, `resolve --dry-run` and `check` now list all targets whose resolved version the committed manifest does not allow (target, resolved version, manifest requirement, `package.json` edit) and exit non-zero without writing; cmru does not rewrite `package.json` to get past this refusal.
+- fix(cmru): the then-current `cmru versions resolve` and `cmru versions init` verbs edit `cmru.toml` as text, changing only the `resolved` values and the target tables they own (KI-161, KI-177), and report every manifest-contradicting target in one run with the exact `package.json` edit (KI-176). Adoption / Migration Notes: comments, blank-line runs, multi-line values, key order and line endings of `cmru.toml` now survive a resolve or init byte for byte, and a new table is inserted after the last `[versions...]` block instead of being hoisted; a target written as an inline table, a dotted key, a multi-line value or a duplicated header makes the command refuse before writing, naming the table and the edit to make by hand. `resolve`, `resolve --dry-run` and the former `check` verb now list all targets whose resolved version the committed manifest does not allow (target, resolved version, manifest requirement, `package.json` edit) and exit non-zero without writing; cmru does not rewrite `package.json` to get past this refusal.
 - fix(cmru): refuse a bundle `dist_dir` that is not a strict descendant of `project_root` at parse time and again before every recursive removal (KI-175). Adoption / Migration Notes: a `bundle.toml` whose `dist_dir` is `"."`, `".."`, an absolute path outside the project, or a symlink leaving it now fails with an error naming `dist_dir`, the resolved path and `project_root` instead of deleting that directory; keep the default `dist` or any subdirectory of the project.
 - fix(cmru): stop a release step hanging when its child exits but a grandchild keeps the output pipe open, and reap the whole process group on interrupt (KI-178 items 1 and 2; the no-progress watchdog and the shared helper stay open). Adoption / Migration Notes: after a child exits, cmru drains its output for at most 2 s, then continues with the child's own exit code and prints one `[WARN]` naming the pids still holding the pipe; steps now run in their own session and process group, so they have no controlling terminal (plain reads on the inherited standard input still work, but anything that opens `/dev/tty`, such as sudo, ssh or git prompts, now fails with ENXIO), and Ctrl-C, SIGTERM or SIGHUP on cmru ends the whole step tree (SIGKILL of cmru itself cannot be caught and still orphans it; a SIGHUP that was ignored when cmru started, e.g. by `nohup`, stays ignored and the step runs on). The output wait is poll-based, so it works for descriptors numbered 1024 and above.
 - test(cmru): explain shell-expanded values for typed options in estate argv failures (KI-173).

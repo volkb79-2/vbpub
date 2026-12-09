@@ -86,7 +86,7 @@ and the factory param, but no dedicated plant was run).
 - `init` project-level options are `--folder/--id/--kind/...`, not `--project-*` (argparse prefix matching
   would make `--project` ambiguous and an old test pins its rejection); a monorepo always prompts.
 - A non-integer `SystemExit` in `versions` is rendered by the library as exit 1 (was 2); nothing raises one.
-- `versions check --json` keeps its sorted indented `print` (stable-order contract); other prints stay (D5).
+- The former `versions check --json` kept its sorted indented `print` (stable-order contract); other prints stayed (D5).
 - `--dry-run` help is the generic library sentence (D4/CLI-EXT-21).
 - Root-side tests edited only where my delegates changed their output: `test_cli_delegated_dispatch_adversarial`,
   `test_cli_adversarial_contracts`, `test_cli_review_decisions`, and `test_cli_dispatch` (above).
