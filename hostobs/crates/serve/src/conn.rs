@@ -112,6 +112,19 @@ pub struct Peer {
     pub cgroup: Option<CgroupKey>,
 }
 
+/// A query request the connection accepted in this serving turn. The server answers every
+/// entry immediately after the input is dispatched and none survives that turn (WIRE.md D-W49);
+/// the entry carries only the checked arguments, never a view or encoded block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum QueryPending {
+    /// A new `snapshot_at` request.
+    Snapshot(Box<crate::query::SnapshotArgs>),
+    /// A new `series_batch` page request.
+    Series(Box<crate::query::SeriesArgs>),
+    /// A synchronous `procs` request.
+    Procs(Box<crate::query::ProcsArgs>),
+}
+
 /// The connection states of WIRE.md section 5.4. `Closing` is not a state: it is the moment
 /// [`State::Closed`] is entered with a final frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -492,6 +505,7 @@ pub struct Conn {
     final_bytes: Option<Vec<u8>>,
     subs: BTreeMap<u32, SelId>,
     open_spans: usize,
+    pending: Vec<(u32, QueryPending)>,
 }
 
 impl Conn {
@@ -519,6 +533,7 @@ impl Conn {
             final_bytes: None,
             subs: BTreeMap::new(),
             open_spans: 0,
+            pending: Vec::new(),
         }
     }
 
@@ -538,6 +553,122 @@ impl Conn {
     #[must_use]
     pub fn peer(&self) -> &Peer {
         &self.peer
+    }
+
+    /// The per-level bounds copied at accept.
+    #[must_use]
+    pub(crate) fn limits(&self) -> ConnLimits {
+        self.limits
+    }
+
+    /// Whether this connection uses the JSON line mode.
+    #[must_use]
+    pub(crate) fn json_mode(&self) -> bool {
+        self.is_json()
+    }
+
+    /// The reply byte cap of this level.
+    #[must_use]
+    pub(crate) fn reply_cap(&self) -> u32 {
+        self.limits.level.max_reply_bytes
+    }
+
+    /// Take the query requests this turn accepted, in arrival order. The server answers each
+    /// of them before the turn ends.
+    pub(crate) fn take_queries(&mut self) -> Vec<(u32, QueryPending)> {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// Whether a query request waits for this turn's serving pass.
+    #[must_use]
+    pub(crate) fn has_queries(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Queue one query success REP.
+    pub(crate) fn push_query_rep(
+        &mut self,
+        corr: u32,
+        result: &str,
+        now_ns: u64,
+        hub: &mut SendHub,
+    ) {
+        let bytes = self.reply_bytes(corr, result);
+        self.push(hub, bytes, now_ns);
+    }
+
+    /// Queue one query error REP.
+    pub(crate) fn push_query_error(
+        &mut self,
+        corr: u32,
+        code: Code,
+        detail: &Detail,
+        now_ns: u64,
+        hub: &mut SendHub,
+    ) {
+        let bytes = self.error_bytes(corr, code, detail);
+        self.push(hub, bytes, now_ns);
+    }
+
+    /// Push one already exact-preflighted Query BLOCK.
+    pub(crate) fn push_query_block(
+        &mut self,
+        corr: u32,
+        block: Arc<[u8]>,
+        now_ns: u64,
+        hub: &mut SendHub,
+    ) -> QueryOutcome {
+        self.timers.on_enqueue();
+        hub.push_query(self.id, corr, block, now_ns)
+    }
+
+    /// Push one already exact-preflighted `series_batch` BLOCK.
+    pub(crate) fn push_series_block(
+        &mut self,
+        corr: u32,
+        block: Arc<[u8]>,
+        now_ns: u64,
+        hub: &mut SendHub,
+    ) -> QueryOutcome {
+        self.timers.on_enqueue();
+        hub.push_query_history(self.id, corr, block, now_ns)
+    }
+
+    /// Queue the terminal query END.
+    pub(crate) fn push_query_end(
+        &mut self,
+        corr: u32,
+        reason: EndReason,
+        next: Option<&str>,
+        now_ns: u64,
+        hub: &mut SendHub,
+    ) {
+        let counts = hub.end_stream(self.id, corr);
+        let bytes = if let Some(next) = next {
+            crate::encode::end_ok_next(corr, counts.blocks, counts.dropped, next)
+        } else {
+            end_ok(corr, counts.blocks, counts.dropped, reason)
+        };
+        self.push(hub, bytes, now_ns);
+    }
+
+    /// Queue a post-REP query error END, preserving queued BLOCKs.
+    pub(crate) fn push_query_end_error(
+        &mut self,
+        corr: u32,
+        code: Code,
+        detail: &Detail,
+        now_ns: u64,
+        hub: &mut SendHub,
+    ) {
+        let counts = hub.end_stream(self.id, corr);
+        let bytes = end_error(corr, counts.blocks, counts.dropped, code, detail);
+        self.push(hub, bytes, now_ns);
+    }
+
+    /// Finish the serving turn of one answered query request.
+    pub(crate) fn finish_query(&mut self, hub: &mut SendHub) {
+        self.complete_draining(hub);
     }
 
     /// The current state.
@@ -988,13 +1119,27 @@ impl Conn {
 
     fn classify_input(&self, input: &Input, hub: &SendHub) -> Result<Dispatch, Refusal> {
         let corr_in_use = match input {
-            Input::Frame(frame) => self.subs.contains_key(&frame.header.corr),
+            Input::Frame(frame) => {
+                let corr = frame.header.corr;
+                self.subs.contains_key(&corr)
+                    || self
+                        .pending
+                        .iter()
+                        .any(|(pending_corr, _)| *pending_corr == corr)
+                    || hub.query_stream_queued(self.id, corr)
+            }
             Input::Line(_) => false,
         };
         let facts = ConnFacts {
             corr_in_use,
-            query_occupied: hub.queued(self.id).query != 0,
+            query_occupied: hub.queued(self.id).query != 0
+                || self.pending.iter().any(|(_, query)| {
+                    matches!(query, QueryPending::Snapshot(_) | QueryPending::Series(_))
+                }),
             interval: self.limits.interval_rule(),
+            minor: self.minor,
+            max_page_blocks: self.limits.level.max_page_blocks,
+            operator: self.level == Level::Operator,
         };
         match input {
             Input::Frame(frame) => {
@@ -1212,6 +1357,23 @@ impl Conn {
                     return;
                 }
             },
+            Call::Snapshot(args) => {
+                self.pending.push((
+                    dispatch.corr,
+                    QueryPending::Snapshot(Box::new(args.clone())),
+                ));
+                return;
+            }
+            Call::Series(args) => {
+                self.pending
+                    .push((dispatch.corr, QueryPending::Series(Box::new(args.clone()))));
+                return;
+            }
+            Call::Procs(args) => {
+                self.pending
+                    .push((dispatch.corr, QueryPending::Procs(Box::new(args.clone()))));
+                return;
+            }
             Call::Events(args) => {
                 let identity = backend.identity();
                 let digest = events_digest(args);
@@ -1355,6 +1517,7 @@ mod tests {
     use crate::codes::{Code, Detail};
     use crate::encode::{
         closing_evt, control_frame, error_line, rep_error, server_prefix, unknown_mode_line,
+        EndReason,
     };
     use crate::limits::{ConnLimits, Level, LevelLimits, ProbeLimits};
     use crate::registry::{Delivery, SelectionStreams, StreamLimits};
@@ -2826,7 +2989,7 @@ mod tests {
         assert!(body.contains("\"level\":\"observe\""));
         assert!(body.contains("\"epoch\":1"));
         let verbs =
-            "\"verbs\":[\"hello\",\"status\",\"current\",\"subscribe\",\"unsubscribe\",\"events\",\"spans\"]";
+            "\"verbs\":[\"hello\",\"status\",\"current\",\"subscribe\",\"unsubscribe\",\"snapshot_at\",\"series_batch\",\"events\",\"spans\",\"procs\"]";
         assert!(body.contains(verbs));
         let codes = "\"quality_codes\":[{\"code\":0,\"name\":\"ok\"}";
         assert!(body.contains(codes));
@@ -4062,7 +4225,7 @@ mod tests {
             ("features", r#"["peak_reset","damon"]"#),
             (
                 "verbs",
-                r#"["hello","status","current","subscribe","unsubscribe","events","spans"]"#,
+                r#"["hello","status","current","subscribe","unsubscribe","snapshot_at","series_batch","events","spans","procs"]"#,
             ),
             ("quality_codes", codes.as_str()),
         ];
@@ -4401,5 +4564,101 @@ mod tests {
         assert_eq!(rig.conn.bytes_written(), written, "run {run}");
         assert_eq!(rig.conn.close_code(), code, "run {run}");
         assert!(!rig.conn.has_final(), "run {run}");
+    }
+
+    fn query_block(rig: &Rig) -> Arc<[u8]> {
+        crate::tick::query_block(
+            current_data(5),
+            BlockBounds {
+                max_rows: rig.limits.probe.max_rows,
+                max_block_bytes: rig.limits.probe.max_block_bytes,
+            },
+        )
+        .expect("query block")
+    }
+
+    /// A query's REP, BLOCK and END reach the client in that order: the END counts the block it
+    /// follows and echoes the cursor the server reserved for the page after it.
+    #[test]
+    fn conn_query_block_then_end_echoes_the_cursor_and_counts_the_block() {
+        let mut rig = Rig::new(Level::Observe);
+        let block = query_block(&rig);
+        rig.conn
+            .push_query_rep(2, "{\"result\":{}}", 0, &mut rig.hub);
+        assert_eq!(
+            rig.conn.push_query_block(2, block, 0, &mut rig.hub),
+            QueryOutcome::Queued
+        );
+        rig.conn.push_query_end(
+            2,
+            EndReason::Complete,
+            Some("c0000000000000001"),
+            0,
+            &mut rig.hub,
+        );
+        let out = drain_hub(&mut rig.hub, rig.conn.id(), 0);
+        let raw = raw_frames(&out);
+        assert_eq!(raw.len(), 3);
+        assert_eq!((raw[0].0, raw[0].1), (FrameType::Rep.code(), 2));
+        assert_eq!((raw[1].0, raw[1].1), (FrameType::Block.code(), 2));
+        assert_eq!((raw[2].0, raw[2].1), (FrameType::End.code(), 2));
+        assert!(text(payload(&raw[0].2)).contains("\"result\""));
+        let (ok, blocks, dropped, _) = end_info(&raw[2].2);
+        assert!(ok);
+        assert_eq!((blocks, dropped), (1, 0));
+        assert!(text(payload(&raw[2].2)).contains("\"next\":\"c0000000000000001\""));
+    }
+
+    /// A failure after the page body is an error END that still counts the queued BLOCK: the
+    /// client keeps the block it received and learns the page will not finish cleanly.
+    #[test]
+    fn conn_query_end_error_after_block_keeps_the_block_count() {
+        let mut rig = Rig::new(Level::Observe);
+        let block = query_block(&rig);
+        rig.conn
+            .push_query_rep(3, "{\"result\":{}}", 0, &mut rig.hub);
+        assert_eq!(
+            rig.conn.push_query_block(3, block, 0, &mut rig.hub),
+            QueryOutcome::Queued
+        );
+        rig.conn
+            .push_query_end_error(3, Code::Internal, &Detail::Empty, 0, &mut rig.hub);
+        let out = drain_hub(&mut rig.hub, rig.conn.id(), 0);
+        let raw = raw_frames(&out);
+        assert_eq!(raw.len(), 3);
+        assert_end_error(&raw[2].2, 1, 0, Code::Internal);
+    }
+
+    /// A BLOCK the Query pool refuses is not counted by the END that follows it: backpressure
+    /// refuses the body and the terminal END reports the blocks that were actually queued.
+    #[test]
+    fn conn_query_refused_block_is_not_counted_by_the_end() {
+        let mut limits = limits(Level::Observe);
+        limits.probe.query_queue_bytes = 512;
+        limits.probe.client_queue_bytes = 512;
+        let mut rig = Rig::with(Level::Observe, limits);
+        let block = query_block(&rig);
+        rig.conn
+            .push_query_rep(4, "{\"result\":{}}", 0, &mut rig.hub);
+        let mut queued: u32 = 0;
+        let mut refused = false;
+        for _ in 0..64 {
+            match rig.conn.push_query_block(4, block.clone(), 0, &mut rig.hub) {
+                QueryOutcome::Queued => queued += 1,
+                QueryOutcome::Backpressure(bytes) => {
+                    assert!(!bytes.is_empty(), "a refused block is returned intact");
+                    refused = true;
+                    break;
+                }
+            }
+        }
+        assert!(refused, "the connection's query pool eventually refuses");
+        rig.conn
+            .push_query_end(4, EndReason::Complete, None, 0, &mut rig.hub);
+        let out = drain_hub(&mut rig.hub, rig.conn.id(), 0);
+        let raw = raw_frames(&out);
+        let last = raw.last().expect("END");
+        assert_eq!(last.0, FrameType::End.code());
+        assert_end_ok(&last.2, queued, 0, "complete");
     }
 }

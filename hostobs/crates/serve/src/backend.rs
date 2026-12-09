@@ -15,6 +15,7 @@
 //! - `queues.dropped_blocks` comes from the server's send hub, not from
 //!   [`StatusInfo::dropped_blocks`]; the connection reads the hub's count.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use hostobs_proto::dict::{
@@ -24,6 +25,12 @@ use hostobs_proto::frame::{BlockHeaderFacts, Column, Row};
 use hostobs_proto::quality::Quality;
 
 use crate::limits::Level;
+use crate::query::{
+    HistoryBlockData, ProcField, ProcProjectionId, ProcRow, ProcScanView, ProcsRequest,
+    QueryBackend, QueryBounds, QuerySourceError, QueryViewId, SeriesGroup, SeriesPosition,
+    SeriesRequest, SeriesView, SeriesViewId, SnapshotData, SnapshotRequest, SnapshotView,
+    SnapshotViewId,
+};
 use crate::selection::Selection;
 use crate::{conn::Peer, hub::ConnId};
 
@@ -532,6 +539,24 @@ pub struct FixedBackend {
     pub seq: u64,
     /// The last sequence number announced by [`Turn::begin_turn`].
     pub seen: u64,
+    /// `snapshot_open` answers.
+    pub snapshot_open: BTreeMap<SnapshotRequest, Result<SnapshotView, QuerySourceError>>,
+    /// `snapshot_read` answers.
+    pub snapshot_read: BTreeMap<SnapshotViewId, Result<SnapshotData, QuerySourceError>>,
+    /// `series_open` answers.
+    pub series_open: BTreeMap<SeriesRequest, Result<SeriesView, QuerySourceError>>,
+    /// `series_group` answers.
+    pub series_group:
+        BTreeMap<(SeriesViewId, SeriesPosition), Result<Option<SeriesGroup>, QuerySourceError>>,
+    /// `series_read` answers.
+    pub series_read:
+        BTreeMap<(SeriesViewId, SeriesPosition, u32), Result<HistoryBlockData, QuerySourceError>>,
+    /// `procs_open` answers.
+    pub procs_open: BTreeMap<ProcsRequest, Result<ProcScanView, QuerySourceError>>,
+    /// `procs_read` answers.
+    pub procs_read: BTreeMap<(ProcProjectionId, u32), Result<Option<ProcRow>, QuerySourceError>>,
+    /// Every `release_view` call, for lifecycle assertions.
+    pub released: RefCell<Vec<QueryViewId>>,
 }
 
 impl FixedBackend {
@@ -551,6 +576,14 @@ impl FixedBackend {
             span_window: SpanWindow::default(),
             seq: 0,
             seen: 0,
+            snapshot_open: BTreeMap::new(),
+            snapshot_read: BTreeMap::new(),
+            series_open: BTreeMap::new(),
+            series_group: BTreeMap::new(),
+            series_read: BTreeMap::new(),
+            procs_open: BTreeMap::new(),
+            procs_read: BTreeMap::new(),
+            released: RefCell::new(Vec::new()),
         }
     }
 }
@@ -670,6 +703,90 @@ impl Backend for FixedBackend {
     }
 
     fn connection_closed(&mut self, _conn: ConnId) {}
+}
+
+impl QueryBackend for FixedBackend {
+    fn snapshot_open(
+        &self,
+        request: &SnapshotRequest,
+        _now_ns: u64,
+        _bounds: QueryBounds,
+    ) -> Result<SnapshotView, QuerySourceError> {
+        self.snapshot_open
+            .get(request)
+            .cloned()
+            .unwrap_or(Err(QuerySourceError::NotFound))
+    }
+
+    fn snapshot_read(&self, view: SnapshotViewId) -> Result<SnapshotData, QuerySourceError> {
+        self.snapshot_read
+            .get(&view)
+            .cloned()
+            .unwrap_or(Err(QuerySourceError::ViewInvalid))
+    }
+
+    fn series_open(
+        &self,
+        request: &SeriesRequest,
+        _now_ns: u64,
+        _bounds: QueryBounds,
+    ) -> Result<SeriesView, QuerySourceError> {
+        self.series_open
+            .get(request)
+            .cloned()
+            .unwrap_or(Err(QuerySourceError::NotFound))
+    }
+
+    fn series_group(
+        &self,
+        view: SeriesViewId,
+        at: SeriesPosition,
+    ) -> Result<Option<SeriesGroup>, QuerySourceError> {
+        self.series_group
+            .get(&(view, at))
+            .cloned()
+            .unwrap_or(Err(QuerySourceError::ViewInvalid))
+    }
+
+    fn series_read(
+        &self,
+        view: SeriesViewId,
+        at: SeriesPosition,
+        buckets: u32,
+    ) -> Result<HistoryBlockData, QuerySourceError> {
+        self.series_read
+            .get(&(view, at, buckets))
+            .cloned()
+            .unwrap_or(Err(QuerySourceError::ViewInvalid))
+    }
+
+    fn procs_open(
+        &self,
+        request: &ProcsRequest,
+        _now_ns: u64,
+        _max_rows: u32,
+    ) -> Result<ProcScanView, QuerySourceError> {
+        self.procs_open
+            .get(request)
+            .cloned()
+            .unwrap_or(Err(QuerySourceError::Budget(crate::codes::Pool::Procs)))
+    }
+
+    fn procs_read(
+        &self,
+        view: ProcProjectionId,
+        index: u32,
+        _fields: &[ProcField],
+    ) -> Result<Option<ProcRow>, QuerySourceError> {
+        self.procs_read
+            .get(&(view, index))
+            .cloned()
+            .unwrap_or(Err(QuerySourceError::ViewInvalid))
+    }
+
+    fn release_view(&self, view: QueryViewId) {
+        self.released.borrow_mut().push(view);
+    }
 }
 
 impl Turn for FixedBackend {

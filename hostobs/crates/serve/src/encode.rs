@@ -335,6 +335,8 @@ pub enum EndReason {
     Unsubscribed,
     /// The client half-closed after all outstanding work.
     ClientEof,
+    /// A page ended early and `next` carries its continuation cursor.
+    Page,
 }
 
 impl EndReason {
@@ -345,6 +347,7 @@ impl EndReason {
             EndReason::Complete => "complete",
             EndReason::Unsubscribed => "unsubscribed",
             EndReason::ClientEof => "client-eof",
+            EndReason::Page => "page",
         }
     }
 }
@@ -358,6 +361,22 @@ pub fn end_ok(corr: u32, blocks: u32, dropped: u32, reason: EndReason) -> Vec<u8
     payload.push_str(&dropped.to_string());
     payload.push_str(",\"next\":null,\"reason\":");
     push_string(&mut payload, reason.name());
+    payload.push('}');
+    control_frame(FrameType::End, corr, payload.as_bytes())
+}
+
+/// A successful END frame whose page ended early: `next` is its continuation cursor and the
+/// reason is [`EndReason::Page`] (WIRE.md `series_batch`/`procs` pages).
+#[must_use]
+pub fn end_ok_next(corr: u32, blocks: u32, dropped: u32, next: &str) -> Vec<u8> {
+    let mut payload = String::from("{\"ok\":true,\"blocks\":");
+    payload.push_str(&blocks.to_string());
+    payload.push_str(",\"dropped\":");
+    payload.push_str(&dropped.to_string());
+    payload.push_str(",\"next\":");
+    push_string(&mut payload, next);
+    payload.push_str(",\"reason\":");
+    push_string(&mut payload, EndReason::Page.name());
     payload.push('}');
     control_frame(FrameType::End, corr, payload.as_bytes())
 }

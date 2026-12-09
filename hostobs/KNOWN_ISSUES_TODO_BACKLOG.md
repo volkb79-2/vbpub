@@ -53,7 +53,7 @@ holds the full bodies.
 | HOB-59 | `Tier::append` and `Store::evict` drop the partial `Evicted` (counts and notes) when an eviction fails after a partial pass | Minor | OPEN |
 | HOB-60 | `Store::notes` visibility is decided by name, not by directory, and the store's eviction-notes ring is redundant with the tiers' `scan.notes` through the public API | Minor | OPEN |
 | HOB-61 | `json.rs` `skip_ws` / `string_end` `+=` to `*=` are pure infinite loops: suite-level TIMEOUT under `assay-r2` by nature (accepted known limit; expected 0 MISSED + 2 TIMEOUT) | Minor | OPEN (accepted; moot after HOB-68) |
-| HOB-62 | No production history, process or provenance source | Major | OPEN (2026-11-24 Opus design review) |
+| HOB-62 | P5b-3 supplies typed injected history/process serving over the existing socket driver, but there is no production store, `/proc`, cgroup-membership or provenance reader; P5c must also pin and bound snapshot label facts and immutable history views; M2 must not claim a live exit demo until those bounded sources exist | Major | OPEN (P5b-3 typed serving exists; P5c production source package required before M2 live-exit claim) |
 | HOB-63 | M2 ordered consumer-first: P5-live slice before P5b-3 merges | Major | OPEN (live half closed by P-11; history half awaits P-17) |
 | HOB-64 | Workspace unification (crate half of plan P4) | Major | OPEN (2026-11-24 Opus design review) |
 | HOB-65 | No server-side pending requests | Major | OPEN (2026-11-24 Opus design review) |
@@ -815,17 +815,33 @@ not a regression from the floor. The 25 s itself is assay's consumer template fl
 two mutants are listed as accepted timeouts in the lane's mutation policy so that the lane
 verdict does not count them.
 
-## HOB-62 — No production history, process or provenance source
+## HOB-62 — The serving core has no production history, process or provenance sources
 
-**Where:** `crates/store/src/store.rs` (`Store::range`), `crates/kernel/src/procfs.rs`, and the
-M2 history and process serving surface.
+**Where:** `crates/serve/src/query.rs` (the `QueryBackend` seam), `crates/store/src/store.rs`
+(`Store::range`), `crates/kernel/src/procfs.rs`, and the production backend in `bins/probe/`.
 
 The store lacks a committed watermark, an immutable read index and decoded values; there are no
 published `/proc` scans. Numeric ceilings are re-derived in `docs/HISTORY-READ-VIEW.md` (P-15),
 and no M2 history claim is made until then.
 
+**What P5b-3 delivered.** A typed injected source for `snapshot_at`, `series_batch` and `procs`
+(typed views, exact admission and packing, cursor lifecycle, snapshot label pinning) and nothing
+more: the live and test backends declare the explicit no-source-yet seam, so these three verbs
+answer `budget` `{"pool":"rows"}` / `{"pool":"procs"}` today. A committed watermark alone
+would not make a series cursor immutable either: values, quality, coverage, samples, group
+ordinals, subjects, columns and dictionary facts must stay byte-stable across later writes to the
+same bucket, so P5c must provide an immutable or versioned read index and prove it. Process scans
+are deliberately weak during acquisition (the listing plus per-PID identity/membership checks do
+not claim every returned process coexisted at one instant) and immutable after publication, with no
+scan and an expired scan both refused as `budget {"pool":"procs"}`; potentially blocking
+`cmdline` reads need a bounded source-worker policy. Query-view descriptors are reference-only and
+at most 512 B each (`CURSOR_STATE_BYTES`); the cursor table holds at most 256 entries
+(`MAX_CURSOR_ENTRIES`), a cursor lives at most 60 s (`CURSOR_LIFETIME_NS`), and an unreferenced
+descriptor is released at once; descriptors never copy history rows or process scan data.
+
 **Exit criteria.** P-16 implements the bounded history read view and P-17 serves it through the
-P5b-3 surface after reconciling the parked branch with D5 applied.
+P5b-3 surface; the parked branch is now reconciled onto current `main`, so P-17 carries only the
+producer work and the `D5` source rules.
 
 Source: .controller-state/design-review-2026-11-24/hostobs.md F1 (The plan builds three protocol packages against a fake before any real source or socket exists)
 
