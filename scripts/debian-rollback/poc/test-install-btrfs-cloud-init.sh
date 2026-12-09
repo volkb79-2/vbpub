@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Offline test of install-btrfs.sh's cloud-init identity contract (DR-154): the installed system carries cloud-init, its
-# baked /etc/cloud/cloud.cfg.d/99-dr.cfg states every value DR-154 lists instead of inheriting cloud-init's default, the
-# root's size stays the installer's decision, the no-seed line is printed exactly once per boot, and nothing here touches
-# the first-boot password flag.
+# Offline test of install-btrfs.sh's cloud-init identity and boot contract (DR-154, DR-189, DR-195): cloud-init stays
+# installed and can reach its config stage, no DHCP server can hold the boot open for minutes, the DHCP path remains
+# enabled, the no-seed line is printed exactly once per boot, and nothing here touches the first-boot password flag.
 #
 # Nothing in this file needs a disk, a mount, a chroot or this machine's /etc: the installer's own helpers are extracted
 # and driven against a temporary target, and the installed seed-report script is run against a temporary root through its
@@ -53,26 +52,70 @@ has_pkg() { case ",$include_list," in *",$1,"*) return 0 ;; *) return 1 ;; esac;
 ok_case
 has_pkg cloud-init || bad "cloud-init is not in the debootstrap include list ($include_list)"
 ok_case
+has_pkg isc-dhcp-client || bad "isc-dhcp-client is not in the debootstrap include list ($include_list)"
+ok_case
 has_pkg cloud-initramfs-growroot \
   && bad "cloud-initramfs-growroot is in the debootstrap include list: growth is debian-install-v2's decision, not a boot hook's"
 
 # --- the two extracted sections ------------------------------------------------------------------------------------
 sed -n '/^# BEGIN cloud-init identity$/,/^# END cloud-init identity$/p' "$INSTALL" >"$WORK/cloud.sh"
+sed -n '/^# BEGIN network boot policy$/,/^# END network boot policy$/p' "$INSTALL" >"$WORK/network.sh"
 sed -n '/^# BEGIN first-boot password helpers$/,/^# END first-boot password helpers$/p' "$INSTALL" >"$WORK/firstboot.sh"
 ok_case
 grep -Fq 'install_cloud_init_identity() {' "$WORK/cloud.sh" \
   || bad "the installer carries no cloud-init identity section"
 ok_case
+grep -Fq 'install_network_boot_policy() {' "$WORK/network.sh" \
+  || bad "the installer carries no network boot policy section"
+ok_case
 # shellcheck disable=SC2016  # '$T' is the installer's literal text, not an expansion here
 grep -Fqx 'install_cloud_init_identity "$T"' "$INSTALL" \
   || bad "the cloud-init identity is never installed (no 'install_cloud_init_identity \"\$T\"' line in the installer)"
+ok_case
+grep -Fqx 'install_network_boot_policy "$T"' "$INSTALL" \
+  || bad "the network boot policy is never installed (no 'install_network_boot_policy \"\$T\"' line in the installer)"
 # shellcheck disable=SC1090,SC1091  # extracted from the installer under test
 source "$WORK/cloud.sh"
+# shellcheck disable=SC1091
+source "$WORK/network.sh"
 # shellcheck disable=SC1091
 source "$WORK/firstboot.sh"
 
 TARGET=$WORK/target
 mkdir -p "$TARGET"
+: >"$OWN_LOG"
+if declare -F install_network_boot_policy >/dev/null; then
+  network_rc=0
+  install_network_boot_policy "$TARGET" >"$WORK/network.out" 2>"$WORK/network.err" || network_rc=$?
+else
+  network_rc=127
+fi
+assert_rc network-boot-policy-installed 0 "$network_rc"
+
+# No-DHCP boot: assert the files written into the installed root, including the exact systemd override that replaces
+# Debian's five-minute networking.service limit. The ISC client timeout and retry are both explicit.
+NETWORK_IFACES_PATH=$TARGET/etc/network/interfaces.d/eth0
+DHCLIENT_CFG_PATH=$TARGET/etc/dhcp/dhclient.conf
+NETWORKING_DROPIN_PATH=$TARGET/etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf
+printf 'allow-hotplug eth0\niface eth0 inet dhcp\n' >"$WORK/want-interfaces"
+ok_case
+cmp -s "$WORK/want-interfaces" "$NETWORK_IFACES_PATH" \
+  || bad "/etc/network/interfaces.d/eth0 does not retain the eth0 DHCP interface exactly"
+printf '%s\n' '# written by install-btrfs.sh (debian-rollback): keep a missing DHCP server from holding boot open.' \
+  'timeout 10;' 'retry 10;' >"$WORK/want-dhclient"
+ok_case
+cmp -s "$WORK/want-dhclient" "$DHCLIENT_CFG_PATH" \
+  || bad "/etc/dhcp/dhclient.conf does not set the exact short ISC DHCP timeout and retry"
+printf '%s\n' '[Service]' 'TimeoutStartSec=20s' >"$WORK/want-networking-dropin"
+ok_case
+cmp -s "$WORK/want-networking-dropin" "$NETWORKING_DROPIN_PATH" \
+  || bad "/etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf does not cap startup at 20 seconds"
+for path in etc/network/interfaces.d/eth0 etc/dhcp/dhclient.conf \
+    etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf; do
+  ok_case
+  grep -Fqx "$TARGET/$path" "$OWN_LOG" || bad "the installer does not assert root ownership of /$path"
+done
+
 : >"$OWN_LOG"
 install_cloud_init_identity "$TARGET" >"$WORK/cloud.out" 2>"$WORK/cloud.err"
 assert_rc cloud-init-identity-installed 0 $?
@@ -92,6 +135,17 @@ for line in 'ssh_deletekeys: false' 'ssh_pwauth: false' 'disable_root: true' \
   ok_case
   grep -Fqx -- "$line" "$CFG" || bad "/$CLOUD_CFG does not carry '$line'"
 done
+# The online dependency is removed while cloud-config.target remains wanted and ordered. That keeps cloud-init's config
+# stage (where a seed's runcmd is handed to cloud-final) in the pipeline without making it wait for network-online.
+CLOUD_CONFIG_DROPIN_PATH=$TARGET/etc/systemd/system/cloud-config.service.d/10-dr-no-network-online.conf
+printf '%s\n' '[Unit]' 'After=' 'After=cloud-config.target' 'Wants=' 'Wants=cloud-config.target' \
+  >"$WORK/want-cloud-config-dropin"
+ok_case
+cmp -s "$WORK/want-cloud-config-dropin" "$CLOUD_CONFIG_DROPIN_PATH" \
+  || bad "/etc/systemd/system/cloud-config.service.d/10-dr-no-network-online.conf does not clear only network-online and retain cloud-config.target"
+ok_case
+[ ! -e "$TARGET/etc/cloud/cloud-init.disabled" ] \
+  || bad "the installer disables cloud-init, so a NoCloud seed runcmd cannot run"
 # The values cloud-init would use instead must not appear: ssh_deletekeys true would regenerate the host keys every pin
 # recorded beside the image (DR-147) names, and ssh_pwauth true / disable_root false would reopen password login.
 for wrong in 'ssh_deletekeys: true' 'ssh_pwauth: true' 'disable_root: false'; do
@@ -167,9 +221,13 @@ ok_case
 sh -n "$REPORT" || bad "the written report script does not parse as a POSIX sh script"
 ok_case
 [ -f "$UNIT" ] || bad "the installer wrote no /$CLOUD_REPORT_UNIT"
+printf '%s\n' '[Unit]' \
+  'Description=debian-rollback: report in one console line what cloud-init did with this boot' \
+  '' '[Service]' 'Type=oneshot' 'StandardOutput=journal+console' 'StandardError=journal+console' \
+  "ExecStart=/$CLOUD_REPORT_SCRIPT" '' '[Install]' 'WantedBy=multi-user.target' >"$WORK/want-report-unit"
 ok_case
-grep -Fqx 'After=cloud-final.service' "$UNIT" \
-  || bad "the report unit is not ordered after cloud-final.service, so it could read cloud-init's state too early"
+cmp -s "$WORK/want-report-unit" "$UNIT" \
+  || bad "the report unit does not run independently of cloud-final while remaining wanted by multi-user.target"
 ok_case
 grep -Fxq 'StandardOutput=journal+console' "$UNIT" \
   || bad "the report unit does not send its line to the console (StandardOutput=journal+console)"
