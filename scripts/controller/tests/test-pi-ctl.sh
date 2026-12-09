@@ -71,7 +71,9 @@ case ${1-} in
   new-session|new-window)
     : > "$PI_CTL_TEST_TMUX_STATE"
     pane_command=${!#}
-    if [[ ${PI_CTL_TEST_READY_MODE:-ready} == ready ]]; then
+    # A pane that dies before readiness must NOT have written the ready file first: otherwise the
+    # launcher sees a valid signal and its death probe is never reached.
+    if [[ ${PI_CTL_TEST_READY_MODE:-ready} == ready && ${PI_CTL_TEST_PANE_DIES:-0} != 1 ]]; then
       [[ $pane_command =~ PI_CTL_READY_FILE=([^[:space:]]+) ]] || exit 3
       ready_file=${BASH_REMATCH[1]}
       [[ $pane_command =~ PI_CTL_READY_TOKEN=([^[:space:]]+) ]] || exit 3
@@ -265,6 +267,20 @@ grep -Fq 'exited before signalling extension session_start' "$ROOT/pane-died.out
   || fail 'a pane that died was reported as a slow start instead of an exit'
 [[ $(<"$STATE_ROOT/sessions/hostobs.session") == "$fresh_id" ]] \
   || fail 'a pane that died before readiness replaced the saved session id'
+
+# A missing role rules file must say what to do, naming the knob and the mistake the operator made:
+: > "$TMUX_ARGV"
+if env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_ROOT="$STATE_ROOT" PI_CTL_CWD="$WORK_DIR" \
+  PI_CTL_PRIME="$ROOT/no-such-dir/PRIME-vbpub-assay.md" PI_CTL_BIN="$BIN/pi" \
+  PI_CTL_SESSION_DIR="$ROOT/sessions" PI_CTL_TEST_TMUX_ARGV="$TMUX_ARGV" \
+  PI_CTL_TEST_TMUX_KEYS="$ROOT/tmux.keys" PI_CTL_TEST_TMUX_STATE="$TMUX_STATE" \
+  "$CONTROLLER_DIR/pi-ctl-launch.sh" --fresh vbpub-assay > "$ROOT/missing-prime.out" 2>&1; then
+  fail 'launcher accepted a missing role rules file'
+fi
+grep -Fq 'is the tmux session name' "$ROOT/missing-prime.out" || fail 'missing rules refusal did not name the session-name mistake'
+grep -Fq "the ROLE is 'assay'" "$ROOT/missing-prime.out" || fail 'missing rules refusal did not give the bare role'
+grep -Fq 'PI_CTL_PRIME=' "$ROOT/missing-prime.out" || fail 'missing rules refusal did not name PI_CTL_PRIME'
+[[ ! -s $TMUX_ARGV && ! -e $STATE_ROOT/locks/vbpub-assay.lock ]] || fail 'missing rules refusal created state or called tmux'
 
 mkdir -p "$STATE_ROOT/locks"
 : > "$TMUX_ARGV"
