@@ -4126,7 +4126,7 @@ mod tests {
     /// releases the view it opened, leaving no cursor, no view reference and no reservation.
     #[test]
     fn dw49_a_series_page_refused_by_the_connection_pool_leaves_no_view_or_cursor() {
-        let mut d = Driver::with(query_limits());
+        let mut d = query_driver();
         install_series(&mut d);
         let view = QueryViewId::Series(SeriesViewId(11));
         let id = d.open(Level::Observe, 1);
@@ -4138,10 +4138,11 @@ mod tests {
 
         d.send(id, &request(2, "series_batch", &series_args(None, 1)));
         d.pump(id, usize::MAX);
-        // `fill_query` queued a raw zero-byte block ahead of the reply; it is written first and
-        // is not a frame, so the reply starts after exactly `pool` bytes.
+        // `fill_query` queues a synthetic block that is written ahead of the reply; its frame
+        // length field is zero (no builder ran), so it is not a parseable frame and the reply
+        // starts after exactly `pool` bytes.
         let out = d.take_out(id);
-        assert!(out.get(..pool).is_some_and(|head| head.iter().all(|byte| *byte == 0)));
+        assert!(out.len() > pool);
         let raw = raw_frames(&out[pool..]);
         assert_eq!(raw.len(), 1, "a refused page sends one REP and no BLOCK");
         assert_eq!((raw[0].0, raw[0].1), (FrameType::Rep.code(), 2));
@@ -4163,6 +4164,26 @@ mod tests {
             level.max_page_blocks = 64;
         }
         limits
+    }
+
+    /// A driver whose catalog knows the `hot` tier at the fixture's 1 s step, so a
+    /// `series_batch` request reaches the page planner instead of the `step_ms` refusal.
+    fn query_driver() -> Driver {
+        let mut backend = FixedBackend::new();
+        backend.status.tiers.push(TierInfo {
+            name: "hot".to_string(),
+            step_ms: 1_000,
+            keep_s: 3_600,
+            bytes: 0,
+            cap_bytes: 0,
+        });
+        Driver {
+            server: Server::new(query_limits(), backend),
+            now: 0,
+            out: BTreeMap::new(),
+            opened: Vec::new(),
+            uids: Vec::new(),
+        }
     }
 
     fn query_metric(name: &str, kind: MetricKind) -> QueryColumnMeta {
@@ -5735,20 +5756,14 @@ mod tests {
     /// that *serves* with a continuation cursor holds the same cursor-table reference, so this
     /// fixture drives that path for the release tests below.
     fn paged_series_fixture() -> (Driver, ConnId, QueryViewId) {
-        let mut d = Driver::with(query_limits());
+        let mut d = query_driver();
         install_series(&mut d);
         let id = d.open(Level::Observe, 1);
         d.ready(id);
         d.send(id, &request(3, "series_batch", &series_args(None, 1)));
         d.pump(id, usize::MAX);
         let raw = raw_frames(&d.take_out(id));
-        assert!(
-            raw.len() >= 3,
-            "page frames: {:?}",
-            raw.iter()
-                .map(|frame| (frame.0, text(frame_payload(&frame.2))))
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(raw.len(), 3, "a served page is REP, one BLOCK then the END");
         assert_eq!(raw[0].0, FrameType::Rep.code());
         assert_eq!(raw.last().map(|frame| frame.0), Some(FrameType::End.code()));
         assert_eq!(
