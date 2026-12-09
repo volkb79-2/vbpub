@@ -93,11 +93,11 @@ else
 fi
 assert_rc network-boot-policy-installed 0 "$network_rc"
 
-# No-DHCP boot: assert the files written into the installed root, including both systemd start/stop bounds. The
-# interface is configured by networking.service (not a parallel hotplug job); ISC dhclient and cloud-init's network
-# stage are bounded independently so neither can hold multi-user.target open.
+# No-DHCP boot: assert the DHCP client, ifupdown network-online provider, and systemd start/stop bounds written into
+# the installed root. The provider remains compatible with a successful DHCP lease and fails quickly without one.
 NETWORK_IFACES_PATH=$TARGET/etc/network/interfaces.d/eth0
 DHCLIENT_CFG_PATH=$TARGET/etc/dhcp/dhclient.conf
+WAIT_ONLINE_CFG_PATH=$TARGET/etc/default/networking
 NETWORKING_DROPIN_PATH=$TARGET/etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf
 CLOUD_INIT_NETWORK_DROPIN_PATH=$TARGET/etc/systemd/system/cloud-init-network.service.d/10-dr-network-timeout.conf
 printf 'auto eth0\niface eth0 inet dhcp\n' >"$WORK/want-interfaces"
@@ -109,11 +109,19 @@ printf '%s\n' '# written by install-btrfs.sh (debian-rollback): keep a missing D
 ok_case
 cmp -s "$WORK/want-dhclient" "$DHCLIENT_CFG_PATH" \
   || bad "/etc/dhcp/dhclient.conf does not set the exact short ISC DHCP timeout and retry"
+printf '%s\n' '# written by install-btrfs.sh (debian-rollback): bound ifupdown network-online waiting.' \
+  'WAIT_ONLINE_TIMEOUT=2' >"$WORK/want-wait-online"
+ok_case
+cmp -s "$WORK/want-wait-online" "$WAIT_ONLINE_CFG_PATH" \
+  || bad "/etc/default/networking does not set the exact two-second ifupdown wait-online bound"
 printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' >"$WORK/want-networking-dropin"
 ok_case
 cmp -s "$WORK/want-networking-dropin" "$NETWORKING_DROPIN_PATH" \
   || bad "/etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf does not cap startup and shutdown at 12 and 2 seconds"
-for path in etc/network/interfaces.d/eth0 etc/dhcp/dhclient.conf \
+ok_case
+grep -Fqx "chroot $TARGET systemctl enable ifupdown-wait-online.service" "$WORK/network.err" \
+  || bad "the installer does not enable Trixie's ifupdown-wait-online.service provider"
+for path in etc/network/interfaces.d/eth0 etc/dhcp/dhclient.conf etc/default/networking \
     etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf; do
   ok_case
   grep -Fqx "$TARGET/$path" "$OWN_LOG" || bad "the installer does not assert root ownership of /$path"
@@ -139,13 +147,10 @@ for line in 'ssh_deletekeys: false' 'ssh_pwauth: false' 'disable_root: true' \
   grep -Fqx -- "$line" "$CFG" || bad "/$CLOUD_CFG does not carry '$line'"
 done
 # Cloud-init keeps reading NoCloud user-data, including runcmd, while network configuration stays with ifupdown. The
-# package's cloud-config.target remains wanted and ordered; the cloud-init network stage also has a finite systemd cap.
-CLOUD_CONFIG_DROPIN_PATH=$TARGET/etc/systemd/system/cloud-config.service.d/10-dr-no-network-online.conf
-printf '%s\n' '[Unit]' 'After=' 'After=cloud-config.target' 'Wants=' 'Wants=cloud-config.target' \
-  >"$WORK/want-cloud-config-dropin"
+# packaged cloud-config.service ordering is retained; its real ifupdown provider is enabled and bounded above.
 ok_case
-cmp -s "$WORK/want-cloud-config-dropin" "$CLOUD_CONFIG_DROPIN_PATH" \
-  || bad "/etc/systemd/system/cloud-config.service.d/10-dr-no-network-online.conf does not clear only network-online and retain cloud-config.target"
+[ ! -e "$TARGET/etc/systemd/system/cloud-config.service.d/10-dr-no-network-online.conf" ] \
+  || bad "the installer writes a cloud-config drop-in that cannot remove vendor After= or Wants= dependencies"
 printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' >"$WORK/want-cloud-init-network-dropin"
 ok_case
 cmp -s "$WORK/want-cloud-init-network-dropin" "$CLOUD_INIT_NETWORK_DROPIN_PATH" \
@@ -215,8 +220,6 @@ owned() { # owned PATH -> the installer asserted root:root on it (through its ru
 }
 ok_case
 owned "$CLOUD_CFG" || bad "the installer did not own /$CLOUD_CFG"
-ok_case
-owned "$CLOUD_CONFIG_DROPIN" || bad "the installer did not own /$CLOUD_CONFIG_DROPIN"
 ok_case
 owned "$CLOUD_INIT_NETWORK_DROPIN" || bad "the installer did not own /$CLOUD_INIT_NETWORK_DROPIN"
 ok_case
