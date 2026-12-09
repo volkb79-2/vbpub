@@ -12,7 +12,7 @@ protected two other ways and applies instead to every file every agent tool shel
 `100644` either way, so Git's mode bits are not the source). Blast radius: exactly the consumers that
 tar the tree and re-create files under another uid — a `docker build` context (`COPY` lands 0600, the
 2026-12-09 gate-image incident) and the `mdt-cockpit` build staging (already worked around twice:
-`Dockerfile:48 chmod -R a+rX`, `local_dev.py:205 destination.chmod(0o644)`). The **gate lane is unaffected**
+`Dockerfile:48 chmod -R a+rX`, `local_dev.py:216 destination.chmod(0o644)`, whose docstring at `:205-207` names the cause). The **gate lane is unaffected**
 (`remote-gate.py:563` runs the on-host checkout under `umask 022`, after a bundle), release bundles are
 unaffected (`cmru/src/cmru/bundle.py:274` normalises to 0644/0755), pwmcp is unaffected
 (`pwmcp/get.py:1094` sets exact modes). CIU is **working as intended** — it performs a plain Git checkout
@@ -208,12 +208,12 @@ tree could fix for others: a fresh `git checkout`/`git worktree add`/`git reset 
 | consumer | does it break on a 0600/0700 checkout? | citation / measurement |
 |---|---|---|
 | `docker build` context → `COPY` (the 2026-12-09 gate image) | **Yes.** The client tars the context and the mode travels into the image, so a `COPY` of a 0600 file lands `root:root 0600` and the lane dies with `Permission denied`. | incident (operator, 2026-12-09); analogue measured: `tar -cf - f0600 f0644 f0755 \| tar -tvf -` → `-rw-------`, `-rw-r--r--`, `-rwxr-xr-x` |
-| `mdt-cockpit` image build (build staging + `/inputs` stage) | **Yes — already paid for twice.** | `mdt-cockpit/Dockerfile:37-39` comment + `:48 RUN chmod -R a+rX /inputs`; `mdt-cockpit/scripts/local_dev.py:203-215` `destination.chmod(0o644)` with the docstring "Modes are set explicitly because an umask-077 checkout would leave the copy unreadable to the unprivileged build user"; witness test `mdt-cockpit/scripts/test_local_dev.py:227` |
+| `mdt-cockpit` image build (build staging + `/inputs` stage) | **Yes — already paid for twice.** | `mdt-cockpit/Dockerfile:37-39` comment + `:48 RUN chmod -R a+rX /inputs`; `mdt-cockpit/scripts/local_dev.py:205-207,216` `destination.chmod(0o644)` with the docstring "Modes are set explicitly because an umask-077 checkout would leave the copy unreadable to the unprivileged build user"; witness test `mdt-cockpit/scripts/test_local_dev.py:227` |
 | registered gate lane (`run-gate … tester-unified`) | **No, not through the supported route.** `remote-gate.sh` bundles the commit (`scripts/controller/remote-gate.sh:14-15`) and the on-host job starts with `umask 022` (`scripts/netcup/runner/remote-gate.py:563`, `JOB_TEMPLATE`, `set -Euo pipefail` / `umask 022` / then `git -C "$CKDIR" fetch … in.bundle`), so the host-side checkout and therefore the lane mount are 0644/0755 whatever the controller's umask was. | `remote-gate.sh:14-15`, `remote-gate.py:563`, `:661-672` (bundle fetch into `CKDIR`) |
 | `cmru` release packaging | **No.** The deterministic bundle normalises every member. | `cmru/src/cmru/bundle.py:10-13` ("mode=0o644 (files) / 0o755 (dirs) … executable bit preserved"), `:274` `info.mode = 0o755 if member.executable else 0o644` |
 | `pwmcp` serving | **No.** Exact modes are set on write, independent of umask. | `pwmcp/get.py:1086-1095` `_atomic_write(..., mode: int = 0o644)` + `os.fchmod(fh.fileno(), mode)  # exact mode, whatever the umask` (same code in `tls-edge/get.py:1094`) |
 | a *local* `run-gate` in this cockpit | not measured — not the supported route here (gates are launched through `remote-gate.sh`); if it were, the tester-unified uid is not `vscode` and would fail to read a 0600 worktree | `docs/AGENT-INFRA-FACTS.md:49` gives the remote form as the way to run a lane |
-| existing `chmod -R`/`a+rX` workarounds in the tree | the count of them is the finding | `grep -rn 'a+rX'`: `mdt-cockpit/Dockerfile:48`, plus one historical release note (`docs/design/dstdns/R2-PILOT-2026-11-04.md:66`, `run-gate-project/KNOWN_ISSUES_TODO_BACKLOG.md:7752`) |
+| existing `chmod -R`/`a+rX` workarounds in the tree | the count of them is the finding | `grep -rn 'a+rX'`: `mdt-cockpit/Dockerfile:48`, plus two historical release notes that record the same workaround (`docs/design/dstdns/R2-PILOT-2026-11-04.md:66`, `run-gate-project/KNOWN_ISSUES_TODO_BACKLOG.md:7752`) |
 
 **What is actually broken for other uids, plainly:** nothing *reads* a 0600 checkout at the same uid —
 so the damage is invisible until the tree is copied by a tool that re-creates files under the reader's
@@ -242,7 +242,7 @@ Does the product normalise modes anywhere? **Only for files CIU publishes itself
 - `ciu/docs/SPEC.md:7276`: "CIU publishes this non-secret TOML at mode `0644` so a container process with
   a different uid can read it."
 
-Is there a documented mode contract for the checkout itself? **No.** `grep -n 'umask\|0644' ciu/docs/SPEC.md`
+Is there a documented mode contract for the checkout itself? **No.** `grep -n '0644\|umask\|permission' ciu/docs/SPEC.md`
 returns the hostdir/permission section (S6, `:1027-1041`, which is about *host* directories CIU chowns/chmods
 on the daemon side) and that publication rule — nothing about the working tree. The one *mode-sensitive*
 refusal CIU has is about a secret store: `ciu/docs/CONSUMERS.md:787` "Keep it private: CIU refuses a host
@@ -268,7 +268,7 @@ is set: the controller wrapper (CTL-109).
 
 ## 4. Does anything depend on 077 today?
 
-Searched: `grep -rn 'umask' scripts/controller/` (7 hits, 3.1/4.1 below),
+Searched: `grep -rn 'umask' scripts/controller/` (7 hits, listed in §1.3 and this table),
 `grep -rn 'umask' --include='*.sh' --include='Dockerfile*' --include='*.py' --include='*.toml'` over the whole
 repo, `grep -rn '\.ssh\|authorized_keys\|id_ed25519\|\.netrc\|chmod 600\|chmod 0600' scripts/controller/*.sh`,
 `grep -rn '.env.ai'` over `scripts/controller/` and `mdt-cockpit/`.
