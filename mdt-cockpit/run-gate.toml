@@ -15,13 +15,13 @@
 schema_version = 1
 
 # Re-resolve the VS Code API type pin with the tester's Node/npm toolchain and
-# collect the lockfile as a named artifact. This temporary lane is removed
+# collect the lockfile as a base64 log artifact. This temporary lane is removed
 # after the generated lock is copied into the worktree and committed.
 [lanes.vsc-extension-lock]
 kind = "command"
 environment = "tester-unified"
-argv = ["bash", "-lc", "cd {worktree}/mdt-cockpit/vsc-extension && npm install --package-lock-only --no-audit --no-fund --no-progress --ignore-scripts && cp package-lock.json package-lock.generated.json"]
-artifacts = ["vsc-extension/package-lock.generated.json"]
+argv = ["bash", "-lc", "cd {worktree}/mdt-cockpit/vsc-extension && npm install --package-lock-only --no-audit --no-fund --no-progress --ignore-scripts && mkdir -p ../.run-gate && base64 -w0 package-lock.json > ../.run-gate/vsc-extension-package-lock.log"]
+artifacts = [".run-gate/vsc-extension-package-lock.log"]
 budget = "5m"
 stall_timeout = "5m"
 
@@ -36,8 +36,8 @@ memory_swap = "2g"
 [lanes.vsc-extension]
 kind = "command"
 environment = "tester-unified"
-argv = ["bash", "-lc", "cd {worktree}/mdt-cockpit/vsc-extension && npm ci --no-audit --no-fund --no-progress --ignore-scripts && npm run verify && cd .. && /opt/tester-venv/bin/pytest -p no:cacheprovider scripts/test_mdt_tmux.py -q && test -s vsc-extension/mdt-cockpit-companion-0.1.0.vsix && echo 'VSIX artifact: present'"]
-artifacts = ["vsc-extension/mdt-cockpit-companion-0.1.0.vsix"]
+argv = ["bash", "-lc", "cd {worktree}/mdt-cockpit/vsc-extension && npm ci --no-audit --no-fund --no-progress --ignore-scripts && npm run verify && cd .. && /opt/tester-venv/bin/pytest -p no:cacheprovider scripts/test_mdt_tmux.py -q && mkdir -p .run-gate && base64 -w0 vsc-extension/mdt-cockpit-companion-0.1.0.vsix > .run-gate/vsc-extension-vsix.log && test -s .run-gate/vsc-extension-vsix.log && echo 'VSIX artifact: present'"]
+artifacts = [".run-gate/vsc-extension-vsix.log"]
 budget = "15m"
 stall_timeout = "15m"
 
