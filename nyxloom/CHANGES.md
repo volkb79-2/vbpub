@@ -52,7 +52,42 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   reader who only skims the trailers. Harness-independent: the file belongs to
   the agent, not to a CLI's storage format.
 
+- NL-75 completes Pi's neighboring session-extract surfaces: `extract --follow`
+  parses each completed JSONL record incrementally while leaving an incomplete
+  final line for the next poll; `extract-lossless` emits only stored text,
+  thinking, and summaries; and `extract-report` retains Pi's recorded usage
+  dimensions and cost fields, leaving absent values unknown and applying no
+  prices. `extract-sessions pi` and `--format pi` list one-file-per-session
+  records from configured roots, a session file/store, or a project's recorded
+  cwd; the output is flat because Pi stores no parent/child agent lineage.
+
 ### Fixed
+- `nyxloom-harness search` probes stores before transcript scanning and isolates
+  unusable clients. Default searches keep hits from usable stores, report each
+  skipped store, and return status 3 for a partial search; an explicit
+  `--client` selection still fails when its selected store is unusable (NL-79).
+  When no store can be searched, it reports that fact and exits 1 instead of
+  presenting an empty result as a successful search.
+- Search excludes its invocation and paired tool result from record counts,
+  excludes the current session by default where its identity is available with
+  `--include-current` as an opt-in,
+  and prints match/store totals even for zero hits (NL-80). Best ranking now
+  uses distinct matching records and length-normalized BM25, with a 2,000-record
+  per-term cap on ranking contribution. Selected stores are still scanned (NL-81 P0).
+- When no session ID is available, the five-minute modification-time fallback
+  applies to Claude Code and Codex JSONL transcripts. It excludes only a unique
+  recent transcript containing the search invocation; multiple candidates are
+  left in the results and reported as ambiguous. A unique historical invocation
+  can still be mistaken for the current session, so an exported ID is the
+  reliable choice. OpenCode rows have no per-session file mtime; without an ID
+  its other matching records may still appear. The fixture-backed OpenCode
+  self-call shape and ID variable remain unverified against a real store (NL-86).
+- Pi lossless output now handles string-form message content and includes the
+  adapter's deliberate/unknown skip counts. Pi report output keeps only known,
+  finite numeric ledger dimensions; it leaves generic `cost_usd` blank because
+  the source schema does not establish a currency.
+- Claude session lookup skips vanished and dangling transcript aliases rather
+  than letting an unrelated stale symlink make a UUID lookup indeterminate.
 - The pi adapter's `parentId` "tree break" count no longer compares a
   record's parent with the PREVIOUS record's id. pi's own session files
   interleave `compaction`/`context_edit`/`model_change` entries into that

@@ -4956,3 +4956,47 @@ is a network + 15-minute operation, and a merge would have to reproduce every re
 project and asserts that the run refuses naming the unselected target before invoking uv or
 changing the project config.
 
+## KI-237 - the `check` → `preview` rename breaks two live consumer release gates in other repos
+
+**Status:** OPEN (filed 2026-12-09, found by the U4 consumer survey; dstdns found at 13:36Z after the
+first sweep missed it). Blocking for the release that ships the rename.
+
+**Problem.** Two other repos run the OLD verb from their own release gate, as an executing `argv`,
+not as prose:
+
+```toml
+# /workspaces/netcup-api-filter/cmru.toml:63
+{ label = "naf: resolved third-party versions still hold",  argv = ["cmru", "versions", "check", "naf"],    cwd = "." }
+
+# /workspaces/dstdns/cmru.toml:144
+{ label = "dstdns: resolved third-party versions still hold", argv = ["cmru", "versions", "check", "dstdns"], cwd = "." }
+```
+
+U3 renames `versions check` → `preview` as a hard rename (the old spelling has no surviving route in
+`cli-surface.json`), so **both** projects' release gates fail at their second command the moment the
+new cmru reaches them. My first sweep grepped only `*/cmru.toml` in vbpub and found netcup; a second
+sweep across `/workspaces/{vbpub,dstdns,netcup-api-filter}` found dstdns too. There may be more in
+repos outside those three; the survey records only what it measured.
+
+**Third candidate, checked and NOT a defect.** I expected `src/cmru/versions.py` to still tell the
+operator to run `versions init` in its "no targets configured" refusal. It does not: U3's rename
+commit `084cc9242` already changed it to `adopt` (now at `versions.py:2101`), found via
+`git log -S "Run cmru versions adopt"`. Recording the negative result so a later reader does not
+re-file it; the rename's sweep DID cover message strings, contrary to my first guess.
+
+**Why cmru cannot fix the first two.** They are different repos with their own controllers and gates.
+What cmru CAN do is stop shipping a hard rename with no way for a consumer to learn about it before
+its gate breaks — which is the real defect this exposes.
+
+**Options considered.** (a) Keep `check`/`init` as hidden aliases that print a deprecation warning —
+rejected as scope creep for a release already carrying a breaking surface change, and it contradicts
+the "no surviving route" verification U3 was built on. (b) A `--legacy-check` shim — same objection.
+(c) Ship the hard rename, fix the in-repo message, and migrate the two live consumers as part of the
+same programme — **chosen**: two files in repos whose owners are already in this programme, and the
+honest boundary.
+
+**Done when.** (1) The rename's upgrade note names `dstdns/cmru.toml:144` and
+`netcup-api-filter/cmru.toml:63` explicitly. (2) Both `argv`s read `versions preview` before the
+release reaches those checkouts. The U4 survey (`docs/SURVEY-consumer-regimes.md`) records both
+call sites.
+

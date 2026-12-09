@@ -129,9 +129,10 @@ setup, not a committed sysusers file:
 
 Add only the intended human or service identities to the appropriate groups:
 
-- `hostobs-observe` grants reads; command-line details are not served at any level yet;
-- `hostobs-operator` is reserved for reads with command-line details (`procs`, not served yet);
-  today it returns the same data as `hostobs-observe`;
+- `hostobs-observe` grants reads; the `procs` field `cmdline` is refused there as `forbidden`;
+- `hostobs-operator` is the level that serves `procs` with `cmdline`; the live probe has no `/proc`
+  reader yet (P5c, `HOB-62`), so `procs` answers `budget {"pool":"procs"}` on it today and the
+  socket returns the same data as `hostobs-observe`;
 - `hostobs-observer` grants annotation writes attributed to the caller's uid;
   this socket serves `hello` and `annotate` only.
 

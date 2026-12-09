@@ -101,6 +101,8 @@ together.
 | CTL-106 | an explicit-empty `PI_EXTRA_ARGS` was honoured but unscored: no mutant targeted `pi-impl.sh:275` and no test paired an empty caller value with a `controller.local.env` naming a flag | Minor | FIXED 2026-12-05 |
 | CTL-107 | RETRACTED: `check_retry_streams_into_run` is not red. I "reproduced" it in a bwrap pid namespace where `$$`=2 while /proc is the host's, so `readlink /proc/$$/fd/1` cannot resolve for ANY code; the gate host runs the unmutated file and passes | -- | RETRACTED 2026-12-05 |
 | CTL-108 | `PI_CTL_PIDNS` typo refusal was correct and tested but unscoreable: `test-pi-ctl.sh` derived the script path, so no mutant could be injected | Minor | FIXED 2026-12-05 |
+| CTL-109 | the bwrap sandbox is still unconditional on the implementer path: `pi-impl.sh` loads `pi-pidns-extension.js` for every implementer run and refuses a launch whose wrapper probe fails, while the controller pane already defaults `PI_CTL_PIDNS=off`; every implementer's bash therefore runs sandboxed regardless of the configured value, and the pi-ctl monitor path uses the same wrapper | High | OPEN 2026-12-09 |
+| CTL-110 | the wrapper's bare `umask 077` (`pi-pidns-bash-worker.sh:87`) protects last-mile-only status storage but applies to EVERY tool-shell command: all 1489 dirs and 9955 of 10366 files of a fresh worktree are 0700/0600 and not one is 0644, so a checkout copied by `docker build`/an image build lands `root 0600` and dies with `Permission denied` -- worked around twice already (`mdt-cockpit/Dockerfile:48 chmod -R a+rX`, `local_dev.py:205,216 chmod 0644`), and silent because it only bites after a COPY | Major | OPEN 2026-12-09 |
 
 ---
 
@@ -2850,3 +2852,122 @@ still be unscoreable, and the usual cause is that the harness has no seam to inj
 either it derives a path (here), or the guarded line is unreachable from the code under test (CTL-106), or a
 table stands in for a fact (the `TOPICS_WITH_HANDOFF` defect). When adding a guard, add the seam that lets a
 mutant reach it.
+
+## CTL-109 -- the bwrap sandbox is unconditional on the implementer path
+
+**State:** OPEN 2026-12-09 · **Severity:** high · **Found by:** operator directive, verified in the shipped code
+
+**Problem.** `PI_CTL_PIDNS` is a real switch on two paths only. `pi-ctl-pane.sh:139` and
+`pi-ctl-launch.sh:153` refuse anything but `on`/`off`, and `.env.controller:55` ships `PI_CTL_PIDNS=off`
+(operator 2026-12-05: "bwrap should be off by default"). The **implementer path ignores the value
+entirely**: `pi-impl.sh:1471` appends `--no-extensions -e "$pidns_extension"` for `run_mode == implementer`
+unconditionally, and `pi-impl.sh:1176-1198` refuses the launch when the wrapper probe fails. So every
+implementer's bash tool and every `!`/`!!` command runs in `pi-pidns-bash`'s bwrap no matter what is
+configured, and a host without working user/PID namespaces cannot run an implementer at all. The pi-ctl
+monitor path (`pi-ctl/core.mjs:378`, `PI_CTL_PIDNS_WRAPPER`) is the second site.
+
+**Measured cost of the unconditional sandbox** (README "A controller's tool shells are a sandbox"): an
+ephemeral tmpfs over the tmux socket directory (no tmux client reaches the server), a masked Docker socket,
+and a private `/tmp` per tool call, so `setsid nohup` dies with the call. Those are the boundaries that
+produced `relaunch-agctl.sh` (a workaround script whose entire rationale was needing the operator to stop a
+predecessor by hand), and the CTL-107 false defect (a namespace-translated `/proc` read taken as evidence).
+
+**Wanted.** One resolution of `PI_CTL_PIDNS` decides all model-facing shells, exactly as it already decides
+the controller pane: `off` (the shipped default) runs implementer bash and user commands unsandboxed, `on`
+opts in to the namespace wrapper, and an unrecognised value refuses the launch on every path, so a typo can
+move the boundary in neither direction silently. Tests and mutants move with it in both directions (off: no
+wrap, no probe, launch succeeds; on: wrap, probe, refusal on a probe failure), and the three user-facing
+documents plus `docs/CONFIGURATION.md` state the one default. Scope question for the operator: whether the
+monitor path joins this switch or keeps the wrapper as its own containment.
+
+**Why this is high.** The operator's 2026-12-09 directive is explicit ("make the default dont use, just opt
+in as needed"), and the gap is invisible from the configuration: `.env.controller` says `off` while every
+implementer runs wrapped. A switch that two of four paths ignore is the masked-default shape AGENTS.md
+forbids.
+---
+
+## CTL-110 — the harness umask is scoped to nothing: every tool-shell command writes 0600/0700, so every checkout it creates is unreadable to another uid
+
+**State:** OPEN 2026-12-09 · **Severity:** Major (recurring, silent, and already paid for twice; it does not crash anything, it makes a checkout silently unusable after a copy) · **Found by:** `hostobs-umask-inv`, investigating a gate-image build that died on a `COPY`ed script
+
+**Problem.** `scripts/controller/pi-pidns-bash-worker.sh:87` is a bare `umask 077`, on the line above
+`scratch_dir=$(mktemp -d /tmp/pi-pidns-bash.XXXXXXXX)` (`:88`) and the `status_file=$scratch_dir/status.jsonl`
+it creates (`:95-97`), and nothing restores it. The only reason the source states is private status
+storage (`:89`, `cannot create private namespace status storage`); but `mktemp -d` already returns **0700 under
+any umask** (measured: 700 at umask 022 and at 077), the status file is inside that 0700 directory, and it has
+no explicit mode because this line supplies one. In return the umask applies to every single command the
+worker starts -- the model-facing bash tool, `!`/`!!`, every monitor (`:33-39`), inherited through `bwrap`
+into the two nested shells at `:105-106`. `umask 077` was introduced with the worker file itself in
+`628472a61` (2026-11-27, "fix(controller): sanitize bash startup environment"); the commit message carries no
+rationale and the region was touched only once after (`3a9e874be`, a shellcheck comment), so the intent above
+is the whole of what the tree records.
+
+The measured effect on a checkout a tool shell creates (`git worktree add`, `git clone`, and CIU's
+`git reset --hard` at `ciu/src/ciu/worktree.py:6103`, which is what materialises a `ciu worktree create`
+checkout after `libraries/worktree/src/worktree/core.py:935 --no-checkout`):
+
+| | files | dirs | worktree root |
+|---|---|---|---|
+| `umask 077` + `git worktree add` (same commit) | 600 (5 of 5 sampled) | 700 (3 of 3 sampled) | 700 |
+| `umask 022` + `git worktree add` (same commit) | 644 (5 of 5 sampled) | 755 (3 of 3 sampled) | 755 |
+| a real worktree here (`hostobs-20261209_051406-p5b3-port`) | 9981 of 10391 are 0600 | all 0700 | 700 |
+| this investigation's worktree | 9955 of 10366 are 0600, **0 are 0644** | 1489 of 1489 are 0700 | 700 |
+
+Git records only the executable bit (`git ls-tree`: `100644` for the same blob in both worktrees), so the
+mode is `0777 & ~umask` at checkout time, and it is re-applied by every later checkout/reset. The damage is
+invisible at the same uid and appears only where the tree is copied and re-created under the reader's uid:
+
+- **A `docker build` context (the 2026-12-09 gate image).** `COPY tools/verify-crate-cache.py` landed
+  `root:root 0600` and the lane died with `Permission denied … /usr/local/lib/hostobs/verify-crate-cache.py`.
+  The same file in the shared main checkout is `0644`.
+- **The `mdt-cockpit` build, already paying for it.** `mdt-cockpit/Dockerfile:37-39` says "Release worktrees
+  may be checked out under umask 077 … hence the chmod here" and `:48` pays with
+  `RUN chmod -R a+rX /inputs`; `mdt-cockpit/scripts/local_dev.py:205-207` (docstring) and `:216` (`destination.chmod(0o644)`) with
+  "an umask-077 checkout would leave the copy unreadable to the unprivileged build user" (witness:
+  `mdt-cockpit/scripts/test_local_dev.py:227`).
+- **Not broken:** a registered gate lane arrives through a bundle and is checked out on the host under `umask 022`
+  (`scripts/netcup/runner/remote-gate.py:563`, bundle fetch at `:661-672`); `cmru` bundles normalise to 0644/0755
+  (`cmru/src/cmru/bundle.py:274`); `pwmcp` writes exact modes (`pwmcp/get.py:1094`).
+
+**What depends on 077: nothing.** Every security-relevant file in this kit sets its own mode, so the ambient
+umask is never the protection: controller root/locks/sessions `umask 077` + `chmod 0700`
+(`pi-ctl-launch.sh:196-197`), the lock file (`pi-ctl-pane.sh:75`), the session temp (`pi-ctl-launch.sh:237`
+`chmod 0600`), the inbox and its temporaries (`pi-ctl-send.sh:154-166`), the state archive and its sidecar
+(`ctl-state-backup.sh:117,136,138`); SSH keys are *checked* rather than assumed (`ctl-doctor.sh:214` FAILs a
+key readable by group/others); `~/.env.ai` is only ever read; the host-access secret recipe carries its own
+inline `umask 077` (`docs/runbooks/host-access-template.md:67`). `.controller-state/` is `0644` in a `0755`
+directory today (measured), i.e. it does not depend on 077 either. The estate's two "must be readable"
+precedents scope the umask the opposite way, around exactly the write that needs it
+(`mdt-cockpit/host-setup/scripts/mdt-io-reassert-pause.sh:31`,
+`mdt-cockpit/host-setup/tools/accept/accept-restore.sh:61`). What a widened default *would* expose is a
+directory a tool shell creates (`git worktree add` makes its root 0755 under 022, measured) plus the same-uid
+scratch under it (`logs/`, `evidence/`, `artifacts/`, `.assay/`) -- that is the trade to weigh in the fix, not
+any current reader.
+
+**Wanted.** Do not simply delete the line: scope it and keep the scratch private.
+
+1. `( umask 077; scratch_dir=$(/usr/bin/mktemp -d /tmp/pi-pidns-bash.XXXXXXXX) )` for the scratch, then
+   `umask 022` before the `bwrap` exec, and `chmod 0600 -- "$status_file"` next to `: > "$status_file"`
+   instead of relying on an inherited umask -- the shape already used twice in the estate
+   (`mdt-io-reassert-pause.sh:31`, `accept-restore.sh:61`). The scratch stays 0700 (`mktemp -d` guarantees it)
+   and the status file stays 0600 by explicit mode, so nothing about the private storage changes.
+2. A test that can go red: `scripts/controller/tests/test-pi-pidns.sh` already has both seams --
+   `check_wrapper_argv_and_environment()` (line 111, which asserts the host tmux dir is `0700` at line 123) and
+   the real-`bwrap` `check_live_isolation()` (line 298); add a `check_tool_shell_umask` there (dispatch case
+   next to the `live`/`key-strip` arms at lines 391-393 and in the `all)` list at lines 402-404) that runs a
+   real command printing `umask` and stat-ing a file it created: it must report `0644` **while** the private
+   scratch dir is `0700`. Revert the fix and it reads `0600`, so the assertion witnesses the scope and not
+   merely the existence of a umask. Add the matching mutant in `scripts/controller/tests/mutate-sources.py`
+   next to the existing `pi-pidns-*` block (lines 1205-1257), e.g. `pi-pidns-wide-umask-leaks` restoring no
+   `umask 022` after the scoped scratch.
+3. Land the doc line in `scripts/controller/README.md` "The namespace does not confine file writes" paragraph
+   (`:570-573`), which today names what the wrapper hides but not the mode it imposes.
+
+**The lane a fix must pass:** the project's own `[lanes.suite]` in `scripts/controller/run-gate.toml`
+(`environment = "tester-unified"`, `argv = ["bash", "-c", "cd {worktree}/scripts/controller && bash tests/run-suite.sh"]`,
+budget 90m -- it is the mutation suite and `test-pi-pidns.sh` runs inside it at `tests/run-suite.sh:65,111`),
+via `scripts/controller/remote-gate.sh v1001 scripts/controller suite <full-sha>`. Not run by this filing.
+
+**See also.** `scripts/controller/reports/umask-scope-investigation-2026-12-09.md` (the full evidence: every
+command, its output, the `stat` samples, the CIU verdict and the consumer table). Related: `MDT-118`
+(`mdt-cockpit`, the daemonless build route the incident had to invent).
