@@ -563,10 +563,11 @@ the store an interrupted mutation campaign would resume from. What `cancel <id>`
 3. the job exits **143** (`collect` reports verdict `CANCELLED`), and the archive is either complete (the `.part` name is
    renamed only after a successful pack, never a `.sha256` without its archive) or absent.
 
-One window, `STORE_CANCEL_CAP_S` = 120 s (`runner/remote-gate.py`), bounds the whole handler: the wait for the stopped lane and
-the pack. A lane that ignores TERM, a store tree too large to pack in what is left of it, or a tree that is still being written
-is therefore reported and never waited for. An **uncancelled** run is byte-for-byte unchanged: same `STORE-*` lines, same
-archive, same rc, no new bound on its collection.
+One window, `STORE_CANCEL_CAP_S` = 120 s (`runner/remote-gate.py:94`), bounds the two steps that can take time: the wait for the
+stopped lane and the pack (the cockpit-side `kill` itself is one local docker client call and stays unbounded, backlog NC-72). A lane
+that ignores TERM, a store tree too large to pack in what is left of it, or a tree that is still being written is therefore reported
+and never waited for. An **uncancelled** run is byte-for-byte unchanged: same `STORE-*` lines, same archive, same rc, no new bound
+on its collection.
 
 Two `STORE-*` lines are new and say how a cancelled collection ended:
 

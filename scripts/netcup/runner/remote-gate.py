@@ -714,7 +714,7 @@ on_term() {
     if [[ ! -d $CKDIR ]]; then
       log "STORE-COLLECT-SKIPPED no-checkout"
     else
-      # ONE window for the whole handler; every step below spends from it (`store_window_left` recomputes)
+      # ONE window for the steps below (the wait for the stopped lane and the pack); each spends from it (`store_window_left`)
       STORE_DEADLINE=$(( STORE_CANCEL_CAP_S > 0 ? SECONDS + STORE_CANCEL_CAP_S : 0 ))
       if (( LANE_STARTED )) && [[ -n $lanepid ]]; then
         # cancel_lane signals the wrapper inside the cockpit; this `docker exec` client is still our child, and it returns
