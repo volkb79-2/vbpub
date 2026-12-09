@@ -1,6 +1,6 @@
 """Version policy CLI and native artifact writers (FEAT-03).
 
-Resolution is explicit and read-only check never writes. A root target is
+Resolution is explicit and read-only preview never writes. A root target is
 resolved once with root policy; a project target (including a project overlay
 of a root target) uses project policy and records its state in that project's
 cmru.toml.
@@ -72,6 +72,10 @@ _REQUIREMENT = re.compile(
 class VersionsError(RuntimeError):
     """An invalid version command, policy, or generated output."""
 
+    def __init__(self, message: str, *, declined_candidates=()):
+        super().__init__(message)
+        self.declined_candidates = tuple(declined_candidates)
+
 
 class VersionsPrerequisiteError(VersionsError):
     """A required registry, environment value, or executable is unavailable."""
@@ -110,6 +114,16 @@ class VersionsOperationError(VersionsError):
 
 
 @dataclass(frozen=True)
+class DeclinedCandidate:
+    owner: str
+    target_id: str
+    source_type: str
+    candidate: Candidate
+    age_cutoff: datetime
+    rule: str = "age cutoff"
+
+
+@dataclass(frozen=True)
 class TargetResult:
     target_id: str
     version: str
@@ -124,6 +138,7 @@ class TargetResult:
     # `age_window_days` when declared, else the project's or the root's.
     # 0 means "no minimum age", and it is reported so a review can see it.
     age_window_days: int = DEFAULT_AGE_WINDOW_DAYS
+    declined_candidates: tuple[DeclinedCandidate, ...] = ()
 
     def state(self) -> dict[str, object]:
         return {
@@ -150,6 +165,46 @@ class TargetResult:
 
 def _timestamp(value: datetime) -> str:
     return value.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _declined_candidates(
+    owner: str,
+    target_id: str,
+    candidates_by_source: Mapping[str, Mapping[str, Candidate]],
+    age_cutoff: datetime,
+) -> tuple[DeclinedCandidate, ...]:
+    return tuple(
+        DeclinedCandidate(owner, target_id, source_type, candidate, age_cutoff)
+        for source_type, pool in sorted(candidates_by_source.items())
+        for _key, candidate in sorted(pool.items())
+        if candidate.released_at > age_cutoff
+    )
+
+
+def _declined_candidate_record(item: DeclinedCandidate) -> dict[str, str]:
+    candidate = item.candidate
+    return {
+        "owner": item.owner,
+        "target": item.target_id,
+        "source": item.source_type,
+        "version": candidate.version,
+        "released_at": _timestamp(candidate.released_at),
+        "age_cutoff": _timestamp(item.age_cutoff),
+        "rule": item.rule,
+        "age_source": candidate.age_source,
+        **({"tag": candidate.tag} if candidate.tag else {}),
+        **({"digest": candidate.digest} if candidate.digest else {}),
+    }
+
+
+def _declined_candidate_records(items) -> list[dict[str, str]]:
+    records = [_declined_candidate_record(item) for item in items]
+    return sorted(
+        records,
+        key=lambda item: (
+            item["owner"], item["target"], item["source"], item["version"], item["released_at"],
+        ),
+    )
 
 
 def _load_document(path: Path) -> dict[str, Any]:
@@ -750,6 +805,7 @@ def _too_young_error(
     semver_template: str | None,
     cap_status: tuple[int | None, str],
     newest_eligible_tag: str | None = None,
+    declined_candidates: tuple[DeclinedCandidate, ...] = (),
 ) -> VersionsRefusedError:
     """The age-window refusal, in one place, so every refusal shape agrees (KI-230)."""
     warning = _age_evidence_warning(owner, target_id, candidate)
@@ -764,7 +820,10 @@ def _too_young_error(
         )
     )
     # The weak-evidence warning stays the tail of the refusal exactly as before.
-    return VersionsRefusedError(f"{message}; {warning}" if warning else message)
+    return VersionsRefusedError(
+        f"{message}; {warning}" if warning else message,
+        declined_candidates=declined_candidates,
+    )
 
 
 def _resolve_target(
@@ -809,6 +868,7 @@ def _resolve_target(
                     owner=owner, subject=f"rolling OCI tag {candidate.tag!r}",
                     resolved_at=resolved_at, rolling=True, semver_template=semver_template,
                     cap_status=cap_status,
+                    declined_candidates=(DeclinedCandidate(owner, target_id, "oci", candidate, cutoff),),
                 )
             return TargetResult(
                 target_id=target_id, version=candidate.version, resolved_at=resolved_at,
@@ -865,6 +925,11 @@ def _resolve_target(
                     owner=owner, subject=f"exact override {version!r}",
                     resolved_at=resolved_at, rolling=False,
                     semver_template=semver_template, cap_status=cap_status,
+                    declined_candidates=tuple(
+                        DeclinedCandidate(owner, target_id, source_type, candidate, cutoff)
+                        for source_type, candidate in sorted(selected.items())
+                        if candidate.released_at > cutoff
+                    ),
                 )
             return TargetResult(
                 target_id=target_id, version=version, resolved_at=resolved_at,
@@ -874,6 +939,7 @@ def _resolve_target(
             )
 
         pools: dict[str, dict[str, Candidate]] = {}
+        declined: list[DeclinedCandidate] = []
         for source_type, source in source_tables.items():
             # A single-source OCI target needs only the newest age-eligible tag,
             # so let the scan stop there instead of fetching every tag's
@@ -891,6 +957,8 @@ def _resolve_target(
                 key: candidate for key, candidate in compatible.items()
                 if candidate.released_at <= cutoff
             }
+            refused = _declined_candidates(owner, target_id, {source_type: compatible}, cutoff)
+            declined.extend(refused)
             if not eligible:
                 if not compatible:
                     # Not an age refusal: no candidate satisfies the constraint at
@@ -925,7 +993,8 @@ def _resolve_target(
                     # same message, after the remedies. It used to be spliced into
                     # the middle of the sentence, which is where the hollow
                     # "warning last" test name came from (REV-C2).
-                    + (f"; {warning}" if warning else "")
+                    + (f"; {warning}" if warning else ""),
+                    declined_candidates=tuple(declined),
                 )
             pools[source_type] = eligible
 
@@ -953,7 +1022,8 @@ def _resolve_target(
                         age_window_days=age_window_days, rolling=False,
                         semver_template=None, cap_status=(None, "no-template"),
                         newest_eligible_tag=None,
-                    )
+                    ),
+                    declined_candidates=tuple(declined),
                 )
             selected_key = max(
                 common,
@@ -972,6 +1042,7 @@ def _resolve_target(
             target_id=target_id, version=version, resolved_at=resolved_at,
             age_cutoff=cutoff, sources=selected, override=False, reason=None,
             expires=None, owner=owner, age_window_days=age_window_days,
+            declined_candidates=tuple(declined),
         )
     except RegistryRequestBudgetExceeded:
         raise
@@ -1147,7 +1218,11 @@ target.
 """
 
 
-def _report_sweep_failures(failures: list[TargetFailure]) -> None:
+def _report_sweep_failures(
+    failures: list[TargetFailure],
+    *,
+    additional_declined_candidates: tuple[DeclinedCandidate, ...] = (),
+) -> None:
     """Raise one report naming every blocker a sweep collected (KI-232 item 2).
 
     A sweep used to stop at the first blocker, so an operator learned about one
@@ -1170,7 +1245,9 @@ def _report_sweep_failures(failures: list[TargetFailure]) -> None:
     if not failures:
         return
     if len(failures) == 1:
-        raise failures[0][2]
+        failure = failures[0][2]
+        failure.declined_candidates = tuple(failure.declined_candidates) + additional_declined_candidates
+        raise failure
     refused_only = all(isinstance(error, VersionsRefusedError) for _owner, _target_id, error in failures)
     lines = [
         f"- {owner}/{target_id}: {error}" if target_id is not None else f"- {owner}: {error}"
@@ -1186,7 +1263,14 @@ def _report_sweep_failures(failures: list[TargetFailure]) -> None:
         )
     )
     error = f"{lead}:\n" + "\n".join(lines)
-    raise VersionsRefusedError(error) if refused_only else VersionsError(error)
+    declined = tuple(
+        candidate
+        for _owner, _target_id, failure in failures
+        for candidate in getattr(failure, "declined_candidates", ())
+    ) + additional_declined_candidates
+    if refused_only:
+        raise VersionsRefusedError(error, declined_candidates=declined)
+    raise VersionsError(error, declined_candidates=declined)
 
 
 def _resolve_targets(
@@ -1934,7 +2018,7 @@ def _apply_resolved_state(path: Path, results: Mapping[str, TargetResult]) -> No
 
 def _render_report(records: list[dict]) -> str:
     if not records:
-        return "No version targets are configured. Run cmru versions init after declaring project dependencies."
+        return "No version targets are configured. Run cmru versions adopt after declaring project dependencies."
     headers = ("OWNER", "TARGET", "RECORDED", "ELIGIBLE", "STATUS", "AGE WINDOW", "AGE SOURCE")
     rows = []
     for record in records:
@@ -1951,6 +2035,34 @@ def _render_report(records: list[dict]) -> str:
     lines.append("  ".join("-" * widths[i] for i in range(len(headers))))
     lines.extend("  ".join(row[i].ljust(widths[i]) for i in range(len(headers))) for row in rows)
     return "\n".join(lines)
+
+
+def _render_declined_report(records: list[dict[str, str]]) -> str:
+    if not records:
+        return ""
+    headers = ("OWNER", "TARGET", "SOURCE", "CANDIDATE", "RELEASED", "CUTOFF", "RULE")
+    rows = [(
+        item["owner"], item["target"], item["source"], item["version"],
+        item["released_at"], item["age_cutoff"], item["rule"],
+    ) for item in records]
+    widths = [max(len(headers[i]), *(len(row[i]) for row in rows)) for i in range(len(headers))]
+    lines = ["DECLINED CANDIDATES"]
+    lines.append("  ".join(headers[i].ljust(widths[i]) for i in range(len(headers))))
+    lines.append("  ".join("-" * widths[i] for i in range(len(headers))))
+    lines.extend("  ".join(row[i].ljust(widths[i]) for i in range(len(headers))) for row in rows)
+    return "\n".join(lines)
+
+
+def _result_declines(
+    root_results: Mapping[str, TargetResult],
+    project_results: Mapping[str, Mapping[str, TargetResult]],
+) -> list[dict[str, str]]:
+    items = [item for result in root_results.values() for item in result.declined_candidates]
+    items.extend(
+        item for results in project_results.values()
+        for result in results.values() for item in result.declined_candidates
+    )
+    return _declined_candidate_records(items)
 
 
 def _resolve_context(config_arg: str | None) -> tuple[InvocationContext, ForgeConfig]:
@@ -1976,7 +2088,7 @@ def _resolve_context(config_arg: str | None) -> tuple[InvocationContext, ForgeCo
 
 
 
-def _versions_init(forge: ForgeConfig, projects: list[str], *, dry_run: bool) -> list[str]:
+def _versions_adopt(forge: ForgeConfig, projects: list[str], *, dry_run: bool) -> list[str]:
     summaries: list[str] = []
     pending: dict[Path, tuple[str, str]] = {}
     for name in projects:
@@ -2919,7 +3031,13 @@ def _resolve_all_targets(
             )
         except VersionsError as exc:
             failures.append((name, None, exc))
-    _report_sweep_failures(failures)
+    completed_declines = tuple(
+        item for result in root_results.values() for item in result.declined_candidates
+    ) + tuple(
+        item for results in project_results.values()
+        for result in results.values() for item in result.declined_candidates
+    )
+    _report_sweep_failures(failures, additional_declined_candidates=completed_declines)
     return root_results, project_results, declarations
 
 
@@ -3176,7 +3294,7 @@ def versions_cli():
         "Resolve declared package versions under a supply-chain age window.",
         expected_exceptions=(VersionsOperationError, OSError),
     )
-    for action in ("init", "resolve", "check"):
+    for action in ("adopt", "resolve", "preview"):
         options = [OptionSpec(
             ("--config",),
             f"path to {PROJECT_CONFIG_FILENAME} or {ORCHESTRATION_CONFIG_FILENAME}",
@@ -3199,17 +3317,17 @@ def versions_cli():
         registry.register(VerbSpec(
             action,
             description={
-                "init": "Derive version targets from supported project manifests.",
+                "adopt": "Derive version targets from supported project manifests.",
                 "resolve": "Resolve declared versions and write their records and artifacts.",
-                "check": "Compare recorded and currently eligible versions without writing.",
+                "preview": "Compare recorded and currently eligible versions and explain declined candidates.",
             }[action],
-            group=VerbGroup.EXPLORATION.value if action == "check" else VerbGroup.MODIFICATION.value,
-            mutating=action != "check",
-            dry_run=action != "check",
+            group=VerbGroup.EXPLORATION.value if action == "preview" else VerbGroup.MODIFICATION.value,
+            mutating=action != "preview",
+            dry_run=action != "preview",
             include_confirmation=False,
             arguments=(target_argument(),),
             options=tuple(options),
-            include_json=action == "check",
+            include_json=action == "preview",
             include_progress=False,
             handler=_run_versions,
         ))
@@ -3273,23 +3391,39 @@ def _dispatch_versions(args) -> int | None:
     context = resolve_invocation_context(context_path)
     forge = load_forge_config(context.config_path)
     projects = _selected_projects(forge, context, args.target)
-    if action == "init":
-        for line in _versions_init(forge, projects, dry_run=args.dry_run):
+    if action == "adopt":
+        for line in _versions_adopt(forge, projects, dry_run=args.dry_run):
             print(line)
         return None
-    if action == "check":
+    if action == "preview":
         now = datetime.now(timezone.utc).replace(microsecond=0)
-        root_results, project_results, declarations = _resolve_all_for_command(
-            forge, projects, resolved_at=now,
-        )
+        try:
+            root_results, project_results, declarations = _resolve_all_for_command(
+                forge, projects, resolved_at=now,
+            )
+        except (VersionsError, ValueError) as exc:
+            declined = _declined_candidate_records(getattr(exc, "declined_candidates", ()))
+            if declined:
+                if args.json:
+                    print(json.dumps({
+                        "schema_version": 1, "targets": [], "declined_candidates": declined,
+                    }, indent=2, sort_keys=True))
+                else:
+                    print(_render_declined_report(declined))
+            raise
         _emit_age_evidence_warnings(root_results, project_results)
         records = _recorded_versions(forge, root_results, project_results, declarations)
+        declined = _result_declines(root_results, project_results)
         if args.json:
             # Deliberately not ``runtime.output.primary``: the report keeps its
             # sorted, indented form (a stable-order contract for consumers).
-            print(json.dumps({"schema_version": 1, "targets": records}, indent=2, sort_keys=True))
+            print(json.dumps({
+                "schema_version": 1, "targets": records, "declined_candidates": declined,
+            }, indent=2, sort_keys=True))
         else:
-            print(_render_report(records))
+            report = _render_report(records)
+            declined_report = _render_declined_report(declined)
+            print(f"{report}\n\n{declined_report}" if declined_report else report)
         return None
     target_ids = _selected_version_target_ids(forge, projects, getattr(args, "target_ids", None))
     for line in _run_resolve(

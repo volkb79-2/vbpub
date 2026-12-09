@@ -325,8 +325,8 @@ def test_top_level_cli_dispatches_versions_verb(monkeypatch):
         versions, "_run_versions",
         lambda args, _runtime: calls.append((args.verb, args.json)) or 7,
     )
-    assert cli_module.main(["versions", "check", "--json"]) == 7
-    assert calls == [("check", True)]
+    assert cli_module.main(["versions", "preview", "--json"]) == 7
+    assert calls == [("preview", True)]
 
 
 def test_auth_schema_requires_safe_urls_and_one_credential_shape():
@@ -2767,14 +2767,15 @@ def test_versions_main_reports_text_and_maps_domain_failures(monkeypatch, capsys
     assert versions.main([]) == 0
     overview = capsys.readouterr().out
     assert "Usage: cmru versions <verb> [options]" in overview
-    assert "check" in overview and "resolve" in overview
-    assert versions.main(["check"]) == 0
+    assert "preview" in overview and "resolve" in overview
+    assert versions.main(["preview"]) == 0
     assert "No version targets" in capsys.readouterr().out
     monkeypatch.setattr(versions, "_recorded_versions", lambda *_args: [{"z": 1, "a": 2}])
-    assert versions.main(["check", "--json"]) == 0
+    assert versions.main(["preview", "--json"]) == 0
     json_report = json.loads(capsys.readouterr().out)
     assert json_report["schema_version"] == 1
     assert list(json_report["targets"][0]) == ["a", "z"]
+    assert json_report["declined_candidates"] == []
 
     cases = (
         (versions.VersionsPrerequisiteError("missing tool"), versions.exit_codes.PREREQ_MISSING),
@@ -2789,7 +2790,7 @@ def test_versions_main_reports_text_and_maps_domain_failures(monkeypatch, capsys
     )
     for error, expected in cases:
         monkeypatch.setattr(versions, "_resolve_all_for_command", lambda *_args, _error=error, **_kwargs: (_ for _ in ()).throw(_error))
-        assert versions.main(["check"]) == expected
+        assert versions.main(["preview"]) == expected
         output = capsys.readouterr()
         if isinstance(error, SystemExit) and isinstance(error.code, int):
             assert output.err == ""
@@ -2800,6 +2801,66 @@ def test_versions_main_reports_text_and_maps_domain_failures(monkeypatch, capsys
             assert "non integer" in output.err
         else:
             assert "CMRU versions: " + str(error) in output.err
+
+
+def test_versions_preview_prints_declined_candidate_and_rule(monkeypatch, capsys, tmp_path):
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    target = {
+        "mode": "single", "constraint": "*",
+        "pypi": {"name": "young", "registry": "https://pypi.org"},
+    }
+    mixed_target = {
+        "mode": "single", "constraint": "*",
+        "pypi": {"name": "mixed", "registry": "https://pypi.org"},
+    }
+    forge = types.SimpleNamespace(
+        versions={"targets": {"pypi.young": target, "pypi.mixed": mixed_target}},
+        projects={}, orchestration=None,
+        repo_root=tmp_path,
+    )
+    context = types.SimpleNamespace(config_path=tmp_path / "cmru.toml", config_kind="project")
+    candidate = _candidate("2.0.0", now - timedelta(days=2), "pypi-upload-time")
+    older = _candidate("1.0.0", now - timedelta(days=40), "pypi-upload-time")
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "resolve_invocation_context", lambda _path: context)
+    monkeypatch.setattr(versions, "load_forge_config", lambda _path: forge)
+    monkeypatch.setattr(versions, "_selected_projects", lambda *_args: [])
+    monkeypatch.setattr(
+        versions, "candidates",
+        lambda _family, source, *_args: (
+            {"2.0.0": candidate} if source["name"] == "young"
+            else {"1.0.0": older, "2.0.0": candidate}
+        ),
+    )
+
+    assert versions.main(["preview"]) == versions.exit_codes.REFUSED
+    output = capsys.readouterr()
+    assert "2.0.0" in output.out
+    assert "age cutoff" in output.out
+    assert versions._timestamp(now - timedelta(days=14)) in output.out
+    assert "pypi.young" in output.out and "pypi.mixed" in output.out
+
+    assert versions.main(["preview", "--json"]) == versions.exit_codes.REFUSED
+    json_output = capsys.readouterr()
+    report = json.loads(json_output.out)
+    assert report["targets"] == []
+    assert [item["target"] for item in report["declined_candidates"]] == ["pypi.mixed", "pypi.young"]
+    assert all(item["version"] == "2.0.0" for item in report["declined_candidates"])
+    assert all(item["rule"] == "age cutoff" for item in report["declined_candidates"])
+
+
+@pytest.mark.parametrize("old_verb", ["check", "init"])
+def test_versions_removed_verb_spellings_are_refused(old_verb, capsys):
+    assert versions.main([old_verb]) == versions.exit_codes.CONFIG_ERROR
+    output = capsys.readouterr()
+    catalog = output.out + output.err
+    assert "preview" in catalog and "adopt" in catalog
 
 
 def _root_pypi_targets(*target_ids: str) -> str:
@@ -3924,7 +3985,7 @@ def test_root_and_project_resolved_records_have_their_selected_policy(tmp_path, 
     assert root_after["versions"]["targets"]["pypi.requests"]["resolved"]["version"] == "2.32.0"
     assert project_after["versions"]["targets"]["pypi.requests"]["resolved"]["version"] == "2.31.0"
     before = (root_config.read_bytes(), (project_root / "cmru.toml").read_bytes(), (project_root / "constraints" / "constraints.txt").read_bytes())
-    assert versions.main(["check", "all", "--config", str(root_config), "--json"]) == 0
+    assert versions.main(["preview", "all", "--config", str(root_config), "--json"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["schema_version"] == 1
     assert len(report["targets"]) == 2
@@ -3932,33 +3993,33 @@ def test_root_and_project_resolved_records_have_their_selected_policy(tmp_path, 
     assert before == after
 
 
-def test_init_skips_shared_root_target_and_adds_local_manifest_target(tmp_path, monkeypatch, capsys):
+def test_adopt_skips_shared_root_target_and_adds_local_manifest_target(tmp_path, monkeypatch, capsys):
     root_versions = _versions_table(14)
     root_config, project_root = _estate(tmp_path, root_versions=root_versions)
     (project_root / "requirements.in").write_text("requests>=2.31.0,<3.0.0\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     original = (project_root / "cmru.toml").read_bytes()
-    assert versions.main(["init", "all", "--dry-run", "--config", str(root_config)]) == 0
+    assert versions.main(["adopt", "all", "--dry-run", "--config", str(root_config)]) == 0
     assert b"[versions]" not in (project_root / "cmru.toml").read_bytes()
-    assert versions.main(["init", "all", "--config", str(root_config)]) == 0
+    assert versions.main(["adopt", "all", "--config", str(root_config)]) == 0
     assert "shared root targets already cover" in capsys.readouterr().out
     assert (project_root / "cmru.toml").read_bytes() == original
 
     root_config2, project_root2 = _estate(tmp_path / "other")
     (project_root2 / "requirements.in").write_text("requests>=2.31.0,<3.0.0\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path / "other")
-    assert versions.main(["init", "all", "--config", str(root_config2)]) == 0
+    assert versions.main(["adopt", "all", "--config", str(root_config2)]) == 0
     loaded = tomllib.loads((project_root2 / "cmru.toml").read_text(encoding="utf-8"))
     assert loaded["versions"]["targets"]["pypi.requests"]["mode"] == "single"
 
 
-def test_versions_init_dry_run_existing_targets_skips_and_root_mismatch(tmp_path, monkeypatch):
+def test_versions_adopt_dry_run_existing_targets_skips_and_root_mismatch(tmp_path, monkeypatch):
     root_config, project_root = _estate(tmp_path)
     requirements = project_root / "requirements.in"
     requirements.write_text("requests>=2.31.0,<3.0.0\n-r shared.in\n", encoding="utf-8")
     original = (project_root / "cmru.toml").read_bytes()
     forge = versions.load_forge_config(root_config)
-    dry_run = versions._versions_init(forge, ["demo"], dry_run=True)
+    dry_run = versions._versions_adopt(forge, ["demo"], dry_run=True)
     assert any("would add pypi.requests" in line for line in dry_run)
     assert any("skipped manifest dependency" in line for line in dry_run)
     assert (project_root / "cmru.toml").read_bytes() == original
@@ -3975,24 +4036,24 @@ registry = "https://pypi.org"
     config = project_root / "cmru.toml"
     config.write_text(_project_config("demo", local_table), encoding="utf-8")
     forge = versions.load_forge_config(root_config)
-    summary = versions._versions_init(forge, ["demo"], dry_run=False)
+    summary = versions._versions_adopt(forge, ["demo"], dry_run=False)
     assert any("no new targets derived" in line for line in summary)
 
     mismatch_root = _versions_table(14).replace('name = "requests"', 'name = "other"')
     other_root, other_project = _estate(tmp_path / "mismatch", root_versions=mismatch_root)
     (other_project / "requirements.in").write_text("requests>=2.31.0,<3.0.0\n", encoding="utf-8")
     with pytest.raises(versions.VersionsError, match="does not match manifest source"):
-        versions._versions_init(versions.load_forge_config(other_root), ["demo"], dry_run=True)
+        versions._versions_adopt(versions.load_forge_config(other_root), ["demo"], dry_run=True)
 
     invalid_root, invalid_project = _estate(tmp_path / "invalid-source")
     (invalid_project / "package.json").write_text(
         json.dumps({"dependencies": {"not/a-name": "^1.0.0"}}), encoding="utf-8",
     )
     with pytest.raises(versions.VersionsError, match="valid registry package name"):
-        versions._versions_init(versions.load_forge_config(invalid_root), ["demo"], dry_run=True)
+        versions._versions_adopt(versions.load_forge_config(invalid_root), ["demo"], dry_run=True)
 
 
-def test_versions_init_reports_discovery_policy_and_refuses_bad_effective_config(tmp_path):
+def test_versions_adopt_reports_discovery_policy_and_refuses_bad_effective_config(tmp_path):
     project_versions = '''[versions.discovery]
 scope = "shipped"
 pypi_extras = ["docs"]
@@ -4007,17 +4068,17 @@ requirements_files = ["requirements/runtime.in"]
     requirements.parent.mkdir()
     requirements.write_text("runtime-pkg>=1.0.0\n", encoding="utf-8")
     forge = versions.load_forge_config(root_config)
-    summary = versions._versions_init(forge, ["demo"], dry_run=True)
+    summary = versions._versions_adopt(forge, ["demo"], dry_run=True)
     assert any("PyPI extras=docs" in line for line in summary)
     assert any("requirements files=requirements/runtime.in" in line for line in summary)
     assert any("would add pypi.runtime-pkg" in line for line in summary)
 
     forge.versions["unexpected"] = True
     with pytest.raises(versions.VersionsError, match="unknown keys"):
-        versions._versions_init(forge, ["demo"], dry_run=True)
+        versions._versions_adopt(forge, ["demo"], dry_run=True)
 
 
-def test_versions_init_standalone_writes_and_validates_the_project_config(tmp_path, monkeypatch):
+def test_versions_adopt_standalone_writes_and_validates_the_project_config(tmp_path, monkeypatch):
     project_root = tmp_path / "demo"
     project_root.mkdir()
     config = project_root / "cmru.toml"
@@ -4030,17 +4091,17 @@ def test_versions_init_standalone_writes_and_validates_the_project_config(tmp_pa
     validated = []
     monkeypatch.setattr(versions, "load_forge_config", lambda path: validated.append(path) or forge)
 
-    summary = versions._versions_init(forge, ["demo"], dry_run=False)
+    summary = versions._versions_adopt(forge, ["demo"], dry_run=False)
     assert any("added pypi.requests" in line for line in summary)
     assert validated == [config]
     assert tomllib.loads(config.read_text(encoding="utf-8"))["versions"]["targets"]["pypi.requests"]["constraint"] == ">=2.31.0,<3.0.0"
 
-    no_op = versions._versions_init(forge, ["demo"], dry_run=False)
+    no_op = versions._versions_adopt(forge, ["demo"], dry_run=False)
     assert any("no new targets derived" in line for line in no_op)
     assert validated == [config]
 
 
-def test_versions_init_refuses_bad_tables_and_rolls_back_failed_validation(tmp_path, monkeypatch):
+def test_versions_adopt_refuses_bad_tables_and_rolls_back_failed_validation(tmp_path, monkeypatch):
     root_config, project_root = _estate(tmp_path)
     config = project_root / "cmru.toml"
     malformed_versions = _project_config("demo").replace(
@@ -4052,12 +4113,12 @@ def test_versions_init_refuses_bad_tables_and_rolls_back_failed_validation(tmp_p
         versions={}, orchestration=None, repo_root=tmp_path,
     )
     with pytest.raises(versions.VersionsError, match="must be a table"):
-        versions._versions_init(fake, ["demo"], dry_run=True)
+        versions._versions_adopt(fake, ["demo"], dry_run=True)
     config.write_text(_project_config("demo").replace(
         '[project]\n', '[versions]\ntargets = "bad"\n\n[project]\n',
     ), encoding="utf-8")
     with pytest.raises(versions.VersionsError, match="targets must be a table"):
-        versions._versions_init(fake, ["demo"], dry_run=True)
+        versions._versions_adopt(fake, ["demo"], dry_run=True)
 
     root_config, project_root = _estate(tmp_path / "rollback")
     (project_root / "requirements.in").write_text("requests>=2.31.0,<3.0.0\n", encoding="utf-8")
@@ -4066,12 +4127,12 @@ def test_versions_init_refuses_bad_tables_and_rolls_back_failed_validation(tmp_p
     forge = versions.load_forge_config(root_config)
     monkeypatch.setattr(versions, "load_forge_config", lambda *_: (_ for _ in ()).throw(SystemExit(2)))
     with pytest.raises(versions.VersionsError, match="failed CMRU config validation"):
-        versions._versions_init(forge, ["demo"], dry_run=False)
+        versions._versions_adopt(forge, ["demo"], dry_run=False)
     assert config.read_bytes() == original
 
     monkeypatch.setattr(versions, "load_forge_config", lambda *_: (_ for _ in ()).throw(RuntimeError("validation")))
     with pytest.raises(RuntimeError, match="validation"):
-        versions._versions_init(forge, ["demo"], dry_run=False)
+        versions._versions_adopt(forge, ["demo"], dry_run=False)
     assert config.read_bytes() == original
 
 

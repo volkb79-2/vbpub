@@ -30,7 +30,7 @@ orchestrated project at the estate root.
 Controls on every verb: `--log-level`, `--quiet`, `--debug`, `--debug-raw`,
 `--color`/`--no-color`, `--log-prefix-time-short`. `--json` exists only on
 verbs that say so (`status`, `worktrees`, `gate-snapshots`, `dependencies`, `standards`,
-`tool-deps`, `versions check`, `doctor`, `skills list`, `skills check`).
+`tool-deps`, `versions preview`, `doctor`, `skills list`, `skills check`).
 `--dry-run` exists only on verbs that mutate.
 
 ## Read-only verbs (safe to run any time)
@@ -41,7 +41,7 @@ cmru status ciu --minor --json       # preview a minor bump for one project as J
 cmru worktrees --json                # retained build/release worktrees
 cmru gate-snapshots --json           # retained release-gate snapshots, removable or retained (read-only without --remove)
 cmru dependencies --json             # the dependency graph and preflight
-cmru versions check                  # recorded vs currently eligible versions
+cmru versions preview                # recorded vs eligible versions and age-cutoff declines
 cmru resolve ciu --format url        # latest published artifact of a project (json|env|url; no --dry-run)
 cmru standards                       # check CMRU framework markers (--update writes)
 cmru doctor                          # environment checks: git, docker, config, credentials, images
@@ -172,7 +172,7 @@ cmru standards --update --dry-run    # refresh CMRU-owned revision markers
 cmru tool-deps --refresh ciu --dry-run   # re-vendor a provider's latest artifact
 cmru installer render ciu --output-dir dist --dry-run  # emit a standalone get.py installer (get-py is a deprecated alias)
 cmru installer check ciu --installer dist/get.py   # byte-for-byte drift guard, exit 1 on drift
-cmru versions init --dry-run         # derive version targets from manifests
+cmru versions adopt --dry-run        # derive version targets from manifests
 cmru versions resolve --dry-run      # resolve and write version records
 cmru init --root . --layout single --dry-run # guided adoption; never overwrites an existing config
 ```
