@@ -504,8 +504,8 @@ fn graceful_stop<B: Turn + QueryBackend>(
 /// Serve the activated listeners until `stop` is set; return whether SIGTERM caused the stop.
 ///
 /// `now_ns` is called once for every served turn and once for an internal stop turn. A stop
-/// observed at the top of a turn closes every connection with `shutting-down`, gives each held final frame one
-/// non-blocking write, releases every socket and returns `Ok(())`.
+/// observed at the top of a turn closes every connection with `shutting-down`, gives each held final
+/// frame one non-blocking write, and releases every socket.
 ///
 /// # Errors
 ///
@@ -896,11 +896,12 @@ mod tests {
     struct Rig {
         addresses: Vec<(Level, SocketAddr)>,
         wake: OwnedFd,
+        signal: OwnedFd,
         stop: Arc<AtomicBool>,
         seq: Arc<AtomicU64>,
         now: Arc<AtomicU64>,
         closed: Arc<AtomicU64>,
-        join: Option<JoinHandle<io::Result<()>>>,
+        join: Option<JoinHandle<io::Result<bool>>>,
     }
 
     impl Rig {
@@ -922,6 +923,9 @@ mod tests {
                 eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).expect("wake eventfd");
             let sampler_wake = wake.try_clone().expect("clone wake fd");
             let annotate_wake = wake.try_clone().expect("clone annotate wake fd");
+            let signal =
+                eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).expect("signal eventfd");
+            let sampler_signal = signal.try_clone().expect("clone signal fd");
             let closed = Arc::new(AtomicU64::new(0));
             let stop = Arc::new(AtomicBool::new(false));
             let sampler_stop = Arc::clone(&stop);
@@ -959,6 +963,7 @@ mod tests {
                     server,
                     listeners,
                     wake,
+                    sampler_signal,
                     sampler_stop,
                     &proc_root,
                     &cgroup_root,
@@ -969,6 +974,7 @@ mod tests {
             Rig {
                 addresses,
                 wake: sampler_wake,
+                signal,
                 stop,
                 seq,
                 now,
@@ -1022,7 +1028,14 @@ mod tests {
             if let Some(join) = self.join.take() {
                 self.stop.store(true, Ordering::SeqCst);
                 rustix::io::write(&self.wake, &1u64.to_le_bytes()).expect("stop wake");
-                join.join().expect("driver thread does not panic")
+                let stopped_by_signal = join
+                    .join()
+                    .expect("driver thread does not panic")?;
+                assert!(
+                    !stopped_by_signal,
+                    "internal stop is reported as not signal-triggered"
+                );
+                Ok(())
             } else {
                 Ok(())
             }
@@ -1379,6 +1392,30 @@ mod tests {
         client.hello();
 
         rig.stop_and_join().expect("internal shutdown succeeds");
+        assert_eq!(rig.closed.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn signal_eventfd_triggers_internal_shutdown_and_reports_signal_stop() {
+        let mut rig = Rig::new(ServerLimits::new(), &[Level::Observer], small_data());
+        let mut client = rig.connect(Level::Observer);
+        client.hello();
+
+        rustix::io::write(&rig.signal, &1u64.to_le_bytes()).expect("write signal eventfd");
+        let stopped_by_signal = rig
+            .join
+            .take()
+            .expect("driver thread is running")
+            .join()
+            .expect("driver thread does not panic")
+            .expect("signal shutdown succeeds");
+        assert!(stopped_by_signal, "signal descriptor caused the stop");
+        let end = client.frame().expect("signal shutdown sends final END");
+        assert_eq!(
+            end_reason(&end),
+            (true, 0, 0, Some(String::from("shutting-down")))
+        );
+        client.expect_clean_eof();
         assert_eq!(rig.closed.load(Ordering::SeqCst), 1);
     }
 
