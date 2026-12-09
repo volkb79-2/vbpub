@@ -4014,3 +4014,535 @@ mod tests {
         .is_ok());
     }
 }
+
+/// The refusal, encoding and cursor contracts of the query seam: every `Option` that can be
+/// `None`, every `Err` the seam knows how to answer, and the cursor table's own accounting.
+/// Each case names the wire consequence it asserts, not just the line it reaches.
+#[cfg(test)]
+mod contract_tests {
+    use std::sync::Arc;
+
+    use super::{
+        bucket_floor, canonical_series_arguments, parse_procs, parse_series, parse_snapshot,
+        series_group_error, series_open_error, string_array, validate_snapshot_meta,
+        ConstraintValue, CursorBinding, CursorTable, CursorTarget, ProcField, ProcProjectionId,
+        ProcsArgError, ProcsRequest, QueryBackend, QueryBounds, QueryColumnMeta, QuerySourceError,
+        QueryViewId, RawNumber, SeriesPosition, SeriesRequest, SeriesView, SeriesViewId,
+        SnapshotMeta, SnapshotRequest, SnapshotSubjectMeta, SnapshotViewId, Tier, TierCatalog,
+        TierCatalogEntry, TierChoice, CURSOR_LIFETIME_NS, MAX_CURSOR_BINDING_BYTES,
+    };
+    use crate::args::Obj;
+    use crate::codes::{Code, Detail, Pool};
+    use crate::hub::ConnId;
+    use crate::limits::Level;
+    use crate::selection::{Sel, Selection};
+    use hostobs_proto::dict::{
+        Aggregation, MetricFacts, MetricKind, MetricScope, MetricSource, MetricUnit,
+        MetricValueType,
+    };
+
+    fn facts(kind: MetricKind) -> MetricFacts {
+        MetricFacts {
+            unit: MetricUnit::None,
+            kind,
+            scope: MetricScope::Cgroup,
+            source: MetricSource::CgroupFs,
+        }
+    }
+
+    fn column(name: &str, kind: MetricKind) -> QueryColumnMeta {
+        QueryColumnMeta {
+            metric: name.to_string(),
+            facts: facts(kind),
+            value_type: MetricValueType::U64,
+        }
+    }
+
+    fn series_view(id: u64) -> SeriesView {
+        SeriesView {
+            id: SeriesViewId(id),
+            tier: Tier::Hot,
+            step_ms: 1_000,
+            subjects: vec![7],
+            columns: vec![column("cpu", MetricKind::Gauge)],
+            first: Some(SeriesPosition(0)),
+        }
+    }
+
+    fn view_target(id: u64, position: u64) -> CursorTarget {
+        CursorTarget::Series {
+            view: Arc::new(series_view(id)),
+            position: SeriesPosition(position),
+        }
+    }
+
+    fn catalogue(tier: Tier, step_ms: u32) -> TierCatalog {
+        TierCatalog {
+            entries: vec![TierCatalogEntry { tier, step_ms }],
+        }
+    }
+
+    /// Every wire name the enums publish parses back to the same value, and a name outside the
+    /// vocabulary is refused rather than guessed; a zero step cannot be floored at all.
+    #[test]
+    fn tier_and_process_field_names_round_trip() {
+        for tier in [Tier::Hot, Tier::Warm, Tier::Cold] {
+            assert_eq!(Tier::from_name(tier.name()), Some(tier));
+        }
+        assert_eq!(Tier::from_name("lukewarm"), None);
+        for field in [
+            ProcField::Comm,
+            ProcField::Ppid,
+            ProcField::State,
+            ProcField::CpuUsec,
+            ProcField::RssBytes,
+            ProcField::IoRbytes,
+            ProcField::IoWbytes,
+            ProcField::Threads,
+            ProcField::Cmdline,
+        ] {
+            assert_eq!(ProcField::from_name(field.name()), Some(field));
+        }
+        assert_eq!(ProcField::from_name("vsz"), None);
+        assert_eq!(bucket_floor(0, 0), None);
+    }
+
+    /// Two numbers are equal only inside the same kind and by the same bits, so `-0.0` never
+    /// reads as `0.0` and an unsigned never reads as a signed.
+    #[test]
+    fn typed_numbers_compare_by_exact_bits_and_kind() {
+        assert_eq!(RawNumber::U64(7), RawNumber::U64(7));
+        assert_eq!(RawNumber::I64(-7), RawNumber::I64(-7));
+        assert_eq!(RawNumber::F64(0.5), RawNumber::F64(0.5));
+        assert_ne!(RawNumber::U64(7), RawNumber::I64(7));
+        assert_ne!(RawNumber::F64(0.0), RawNumber::F64(-0.0));
+
+        assert_eq!(ConstraintValue::U64(7), ConstraintValue::U64(7));
+        assert_eq!(ConstraintValue::I64(-7), ConstraintValue::I64(-7));
+        assert_eq!(ConstraintValue::F64(0.5), ConstraintValue::F64(0.5));
+        assert_eq!(
+            ConstraintValue::String("v".to_string()),
+            ConstraintValue::String("v".to_string())
+        );
+        assert_ne!(ConstraintValue::U64(7), ConstraintValue::I64(7));
+        assert_ne!(ConstraintValue::F64(0.0), ConstraintValue::F64(-0.0));
+    }
+
+    struct NoSource;
+
+    crate::unavailable_query_backend!(NoSource, Pool::Rows, Pool::Procs);
+
+    /// A backend with no source answers the seam's explicit "unavailable" refusals: the two
+    /// block verbs name their row pool, the `procs` open names the process pool, and every read
+    /// whose view cannot exist is `view-invalid`; `release_view` is the only operation with no
+    /// view to release.
+    #[test]
+    fn the_unavailable_backend_refuses_every_operation_with_its_pool() {
+        let selection =
+            Selection::new(vec![Sel::Inc(1)], vec!["cpu".to_string()]).expect("selection");
+        let snapshot = SnapshotRequest {
+            selection: selection.clone(),
+            real_ns: 0,
+            tier: TierChoice::Auto,
+            provenance: false,
+        };
+        let series = SeriesRequest {
+            selection,
+            from_real_ns: 0,
+            to_real_ns: 1_000,
+            step_ms: 0,
+            aggs: vec![Aggregation::Last],
+        };
+        let procs = ProcsRequest {
+            subject_inc: 1,
+            descendants: false,
+            fields: vec![ProcField::Comm],
+        };
+        let bounds = QueryBounds {
+            max_rows: 4,
+            max_block_buckets: 4,
+            max_block_bytes: 4,
+        };
+        assert_eq!(
+            NoSource.snapshot_open(&snapshot, 0, bounds),
+            Err(QuerySourceError::Budget(Pool::Rows))
+        );
+        assert_eq!(
+            NoSource.snapshot_read(SnapshotViewId(1)),
+            Err(QuerySourceError::ViewInvalid)
+        );
+        assert_eq!(
+            NoSource.series_open(&series, 0, bounds),
+            Err(QuerySourceError::Budget(Pool::Rows))
+        );
+        assert_eq!(
+            NoSource.series_group(SeriesViewId(1), SeriesPosition(0)),
+            Err(QuerySourceError::ViewInvalid)
+        );
+        assert_eq!(
+            NoSource.series_read(SeriesViewId(1), SeriesPosition(0), 1),
+            Err(QuerySourceError::ViewInvalid)
+        );
+        assert_eq!(
+            NoSource.procs_open(&procs, 0, 1),
+            Err(QuerySourceError::Budget(Pool::Procs))
+        );
+        assert_eq!(
+            NoSource.procs_read(ProcProjectionId(1), 0, &[ProcField::Comm]),
+            Err(QuerySourceError::ViewInvalid)
+        );
+        NoSource.release_view(QueryViewId::Procs(ProcProjectionId(1)));
+    }
+
+    /// Every entity form the selection accepts is encoded under its own discriminant, so the
+    /// binding of one form can never be replayed as another.
+    #[test]
+    fn canonical_series_arguments_encode_every_entity_form() {
+        for form in [
+            Sel::Inc(1),
+            Sel::CgroupId { dev: 1, inode: 2 },
+            Sel::Path("/a".to_string()),
+            Sel::Prefix("/a".to_string()),
+            Sel::All,
+        ] {
+            let request = SeriesRequest {
+                selection: Selection::new(vec![form], vec!["cpu".to_string()])
+                    .expect("selection"),
+                from_real_ns: 0,
+                to_real_ns: 1_000,
+                step_ms: 0,
+                aggs: vec![Aggregation::Last],
+            };
+            let arguments = canonical_series_arguments(&request).expect("canonical");
+            assert!(arguments.len() <= MAX_CURSOR_BINDING_BYTES);
+        }
+    }
+
+    /// An element of the wrong kind is refused at the member's dotted schema path, so the client
+    /// is told which member it typed.
+    #[test]
+    fn a_non_string_array_element_is_refused_at_its_dotted_path() {
+        let root = Obj::parse(b"{\"aggs\":[1]}", "").expect("object");
+        assert_eq!(
+            string_array(&root, "aggs").expect_err("kind").key,
+            "aggs"
+        );
+        let nested = Obj::parse(b"{\"aggs\":[1]}", "subject").expect("object");
+        assert_eq!(
+            string_array(&nested, "aggs").expect_err("kind").key,
+            "subject.aggs"
+        );
+    }
+
+    /// `auto` resolves to the automatic choice, and a name outside the tier vocabulary is
+    /// refused as a `tier` bad-request rather than guessed.
+    #[test]
+    fn snapshot_arguments_take_auto_or_a_named_tier() {
+        let base = "{\"selection\":{\"entities\":[{\"inc\":1}],\"metrics\":[\"cpu\"]},\
+                    \"real_ns\":0,\"tier\":\"auto\",\"provenance\":false}";
+        let args = parse_snapshot(base.as_bytes()).expect("auto");
+        assert_eq!(args.request.tier, TierChoice::Auto);
+        let named = base.replace("\"auto\"", "\"warm\"");
+        assert_eq!(
+            parse_snapshot(named.as_bytes()).expect("warm").request.tier,
+            TierChoice::Explicit(Tier::Warm)
+        );
+        assert_eq!(
+            parse_snapshot(base.replace("\"auto\"", "\"tepid\"").as_bytes())
+                .expect_err("unknown tier")
+                .key,
+            "tier"
+        );
+    }
+
+    /// Each `series_batch` argument rule is its own refusal, naming the member it judged: the
+    /// half-open range, the aggregation list's size and duplicates, and the page size.
+    #[test]
+    fn series_argument_refusals_name_the_offending_key() {
+        let base = "{\"selection\":{\"entities\":[{\"inc\":1}],\"metrics\":[\"cpu\"]},\
+                    \"from_real_ns\":0,\"to_real_ns\":1000,\"step_ms\":1000,\
+                    \"aggs\":[\"last\"],\"cursor\":null,\"max_blocks\":1}";
+        assert_eq!(
+            parse_series(base.replace("\"to_real_ns\":1000", "\"to_real_ns\":0").as_bytes(), 4)
+                .expect_err("empty range")
+                .key,
+            "to_real_ns"
+        );
+        assert_eq!(
+            parse_series(base.replace("[\"last\"]", "[]").as_bytes(), 4)
+                .expect_err("no aggregation")
+                .key,
+            "aggs"
+        );
+        assert_eq!(
+            parse_series(
+                base.replace("[\"last\"]", "[\"last\",\"last\"]").as_bytes(),
+                4
+            )
+            .expect_err("duplicate aggregation")
+            .key,
+            "aggs"
+        );
+        assert_eq!(
+            parse_series(
+                base.replace("[\"last\"]", "[\"raw\",\"last\",\"delta\",\"mean\",\"min\"]")
+                    .as_bytes(),
+                4
+            )
+            .expect_err("too many aggregations")
+            .key,
+            "aggs"
+        );
+        assert_eq!(
+            parse_series(base.replace("\"max_blocks\":1", "\"max_blocks\":0").as_bytes(), 4)
+                .expect_err("zero page")
+                .key,
+            "max_blocks"
+        );
+        assert_eq!(
+            parse_series(base.replace("\"max_blocks\":1", "\"max_blocks\":9").as_bytes(), 4)
+                .expect_err("page above the limit")
+                .key,
+            "max_blocks"
+        );
+        assert_eq!(
+            parse_series(
+                base.replace(",\"max_blocks\":1", ",\"max_blocks\":1,\"cursor\":\"\"")
+                    .as_bytes(),
+                4
+            )
+            .expect_err("empty cursor")
+            .key,
+            "cursor"
+        );
+    }
+
+    /// The process argument rules refuse a repeated field and a page size outside its range,
+    /// each naming `fields` or `limit`; the `cmdline` privacy gate is its own refusal.
+    #[test]
+    fn process_argument_refusals_name_the_offending_key() {
+        assert_eq!(
+            parse_procs(
+                b"{\"subject\":{\"inc\":1},\"descendants\":false,\"fields\":\
+                  [\"comm\",\"comm\"],\"limit\":4,\"cursor\":null}",
+                true
+            )
+            .expect_err("duplicate field"),
+            ProcsArgError::Bad(crate::args::ArgError {
+                key: "fields".to_string()
+            })
+        );
+        assert_eq!(
+            parse_procs(
+                b"{\"subject\":{\"inc\":1},\"descendants\":false,\"fields\":
+                  [\"comm\"],\"limit\":0,\"cursor\":null}",
+                true
+            )
+            .expect_err("zero page"),
+            ProcsArgError::Bad(crate::args::ArgError {
+                key: "limit".to_string()
+            })
+        );
+        assert_eq!(
+            parse_procs(
+                b"{\"subject\":{\"inc\":1},\"descendants\":false,\"fields\":
+                  [\"comm\"],\"limit\":257,\"cursor\":null}",
+                true
+            )
+            .expect_err("page above the limit"),
+            ProcsArgError::Bad(crate::args::ArgError {
+                key: "limit".to_string()
+            })
+        );
+    }
+
+    /// A cursor that maps to an invalid view is `cursor-invalid` only when the request carried
+    /// the cursor; the same error without one is `internal`, because no client token caused it.
+    #[test]
+    fn source_errors_map_by_whether_the_client_sent_a_cursor() {
+        assert_eq!(
+            series_open_error(QuerySourceError::ViewInvalid, true),
+            (Code::CursorInvalid, Detail::Empty)
+        );
+        assert_eq!(
+            series_group_error(QuerySourceError::Budget(Pool::Rows), false),
+            (Code::Budget, Detail::Pool(Pool::Rows))
+        );
+        assert_eq!(
+            series_group_error(QuerySourceError::ViewInvalid, true),
+            (Code::CursorInvalid, Detail::Empty)
+        );
+        assert_eq!(
+            series_group_error(QuerySourceError::NotFound, false),
+            (Code::Internal, Detail::Empty)
+        );
+    }
+
+    /// Snapshot metadata is checked before any value is read: a catalog with no step for the
+    /// resolved tier, an explicit tier that does not match, an unfloorable bucket, a bucket the
+    /// request does not land on, and a subject count above the row bound are all refused.
+    #[test]
+    fn snapshot_metadata_refusals_are_internal_or_budget() {
+        let selection =
+            Selection::new(vec![Sel::Inc(1)], vec!["cpu".to_string()]).expect("selection");
+        let meta = SnapshotMeta {
+            tier: Tier::Hot,
+            bucket_real_ns: 0,
+            step_ms: 1_000,
+            covered_ms: 1_000,
+            subjects: vec![SnapshotSubjectMeta {
+                inc: 1,
+                label_len: 1,
+            }],
+            columns: vec![column("cpu", MetricKind::Gauge)],
+        };
+        let request = SnapshotRequest {
+            selection,
+            real_ns: 0,
+            tier: TierChoice::Auto,
+            provenance: false,
+        };
+        let catalog = catalogue(Tier::Hot, 1_000);
+        assert_eq!(validate_snapshot_meta(&meta, &request, &catalog, 4), Ok(()));
+        assert_eq!(
+            validate_snapshot_meta(&meta, &request, &catalogue(Tier::Cold, 1_000), 4),
+            Err(QuerySourceError::Internal)
+        );
+        let explicit = SnapshotRequest {
+            tier: TierChoice::Explicit(Tier::Warm),
+            ..request.clone()
+        };
+        assert_eq!(
+            validate_snapshot_meta(&meta, &explicit, &catalog, 4),
+            Err(QuerySourceError::Internal)
+        );
+        let mut off_bucket = meta.clone();
+        off_bucket.bucket_real_ns = 5;
+        assert_eq!(
+            validate_snapshot_meta(&off_bucket, &request, &catalog, 4),
+            Err(QuerySourceError::Internal)
+        );
+        // A zero-step catalog resolves, but no bucket can be floored from it.
+        let zero = SnapshotMeta {
+            step_ms: 0,
+            covered_ms: 0,
+            ..meta.clone()
+        };
+        assert_eq!(
+            validate_snapshot_meta(&zero, &request, &catalogue(Tier::Hot, 0), 4),
+            Err(QuerySourceError::Internal)
+        );
+        assert_eq!(
+            validate_snapshot_meta(&meta, &request, &catalog, 0),
+            Err(QuerySourceError::Budget(Pool::Rows))
+        );
+    }
+
+    /// The cursor table answers an unknown token instead of guessing, refuses to expose or abort
+    /// a token it never issued, refuses a binding past its bound, and accounts every reference:
+    /// an invalidation releases the view only when no active request still owns it.
+    #[test]
+    fn cursor_table_answers_unknown_tokens_and_invalidates_by_view() {
+        let mut table = CursorTable::default();
+        assert!(table.is_empty());
+        assert!(!table.release_view(QueryViewId::Series(SeriesViewId(99))));
+        assert!(!table.expose("c0000000000000001"));
+        assert_eq!(table.abort_reservation("c0000000000000001"), None);
+
+        let mut binding = CursorBinding {
+            boot_id: "boot".to_string(),
+            epoch: 1,
+            level: Level::Observe,
+            uid: 7,
+            verb: "series_batch",
+            arguments: vec![1, 2, 3],
+        };
+        let view = Arc::new(series_view(13));
+        let target = CursorTarget::Series {
+            view: view.clone(),
+            position: SeriesPosition(3),
+        };
+        let first = table.reserve(&binding, target.clone(), None, 0).expect("first");
+        assert!(first.created);
+        assert_eq!(table.lookup(&first.token, &binding, 0), Ok(target.clone()));
+        // One lifetime later the token names a view that is no longer pinned.
+        assert_eq!(
+            table.lookup(&first.token, &binding, CURSOR_LIFETIME_NS),
+            Err(QuerySourceError::ViewInvalid)
+        );
+        assert_eq!(
+            table.lookup("c00000000000000ff", &binding, 0),
+            Err(QuerySourceError::ViewInvalid)
+        );
+
+        // A binding past its bound is internal: the server never issued one.
+        binding.arguments = vec![0; MAX_CURSOR_BINDING_BYTES + 1];
+        assert_eq!(
+            table.reserve(&binding, target.clone(), None, 0),
+            Err(QuerySourceError::Internal)
+        );
+        binding.arguments = vec![1, 2, 3];
+
+        // Two connections reserve on one view; each reservation is its own reference.
+        let mut peer = binding.clone();
+        peer.uid = 8;
+        let second_target = CursorTarget::Series {
+            view: view.clone(),
+            position: SeriesPosition(5),
+        };
+        let second = table
+            .reserve(&peer, second_target, None, 0)
+            .expect("second");
+        assert!(second.created);
+        assert!(!table.is_empty());
+        assert_eq!(table.references(QueryViewId::Series(SeriesViewId(13))), 2);
+
+        // Restarting the token counter over already-issued tokens skips them, so a token is
+        // never reused while its entry is live.
+        table.next_token = 0;
+        let third_target = CursorTarget::Series {
+            view: view.clone(),
+            position: SeriesPosition(7),
+        };
+        let third = table.reserve(&peer, third_target, None, 0).expect("third");
+        assert!(third.created);
+        assert_eq!(third.token, "c0000000000000003");
+
+        // The three tokens are the only references, so the invalidation releases the view.
+        let view_id = QueryViewId::Series(SeriesViewId(13));
+        assert_eq!(table.invalidate(view_id), vec![view_id]);
+        assert!(table.is_empty());
+        assert_eq!(table.references(view_id), 0);
+        assert_eq!(table.invalidate(QueryViewId::Series(SeriesViewId(77))), Vec::new());
+
+        // One token plus an active request: the request still owns the view, so the
+        // invalidation removes the token and keeps that one reference.
+        let fourth = table
+            .reserve(&binding, view_target(13, 9), Some((ConnId(3), 1)), 0)
+            .expect("fourth");
+        assert!(fourth.created);
+        assert!(!table.add_view(view_id));
+        assert_eq!(table.references(view_id), 2);
+        assert_eq!(table.invalidate(view_id), Vec::new());
+        assert_eq!(table.references(view_id), 1);
+        assert!(table.release_view(view_id));
+
+        // A connection that closes aborts only its own unexposed reservations, and the abort
+        // that drops a view's last reference reports it for source release.
+        let mut closed = CursorTable::default();
+        let owned = closed
+            .reserve(&binding, view_target(13, 3), Some((ConnId(1), 1)), 0)
+            .expect("owned");
+        assert!(owned.created);
+        let other = closed
+            .reserve(&peer, view_target(13, 4), Some((ConnId(2), 1)), 0)
+            .expect("other");
+        assert!(other.created);
+        assert_eq!(closed.abort_conn(ConnId(1)), Vec::new());
+        assert_eq!(closed.references(view_id), 1);
+        assert_eq!(closed.abort_conn(ConnId(1)), Vec::new());
+        assert_eq!(closed.abort_conn(ConnId(2)), vec![view_id]);
+        assert_eq!(closed.len(), 0);
+        assert!(closed.is_empty());
+    }
+}
