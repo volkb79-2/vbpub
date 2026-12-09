@@ -147,10 +147,12 @@ class SearchResults(list[SearchResult]):
         *,
         skipped: Sequence[SkippedStore] = (),
         searched_clients: Sequence[str] = (),
+        current_session_ambiguity: int = 0,
     ) -> None:
         super().__init__(results)
         self.skipped = tuple(skipped)
         self.searched_clients = tuple(searched_clients)
+        self.current_session_ambiguity = current_session_ambiguity
 
 
 @dataclass(frozen=True)
@@ -2266,58 +2268,54 @@ def _documents(
                     progress(message, current, total)
 
         paths = tuple(files_by_identity.values())
-        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="nyxloom-search-scan") as scans:
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="nyxloom-search-scan") as scans:
             record_future = scans.submit(
                 _ripgrep_record_counts,
                 paths,
                 client=client,
                 progress=scan_progress,
             )
-            count_future = None
+            count_error: SearchError | None = None
             if terms is not None:
                 count_candidates = (
                     _ripgrep_raw_counts if fast else _ripgrep_jsonl_counts
                 )
-                count_future = scans.submit(
-                    count_candidates,
-                    paths,
-                    terms,
-                    term_match,
-                    client=client,
-                    progress=scan_progress,
-                    search_filters=search_filters_by_path,
-                )
-            try:
-                path_record_counts = record_future.result()
-            except SearchError:
-                surviving_paths = tuple(
-                    path for path in paths if _path_identity(path) is not None
-                )
-                if len(surviving_paths) == len(paths):
-                    raise
-                path_record_counts = _ripgrep_record_counts(
-                    surviving_paths, client=client, progress=scan_progress,
-                )
-            if count_future is not None:
                 try:
-                    rg_counts = count_future.result()
-                except SearchError:
-                    surviving_paths = tuple(
-                        path for path in paths if _path_identity(path) is not None
-                    )
-                    if len(surviving_paths) == len(paths):
-                        raise
-                    count_candidates = (
-                        _ripgrep_raw_counts if fast else _ripgrep_jsonl_counts
-                    )
+                    # The JSONL counter may create a process pool after its
+                    # candidate threshold. Run it on this calling thread so
+                    # worker processes are never forked from a thread pool.
                     rg_counts = count_candidates(
-                        surviving_paths,
+                        paths,
                         terms,
                         term_match,
                         client=client,
                         progress=scan_progress,
                         search_filters=search_filters_by_path,
                     )
+                except SearchError as exc:
+                    count_error = exc
+            try:
+                path_record_counts = record_future.result()
+            except SearchError as record_error:
+                surviving_paths = tuple(path for path in paths if _path_identity(path) is not None)
+                if len(surviving_paths) == len(paths):
+                    raise record_error
+                path_record_counts = _ripgrep_record_counts(
+                    surviving_paths, client=client, progress=scan_progress,
+                )
+            if count_error is not None:
+                surviving_paths = tuple(path for path in paths if _path_identity(path) is not None)
+                if len(surviving_paths) == len(paths):
+                    raise count_error
+                count_candidates = _ripgrep_raw_counts if fast else _ripgrep_jsonl_counts
+                rg_counts = count_candidates(
+                    surviving_paths,
+                    terms,
+                    term_match,
+                    client=client,
+                    progress=scan_progress,
+                    search_filters=search_filters_by_path,
+                )
         for path_text, record_count in path_record_counts.items():
             file_identity = path_identities.get(path_text)
             if file_identity is None:
@@ -2573,6 +2571,7 @@ def search_sessions(
         if name in present_clients:
             searchable_clients.append(name)
 
+    current_session_ambiguity = 0
     if not include_current:
         if current_ids:
             documents = [
@@ -2587,20 +2586,16 @@ def search_sessions(
                 and document.modified_epoch is not None
                 and 0 <= now - document.modified_epoch <= _CURRENT_SESSION_HEURISTIC_SECONDS
             ]
-            if recent_invocations:
-                current_document = max(
-                    recent_invocations,
-                    key=lambda document: (
-                        document.modified_epoch or 0,
-                        document.client,
-                        document.session_id,
-                        document.source,
-                    ),
-                )
+            if len(recent_invocations) == 1:
+                current_document = recent_invocations[0]
                 documents = [
                     document for document in documents
                     if document is not current_document
                 ]
+            elif len(recent_invocations) > 1:
+                # Do not silently hide one of several plausible current
+                # sessions: any choice can create a false negative.
+                current_session_ambiguity = len(recent_invocations)
 
     document_frequency = Counter(
         term
@@ -2654,4 +2649,5 @@ def search_sessions(
         results,
         skipped=skipped,
         searched_clients=searchable_clients,
+        current_session_ambiguity=current_session_ambiguity,
     )

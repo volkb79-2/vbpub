@@ -1081,7 +1081,14 @@ def _block_cost(rows: list[CallRow]) -> float | None:
         # Pi records a numeric total but the schema does not establish units;
         # retain it in the Pi ledger and leave the generic USD aggregate blank.
         return None
-    return sum((row.cost_usd or 0.0) for row in rows)
+    cost_rows = [
+        row for row in rows
+        if row.kind in {"api_call", "checkpoint", "assistant_minor", "thinking_only", "qa"}
+    ]
+    costs = [row.cost_usd for row in cost_rows]
+    if not costs or any(cost is None for cost in costs):
+        return None
+    return sum(cost for cost in costs if cost is not None)
 
 
 def _peak_context(rows: list[CallRow]) -> int | None:

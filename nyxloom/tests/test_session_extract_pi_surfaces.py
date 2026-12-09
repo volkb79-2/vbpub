@@ -343,7 +343,9 @@ def test_pi_session_listing_handles_non_directories_recursion_aliases_and_projec
 
 
 def test_pi_session_file_rejects_missing_header_and_invalid_fields(tmp_path):
-    assert sessions._pi_session_file(tmp_path / "not-pi.jsonl", records=[]) is None
+    not_pi = tmp_path / "not-pi.jsonl"
+    not_pi.write_text('{"type":"other"}\n', encoding="utf-8")
+    assert sessions._pi_session_file(not_pi, records=[]) is None
     assert sessions._pi_session_file(
         tmp_path / "bad-header.jsonl",
         records=[(0, {"type": "session", "id": "", "cwd": "/tmp"})],
@@ -353,7 +355,7 @@ def test_pi_session_file_rejects_missing_header_and_invalid_fields(tmp_path):
         records=[(0, {"type": "session", "id": "id", "cwd": None})],
     ) is None
     with pytest.raises(ValueError, match="not a Pi session file"):
-        sessions.list_agents(tmp_path / "not-pi.jsonl", fmt="pi")
+        sessions.list_agents(not_pi, fmt="pi")
 
 
 def test_pi_session_file_reports_unreadable_sniff_instead_of_non_session(

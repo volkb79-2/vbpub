@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sqlite3
+import threading
 from collections import Counter
 from concurrent.futures import Future
 from pathlib import Path
@@ -1727,6 +1728,29 @@ def test_documents_uses_ripgrep_counts_for_supported_transcripts(tmp_path, monke
     assert document.modified_epoch == path.stat().st_mtime
 
 
+def test_documents_runs_process_pool_capable_count_scan_on_calling_thread(
+    tmp_path, monkeypatch,
+):
+    path = _write_jsonl(tmp_path / "rollout.jsonl", {"content": "needle"})
+    session = search._DiscoveredSession("codex", "session", str(path))
+    caller_thread = threading.current_thread()
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [session])
+    monkeypatch.setattr(
+        search, "_ripgrep_record_counts", lambda *_args, **_kwargs: {str(path): 1},
+    )
+
+    def counts(paths, terms, term_match, **_kwargs):
+        assert threading.current_thread() is caller_thread
+        return {str(path): Counter(needle=1)}
+
+    monkeypatch.setattr(search, "_ripgrep_jsonl_counts", counts)
+    monkeypatch.setattr(search, "_jsonl_last_activity", lambda *_args, **_kwargs: "2026-01-01")
+
+    documents = search._documents("codex", ("needle",))
+
+    assert [document.term_counts for document in documents] == [Counter(needle=1)]
+
+
 def test_targeted_jsonl_search_does_not_decode_noncandidate_records(tmp_path, monkeypatch):
     path = _write_jsonl(
         tmp_path / "transcript.jsonl",
@@ -2173,7 +2197,7 @@ def test_search_uses_opencode_session_id_and_skips_mtime_lookup(monkeypatch):
     assert captured["track_modified_epoch"] is False
 
 
-def test_search_heuristic_excludes_newest_recent_transcript_with_this_invocation(
+def test_search_heuristic_does_not_exclude_when_recent_invocations_are_ambiguous(
     monkeypatch,
 ):
     documents = [
@@ -2198,7 +2222,35 @@ def test_search_heuristic_excludes_newest_recent_transcript_with_this_invocation
 
     results = search.search_sessions("needle", client="claude")
 
-    assert {row.session_id for row in results} == {"older-invocation", "old-session"}
+    assert {row.session_id for row in results} == {
+        "older-invocation", "current", "old-session",
+    }
+    assert results.current_session_ambiguity == 2
+
+
+def test_search_heuristic_excludes_a_unique_recent_transcript_with_this_invocation(
+    monkeypatch,
+):
+    documents = [
+        search._Document(
+            "claude", "current", "current.jsonl", None,
+            Counter(needle=1), current_search_invocation=True, modified_epoch=990,
+        ),
+        search._Document(
+            "claude", "old-session", "old.jsonl", None,
+            Counter(needle=1), current_search_invocation=False, modified_epoch=900,
+        ),
+    ]
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(search.time, "time", lambda: 1_000)
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
+    monkeypatch.setattr(search, "_documents", lambda *_args, **_kwargs: documents)
+
+    results = search.search_sessions("needle", client="claude")
+
+    assert [row.session_id for row in results] == ["old-session"]
+    assert results.current_session_ambiguity == 0
 
 
 def test_search_best_order_uses_score_then_match_count_then_recency(monkeypatch):
@@ -2592,11 +2644,37 @@ def test_search_cli_routes_query_options_and_prints_only_result_metadata(
     assert callable(calls[0][1]["progress"])
     assert "Fixture progress (1/1)" in captured.err
     assert expected_text in output
-    assert "subagent rollup: not implemented (NL-48)" in output
+    expected_count = len(results)
+    expected_label = "session" if expected_count == 1 else "sessions"
+    assert f"{expected_count} {expected_label} matched" in output
+    assert "NL-48" not in output
     assert "searched stores: claude" in output
     if results:
         assert "FILE MTIME (UTC)" in output
     assert "confidential transcript body" not in output
+
+
+def test_search_cli_reports_ambiguous_current_session_fallback(monkeypatch, capsys):
+    result = search.SearchResult(
+        "claude", "current", "/store/session.jsonl", None, ("needle",), 1.0,
+    )
+    monkeypatch.setattr(
+        search,
+        "search_sessions",
+        lambda *_args, **_kwargs: search.SearchResults(
+            [result], searched_clients=("claude",), current_session_ambiguity=2,
+        ),
+    )
+
+    status = harness_cli().run(
+        argv=["search", "needle", "--client", "claude"],
+        interactive_extra="nyxloom[interactive]",
+    )
+
+    output = capsys.readouterr().out
+    assert status == 0
+    assert "current-session exclusion was ambiguous across 2 recent transcripts" in output
+    assert "none were excluded" in output
 
 
 def test_cmd_search_without_a_progress_renderer_keeps_search_options(
@@ -3185,30 +3263,47 @@ def test_opencode_counts_and_filters_search_pair_independent_of_row_order(tmp_pa
     }
     result = {"type": "tool_result", "callID": "call-10",
               "content": "debian rollback result"}
+    older_command = {
+        "type": "tool", "callID": "call-older", "tool": "bash", "state": {
+            "status": "completed",
+            "input": {"command": "nyxloom-harness search debian rollback"},
+            "output": "debian rollback result",
+        },
+    }
+    older_result = {"type": "tool_result", "callID": "call-older",
+                    "content": "debian rollback result"}
     records = (
         ("result", "s", json.dumps({"content": [result]})),
         ("call", "s", json.dumps({"content": [command]})),
         ("real", "s", json.dumps({"content": "debian rollback discussion"})),
-        ("old-call", "older", json.dumps({"content": [command]})),
+        ("older-result", "older", json.dumps({"content": [older_result]})),
+        ("old-call", "older", json.dumps({"content": [older_command]})),
+        ("older-real", "older", json.dumps({"content": "debian rollback discussion"})),
         ("malformed", "s", "{ malformed nyxloom-harness search"),
     )
     database = _opencode_db(
         tmp_path / "opencode.db",
         messages=records,
-        parts=(("p1", "call", "s", json.dumps(command)),),
+        parts=(
+            ("p1", "call", "s", json.dumps(command)),
+            ("p2", "old-call", "older", json.dumps(older_command)),
+        ),
     )
     state = search._SearchRecordFilter(("debian", "rollback"), set())
+    older_state = search._SearchRecordFilter(("debian", "rollback"), set())
     record_counts = {}
     counts = search._opencode_term_counts(
         database, ("debian", "rollback"),
-        search_filters={"s": state}, record_counts=record_counts,
+        search_filters={"s": state, "older": older_state},
+        record_counts=record_counts,
     )
     assert counts == {
         "s": Counter(debian=1, rollback=1),
         "older": Counter(debian=1, rollback=1),
     }
-    assert record_counts == {"s": 5, "older": 1}
+    assert record_counts == {"s": 4, "older": 3}
     assert state.current_invocation_seen
+    assert older_state.current_invocation_seen
 
     whole_counts = search._opencode_term_counts(database)
     assert whole_counts["s"]
