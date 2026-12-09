@@ -8,9 +8,10 @@ All notable changes to scripts/netcup are recorded here.
 - `remote-gate cancel` keeps the `--collect-store` store of the run it stops (plat-29): the job's TERM/INT handler stops the lane
   first, then packs `assay-store.tgz` + `assay-store.tgz.sha256` while the throwaway checkout still exists, and exits 143 — before
   this, `finish()` removed that checkout, so the store an interrupted mutation campaign would resume from was lost. An uncancelled
-  run is unchanged (same `STORE-*` lines, same archive bytes, same rc, no new bound). The whole handler is bounded by
-  `STORE_CANCEL_CAP_S` = 120 s (`remote-gate.py`), one window for the wait on the stopped lane and the pack; a lane that ignores TERM
-  or a pack that cannot finish inside it is reported, never waited for. `STORE-COLLECT-CUT-SHORT <rel> cancel-window` names a step the
+  run is unchanged (same `STORE-*` lines, same archive bytes, same rc, no new bound). `STORE_CANCEL_CAP_S` = 120 s
+  (`remote-gate.py:94`) is one window for the two steps that can take time, the wait on the stopped lane and the pack (the
+  cockpit-side `kill` is one local docker client call and stays unbounded, NC-72); a lane that ignores TERM or a pack that cannot
+  finish inside it is reported, never waited for. `STORE-COLLECT-CUT-SHORT <rel> cancel-window` names a step the
   WINDOW stopped (never blamed on the tree), `STORE-COLLECT-SKIPPED no-checkout` names a cancel that found no checkout left to pack,
   and a store error keeps `STORE-COLLECT-FAILED`. `.part` is renamed only after a successful pack, so no half-written archive and no
   successful `.sha256` can be left behind. A signal that arrives while the run's own collection is already packing is recorded and the
