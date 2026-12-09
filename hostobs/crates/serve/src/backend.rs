@@ -523,7 +523,7 @@ pub trait Turn: Backend {
 }
 
 /// A backend with fixed answers, for tests and the P5b-4 bring-up.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FixedBackend {
     /// The answer of [`Backend::identity`].
     pub identity: Identity,
@@ -837,12 +837,7 @@ mod tests {
         backend.status.uptime_ms = 9;
         assert_eq!(backend.identity().epoch, 7);
         assert_eq!(backend.status().uptime_ms, 9);
-        let fresh = FixedBackend::new();
-        assert_eq!(backend.identity(), fresh.identity());
-        assert_eq!(backend.status(), fresh.status());
-        assert_eq!(backend.seq, fresh.seq);
-        assert_eq!(backend.seen, fresh.seen);
-        assert!(fresh.current.is_empty() && fresh.snapshot_open.is_empty());
+        assert_eq!(FixedBackend::default(), FixedBackend::new());
     }
 
     #[test]
