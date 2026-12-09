@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+- 8.0.0 (MAJOR) removes two `versions` verbs: `versions check` is renamed to `versions preview`, and `versions init` is removed. Two live release gates call the removed verb and will fail until migrated: `dstdns/cmru.toml:144` and `netcup-api-filter/cmru.toml:63` (KI-237). See `docs/UPGRADING-8.0.md` (upgrade guide, and the only place the full breaking set is stated).
+- The build/release regime model: a resolution records `resolved_regime` (`released` by default, `dev-build` via `versions resolve --dev-build`); `release` pins to the committed record and refuses dev-build internal targets unless `--allow-dev-versions`; `release --resolve-versions` is the deliberate refresh and there is no `--no-resolve`.
+- `internal = true` on `.oci` declares an estate-owned image's zero-day window, replacing a hand-written `age_window_days = 0`; a record's `resolved.internal` must now agree with `.oci.internal` (exit 2 otherwise).
+
 <!-- KI-30 originally refused a tagged release while this body was non-empty. KI-78 now
      folds pending notes into the version section in the disposable release candidate.
      KI-23 still refuses a hand-authored `## [6.0.0] - UNRELEASED` heading, so this file
