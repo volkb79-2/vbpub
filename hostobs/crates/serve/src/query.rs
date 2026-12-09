@@ -4206,8 +4206,7 @@ mod contract_tests {
             Sel::All,
         ] {
             let request = SeriesRequest {
-                selection: Selection::new(vec![form], vec!["cpu".to_string()])
-                    .expect("selection"),
+                selection: Selection::new(vec![form], vec!["cpu".to_string()]).expect("selection"),
                 from_real_ns: 0,
                 to_real_ns: 1_000,
                 step_ms: 0,
@@ -4223,10 +4222,7 @@ mod contract_tests {
     #[test]
     fn a_non_string_array_element_is_refused_at_its_dotted_path() {
         let root = Obj::parse(b"{\"aggs\":[1]}", "").expect("object");
-        assert_eq!(
-            string_array(&root, "aggs").expect_err("kind").key,
-            "aggs"
-        );
+        assert_eq!(string_array(&root, "aggs").expect_err("kind").key, "aggs");
         let nested = Obj::parse(b"{\"aggs\":[1]}", "subject").expect("object");
         assert_eq!(
             string_array(&nested, "aggs").expect_err("kind").key,
@@ -4263,9 +4259,13 @@ mod contract_tests {
                     \"from_real_ns\":0,\"to_real_ns\":1000,\"step_ms\":1000,\
                     \"aggs\":[\"last\"],\"cursor\":null,\"max_blocks\":1}";
         assert_eq!(
-            parse_series(base.replace("\"to_real_ns\":1000", "\"to_real_ns\":0").as_bytes(), 4)
-                .expect_err("empty range")
-                .key,
+            parse_series(
+                base.replace("\"to_real_ns\":1000", "\"to_real_ns\":0")
+                    .as_bytes(),
+                4
+            )
+            .expect_err("empty range")
+            .key,
             "to_real_ns"
         );
         assert_eq!(
@@ -4285,8 +4285,11 @@ mod contract_tests {
         );
         assert_eq!(
             parse_series(
-                base.replace("[\"last\"]", "[\"raw\",\"last\",\"delta\",\"mean\",\"min\"]")
-                    .as_bytes(),
+                base.replace(
+                    "[\"last\"]",
+                    "[\"raw\",\"last\",\"delta\",\"mean\",\"min\"]"
+                )
+                .as_bytes(),
                 4
             )
             .expect_err("too many aggregations")
@@ -4294,15 +4297,23 @@ mod contract_tests {
             "aggs"
         );
         assert_eq!(
-            parse_series(base.replace("\"max_blocks\":1", "\"max_blocks\":0").as_bytes(), 4)
-                .expect_err("zero page")
-                .key,
+            parse_series(
+                base.replace("\"max_blocks\":1", "\"max_blocks\":0")
+                    .as_bytes(),
+                4
+            )
+            .expect_err("zero page")
+            .key,
             "max_blocks"
         );
         assert_eq!(
-            parse_series(base.replace("\"max_blocks\":1", "\"max_blocks\":9").as_bytes(), 4)
-                .expect_err("page above the limit")
-                .key,
+            parse_series(
+                base.replace("\"max_blocks\":1", "\"max_blocks\":9")
+                    .as_bytes(),
+                4
+            )
+            .expect_err("page above the limit")
+            .key,
             "max_blocks"
         );
         assert_eq!(
@@ -4462,7 +4473,9 @@ mod contract_tests {
             view: view.clone(),
             position: SeriesPosition(3),
         };
-        let first = table.reserve(&binding, target.clone(), None, 0).expect("first");
+        let first = table
+            .reserve(&binding, target.clone(), None, 0)
+            .expect("first");
         assert!(first.created);
         assert_eq!(table.lookup(&first.token, &binding, 0), Ok(target.clone()));
         // One lifetime later the token names a view that is no longer pinned.
@@ -4513,7 +4526,10 @@ mod contract_tests {
         assert_eq!(table.invalidate(view_id), vec![view_id]);
         assert!(table.is_empty());
         assert_eq!(table.references(view_id), 0);
-        assert_eq!(table.invalidate(QueryViewId::Series(SeriesViewId(77))), Vec::new());
+        assert_eq!(
+            table.invalidate(QueryViewId::Series(SeriesViewId(77))),
+            Vec::new()
+        );
 
         // One token plus an active request: the request still owns the view, so the
         // invalidation removes the token and keeps that one reference.
@@ -4649,11 +4665,7 @@ mod render_tests {
                 raw("r_d", MetricValueType::U64, None),
             ]),
             constraints: Some(vec![
-                constraint(
-                    "c_u",
-                    ConstraintValue::U64(1),
-                    Some(MetricUnit::Bytes),
-                ),
+                constraint("c_u", ConstraintValue::U64(1), Some(MetricUnit::Bytes)),
                 constraint("c_i", ConstraintValue::I64(-2), None),
                 constraint("c_f", ConstraintValue::F64(1.25), None),
                 constraint("c_s", ConstraintValue::String("shared".to_string()), None),
@@ -4699,7 +4711,10 @@ mod render_tests {
         assert!(rendered.contains("\"type\":\"i64\""), "{rendered}");
         assert!(rendered.contains("\"type\":\"f64\""), "{rendered}");
         assert!(rendered.contains("\"unit\":\"bytes\""), "{rendered}");
-        assert!(rendered.contains("\"name\":\"c_s\",\"type\":\"string\""), "{rendered}");
+        assert!(
+            rendered.contains("\"name\":\"c_s\",\"type\":\"string\""),
+            "{rendered}"
+        );
         assert!(rendered.contains("\"age_ms\":3,"), "{rendered}");
         assert!(rendered.contains("\"age_ms\":null,"), "{rendered}");
         assert!(rendered.contains("\"missing_reason\":null"), "{rendered}");
@@ -4713,10 +4728,7 @@ mod render_tests {
     /// A page's body lists every omitted metric, comma-separated after the first.
     #[test]
     fn a_series_page_body_lists_every_omitted_metric() {
-        let rendered = series_result(
-            &series_view(),
-            &["m_b".to_string(), "m_c".to_string()],
-        );
+        let rendered = series_result(&series_view(), &["m_b".to_string(), "m_c".to_string()]);
         assert_eq!(
             rendered,
             "{\"tier\":\"hot\",\"step_ms\":1000,\"omitted\":[\"m_b\",\"m_c\"]}"
@@ -4749,7 +4761,10 @@ mod render_tests {
             complete: true,
         };
         let rendered = procs_result(&rows, &fields, 5, &view, Some("c0000000000000001"));
-        assert!(rendered.contains("{\"pid\":10,\"start_ticks\":10,\"inc\":7"), "{rendered}");
+        assert!(
+            rendered.contains("{\"pid\":10,\"start_ticks\":10,\"inc\":7"),
+            "{rendered}"
+        );
         assert!(rendered.contains("\"ppid\":4,"), "{rendered}");
         assert!(rendered.contains("\"state\":\"S\""), "{rendered}");
         assert!(rendered.contains("\"state\":null"), "{rendered}");
