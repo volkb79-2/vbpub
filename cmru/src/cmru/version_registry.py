@@ -1115,8 +1115,11 @@ def oci_candidates(
         for _key, group in groupby(ordered, key=lambda item: _semver_key(item[1])):
             keys: set[str] = set()
             for tag, version in group:
-                stamp, age_source = client.tag_timestamp(tag)
-                _merge_oci_candidate(result, Candidate(version=version, released_at=stamp, age_source=age_source, tag=tag))
+                stamp, age_source, digest = client.tag_evidence(tag)
+                _merge_oci_candidate(result, Candidate(
+                    version=version, released_at=stamp, age_source=age_source, tag=tag,
+                    digest=digest or None,
+                ))
                 keys.add(normalized_version(version))
             # Stop only when the MERGED candidate (newest stamp per normalised
             # key) is eligible; one old spelling of a version whose other
@@ -1125,11 +1128,14 @@ def oci_candidates(
                 break
         return result
     with ThreadPoolExecutor(max_workers=8) as pool:
-        futures = {pool.submit(client.tag_timestamp, tag): (tag, version) for tag, version in matched}
+        futures = {pool.submit(client.tag_evidence, tag): (tag, version) for tag, version in matched}
         for future in as_completed(futures):
             tag, version = futures[future]
-            stamp, age_source = future.result()
-            _merge_oci_candidate(result, Candidate(version=version, released_at=stamp, age_source=age_source, tag=tag))
+            stamp, age_source, digest = future.result()
+            _merge_oci_candidate(result, Candidate(
+                version=version, released_at=stamp, age_source=age_source, tag=tag,
+                digest=digest or None,
+            ))
     return result
 
 

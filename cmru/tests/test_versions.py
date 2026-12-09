@@ -11,7 +11,7 @@ import sys
 import tomllib
 import types
 import urllib.error
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timedelta, timezone
 from email.message import Message
 from pathlib import Path
@@ -58,6 +58,7 @@ def _result(
         expires=None,
         owner=owner,
         age_window_days=age_window_days,
+        record_digest=True if family == "oci" else None,
     )
 
 
@@ -163,6 +164,21 @@ def _estate(tmp_path: Path, *, project_versions: str = "", root_versions: str = 
     root_path = tmp_path / "cmru.orchestration.toml"
     root_path.write_text(_root_config("demo", root_versions), encoding="utf-8")
     return root_path, project_root
+
+
+def _semver_oci_project_versions(digest_fields: str = "") -> str:
+    return f'''[versions]
+age_window_days = 14
+
+[versions.targets."oci.node-agent"]
+mode = "single"
+constraint = ">=1.0.0,<2.0.0"
+
+[versions.targets."oci.node-agent".oci]
+image = "ghcr.io/acme/node-agent"
+tag = "v{{version}}"
+{digest_fields}
+'''
 
 
 def test_constraint_subset_and_semver_ordering():
@@ -703,6 +719,10 @@ def test_oci_rolling_source_uses_literal_tag_and_rejects_incompatible_policy():
         ({**target, "mode": "aligned", "pypi": {"name": "node", "registry": "https://pypi.org"}}, "OCI-only target"),
         ({**target, "version": "26.0.0", "reason": "hold"}, "does not support exact version overrides"),
         ({**target, "oci": {**target["oci"], "tag": "v{version}"}}, "valid literal OCI tag"),
+        ({
+            **target,
+            "oci": {**target["oci"], "digest": False, "reason": "Leave rolling output unchanged."},
+        }, "supported only for semver selection"),
     )
     for bad_target, message in invalid:
         with pytest.raises(ValueError, match=message):
@@ -753,7 +773,7 @@ def test_oci_rolling_candidate_queries_exact_tag_without_listing_registry(monkey
         })
 
 
-def test_rolling_oci_resolve_enforces_age_window_and_records_digest(monkeypatch):
+def test_rolling_oci_resolve_enforces_age_window_and_records_digest(monkeypatch, tmp_path):
     now = datetime(2026, 9, 24, tzinfo=timezone.utc)
     digest = "sha256:" + "a" * 64
     candidate = registry.Candidate(
@@ -770,7 +790,17 @@ def test_rolling_oci_resolve_enforces_age_window_and_records_digest(monkeypatch)
     )
     assert result.version == "bookworm-slim"
     assert result.state()["sources"]["oci"]["digest"] == digest
+    assert "record_digest" not in result.state()
     assert result.override is False
+    rolling_report = versions._report_record(result, target, result.state())
+    assert "record_digest" not in rolling_report
+    assert "RECORD DIGEST" not in versions._render_report([rolling_report])
+    outputs = versions._native_output_files(
+        tmp_path, {"debian": result}, {"debian": target}, now=now, outputs={},
+    )
+    native = json.loads(dict(outputs)[tmp_path / "versions" / "oci-images.json"])
+    assert native["targets"]["debian"]["digest"] == digest
+    assert "record_digest" not in native["targets"]["debian"]
 
     cutoff = now - timedelta(days=14)
     boundary = registry.Candidate(
@@ -1435,8 +1465,11 @@ def test_oci_template_filter_resolves_a_repository_listing_more_than_the_ceiling
     fetched: list[str] = []
     monkeypatch.setattr(registry._OCIClient, "iter_pages", lambda _self: list(pages))
     monkeypatch.setattr(
-        registry._OCIClient, "tag_timestamp",
-        lambda _self, tag: (fetched.append(tag) or datetime(2026, 9, 1, tzinfo=timezone.utc), "fixture"),
+        registry._OCIClient, "tag_evidence",
+        lambda _self, tag: (
+            fetched.append(tag) or datetime(2026, 9, 1, tzinfo=timezone.utc),
+            "fixture", "sha256:" + "a" * 64,
+        ),
     )
     found = registry.oci_candidates(
         {"image": "docker.io/library/node", "tag": "{version}-slim"}, ">=26,<27",
@@ -1462,7 +1495,8 @@ def test_oci_pages_are_filtered_as_they_arrive(monkeypatch):
     stamps = {f"v1.{minor}.0": datetime(2026, 9, 1, tzinfo=timezone.utc) for minor in range(0, 3)}
     monkeypatch.setattr(registry._OCIClient, "iter_pages", lambda _self: pages)
     monkeypatch.setattr(
-        registry._OCIClient, "tag_timestamp", lambda _self, tag: (stamps[tag], "fixture"),
+        registry._OCIClient, "tag_evidence",
+        lambda _self, tag: (stamps[tag], "fixture", "sha256:" + "a" * 64),
     )
     found = registry.oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*")
     assert set(found) == {"1.0.0", "1.1.0", "1.2.0"}
@@ -1558,14 +1592,16 @@ def test_oci_bearer_challenge_authenticates_and_validates_token(monkeypatch):
 
 
 def test_oci_candidates_extract_template_versions_and_reject_empty_tags(monkeypatch):
+    digest = "sha256:" + "a" * 64
     monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda self: [["v1.0.0", "v2.0.0", "latest"]])
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda self, tag: (
-        datetime(2026, 1, 1, tzinfo=timezone.utc), "oci-registry-last-modified",
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda self, tag: (
+        datetime(2026, 1, 1, tzinfo=timezone.utc), "oci-registry-last-modified", digest,
     ))
     found = registry.oci_candidates(
         {"image": "ghcr.io/acme/app", "tag": "v{version}"}, ">=1.0.0,<3.0.0",
     )
     assert set(found) == {"1.0.0", "2.0.0"}
+    assert found["1.0.0"].digest == digest
     assert registry._oci_identity("docker.io/library/alpine") == ("https://registry-1.docker.io", "library/alpine")
     monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["latest"]])
     with pytest.raises(registry.RegistryError, match="no tags matching"):
@@ -2037,9 +2073,9 @@ def test_registry_exact_candidate_and_redundant_oci_tags(monkeypatch):
 
     original_oci_candidates = registry.oci_candidates
     monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["1.0.0", "v1.0.0"]])
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda _self, tag: (
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda _self, tag: (
         datetime(2026, 9, 1, tzinfo=timezone.utc) + timedelta(days=tag.startswith("v")),
-        "oci-registry-last-modified",
+        "oci-registry-last-modified", "sha256:" + "a" * 64,
     ))
     found = original_oci_candidates(
         {"image": "ghcr.io/acme/app", "tag": "{version}"}, "*",
@@ -2048,8 +2084,8 @@ def test_registry_exact_candidate_and_redundant_oci_tags(monkeypatch):
 
     monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0", "1.0.0"]])
     stamp = datetime(2026, 9, 1, tzinfo=timezone.utc)
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda _self, _tag: (
-        stamp, "oci-registry-last-modified",
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda _self, _tag: (
+        stamp, "oci-registry-last-modified", "sha256:" + "a" * 64,
     ))
     # Reverse future completion order so the lexicographically lower tag is
     # seen first; the winner must still be selected by the explicit tie key.
@@ -2068,8 +2104,8 @@ def test_registry_dispatch_and_oci_candidate_limit(monkeypatch):
         assert registry.candidates(family, {"x": "y"}, "*")
     monkeypatch.setattr(registry, "MAX_OCI_TAG_MATCHES", 1)
     monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0"]])
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda *_: (
-        datetime(2026, 9, 1, tzinfo=timezone.utc), "oci-registry-last-modified",
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda *_: (
+        datetime(2026, 9, 1, tzinfo=timezone.utc), "oci-registry-last-modified", "sha256:" + "a" * 64,
     ))
     assert set(original_oci_candidates({"image": "ghcr.io/acme/app", "tag": "v{version}"}, "*")) == {"1.0.0"}
     monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0", "v2.0.0"]])
@@ -2230,9 +2266,9 @@ def test_oci_tag_listing_refuses_pages_without_a_string_array(monkeypatch, paylo
 def test_oci_candidates_handle_version_spelling_duplicates(monkeypatch):
     monkeypatch.setattr(registry, "as_completed", lambda futures: list(futures))
     monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["1.0.0", "v1.0.0", "bad"]])
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda _self, tag: (
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda _self, tag: (
         datetime(2026, 9, 1, tzinfo=timezone.utc) + timedelta(days=1 if tag.startswith("v") else 0),
-        "oci-registry-last-modified",
+        "oci-registry-last-modified", "sha256:" + "a" * 64,
     ))
     candidates = registry.oci_candidates(
         {"image": "ghcr.io/acme/app", "tag": "{version}"}, "*",
@@ -2242,17 +2278,17 @@ def test_oci_candidates_handle_version_spelling_duplicates(monkeypatch):
     timestamp = datetime(2026, 9, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(registry, "as_completed", lambda futures: list(futures))
     monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0", "1.0.0"]])
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda *_: (
-        timestamp, "oci-registry-last-modified",
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda *_: (
+        timestamp, "oci-registry-last-modified", "sha256:" + "a" * 64,
     ))
     candidates = registry.oci_candidates(
         {"image": "ghcr.io/acme/app", "tag": "{version}"}, "*",
     )
     assert candidates["1.0.0"].tag == "v1.0.0"
     monkeypatch.setattr(_pages_hook(monkeypatch), "iter_pages", lambda _self: [["v1.0.0", "1.0.0"]])
-    monkeypatch.setattr(registry._OCIClient, "tag_timestamp", lambda _self, tag: (
+    monkeypatch.setattr(registry._OCIClient, "tag_evidence", lambda _self, tag: (
         datetime(2026, 9, 1, tzinfo=timezone.utc) + timedelta(days=tag == "v1.0.0"),
-        "oci-registry-last-modified",
+        "oci-registry-last-modified", "sha256:" + "a" * 64,
     ))
     candidates = registry.oci_candidates(
         {"image": "ghcr.io/acme/app", "tag": "{version}"}, "*",
@@ -4268,6 +4304,131 @@ def test_written_record_carries_the_effective_window_and_its_reader_accepts_it(
     assert inherited["versions"]["targets"]["pypi.requests"]["resolved"]["age_window_days"] == 21
 
 
+@pytest.mark.parametrize(
+    ("digest_fields", "record_digest", "digest_reason"),
+    [
+        ("", True, None),
+        ("digest = true", True, None),
+        (
+            'digest = false\nreason = "Upstream does not publish digest records."',
+            False, "Upstream does not publish digest records.",
+        ),
+    ],
+)
+def test_semver_oci_digest_policy_is_written_to_config_and_output(
+    digest_fields, record_digest, digest_reason, tmp_path, monkeypatch, capsys,
+):
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+    digest = "sha256:" + "b" * 64
+    root_config, project_root = _estate(
+        tmp_path, project_versions=_semver_oci_project_versions(digest_fields),
+    )
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    candidate = registry.Candidate(
+        "1.2.3", now - timedelta(days=40), "oci-registry-last-modified", "v1.2.3", digest,
+    )
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "candidates", lambda *_args: {"1.2.3": candidate})
+    monkeypatch.chdir(tmp_path)
+
+    assert versions.main(["resolve", "all", "--config", str(root_config)]) == 0
+    capsys.readouterr()
+    document = tomllib.loads((project_root / "cmru.toml").read_text(encoding="utf-8"))
+    resolved = document["versions"]["targets"]["oci.node-agent"]["resolved"]
+    assert resolved["record_digest"] is record_digest
+    if record_digest:
+        assert resolved["sources"]["oci"]["digest"] == digest
+    else:
+        assert "digest" not in resolved["sources"]["oci"]
+        assert resolved["digest_reason"] == digest_reason
+
+    native = json.loads((project_root / "versions" / "oci-images.json").read_text(encoding="utf-8"))
+    native_target = native["targets"]["oci.node-agent"]
+    assert native_target["record_digest"] is record_digest
+    if record_digest:
+        assert native_target["digest"] == digest
+    else:
+        assert "digest" not in native_target
+        assert native_target["digest_reason"] == digest_reason
+
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == 0
+    text_report = capsys.readouterr().out
+    assert "RECORD DIGEST" in text_report
+    assert ("yes" if record_digest else "no") in text_report
+    if digest_reason:
+        assert digest_reason in text_report
+    assert versions.main(["preview", "all", "--config", str(root_config), "--json"]) == 0
+    json_report = json.loads(capsys.readouterr().out)
+    record = next(item for item in json_report["targets"] if item["target"] == "oci.node-agent")
+    assert record["record_digest"] is record_digest
+    if digest_reason:
+        assert record["digest_reason"] == digest_reason
+    else:
+        assert "digest_reason" not in record
+
+
+def test_semver_oci_digest_true_matches_the_undeclared_default(monkeypatch):
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+    digest = "sha256:" + "c" * 64
+    candidate = registry.Candidate(
+        "1.2.3", now - timedelta(days=40), "oci-registry-last-modified", "v1.2.3", digest,
+    )
+    monkeypatch.setattr(versions, "candidates", lambda *_args: {"1.2.3": candidate})
+    declaration = {
+        "mode": "single", "constraint": "*",
+        "oci": {"image": "ghcr.io/acme/app", "tag": "v{version}"},
+    }
+    default = versions._resolve_target(
+        "oci.app", declaration, age_window_days=14, resolved_at=now, owner="project",
+    )
+    explicit = versions._resolve_target(
+        "oci.app", {**declaration, "oci": {**declaration["oci"], "digest": True}},
+        age_window_days=14, resolved_at=now, owner="project",
+    )
+    assert default.state() == explicit.state()
+    assert versions._report_record(default, declaration) == versions._report_record(explicit, declaration)
+
+
+def test_preview_marks_an_unwritten_digest_policy_change_as_refresh_available(monkeypatch):
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+    candidate = registry.Candidate(
+        "1.2.3", now - timedelta(days=40), "oci-registry-last-modified", "v1.2.3",
+    )
+    monkeypatch.setattr(versions, "candidates", lambda *_args: {"1.2.3": candidate})
+    declaration = {
+        "mode": "single", "constraint": "*",
+        "oci": {
+            "image": "ghcr.io/acme/app", "tag": "v{version}", "digest": False,
+            "reason": "The consumer tracks the SemVer tag.",
+        },
+    }
+    result = versions._resolve_target(
+        "oci.app", declaration, age_window_days=14, resolved_at=now, owner="project",
+    )
+    recorded = {
+        "version": "1.2.3", "record_digest": True,
+        "sources": {"oci": {"version": "1.2.3", "digest": "sha256:" + "a" * 64}},
+    }
+    report = versions._report_record(result, declaration, recorded)
+    assert report["status"] == "refresh-available"
+
+
+def test_semver_oci_digest_opt_out_without_reason_is_config_error(tmp_path, monkeypatch, capsys):
+    root_config, _project_root = _estate(
+        tmp_path, project_versions=_semver_oci_project_versions("digest = false"),
+    )
+    monkeypatch.chdir(tmp_path)
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == versions.exit_codes.CONFIG_ERROR == 2
+    output = capsys.readouterr().err
+    assert "oci.node-agent" in output
+    assert ".oci.reason must be a non-empty string" in output
+
+
 def test_go_commit_time_and_oci_created_fallback_emit_warnings(capsys):
     now = datetime(2026, 9, 24, tzinfo=timezone.utc)
     go_result = versions.TargetResult(
@@ -4790,7 +4951,11 @@ def test_npm_declared_names_tolerates_partial_lock_metadata(tmp_path):
 
 def test_custom_template_and_oci_outputs_are_transaction_ready(monkeypatch, tmp_path):
     template = tmp_path / "versions.j2"
-    template.write_text("{{ targets['oci.app'].version }} {{ resolved_at }}", encoding="utf-8")
+    template.write_text(
+        "{{ targets['oci.app'].version }} {{ targets['oci.app'].record_digest }} "
+        "{{ targets['oci.app'].digest_reason }} {{ resolved_at }}",
+        encoding="utf-8",
+    )
     environment_options = []
 
     class Rendered:
@@ -4798,8 +4963,13 @@ def test_custom_template_and_oci_outputs_are_transaction_ready(monkeypatch, tmp_
             self.source = source
 
         def render(self, **context):
-            return self.source.replace("{{ targets['oci.app'].version }}", context["targets"]["oci.app"]["version"]).replace(
-                "{{ resolved_at }}", context["resolved_at"],
+            target = context["targets"]["oci.app"]
+            return (
+                self.source
+                .replace("{{ targets['oci.app'].version }}", target["version"])
+                .replace("{{ targets['oci.app'].record_digest }}", str(target["record_digest"]))
+                .replace("{{ targets['oci.app'].digest_reason }}", target["digest_reason"])
+                .replace("{{ resolved_at }}", context["resolved_at"])
             )
 
     class Environment:
@@ -4813,8 +4983,12 @@ def test_custom_template_and_oci_outputs_are_transaction_ready(monkeypatch, tmp_
     monkeypatch.setitem(sys.modules, "jinja2", types.SimpleNamespace(
         Environment=Environment, StrictUndefined=strict_undefined, TemplateError=Exception,
     ))
-    result = _result(
-        "oci.app", "oci", "1.2.0", datetime(2026, 9, 1, tzinfo=timezone.utc), tag="v1.2.0",
+    result = replace(
+        _result(
+            "oci.app", "oci", "1.2.0", datetime(2026, 9, 1, tzinfo=timezone.utc), tag="v1.2.0",
+        ),
+        record_digest=False,
+        digest_reason="Upstream omits digest pins.",
     )
     artifacts = versions._template_artifacts(
         tmp_path,
@@ -4825,7 +4999,7 @@ def test_custom_template_and_oci_outputs_are_transaction_ready(monkeypatch, tmp_
     assert {path.relative_to(tmp_path).as_posix() for path, _ in artifacts} == {
         "out/stable.txt", "out/20260924.txt",
     }
-    assert all(content.startswith("1.2.0 2026-09-24") for _, content in artifacts)
+    assert all(content.startswith("1.2.0 False Upstream omits digest pins. 2026-09-24") for _, content in artifacts)
     assert len(environment_options) == 1
     assert environment_options[0]["undefined"] is strict_undefined
     assert environment_options[0]["autoescape"] is False

@@ -189,12 +189,16 @@ constraint = ">=26.0.0,<27.0.0-0"
 [versions.targets."oci.node-agent".oci]
 image = "docker.io/library/node"
 tag = "{version}-slim"
+digest = false
+reason = "The deployment input intentionally omits NODE_DIGEST and tracks the SemVer tag."
 
 [versions.targets."oci.node-agent".resolved]
 version = "26.13.0"
 resolved_at = "2026-12-05T07:25:40Z"
 age_cutoff = "2026-11-21T07:25:40Z"
 age_window_days = 14
+record_digest = false
+digest_reason = "The deployment input intentionally omits NODE_DIGEST and tracks the SemVer tag."
 
 [versions.targets."oci.node-agent".resolved.sources.oci]
 version = "26.13.0"

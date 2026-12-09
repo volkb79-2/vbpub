@@ -347,11 +347,11 @@ authorizes an in-place transaction.
 default) for `.pypi`, `.npm`, `.go`, and `.oci` targets. OCI targets use `selection = "semver"`
 by default; set `.oci.selection = "rolling"` to age-check a literal rolling tag such as
 `26-slim` or `bookworm-slim`. Rolling-tag records include the registry manifest digest, and
-`check` detects a digest change even when the tag is unchanged. `init` derives package targets from
+`preview` detects a digest change even when the tag is unchanged. `adopt` derives package targets from
 project manifests using the configurable discovery scope: shipped dependencies by default,
 including explicitly selected Python extras, or all supported manifest groups when opted in.
 `resolve` is the explicit write step for resolved state and native lock or
-constraint outputs; `check` queries registries and reports the current recorded and eligible
+constraint outputs; `preview` queries registries and reports the current recorded and eligible
 versions without writing. A release timestamp exactly at the age cutoff is eligible; only later
 timestamps are refused. Go `.info` times are VCS commit times, and OCI image-created timestamps
 are publisher supplied; CMRU calls both out in warnings and the report. For multi-platform OCI
