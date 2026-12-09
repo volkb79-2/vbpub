@@ -2965,7 +2965,7 @@ mod tests {
         assert!(body.contains("\"level\":\"observe\""));
         assert!(body.contains("\"epoch\":1"));
         let verbs =
-            "\"verbs\":[\"hello\",\"status\",\"current\",\"subscribe\",\"unsubscribe\",\"events\",\"spans\"]";
+            "\"verbs\":[\"hello\",\"status\",\"current\",\"subscribe\",\"unsubscribe\",\"snapshot_at\",\"series_batch\",\"events\",\"spans\",\"procs\"]";
         assert!(body.contains(verbs));
         let codes = "\"quality_codes\":[{\"code\":0,\"name\":\"ok\"}";
         assert!(body.contains(codes));
@@ -4201,7 +4201,7 @@ mod tests {
             ("features", r#"["peak_reset","damon"]"#),
             (
                 "verbs",
-                r#"["hello","status","current","subscribe","unsubscribe","events","spans"]"#,
+                r#"["hello","status","current","subscribe","unsubscribe","snapshot_at","series_batch","events","spans","procs"]"#,
             ),
             ("quality_codes", codes.as_str()),
         ];
