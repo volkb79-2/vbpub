@@ -14,7 +14,9 @@ use hostobs_proto::frame::{decode_block_with, FrameType};
 use hostobs_proto::stream_dicts::StreamDicts;
 use hostobs_serve::args;
 use hostobs_serve::backend::{BackendError, FixedBackend, TickData};
-use hostobs_serve::classify::{classify, Call, Dispatch, Mode, Phase, Prefix, Query, Refusal};
+use hostobs_serve::classify::{
+    classify, classify_with, Call, ConnFacts, Dispatch, Mode, Phase, Prefix, Query, Refusal,
+};
 use hostobs_serve::codes::{Code, Detail};
 use hostobs_serve::conn::Peer;
 use hostobs_serve::encode::{
@@ -282,7 +284,7 @@ fn check_refusal(query: &Query<'_>, refusal: &Refusal) {
         }
         Detail::Feature(feature) => {
             assert_eq!(refusal.code, Code::UnsupportedFeature);
-            assert_eq!(*feature, "cgroup_id");
+            assert!(matches!(*feature, "cgroup_id" | "subject"), "{feature:?}");
         }
         Detail::Pool(_) => assert_eq!(refusal.code, Code::Budget),
         Detail::RetryAfterMs(_) => assert_eq!(refusal.code, Code::RateLimited),
@@ -584,11 +586,12 @@ struct Case {
     corr: u32,
 }
 
-const GRID_VERBS: [&str; 7] = [
+const GRID_VERBS: [&str; 8] = [
     "hello",
     "status",
     "current",
     "snapshot_at",
+    "series_batch",
     "procs",
     "events",
     "bogus",
@@ -602,13 +605,13 @@ fn knows(level: Level, verb: &str) -> bool {
     match verb {
         "hello" => true,
         "status" | "events" => WITH_CONTROL.contains(&level),
-        "current" | "snapshot_at" | "procs" => TELEMETRY.contains(&level),
+        "current" | "snapshot_at" | "series_batch" | "procs" => TELEMETRY.contains(&level),
         _ => false,
     }
 }
 
 /// The expected `(refusal code or None for a dispatch, corr)` of a valid-args request, derived
-/// by hand from the R11 table (not by calling `classify`).
+/// by hand from the R11 table and the P5b-3 query rows (not by calling `classify`).
 fn expected(case: &Case) -> (Option<Code>, u32) {
     let corr = case.corr;
     let binary = case.mode == Mode::Binary;
@@ -636,9 +639,16 @@ fn expected(case: &Case) -> (Option<Code>, u32) {
     if hello && case.phase == Phase::Ready {
         return (Some(Code::BadRequest), corr);
     }
-    if !matches!(case.verb, "hello" | "status" | "current")
-        && !(case.verb == "events" && TELEMETRY.contains(&case.level))
-    {
+    // The P5b-3 query verbs are served at the telemetry levels; the grid's fixed `{}` arguments
+    // fail their schema after resolution, which is `bad-request` and never backend work.
+    if matches!(case.verb, "snapshot_at" | "series_batch" | "procs") {
+        return (Some(Code::BadRequest), corr);
+    }
+    // `events` is served at the telemetry levels only; its served mask excludes `control`.
+    if case.verb == "events" && TELEMETRY.contains(&case.level) {
+        return (None, corr);
+    }
+    if !matches!(case.verb, "hello" | "status" | "current") {
         return (Some(Code::UnknownVerb), corr);
     }
     (None, corr)
@@ -708,7 +718,7 @@ fn the_grid_of_valid_requests_matches_the_hand_derived_r11_table() {
             }
         }
     }
-    assert_eq!(runs, 252);
+    assert_eq!(runs, 288);
 }
 
 #[test]
@@ -1093,6 +1103,89 @@ fn run_final(
         observed_feed(model, id, &last);
     }
     server.finish(id);
+}
+
+/// The P5b-3 query verbs keep the WIRE precedence: the level gate, the mode gate and the
+/// argument schema are judged before any backend work, and the minor-0 `subject` section is
+/// refused at the response step with `unsupported-feature`.
+#[test]
+fn p5b3_query_refusals_keep_the_wire_precedence() {
+    let series = "{\"verb\":\"series_batch\",\"args\":{\"selection\":\
+        {\"entities\":[{\"inc\":7}],\"metrics\":[\"m\"]},\"from_real_ns\":0,\
+        \"to_real_ns\":1000000000,\"step_ms\":1000,\"aggs\":[\"last\"],\
+        \"cursor\":null,\"max_blocks\":1}}";
+
+    let wrong_level = Query {
+        frame_type: FrameType::Req,
+        corr: 2,
+        mode: Mode::Binary,
+        phase: Phase::Ready,
+        level: Level::Observer,
+        prefix: Prefix { major: 1, minor: 1 },
+        payload: b"{\"verb\":\"snapshot_at\",\"args\":{}}",
+    };
+    assert_eq!(
+        classify(&wrong_level).expect_err("wrong level").code,
+        Code::Forbidden
+    );
+
+    // A JSON line at a block level never reaches `classify` (D-W51 mode detection): the
+    // connection refuses it with `binary-required` before classification (conn.rs), and
+    // `classify_with` asserts that in debug builds.
+
+    let minor_zero = Query {
+        frame_type: FrameType::Req,
+        corr: 3,
+        mode: Mode::Binary,
+        phase: Phase::Ready,
+        level: Level::Observe,
+        prefix: Prefix { major: 1, minor: 0 },
+        payload: series.as_bytes(),
+    };
+    let refusal = classify(&minor_zero).expect_err("minor zero");
+    assert_eq!(refusal.code, Code::UnsupportedFeature);
+    assert_eq!(refusal.detail, Detail::Feature("subject"));
+
+    let observe_cmdline = Query {
+        frame_type: FrameType::Req,
+        corr: 4,
+        mode: Mode::Binary,
+        phase: Phase::Ready,
+        level: Level::Observe,
+        prefix: Prefix { major: 1, minor: 1 },
+        payload: b"{\"verb\":\"procs\",\"args\":{\"subject\":{\"inc\":7},\
+            \"descendants\":true,\"fields\":[\"cmdline\"],\"limit\":1,\"cursor\":null}}",
+    };
+    assert_eq!(
+        classify(&observe_cmdline)
+            .expect_err("observe cannot request cmdline")
+            .code,
+        Code::Forbidden
+    );
+
+    let operator = Query {
+        frame_type: FrameType::Req,
+        corr: 5,
+        mode: Mode::Binary,
+        phase: Phase::Ready,
+        level: Level::Operator,
+        prefix: Prefix { major: 1, minor: 1 },
+        payload: b"{\"verb\":\"procs\",\"args\":{\"subject\":{\"inc\":7},\
+            \"descendants\":true,\"fields\":[\"comm\",\"cmdline\"],\"limit\":1,\
+            \"cursor\":null}}",
+    };
+    let facts = ConnFacts {
+        minor: 1,
+        operator: true,
+        ..ConnFacts::default()
+    };
+    assert!(matches!(
+        classify_with(&operator, &facts).expect("operator procs"),
+        Dispatch {
+            call: Call::Procs(_),
+            ..
+        }
+    ));
 }
 
 /// P5b-2d hostile run: 2,000 fixed-seed server turns over four slots and two uids. Valid
