@@ -849,9 +849,15 @@ def _resolve_target(
     no_minimum_age = age_window_days == 0
     cutoff = resolved_at if no_minimum_age else resolved_at - timedelta(days=age_window_days)
     oci_source = source_tables.get("oci")
+    # Recorded ONLY for a DECLARED OPT-OUT. Recording the digest is the default and is
+    # implied by an `.oci` table that does not say `digest = false`; emitting
+    # `record_digest: true` for every semver OCI target would churn every committed record
+    # without telling a reviewer anything the declaration does not already say.
     record_digest = (
-        bool(oci_source.get("digest", True))
-        if isinstance(oci_source, dict) and oci_source.get("selection", "semver") == "semver"
+        False
+        if isinstance(oci_source, dict)
+        and oci_source.get("selection", "semver") == "semver"
+        and oci_source.get("digest", True) is False
         else None
     )
     digest_reason = str(oci_source["reason"]) if isinstance(oci_source, dict) and record_digest is False else None

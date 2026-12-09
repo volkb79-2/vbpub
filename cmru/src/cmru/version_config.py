@@ -167,8 +167,11 @@ def _source(raw: object, source_type: str, where: str, *, allow_partial: bool) -
             _fail(f"{where}.reason requires digest = false")
         elif digest_reason is not None:
             result["reason"] = _nonempty(digest_reason, f"{where}.reason")
-        if "digest" in raw:
-            result["digest"] = digest
+        # Only the OPT-OUT is kept: `digest = true` is the default and must read exactly
+        # like an undeclared `.oci` table, so recording a decision nobody made would make
+        # two equivalent declarations behave differently.
+        if digest is False:
+            result["digest"] = False
         image = _nonempty(raw.get("image"), f"{where}.image") if "image" in raw or not allow_partial else None
         if image is not None:
             if not _IMAGE.fullmatch(image) or ".." in image.split("/"):
