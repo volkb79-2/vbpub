@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import urllib.parse
 from pathlib import Path
@@ -14,6 +15,11 @@ DOCS = {
     PROJECT / "docs" / "DESIGN-GUIDE.md",
     PROJECT / "docs" / "CONSUMERS.md",
 }
+BACKLOG_TYPE_DOCS = (
+    PROJECT / "docs" / "backlog-entries-spec.md",
+    PROJECT / "docs" / "spine-documents-spec.md",
+    PROJECT / "docs" / "CLI-REFERENCE.md",
+)
 
 
 def _slug(heading: str) -> str:
@@ -50,6 +56,17 @@ def test_usage_anchor_choice_values_are_documented():
     human_docs = "\n".join(path.read_text(encoding="utf-8") for path in DOCS)
     for choice in KINDS | SOURCES | COVERAGE_ASSUMPTIONS:
         assert f"`{choice}`" in human_docs
+
+
+def test_every_backlog_type_choice_is_documented():
+    schema = json.loads(
+        (PROJECT / "src" / "nyxloom" / "schemas" / "backlog-entry.schema.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    human_docs = "\n".join(path.read_text(encoding="utf-8") for path in BACKLOG_TYPE_DOCS)
+    for choice in schema["properties"]["type"]["enum"]:
+        assert choice in human_docs
 
 
 def test_usage_anchor_docs_distinguish_missing_default_and_explicit_stores():
