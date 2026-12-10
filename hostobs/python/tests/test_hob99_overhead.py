@@ -63,21 +63,24 @@ def transcript(
 ) -> str:
     """A transcript that passes live-demo's assess() for `ticks + 1` observe blocks."""
     blocks = ticks + 1
-    observe = [tick(seq, 100 + 100 * (seq - 2), skipped) for seq in range(2, 2 + blocks)]
-    if decoy is not None:
-        # One extra entity in every block, so the row count stays constant: `both` carries an ok
-        # value at both boundaries, `first-only` loses its ok value at the last one.
-        for seq in range(2, 2 + blocks):
-            if decoy == "first-only" and seq == 1 + blocks:
-                observe.append(
-                    f"tick\tseq={seq}\tentity=/other\tmetric=cpu.usage_usec"
-                    "\tvalue=<not-measured>\tquality=absent"
-                )
-            else:
-                observe.append(
-                    f"tick\tseq={seq}\tentity=/other\tmetric=cpu.usage_usec"
-                    "\tvalue=U64(7)\tquality=ok"
-                )
+    observe: list[str] = []
+    for seq in range(2, 2 + blocks):
+        observe.append(tick(seq, 100 + 100 * (seq - 2), skipped))
+        if decoy is None:
+            continue
+        # One extra entity inside every block, so the row count stays constant and the tick
+        # sequence stays increasing: `both` carries an ok value at both boundaries, `first-only`
+        # loses its ok value at the last one.
+        if decoy == "first-only" and seq == blocks + 1:
+            observe.append(
+                f"tick\tseq={seq}\tentity=/other\tmetric=cpu.usage_usec"
+                "\tvalue=<not-measured>\tquality=absent"
+            )
+        else:
+            observe.append(
+                f"tick\tseq={seq}\tentity=/other\tmetric=cpu.usage_usec"
+                "\tvalue=U64(7)\tquality=ok"
+            )
     if status is None:
         status = json.dumps({"uptime_ms": 60, "tick": {"seq": blocks + 1, "scan_ms": 7}})
     if proc_last is None:
