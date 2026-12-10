@@ -100,6 +100,14 @@ container does not expose that file/key; `unreadable` means the read or parse
 failed; `unsupported` means the kernel does not provide the fact. These states
 are never folded into numeric zero.
 
+**The probe's own overhead.** [`tools/hob99-overhead.py`](../tools/hob99-overhead.py) runs this
+same activated-probe harness for one purpose: measuring the probe's own CPU cost per tick and
+printing it as one block. It is the HOB-99 recipe, re-runnable after a change to the walk, the
+store or the tick cadence; [`OBSERVED-OVERHEAD.md`](OBSERVED-OVERHEAD.md) states what each figure's
+scope is (the container cgroup holds the probe **and** the clients and this harness, so the
+honest figure is the probe's process CPU), the two measured facts that make the container's own
+cgroup root the only quiet target, and the recorded first native figure. It inherits the PASS rules above unchanged.
+
 ## Part (b): Debian VM/systemd outline
 
 Follow these steps in order, for a fresh install and for an upgrade.
