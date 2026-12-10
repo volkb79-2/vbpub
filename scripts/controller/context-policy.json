@@ -1,0 +1,18 @@
+{
+  "soft_tokens": 220000,
+  "hard_tokens": 252000,
+  "step_tokens": 20000,
+  "window_reserve_tokens": 40000,
+  "hard_grace_calls": 8,
+  "hard_max_blocked": 8,
+  "texts": {
+    "status": "[context] {used}k of {window}k used (yield at a subtask boundary from {soft}k, forced at {hard}k).",
+    "soft": "[context] {used}k of {window}k used, past the soft threshold of {soft}k. When your current subtask is finished and checkable and work remains, do not start the next one: yield. {how} If the whole task is about to be finished, finish it.",
+    "soft_repeat": "[context] {used}k of {window}k used, past {soft}k: yield at the next subtask boundary (priming brief {prime}). Forced at {hard}k.",
+    "hard": "[context] {used}k of {window}k used: forced yield. Finish only the edit in progress ({left} tool calls left before everything but the yield is blocked), then yield. {how}",
+    "compacted": "[context] This session was compacted, so earlier detail is gone: forced yield. {left} tool calls left before everything but the yield is blocked. {how}",
+    "blocked": "[context] Blocked: this run must yield now. Only these work: write, edit or read of {prime}; git status, git log, git diff, git rev-parse; wc -c. {how}",
+    "blocked_repeat": "[context] Blocked: this run must yield now; write the priming brief to {prime}, then stop with the YIELD line.",
+    "how": "To yield: write a priming brief to {prime} with the headings '## 1 Position', '## 2 Worktree', '## 3 Key facts', '## 4 Tool results', '## 5 Decisions', '## 6 Failing tests', '## 7 Next 3 actions', '## 8 Open questions' (under 24000 bytes, no secrets), run wc -c on it, then stop and make the last line of your reply: YIELD run={run} gauge={used}k boundary=\"<where you are>\" brief={prime} next=\"<next step>\". On a yield: no report, no DONE line, no commit. If your brief has its own yield section, its rules apply too."
+  }
+}

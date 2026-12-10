@@ -86,6 +86,21 @@ extension may reopen its conversation automatically or restore it from Session h
 by the extension host, not by tmux. See the [design](docs/DESIGN-GUIDE.md#vs-code-terminal-sessions) and
 [consumer steps](docs/CONSUMERS.md#persistent-vs-code-terminals).
 
+A reconnect opens each terminal as a *new* session, so the sessions an earlier window
+left behind accumulate. `mdt-tmux` (shipped at `/usr/local/bin/mdt-tmux`, source
+`scripts/mdt-tmux`) classifies every session — AGENT, LIVE, REVIEW, IDLE, OTHER — by
+the processes it still holds, keeps the one this terminal is on, and offers the rest:
+`mdt-tmux list` prints the table, `mdt-tmux clean` asks per session, and
+`mdt-tmux go <name>` switches this terminal to a session and ends the empty one the
+tab created. `mdt-tmux gather --dry-run` previews moving other sessions' windows into
+this terminal's session; `mdt-tmux gather` asks before moving each detached source.
+Attached sessions are skipped unless `--include-attached` is passed. `mdt-tmux init`
+records client attach/detach events and, on every attach,
+`mdt-tmux prune` ends the empty tab sessions no terminal shows any more (never an
+agent, a keep entry or a named controller session), so a reconnect cleans up after
+itself. `mdt-tmux help` lists the rules and the Ctrl+Space keys
+(`s` for the session menu, `d` to detach, `[` to scroll).
+
 ## PWMCP browser service
 
 MDT images include a PWMCP instance installed at `/srv/pwmcp-instance` and the
@@ -238,9 +253,12 @@ Enabled by default, each controlled by an `INSTALL_*` build arg:
   `PATH`, because `codex update` rewrites the package and a copy would drift. The installer
   verifies the tree in place, and the image build fails when `codex --version` fails or prints
   nothing ([why](docs/DESIGN-GUIDE.md#how-the-ai-clis-update-themselves)).
-- Codex, OpenCode, and Pi can use the OpenDesign routes for `deepseek-v4.1-flash-eco`. Their
-  model-specific default is `max`; each harness supports per-call `low` or `high` overrides.
-  See the [OpenDesign harness configuration guide](docs/AI-HARNESSES.md).
+- Claude Code, Codex, OpenCode, and Pi can use the OpenDesign routes for
+  `deepseek-v4.1-flash-eco`; `claude-od` selects the Github2 or Volker account and keeps the
+  one `~/.claude` session store ([why it is a launcher and not a second config
+  directory](docs/DESIGN-GUIDE.md#an-open-design-account-is-a-key-not-a-second-sign-in)).
+  Codex, OpenCode and Pi default to `max` and each harness supports per-call `low` or `high`
+  overrides. See the [OpenDesign harness configuration guide](docs/AI-HARNESSES.md).
 - `claude` — the official `@anthropic-ai/claude-code` npm package under `/opt/mdt/npm` (staged as the exact registry `latest`, or an explicit pin, and recorded in the manifest; user-updatable tools follow upstream and the image pins what it shipped); `claude update` and its background updater run `npm install -g` into that prefix, so an update is the `claude` on `PATH`. `antigravity` (`agy`) — an image-owned binary in `/opt/mdt/bin`.
 
 Image-managed tools live in the `mdt` group tree (`/opt/mdt`, `/srv`): group-writable, so the
@@ -815,6 +833,14 @@ non-fatal notice when no `docker.io` entry exists (it checks the config's `auths
 [Docker Hub login](docs/DESIGN-GUIDE.md#docker-hub-login-has-one-holder); how:
 [CONSUMERS](docs/CONSUMERS.md#docker-hub-login).
 
+In a VS Code devcontainer the holder is the editor's own store, and its helper only answers over the socket
+of the window that last connected — a terminal from another window then fails every credential lookup with
+`err: exit status 255`, and a plain `docker pull` or BuildKit base-image resolve with it. `mdt-docker-auth`
+applies the configured socket (`env`, which `profile.sh` evaluates in interactive shells), reports the
+measured verdict (`check`, also what `mdt doctor` prints), logs in once from the estate credential file
+(`repair --source`), and lists or ends the Dev Containers server generations that can no longer answer
+(`sessions [--end-stale]`).
+
 ### Compression and layer topology
 
 BuildKit's generic registry exporter defaults to gzip. `cmru.toml` overrides that:
@@ -912,7 +938,7 @@ production-quality. Support windows as of June 2026:
 | [host-setup/CGROUP-NOTES.md](host-setup/CGROUP-NOTES.md) | What slice units can't express; BFQ caveats |
 | [docs/CONTAINER-DOCTRINE.md](docs/CONTAINER-DOCTRINE.md) | Which concerns belong to the image, the orchestration, and the host |
 | [docs/CONSUMER-AI-GUIDANCE.md](docs/CONSUMER-AI-GUIDANCE.md) | What to put in a consumer repo's AI instruction files |
-| [docs/AI-HARNESSES.md](docs/AI-HARNESSES.md) | Configure Codex, OpenCode, and Pi for the OpenDesign DeepSeek Eco routes; defaults and per-call effort overrides |
+| [docs/AI-HARNESSES.md](docs/AI-HARNESSES.md) | Configure Claude Code, Codex, OpenCode, and Pi for the OpenDesign DeepSeek Eco routes; account selection, the per-protocol base URL, defaults and per-call effort overrides |
 | [docs/AI-AGENT-TOOL-DISCOVERY.md](docs/AI-AGENT-TOOL-DISCOVERY.md) | Cross-CLI adapter pattern; why exact versions stay in the generated inventory |
 | [docs/BUILD-ARCHITECTURE.md](docs/BUILD-ARCHITECTURE.md) | Build/repack/publication flow, cgroup boundaries, load attribution |
 | [docs/DESIGN-GUIDE.md](docs/DESIGN-GUIDE.md) | Why the Python, tester-unified, and QEMU lanes are separate; terminal session boundaries; managed socket access and host namespace access |

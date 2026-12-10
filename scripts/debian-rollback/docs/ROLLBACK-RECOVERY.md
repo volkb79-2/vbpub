@@ -76,6 +76,14 @@ failed environment. If the subvolume deletion fails after the menu was
 published, `dr-state` attempts to restore the entry from the surviving state;
 the subvolume remains available for diagnosis.
 
+Every verb that reads or writes states mounts `/.top` from its `/etc/fstab` entry
+first, and none publishes a boot menu into an unmounted `/boot/efi`: both
+preconditions refuse with a message naming the path instead of reading a top
+level that currently holds no states. Only a `--sysroot DIR` tree that an
+operator assembled is checked and never mounted. `install-grub` and
+`install-systemd-boot` read no states and mount nothing: they check that the
+ESP is mounted and refuse otherwise.
+
 Deleting or pruning an OS state removes only its top-level `@os-*` subvolume
 and boot files that no remaining BLS entry references. It does not remove the
 separate data subvolumes such as `/home`, `/srv`, `/var/lib/postgresql`, or

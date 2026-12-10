@@ -83,7 +83,7 @@ fail_under = 50.0
 allow_excluded = false
 # The upstream tag this series is based on: PTERODACTYL_REF in stack.conf.
 # base..HEAD is exactly the 13 patches.
-base = "v1.13.4"
+base = "v1.13.6"
 
 [lanes.coverage.judge.coverage]
 format = "go-cover"

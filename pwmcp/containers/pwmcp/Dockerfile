@@ -19,6 +19,10 @@ ARG PLAYWRIGHT_VERSION=1.64.1
 ARG PLAYWRIGHT_DISTRO=noble
 ARG PLAYWRIGHT_IMAGE_DIGEST=sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
 
+# Debian is held at the exact age-vetted release recorded by CMRU.
+ARG DEBIAN_RELEASE=bookworm-20261104
+ARG DEBIAN_IMAGE_DIGEST=sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+
 # Pin @playwright/mcp (templated ARG).
 ARG PLAYWRIGHT_MCP_VERSION=0.0.80
 
@@ -44,7 +48,7 @@ ARG LIGHTHOUSE_VERSION=13.4.1
 # throwaway stage on a small Debian base so the final image never carries
 # a compiler toolchain -- only the resulting .so is copied into the final
 # stage below. See "KSM Opt-In" in README.md.
-FROM debian:bookworm-slim AS ksm-optin-builder
+FROM debian:${DEBIAN_RELEASE}-slim@${DEBIAN_IMAGE_DIGEST} AS ksm-optin-builder
 COPY containers/pwmcp/ksm-optin.c /tmp/ksm-optin.c
 RUN apt-get update \
  && apt-get install -y --no-install-recommends gcc libc6-dev \

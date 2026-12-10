@@ -1007,7 +1007,7 @@ Source: P-core-04b Opus review NIT 4, 2026-11-24.
 
 ## CLI-EXT-50 — `tools/canary-run.sh` counts any pytest failure as a canary rejection
 
-**Status:** OPEN. **Type:** Bug (gate evidence). **Area:** R3 canary.
+**Status:** Fixed (unreleased). **Type:** Bug (gate evidence). **Area:** R3 canary.
 
 `tools/canary-run.sh` sends pytest's output to `/dev/null` and reports any
 non-zero pytest exit as "canary rejected". A test-policy setup error, a
@@ -1016,12 +1016,18 @@ Wanted: tell the expected oracle failure apart from infrastructure failure,
 for example by pytest's exit code (1 = test failures, 2+ = interrupted or
 usage/internal error) plus a check that the canary test itself failed. Same
 class as run-gate RG-292.
+Done: `tools/canary-run.sh` now runs the oracle test on the unchanged copy
+first and requires it to pass, then counts a rejection only for pytest exit 1
+with a `FAILED` line naming that test and no `ERROR` line; anything else exits
+2. The control run must report `1 passed`; a skipped or expected-failure oracle
+exits 2. The old text's "sends pytest's output to `/dev/null`" no longer matched the
+script (its output was shown, but any non-zero exit still counted).
 
 Source: P-core-04b Opus review NIT 6 (outside the contract), 2026-11-24.
 
 ## CLI-EXT-51 — `procio._SignalScope` replaces a caller's own SIGTERM/SIGHUP handler
 
-**Status:** OPEN. **Type:** Bug. **Area:** `procio` signal scope.
+**Status:** Fixed (unreleased). **Type:** Bug. **Area:** `procio` signal scope.
 
 `procio._SignalScope` (`src/cli_extended/procio.py:249-300`) installs its
 `SystemExit(128 + signum)` handler over any SIGTERM or SIGHUP disposition that
@@ -1035,5 +1041,65 @@ Wanted: leave a handler that is not `SIG_DFL` alone for SIGTERM and SIGHUP too
 (as SIGINT already is), or offer an explicit opt-out. Test: install a recording
 SIGTERM handler, run a child that SIGTERMs its parent; the handler records and
 the call returns normally.
+Done: `_SignalScope` now takes over only a default disposition (`SIG_DFL`, or
+Python's default SIGINT handler) or an enclosing scope's handler; a caller's
+own SIGTERM/SIGHUP handler and `SIG_IGN` stay, and the SPEC, README and CHANGES
+record the consequence (no automatic reap on that signal while a caller handler
+is installed).
 
 Source: P-core-10 Opus review round 2, 2026-11-24.
+
+## CLI-EXT-52 — host-load-independent test and gate configuration
+
+**Status:** Fixed for `r0-r1`, `r3`, and `gate`; the `r2` wall bounds are
+filed as CLI-EXT-53.
+**Type:** Test and gate configuration. **Area:** Run-Gate liveness.
+
+Two host-load hazards affected the `r0-r1` verdict. The process-tree test
+captured a child immediately after reading `$!`, before `exec` had replaced
+the shell command with `sleep`. The lane also had a 10-minute wall budget,
+which could expire during a healthy two-pass run. The test now waits for the
+expected last process-tree line, with witness tests for both eventual success
+and expiry. The lane emits unbuffered per-test output, has a 15-minute
+`stall_timeout` that watches command-output silence, and has no wall budget.
+The `r3` canary now streams its focused expected-failing pytest output, with
+unbuffered `-vv` output and a line announcing that failure is expected. Its
+15-minute `stall_timeout` watches command-output silence; it has no wall
+budget. The streamed assertion can show the made-up secret `private` in the
+actual and expected values; it is a test fixture, not a real credential. The
+aggregate `gate` has a 760-minute `stall_timeout` that watches command-output
+silence, with no wall budget. A mutation candidate may be silent for a long
+time. No silence bound has been measured for either lane.
+
+The `r2` lane remains bounded separately: `assay.toml` sets the 720-minute
+Assay campaign budget and `run-gate.toml` sets the 730-minute outer container
+budget. The Assay budget is the binding wall limit.
+
+## CLI-EXT-53 — the `r2` mutation lane is still bounded by wall time
+
+**Status:** Open.
+**Type:** Test and gate configuration. **Area:** Run-Gate liveness.
+
+`assay.toml` gives the `cli-extended` lane a 720-minute `budget` and
+`[lanes.r2]` in `run-gate.toml` gives its container a 730-minute `budget`. A
+campaign that is still making progress on a loaded host ends at the first of
+these, so the verdict can depend on host load (the hazard CLI-EXT-52 removed
+from `r0-r1`, `r3` and `gate`).
+
+Not a plain key removal: `run-gate lanes --check --all --strict` (the
+`estate-lint` lane) applies an outer-budget-at-least-inner-plus-5-minutes rule
+to assay lanes. Decide what bounds a stalled campaign (assay liveness or a
+measured stall bound) before removing either wall bound.
+
+Source: CLI-EXT-52, 2026-11-28.
+
+## CLI-EXT-54 — the canary does not verify which copy of `cli_extended` was imported
+
+**Status:** Open.
+**Type:** Test and gate configuration. **Area:** R3 canary.
+
+`tools/canary-run.sh` relies on `PYTHONPATH` putting the copied `src` ahead of any installed `cli_extended`. A shadowing
+install would make the mutated run test the unmutated code. The result is "canary survived" (exit 1), never a false
+rejection. Wanted: check the imported module's path lies in the copy before the control run.
+
+Source: CLI-EXT-50 review, 2026-11-29.

@@ -1,0 +1,8 @@
+{
+  "successor": {
+    "ready_context": 45000,
+    "orientation_cost_usd": 0.015,
+    "handoff_mode": "embedded",
+    "handoff_output_tokens": 2400
+  }
+}

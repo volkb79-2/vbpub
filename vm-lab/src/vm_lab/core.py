@@ -81,6 +81,12 @@ RAW_BASE_INFORMATIONAL_KEYS = ("base_disk", "base_size")
 # runner.json records whether the last start used --serial-console (true/false). QEMU writes
 # serial.log for EVERY guest, so the log existing says nothing about it; vm_lab_text reads this key.
 SERIAL_CONSOLE_KEY = "serial_console"
+# runner.json records how the last start booted the guest (absent means "c"). It is the same kind of
+# record as the serial console: a resume may boot the disk ("c") after an installer boot ("dc").
+BOOT_ORDER_KEY = "boot_order"
+# How one start wired its inputs. Recorded, never compared: they are how a start boots the guest,
+# not what the guest is.
+RECORDED_START_KEYS = (SERIAL_CONSOLE_KEY, BOOT_ORDER_KEY)
 PROMOTE_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 PROMOTE_HASH_CHUNK_BYTES = 1024 * 1024
 # The QEMU container image of the generic profile: `vm-lab image build` makes it from the packaged qemu-image/,
@@ -287,6 +293,9 @@ MAX_MEMORY_PSI_FULL_AVG10 = 1.0
 MAX_EXTRA_DISKS = 8
 INSPECTOR_CGROUP_MOUNT = "/sys/fs/cgroup"
 INSPECTOR_DBUS_MOUNT = "/run/dbus/system_bus_socket"
+INSPECTOR_LABEL = "io.vbpub.hostctx"
+SECURE_BOOT_CODE_FILENAME = "OVMF_CODE_4M.secboot.fd"
+SECURE_BOOT_VARS_MARKER = b"Microsoft Corporation"
 HOST_CGROUP_ROOT = Path("/sys/fs/cgroup")
 HOST_PROC_ROOT = Path("/proc")
 SYSTEMD_UNREADABLE_UINT64 = 2**64 - 1  # systemd reports an unreadable counter as UINT64_MAX.
@@ -487,6 +496,28 @@ def validate_boot_order(value: str, *, has_readonly_media: bool) -> None:
         raise RunnerError("--boot-order must be c or dc")
     if value == "dc" and not has_readonly_media:
         raise RunnerError("--boot-order dc requires --readonly-media, --iso, or --seed-iso")
+
+
+def current_uid() -> int:
+    """The real UID this process runs under; a seam so a test can state the UID it pretends to be."""
+    return os.getuid()
+
+
+def require_unprivileged_start() -> None:
+    """Refuse a root `start`, before any Docker call and before anything is written.
+
+    The container runs as the invoking UID, so a root invocation would run QEMU as container UID 0
+    behind the otherwise hardened container. There is no override.
+
+    The wording names no program: every front reaches this (`vm_lab.py` through `cmd_start`, a
+    `tcg_vm.py` front directly while it prepares its default state directory) and `main` already
+    prefixes the error with the front's own `program`.
+    """
+    if current_uid() == 0:
+        raise RunnerError(
+            "refusing to start a guest as root: run the start as an unprivileged user in the "
+            "`docker` group; as root the guest's QEMU would run as container UID 0"
+        )
 
 
 def validate_plain_host_network(value: str) -> None:
@@ -769,11 +800,17 @@ def _read_only_mount_problem(mounts: list[dict[str, Any]], source: str, descript
 
 
 def find_cgroup_inspector() -> str:
-    ids = docker_run(["docker", "ps", "-q", "--no-trunc"]).stdout.splitlines()
+    ids = docker_run(
+        ["docker", "ps", "-q", "--no-trunc", "--filter", f"label={INSPECTOR_LABEL}=1"]
+    ).stdout.splitlines()
     matches: list[str] = []
+    matched_names: list[str] = []
     rejected: list[str] = []
     for container_id in ids:
         inspected = docker_inspect(container_id)
+        labels = inspected.get("Config", {}).get("Labels") or {}
+        if labels.get(INSPECTOR_LABEL) != "1":
+            continue
         mounts = inspected.get("Mounts", [])
         problems = [
             problem
@@ -783,15 +820,28 @@ def find_cgroup_inspector() -> str:
             )
             if problem is not None
         ]
+        name = (inspected.get("Name") or container_id).lstrip("/")
         if not problems:
             matches.append(container_id)
-        elif _has_mount(mounts, INSPECTOR_CGROUP_MOUNT) or _has_mount(mounts, INSPECTOR_DBUS_MOUNT):
-            rejected.append(f"{container_id}: {'; '.join(problems)}")
-    if len(matches) != 1:
-        detail = f" Rejected candidates: {'; '.join(rejected)}." if rejected else ""
+            matched_names.append(name)
+        else:
+            rejected.append(f"{name}: {'; '.join(problems)}")
+    labelled_count = len(matches) + len(rejected)
+    if labelled_count != 1 or rejected:
+        details = []
+        if len(matched_names) > 1:
+            details.append(f" Labelled containers: {', '.join(matched_names)}.")
+        if rejected:
+            details.append(f" Invalid labelled containers: {'; '.join(rejected)}.")
+        detail = "".join(details)
+        remedy = (
+            f" Start exactly one host cgroup inspector with Docker label {INSPECTOR_LABEL}=1."
+            if labelled_count == 0
+            else " Keep exactly one labelled inspector and make its cgroup and system D-Bus mounts read-only."
+        )
         raise RunnerError(
-            "expected one running Docker container with read-only host /sys/fs/cgroup and system D-Bus mounts; "
-            f"found {len(matches)}.{detail} Start the host cgroup inspector before launching a VM."
+            f"expected one running Docker container labelled {INSPECTOR_LABEL}=1 with read-only host "
+            f"/sys/fs/cgroup and system D-Bus mounts; found {labelled_count}.{detail}{remedy}"
         )
     return matches[0]
 
@@ -1720,6 +1770,9 @@ def runner_manifest(
 ) -> dict[str, Any]:
     """Identity record of a guest; resume refuses when any recorded value differs.
 
+    Boot inputs are recorded, not compared: ``readonly_media`` (whether a start had a CD-ROM) and
+    ``boot_order`` (how it booted) are how one start boots the guest, never part of its identity.
+
     ``host_ports`` maps each profile forward name to its host port and is
     recorded as ``<name>_port``. A profile whose forwards come from the command
     line also records each guest port, because those are not fixed by the profile.
@@ -1778,7 +1831,7 @@ def runner_manifest(
     if cpu_shares is not None:
         manifest["cpu_shares"] = cpu_shares
     if boot_order != "c":
-        manifest["boot_order"] = boot_order
+        manifest[BOOT_ORDER_KEY] = boot_order
     if extra_disk_sizes:
         manifest["extra_disk_sizes_bytes"] = list(extra_disk_sizes)
     return manifest
@@ -1805,19 +1858,24 @@ def check_runner_manifest(
     expected: dict[str, Any],
     *,
     allow_readonly_media_addition: bool = False,
+    allow_readonly_media_omission: bool = False,
 ) -> None:
+    """Refuse a resume whose identity differs from the recorded guest.
+
+    ``allow_readonly_media_addition`` accepts a start that attaches media to a guest recorded without
+    any; ``allow_readonly_media_omission`` accepts a start that attaches none to a guest whose record
+    has one (the recorded entry is kept, and the recorded file need not exist).
+    """
     try:
         actual = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError) as exc:
         raise RunnerError(f"cannot read runner identity file {path}: {exc}") from exc
-    # How the last start wired the serial port is a record, not an identity: it may differ on resume.
-    expected = {k: v for k, v in expected.items() if k != SERIAL_CONSOLE_KEY}
+    # How the last start wired its inputs is a record, not an identity: it may differ on resume.
+    expected = {k: v for k, v in expected.items() if k not in RECORDED_START_KEYS}
     expected.setdefault("cpu_shares", None)
-    expected.setdefault("boot_order", "c")
     if isinstance(actual, dict):
-        actual = {k: v for k, v in actual.items() if k != SERIAL_CONSOLE_KEY}
+        actual = {k: v for k, v in actual.items() if k not in RECORDED_START_KEYS}
         actual.setdefault("cpu_shares", None)
-        actual.setdefault("boot_order", "c")
         # A guest recorded before raw bases existed has no disk_format: it is qcow2.
         recorded_format = actual.get("disk_format", "qcow2")
         requested_format = expected.get("disk_format", "qcow2")
@@ -1844,6 +1902,12 @@ def check_runner_manifest(
         and "readonly_media" not in comparable_actual
     ):
         comparable_expected.pop("readonly_media")
+    if (
+        allow_readonly_media_omission
+        and "readonly_media" in comparable_actual
+        and "readonly_media" not in comparable_expected
+    ):
+        comparable_actual.pop("readonly_media")
 
     firmware_device_changed = False
     for field in ("firmware_code", "firmware_vars_template"):
@@ -1876,10 +1940,24 @@ def check_runner_manifest(
                 flush=True,
             )
         return
+    differing = sorted(differing_manifest_keys(comparable_actual, comparable_expected))
     raise RunnerError(
         f"resume identity differs from the existing guest in {path}; "
-        "keep its original base image, QEMU image, network, slice, and ports"
+        f"differing: {', '.join(differing)}"
     )
+
+
+def differing_manifest_keys(actual: dict[str, Any], expected: dict[str, Any]) -> set[str]:
+    """The recorded fields whose values differ, including fields present on one side only.
+
+    Presence is compared separately from the value, so a field recorded as null is not the same
+    record as a field that is absent.
+    """
+    differing: set[str] = set()
+    for key in set(actual) | set(expected):
+        if (key in actual) != (key in expected) or actual.get(key) != expected.get(key):
+            differing.add(key)
+    return differing
 
 
 def write_runner_manifest(path: Path, value: dict[str, Any]) -> None:
@@ -1887,6 +1965,30 @@ def write_runner_manifest(path: Path, value: dict[str, Any]) -> None:
     temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
     os.chmod(temporary, 0o600)
     temporary.replace(path)
+
+
+def resume_runner_manifest(
+    stored: dict[str, Any],
+    *,
+    expected: dict[str, Any],
+    serial_console: bool,
+    boot_order: str,
+) -> dict[str, Any]:
+    """The record a resume writes: this start's console and boot order, and the recorded media kept.
+
+    Only the fields one start owns are updated. Every other recorded field stays exactly as recorded,
+    so a media-less resume cannot drop a recorded ``readonly_media`` entry. ``boot_order`` is present
+    only for ``dc``, as on a first start.
+    """
+    updated = dict(stored)
+    updated[SERIAL_CONSOLE_KEY] = serial_console
+    if boot_order == "c":
+        updated.pop(BOOT_ORDER_KEY, None)
+    else:
+        updated[BOOT_ORDER_KEY] = boot_order
+    if "readonly_media" in expected and "readonly_media" not in stored:
+        updated["readonly_media"] = expected["readonly_media"]
+    return updated
 
 
 def rebind_runner_readonly_media(
@@ -2138,8 +2240,71 @@ def print_preflight(
         )
 
 
+def validate_readonly_media_value(value: str | None) -> None:
+    """Refuse an empty media option; `None` (the option omitted) is the only way to say "no media".
+
+    `--readonly-media=` (or an unset variable behind `--seed-iso "$SEED"`) used to be read as
+    "no media" silently. On a resume that now means the guest boots with no CD-ROM on a start the
+    operator believed was re-attaching the installer, so an empty value is refused instead, before
+    any write and before any Docker call.
+    """
+    if value is None or value:
+        return
+    raise RunnerError("--readonly-media needs a path; omit the option for a start without media")
+
+
+def validate_secure_boot_firmware(code_source: str, vars_source: str) -> None:
+    """Require the enrolled Debian OVMF pair when `start --secure-boot` is requested."""
+    plain_pair = "OVMF_CODE_4M.fd + OVMF_VARS_4M.fd (omit --secure-boot for a plain guest)"
+    try:
+        code = Path(code_source).resolve(strict=True)
+    except OSError as exc:
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-code is unavailable at {code_source!r}: {exc}; "
+            f"plain firmware alternative: {plain_pair}"
+        ) from exc
+    if not code.is_file():
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-code is not a regular firmware file: {code}; "
+            f"plain firmware alternative: {plain_pair}"
+        )
+    if code.name != SECURE_BOOT_CODE_FILENAME:
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-code resolves to {code.name!r}, not "
+            f"{SECURE_BOOT_CODE_FILENAME}; plain firmware alternative: {plain_pair}"
+        )
+    try:
+        variables = Path(vars_source).resolve(strict=True)
+    except OSError as exc:
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-vars is unavailable at {vars_source!r}: {exc}; "
+            f"plain firmware alternative: {plain_pair}"
+        ) from exc
+    if not variables.is_file():
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-vars is not a regular variable-store file: {variables}; "
+            f"plain firmware alternative: {plain_pair}"
+        )
+    try:
+        enrolled_variables = variables.read_bytes()
+    except OSError as exc:
+        raise RunnerError(
+            f"Secure Boot requested but --ovmf-vars cannot be read at {variables}: {exc}; "
+            f"plain firmware alternative: {plain_pair}"
+        ) from exc
+    if SECURE_BOOT_VARS_MARKER not in enrolled_variables:
+        raise RunnerError(
+            "Secure Boot requested but --ovmf-vars has no Microsoft-enrolled PK/KEK/db entries; "
+            f"plain firmware alternative: {plain_pair}"
+        )
+
+
 def cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
+    require_unprivileged_start()
+    validate_readonly_media_value(getattr(args, "readonly_media", None))
     profile = resolve_profile(profile, args)
+    if getattr(args, "secure_boot", False):
+        validate_secure_boot_firmware(args.ovmf_code, args.ovmf_vars)
     with vm_start_admission_lock(profile.program, getattr(args, "lock_dir", None)):
         return _cmd_start(profile, args)
 
@@ -2381,6 +2546,7 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
             manifest_path,
             expected_manifest,
             allow_readonly_media_addition=readonly_media is not None,
+            allow_readonly_media_omission=readonly_media is None,
         )
     elif any(state_dir.iterdir()):
         raise RunnerError(f"state directory is not empty; use a fresh directory or --resume: {state_dir}")
@@ -2457,14 +2623,17 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
         os.chmod(varstore, 0o600)
         write_runner_manifest(manifest_path, expected_manifest)
     if args.resume:
+        # The record follows this start (serial console, boot order, media it added); everything else
+        # recorded stays, including a recorded media entry this start did not attach.
         stored_manifest = json.loads(manifest_path.read_text())
-        if readonly_media is not None and "readonly_media" not in stored_manifest:
-            write_runner_manifest(manifest_path, {**expected_manifest})
-        elif stored_manifest.get(SERIAL_CONSOLE_KEY) is not bool(args.serial_console):
-            # The record follows the start that actually wires the serial port; everything else stays.
-            write_runner_manifest(
-                manifest_path, {**stored_manifest, SERIAL_CONSOLE_KEY: bool(args.serial_console)}
-            )
+        updated_manifest = resume_runner_manifest(
+            stored_manifest,
+            expected=expected_manifest,
+            serial_console=bool(args.serial_console),
+            boot_order=args.boot_order,
+        )
+        if updated_manifest != stored_manifest:
+            write_runner_manifest(manifest_path, updated_manifest)
     print(f"[source] base={base_disk} state={state_dir}", flush=True)
     if host_base is None:
         print(f"[container] host state mount={host_state}; the raw base is not mounted", flush=True)
@@ -2909,6 +3078,14 @@ def build_parser(
     )
     start.add_argument("--ovmf-code", required=True, help="local OVMF_CODE_4M.fd source file")
     start.add_argument("--ovmf-vars", required=True, help="local OVMF_VARS_4M.fd template file")
+    start.add_argument(
+        "--secure-boot",
+        action="store_true",
+        help=(
+            f"require --ovmf-code to resolve to {SECURE_BOOT_CODE_FILENAME} and --ovmf-vars to contain "
+            "Microsoft-enrolled PK/KEK/db entries; otherwise start refuses before Docker or guest-state writes"
+        ),
+    )
     add_state_dir(start, starting=True)
     if profile.sizing_from_cli:
         start.add_argument(

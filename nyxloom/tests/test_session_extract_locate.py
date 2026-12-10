@@ -472,6 +472,18 @@ def test_duplicate_candidate_paths_are_deduplicated(home, monkeypatch):
     assert resolve_session_ref(_UUID, Path("/workspaces/vbpub")).path == candidate
 
 
+def test_claude_lookup_ignores_dangling_session_and_subagent_aliases(home):
+    expected = _claude_session(home, "-workspaces-vbpub", _UUID)
+    project = home / ".claude" / "projects" / "-workspaces-stale"
+    project.mkdir(parents=True)
+    (project / f"{_UUID}.jsonl").symlink_to(project / "removed-session.jsonl")
+    stale_subagent = project / "parent" / "subagents" / f"agent-{_UUID}.jsonl"
+    stale_subagent.parent.mkdir(parents=True)
+    stale_subagent.symlink_to(stale_subagent.parent / "removed-agent.jsonl")
+
+    assert resolve_session_ref(_UUID, Path("/workspaces/vbpub")).path == expected
+
+
 def test_scan_directory_distinguishes_missing_non_directory_and_scan_errors(tmp_path, monkeypatch):
     with pytest.raises(LocateError, match="could not inspect"):
         locate._scan_directory(tmp_path / "missing")
@@ -510,9 +522,23 @@ def test_scan_directory_treats_a_disappearing_directory_as_configured(tmp_path, 
         locate._scan_directory(disappearing)
 
 
-def test_entry_mode_reports_metadata_failure(tmp_path):
-    with pytest.raises(LocateError, match="could not inspect"):
-        locate._entry_mode(tmp_path / "missing")
+def test_optional_entry_mode_skips_missing_targets_but_reports_permission_errors(
+    tmp_path, monkeypatch,
+):
+    missing = tmp_path / "missing.jsonl"
+    assert locate._entry_mode_if_present(missing) is None
+    denied = tmp_path / "denied.jsonl"
+    denied.touch()
+    original_stat = Path.stat
+
+    def fail_stat(path, *args, **kwargs):
+        if path == denied:
+            raise PermissionError("metadata denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(locate.Path, "stat", fail_stat)
+    with pytest.raises(LocateError, match="could not inspect.*PermissionError"):
+        locate._entry_mode_if_present(denied)
 
 
 def test_claude_match_scan_ignores_a_non_directory_non_file_entry(tmp_path, monkeypatch):
@@ -520,14 +546,14 @@ def test_claude_match_scan_ignores_a_non_directory_non_file_entry(tmp_path, monk
     project.mkdir()
     odd = project / f"{_UUID}.jsonl"
     odd.write_text("not a session", encoding="utf-8")
-    original_entry_mode = locate._entry_mode
+    original_entry_mode = locate._entry_mode_if_present
 
     def fake_entry_mode(path):
         if path == odd:
             return stat.S_IFIFO
         return original_entry_mode(path)
 
-    monkeypatch.setattr(locate, "_entry_mode", fake_entry_mode)
+    monkeypatch.setattr(locate, "_entry_mode_if_present", fake_entry_mode)
     assert locate._claude_matches_in(project, _UUID) == []
 
 
@@ -539,14 +565,14 @@ def test_claude_match_scan_ignores_a_non_directory_non_file_nested_entry(
     nested.mkdir(parents=True)
     odd = nested / "socket-like"
     odd.write_text("not a session", encoding="utf-8")
-    original_entry_mode = locate._entry_mode
+    original_entry_mode = locate._entry_mode_if_present
 
     def fake_entry_mode(path):
         if path == odd:
             return stat.S_IFIFO
         return original_entry_mode(path)
 
-    monkeypatch.setattr(locate, "_entry_mode", fake_entry_mode)
+    monkeypatch.setattr(locate, "_entry_mode_if_present", fake_entry_mode)
     assert locate._claude_matches_in(project, _AGENT_ID) == []
 
 
@@ -555,9 +581,9 @@ def test_codex_match_scan_ignores_a_non_directory_non_file_entry(
 ):
     root = tmp_path / "sessions"
     root.mkdir()
-    odd = root / "socket-like"
+    odd = root / f"{_UUID}.jsonl"
     odd.write_text("not a rollout", encoding="utf-8")
-    original_entry_mode = locate._entry_mode
+    original_entry_mode = locate._entry_mode_if_present
 
     def fake_entry_mode(path):
         if path == odd:
@@ -565,7 +591,7 @@ def test_codex_match_scan_ignores_a_non_directory_non_file_entry(
         return original_entry_mode(path)
 
     monkeypatch.setattr(locate, "_codex_sessions_root", lambda: root)
-    monkeypatch.setattr(locate, "_entry_mode", fake_entry_mode)
+    monkeypatch.setattr(locate, "_entry_mode_if_present", fake_entry_mode)
     assert locate._codex_matches(_UUID) == []
 
 
@@ -584,11 +610,13 @@ def test_codex_root_alias_discovery_refuses_stat_errors(home, monkeypatch):
         locate._codex_sessions_roots()
 
 
-def test_physical_path_dedupe_preserves_missing_paths_and_refuses_indeterminate_paths(
+def test_physical_path_dedupe_skips_missing_and_refuses_indeterminate_paths(
     tmp_path, monkeypatch,
 ):
     missing = tmp_path / "missing.jsonl"
-    assert locate._unique_physical_paths([missing, missing]) == [missing]
+    assert locate._unique_physical_paths(
+        [missing, missing], missing_ok=True
+    ) == []
 
     original_stat = Path.stat
 
@@ -625,7 +653,7 @@ def test_codex_match_scan_handles_root_types_and_unreadable_roots(
         locate._codex_matches(_UUID)
 
 
-def test_codex_match_scan_refuses_a_child_that_disappears_during_descent(
+def test_codex_match_scan_skips_a_child_that_disappears_during_descent(
     home, tmp_path, monkeypatch,
 ):
     root = tmp_path / "sessions"
@@ -644,8 +672,56 @@ def test_codex_match_scan_refuses_a_child_that_disappears_during_descent(
         return original_stat(path, *args, **kwargs)
 
     monkeypatch.setattr(locate.Path, "stat", disappear_on_descent)
-    with pytest.raises(LocateError, match="could not inspect.*nested"):
-        locate._codex_matches(_UUID)
+    assert locate._codex_matches(_UUID) == []
+
+
+def test_codex_match_scan_skips_entries_and_files_that_disappear(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "sessions"
+    root.mkdir()
+    vanished_entry = root / f"rollout-a-{_UUID}.jsonl"
+    vanished_entry.write_text("{}\n", encoding="utf-8")
+    vanished_file = root / f"rollout-b-{_UUID}.jsonl"
+    vanished_file.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(locate, "_codex_sessions_roots", lambda: [root])
+
+    original_stat = Path.stat
+    stat_calls = {vanished_entry: 0, vanished_file: 0}
+
+    def disappear_during_scan(path, *args, **kwargs):
+        if path in stat_calls:
+            stat_calls[path] += 1
+            if path == vanished_entry and stat_calls[path] == 1:
+                raise FileNotFoundError("entry vanished before inspection")
+            if path == vanished_file and stat_calls[path] == 2:
+                raise FileNotFoundError("file vanished before identity")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(locate.Path, "stat", disappear_during_scan)
+    assert locate._codex_matches(_UUID) == []
+
+
+def test_wanted_session_that_vanishes_before_resolution_is_not_found(
+    home, monkeypatch,
+):
+    project = home / ".claude" / "projects" / "-workspaces-vbpub"
+    project.mkdir(parents=True)
+    candidate = project / f"{_UUID}.jsonl"
+    candidate.touch()
+    monkeypatch.setattr(locate, "_claude_matches_in", lambda *_args: [candidate])
+    monkeypatch.setattr(locate, "_codex_matches", lambda *_args: [])
+    monkeypatch.setattr(locate, "_pi_matches", lambda *_args: [])
+    original_stat = Path.stat
+
+    def vanished(path, *args, **kwargs):
+        if path == candidate:
+            raise FileNotFoundError("session removed during lookup")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(locate.Path, "stat", vanished)
+    with pytest.raises(LocateError, match="session .* not found"):
+        resolve_session_ref(_UUID, Path("/workspaces/vbpub"))
 
 
 def test_codex_match_scan_deduplicates_physical_file_aliases_and_reports_stat_failure(
@@ -986,6 +1062,60 @@ def test_a_pi_store_directory_metadata_failure_is_indeterminate(home, monkeypatc
         locate._pi_matches(_PI_UUID)
 
 
+def test_a_pi_store_walk_skips_children_and_transcripts_that_disappear(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "sessions"
+    root.mkdir()
+    vanished_entry = root / "a-vanished-entry"
+    vanished_entry.mkdir()
+    vanished_directory = root / "b-vanished-directory"
+    vanished_directory.mkdir()
+    transcript = root / f"2026-01-01T00-00-00-000Z_{_PI_UUID}.jsonl"
+    transcript.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(locate, "_pi_sessions_roots", lambda: [root])
+
+    original_stat = Path.stat
+    stat_calls = {vanished_entry: 0, vanished_directory: 0, transcript: 0}
+
+    def disappear_during_walk(path, *args, **kwargs):
+        if path in stat_calls:
+            stat_calls[path] += 1
+            if path == vanished_entry and stat_calls[path] == 1:
+                raise FileNotFoundError("entry vanished before inspection")
+            if path == vanished_directory and stat_calls[path] == 2:
+                raise FileNotFoundError("directory vanished before descent")
+            if path == transcript and stat_calls[path] == 2:
+                raise FileNotFoundError("transcript vanished before identity")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(locate.Path, "stat", disappear_during_walk)
+    assert locate._pi_matches(_PI_UUID) == []
+
+
+def test_a_pi_transcript_stat_error_is_indeterminate(tmp_path, monkeypatch):
+    root = tmp_path / "sessions"
+    root.mkdir()
+    transcript = root / f"2026-01-01T00-00-00-000Z_{_PI_UUID}.jsonl"
+    transcript.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(locate, "_pi_sessions_roots", lambda: [root])
+
+    original_stat = Path.stat
+    transcript_calls = 0
+
+    def fail_identity_stat(path, *args, **kwargs):
+        nonlocal transcript_calls
+        if path == transcript:
+            transcript_calls += 1
+            if transcript_calls == 2:
+                raise PermissionError("transcript metadata denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(locate.Path, "stat", fail_identity_stat)
+    with pytest.raises(LocateError, match="transcript metadata denied"):
+        locate._pi_matches(_PI_UUID)
+
+
 def test_a_pi_store_symlink_cycle_neither_recurses_forever_nor_double_reports(home, monkeypatch):
     monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
     monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
@@ -1006,3 +1136,26 @@ def test_a_pi_store_symlink_cycle_neither_recurses_forever_nor_double_reports(ho
     assert len(matches) == 1
     assert matches[0].stat().st_ino == real.stat().st_ino
 
+
+def test_reasonix_session_scan_skips_a_session_that_disappears(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "projects"
+    session = root / "project" / "sessions" / "wanted.jsonl"
+    session.parent.mkdir(parents=True)
+    session.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(locate, "_reasonix_projects_root", lambda: root)
+
+    original_stat = Path.stat
+    session_calls = 0
+
+    def disappear_before_inspection(path, *args, **kwargs):
+        nonlocal session_calls
+        if path == session:
+            session_calls += 1
+            if session_calls == 1:
+                raise FileNotFoundError("session vanished before inspection")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(locate.Path, "stat", disappear_before_inspection)
+    assert locate._reasonix_matches("wanted") == []

@@ -1,0 +1,51 @@
+schema_version = 1
+
+[runtime]
+kind = "none"
+
+[env]
+# CMRU's tarball-publish variant uses this prefix for the versioned VSIX asset.
+MDT_VSC_COMPANION_ARTIFACT_PREFIX = "mdt-vsc-companion"
+
+[project]
+id = "mdt-vsc-companion"
+description = "VS Code companion extension for the mdt-cockpit devcontainer."
+template_revision = 5
+prefix = "mdt-vsc-companion-v"
+artifacts = ["tarball"]
+
+[project.version]
+strategy = "external:MDT_VSC_COMPANION_VERSION"
+bump = "conventional"
+
+[project.release]
+git_tag = true
+build_step = "build"
+artifact_dirs = ["dist"]
+
+[steps.prepare]
+quiet = true
+commands = [
+  { label = "mdt-vsc-companion: derive CMRU release version from package.json", argv = ["node", "scripts/resolve-version.cjs", "--write-cmru-vars"], cwd = "." },
+]
+
+[steps.run-tests]
+quiet = true
+commands = [
+  { label = "mdt-vsc-companion: tester-unified release gate", argv = ["run-gate", "release"], cwd = "." },
+]
+
+[steps.build]
+quiet = true
+clean_dirs = ["dist"]
+commands = [
+  { label = "mdt-vsc-companion: package VSIX in tester-unified", argv = ["cmru", "tester-gate", "--cwd", ".", "--", "bash", "-lc", "npm ci --no-audit --no-fund --no-progress --ignore-scripts && npm run package"], cwd = "." },
+  { label = "mdt-vsc-companion: stage the packaged VSIX", argv = ["node", "scripts/stage-vsix.cjs"], cwd = "." },
+]
+
+[steps.push]
+quiet = true
+env_command = ["node", "scripts/resolve-version.cjs"]
+commands = [
+  { label = "mdt-vsc-companion: publish VSIX and checksum to GitHub Releases", argv = ["cmru", "handler", "tarball-publish", "--prefix", "mdt-vsc-companion", "--cwd", ".", "--glob", "mdt-vsc-companion-v*-vscode.vsix", "--version-env", "MDT_VSC_COMPANION_VERSION", "--variant", "vscode", "--asset-suffix", ".vsix"], cwd = "." },
+]

@@ -644,11 +644,12 @@ the write end, so a grandchild that inherited the pipe can hang a finished
 child's caller forever. `run_streaming` and `run_capture` stop `drain_seconds`
 after the child exits, keep its exit code, and return the pids still holding
 the pipe plus the WARN text; every child runs in its own process group, which
-SIGINT, SIGTERM and SIGHUP to the caller reap. `run_streaming` also ends a
-child that makes no progress for `no_progress_seconds` (required, positive,
-no default and no "off") and returns the live process tree taken before the
-kill. Streamed lines are for logs (undecodable bytes become U+FFFD); callers
-that parse output use `run_capture`, which is strict like `subprocess.run`.
+SIGINT, SIGTERM and SIGHUP to the caller reap (unless the signal already had a caller's handler or was ignored: [SPEC section 16](SPEC.md#16-child-process-supervision-cli_extendedprocio)).
+`run_streaming` also ends a child that makes no progress for
+`no_progress_seconds` (required, positive, no default and no "off") and returns
+the live process tree taken before the kill. Streamed lines are for logs
+(undecodable bytes become U+FFFD); callers that parse output use `run_capture`,
+which is strict like `subprocess.run`.
 The contract is [SPEC section 16](SPEC.md#16-child-process-supervision-cli_extendedprocio);
 a call site to paste is in the [consumer guide](docs/CONSUMERS.md#bound-a-child-process-read-with-procio).
 
@@ -662,6 +663,14 @@ The tests and canary run in `tester-unified`, not in the devcontainer cockpit:
 cd libraries/cli-extended
 run-gate gate
 ```
+
+The `r3` canary and aggregate `gate` have no wall budget. Their respective
+15-minute and 760-minute `stall_timeout` values watch command-output silence;
+the `r3` selector prints the output of its control run, which must pass, and
+of its mutated run, which counts only when that test fails with pytest exit 1
+and no error; anything else exits non-zero (CLI-EXT-50). The `r2` campaign
+remains bounded by the 720-minute Assay budget in `assay.toml`, with a
+730-minute outer container budget in `run-gate.toml`.
 
 ### Run the R2 mutation campaign sharded
 

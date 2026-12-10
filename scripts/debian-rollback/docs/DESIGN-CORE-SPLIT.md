@@ -21,6 +21,7 @@ evidence; it is not a guess.
 dr_state/__init__.py   FORMAT = 1, version        dr_state/lock.py       flock, atomic_write (temp+fsync+rename+dir fsync)
 dr_state/cli.py        argparse, verbs, --sysroot, --json, exception -> exit code
 dr_state/core.py       verbs as functions over a Context(paths, storage, boot, runner, clock, env)
+dr_state/mounts.py     the verb-entry mount preconditions (``/.top``, ESP)
 dr_state/ids.py        grammar, StateId, slug, entry-file mapping, boot-count strip, version sort
 dr_state/metadata.py   sidecars, counter floor, format files    dr_state/errors.py   exception types (section 4)
 dr_state/apt.py        Pre-Install-Pkgs plan parser, window      dr_state/paths.py    every path, under one sysroot
@@ -465,7 +466,12 @@ so it never sees a writer's scratch. `list` and `show` take no lock.
   1. **`--sysroot DIR`**, a documented global option. Every absolute path resolves under `DIR`: `/.top`, `/boot/efi`,
      `/run`, `/etc/os-release`, `/etc/fstab`, `/proc/cmdline`, `/proc/sys/kernel/osrelease` (the kernel at snapshot,
      the same value as `uname -r`) and `/sys/firmware/efi/efivars`. dr-state mounts nothing there and skips
-     mountpoint checks, because the operator assembled the tree; this also serves a mounted target. Programs still
+     mountpoint checks, because the operator assembled the tree; this also serves a mounted target. The real root
+     (no `--sysroot`) is the opposite case: every verb that reads or writes under `/.top` first mounts it from its
+     `/etc/fstab` entry (the removed shell runtime's `ensure_top`) and publishes no boot menu into an unmounted ESP
+     (`ensure_esp`); both boundaries are one object (`dr_state/mounts.py`, DR-133). "Mounted" is decided from the
+     caller's own `st_dev`, so the answer stays correct inside the installer's `chroot`, where the mount table
+     still describes the live system. Programs still
      come from `PATH`.
   2. **Python unit tests** (stdlib `unittest`, `scripts/debian-rollback/tests/`) import the modules with fake
      `Storage`, `Boot`, `Runner`, filesystem (including a case-insensitive one) and `Clock` objects. Publication-order

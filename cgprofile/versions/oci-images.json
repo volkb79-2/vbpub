@@ -1,0 +1,16 @@
+{
+  "generated_by": "cmru versions resolve",
+  "resolved_at": "2026-12-05T07:35:47Z",
+  "schema_version": 1,
+  "targets": {
+    "oci.python.314": {
+      "age_source": "oci-image-created-fallback",
+      "digest": "sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a48278c58a08bd253303ba42e8",
+      "image": "docker.io/library/python",
+      "reason": null,
+      "released_at": "2026-10-24T06:04:16Z",
+      "tag": "3.14.9-slim",
+      "version": "3.14.9-slim"
+    }
+  }
+}

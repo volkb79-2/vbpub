@@ -536,10 +536,10 @@ def test_standards_dry_run_update_previews_on_stderr_in_json_mode(tmp_path, caps
 # --- versions: library dry-run only where a write exists -----------------------
 
 
-def test_versions_check_has_no_dry_run_but_init_and_resolve_do(capsys):
-    assert versions.main(["check", "--dry-run"]) == 2
+def test_versions_preview_has_no_dry_run_but_adopt_and_resolve_do(capsys):
+    assert versions.main(["preview", "--dry-run"]) == 2
     assert "unrecognized arguments: --dry-run" in capsys.readouterr().err
-    for verb in ("init", "resolve"):
+    for verb in ("adopt", "resolve"):
         assert versions.main([verb, "--help"]) == 0
         assert "--dry-run" in capsys.readouterr().out
 
@@ -624,5 +624,5 @@ def test_a_template_error_exits_2_through_the_versions_entry(monkeypatch, tmp_pa
         raise versions.VersionsError("could not render version output 'x': division by zero")
 
     monkeypatch.setattr(versions, "_dispatch_versions", boom)
-    assert versions.versions_cli().run(argv=["check"]) == 2
+    assert versions.versions_cli().run(argv=["preview"]) == 2
     assert "division by zero" in capsys.readouterr().err

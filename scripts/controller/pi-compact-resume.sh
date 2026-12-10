@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091,SC2034,SC2154 # settings and helpers come from the sourced pi-resume-lib.sh
+set -u
+# pi-compact-resume.sh <tmux-pane-id> <compact-guidance-file> <resume-prompt-file> <log-file>
+# DEFAULT successor restart of an interactive pi session in a tmux pane, the pi parity of
+# compact-resume.sh: wait until the pane is idle, send `/compact <guidance>`, confirm the compaction
+# by the context drop in the footer (pi has no SessionStart hook for a bare session, so the footer
+# is the receipt), wait until it is idle again, then type the resume prompt and Enter. The session
+# is kept as a summary and its background work (monitors, subagents, background shells) survives;
+# a clean slate on pi is /new (pi-new-resume.sh). Launch it DETACHED (`setsid nohup ... &`, never
+# Bash run_in_background), then end the turn. Procedure: AGENTS.md "Successor restart of an
+# interactive session".
+#
+# Measured on pi 1.8.0 (2026-12-09): the idle TUI is `rule / editor / rule / cwd • name /
+# NN.N%/328k (auto)`; the status line is embedded in the top rule. `/compact <instructions>` is a
+# pi command (interactive-mode.js handles it), and the footer percentage drops after a successful
+# compaction (measured 94.6% -> 19.7%).
+#
+# Exit codes: 0 resume prompt sent after a confirmed compaction; 2 bad arguments, unreadable
+# guidance/prompt file, unwritable log or no such pane (nothing sent); 3 pane never idle within
+# 30 min (nothing sent; an UNRECOGNISED layout - no footer, no editor box, a draft, a dialog or a
+# failed capture - counts as busy here too, so a pane the helper cannot positively read stays
+# untouched); 4 a compaction started (the pane showed Working/Compacting) but the footer did not
+# drop within 60 min, or the pane went idle without a drop, so the resume prompt was NOT sent;
+# 5 the editor region never emptied (someone has text there, or the pane stayed busy before the
+# resume prompt; checked before /compact and before the prompt, nothing is typed over it); 6 a
+# send-keys call failed (text may be partly typed, nothing more is sent); 7 the per-pane lock (also
+# taken by ctl-keepalive.sh and the Claude helpers) was not obtained within 2 min (nothing sent);
+# 8 no compaction started within 2 min (the pane never showed a busy marker and the footer never
+# dropped), so the resume prompt was not sent.
+# Progress goes to <log-file>. Pane logic and test seams: pi-resume-lib.sh.
+RESUME_PREFIX=PI_COMPACT
+# shellcheck source=pi-resume-lib.sh
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/pi-resume-lib.sh"
+[[ $# -eq 4 ]] || { echo "usage: ${0##*/} <tmux-pane-id> <compact-guidance-file> <resume-prompt-file> <log-file>" >&2; exit 2; }
+pane=$1; guidance_file=$2; prompt_file=$3; log=$4
+pi_seams
+check_log
+[[ -r $guidance_file ]] || { say "ERROR guidance file unreadable: $guidance_file"; exit 2; }
+[[ -r $prompt_file ]] || { say "ERROR prompt file unreadable: $prompt_file"; exit 2; }
+check_pane
+resolve_pane   # the target may be a session name: lock and send on the canonical %pane id
+lock_pane      # shared with ctl-keepalive.sh and the Claude resume helpers; a held lock is waited for (max 2 min)
+say "start pane=$pane guidance=$guidance_file prompt=$prompt_file"
+idle_or_exit "$idle_tries" 3 "pane never idle within 30 min"
+pi_parse; pi_pre=${PI_PERCENT:-}
+say "pane idle, editor empty; context before: ${pi_pre:-?}% footer: $(pi_foot_of | tr '\n' '|')"
+guidance=$(cat -- "$guidance_file"); guidance=${guidance//$'\n'/ }
+if [[ -z $guidance ]]; then send_text '/compact'; else send_text "/compact $guidance"; fi
+saw_busy=0 confirmed=0 quiet=0
+for _ in $(seq "$pi_start_tries"); do
+  pane_state; st=$?
+  if (( st == 1 )); then
+    saw_busy=1
+    break   # the compaction is visibly running; the completion loop measures the drop
+  elif (( st == 0 )) && pi_dropped "$(pi_percent)"; then
+    quiet=$((quiet + 1))
+    (( quiet >= pi_settle )) && { confirmed=1; break; }
+  else
+    quiet=0
+  fi
+  sleep "$poll"
+done
+if [[ -n ${pi_pre:-} ]] && (( ! confirmed )) && (( saw_busy == 0 )); then
+  # a fast compaction can drop the footer before the busy frame was captured
+  after=$(pi_percent)
+  pi_dropped "$after" && confirmed=1
+fi
+(( confirmed )) || (( saw_busy )) || { say "ERROR no compaction started within 2 min (no busy marker, no context drop); resume prompt NOT sent"; exit 8; }
+if (( ! confirmed )); then
+  for _ in $(seq "$pi_done_tries"); do
+    pane_state; st=$?
+    if (( st == 1 )); then
+      saw_busy=1; quiet=0
+    elif (( st == 0 )); then
+      after=$(pi_percent)
+      if [[ -z ${pi_pre:-} ]]; then
+        # an unknown pre-compaction percentage (pi showed '?') cannot confirm a drop; an idle pane
+        # after a visible compaction is the best receipt there is, and it is logged as such.
+        quiet=$((quiet + 1))
+        (( quiet >= pi_settle )) && { confirmed=1; say "WARN no pre-compaction percentage was readable; confirmed by idle-after-compaction only"; break; }
+      else
+        if pi_dropped "$after"; then
+          quiet=$((quiet + 1))
+          (( quiet >= pi_settle )) && { confirmed=1; break; }
+        else
+          quiet=$((quiet + 1))
+          if (( quiet >= pi_quiet_tries )); then
+            say "ERROR compaction finished without a context drop (${pi_pre}% -> ${after:-?}%); resume prompt NOT sent"
+            exit 4
+          fi
+        fi
+      fi
+    else
+      quiet=0
+    fi
+    sleep "$poll"
+  done
+fi
+(( confirmed )) || { say "ERROR compaction not finished within 60 min; resume prompt NOT sent"; exit 4; }
+say "compaction confirmed; footer: $(pi_foot_of | tr '\n' '|')"
+sleep "$pi_settle"
+idle_or_exit "$idle_tries" 5 "pane busy for 30 min after the compaction; resume prompt NOT sent"
+send_text "$(cat -- "$prompt_file")"
+sleep "$final_wait"
+say "resume prompt sent; footer: $(pi_foot_of | tr '\n' '|')"

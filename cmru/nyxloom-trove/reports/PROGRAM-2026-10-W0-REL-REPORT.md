@@ -123,7 +123,7 @@ Gates on the merged tree (code commit `c542a082b`; later commits only change thi
 ## Carry-forward for the controller (REL-10 / 6.0.0 notes)
 The hand-written `[Unreleased]` prose was emptied by `68a03b4fe` (KI-30 refuses a non-empty `[Unreleased]` in a tagged release), so
 it is NOT in the working-tree `cmru/CHANGES.md`. Recover it with `git show 68a03b4fe^:cmru/CHANGES.md` (lines 5-55):
-Added (versions init/resolve/check, shipped/all discovery + extras, rolling OCI tag checks), Changed (`[versions]` config), Fixed
+Added (the then-current versions init/resolve/check verbs, shipped/all discovery + extras, rolling OCI tag checks), Changed (`[versions]` config), Fixed
 (about 25 bullets: KI-53 wheel-builder worktree-root mount, sibling cli-extended/worktree source roots, mutation base = previous
 tag, Go pseudo-versions, registry auth scoping, cleanup/abandon/tag-recheck hardening, retained-publication binding,
 enrollment-lane prerequisites), Testing (about 7 bullets). The regenerated `[6.0.0]` section lists most of those commits only as

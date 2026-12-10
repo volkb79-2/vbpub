@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prove the canonical-layout migration for v1.13.3 against its historical base.
-# This remains tied to v1.13.3 even though stack.conf now targets v1.13.4.
+# This remains tied to v1.13.3 even though stack.conf now targets v1.13.6.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"

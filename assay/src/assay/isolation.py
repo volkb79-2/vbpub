@@ -353,6 +353,99 @@ def netstring(value: str) -> str:
     return f"{len(value)}:{value}"
 
 
+def linked_directory_sha256(repo_top: Path, raw: str) -> str:
+    """Digest one externally linked directory without following symlinks.
+
+    Every failure has the same prerequisite classification as planting a
+    missing linked directory. Entry names use surrogateescape so arbitrary
+    filesystem bytes remain representable and distinct.
+    """
+    linked = repo_top / raw
+
+    def failure(entry: str, exc: OSError) -> AssayError:
+        return AssayError(
+            f"isolation.link_paths names {raw!r}, which is not a readable "
+            f"directory in the invoking checkout at {linked}; failed at "
+            f"entry {entry!r}: {exc}",
+            outcome=Outcome.NO_MEASUREMENT,
+            reason_code=ReasonCode.MISSING_EXTERNAL_TOOL,
+        )
+
+    records: list[tuple[str, str, str]] = []
+
+    def walk(directory_fd: int, prefix: str) -> None:
+        try:
+            with os.scandir(directory_fd) as scanned:
+                names = sorted(
+                    (entry.name for entry in scanned),
+                    key=lambda name: name.encode("utf-8", errors="surrogateescape"),
+                )
+        except OSError as exc:
+            raise failure(prefix or ".", exc) from exc
+        for name in names:
+            relative = f"{prefix}/{name}" if prefix else name
+            try:
+                info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                mode = info.st_mode
+                if stat.S_ISDIR(mode):
+                    records.append((relative, "directory", ""))
+                    child_fd = os.open(
+                        name,
+                        os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW,
+                        dir_fd=directory_fd,
+                    )
+                    try:
+                        walk(child_fd, relative)
+                    finally:
+                        os.close(child_fd)
+                elif stat.S_ISREG(mode):
+                    descriptor = os.open(
+                        name,
+                        os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK,
+                        dir_fd=directory_fd,
+                    )
+                    try:
+                        opened = os.fstat(descriptor)
+                        if not stat.S_ISREG(opened.st_mode):
+                            raise OSError("entry changed kind while opening")
+                        content = hashlib.sha256()
+                        while True:
+                            chunk = os.read(descriptor, 1024 * 1024)
+                            if not chunk:
+                                break
+                            content.update(chunk)
+                        executable = "1" if opened.st_mode & 0o111 else "0"
+                        records.append((relative, "file", executable + content.hexdigest()))
+                    finally:
+                        os.close(descriptor)
+                elif stat.S_ISLNK(mode):
+                    target = os.readlink(name, dir_fd=directory_fd)
+                    records.append((relative, "symlink", target))
+                else:
+                    raise OSError("unsupported filesystem entry kind")
+            except OSError as exc:
+                raise failure(relative, exc) from exc
+
+    try:
+        root_fd = os.open(
+            linked,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW,
+        )
+    except OSError as exc:
+        raise failure(".", exc) from exc
+    try:
+        walk(root_fd, "")
+    finally:
+        os.close(root_fd)
+
+    records.sort(key=lambda item: item[0].encode("utf-8", errors="surrogateescape"))
+    fields = [str(len(records))]
+    for path, kind, value in records:
+        fields.extend((path, kind, value))
+    encoded = "".join(netstring(field) for field in fields)
+    return hashlib.sha256(encoded.encode("utf-8", errors="surrogateescape")).hexdigest()
+
+
 def _manifest_sha256(
     manifest: _Manifest,
     *,

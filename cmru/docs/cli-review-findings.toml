@@ -65,7 +65,7 @@ status = "open"
 severity = "minor"
 category = "grammar"
 route = "route:entrypoint:cmru/resolve"
-summary = "`resolve` selects output with its own `--format {url,env,json}` and does not offer the library `--json`, unlike worktrees, status, dependencies, standards, tool-deps and versions check. `handler wheel-validate`/`tarball-validate` (exploration) offer no machine-readable output at all."
+summary = "`resolve` selects output with its own `--format {url,env,json}` and does not offer the library `--json`, unlike worktrees, status, dependencies, standards, tool-deps and versions preview. `handler wheel-validate`/`tarball-validate` (exploration) offer no machine-readable output at all."
 remedy = "Controller decision D5 (partial output depth) kept the converted-result subset. Follow-up: accept `--json` on resolve as the alias of `--format json` (Conflicts with --format), and give the two validate verbs `--json` through runtime.output.primary."
 
 [[findings]]

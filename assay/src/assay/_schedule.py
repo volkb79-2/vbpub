@@ -323,6 +323,7 @@ class TemScheduler:
         high_factor: float = DEFAULT_HIGH_FACTOR,
         low_factor: float = DEFAULT_LOW_FACTOR,
         default_rss_bytes: int = DEFAULT_CANDIDATE_RSS_BYTES,
+        deferred: Sequence[int] = (),
     ) -> None:
         if len(candidates) != len(predictions):
             raise ValueError("one prediction per candidate is required")
@@ -348,8 +349,17 @@ class TemScheduler:
         self._initial_class = list(self._class)
         # Each queue is ascending by (wall, -index): the LAST entry is the
         # longest predicted, lowest canonical index, so ``pop()`` is O(1).
+        #
+        # (B597) ``deferred`` candidates are NOT queued by class at all: a
+        # resume that knows an earlier attempt wall-stopped them runs them
+        # only once every class queue is empty, in the given order. They still
+        # count in ``_queued``, so ``remaining`` stays honest.
+        self._deferred = list(deferred)
+        self._deferred_set = set(self._deferred)
         self._queues: dict[str, list[tuple[float, int]]] = {HIGH: [], NORMAL: [], LOW: []}
         for index in range(len(self._ids)):
+            if index in self._deferred_set:
+                continue
             self._queues[self._class[index]].append(self._key(index))
         for queue in self._queues.values():
             queue.sort()
@@ -424,6 +434,22 @@ class TemScheduler:
             if name == HIGH:
                 # The high slot: stop filling until the queued high fits.
                 return None
+        # (B597) Deferred candidates run LAST: only once no class queue has
+        # anything left to dispatch, and under the same admission rule.
+        if self._deferred and not any(self._queues.values()):
+            index = self._deferred[0]
+            fits = (
+                self.budget_bytes is None
+                or not self._running
+                or running_sum + self._rss_estimate(index) <= self.budget_bytes
+            )
+            if fits:
+                self._deferred.pop(0)
+                self._queued.discard(index)
+                self._running[index] = now
+                self._start_time[index] = now
+                self.dispatch_order.append(index)
+                return index
         return None
 
     def complete(
@@ -451,6 +477,11 @@ class TemScheduler:
         rss = _median([float(r) for _, r in samples if r is not None])
         changed = False
         for index in sorted(self._queued):
+            if index in self._deferred_set:
+                # (B597) A deferred candidate keeps its place in the resume's
+                # deferred order; a requeue would put it back in a class queue
+                # and dispatch it early, so its prediction is left as it is.
+                continue
             if self._paths[index] != path:
                 continue
             current = self._pred[index]

@@ -948,6 +948,74 @@ def test_release_gate_heartbeat_trap_kills_the_sleep_it_owns(
     assert "attempting to cancel remote run" in wrapper.stderr()
 
 
+# B592 and the same window for the remote client: bash can run a TERM trap after a
+# `wait` has reaped a pid and before the variable holding it is cleared. This hook
+# holds the wrapper after the first `wait` that returned for the variable under test
+# and records any later signal aimed at that reaped pid.
+HOLD_AFTER_WAIT_HOOK = (
+    "wait() {\n"
+    "  local status=0\n"
+    '  builtin wait "$@" || status=$?\n'
+    '  if [[ "$#" == 1 && "$1" == "${!ASSAY_HOLD_VARIABLE:-}" && ! -e "$ASSAY_WAIT_HELD" ]]; then\n'
+    '    printf \'%s\' "$1" >"$ASSAY_WAIT_HELD.tmp"\n'
+    '    mv -f -- "$ASSAY_WAIT_HELD.tmp" "$ASSAY_WAIT_HELD"\n'
+    '    while [[ ! -e "$ASSAY_WAIT_RELEASE" ]] && builtin kill -0 "$PPID" 2>/dev/null; do\n'
+    "      /bin/sleep 0.01\n"
+    "    done\n"
+    "  fi\n"
+    '  return "$status"\n'
+    "}\n"
+    "kill() {\n"
+    '  if [[ -e "$ASSAY_WAIT_HELD" && " $* " != *" -0 "* && " $* " == *" $(<"$ASSAY_WAIT_HELD") "* ]]; then\n'
+    '    printf \'%s\\n\' "$*" >>"$ASSAY_REAPED_PID_SIGNAL"\n'
+    "    return 0\n"
+    "  fi\n"
+    '  builtin kill "$@"\n'
+    "}\n"
+)
+
+
+@pytest.mark.parametrize("held_variable", ["remote_gate_pid", "heartbeat_pid"])
+def test_release_gate_does_not_signal_a_pid_reaped_before_it_was_cleared(
+    tmp_path: Path, held_variable: str
+) -> None:
+    env = _environment(tmp_path)
+    held = tmp_path / "wait-held.txt"
+    release = tmp_path / "wait-release.txt"
+    signalled = tmp_path / "reaped-pid-signal.txt"
+    hook = tmp_path / "wait-hook.sh"
+    hook.write_text(HOLD_AFTER_WAIT_HOOK, encoding="utf-8")
+    env.update(
+        {
+            "BASH_ENV": str(hook),
+            "ASSAY_HOLD_VARIABLE": held_variable,
+            "ASSAY_WAIT_HELD": str(held),
+            "ASSAY_WAIT_RELEASE": str(release),
+            "ASSAY_REAPED_PID_SIGNAL": str(signalled),
+        }
+    )
+    wrapper = Wrapper(tmp_path, env)
+    try:
+        _wait_until(held.exists, "the wrapper to hold right after its wait")
+        held_pid = int(held.read_text(encoding="utf-8"))
+        assert _pid_state(held_pid) is None, "the held pid must already be reaped"
+        wrapper.proc.send_signal(signal.SIGTERM)
+        _publish_text(release, "go")
+        status = wrapper.reap()
+    finally:
+        _publish_text(release, "go")
+        wrapper.kill_leftovers()
+
+    stderr = wrapper.stderr()
+    assert status == 143, stderr
+    assert not signalled.exists(), (
+        f"the reaped pid {held_pid} was signalled: "
+        f"{signalled.read_text(encoding='utf-8') if signalled.exists() else ''}"
+    )
+    assert [call[0] for call in _remote_calls(env)] == ["run", "cancel"]
+    assert "remote cancellation was requested" in stderr
+
+
 def _run(tmp_path: Path, lane: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["/bin/bash", str(SCRIPT), lane],
@@ -1598,6 +1666,77 @@ def test_release_gate_resolves_settings_from_the_controller_config(
     # made absolute against CONTROLLER_HOME.
     assert _remote_selection_at(controller_out) == {
         "REMOTE_GATE_HOSTS": str(controller / "controller-remote-hosts.json"),
+        "REMOTE_GATE_OUT": str(controller_out),
+    }
+    assert not _remote_calls(env)
+
+
+def test_release_gate_keeps_later_controller_values_when_one_holds_a_newline(
+    tmp_path: Path,
+) -> None:
+    env = _environment(tmp_path)
+    controller = _controller_home(tmp_path)
+    # A path with a newline is legal on Linux, and the controller reader returned its
+    # four values newline-packed, so this one shifted CONTROLLER_REMOTE_OUT onto a
+    # line of its own (B581).
+    newline_hosts = controller / "remote\nhosts.json"
+    newline_hosts.write_text("{}", encoding="utf-8")
+    with (controller / "controller.local.env").open("a", encoding="utf-8") as stream:
+        stream.write("CONTROLLER_REMOTE_HOSTS_FILE=$'remote\\nhosts.json'\n")
+    env["CONTROLLER_HOME"] = str(controller)
+    env.pop("REMOTE_GATE_HOSTS", None)
+    env.pop("REMOTE_GATE_OUT")
+    _configure_fake(
+        env,
+        module_defaults={
+            "hosts": str(tmp_path / "unusable-module-hosts.json"),
+            "out": str(tmp_path / "unusable-module-out"),
+        },
+    )
+    proc = _run(tmp_path, "tester-unified", env)
+    controller_out = controller / "controller-gates"
+
+    assert proc.returncode == 0, proc.stderr
+    assert _remote_selection_at(controller_out) == {
+        "REMOTE_GATE_HOSTS": str(newline_hosts),
+        "REMOTE_GATE_OUT": str(controller_out),
+    }
+    assert not _remote_calls(env)
+
+
+def test_release_gate_treats_a_stated_default_hosts_spelling_as_no_host_table(
+    tmp_path: Path,
+) -> None:
+    env = _environment(tmp_path)
+    controller = _controller_home(tmp_path)
+    # Stated explicitly, at controller_init's own default spelling, and absent: this
+    # still means "this controller configures no host table" (decided in B581), so
+    # remote-gate.py's default applies while CONTROLLER_REMOTE_OUT is honoured.
+    (controller / "controller.local.env").write_text(
+        'CONTROLLER_HOSTS_FILE="$CONTROLLER_HOME/hosts.local.json"\n'
+        "CONTROLLER_REMOTE_OUT=controller-gates\n",
+        encoding="utf-8",
+    )
+    env["CONTROLLER_HOME"] = str(controller)
+    env.pop("REMOTE_GATE_HOSTS", None)
+    env.pop("REMOTE_GATE_OUT")
+    unusable_module_out = tmp_path / "unusable-module-out"
+    unusable_module_out.write_text("not a directory", encoding="utf-8")
+    module_hosts = tmp_path / "module-default-hosts.json"
+    module_hosts.write_text("{}", encoding="utf-8")
+    _configure_fake(
+        env,
+        module_defaults={
+            "hosts": str(module_hosts),
+            "out": str(unusable_module_out),
+        },
+    )
+    proc = _run(tmp_path, "tester-unified", env)
+    controller_out = controller / "controller-gates"
+
+    assert proc.returncode == 0, proc.stderr
+    assert _remote_selection_at(controller_out) == {
+        "REMOTE_GATE_HOSTS": str(module_hosts),
         "REMOTE_GATE_OUT": str(controller_out),
     }
     assert not _remote_calls(env)

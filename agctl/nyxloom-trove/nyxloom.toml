@@ -1,0 +1,58 @@
+# nyxloom project config — agctl.
+#
+# Scope note, deliberately narrow (the same shape cgprofile and srdm record): this
+# declares a GATE CONTRACT and the reference surface a handoff may point at. The
+# direction-spine keys (`north_star`, `product_definition`, `roadmap`) are absent
+# because agctl's programme lives in `docs/design/agctl/DESIGN.md`, which is a
+# repo-level design note tracked by the vbpub root, not a per-project roadmap.
+#
+# `worktree_root` is a subdir of the vbpub monorepo; git operations resolve upward.
+
+[project]
+id = "agctl"
+default_branch = "main"
+trove = "nyxloom-trove"
+
+# Relative to agctl/ (this project's root), so `../.worktrees` is the monorepo's.
+worktree_root = "../.worktrees"
+
+reports_dir = "nyxloom-trove/reports"
+
+# Required by every project's ProjectConfig.load() whether or not it adopts the
+# handoff pipeline; a glob matching nothing is harmless, but the key has no
+# default and its absence makes even `nyxloom backlog new` fail to load.
+handoff_globs = ["nyxloom-trove/handoffs/*.md"]
+
+[refs]
+readme = "README.md"
+backlog = "KNOWN_ISSUES_TODO_BACKLOG.md"
+changes = "CHANGES.md"
+# The design lives at the repo root, one level above this project's root. The
+# reference is written repo-relative because that is how a reader of the design
+# and every other project's docs spell it.
+design = "../docs/design/agctl/DESIGN.md"
+
+# --- gates -------------------------------------------------------------------
+#
+# The gate is agctl's OWN registered lane in run-gate.toml, run inside the shared
+# `tester-unified` image. This entry owns no argv of its own: the lane command,
+# its 100 % line+branch coverage floor and its budget live in agctl/run-gate.toml,
+# so there is exactly one source of truth for what a PASS means. `nyxloom lint`
+# requires a [gates.*] table here to resolve the oracle `gate:` ids, and the
+# handoff names `tests` as the lane both for the oracle and for remote-gate.sh.
+#
+# local contribution (F2, already in tester-unified): the shared image's tester
+# venv carries pytest/pytest-cov; cli-extended is put on PYTHONPATH by the lane
+# because the wheel is not yet in tester-unified (DESIGN section 2, T2 P7.0b).
+[gates.tests]
+argv = [
+  "bash", "-c",
+  "cd {worktree}/agctl && PYTHONPATH=src:{worktree}/libraries/cli-extended/src PYTHONDONTWRITEBYTECODE=1 /opt/tester-venv/bin/python3 -m pytest tests -q --cov=agctl --cov-branch --cov-fail-under=100",
+]
+phase = "implementation"
+asserts = ["tests-pass"]
+timeout_seconds = 900
+environment = "tester-unified"
+
+[policy]
+merge_mode = "manual"

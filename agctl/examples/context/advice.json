@@ -1,0 +1,15 @@
+{
+  "pricing": {"fresh": 0.30, "cache_read": 0.006, "output": 1.20},
+  "context_window": 320000,
+  "output_reserve": 8000,
+  "recent_requests": 30,
+  "min_growth_samples": 5,
+  "min_reset_samples": 3,
+  "history_miss_fraction": 0,
+  "successor": {
+    "ready_context": 45000,
+    "orientation_cost_usd": 0.015,
+    "handoff_mode": "embedded",
+    "handoff_output_tokens": 2400
+  }
+}

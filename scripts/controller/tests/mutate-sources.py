@@ -17,11 +17,35 @@ shutil.copy2(repo / "scripts/controller/ctl-hygiene.sh", controller / "ctl-hygie
 shutil.copy2(repo / "scripts/controller/opendesign-accounts.py", controller / "opendesign-accounts.py")
 shutil.copy2(repo / "scripts/controller/pi-live.py", controller / "pi-live.py")
 shutil.copy2(repo / "scripts/controller/job-status.sh", controller / "job-status.sh")
+shutil.copy2(repo / "scripts/controller/resume-lib.sh", controller / "resume-lib.sh")
+
+
+# Every controller script reads its defaults from `.env.controller` with `${KEY:?}`
+# (see tests/test-config-centralized.sh), so the committed default set and the
+# context policy travel WITH the scripts. A variant without them would be judged
+# on a missing configuration instead of on the change it carries -- the wrapper
+# would refuse at launch rather than run with the value under test.
+CONFIG_SIBLINGS = (".env.controller", "context-policy.json")
+
+
+def copy_config(destination: Path) -> None:
+    for name in CONFIG_SIBLINGS:
+        shutil.copy2(repo / "scripts/controller" / name, destination / name)
+
+
+copy_config(controller)
 
 # A mutant wrapper must be judged on the change it carries, not on a missing
-# sibling file: the continuation prompt is read from SCRIPT_DIR.
-shutil.copy2(repo / "scripts/controller/continue-empty-completion.md", controller / "continue-empty-completion.md")
-
+# sibling file: the continuation prompt and the run-mode rule files are read from
+# SCRIPT_DIR, and review mode reads the one read-only argv definition.
+for _sibling in (
+    "continue-empty-completion.md",
+    "implementer-prompt-rules.md",
+    "implementer-yield-block.md",
+    "review-prompt-rules.md",
+    "pi-review-argv",
+):
+    shutil.copy2(repo / "scripts/controller" / _sibling, controller / _sibling)
 
 def account_helper_mutant(name: str, before: str, after: str) -> Path:
     source = repo / "scripts/controller/opendesign-accounts.py"
@@ -31,8 +55,11 @@ def account_helper_mutant(name: str, before: str, after: str) -> Path:
         raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
     variant = controller / name
     variant.mkdir(parents=True)
-    for filename in ("lib.sh", "codex-impl.sh", "pi-impl.sh", "resume-usage-limited.sh", "finisher-generic.md"):
+    for filename in ("lib.sh", "codex-impl.sh", "pi-impl.sh", "resume-usage-limited.sh", "finisher-generic.md",
+                     "continue-empty-completion.md", "implementer-prompt-rules.md",
+                     "implementer-yield-block.md"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
+    copy_config(variant)
     target = variant / "opendesign-accounts.py"
     target.write_text(original.replace(before, after, 1), encoding="utf-8")
     target.chmod(0o755)
@@ -49,6 +76,103 @@ def mutant(source: str, name: str, before: str, after: str, destination: Path = 
     target.chmod(0o755)
     return target
 
+
+mutant("scripts/controller/compact-resume.sh", "compact-resume-no-changed-receipt",
+       '  [[ -n $receipt && $receipt != "$receipt_before" ]] || return 1',
+       '  [[ -n $receipt ]] || return 1')
+mutant("scripts/controller/compact-resume.sh", "compact-resume-no-session-id-check",
+       '    [[ $session_id == "$expected_session_id" ]] || return 1',
+       '    [[ -n $session_id ]] || return 1')
+mutant("scripts/controller/hooks/ctx-hooks.py", "compact-receipt-any-source",
+       '        if source == "compact":\n            write_compact_receipt(args, hook, log_path)',
+       '        if True:\n            write_compact_receipt(args, hook, log_path)')
+
+
+def pi_ctl_mutant(name: str, before: str, after: str) -> Path:
+    source = repo / "scripts/controller/pi-ctl/core.mjs"
+    original = source.read_text(encoding="utf-8")
+    count = original.count(before)
+    if count != 1:
+        raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
+    variant = controller / f"pi-ctl-{name}"
+    variant.mkdir(parents=True)
+    target = variant / "core.mjs"
+    target.write_text(original.replace(before, after, 1), encoding="utf-8")
+    target.chmod(0o644)
+    return target
+
+
+def pi_ctl_bridge_mutant(name: str, before: str, after: str) -> Path:
+    # bridge.mjs imports ./core.mjs, so a bridge mutant needs the unmutated core
+    # beside it; the test entry selects the bridge module explicitly.
+    source = repo / "scripts/controller/pi-ctl/bridge.mjs"
+    original = source.read_text(encoding="utf-8")
+    count = original.count(before)
+    if count != 1:
+        raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
+    variant = controller / f"pi-ctl-{name}"
+    variant.mkdir(parents=True)
+    shutil.copy2(repo / "scripts/controller/pi-ctl/core.mjs", variant / "core.mjs")
+    (variant / "core.mjs").chmod(0o644)
+    target = variant / "bridge.mjs"
+    target.write_text(original.replace(before, after, 1), encoding="utf-8")
+    target.chmod(0o644)
+    return target
+
+
+def mutation_runner_mutant(name: str, before: str, after: str) -> Path:
+    return mutant("scripts/controller/tests/mutation-runner.sh", name, before, after)
+
+
+mutation_runner_mutant(
+    "mutation-runner-missing-result.sh",
+    "    printf 'WORKER ERROR: could not write result for %s\\n' \"$label\" >&2\n    return 70",
+    "    printf 'WORKER ERROR: could not write result for %s\\n' \"$label\" >&2\n    return 0",
+)
+mutation_runner_mutant(
+    "mutation-runner-spawn-failure.sh",
+    "  if ! mutation_runner_command_available \"$@\"; then\n    status=127\n    outcome=SPAWN_ERROR",
+    "  if false; then\n    status=127\n    outcome=SPAWN_ERROR",
+)
+mutation_runner_mutant(
+    "mutation-runner-duplicate-label.sh",
+    "  if [[ -e $MUTATION_RUNNER_REGISTERED/$label ]]; then\n"
+    "    mutation_runner_fail \"$label\" 'duplicate check label would share a log and result path'",
+    "  if false; then\n"
+    "    mutation_runner_fail \"$label\" 'duplicate check label would share a log and result path'",
+)
+mutation_runner_mutant(
+    "mutation-runner-invalid-width.sh",
+    "    [[ $value != 0 ]] || return 1",
+    "    : # mutant lets zero reach the effective-width guard",
+)
+mutation_runner_mutant(
+    "mutation-runner-survivor-stop.sh",
+    "mutation_runner_should_stop() {\n"
+    "  mutation_runner_observe_survivor\n"
+    "  (( MUTATION_RUNNER_SURVIVOR_OBSERVED != 0 ))\n"
+    "}",
+    "mutation_runner_should_stop() {\n"
+    "  return 1\n"
+    "}",
+)
+mutation_runner_mutant(
+    "mutation-runner-override-error-killed.sh",
+    "    elif mutation_runner_override_unreadable \"$log\" \"$@\"; then",
+    "    elif false; then",
+)
+mutation_runner_mutant(
+    "mutation-runner-late-wait.sh",
+    "      if (( ${#MUTATION_RUNNER_PIDS[@]} > 0 )); then\n"
+    "        if ! mutation_runner_reap_one; then break; fi\n"
+    "        continue\n"
+    "      fi",
+    "      if (( ${#MUTATION_RUNNER_PIDS[@]} > 0 )); then\n"
+    "        break # mutant skips the final worker wait\n"
+    "      fi",
+)
+
+
 def pi_review_mutant(name: str, before: str, after: str) -> Path:
     """A pi-review.sh mutant keeps its siblings: the launcher runs
     "$SCRIPT_DIR/pi-impl.sh", so a copy without them would fail for every check
@@ -59,8 +183,11 @@ def pi_review_mutant(name: str, before: str, after: str) -> Path:
         raise SystemExit(f"{source}: expected one mutation target, found {original.count(before)}: {before!r}")
     variant = controller / name
     variant.mkdir(parents=True)
-    for filename in ("lib.sh", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py", "continue-empty-completion.md"):
+    for filename in ("lib.sh", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
+                     "continue-empty-completion.md", "review-prompt-rules.md",
+                     "implementer-prompt-rules.md", "implementer-yield-block.md", "pi-review-argv"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
+    copy_config(variant)
     # pi-impl.sh refuses to launch without its signal-guard shims beside it.
     shutil.copytree(repo / "scripts/controller/pi-shims", variant / "pi-shims")
     target = variant / "pi-review.sh"
@@ -87,9 +214,29 @@ pi_review_mutant("pi-review-untracked-content-only",
 pi_review_mutant("pi-review-diff-only",
        '  [[ $TREE_DIFF == "$before_diff" ]] || changed="${changed:+$changed, }diff"',
        '  :')
-pi_review_mutant("pi-review-tools-wide",
-       "printf '%s|n' --tools read,grep,find,ls --exclude-tools".replace("|", chr(92)),
-       "printf '%s|n' --tools read,grep,find,ls,bash --exclude-tools".replace("|", chr(92)))
+# One definition of the review's read-only set, in its own file: the mutant
+# widens it, and a review launched through pi-impl.sh's review mode must then
+# carry a shell -- so the check that asserts the tool list kills it.
+def pi_review_argv_mutant(name: str, before: str, after: str) -> Path:
+    variant = controller / name
+    variant.mkdir(parents=True)
+    for filename in ("lib.sh", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
+                     "continue-empty-completion.md", "pi-review.sh",
+                     "review-prompt-rules.md", "implementer-prompt-rules.md",
+                     "implementer-yield-block.md"):
+        shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
+    copy_config(variant)
+    shutil.copytree(repo / "scripts/controller/pi-shims", variant / "pi-shims")
+    original = (repo / "scripts/controller/pi-review-argv").read_text(encoding="utf-8")
+    if original.count(before) != 1:
+        raise SystemExit(f"pi-review-argv: expected one mutation target, found {original.count(before)}: {before!r}")
+    (variant / "pi-review-argv").write_text(original.replace(before, after, 1), encoding="utf-8")
+    return variant / "pi-review.sh"
+
+
+pi_review_argv_mutant("pi-review-tools-wide",
+                     "read,grep,find,ls",
+                     "read,grep,find,ls,bash")
 pi_review_mutant("pi-review-status-no-uall",
        '  status=$(git -C "$wt" --no-optional-locks status --porcelain=v1 -uall 2>/dev/null) || return 1',
        '  status=$(git -C "$wt" --no-optional-locks status --porcelain=v1 2>/dev/null) || return 1')
@@ -287,7 +434,7 @@ mutant("scripts/controller/job-check.sh", "job-check-owner-boot.sh",
        '    if [[ -n $owner_boot && -n $current_boot && $owner_boot != "$current_boot" ]]; then',
        '    if false; then')
 mutant("scripts/controller/job-check.sh", "job-check-owner-liveness.sh",
-       '    elif ! kill -0 "$owner_pid" 2>/dev/null; then',
+       '    elif [[ ! -e /proc/$owner_pid ]] && ! kill -0 "$owner_pid" 2>/dev/null; then',
        '    elif false; then')
 mutant("scripts/controller/job-check.sh", "job-check-run-traversal.sh",
        '[[ $run =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $run != *..* ]] || { echo "invalid run name" >&2; exit 2; }',
@@ -333,6 +480,9 @@ def codex_wrapper_with_lib_mutant(name: str, before: str, after: str) -> Path:
         if source.is_file():
             shutil.copy2(source, variant / sibling)
     shutil.copy2(repo / "scripts/controller/continue-empty-completion.md", variant / "continue-empty-completion.md")
+    shutil.copy2(repo / "scripts/controller/implementer-prompt-rules.md", variant / "implementer-prompt-rules.md")
+    shutil.copy2(repo / "scripts/controller/implementer-yield-block.md", variant / "implementer-yield-block.md")
+    copy_config(variant)
     mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
     return variant / "codex-impl.sh"
 
@@ -400,15 +550,15 @@ mutant("scripts/controller/codex-impl.sh", "codex-pinned-route-effort.sh",
        '    route_record=$route\n'
        '    od_start_kind=pinned\n'
        '    default_model=deepseek-v4.1-flash-eco\n'
-       '    default_effort=max',
+       '    default_effort=high',
        '  deepseek-volker|deepseek-github2)\n'
        '    od_account=${route#deepseek-}\n'
        '    route_record=$route\n'
        '    od_start_kind=pinned\n'
        '    default_model=deepseek-v4.1-flash-eco\n'
-       '    default_effort=high')
-mutant("scripts/controller/opencode-impl.sh", "opencode-default-provider.sh",
-       'provider=${OPENCODE_PROVIDER:-opendesign_github2}', 'provider=${OPENCODE_PROVIDER:-opendesign}')
+       '    default_effort=max')
+mutant("scripts/controller/.env.controller", "opencode-default-provider.sh",
+       'OPENCODE_PROVIDER=opendesign_github2', 'OPENCODE_PROVIDER=opendesign')
 mutant("scripts/controller/README.md", "README-home-override-route.md",
        '`CODEX_HOME_OVERRIDE` wins on Luna and an explicit `CODEX_ROUTE=sol`',
        '`CODEX_HOME_OVERRIDE` is honoured on every route.')
@@ -429,7 +579,7 @@ mutant("scripts/controller/codex-impl.sh", "codex-autoresume-attempt-stream.sh",
 mutant("scripts/controller/codex-impl.sh", "codex-autoresume-limit-validation.sh",
        'raise SystemExit(0 if value <= 2147483647 else 1)', 'raise SystemExit(0)')
 mutant("scripts/controller/codex-impl.sh", "codex-stale-run-markers.sh",
-       '  if (( ${#existing[@]} > 0 )); then\n    if [[ ${CONTROLLER_RUN_FORCE:-0} != 1 ]]; then',
+       '  if (( ${#existing[@]} > 0 )); then\n    if [[ ${CONTROLLER_RUN_FORCE:?CONTROLLER_RUN_FORCE is not set: it comes from scripts/controller/.env.controller (0 refuses a name with evidence, 1 replaces one)} != 1 ]]; then',
        '  if (( ${#existing[@]} > 0 )); then\n    if false; then')
 mutant("scripts/controller/codex-impl.sh", "codex-stale-run-resume-mode.sh",
        'if [[ $mode == new ]]; then\n  existing=()',
@@ -449,9 +599,15 @@ mutant("scripts/controller/lib.sh", "usage-retry-time-only-lib.sh",
        'r"NEVER_MATCH_A_DATED_RETRY"')
 mutant("scripts/controller/lib.sh", "usage-retry-insufficient-balance.sh",
        'if current.get("code") == "insufficient_balance":', 'if False:')
+# An explicit caller value must survive the config load. The guard that enforces it
+# moved INTO the loader when config was centralised (`controller_apply_config_file`
+# refuses to replace a value the caller exported), so the mutant moves with it. The
+# old target -- a save/restore in `controller_init` -- became unreachable the moment
+# the loader took over, and mutating unreachable code is a SURVIVOR that proves
+# nothing: it was found surviving in the registered lane and the target was removed.
 mutant("scripts/controller/lib.sh", "controller-run-dir-override.sh",
-       '[[ -z $requested_runs_dir ]] || CONTROLLER_RUNS_DIR=$requested_runs_dir',
-       ': # ignore the explicit environment override')
+       '    if [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then',
+       '    if false && [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then')
 mutant("scripts/controller/resume-usage-limited.sh", "resume-usage-detection.sh",
        'if ! reset_time=$(usage_retry_text "$run_file" "$runs_dir/$run.err"); then continue; fi',
        'reset_time=unknown')
@@ -495,7 +651,7 @@ mutant("scripts/controller/gate-run.sh", "gate-run-refusal-example.sh",
        'gate-run: configure the gate lock paths before running')
 for _name, _before, _after in (
     ("slots-range", '[[ $slots =~ ^[12345678]$ ]] || {', '[[ $slots =~ ^[0-9]+$ ]] || {'),
-    ("slots-default", 'slots=${CONTROLLER_GATE_SLOTS:-2}', 'slots=${CONTROLLER_GATE_SLOTS:-3}'),
+    ("slots-default", 'slots=${CONTROLLER_GATE_SLOTS:-$(controller_gate_slots_default)}', 'slots=3'),
     ("one-slot-needs-gate2", 'if (( slots == 1 )); then\n  required_locks', 'if false; then\n  required_locks'),
     ("one-slot-message", 'gate-run: CONTROLLER_GATE_LOCK must be configured as an absolute path (CONTROLLER_GATE_SLOTS=1 uses one slot)',
      'gate-run: CONTROLLER_GATE_LOCK and CONTROLLER_GATE2_LOCK must be set (CONTROLLER_GATE_SLOTS=1 uses one slot)'),
@@ -520,7 +676,8 @@ for _name, _before, _after in (
      'labels_text+=" and ${slot_label[slot]}"'),
     ("exit-code", '    nice -n 10 run-gate "$@"\n    return $?\n  else\n    rc=$?\n  fi\n  [[ $rc == 75 ]]', '    nice -n 10 run-gate "$@"\n    return 0\n  else\n    rc=$?\n  fi\n  [[ $rc == 75 ]]'),
     # CTL-57: the memory-PSI admission after a slot is held
-    ("psi-threshold", 'BEGIN { exit !(m + 0 >= 3) }', 'BEGIN { exit !(m + 0 > 3) }'),
+    ("psi-threshold", 'BEGIN { exit !(m + 0 >= 10) }', 'BEGIN { exit !(m + 0 > 10) }'),
+    ("psi-window", 'sub("avg60=", "", $3); print $3', 'sub("avg10=", "", $2); print $2'),
     ("psi-unreadable-quiet", "    ''|*[!0-9.]*|.*|*.|*.*.*) return 2 ;;", "    ''|*[!0-9.]*|.*|*.|*.*.*) return 1 ;;"),
     ("psi-unreadable-waits", '(( state != 2 )) || memory_refuse_unreadable\n  (( state == 0 )) || return 0',
      '(( state != 2 )) || state=0\n  (( state == 0 )) || return 0'),
@@ -541,6 +698,7 @@ def gate_with_lib_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
     variant.mkdir(parents=True, exist_ok=True)
     shutil.copy2(repo / "scripts/controller/gate-run.sh", variant / "gate-run.sh")
+    copy_config(variant)
     mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
     return variant / "gate-run.sh"
 
@@ -652,7 +810,34 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-limits-order.py",
        '    urge = max(inform, positive("CTX_URGE_AT", URGE_AT))',
        '    urge = positive("CTX_URGE_AT", URGE_AT)')
 mutant("scripts/controller/resume-read.sh", "resume-read-no-budget.sh",
-       'TOTAL=${RESUME_READ_TOTAL:-24000}', 'TOTAL=0')
+       'TOTAL=${RESUME_READ_TOTAL:?RESUME_READ_TOTAL is not set: it comes from scripts/controller/.env.controller (bytes, 26500 in the shipped default)}', 'TOTAL=0')
+# CTL-105: a project role is DERIVED, so the derivation is what gets mutated -- both
+# halves of it. Dropping the STATE.md requirement would turn a typo into a silent
+# empty read (the fail-open this estate treats as a hazard), and dropping the
+# PI_CTL_NAME suffix would make a managed pane unable to name its own role.
+mutant("scripts/controller/resume-read.sh", "resume-read-project-role-unguarded.sh",
+       '  if [[ $suffix != "$name" && -d $state/$suffix && -r $state/$suffix/STATE.md ]]; then',
+       '  if [[ $suffix != "$name" ]]; then')
+mutant("scripts/controller/resume-read.sh", "resume-read-project-role-nopidns.sh",
+       'if [[ -n $name && $role == "$name" ]]; then',
+       'if false; then')
+# The newest RESUME block is the HIGHEST-numbered one, not the last line in the file:
+# a newest-first handover is legitimate and its #N claim is what names the newest block.
+mutant("scripts/controller/resume-read.sh", "resume-read-block-last-line.sh",
+       'if (n+0 >= best) { best=n+0; line=$1 }', 'if (1) { line=$1 }')
+# CTL-106: an EXPLICITLY EMPTY caller PI_EXTRA_ARGS must survive controller.local.env.
+# The loader preserves a NON-EMPTY caller value itself, so this line is the whole
+# guarantee for the empty case -- and for a review launch a leak is a widening.
+mutant("scripts/controller/pi-impl.sh", "pi-extra-args-not-restored.sh",
+       'if (( caller_pi_extra_args_set == 1 )); then PI_EXTRA_ARGS=$caller_pi_extra_args; fi',
+       ':')
+# The PI_CTL_PIDNS typo refusal is fail-closed on purpose: `on` keeps the bwrap
+# namespace, `off` drops it, and ANY other value refuses the launch. Accepting a
+# typo would silently move the sandbox boundary in whichever direction the typo
+# happened to resemble, which is the fail-open shape this estate treats as a hazard.
+mutant("scripts/controller/pi-ctl-pane.sh", "pi-ctl-pidns-typo-accepted.sh",
+       "  *) printf 'ERROR: PI_CTL_PIDNS=%s; use on or off\\n' \"${PI_CTL_PIDNS:-}\" >&2; exit 2 ;;",
+       "  *) : ;;")
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-agent-soft.py",
        '        if fill < soft:\n            return marker', '        if True:\n            return marker')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-role-env.py",
@@ -713,15 +898,15 @@ mutant("scripts/controller/pi-impl.sh", "pi-prompt-absolute.sh",
 mutant("scripts/controller/pi-impl.sh", "pi-worktree-exists.sh",
        'worktree=$(realpath -e -- "$1") || usage', 'worktree=$1')
 mutant("scripts/controller/pi-impl.sh", "pi-session-id-guard.sh",
-       '[[ -n $session_id && $session_id =~ ^[A-Za-z0-9._-]+$ && $session_id != *..* ]] || usage',
-       '[[ -n $session_id ]] || usage')
+       '  [[ $1 =~ ^[A-Za-z0-9._-]+$ && $1 != *..* && $1 != . && $1 != *.jsonl ]]',
+       '  return 0')
 mutant("scripts/controller/pi-impl.sh", "pi-mode-guard.sh",
        'elif [[ $mode != new || $# -gt 4 ]]; then', 'elif [[ $mode != new ]]; then')
 mutant("scripts/controller/pi-impl.sh", "pi-run-name-guard.sh",
        '[[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $name != *..* ]] || {',
        '[[ -n $name ]] || {')
 mutant("scripts/controller/pi-impl.sh", "pi-run-collision-guard.sh",
-       '    if [[ ${CONTROLLER_RUN_FORCE:-0} != 1 ]]; then',
+       '    if [[ ${CONTROLLER_RUN_FORCE:?CONTROLLER_RUN_FORCE is not configured (see .env.controller)} != 1 ]]; then',
        '    if false; then')
 # CTL-14: the run-name ownership guard. Three ways it can be lost: no claim at
 # all (two wrappers interleave), a claim taken but never released (a killed
@@ -729,8 +914,29 @@ mutant("scripts/controller/pi-impl.sh", "pi-run-collision-guard.sh",
 # owner's records get overwritten under it).
 mutant("scripts/controller/pi-impl.sh", "pi-run-name-claim.sh",
        'controller_run_claim "$name" || exit 2', ': # name ownership not claimed')
-mutant("scripts/controller/pi-impl.sh", "pi-default-thinking.sh",
-       'thinking=${PI_THINKING:-max}', 'thinking=${PI_THINKING:-high}')
+# The thinking default moved OUT of the wrapper into the centralised config set
+# (`.env.controller`), so the mutant moves with it. Mutating the old inline literal
+# would no longer find a target at all -- which is the change working, not a
+# mutation gap. The guarantee is unchanged: flip the configured default and the
+# focused `default-thinking` case must fail, so the wrapper is still proven to
+# launch at the level the configuration names.
+def pi_wrapper_with_config_mutant(name: str, before: str, after: str) -> Path:
+    variant = controller / name
+    variant.mkdir(parents=True, exist_ok=True)
+    for sibling in ("pi-impl.sh", "lib.sh", "continue-empty-completion.md",
+                    "opendesign-accounts.py", "pi-live.py",
+                    "implementer-prompt-rules.md", "implementer-yield-block.md",
+                    "review-prompt-rules.md", "pi-review-argv", "context-policy.json"):
+        shutil.copy2(repo / "scripts/controller" / sibling, variant / sibling)
+    mutant("scripts/controller/.env.controller", ".env.controller", before, after, variant)
+    return variant / "pi-impl.sh"
+
+
+pi_wrapper_with_config_mutant(
+    "pi-default-thinking",
+    "PI_THINKING=high",
+    "PI_THINKING=max",
+)
 # The lock lives in lib.sh, and pi-impl.sh sources lib.sh from its own
 # directory, so a lib mutant judged against test-pi-impl.sh needs its own wrapper
 # copy beside the mutated library (otherwise the wrapper would load the real
@@ -747,8 +953,11 @@ mutant("scripts/controller/pi-impl.sh", "pi-default-thinking.sh",
 def pi_wrapper_with_lib_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
     variant.mkdir(parents=True, exist_ok=True)
-    for sibling in ("pi-impl.sh", "continue-empty-completion.md", "opendesign-accounts.py", "pi-live.py"):
+    for sibling in ("pi-impl.sh", "continue-empty-completion.md", "opendesign-accounts.py", "pi-live.py",
+                    "implementer-prompt-rules.md", "implementer-yield-block.md", "review-prompt-rules.md",
+                    "pi-review-argv"):
         shutil.copy2(repo / "scripts/controller" / sibling, variant / sibling)
+    copy_config(variant)
     mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
     return variant / "pi-impl.sh"
 
@@ -766,6 +975,12 @@ pi_wrapper_with_lib_mutant(
 # The owner record is written after the caller's own preflight, so a REFUSED
 # invocation cannot overwrite the identity of the owner it refused on.
 mutant("scripts/controller/pi-impl.sh", "pi-run-name-refusal-overwrites.sh",
+       'controller_run_claim "$name" || exit 2',
+       'controller_run_claim "$name" || exit 2\ncontroller_run_record_owner')
+# Keep the same owner-ordering defect under a distinct mutant name for the
+# accepted-record oracle: the runner gives every check its own label, log and
+# result path, so two focused checks of one weak source edge need two names.
+mutant("scripts/controller/pi-impl.sh", "pi-run-name-refusal-overwrites-records.sh",
        'controller_run_claim "$name" || exit 2',
        'controller_run_claim "$name" || exit 2\ncontroller_run_record_owner')
 # CTL-23: the owner record belongs to a launch that is REAL. One mutant per
@@ -793,14 +1008,301 @@ mutant("scripts/controller/pi-impl.sh", "pi-record-owner-new-only.sh",
 # A forced launch retires the previous records only once it is real: restoring
 # the early retirement moves them aside on a refusal that follows.
 mutant("scripts/controller/pi-impl.sh", "pi-force-retire-early.sh",
-       'controller_run_claim "$name" || exit 2\nretire_existing=0',
-       'controller_run_claim "$name" || exit 2\n'
+       'recheck_claimed_resume_mode || exit 2\nretire_existing=0',
+       'recheck_claimed_resume_mode || exit 2\n'
        '[[ $mode != new || ${CONTROLLER_RUN_FORCE:-0} != 1 ]] || controller_run_retire_records "$name" >/dev/null\n'
        'retire_existing=0')
 mutant("scripts/controller/pi-impl.sh", "pi-force-retire-before-credentials.sh",
        'if [[ ! -r $HOME/.env.ai ]]; then',
        'if [[ $retire_existing == 1 ]]; then controller_run_retire_records "$name" >/dev/null; fi\n'
        'if [[ ! -r $HOME/.env.ai ]]; then')
+# P-plat-26c: the run mode (review/implementer), its sticky record and the rule
+# paragraph. Each mutant turns one refusal or one record into its nearest
+# neighbour; the mode checks in test-pi-impl.sh are the only ones that can see
+# them, so each is judged by the focused name that covers the guard it weakened.
+mutant("scripts/controller/pi-impl.sh", "pi-mode-value-guard.sh",
+       "      echo \"PI_RUN_MODE must be 'implementer' or 'review' (got '$requested_mode')\" >&2\n      exit 2\n",
+       "      : # unknown mode accepted\n")
+mutant("scripts/controller/pi-impl.sh", "pi-mode-jsonl-session-id-allowed.sh",
+       " && $1 != *.jsonl ]]", " ]]")
+mutant("scripts/controller/pi-impl.sh", "pi-mode-unknown-session-allowed.sh",
+       "(( session_id_found == 1 )) || {", "true || {")
+mutant("scripts/controller/pi-impl.sh", "pi-mode-stream-session-mismatch-allowed.sh",
+       'if [[ $mode == resume && -n $stream_session && $stream_session != "$session_id" ]]; then',
+       "if false; then")
+mutant("scripts/controller/pi-impl.sh", "pi-mode-claimed-name-reread-dropped.sh",
+       'recheck_claimed_resume_mode || exit 2', ': # claim-time mode is not re-read')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-argv-append-dropped.sh",
+       '  base_pi_args+=("${review_argv[@]}")',
+       '  : # review argv left out of the launch')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-argv-missing-guard.sh",
+       '  if [[ ! -r $review_argv_file ]]; then\n'
+       '    echo "the review argv file is missing or unreadable: $review_argv_file" >&2\n'
+       "    echo '  the read-only tool set is defined once there; a review cannot launch without it' >&2\n"
+       '    exit 2\n'
+       '  fi\n'
+       '  review_argv=()\n'
+       '  mapfile -t review_argv < "$review_argv_file" || exit 2',
+       '  if [[ -r $review_argv_file ]]; then\n'
+       '    review_argv=()\n'
+       '    mapfile -t review_argv < "$review_argv_file" || exit 2\n'
+       '  else\n'
+       "    review_argv=(--tools 'read,grep,find,ls' --exclude-tools 'mcp__*' --no-extensions --no-mcp)\n"
+       '  fi')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-argv-empty-guard.sh",
+       '  (( ${#review_argv[@]} > 0 )) || { echo "the review argv file is empty: $review_argv_file" >&2; exit 2; }',
+       '  : # empty review argv accepted')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-record-not-written.sh",
+       'printf \'%s\\n\' "$run_mode" > "$out/$name.mode"',
+       ': # mode record not written')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-record-written-before-refusal.sh",
+       'controller_run_claim "$name" || exit 2',
+       'controller_run_claim "$name" || exit 2\n'
+       'printf \'%s\\n\' "$run_mode" > "$out/$name.mode"')
+# A resume of a review must refuse a CALLER that asks for implementer mode, and
+# must otherwise take the record: dropping the refusal widens a review, dropping
+# the record reading loses the stickiness.
+mutant("scripts/controller/pi-impl.sh", "pi-mode-sticky-refusal-dropped.sh",
+       '      if [[ $record_mode == review && $request_origin == caller && $requested_mode == implementer ]]; then',
+       '      if false; then')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-record-ignored.sh",
+       '      run_mode=$record_mode\n      mode_source=record',
+       '      run_mode=$requested_mode\n      mode_source=record')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-narrow-dropped.sh",
+       '      if [[ $record_mode == implementer && $request_origin == caller && $requested_mode == review ]]; then',
+       '      if false; then')
+# A record that says neither word is not a fact to guess from.
+mutant("scripts/controller/pi-impl.sh", "pi-mode-invalid-record-guessed.sh",
+       'mode_record_state=invalid; fi',
+       'mode_record_state=absent; fi')
+# Review EVIDENCE beside a name with no mode record: the session is known to be
+# a review, so the missing record must not license the implementer tool set.
+mutant("scripts/controller/pi-impl.sh", "pi-mode-evidence-dropped.sh",
+       '    review_material_present=1',
+       '    review_material_present=0')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-thread-evidence-dropped.sh",
+       '    if (( thread_has_review_material == 1 )); then',
+       '      if false; then')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-stream-review-ignored.sh",
+       '    if read_mode_record_if_present "$stream_mode_path"; then\n'
+       '      if [[ $mode_record_value == review ]]; then',
+       '    if read_mode_record_if_present "$stream_mode_path"; then\n'
+       '      if false; then')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-review-material-unreadable-allowed.sh",
+       '  if [[ -L $directory || ( -e $directory && ( ! -d $directory || ! -r $directory || ! -x $directory ) ) ]]; then',
+       '  if false; then')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-retired-session-not-preserved.sh",
+       '  if ! persist_retired_run_session_mode "$name"; then',
+       '  if false; then')
+# A session sticks across caller-selected run names. These mutants each remove
+# one source or consequence of that rule; their focused arms also verify that an
+# implementer session is not broadened into a review by an unrelated match.
+mutant("scripts/controller/pi-impl.sh", "pi-mode-session-thread-ignored.sh",
+       '      if [[ $mode_record_value == review ]]; then\n'
+       '        session_review_found=1\n'
+       '        session_review_source=thread-record',
+       '      if false; then\n'
+       '        session_review_found=1\n'
+       '        session_review_source=thread-record')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-session-record-ignored.sh",
+       '  if [[ $session_mode_state == valid && $session_mode_record_value == review ]]; then',
+       '  if false; then')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-session-thread-invalid-record-guessed.sh",
+       '    else\n'
+       '      record_rc=$?\n'
+       '      (( record_rc == 1 )) || exit 2\n'
+       '    fi\n'
+       '    if (( thread_has_review_material == 1 )); then',
+       '    else\n'
+       '      record_rc=$?\n'
+       '      : # invalid matching-name mode record ignored\n'
+       '    fi\n'
+       '    if (( thread_has_review_material == 1 )); then')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-session-write-dropped.sh",
+       '  if ! printf \'%s\\n\' "$write_mode" > "$path"; then',
+       '  if false; then')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-session-monotonic-dropped.sh",
+       '  if [[ $stored_mode == review || $requested_mode == review ]]; then write_mode=review; fi',
+       '  if [[ $requested_mode == review ]]; then write_mode=review; fi')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-session-implementer-as-review.sh",
+       '  if [[ $session_mode_state == valid && $session_mode_record_value == review ]]; then',
+       '  if [[ $session_mode_state == valid ]]; then')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-session-implementer-refusal-dropped.sh",
+       '    if [[ $request_origin == caller && $requested_mode == implementer ]]; then\n'
+       '      if [[ $session_review_source == review-material ]]; then',
+       '    if false; then\n'
+       '      if [[ $session_review_source == review-material ]]; then')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-session-invalid-record-guessed.sh",
+       '  [[ $session_mode_state != invalid ]] || {',
+       '  true || {')
+# In review mode the seam adds nothing at all -- the general refusal is the one
+# that holds for a spelling this wrapper never classified.
+mutant("scripts/controller/pi-impl.sh", "pi-mode-extra-args-allowed.sh",
+       'if [[ $run_mode == review ]] && (( ${#extra_pi_args[@]} > 0 )); then',
+       'if false; then')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-extra-args-list-dropped.sh",
+       '    if [[ $run_mode == review ]]; then\n      # Review mode owns what the reviewer may DO',
+       '    if false; then\n      # Review mode owns what the reviewer may DO')
+# The rule paragraph is part of the contract: a launch that cannot read it is
+# refused, and the paragraph is what pi actually receives.
+mutant("scripts/controller/pi-impl.sh", "pi-mode-rules-file-refusal-dropped.sh",
+       'if [[ ! -r $rules_file ]]; then\n'
+       '  echo "pi $run_mode prompt rule file is missing or unreadable: $rules_file" >&2\n'
+       "  echo '  every launch appends its fixed rule paragraph; a prompt without it is not the contract this wrapper promises' >&2\n"
+       '  exit 2\n'
+       'fi',
+       'if false; then\n'
+       '  echo "pi $run_mode prompt rule file is missing or unreadable: $rules_file" >&2\n'
+       "  echo '  every launch appends its fixed rule paragraph; a prompt without it is not the contract this wrapper promises' >&2\n"
+       '  exit 2\n'
+       'fi')
+mutant("scripts/controller/pi-impl.sh", "pi-mode-prompt-dropped.sh",
+       "printf -v prompt_text '%s\\n%s' \"$prompt_text\" \"$rules_text\"",
+       ': # the rule paragraph is not appended')
+# P-plat-CTX item 1: the E-021 voluntary yield block is appended to every
+# implementer prompt (both prompts of a launch), refused when unreadable or when
+# its thresholds are unusable, never carried by a review, and not duplicated
+# when the caller already rendered this run's block.
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-append-dropped.sh",
+       "if (( yield_block_enabled == 1 )); then",
+       'if false; then')
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-review-mode.sh",
+       'if [[ $run_mode == implementer ]]; then\n  yield_block_enabled=1',
+       'if true; then\n  yield_block_enabled=1')
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-continuation-dropped.sh",
+       "  printf -v continue_prompt '%s\\n%s' \"$continue_prompt\" \"$yield_block_text\"",
+       ': # the continuation prompt does not carry the yield block')
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-file-refusal-dropped.sh",
+       '  if [[ ! -r $yield_block_file ]]; then\n'
+       '    echo "pi implementer yield block is missing or unreadable: $yield_block_file" >&2\n'
+       "    echo '  every implementer prompt carries the voluntary yield rule; a prompt without it is not the contract this wrapper promises' >&2\n"
+       '    exit 2\n'
+       '  fi',
+       '  : # the yield block file is assumed present')
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-threshold-guard-dropped.sh",
+       "    if [[ ! $e021_threshold =~ ^[0-9]{1,9}$ ]] || (( 10#$e021_threshold <= 0 )); then",
+       '    if false; then')
+# M4: the two thresholds the prompt renders come from context-policy.json when
+# E021_SOFT/E021_HARD are unset, so a launch must not fall back to a literal.
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-policy-ignored.sh",
+       '      if ! e021_value=$(policy_threshold "$e021_key"); then',
+       '      if ! e021_value=120000; then')
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-soft-hard-order-dropped.sh",
+       '  if (( 10#$e021_soft > 10#$e021_hard )); then',
+       '  if false; then')
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-own-run-dedupe-dropped.sh",
+       '  [[ $prompt_text == *"Your run name is $name, your priming-brief path is $out/$name.prime.md"* ]]; then',
+       '  false; then')
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-own-run-dedupe-wrong-run.sh",
+       '  [[ $prompt_text == *"Your run name is $name, your priming-brief path is $out/$name.prime.md"* ]]; then',
+       '  [[ $prompt_text == *"Your run name is"* ]]; then')
+# A resume narrowed to REVIEW after the claim must not carry the block: the
+# cached pre-claim decision is re-checked against the current run_mode.
+mutant("scripts/controller/pi-impl.sh", "pi-yield-block-post-claim-mode-dropped.sh",
+       'if (( yield_block_enabled == 1 )) && [[ $run_mode != implementer ]]; then',
+       'if false; then')
+# A host's controller.local.env may default a launch, never flip a caller's mode.
+mutant("scripts/controller/pi-impl.sh", "pi-mode-local-env-flip.sh",
+       'if (( caller_pi_run_mode_set == 1 )); then PI_RUN_MODE=$caller_pi_run_mode; fi',
+       ': # the local environment file decides the mode')
+# P-plat-26d: every implementer shell has the fixed pi extension, a successful
+# preflight before the name is claimed, and no caller extension-control seam.
+mutant("scripts/controller/pi-impl.sh", "pi-pidns-args-dropped.sh",
+       '  if [[ $pidns_mode == on ]]; then\n    base_pi_args+=(-e "$pidns_extension")\n  fi',
+       '  : # the implementer shell extension is omitted')
+mutant("scripts/controller/pi-impl.sh", "pi-pidns-project-extensions-enabled.sh",
+       '  base_pi_args+=(--no-extensions)',
+       '  : # extension discovery stays enabled')
+mutant("scripts/controller/pi-impl.sh", "pi-pidns-off-still-wraps.sh",
+       '  if [[ $pidns_mode == on ]]; then\n    base_pi_args+=(-e "$pidns_extension")\n  fi',
+       '  base_pi_args+=(-e "$pidns_extension")')
+mutant("scripts/controller/pi-impl.sh", "pi-pidns-typo-accepted.sh",
+       "  *) printf 'ERROR: PI_CTL_PIDNS=%s; use on or off\\n' \"$pidns_mode\" >&2; exit 2 ;;",
+       "  *) : ;;")
+mutant("scripts/controller/pi-impl.sh", "pi-pidns-preflight-dropped.sh",
+       '  if pidns_probe_output=$(/usr/bin/env -u SHELLOPTS -u BASHOPTS "$pidns_wrapper" -c true 2>&1); then',
+       '  if true; then')
+mutant("scripts/controller/pi-impl.sh", "pi-pidns-extension-check-dropped.sh",
+       '  if [[ ! -r $pidns_extension ]]; then\n'
+       '    echo "pi PID namespace extension is missing or unreadable: $pidns_extension" >&2\n'
+       '    exit 2\n'
+       '  fi\n',
+       '  : # the extension file is assumed present\n')
+mutant("scripts/controller/pi-impl.sh", "pi-pidns-extension-args-allowed.sh",
+       '    --extension | --extension=* | -e | --no-extensions | -ne) return 0 ;;',
+       '    --extension | --extension=* | -e | --no-extensions | -ne) return 1 ;;')
+mutant("scripts/controller/pi-impl.sh", "pi-session-scan-python-not-isolated.sh",
+       '  python3 -I - "$1" <<\'PY\'',
+       '  python3 - "$1" <<\'PY\'')
+mutant("scripts/controller/pi-impl.sh", "pi-run-inspection-python-not-isolated.sh",
+       '  python3 -I - "$out/$name.jsonl" "$out/$name.last.txt" <<\'PY\'',
+       '  python3 - "$out/$name.jsonl" "$out/$name.last.txt" <<\'PY\'')
+
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-no-user-namespace",
+       '  --unshare-user\n  --unshare-pid',
+       '  --unshare-pid')
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-no-pid-namespace",
+       '  --unshare-pid\n  --die-with-parent',
+       '  --die-with-parent')
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-no-die-with-parent",
+       '  --die-with-parent\n  --dev-bind / /',
+       '  --dev-bind / /')
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-no-root-bind",
+       '  --dev-bind / /\n  --perms 0700',
+       '  --perms 0700')
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-tmux-perms-not-private",
+       '  --perms 0700 --tmpfs "$tmux_socket_dir"',
+       '  --tmpfs "$tmux_socket_dir"')
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-no-tmux-tmpfs",
+       '  --perms 0700 --tmpfs "$tmux_socket_dir"\n',
+       '')
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-no-docker-api-tmpfs",
+       '  --perms 0700 --tmpfs /run/docker-api\n',
+       '')
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-keeps-docker-host",
+       'unset TMUX TMUX_PANE DOCKER_HOST',
+       'unset TMUX TMUX_PANE')
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-keeps-tmux",
+       'unset TMUX TMUX_PANE DOCKER_HOST',
+       'unset TMUX_PANE DOCKER_HOST')
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-keeps-tmux-pane",
+       'unset TMUX TMUX_PANE DOCKER_HOST',
+       'unset TMUX DOCKER_HOST')
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-keeps-route-keys",
+       '    OPENDESIGN_API_KEY*) unset -v "$variable" ;;',
+       '    OPENDESIGN_API_KEY*) : ;;')
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-strips-one-key-name",
+       '    OPENDESIGN_API_KEY*) unset -v "$variable" ;;',
+       '    OPENDESIGN_API_KEY_VOLKER) unset -v "$variable" ;;')
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-docker-socket-uncovered",
+       '  bwrap_args+=(--bind /dev/null "$docker_socket")',
+       '  : # Docker socket remains visible')
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-fail-open",
+       'if [[ $(<"$status_file") != *\'"child-pid"\'* ]]; then',
+       'if false; then')
+mutant("scripts/controller/pi-pidns-bash-worker.sh", "pi-pidns-command-status-zero",
+       'exit "$command_rc"',
+       'exit 0')
+mutant("scripts/controller/pi-pidns-bash", "pi-pidns-python-startup-unisolated",
+       '#!/usr/bin/python3 -IS',
+       '#!/usr/bin/python3')
+mutant("scripts/controller/pi-pidns-bash", "pi-pidns-signal-dispositions-dropped",
+       'signal.signal(signal.SIGPIPE, signal.SIG_DFL)\n'
+       'signal.signal(signal.SIGXFSZ, signal.SIG_DFL)',
+       '')
+# F4 (P-plat-PICTL-FIX): pi-ctl-send.sh writes one extension-shaped envelope.
+mutant("scripts/controller/pi-ctl-send.sh", "pi-ctl-send-symlink-ignored.sh",
+       '    [[ ! -L $current ]] || refuse "symlink in the state path: $current"',
+       '    : # symlinked state path accepted')
+mutant("scripts/controller/pi-ctl-send.sh", "pi-ctl-send-not-atomic.sh",
+       'mv -- "$message_temp" "$target" || refuse "cannot publish the message to $target"',
+       'cp -- "$message_temp" "$target" || refuse "cannot publish the message to $target"')
+mutant("scripts/controller/pi-ctl-send.sh", "pi-ctl-send-size-ignored.sh",
+       '((body_bytes <= max_send_bytes)) || refuse "message exceeds $max_send_bytes bytes"',
+       ': # oversized bodies accepted')
+mutant("scripts/controller/pi-ctl-send.sh", "pi-ctl-send-root-check-dropped.sh",
+       '    "$repository" | "$repository"/*) refuse "PI_CTL_ROOT must be outside the repository: $root" ;;',
+       '    "$repository" | "$repository"/*) : ;;')
 mutant("scripts/controller/codex-impl.sh", "codex-force-retire-early.sh",
        'controller_run_claim "$name" || exit 2\nretire_existing=0',
        'controller_run_claim "$name" || exit 2\n'
@@ -875,9 +1377,12 @@ mutant("scripts/controller/pi-impl.sh", "pi-github2-key-guard.sh",
 mutant("scripts/controller/pi-impl.sh", "pi-session-sidecar.sh",
        '  printf \'%s\\n\' "$thread_id" > "$out/$name.thread"',
        '  : # omit the pi session sidecar')
+# The print first-run branch is pinned by its EXEC line as well: the RPC
+# branch of `invoke_pi` carries the same redirection shape, so the bare
+# redirection is two mutation targets now, not one (P-plat-3B(a)).
 mutant("scripts/controller/pi-impl.sh", "pi-stdin-closed.sh",
-       '    < /dev/null > "$stream" 2> "$out/$name.err")',
-       '    > "$stream" 2> "$out/$name.err")')
+       'nice pi "${argv[@]}" -- "$prompt_text" \\\n      < /dev/null > "$stream" 2> "$out/$name.err")',
+       'nice pi "${argv[@]}" -- "$prompt_text" \\\n      > "$stream" 2> "$out/$name.err")')
 mutant("scripts/controller/pi-impl.sh", "pi-402-outcome.sh",
        'if [[ $stop_reason == error && $usage_limited == 1 ]]; then',
        'if false; then')
@@ -1147,12 +1652,10 @@ mutant("scripts/controller/job-status.sh", "job-status-no-live.sh",
        '    if False:')
 # The documented defaults (600 s quiet, 1800 s in one tool call) must hold when
 # no environment override is given.
-mutant("scripts/controller/job-status.sh", "job-status-default-stall.sh",
-       'stall_seconds=${JOB_STATUS_STALL_SECONDS:-600}',
-       'stall_seconds=${JOB_STATUS_STALL_SECONDS:-6000}')
-mutant("scripts/controller/job-status.sh", "job-status-default-hung.sh",
-       'hung_tool_seconds=${JOB_STATUS_HUNG_TOOL_SECONDS:-1800}',
-       'hung_tool_seconds=${JOB_STATUS_HUNG_TOOL_SECONDS:-18000}')
+mutant("scripts/controller/.env.controller", "job-status-default-stall.sh",
+       'JOB_STATUS_STALL_SECONDS=600', 'JOB_STATUS_STALL_SECONDS=6000')
+mutant("scripts/controller/.env.controller", "job-status-default-hung.sh",
+       'JOB_STATUS_HUNG_TOOL_SECONDS=1800', 'JOB_STATUS_HUNG_TOOL_SECONDS=18000')
 # Liveness is the OWNER RECORD's verdict, not `kill -0` on the payload's pid:
 # a recycled pid answers "alive" for a stranger.
 mutant("scripts/controller/job-status.sh", "job-status-owner-record-ignored.sh",
@@ -1371,10 +1874,10 @@ queue_with_lib_variant(
     'isinstance(x, str) and x.count("|") == 1 and "\\n" not in x and "\\r" not in x\n        and all(part.strip() for part in x.split("|", 1))',
     'isinstance(x, str) and "|" in x',
 )
-mutant("scripts/controller/gate-run.sh", "gate-run-profile-default.sh",
-       'export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-off}', 'export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-on}')
+mutant("scripts/controller/lib.sh", "gate-run-profile-default.sh",
+       "controller_run_gate_profile_default() {\n  printf 'off\\n'", "controller_run_gate_profile_default() {\n  printf 'on\\n'")
 mutant("scripts/controller/gate-run.sh", "gate-run-profile-override.sh",
-       'export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-off}', 'export RUN_GATE_PROFILE=off')
+       'export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-$(controller_run_gate_profile_default)}', 'export RUN_GATE_PROFILE=off')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-identity.sh",
        'api_check >/dev/null 2>&1 || die "provider identity', 'true || die "provider identity')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-allow-list.sh",
@@ -1429,7 +1932,7 @@ for _name, _before, _after in (
     ("old-env-dry-hold", " REMOTE_GATE_DRY_HOLD:CONTROLLER_REMOTE_DRY_HOLD; do", "; do"),
     ("weights-unreadable-silent", "except FileNotFoundError:\n    pass", "except OSError:\n    pass"),
     ("weights-missing-warns", "except FileNotFoundError:\n    pass", "except KeyError:\n    pass"),
-    ("repo-name-default", '"${CONTROLLER_REMOTE_REPO_NAME:-vbpub}"', '"${CONTROLLER_REMOTE_REPO_NAME:-}"'),
+    ("repo-name-default", '--repo "${CONTROLLER_REMOTE_REPO_NAME:?CONTROLLER_REMOTE_REPO_NAME is not set: it comes from scripts/controller/.env.controller (vbpub in the shipped default)}"', '--repo "not-vbpub"'),
     ("snapshot-fixed-name", 'rg_tmp=$(mktemp "$rg.XXXXXX") || die "cannot create a temporary runner snapshot beside $rg" 3', 'rg_tmp=$rg.new'),
     ("snapshot-leftover", '    rm -f -- "$rg_tmp"\n    die "cannot read scripts', '    die "cannot read scripts'),
 ):
@@ -1492,6 +1995,7 @@ def doctor_with_lib_mutant(name: str, before: str, after: str) -> Path:
     variant.mkdir(parents=True, exist_ok=True)
     shutil.copy2(repo / "scripts/controller/ctl-doctor.sh", variant / "ctl-doctor.sh")
     shutil.copy2(repo / "scripts/controller/ctl-hygiene.sh", variant / "ctl-hygiene.sh")
+    copy_config(variant)
     mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
     return variant / "ctl-doctor.sh"
 
@@ -1529,7 +2033,7 @@ for _name, _before, _after in (
     ("pinned-logs", "--exclude-dir=logs ", ""),
     ("pinned-scan", '[[ ${#scan_dirs[@]} -eq 0 ]] || scan_roots+=("${scan_dirs[@]}")', ":"),
     ("pinned-home", 'scan_roots=("$CONTROLLER_HOME")', "scan_roots=()"),
-    ("profile-default", "${RUN_GATE_PROFILE:-off} (gate-run.sh", "${RUN_GATE_PROFILE:-on} (gate-run.sh"),
+    ("profile-default", 'run_gate_profile=${RUN_GATE_PROFILE:-$(controller_run_gate_profile_default)}', 'run_gate_profile=off'),
     ("gate-lock-unset", "another directory'; fi\n  if [[ -z $path ]]; then", "another directory'; fi\n  if false; then"),
     ("gate-lock-absolute", "elif [[ $path != /* ]]; then", "elif false; then"),
     ("gate-lock-parent", "if [[ -d $parent && -w $parent ]]; then record OK", "if true; then record OK"),
@@ -1630,3 +2134,105 @@ for name, before, after in (
 # the profile resolver is the host-injection gate (tests/test_dev.py reads DEV_PROFILE_SCRIPT)
 mutant("scripts/controller/dev_profile.py", "dev-profile-image-regex", 'IMAGE = re.compile(r"^[a-z0-9][a-z0-9._/:@-]*$")', 'IMAGE = re.compile(r"(?s).*")')
 mutant("scripts/controller/dev_profile.py", "dev-profile-work-mount", 'if mount.startswith("{work}:") and dest != "/work":', 'if False:')
+
+# pi controller harness: behavioral mutants for delivery, lifecycle and state-path safety.
+pi_ctl_mutant(
+    "claim-before-inject",
+    "\t\t\t\t\tfs.renameSync(source, claimPath);\n\t\t\t\t\tclaimed++;\n\t\t\t\t\tif (await processClaim(claimPath, ctx)) delivered++;",
+    "\t\t\t\t\tclaimed++;\n\t\t\t\t\tif (await processClaim(source, ctx)) delivered++;",
+)
+pi_ctl_mutant("name-validation", '\t\trequireName(to, "to");', "\t\t// mutant: recipient name validation omitted")
+pi_ctl_mutant('agent-end-only', '\tpi.on("agent_end", (_event, ctx) => {', '\tpi.on("turn_end", (_event, ctx) => {')
+pi_ctl_mutant("wrapper-required", "\t\tverifyWrapper();", "\t\t// mutant: PID namespace wrapper is not required")
+pi_ctl_mutant(
+    "root-symlink-components",
+    "\tassertNoSymlinkPathComponents(fs, path, rootInput);",
+    "\t// mutant: configured root symlink components are not checked",
+)
+pi_ctl_mutant(
+    "inherited-flock-required",
+    "\tconst sessionLockFd = typeof injected.verifySessionLock === \"function\"\n"
+    "\t\t? injected.verifySessionLock(root, name)\n"
+    "\t\t: verifySessionLockDescriptor(fs, path, root, name, env);",
+    "\tconst sessionLockFd = typeof injected.verifySessionLock === \"function\"\n"
+    "\t\t? injected.verifySessionLock(root, name)\n"
+    "\t\t: 12;",
+)
+# F1 (P-plat-PICTL-FIX): a message pi already accepted must not be injected again.
+pi_ctl_mutant(
+    "queued-claim-reinjected",
+    "\t\tif (acceptedCopyPending(state)) {",
+    "\t\tif (false) {",
+)
+pi_ctl_mutant(
+    "queued-wakeup-reinjected",
+    "\t\tif (entry.queued === true) {",
+    "\t\tif (false) {",
+)
+pi_ctl_mutant(
+    "async-rejection-report-too-late",
+    "if (time - state.unconfirmedSince < 30_000) return;",
+    "if (time - state.unconfirmedSince < 30_001) return;",
+)
+pi_ctl_mutant(
+    "queued-reset-skipped",
+    "\t\t\ttry { resetQueuedForFreshSession(); } catch { log(\"delivery_queue_reset_error\", { reason: startReason }); }",
+    "\t\t\t// mutant: a fresh session runtime does not re-deliver accepted copies",
+)
+pi_ctl_mutant(
+    "claimed-notice-suppressed",
+    "\t\tif (count === 0) return;",
+    "\t\tif (count >= 0) return;",
+)
+pi_ctl_mutant(
+    "prime-context-omitted",
+    '\t\treturn { message: { customType: "pi-ctl-prime-goal", content: initialContextBlock(ctx), display: false } };',
+    "\t\treturn undefined;",
+)
+pi_ctl_mutant(
+    "original-goal-not-persisted",
+    '\t\tpi.appendEntry?.("pi-ctl-original-goal", { text });',
+    "\t\t// mutant: original goal is not persisted",
+)
+pi_ctl_mutant(
+    "monitor-notice-captured-as-goal",
+    '\t\tif (event?.messageType === "custom" && ["pi-ctl-monitor", "pi-ctl-job"].includes(event.message?.customType)) return;',
+    '\t\t// mutant: monitor/job controller notice consumes the original-goal slot',
+)
+pi_ctl_mutant(
+    "prime-repeats-on-resume",
+    '\t\treturn sessionEntries(ctx).some((entry) => entry?.type === "custom_message" && entry.customType === "pi-ctl-prime-goal");',
+    "\t\treturn false;",
+)
+pi_ctl_mutant(
+    "original-goal-cache-not-reset",
+    "\t\tcachedOriginalGoal = null;",
+    "\t\t// mutant: new session inherits the previous goal cache",
+)
+pi_ctl_mutant(
+    "monitor-keeps-route-keys",
+    '\t\t\tif (key.startsWith("OPENDESIGN_API_KEY")) delete childEnv[key];',
+    "\t\t\tif (false) delete childEnv[key];",
+)
+pi_ctl_mutant(
+    "reload-treated-as-fresh",
+    '\t\treturn startReason !== null && startReason !== "reload";',
+    "\t\treturn true;",
+)
+# F2 (P-plat-PICTL-FIX): the bridge delivers a message once and reports a real
+# timeout once.
+pi_ctl_bridge_mutant(
+    "bridge-prints-repeatedly",
+    "\t\tif (state.printedBy !== instance) {",
+    "\t\tif (true) {",
+)
+pi_ctl_bridge_mutant(
+    "bridge-ack-report-not-persisted",
+    "{ printedBy: state.printedBy, printedAt: state.printedAt, ackTimeoutReported: true }",
+    "{ printedBy: state.printedBy, printedAt: state.printedAt, ackTimeoutReported: false }",
+)
+pi_ctl_bridge_mutant(
+    "bridge-ack-timeout-ignored",
+    "\treturn envInteger(env, ACK_TIMEOUT_ENV, ACK_TIMEOUT_DEFAULT_SECONDS, { min: 1, max: 604_800 }) * 1000;",
+    "\treturn ACK_TIMEOUT_DEFAULT_SECONDS * 1000;",
+)

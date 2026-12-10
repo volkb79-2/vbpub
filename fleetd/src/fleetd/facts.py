@@ -9,6 +9,7 @@ import math
 import os
 import re
 import shlex
+import stat
 import subprocess
 import tomllib
 from dataclasses import dataclass
@@ -54,7 +55,11 @@ class FactsConfig:
     priority_classes_by_principal: dict[str, list[str]] | None
     disk_floors: dict[str, int] | None
     max_upload_bytes: int | None
+    max_upload_store_bytes: int | None
     admission: dict[str, Any] | None
+    aging_s: float | None
+    legacy_charge_bytes: int | None
+    legacy_planned_cores: float | None
 
 
 def _object(value: object, where: str, required: set[str], optional: set[str] | None = None) -> dict[str, Any]:
@@ -208,7 +213,8 @@ def load_facts_config(root: Path = DEFAULT_ROOT) -> FactsConfig:
         {
             "max_lane_containers", "host_reserve_bytes", "planning_cap", "max_footprint",
             "max_planned_bytes", "footprint_charges_bytes", "priority_classes_by_principal",
-            "disk_floors", "max_upload_bytes", "admission",
+            "disk_floors", "max_upload_bytes", "max_upload_store_bytes", "admission", "aging_s",
+            "legacy_charge_bytes", "legacy_planned_cores",
         },
     )
     overcommit = _positive_number(policy["overcommit"], "facts.toml.policy.overcommit", maximum=10)
@@ -256,9 +262,26 @@ def load_facts_config(root: Path = DEFAULT_ROOT) -> FactsConfig:
     max_upload_bytes = policy.get("max_upload_bytes")
     if max_upload_bytes is not None:
         max_upload_bytes = _optional_bytes(max_upload_bytes, "facts.toml.policy.max_upload_bytes")
+    max_upload_store_bytes = policy.get("max_upload_store_bytes")
+    if max_upload_store_bytes is not None:
+        max_upload_store_bytes = _optional_bytes(
+            max_upload_store_bytes, "facts.toml.policy.max_upload_store_bytes",
+        )
     admission = (
         _admission_config(policy["admission"], "facts.toml.policy.admission")
         if "admission" in policy else None
+    )
+    aging_s = (
+        _positive_number(policy["aging_s"], "facts.toml.policy.aging_s")
+        if "aging_s" in policy else None
+    )
+    legacy_charge_bytes = (
+        _positive_integer(policy["legacy_charge_bytes"], "facts.toml.policy.legacy_charge_bytes")
+        if "legacy_charge_bytes" in policy else None
+    )
+    legacy_planned_cores = (
+        _positive_number(policy["legacy_planned_cores"], "facts.toml.policy.legacy_planned_cores")
+        if "legacy_planned_cores" in policy else None
     )
 
     return FactsConfig(
@@ -266,7 +289,8 @@ def load_facts_config(root: Path = DEFAULT_ROOT) -> FactsConfig:
         control_slice, profile_reserve_bytes, overcommit, oversubscribe_max,
         psi_refuse_number, max_lane, gate_slice, checkout_root, docker_root, host_reserve,
         planning_cap, max_footprint, max_planned_bytes, footprint_charges_bytes,
-        priority_classes_by_principal, disk_floors, max_upload_bytes, admission,
+        priority_classes_by_principal, disk_floors, max_upload_bytes, max_upload_store_bytes, admission,
+        aging_s, legacy_charge_bytes, legacy_planned_cores,
     )
 
 
@@ -293,6 +317,18 @@ def _fact(value: Any, reason: str | None = None) -> dict[str, Any]:
             raise ValueError("an unknown fact requires a non-empty reason")
         return {"v": None, "reason": reason}
     return {"v": value}
+
+
+def _configured_policy_fact(value: Any, key: str, unit: str) -> dict[str, Any]:
+    """Export an optional policy input with its declared source and unit."""
+    fact: dict[str, Any] = {
+        "v": value,
+        "unit": unit,
+        "source": DEFAULT_CONFIG_PATH,
+    }
+    if value is None:
+        fact["reason"] = f"not-configured: facts.toml.policy.{key}"
+    return fact
 
 
 def _agent_version() -> str:
@@ -870,9 +906,41 @@ def _guard_facts_legacy(root: Path, config: FactsConfig) -> dict[str, Any]:
     return result
 
 
+def _guard_config_presence(path: Path) -> tuple[bool | None, str | None]:
+    """Prove whether the guard configuration exists; never fold a failure into absence.
+
+    Only a ``stat`` that reports "does not exist" records absence. A path that
+    cannot be checked (permission denied, I/O error, a path below a non-directory),
+    a symbolic link whose target is missing, a path below such a link, or anything
+    that is not a regular file records unknown with a reason naming the failure.
+    """
+    try:
+        entry = os.lstat(path)
+    except FileNotFoundError:
+        for parent in path.parents:
+            if os.path.islink(parent) and not os.path.exists(parent):
+                return None, (
+                    "guard configuration presence is unknown "
+                    "(parent symbolic link target does not exist)"
+                )
+        return False, None
+    except OSError as exc:
+        return None, f"guard configuration presence is unknown ({exc.strerror or 'I/O error'})"
+    if stat.S_ISLNK(entry.st_mode):
+        try:
+            entry = os.stat(path)
+        except FileNotFoundError:
+            return None, "guard configuration presence is unknown (symbolic link target does not exist)"
+        except OSError as exc:
+            return None, f"guard configuration presence is unknown ({exc.strerror or 'I/O error'})"
+    if not stat.S_ISREG(entry.st_mode):
+        return None, "guard configuration presence is unknown (path is not a regular file)"
+    return True, None
+
+
 def _guard_facts(root: Path, config: FactsConfig) -> dict[str, Any]:
     config_path = _rooted(root, config.guard_config)
-    present = config_path.is_file()
+    present, present_reason = _guard_config_presence(config_path)
     legacy = _guard_facts_legacy(root, config)
     state = legacy.get("state")
     state_reason = legacy.get("state_reason")
@@ -880,10 +948,12 @@ def _guard_facts(root: Path, config: FactsConfig) -> dict[str, Any]:
         state_reason = f"guard runtime state {state!r} is outside off, report, enforce, or unknown"
         state = None
     frozen_reason = "not-collected: hostobs freeze events are unavailable"
-    if not present:
+    if present is False:
         frozen_reason = "thrashguard-absent"
+    elif present is None:
+        frozen_reason = f"guard-presence-unknown: {present_reason}"
     return {
-        "guard_present": _fact(present),
+        "guard_present": _fact(present, present_reason),
         "guard_state": _fact(state, state_reason),
         "config_digest": _fact(legacy.get("config_digest"), legacy.get("config_digest_reason")),
         "frozen_units": _fact(None, frozen_reason),
@@ -1085,7 +1155,18 @@ def collect_host_facts(
         ),
         "disk_floors": _fact(config.disk_floors, "not-configured: facts.toml.policy.disk_floors"),
         "max_upload_bytes": _fact(config.max_upload_bytes, "not-configured: facts.toml.policy.max_upload_bytes"),
+        "max_upload_store_bytes": _fact(
+            config.max_upload_store_bytes,
+            "not-configured: facts.toml.policy.max_upload_store_bytes",
+        ),
         "admission": _fact(config.admission, "not-configured: facts.toml.policy.admission"),
+        "aging_s": _configured_policy_fact(config.aging_s, "aging_s", "seconds"),
+        "legacy_charge_bytes": _configured_policy_fact(
+            config.legacy_charge_bytes, "legacy_charge_bytes", "bytes",
+        ),
+        "legacy_planned_cores": _configured_policy_fact(
+            config.legacy_planned_cores, "legacy_planned_cores", "cores",
+        ),
     }
 
     facts: dict[str, Any] = {

@@ -5,6 +5,74 @@ Copy them to `$CONTROLLER_HOME` and add local paths and host facts there. The
 controller scripts derive runtime files from `CONTROLLER_HOME`, defaulting to
 `$HOME/controller`.
 
+## Two layers, in this order
+
+ALL controller-script configuration is externalised, and it is layered. Precedence,
+lowest first:
+
+| layer | file | owner | committed |
+|---|---|---|---|
+| the shipped default | `scripts/controller/.env.controller` | this repository | **yes** — the default is estate policy, so changing it is a reviewable change |
+| the host's overrides | `$CONTROLLER_HOME/controller.local.env` | each host | no |
+| the caller's environment | whatever a command sets or exports | the caller | — |
+
+The caller's environment always wins, and then the host file, and then the shipped
+default. An **explicitly empty** caller value does not win (`PI_TRANSPORT=` falls
+back to the configured value), because `VAR=` has to be able to mean "use what is
+configured". Both files are read by `controller_load_config` in `lib.sh`, which
+every controller entrypoint calls; a value in either file may reference another
+variable (`PI_SESSION_DIR="$HOME/.pi/agent/sessions"`) and it expands at load time,
+exactly as sourcing it always did.
+
+**No script invents its own default.** If a key is missing from both files, an
+entrypoint refuses with `${KEY:?}` rather than falling back to a literal. That is
+the rule this layer exists to enforce: the same setting used to be spelled as
+`max` in one launcher and `high` in another, and the first anyone noticed was a
+test disagreeing with the code.
+
+Two checks read the code for it. `tests/test-controller-config.sh` states the
+rule NARROWLY (five entrypoints, a fixed key list);
+`tests/test-config-centralized.sh` states it for EVERY executable under
+`scripts/controller/` (tests excluded). A literal fallback on an environment name
+is a finding in all three shapes the kit writes:
+`KEY=${KEY:-literal}` / `${KEY:=...}` / `${KEY-...}`,
+`os.environ.get("KEY", "literal")`, and `env.KEY ?? "literal"`.
+`${KEY:?message}` (a loud refusal) and `${KEY:-$derived}` (a DERIVATION) are not
+findings — which is how a value whose owner is elsewhere (a route table, the
+gate profile, `context-policy.json`) stays out of this file.
+
+Two classes are allowlisted BY CLASS rather than by exception, because they are
+not configuration: **platform** variables (`TMPDIR`, `TMUX_TMPDIR`, `TERM`), whose
+absence has a defined meaning and whose committed value would be exported into
+every child of every controller command, and **test seams** (the fake `/proc` and
+clock paths), whose literal is only the value of a hand run because every test
+sets the key itself. A small-letter shell LOCAL is not a finding either: no config
+layer can set one, so moving it into this file would be a lie.
+
+The check also fails in the other direction: a key declared here that NO
+controller file names is dead configuration (a knob that does nothing but reads as
+policy), unless the key carries a `# @external <why>` comment line saying its
+consumer lives outside these scripts. And an entry in
+`tests/config-centralized-exceptions.txt` (path, reason, owner) that matches no
+finding is a failure too: a stale exception must not become a permanent loophole.
+
+**What is deliberately NOT in `.env.controller`**, because each one has an owner
+that derives it or validates it elsewhere:
+
+- `CODEX_MODEL`, `CODEX_EFFORT`, `CODEX_AUTO_CONTINUE` — per-route in `codex-impl.sh`
+- `RUN_GATE_PROFILE` — owned by `gate-run.sh` (`controller_run_gate_profile_default`
+  in `lib.sh`); `chain-run.sh` must pass its environment through untouched, so this
+  key must stay UNSET rather than carry a committed `off`
+- `CONTROLLER_GATE_SLOTS` — a host-owned resource limit; the shipped value is
+  `controller_gate_slots_default` in `lib.sh`, read by `gate-run.sh` and
+  `ctl-doctor.sh`, and a host sets the key in `controller.local.env`
+- `CONTROLLER_REMOTE_GATE_HOSTS` — owned by the host table, which `ctl-doctor.sh`
+  validates it against
+- `E021_SOFT` / `E021_HARD` — caller overrides of the implementer context thresholds;
+  their default is `context-policy.json`, read through `controller_policy_threshold`
+  (`lib.sh`) by BOTH bash launchers and directly by `pi-ctx-extension.js`
+- platform variables and test seams — the two classes above
+
 ## `controller.local.env`
 
 This is shell syntax, SOURCED by `scripts/controller/lib.sh` in every controller
@@ -25,11 +93,11 @@ Useful settings:
 | `CONTROLLER_LOGS_DIR` | Gate-log search directory for `job-check.sh`; defaults to `$CONTROLLER_HOME/logs`. |
 | `CONTROLLER_RUNS_DIR` | Optional run-record directory for Codex, `job-check.sh`, and `resume-usage-limited.sh`; defaults to `$CONTROLLER_HOME/runs`. Relative configured paths resolve under `CONTROLLER_HOME`; an environment override takes precedence over the local file. |
 | `CONTROLLER_QUEUE` | Installed controller-side queue path; defaults to `$CONTROLLER_HOME/bin/host-sat-queue.sh`. |
-| `CONTROLLER_GATE_SLOTS` | Number of local gate slots, an integer from 1 to 8; unset or empty means 2. The default stays 2 because the local slots guard the controller devcontainer, which has an 8 GiB memory cap and was OOM-killed once when too much ran at once. Anything else is refused with exit 2. |
+| `CONTROLLER_GATE_SLOTS` | Number of local gate slots, an integer from 1 to 8; unset or empty means 2 (`controller_gate_slots_default` in `lib.sh`, shared with `ctl-doctor.sh`). The default stays 2 because the local slots guard the controller devcontainer, which has an 8 GiB memory cap and was OOM-killed once when too much ran at once. Anything else is refused with exit 2. |
 | `CONTROLLER_GATE_LOCK` | Absolute path for the first gate slot (always required); read it from host policy before running `gate-run.sh`. |
 | `CONTROLLER_GATE2_LOCK` | Distinct absolute path for the second gate slot; required by `gate-run.sh` from two slots on, not read with `CONTROLLER_GATE_SLOTS=1`. |
 | `CONTROLLER_GATE_LOCK_DIR` | Optional absolute directory for the lock files of slots 3 to 8, which are `gate3.lock` ... `gate8.lock` there; without it they sit beside `CONTROLLER_GATE_LOCK`. Only read from three slots on. Every slot lock path must differ. |
-| `CONTROLLER_GATE_PSI_WAIT_S` | Whole seconds `gate-run.sh` waits, once it holds a slot, while memory PSI `full` avg10 is >= 3 (fixed threshold) before it exits 75 "not admitted ... nothing ran"; default 1800. An unreadable PSI file is refused at once, never waited on. Not a number: exit 2. |
+| `CONTROLLER_GATE_PSI_WAIT_S` | Whole seconds `gate-run.sh` waits, once it holds a slot, while memory PSI `full` avg60 is >= 10 (fixed threshold) before it exits 75 "not admitted ... nothing ran"; default 1800. An unreadable PSI file is refused at once, never waited on. Not a number: exit 2. |
 | `CONTROLLER_GATE_PSI_FILE` | Test seam: the PSI file `gate-run.sh` reads instead of `/proc/pressure/memory`. |
 | `CONTROLLER_REPO` | Checkout used for status and queue work; repo-local scripts derive it. Set it when the queue is installed under `CONTROLLER_HOME/bin`. |
 | `CODEX_HOME_LUNA`, `CODEX_HOME_DEEPSEEK_VOLKER`, `CODEX_HOME_DEEPSEEK_GITHUB2`, `CODEX_HOME_REVIEW` | Explicit Codex config homes for Luna, the two pinned Open Design accounts, and review. |
@@ -38,7 +106,14 @@ Useful settings:
 | `CODEX_EFFORT` | Optional Codex reasoning effort: `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; DeepSeek routes default to `max`, Luna and Sol to `xhigh`. |
 | `CODEX_AUTO_CONTINUE` | Optional non-negative Codex resume count after a reasoning-only completed turn; defaults to `0` for Luna and `2` for DeepSeek. |
 | `CONTROLLER_OD_STATE` | Optional absolute path for key-free Open Design account state; defaults to `$CONTROLLER_RUNS_DIR/opendesign-accounts.json`. |
-| `PI_THINKING` | Optional Pi thinking level; the DeepSeek Pi routes default to `max`. Pi records no thinking level in its `.done` marker. |
+| `PI_THINKING` | Optional Pi thinking level; the DeepSeek Pi routes default to `high`, from `.env.controller` (the single source: `PI_CTL_THINKING` and `PI_THINKING` are both set there, so controller and implementer launchers cannot drift). Pi records no thinking level in its `.done` marker. |
+| `PI_CODING_AGENT_DIR` | pi's own agent dir (credentials, settings, sessions). A readiness probe MUST set it: `PI_CODING_AGENT_DIR=~/.pi-codex-<account> pi auth check --provider openai-codex`. A probe with `HOME=` answers `credentials_not_configured` for a healthy account, which reads exactly like a dead route. `pi-impl.sh` sets it per subscription route; `pi-review.sh` selects the account. A stale copy after `codex login` is re-seeded with `scripts/controller/pi-auth-reseed.py --from-codex-home <codex-home> --pi-account <account>` (dry-run first; it prints no token). |
+| `PI_CTL_PIDNS` | `on` or `off`: whether a model-facing bash runs under `pi-pidns-bash`'s bwrap (`--unshare-pid`, ephemeral /tmp, masked Docker socket). **Defaults to `off`** in `.env.controller` (operator 2026-12-05): the sandbox is right for a model shell and wrong for a controller that must reach a tmux pane it owns. The one value decides the controller pane AND the implementer path (`pi-impl.sh`); only `on`/`off` are accepted and anything else refuses the launch, so a typo cannot move the boundary. The pi-ctl **monitor** path still carries its own wrapper (`pi-ctl/core.mjs` `PI_CTL_PIDNS_WRAPPER`); whether it joins this switch is an open operator question (CTL-109). |
+| `E021_SOFT` / `E021_HARD` | The implementer's yield thresholds. Their DEFAULT is `context-policy.json`'s `soft_tokens`/`hard_tokens` (read by BOTH `pi-impl.sh` and `pi-ctx-extension.js`, so what the agent is TOLD and what the harness ENFORCES cannot disagree). Currently `220000`/`252000`: the soft threshold moved from 120000 (operator 2026-12-05) because an early yield is a LOSS for deepseek — measured, `agctl/docs/CONTEXT-ECONOMICS.md`. A caller may override both; they are validated at launch. |
+| `PI_TRANSPORT` | `print` (default, also when unset or empty) or `rpc`. `rpc` starts `pi-rpc-driver.py` instead of `pi -p --mode json -- <prompt>`: only the start of the argv changes, and a live run then accepts `state`, `steer`, `abort` and `compact` through `pi-run-ctl.sh`. A non-empty caller value beats `controller.local.env`, restored exactly like `PI_THINKING`; any other value is refused with exit 2 before the run name is claimed, and so is a missing or unreadable `pi-rpc-driver.py` beside the script. |
+| `PI_RUN_CTL_FROM` | Default sender recorded in a command queued by `pi-run-ctl.sh`; defaults to `controller` and is overridden per call by `--from <name>`. The name must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. |
+| `PI_RUN_MODE` | `implementer` (default) or `review`. Implementer bash and user `!`/`!!` commands run through the fixed PID namespace extension; extension discovery is disabled and worktree settings cannot replace it. Review mode puts the read-only set from `pi-review-argv` in the wrapper's own argv, refuses a `PI_EXTRA_ARGS` that would widen it, appends `review-prompt-rules.md` to every prompt and records `<runs-dir>/<run>.mode` plus `<runs-dir>/session-modes/<session-id>` (before pi on resume, after pi returns on a first launch). A resume requires an exact id in a session-mode record, `.thread`, or the bounded 64 KiB head of a run `.jsonl`; matching review mode or review material remains sticky across run names, including while a first review is running. Forced name reuse persists the old session mode before retiring its `.thread` and `.jsonl`, and refuses if that mode cannot be established. A caller implementer request on a recorded review is refused. Session records are monotonic. A value supplied only by `controller.local.env` is a default for launches that name none, never a request against a record. |
+| `PI_EXTRA_ARGS` | Extra pi argv elements, one per line. Refused for the launch contract `pi-impl.sh` owns. Extension load/disable spellings are classified once and refused in both modes: implementer mode must keep its fixed namespace extension, and review mode cannot enable extensions; review mode also refuses every extra element because its argv owns the tool selection. An explicitly exported empty value suppresses a `controller.local.env` value; unset allows that local value to be used. |
 | `CONTROLLER_OD_PREFER_EXPIRING` | Set to `1` to prefer the available Open Design account with the soonest recorded `window_end_epoch`; defaults to `0`. |
 | `CONTROLLER_OD_UNKNOWN_BLOCK_SECONDS` | Positive integer seconds to block an account when a 402 has no parseable reset time; defaults to `21600` (6 hours). |
 | `PI_EMPTY_RETRY_LIMIT` | Non-negative continuation count for a pi run whose final assistant message is empty (no text, no tool call); defaults to `2`, `0` disables continuation. |
@@ -46,6 +121,7 @@ Useful settings:
 | `PI_REPORT` | Optional absolute expected report path for `pi-impl.sh`; equivalent to `--report`, unset skips the report check. |
 | `PI_LIVE_INTERVAL_SECONDS` | Snapshot interval for a run's `.live` liveness file; defaults to `30`, must be a positive integer. |
 | `PI_LIVE` | `0` starts no liveness sidecar at all (tests and inspection runs); defaults to `1`. |
+| `PI_COROUTE_THINKING` | Thinking level for the OpenAI-subscription coroute (`PI_CODEX_PROVIDER`/`PI_COROUTE_MODEL`), where an ambient `PI_THINKING` is deliberately not reused; defaults to `xhigh`. |
 | `JOB_STATUS_STALL_SECONDS` | `job-status.sh`: no pi-event age that reads as `STALLED`; defaults to `600`. |
 | `JOB_STATUS_HUNG_TOOL_SECONDS` | `job-status.sh`: one tool call in flight longer than this reads as `HUNG-TOOL`; defaults to `1800`. |
 | `RESUME_SKIP` | Space-separated run names excluded by `resume-usage-limited.sh`. |
@@ -75,18 +151,76 @@ Useful settings:
 | `CTX_HANDOFF_FILE` | The controller handover file (stale-state warning, read order, PreCompact note); defaults to `<state dir>/HANDOFF.md`. |
 | `CTX_INFORM_AT`, `CTX_URGE_AT`, `CTX_FORCE_AT` | Controller thresholds in tokens; defaults `200000`, `250000`, `300000`. Below INFORM the controller persists and plans a voluntary stop; from INFORM (stronger from URGE) it is asked to write the handover and launch `compact-resume.sh` detached; from FORCE `pre-tool-use` denies all but the handover writes and that launch, after the grace. An invalid or non-positive value uses the default. `CTX_SOFT_CONTROLLER` / `CTX_CONTROLLER_SOFT` are gone. |
 | `CTX_FORCE_GRACE` | Tool calls that still pass once FORCE is reached; default `5`; `0` denies at once. |
-| `RESUME_READ_TOTAL` (`resume-read.sh`) | Output budget in bytes the per-slice caps are scaled to fit; default `24000` (the Bash tool persists output above about 30,000 chars). `0` disables the scaling. |
+| `RESUME_READ_TOTAL` (`resume-read.sh`) | Output budget in bytes the per-slice caps are scaled to fit; default `26500` (the Bash tool persists output above about 30,000 chars). `0` disables the scaling. |
 | `RESUME_READ_CAP_<SLICE>` (`resume-read.sh`) | Per-slice byte caps (`PRIME`, `BLOCK`, `UPDATES`, `SECTION8`, `DECISIONS`, `GIT`, `STATE`, `SUCCESSOR`, `HEADINGS`); defaults sum to the budget for each role. |
 | `CTX_SOFT_AGENT` | Agent soft threshold in tokens; default `200000`. Below it an agent gets only the context marker; from it, finish or return PARTIAL with a handoff report. |
 | `CTX_HOOK_ROLE` | `agent` or `controller`: the live hook's name for the session-kind override (`--session-kind` and `CTX_SESSION_KIND` win). |
 | `CTX_EXTRACT_CMD` | The extract command `hooks/ctx-hooks.py` runs; defaults to `nyxloom-harness` on `PATH`. |
 | `CTX_READBACK_BUDGET_TOKENS` | Readback budget for a controller session; defaults to `30000` (a spawned session's controller passes a smaller flag or this variable). |
-| `CTX_READBACK_GOAL_FILE` | Optional file pinning the readback's goal anchor instead of the session's first prompt. |
-| `CTX_READBACK_GOAL_PROMPT` | `1` adds the session's first prompt as the goal anchor (`--goal-prompt`); implied by `CTX_SESSION_KIND=spawned`; a controller does not get it unless set. `CTX_READBACK_GOAL_FILE` wins. |
-| `CTX_READBACK_REDACT_PATTERNS` | Regexes, one per line, forwarded to the extract as `--redact-pattern` (the flag `--redact-pattern` is repeatable too). A matching paragraph is replaced in the whole readback, tail included. The hook never logs, stores or prints a pattern (the manual fallback shows `<REGEX>`), but the extract's own placeholder names the pattern that matched, so use a pattern that matches the surrounding text, not the literal secret. An invalid regex makes the extract refuse, so the build fails closed. |
-| `CTX_READBACK_TIMEOUT` | Seconds allowed for the readback build; defaults to `15` and is capped at the hard 20 s limit. |
+| `CTX_READBACK_TAIL_PROSE_TOKENS` | Recent-prose tail of the readback; defaults to `10000`. Passed as `--tail-prose-tokens` only when the INSTALLED extract's `--help` lists that option (the 0.13.0 does not); otherwise it is left out and named in the record's `dropped` list. |
+| `CTX_READBACK_GOAL_FILE` | Optional file pinning the readback's goal anchor instead of the session's first prompt. Same probe rule as the tail: `--goal-file` is passed only when the installed extract lists it, else it is `dropped`. |
+| `CTX_READBACK_GOAL_PROMPT` | `1` adds the session's first prompt as the goal anchor (`--goal-prompt`); implied by `CTX_SESSION_KIND=spawned`; a controller does not get it unless set. `CTX_READBACK_GOAL_FILE` wins. `--goal-prompt` follows the same probe rule as the other two. |
+| `CTX_READBACK_REDACT_PATTERNS` | Regexes, one per line, forwarded to the extract as `--redact-pattern` (the flag `--redact-pattern` is repeatable too). A matching paragraph is replaced in the whole readback, tail included. The hook shows `<REGEX>` in every command it logs, stores or prints. When patterns are configured it also withholds the extract's error text from its records (nyxloom 0.13.0 prints an invalid pattern there) and rewrites the readback's `[redacted paragraph -- matched ...` placeholder lines to `[redacted paragraph]` (0.13.0 names the matching pattern there). A readback built by hand is not rewritten, so never put a literal secret into a pattern. An invalid regex makes the extract refuse, so the build fails closed. |
+| `CTX_READBACK_TIMEOUT` | Seconds allowed for the readback build; defaults to `15` and is capped at the hard 20 s limit. The `extract --help` probe and the extract share this ONE budget: the probe gets at most `5` s (or all of it, if smaller), the extract what is left; nothing left is the existing `timeout` failure. |
 | `CTX_HOOK_LOG` | Hook log path; defaults to `<state dir>/hooks/hook-log.jsonl`. |
 | `CTX_SESSION_KIND` | `controller` or `spawned`; selects the pressure-note wording (persist and continue / handover at the soft threshold, vs finish or PARTIAL). Default: `spawned` inside an Agent-tool subagent (hook input has `agent_id`), otherwise `controller`. |
+
+### Keys centralised by the 2026-12-09 sweep
+
+Every row below was a literal fallback inside the script named, and is now a key
+in `.env.controller` with the SAME value and the same meaning; the script reads
+it with `${KEY:?}` and refuses loudly when the configuration did not load. Each
+key carries an `@source <file>:<line>` comment there, and the sweep's report
+(`.controller-state/agctl/reports/controller-config-sweep-20261209.md`) has the
+full old-literal → key → line mapping.
+
+| Key | Default | Script that used to carry it inline |
+|---|---|---|
+| `CODEX_RUN_MODE` | `implementer` | `codex-impl.sh` |
+| `CONTROLLER_RUN_FORCE` | `0` | `codex-impl.sh`, `pi-impl.sh` |
+| `OPENCODE_COMMAND`, `OPENCODE_PROVIDER` | `opencode`, `opendesign_github2` | `opencode-impl.sh` |
+| `PI_CTL_BIN`, `PI_CTL_STARTUP_TIMEOUT_SECONDS` | `pi`, `30` | `pi-ctl-launch.sh` |
+| `PI_CTL_SEND_FROM`, `PI_CTL_MAX_SEND_BYTES` | `main`, `65536` | `pi-ctl-send.sh` (which now loads this configuration too) |
+| `PI_REVIEW_POLL_SECONDS`, `PI_REVIEW_KILL_WAIT_SECONDS` | `15`, `10` | `pi-review.sh` |
+| `PI_EMPTY_RETRY_LIMIT`, `PI_LIVE_INTERVAL_SECONDS`, `PI_LIVE`, `PI_COROUTE_THINKING` | `2`, `30`, `1`, `xhigh` | `pi-impl.sh` (phase 2) |
+| `PI_RUN_CTL_FROM` | `controller` | `pi-run-ctl.sh` |
+| `CONTROLLER_BASE_REF` | `origin/main` | `job-check.sh`, `job-status.sh` |
+| `JOB_STATUS_STALL_SECONDS`, `JOB_STATUS_HUNG_TOOL_SECONDS` | `600`, `1800` | `job-status.sh` |
+| `RESUME_MAX_AGE_MINUTES` | `180` | `resume-usage-limited.sh` |
+| `CONTROLLER_GATE_PSI_WAIT_S` | `1800` | `gate-run.sh` |
+| `CONTROLLER_REMOTE_PYTHON`, `_SLOTS`, `_BUDGET_MB`, `_SLOT_WAIT_S`, `_DRY_HOLD`, `_GATE_PY_REF`, `_REPO_NAME`, `_WAIT_PSI` | `python3`, `4`, `5120`, `7200`, `0`, `origin/main`, `vbpub`, `120` | `remote-gate.sh` |
+| `RELEASE_PSI_LIMIT`, `RELEASE_PSI_POLL_SECONDS`, `BUILDX_BUILDER` | `25`, `20`, `default` | `release-from-wt.sh` |
+| `RESUME_READ_PROGRAM`, `RESUME_READ_TOTAL`, `RESUME_READ_CAP_<SLICE>` | `PROGRAM-2026-11-24`, `26500`, the nine caps | `resume-read.sh` (which now loads this configuration too) |
+| `AGENT_DEV_HOST`, `AGENT_DEV_WAIT_S` | `v1001`, `900` | `dev` |
+| `CONTROLLER_OD_PREFER_EXPIRING` | `0` | `opendesign-accounts.py` |
+
+Two of those totals were not a plain move. `codex-impl.sh` rendered
+`E021_SOFT=120000`/`E021_HARD=250000` inline while `context-policy.json` had already
+moved to `220000`/`252000`, i.e. the Codex route yielded at sizes the pi harness
+did not agree with; it now reads the policy through `controller_policy_threshold`.
+And `CONTROLLER_GATE_SLOTS`/`RUN_GATE_PROFILE` stay OUT of this file, as the list
+above says: both are read through a named accessor in `lib.sh` instead.
+
+## `context-policy.json` (pi implementer context signals)
+
+Committed beside `pi-impl.sh`, not under `$CONTROLLER_HOME`. The extension
+reads it at every implementer launch. A missing or unreadable file refuses the
+launch. `pi-impl.sh` validates the two THRESHOLDS (`soft_tokens`/`hard_tokens`
+when `E021_SOFT`/`E021_HARD` are unset) before the claim, and its rendered
+block uses those values; the rest of the policy is checked only inside pi: an
+invalid other field or a bad variable fails the run there, it ends `ERROR`, the
+reason is in `<run>.err`, and the run name is used up (`CONTROLLER_RUN_FORCE=1`
+retires its records). No text in `texts.how` may name `{how}`.
+
+| Field or variable | Meaning |
+|---|---|
+| `soft_tokens` / `E021_SOFT` | From this context size the agent is told to yield at the next subtask boundary; `220000` here (moved from `120000` on 2026-12-05: an early yield is a loss for deepseek, see `agctl/docs/CONTEXT-ECONOMICS.md`); a positive integer of at most 9 digits. `pi-impl.sh` renders it into the yield block, so it is validated before the run name is claimed. The variable, set on the launch, wins. |
+| `hard_tokens` / `E021_HARD` | At this size the yield is forced; `250000` here; a positive integer of at most 9 digits and not below the soft value. Same pre-claim validation. The variable, set on the launch, wins. |
+| `step_tokens` | Growth between two status notes; default `20000`. |
+| `window_reserve_tokens` | The hard limit is also kept this far below the model's window (but never below half of it); default `40000`. |
+| `hard_grace_calls` | Tool calls that still run after the forced yield begins; default `8`. |
+| `hard_max_blocked` | Blocked calls tolerated after the grace before the run is ended; default `8`. |
+| `texts` | The note texts. Fields: `{used} {window} {soft} {hard} {left} {run} {prime} {how}`. `blocked` and `blocked_repeat` must start with `[context] Blocked`, which `pi-impl.sh` reads to classify `CONTEXT-BLOCKED`. |
 
 ## `hosts.local.json`
 

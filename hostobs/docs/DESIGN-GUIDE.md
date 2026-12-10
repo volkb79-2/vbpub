@@ -8,6 +8,64 @@ adoption steps live in [`CONSUMERS.md`](CONSUMERS.md); open items live in
 
 The probe's process and thread model (threads, the non-blocking backend rule, activation, shutdown, config, test harness) is decided in [`PROBE-PROCESS.md`](PROBE-PROCESS.md).
 
+## Observer host facts (HOB-124)
+
+`resource-limits/1` is one privileged host-fact reader owned by hostobs. The same slice memory,
+`cpu.max`, PSI and systemd facts are currently read through two privileged paths: cgpd and vm-lab's
+`hostctx-bridge` (a system-bus socket plus read-only `/hostproc` mounted into a container). Keeping
+both means two permission models and two interfaces for one answer. The accepted direction is one
+hostobs observer socket contract. The interim remains cgpd extended with `cpu.max` and one generic
+unit/pid fact verb; when `resource-limits` ships, vm-lab drops its D-Bus mount and `/hostproc`. The
+paths are not retained together. HOB-124 records the evidence and delivery criteria.
+
+The observer-level request uses `HOSTOBS_OBSERVER_SOCKET`. Trusted systemd fragment roots come
+from the required, nonempty `[resource_limits].authored_fragment_roots` list in
+`/etc/hostobs/hostobsd.toml` when this verb ships; the reader will have no inline fallback.
+Do not add this table before M5: the shipped parser refuses unknown tables (exit 2). It is an annotation-grade host fact: a
+caller reads a current answer and writes its own annotation. The result carries facts directly, not
+as a metric column, a sample or a time window. Sampling would attach an age and tick boundary to
+host policy that the caller needs at the time it acts; a window would attribute facts over an
+interval when these values describe the current limits and pressure only. Effective CPU-time
+attribution belongs to HOB-103's separate `window/1` work.
+
+Unit resolution fails closed. A systemd unit name and a cgroup directory alone do not prove an
+authored unit: inside a container, a transient slice can look the same and may be unlimited. The
+estate's documented typo'd-slice hazard is why the reader requires `LoadState = loaded`, a
+`FragmentPath` under an authored fragment root, and an absolute `ControlGroup`. It refuses the
+request if any part of that chain cannot be established.
+
+`cpu.max` stays as quota and period. Dividing them into one derived number would lose the kernel's
+inputs, make `max` look numeric, and hide how callers should compare a child with its ancestors. A
+quota of `max` is no quota, not a very large quota; period remains its own value. PSI `avg10`,
+`avg60` and `avg300` remain their kernel-provided windows at the slice and each ancestor.
+
+The public refusal vocabulary is closed: `unit-unresolvable` (systemd cannot resolve the unit),
+`unit-not-loaded` (not loaded from an authored fragment root, including transient or typo-created
+slices), `cgroup-path-not-absolute` (resolved `ControlGroup` is not absolute), `unsupported` (the
+kernel does not provide a fact), `not-implemented` (this build does not read a fact), and `unknown`
+(the fact could not be determined). The last three are fact states; they are not interchangeable,
+and `budget` is never used for them. The current build still reserves and does not serve the verb.
+
+**One vocabulary for fact states.** A leaf `state` is not a second quality language: it maps the
+`model` quality vocabulary to the four `resource-limits/1` states once, here. `value` is the
+readable case (`Quality::Ok`). `absent` maps to `unsupported`: the kernel does not provide the fact
+on this host — the S1 guest recorded `memory.current` and `pids.current` `absent` on the root cgroup
+(`LIVE-DEMO.md` §"`absent` cells"), and M5 reports that as `unsupported` rather than inventing a
+sixth state. `unreadable` maps to `unknown`; `unsupported` maps to itself; `unknown-topology` maps
+to `unknown`. `stale`, `reset` and `not-sampled` cannot arise: `resource-limits` reads current
+files, with no stored sample, interval or counter. `not-implemented` is the one state with no model
+code: it describes this build, not the host.
+
+| model quality | `resource-limits/1` state | why |
+|---|---|---|
+| `ok` | `value` | the fact was read |
+| `absent` | `unsupported` | the kernel does not provide it here; the S1 root-cgroup cells |
+| `unreadable` | `unknown` | the read failed, so the fact could not be determined |
+| `unsupported` | `unsupported` | the kernel does not provide the fact |
+| `unknown-topology` | `unknown` | the fact's meaning is not established |
+| `stale`, `reset`, `not-sampled` | — | cannot arise: current-file reads have no stored sample, interval or counter |
+| (no model code) | `not-implemented` | this build does not read the fact; a build capability, not a host fact |
+
 ## Package boundaries
 
 `proto`, `serve` and `model` are pure libraries: no I/O, no clock reads, no threads and no
@@ -15,18 +73,20 @@ The probe's process and thread model (threads, the non-blocking backend rule, ac
 they produce; the client decodes bytes they describe. Purity is what makes the property
 tests deterministic and what keeps a wire bug from hiding inside a filesystem call.
 
-The workspace denies unsafe Rust by default. Only `kernel` and `act` declare the planned
-unsafe-code allowance. Cargo rejects combining a workspace-lint inheritance stanza with a
-package-level override, so those two manifests declare their allowance directly while the
+The workspace denies unsafe Rust by default. `act` and `kernel` declare a package-level
+`allow`, while `bins/probe` declares a package-level `deny` and opts in only in
+`driver.rs`. Cargo rejects combining a workspace-lint inheritance stanza with a
+package-level override, so those three manifests declare their setting directly while the
 other eight inherit the workspace lint. Kernel uses its allowance in exactly one audited
 module, the private `activation::raw`, which holds two `unsafe` expressions: `adopt_raw`
 claims a systemd-owned `LISTEN_FDS` descriptor after checking that it is an open listening
 `AF_UNIX` stream socket, and `peer_credentials_raw` reads the raw `SO_PEERCRED` bytes so a
-pid of 0 is rejected before any non-zero pid type exists (`HOB-90`). The crate carries
-`#![deny(unsafe_code)]` and `tools/check-lints.py` permits exactly that one
-`allow(unsafe_code)` occurrence and those two expressions outside `crates/act`. Held-fd
-adoption is the only raw-fd transfer; every ordinary host read remains `File::open`,
-`read_dir` and `symlink_metadata`.
+pid of 0 is rejected before any non-zero pid type exists (`HOB-90`). The kernel crate carries
+`#![deny(unsafe_code)]`; outside `crates/act`, `tools/check-lints.py` pins exactly two
+`allow(unsafe_code)` module overrides (`crates/kernel/src/activation.rs` and
+`bins/probe/src/driver.rs`) and exactly four audited `unsafe` expressions, two in each
+boundary. Held-fd adoption is the only raw-fd transfer; every ordinary host read remains
+`File::open`, `read_dir` and `symlink_metadata`.
 
 ## Wire: cgroup identity selectors
 
@@ -169,6 +229,26 @@ The tiny test-only JSON reader lives in `test-support/json.rs`, outside the work
 members, so the judged codec keeps `model` as its only dependency and its test tree does not
 pull `serde_json` into the workspace lock.
 
+## Query views and snapshot labels
+
+The probe's serving core consumes typed immutable query views through `QueryBackend`; production
+collection and store/procfs adapters live behind that seam. A snapshot view pins the exact entity-label
+bytes selected at open so a delayed read cannot silently change its dictionary. The serving request
+retains only the incarnation and UTF-8 label byte length needed for exact frame preflight. P5c owns the
+source-side pinning and must bound any retained label generations along with its other view state.
+P5b serving tests prove the typed boundary, not the production pinning or collection path; M2 live-data
+exit needs the integrated P5c source.
+
+## Query views and snapshot labels
+
+The probe's serving core consumes typed immutable query views through `QueryBackend`; production
+collection and store/procfs adapters live behind that seam. A snapshot view pins the exact entity-label
+bytes selected at open so a delayed read cannot silently change its dictionary. The serving request
+retains only the incarnation and UTF-8 label byte length needed for exact frame preflight. P5c owns the
+source-side pinning and must bound any retained label generations along with its other view state.
+P5b serving tests prove the typed boundary, not the production pinning or collection path; M2 live-data
+exit needs the integrated P5c source.
+
 ## Collecting the host: what was ported from the sampler, and what was changed
 
 The `kernel` crate is the port of the topos sampler's collectors (tag
@@ -232,6 +312,14 @@ contract (`cut_to_word` + `redact`, with the sampler's own test cases), and the 
 wants a pool implements one. What *was* ported is the part that can leak a password: a long
 line is cut at a word boundary so redaction never sees half a secret, and a vanished
 process is a typed `Missing` rather than an empty string.
+
+The production query contract publishes the newest bounded process scan. Acquisition is weakly
+consistent: procfs listing and per-process reads cannot promise that every returned process coexisted
+at one instant. `coverage.complete` describes a complete bounded listing/inspection procedure, not an
+atomic host snapshot. After publication, membership, optional fields and coverage are immutable so
+cursor replay is stable. No or expired scan is a `budget` refusal, not an empty process list. Optional
+fields are captured before publication; the source must keep potentially blocking cmdline reads behind
+a bounded worker policy so one task cannot stall scan publication without bound.
 
 **Clock injection instead of the host clock.** `ManualClock` makes every assertion about a
 wall jump, a monotonic interval or a reboot deterministic; `SystemClock` is the only
@@ -395,6 +483,78 @@ incarnation list. The quality bytes are inside that payload, so nothing is lost.
 still the caller's step; the store now has the dependency needed to join the payload to
 `model` rows, but no such API exists yet. Keeping the current range answer raw also avoids
 making every segment scan decode data the caller may not ask for.
+
+## Why the probe stamps span time
+
+`t_mono_ns` on every event is taken from the server's current turn's monotonic clock, and `real_ns` is
+derived from the wall-clock/monotonic pair read at startup (WIRE §4.12). A wall-clock step after startup
+— an NTP correction, a guest resuming from a save, a container whose clock is set late — therefore cannot
+move an event's time relative to the samples taken around it, because both halves of the join come from
+the same monotonic timeline. The server only converts to wall time at the edge, with a fixed offset.
+
+**Rejected: the client's own timestamp.** A timestamp supplied by the annotating process looks simpler
+(nothing to convert, the emitter knows when it acted), but it is wrong in exactly the cases this join
+exists for: two containers on one host can have skew of seconds, a suspended VM's clock jumps at resume,
+and a client is free to send whatever it likes. Time from the client would also have to be validated
+against a plausible range, which is a check that can only fail while the wrong value still gets stored.
+
+## Why `issuer` is the kernel-reported uid and `peer` is an unverified label
+
+At accept the probe reads `SO_PEERCRED` and records the peer's uid as `issuer`; that is the only credential
+anywhere in `annotate`, and it is the one field a non-root peer cannot forge. The advisory `peer` label —
+the `SO_PEERCRED` pid as seen from the probe's PID namespace, that pid's `comm`, and the cgroup key read
+from `/proc/<pid>/cgroup` afterwards — may describe a different process: a pid can be reused between the
+`connect()` and the read, a containerised probe sees no pid at all, and an unreadable `/proc` simply leaves
+the label null. A connection whose label is entirely null is served normally. Nothing authorizes, dedupes,
+rate-limits or quotas on that label, and no name is authorized by issuer in M3 (`HOB-106`).
+
+**Rejected: trusting the label as identity.** Recording the pid, comm and cgroup and treating them as
+"who sent this" is the attractive shortcut, because they are the names a human recognises. It is a false
+certification: the reader would report a verified subject when it holds an unverified guess, and the same
+pid reused minutes later would silently re-attribute an event. The label stays a debugging aid, and a
+reader that needs authority reads `issuer` and compares it with the uid it expected.
+
+## Why a span belongs to its connection, and closes inferred on disconnect
+
+`end` closes the innermost open span with that `key` on the same connection (WIRE §4.12). A span therefore
+survives a long quiet period: the `idle_ms` deadline is not armed while a connection owns an open span, so
+a run that never annotates again is still an open span rather than an error. When the connection closes,
+each span it left open gets one `end` with `outcome: "abandoned"` and `inferred: true`, stamped at the close.
+On `SIGTERM` the probe now runs that same close before it exits: it finishes every connection, writes
+each open span's inferred `abandoned` end, seals the store, and exits 0. `systemctl stop` and
+`systemctl restart` are the operator's normal upgrade path, so a stop must not look like a crash;
+a routine stop that left spans open would make every upgrade indistinguishable from a fault in
+the span record. The seal is part of that close because the stop turn's records otherwise stay in
+the segment the process was still writing: sealing gives them a footer and the sealed name the
+store's naming contract (docs/SEGMENT-FORMAT.md) lets a reader rely on, and `Backend::stopped` is
+the one hook that runs it, after the last connection, on both stop causes. The
+`closing shutting-down` EVT is one best-effort non-blocking write (WIRE §5.4), not part of the
+guarantee. A crash or `SIGKILL` still does none of that and leaves those spans open; HOB-92 is
+closed, not an open exception. The connection caps — 128 open connections total and 64 per peer uid — are what
+bounds the span bookkeeping: a span that outlives its emitter costs a slot, not memory that grows forever.
+
+**Rejected: a span table keyed by name or by ctx.** Keeping open spans in a server-side map keyed by
+`ctx.run` would let two processes that claim the same run id close each other's spans, and it would need
+its own expiry policy on top of the connection's. Ownership by connection makes the close event
+unambiguous: it happens exactly when the socket does, and a one-shot `hostobs-mark begin` connection is
+recorded `abandoned` for that same reason, not as a special case.
+
+## Why `boot_id`+`seq` dedupes for the emitter while a reader matches intervals
+
+A `point` may carry `attrs.boot_id` and `attrs.seq` together (WIRE §4.12). The probe keeps the reply of each
+keyed event under `(uid, name, boot_id, seq)` for 4,096 entries and 900 s of monotonic time: a retry inside
+that window returns the first reply and records nothing, so an emitter that knows its own counter can
+safely re-send after an ambiguous failure. Outside the window the same key is a second event, and readers
+must dedupe on `(name, boot_id, seq)` themselves.
+
+**Rejected: matching spans to sampled rows by sequence number.** The tempting join is "the span's `seq`
+should line up with the sample's `seq`", but a reader never observes the emitter's counter — the emitter's
+`seq` belongs to that emitter's own boot, not to the probe's sample stream. A reader that joins
+`thrashguard.freeze`/`.thaw` to the cgroup rows must match **intervals** on `boot_id` and `cgroup_id`
+(the window the event covers, against the samples that fall inside it); using the sequence number would
+silently pair a freeze with an unrelated row. The consequence to keep in mind is the one above: a repeated
+point inside the 900 s window returns the first reply, and the same point outside it is a second event
+readers have to dedupe again.
 
 ## Gates and coverage
 

@@ -13,14 +13,14 @@
 //!   oldest event is the "silent data loss" failure §C.5 forbids, so
 //!   [`EventRing::push`] returns the [`EvictedEvent`] it displaced (or nothing) and
 //!   [`EventsStats`] accumulates every displacement.
-//! * **A span table has hard limits, and hitting one is a refusal, not a squeeze.** §C.4:
-//!   "64 open spans per issuer, 4,096 global". An issuer that opens a 65th span gets
-//!   [`StoreError::SpanLimit`]; the table never evicts a span that is still open, because
-//!   doing so would erase the start time of a span something else may already reference.
+//! * **The connection-owned span table has hard limits, and hitting one is a refusal, not a
+//!   squeeze.** §C.4: "64 open spans per uid, 4,096 global". A uid that opens a 65th span gets
+//!   [`StoreError::SpanLimit`]; the table never evicts a span that is still open, because doing
+//!   so would erase the start time of a span something else may already reference.
 //! * **`end` closes the innermost open span for that key**, and an unknown key is
 //!   [`StoreError::SpanUnknown`] (§C.4's `span-unknown`), not a silent no-op.
-//! * **An abandoned span is inferred, and says so.** [`SpanTable::abandon_issuer`] closes
-//!   every span an issuer left open with outcome `abandoned` and `inferred: true` (§C.4).
+//! * **An abandoned span is inferred, and says so.** The annotation engine closes every span
+//!   owned by a connection with outcome `abandoned` and `inferred: true` (§C.4).
 //! * **Vocabulary is closed and checked on the way in.** [`EventKind`] and [`Outcome`] refuse
 //!   an unknown name, [`check_name`] enforces §C.4's `^[a-z][a-z0-9_.-]{0,63}$`, and
 //!   [`check_bounded`] enforces the byte bounds. Nothing is truncated to fit: a 65-byte key is
@@ -51,9 +51,9 @@ pub const MAX_CODE: usize = 64;
 pub const MAX_ATTRS: usize = 8;
 /// The longest attribute value (§C.4: 256 B).
 pub const MAX_ATTR_VALUE: usize = 256;
-/// The most open spans one issuer may hold (§C.4: 64).
+/// The most open spans one uid may hold across its connections (§C.4: 64).
 pub const MAX_OPEN_SPANS_PER_ISSUER: usize = 64;
-/// The most open spans all issuers together may hold (§C.4: 4,096).
+/// The most open spans the probe may hold across all uids (§C.4: 4,096).
 pub const MAX_OPEN_SPANS: usize = 4096;
 /// The largest event RAM ring the configuration accepts (the plan's proposal is 4 MiB, well
 /// under the 64 MiB events cap).
@@ -681,10 +681,6 @@ pub struct EventsStats {
     pub bytes: u64,
     /// The ring's own bytes.
     pub ring_bytes: u64,
-    /// Spans opened and not yet closed.
-    pub open_spans: u64,
-    /// Spans closed with an inferred `abandoned`.
-    pub abandoned: u64,
 }
 
 impl core::fmt::Display for Outcome {
@@ -706,12 +702,19 @@ impl core::fmt::Display for EventKind {
 /// can count it ([`EventsStats::displaced`]).
 #[derive(Clone, Debug)]
 pub struct EventRing {
-    events: std::collections::VecDeque<(Event, u64)>,
+    events: std::collections::VecDeque<RingEntry>,
     bytes: u64,
     capacity: u64,
     displaced: u64,
     displaced_bytes: u64,
     accepted: u64,
+}
+
+#[derive(Clone, Debug)]
+struct RingEntry {
+    event: Event,
+    bytes: u64,
+    ordinal: u64,
 }
 
 impl EventRing {
@@ -769,7 +772,20 @@ impl EventRing {
 
     /// The events the ring holds, oldest first.
     pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.iter().map(|(event, _)| event)
+        self.events.iter().map(|entry| &entry.event)
+    }
+
+    /// The held events with their stable acceptance ordinals, oldest first.
+    pub fn with_ordinals(&self) -> impl Iterator<Item = (u64, &Event)> {
+        self.events
+            .iter()
+            .map(|entry| (entry.ordinal, &entry.event))
+    }
+
+    /// The wall time of the oldest event still held by the ring.
+    #[must_use]
+    pub fn oldest_real_ns(&self) -> Option<i64> {
+        self.events.front().map(|entry| entry.event.real_ns)
     }
 
     /// The newest `count` events, oldest first.
@@ -779,8 +795,45 @@ impl EventRing {
         self.events
             .iter()
             .skip(skip)
-            .map(|(event, _)| event.clone())
+            .map(|entry| entry.event.clone())
             .collect()
+    }
+
+    fn check_fits(&self, event: &Event) -> Result<(), StoreError> {
+        let bytes = event.bytes();
+        if bytes > self.capacity {
+            return Err(StoreError::JobTooLarge {
+                len: bytes,
+                max: self.capacity,
+            });
+        }
+        Ok(())
+    }
+
+    fn push_fitting(&mut self, event: Event) -> Vec<EvictedEvent> {
+        let bytes = event.bytes();
+        let mut evicted = Vec::new();
+        while self.bytes.saturating_add(bytes) > self.capacity {
+            let Some(old) = self.events.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+            self.displaced = self.displaced.saturating_add(1);
+            self.displaced_bytes = self.displaced_bytes.saturating_add(old.bytes);
+            evicted.push(EvictedEvent {
+                event: old.event,
+                bytes: old.bytes,
+            });
+        }
+        let ordinal = self.accepted;
+        self.events.push_back(RingEntry {
+            event,
+            bytes,
+            ordinal,
+        });
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.accepted = self.accepted.saturating_add(1);
+        evicted
     }
 
     /// The displacements so far.
@@ -808,30 +861,8 @@ impl EventRing {
     /// [`StoreError::JobTooLarge`] when the event alone is larger than the whole ring (a
     /// `VecDeque` that accepted it would have to be over its bound to be honest about it).
     pub fn push(&mut self, event: Event) -> Result<Vec<EvictedEvent>, StoreError> {
-        let bytes = event.bytes();
-        if bytes > self.capacity {
-            return Err(StoreError::JobTooLarge {
-                len: bytes,
-                max: self.capacity,
-            });
-        }
-        let mut evicted = Vec::new();
-        while self.bytes.saturating_add(bytes) > self.capacity {
-            let Some((old, old_bytes)) = self.events.pop_front() else {
-                break;
-            };
-            self.bytes = self.bytes.saturating_sub(old_bytes);
-            self.displaced = self.displaced.saturating_add(1);
-            self.displaced_bytes = self.displaced_bytes.saturating_add(old_bytes);
-            evicted.push(EvictedEvent {
-                event: old,
-                bytes: old_bytes,
-            });
-        }
-        self.events.push_back((event, bytes));
-        self.bytes = self.bytes.saturating_add(bytes);
-        self.accepted = self.accepted.saturating_add(1);
-        Ok(evicted)
+        self.check_fits(&event)?;
+        Ok(self.push_fitting(event))
     }
 }
 
@@ -840,6 +871,8 @@ impl EventRing {
 pub struct OpenSpan {
     /// The span's name.
     pub name: String,
+    /// The effective key supplied by the opener.
+    pub key: String,
     /// The issuer that opened it.
     pub issuer: String,
     /// The event/1 span id from the opening event.
@@ -856,103 +889,111 @@ pub struct OpenSpan {
     pub attrs: BTreeMap<String, String>,
 }
 
-/// What closing a span produced: the span and the event describing its end.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ClosedSpan {
-    /// The span that was open.
-    pub span: OpenSpan,
-    /// Its duration on the monotonic clock.
-    pub duration_ns: i64,
-    /// The event recording the close.
-    pub event: Event,
+impl OpenSpan {
+    /// Build an inferred abandoned end from the opening event's identity and event/1 fields.
+    pub fn inferred_end(&self, t_mono_ns: i64, real_ns: i64) -> Result<Event, StoreError> {
+        let mut event = Event::new(
+            EventKind::End,
+            &self.name,
+            Some(&self.key),
+            &self.issuer,
+            t_mono_ns,
+            Some(Outcome::Abandoned),
+        )?;
+        if real_ns < 0 {
+            return Err(StoreError::NegativeTime { ns: real_ns });
+        }
+        event.span = self.span;
+        event.uid = self.uid;
+        event.real_ns = real_ns;
+        event.peer = self.peer.clone();
+        event.ctx = self.ctx.clone();
+        event.attrs = self.attrs.clone();
+        Ok(event.inferred())
+    }
 }
 
-/// The bounded open-span table (§C.4's "64 per issuer, 4,096 global").
+/// Connection-owned open spans used by the observer annotation engine.
 ///
-/// The innermost open span wins: `end` closes the most recent `begin` for that (issuer, key),
-/// which is what a nested `candidate.build` inside `candidate` needs.
+/// This table keys ownership by the accepted connection and effective event key. Per-uid
+/// counts are shared across all of that uid's connections.
 #[derive(Clone, Debug, Default)]
-pub struct SpanTable {
-    /// One `Vec` per (issuer, key): the open spans in open order, innermost last.
-    open: BTreeMap<(String, String), Vec<OpenSpan>>,
-    per_issuer: BTreeMap<String, usize>,
+pub struct ConnectionSpanTable {
+    open: BTreeMap<(u64, String), Vec<OpenSpan>>,
+    per_uid: BTreeMap<u32, usize>,
     total: usize,
-    abandoned: u64,
 }
 
-impl SpanTable {
-    /// A table with the plan's bounds.
+impl ConnectionSpanTable {
+    /// An empty connection-keyed table.
     #[must_use]
-    pub fn new() -> SpanTable {
-        SpanTable::default()
+    pub fn new() -> ConnectionSpanTable {
+        ConnectionSpanTable::default()
     }
 
-    /// How many spans are open.
+    /// The number of spans open across the probe.
     #[must_use]
-    pub const fn len(&self) -> usize {
+    pub const fn open_count(&self) -> usize {
         self.total
     }
 
-    /// True when no span is open.
+    /// The number of spans one uid holds open across its connections.
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.total == 0
+    pub fn open_for_uid(&self, uid: u32) -> usize {
+        self.per_uid.get(&uid).copied().unwrap_or(0)
     }
 
-    /// How many spans an issuer holds open.
+    /// The innermost span for this connection and effective key, without removing it.
     #[must_use]
-    pub fn open_for(&self, issuer: &str) -> usize {
-        self.per_issuer.get(issuer).copied().unwrap_or(0)
-    }
-
-    /// How many spans have been closed with an inferred `abandoned`.
-    #[must_use]
-    pub const fn abandoned(&self) -> u64 {
-        self.abandoned
-    }
-
-    /// The open span an `end` would close, without closing it.
-    #[must_use]
-    pub fn peek(&self, issuer: &str, key: &str) -> Option<&OpenSpan> {
+    pub fn peek(&self, conn: u64, key: &str) -> Option<&OpenSpan> {
         self.open
-            .get(&(issuer.to_string(), key.to_string()))
+            .get(&(conn, key.to_string()))
             .and_then(|stack| stack.last())
     }
 
-    /// Open a span.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::SpanLimit`] when the issuer or the table is at its bound, and every
-    /// [`Event::new`] refusal.
-    pub fn begin(&mut self, event: &Event) -> Result<(), StoreError> {
-        if event.kind != EventKind::Begin {
-            return Err(StoreError::EventVocabulary {
-                field: "kind",
-                found: event.kind.code(),
-            });
-        }
-        if self.open_for(&event.issuer) >= MAX_OPEN_SPANS_PER_ISSUER {
+    /// Check whether a begin for `uid` can fit without changing the table.
+    pub fn can_open(&self, uid: u32, issuer: &str) -> Result<(), StoreError> {
+        let open = self.open_for_uid(uid);
+        if open >= MAX_OPEN_SPANS_PER_ISSUER {
             return Err(StoreError::SpanLimit {
-                issuer: event.issuer.clone(),
-                open: self.open_for(&event.issuer),
+                issuer: issuer.to_string(),
+                open,
                 max: MAX_OPEN_SPANS_PER_ISSUER,
                 global: false,
             });
         }
         if self.total >= MAX_OPEN_SPANS {
             return Err(StoreError::SpanLimit {
-                issuer: event.issuer.clone(),
+                issuer: issuer.to_string(),
                 open: self.total,
                 max: MAX_OPEN_SPANS,
                 global: true,
             });
         }
+        Ok(())
+    }
+
+    /// Add an already validated begin event, enforcing the uid and probe bounds.
+    pub fn begin(&mut self, conn: u64, event: &Event) -> Result<(), StoreError> {
+        if event.kind != EventKind::Begin {
+            return Err(StoreError::EventVocabulary {
+                field: "kind",
+                found: event.kind.code(),
+            });
+        }
+        self.can_open(event.uid, &event.issuer)?;
+        self.open_after_append(conn, event);
+        Ok(())
+    }
+
+    /// Insert a begin whose append has succeeded and whose capacity was checked first.
+    pub fn open_after_append(&mut self, conn: u64, event: &Event) {
         self.open
-            .entry((event.issuer.clone(), event.key.clone()))
+            .entry((conn, event.key.clone()))
             .or_default()
             .push(OpenSpan {
                 name: event.name.clone(),
+                key: event.key.clone(),
                 issuer: event.issuer.clone(),
                 span: event.span,
                 uid: event.uid,
@@ -961,109 +1002,58 @@ impl SpanTable {
                 ctx: event.ctx.clone(),
                 attrs: event.attrs.clone(),
             });
-        *self.per_issuer.entry(event.issuer.clone()).or_insert(0) += 1;
+        *self.per_uid.entry(event.uid).or_insert(0) += 1;
         self.total += 1;
-        Ok(())
     }
 
-    /// Close the innermost open span for this issuer and key, producing the `end` event.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::SpanUnknown`] when no span is open under that key, and
-    /// [`StoreError::NegativeTime`] when the end precedes its start (a caller's clock
-    /// regression is reported, not clamped).
-    pub fn end(&mut self, event: &Event) -> Result<ClosedSpan, StoreError> {
-        if event.kind != EventKind::End {
-            return Err(StoreError::EventVocabulary {
-                field: "kind",
-                found: event.kind.code(),
-            });
+    /// Remove the innermost span for this connection and key after its end was appended.
+    pub fn close(&mut self, conn: u64, key: &str) -> Option<OpenSpan> {
+        let map_key = (conn, key.to_string());
+        let span = self.open.get_mut(&map_key).and_then(Vec::pop)?;
+        if self.open.get(&map_key).is_some_and(Vec::is_empty) {
+            self.open.remove(&map_key);
         }
-        let key = (event.issuer.clone(), event.key.clone());
-        let Some(stack) = self.open.get_mut(&key) else {
-            return Err(StoreError::SpanUnknown {
-                issuer: event.issuer.clone(),
-                key: event.key.clone(),
-            });
-        };
-        let Some(span) = stack.pop() else {
-            return Err(StoreError::SpanUnknown {
-                issuer: event.issuer.clone(),
-                key: event.key.clone(),
-            });
-        };
-        if stack.is_empty() {
-            self.open.remove(&key);
+        self.release_uid(span.uid);
+        Some(span)
+    }
+
+    /// Remove and return every span owned by this connection, ordered by span id.
+    pub fn take_connection(&mut self, conn: u64) -> Vec<OpenSpan> {
+        let keys: Vec<(u64, String)> = self
+            .open
+            .keys()
+            .filter(|(owner, _)| *owner == conn)
+            .cloned()
+            .collect();
+        let mut spans = Vec::new();
+        for key in keys {
+            if let Some(mut stack) = self.open.remove(&key) {
+                while let Some(span) = stack.pop() {
+                    self.release_uid(span.uid);
+                    spans.push(span);
+                }
+            }
         }
-        if let Some(count) = self.per_issuer.get_mut(&event.issuer) {
+        spans.sort_by_key(|span| span.span);
+        spans
+    }
+
+    fn release_uid(&mut self, uid: u32) {
+        if let Some(count) = self.per_uid.get_mut(&uid) {
             *count = count.saturating_sub(1);
             if *count == 0 {
-                self.per_issuer.remove(&event.issuer);
+                self.per_uid.remove(&uid);
             }
         }
         self.total = self.total.saturating_sub(1);
-        let duration_ns = event.t_mono_ns.saturating_sub(span.t_mono_ns);
-        if duration_ns < 0 {
-            return Err(StoreError::NegativeTime { ns: duration_ns });
-        }
-        Ok(ClosedSpan {
-            span,
-            duration_ns,
-            event: event.clone(),
-        })
-    }
-
-    /// Close every span an issuer left open (§C.4: a disappeared cgroup incarnation seals its
-    /// open spans with `abandoned`, `inferred: true`).
-    ///
-    /// Returns one inferred `end` event per span, in open order (outermost first).
-    #[must_use]
-    pub fn abandon_issuer(&mut self, issuer: &str, t_mono_ns: i64) -> Vec<Event> {
-        let mut keys: Vec<(String, String)> = self
-            .open
-            .keys()
-            .filter(|(open_issuer, _)| open_issuer == issuer)
-            .cloned()
-            .collect();
-        keys.sort();
-        let mut out = Vec::new();
-        for key in keys {
-            if let Some(stack) = self.open.get_mut(&key) {
-                while let Some(span) = stack.pop() {
-                    self.total = self.total.saturating_sub(1);
-                    if let Some(count) = self.per_issuer.get_mut(issuer) {
-                        *count = count.saturating_sub(1);
-                    }
-                    self.abandoned = self.abandoned.saturating_add(1);
-                    if let Ok(event) = Event::new(
-                        EventKind::End,
-                        &span.name,
-                        Some(&key.1),
-                        issuer,
-                        t_mono_ns.max(span.t_mono_ns),
-                        Some(Outcome::Abandoned),
-                    ) {
-                        out.push(event.inferred());
-                    }
-                }
-                self.open.remove(&key);
-            }
-        }
-        if self.per_issuer.get(issuer) == Some(&0) {
-            self.per_issuer.remove(issuer);
-        }
-        out
     }
 }
 
-/// The events store: one [`Tier`] of the events corpus with its own cap, the RAM ring and the
-/// open-span table.
+/// The events store: one [`Tier`] of the events corpus with its own cap and the RAM ring.
 #[derive(Debug)]
 pub struct EventsStore {
     tier: Tier,
     ring: EventRing,
-    spans: SpanTable,
     stored: u64,
     dropped: u64,
     max_file_bytes: usize,
@@ -1092,7 +1082,6 @@ impl EventsStore {
         Ok(EventsStore {
             tier,
             ring,
-            spans: SpanTable::new(),
             stored: 0,
             dropped: 0,
             max_file_bytes,
@@ -1111,12 +1100,6 @@ impl EventsStore {
         &self.ring
     }
 
-    /// The open-span table.
-    #[must_use]
-    pub const fn spans(&self) -> &SpanTable {
-        &self.spans
-    }
-
     /// The counters.
     #[must_use]
     pub fn stats(&self) -> EventsStats {
@@ -1128,12 +1111,10 @@ impl EventsStore {
             dropped: self.dropped,
             bytes: self.tier.bytes(),
             ring_bytes: self.ring.bytes(),
-            open_spans: u64::try_from(self.spans.len()).unwrap_or(u64::MAX),
-            abandoned: self.spans.abandoned(),
         }
     }
 
-    /// Record one event: validate it, push it into the ring, and append its payload.
+    /// Record one event: preflight its ring charge, append its payload, then commit it to RAM.
     ///
     /// This compatibility entry point keeps the historical `t_mono_ns` segment timestamp;
     /// callers with a serve-side wall timestamp use [`EventsStore::record_at`].
@@ -1147,6 +1128,7 @@ impl EventsStore {
     ///
     /// The vocabulary refusals of [`Event::new`] ([`StoreError::EventVocabulary`],
     /// [`StoreError::EventVocabularyName`], [`StoreError::EventFieldTooLong`]),
+    /// [`StoreError::JobTooLarge`] when the event cannot fit the RAM ring,
     /// [`StoreError::PayloadFrameType`] for a payload that is not an EVT frame, and every
     /// append refusal.
     pub fn record(
@@ -1163,6 +1145,11 @@ impl EventsStore {
     ///
     /// `t_mono_ns` stays on the event for event/1 and in-memory ordering; `real_ns` names,
     /// buckets and evicts the stored segment.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::JobTooLarge`] when the event cannot fit the RAM ring,
+    /// [`StoreError::PayloadFrameType`] for a non-EVT payload, and every append refusal.
     pub fn record_at(
         &mut self,
         event: &Event,
@@ -1171,9 +1158,10 @@ impl EventsStore {
         epoch: u64,
         dict_generation: u32,
     ) -> Result<AppendOutcome, StoreError> {
+        self.ring.check_fits(event)?;
         let job = Job::new(payload.to_vec(), real_ns, Vec::new());
         let outcome = self.tier.append(&job, epoch, dict_generation)?;
-        self.ring.push(event.clone())?;
+        self.ring.push_fitting(event.clone());
         self.stored = self.stored.saturating_add(1);
         Ok(outcome)
     }
@@ -1228,8 +1216,8 @@ impl EventsStore {
 mod tests {
     use super::{
         check_bounded, check_name, CtxKey, Event, EventCgroupKey, EventKind, EventPeer, EventRing,
-        EventsStore, Outcome, SpanTable, EVENT_OVERHEAD, MAX_ATTRS, MAX_CODE, MAX_KEY, MAX_NAME,
-        MAX_OPEN_SPANS, MAX_OPEN_SPANS_PER_ISSUER, MAX_RING_BYTES,
+        EventsStore, Outcome, EVENT_OVERHEAD, MAX_ATTRS, MAX_CODE, MAX_KEY, MAX_NAME,
+        MAX_RING_BYTES,
     };
     use crate::error::StoreError;
     use crate::format::{TierKind, EVT_FRAME_TYPE, FRAME_FLAG_SECTIONED};
@@ -1252,6 +1240,23 @@ mod tests {
 
     fn begin(name: &str, key: &str, issuer: &str, t: i64) -> Event {
         Event::new(EventKind::Begin, name, Some(key), issuer, t, None).expect("begin")
+    }
+
+    fn point_at(real_ns: i64) -> Event {
+        Event::new_record(
+            EventKind::Point,
+            "probe.point",
+            None,
+            1,
+            real_ns,
+            real_ns,
+            None,
+            0,
+            None,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .expect("point event")
     }
 
     fn end(name: &str, key: &str, issuer: &str, t: i64, outcome: Outcome) -> Event {
@@ -1922,40 +1927,6 @@ mod tests {
     }
 
     #[test]
-    fn an_open_span_copies_the_start_event_payload_facts() {
-        let mut ctx = BTreeMap::new();
-        ctx.insert(CtxKey::Run, String::from("run-1"));
-        let mut attrs = BTreeMap::new();
-        attrs.insert(String::from("subject"), String::from("worker"));
-        let event = Event::new_record(
-            EventKind::Begin,
-            "candidate.build",
-            Some("build-1"),
-            17,
-            100,
-            200,
-            None,
-            42,
-            Some(EventPeer {
-                pid: Some(5),
-                comm: Some(String::from("builder")),
-                cgroup: Some(EventCgroupKey { dev: 4, inode: 9 }),
-            }),
-            ctx,
-            attrs,
-        )
-        .expect("begin event");
-        let mut spans = SpanTable::new();
-        spans.begin(&event).expect("open");
-        let opened = spans.peek(&event.issuer, "build-1").expect("span");
-        assert_eq!(opened.span, 42);
-        assert_eq!(opened.uid, 17);
-        assert_eq!(opened.peer, event.peer);
-        assert_eq!(opened.ctx, event.ctx);
-        assert_eq!(opened.attrs, event.attrs);
-    }
-
-    #[test]
     fn the_ring_is_bounded_and_reports_exactly_what_it_displaced() {
         let mut ring = EventRing::new(4 * (EVENT_OVERHEAD + 16)).expect("ring");
         assert!(ring.is_empty());
@@ -2011,153 +1982,25 @@ mod tests {
     }
 
     #[test]
-    fn the_span_table_closes_the_innermost_span_and_refuses_an_unknown_key() {
-        let mut spans = SpanTable::new();
-        assert!(spans.is_empty());
-        assert_eq!(spans.len(), 0);
-        spans
-            .begin(&begin("candidate", "c", "u1", 100))
-            .expect("outer");
-        spans
-            .begin(&begin("candidate.build", "b", "u1", 150))
-            .expect("inner");
-        assert_eq!(spans.len(), 2);
-        assert_eq!(spans.open_for("u1"), 2);
-        assert_eq!(spans.open_for("u2"), 0);
-        assert_eq!(
-            spans.peek("u1", "b").map(|span| span.name.as_str()),
-            Some("candidate.build")
-        );
-        let closed = spans
-            .end(&end("candidate.build", "b", "u1", 400, Outcome::Ok))
-            .expect("close");
-        assert_eq!(closed.span.name, "candidate.build");
-        assert_eq!(closed.duration_ns, 250);
-        assert_eq!(closed.event.t_mono_ns, 400);
-        assert_eq!(spans.len(), 1);
-        assert_eq!(spans.open_for("u1"), 1);
-        let closed_outer = spans
-            .end(&end("candidate", "c", "u1", 900, Outcome::Fail))
-            .expect("close outer");
-        assert_eq!(closed_outer.duration_ns, 800);
-        assert!(spans.is_empty());
-        assert_eq!(spans.open_for("u1"), 0);
-        assert_eq!(
-            spans.end(&end("candidate", "c", "u1", 1_000, Outcome::Ok)),
-            Err(StoreError::SpanUnknown {
-                issuer: "u1".into(),
-                key: "c".into()
-            })
-        );
-        assert_eq!(
-            spans.end(&end("candidate", "c", "u9", 1_000, Outcome::Ok)),
-            Err(StoreError::SpanUnknown {
-                issuer: "u9".into(),
-                key: "c".into()
-            })
-        );
-    }
-
-    #[test]
-    fn a_nested_span_of_the_same_name_closes_last_in_first_out() {
-        let mut spans = SpanTable::new();
-        spans.begin(&begin("run", "run", "u1", 10)).expect("outer");
-        spans.begin(&begin("run", "run", "u1", 20)).expect("inner");
-        assert_eq!(spans.peek("u1", "run").map(|span| span.t_mono_ns), Some(20));
-        let first = spans
-            .end(&end("run", "run", "u1", 30, Outcome::Ok))
-            .expect("inner closes");
-        assert_eq!(first.span.t_mono_ns, 20);
-        assert_eq!(first.duration_ns, 10);
-        assert_eq!(spans.peek("u1", "run").map(|span| span.t_mono_ns), Some(10));
-        let second = spans
-            .end(&end("run", "run", "u1", 40, Outcome::Ok))
-            .expect("outer closes");
-        assert_eq!(second.duration_ns, 30);
-        assert!(spans.is_empty());
-    }
-
-    #[test]
-    fn a_span_table_bound_is_a_refusal_not_an_eviction() {
-        let mut spans = SpanTable::new();
-        for index in 0..MAX_OPEN_SPANS_PER_ISSUER {
-            spans
-                .begin(&begin("lane", &format!("lane-{index}"), "u1", 1))
-                .expect("under the bound");
-        }
-        assert_eq!(spans.len(), MAX_OPEN_SPANS_PER_ISSUER);
-        assert_eq!(
-            spans.begin(&begin("lane", "one-more", "u1", 1)),
-            Err(StoreError::SpanLimit {
-                issuer: "u1".into(),
-                open: MAX_OPEN_SPANS_PER_ISSUER,
-                max: MAX_OPEN_SPANS_PER_ISSUER,
-                global: false
-            })
-        );
-        // Another issuer still fits: the bound is per issuer, not per table, until the
-        // global bound binds.
-        spans
-            .begin(&begin("lane", "lane-0", "u2", 1))
-            .expect("other issuer");
-        assert_eq!(spans.open_for("u1"), MAX_OPEN_SPANS_PER_ISSUER);
-        assert_eq!(spans.open_for("u2"), 1);
-    }
-
-    #[test]
-    fn the_global_span_bound_refuses_even_a_fresh_issuer() {
-        let mut spans = SpanTable::new();
-        let issuers = MAX_OPEN_SPANS / 8;
-        for issuer in 0..issuers {
-            for slot in 0..8 {
-                spans
-                    .begin(&begin(
-                        "lane",
-                        &format!("lane-{slot}"),
-                        &format!("u{issuer}"),
-                        1,
-                    ))
-                    .expect("under the global bound");
-            }
-        }
-        assert_eq!(spans.len(), MAX_OPEN_SPANS);
-        assert_eq!(
-            spans.begin(&begin("lane", "lane", "u-fresh", 1)),
-            Err(StoreError::SpanLimit {
-                issuer: "u-fresh".into(),
-                open: MAX_OPEN_SPANS,
-                max: MAX_OPEN_SPANS,
-                global: true
-            })
-        );
-        assert_eq!(spans.len(), MAX_OPEN_SPANS);
-    }
-
-    #[test]
-    fn abandoning_an_issuer_closes_every_span_it_left_open_as_inferred() {
-        let mut spans = SpanTable::new();
-        spans.begin(&begin("run", "run", "u1", 100)).expect("open");
-        spans
-            .begin(&begin("lane", "lane", "u1", 200))
-            .expect("open");
-        spans.begin(&begin("txn", "txn", "u2", 300)).expect("open");
-        let inferred = spans.abandon_issuer("u1", 1_000);
-        assert_eq!(inferred.len(), 2, "both of u1's spans close");
-        for event in &inferred {
-            assert!(event.inferred);
-            assert_eq!(event.outcome, Some(Outcome::Abandoned));
-            assert_eq!(event.kind, EventKind::End);
-            assert!(
-                event.t_mono_ns >= 200,
-                "the close is never before the start"
-            );
-        }
-        assert_eq!(spans.abandoned(), 2);
-        assert_eq!(spans.len(), 1, "u2's span is untouched");
-        assert_eq!(spans.open_for("u1"), 0);
-        assert_eq!(spans.open_for("u2"), 1);
-        assert!(spans.abandon_issuer("u1", 5).is_empty());
-        assert!(spans.abandon_issuer("nobody", 5).is_empty());
+    fn ring_ordinals_survive_displacement_and_oldest_time_tracks_the_floor() {
+        let sample = point_at(10);
+        let mut ring = EventRing::new(sample.bytes() * 2).expect("ring");
+        assert_eq!(ring.oldest_real_ns(), None);
+        ring.push(point_at(10)).expect("first");
+        ring.push(point_at(20)).expect("second");
+        let first: Vec<_> = ring.with_ordinals().map(|(ordinal, _)| ordinal).collect();
+        assert_eq!(first, [0, 1]);
+        assert_eq!(ring.oldest_real_ns(), Some(10));
+        ring.push(point_at(30)).expect("third");
+        ring.push(point_at(40)).expect("fourth");
+        let displaced: Vec<_> = ring.with_ordinals().map(|(ordinal, _)| ordinal).collect();
+        assert_eq!(displaced, [2, 3]);
+        assert_eq!(ring.accepted(), 4);
+        assert_eq!(ring.displaced(), 2);
+        assert_eq!(ring.oldest_real_ns(), Some(30));
+        let started_real_ns = 5;
+        assert!(ring.displaced() > 0);
+        assert!(ring.oldest_real_ns().expect("nonempty") > started_real_ns);
     }
 
     #[test]
@@ -2178,10 +2021,6 @@ mod tests {
             .expect("record an event");
         let stats = store.stats();
         assert_eq!(stats.stored, 1);
-        assert_eq!(
-            stats.open_spans, 0,
-            "recording does not open a span by itself"
-        );
         assert_eq!(stats.accepted, 1);
         assert_eq!(stats.ring_bytes, first.bytes());
         assert!(stats.displaced == 0);
@@ -2277,6 +2116,25 @@ mod tests {
             event.t_mono_ns, 10,
             "monotonic event time stays independent"
         );
+    }
+
+    #[test]
+    fn record_at_rejects_a_ring_oversize_event_before_writing_the_segment() {
+        let temp = TempDir::new("event-ring-preflight");
+        let config =
+            TierConfig::new("events", TierKind::Events, 60, 3600, 1 << 20, false).expect("config");
+        let mut store = EventsStore::open(
+            config,
+            1,
+            StoreDir::open(temp.path(), false).expect("dir"),
+            1 << 22,
+        )
+        .expect("events store");
+        let event = point_record("run", None);
+        let error = store.record_at(&event, &evt(8), 10, 1, 1);
+        assert!(matches!(error, Err(StoreError::JobTooLarge { max: 1, .. })));
+        assert!(store.ring().is_empty());
+        assert!(store.tier().scan().segments.is_empty());
     }
 
     #[test]

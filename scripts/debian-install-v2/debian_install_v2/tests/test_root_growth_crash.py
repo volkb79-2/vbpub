@@ -53,12 +53,24 @@ class FakeHost:
             raise Crash(index)
         return out
 
+    def _dump(self) -> str:
+        """The live table as `sfdisk --dump` prints it (the pre-change capture reads this)."""
+        return (
+            "label: gpt\ndevice: /dev/vda\n\n"
+            f"/dev/vda3 : start={START}, size={self.table}, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n"
+            f"/dev/vda4 : start={SWAP_START}, size={4 * GIB // 512}, type=0657FD6D-A4AB-43C4-84E5-0933C84B4F4F\n"
+        )
+
     def _effect(self, argv, input):
         tool = argv[0].rsplit("/", 1)[-1]
         if tool == "blockdev":
             assert argv[1] == "--getsize64"  # the only size option HostActions allowlists
             return f"{self.kernel * 512}\n"
         if tool == "sfdisk":
+            if "--dump" in argv:
+                # the pre-change table is captured BEFORE `sfdisk -N` edits it, so a
+                # refused grow can put it back (review finding M1)
+                return self._dump()
             assert "-N" in argv and input is not None
             self.table = int(input.strip().lstrip(",").split()[0])
             return ""
@@ -115,7 +127,9 @@ def test_clean_run_orders_sfdisk_partx_resize_and_converges(tmp_path, monkeypatc
     assert host.table == host.kernel == TARGET
     assert abs(host.fs - TARGET * 512) <= 4096
     assert host.steps["root_resize"]["status"] == "success"
-    sfdisk = next(c for c in host.calls if c[0].endswith("sfdisk"))
+    # the FIRST sfdisk call is the pre-change capture (`--dump`); the grow is
+    # the one that carries `-N`
+    sfdisk = next(c for c in host.calls if c[0].endswith("sfdisk") and "-N" in c)
     assert "--no-reread" in sfdisk and "--no-tell-kernel" in sfdisk
     assert sfdisk[sfdisk.index("-N") + 1] == "3"
 
@@ -142,7 +156,9 @@ def _clean_call_count(tmp_path, monkeypatch) -> int:
 @pytest.mark.parametrize("when", ["before", "after"])
 def test_rerun_converges_after_interruption_at_every_command(tmp_path, monkeypatch, when):
     total = _clean_call_count(tmp_path / "clean", monkeypatch)
-    assert total == 5  # sfdisk, partx, blockdev --getsize64, resize2fs, dumpe2fs
+    # sfdisk --dump (pre-change capture), sfdisk -N, partx, blockdev --getsize64,
+    # resize2fs, dumpe2fs
+    assert total == 6
     for crash_at in range(1, total + 1):
         root = tmp_path / f"{when}-{crash_at}"
         root.mkdir()

@@ -264,3 +264,107 @@ process-level acceptance test.
 
 **Status: IMPLEMENTED in Run-Gate 25.6.0 (tagged 2026-11-12; RG-273).** tester-base builds the checked copy of CIU's libc-free shim at `/usr/local/lib/ksm-optin.so` and advertises it through `org.vbpub.tester.ksm-optin`. Run-Gate composes it into an ephemeral lane's read-only `/etc/ld.so.preload` mount by default. The canonical shim stays silent regardless of the `prctl` result, with subprocess coverage for real and test-forced results; missing local images follow the missing-label notice path so Docker can pull on `run`. The base source hash covers both the Dockerfile and mirrored C source. tester-base/tester-unified were rebuilt and deployed on 2026-11-12; controller smoke confirmed preload, while host lane-level KSM smoke remains unrecorded.
 
+
+## TB-18 - a tracked inventory of unpinned external base images, found during the 2026-12-05 base-pin series
+
+**Status:** OPEN (filed 2026-12-05). Discovered by the independent review of the
+`estate-base-pins-20261205` series, which pinned `pwmcp`, `cgprofile`, `vm-lab` and `nyxloom`
+only. The reviewer enumerated tracked Dockerfiles estate-wide and listed every external
+`FROM` that carries a moving tag with no digest. This entry exists so the remainder is
+tracked rather than re-discovered per series.
+
+**In scope of this backlog item (moving tags, no digest):**
+
+- `tester-unified-go/Dockerfile:61` — `golang:1.25`
+- `tester-unified/Dockerfile:45` — `${WINGS_GO_TOOLCHAIN_IMAGE}`, supplied from
+  `wings-patchstack/stack.conf:9` as `golang:1.27.2-alpine`
+- `mdt-cockpit/Dockerfile:8,18,40,56` — `${BASE_IMAGE}`; the Dockerfile default and several
+  bake variants use external version tags rather than digests
+- `mdt-cockpit/scripts/iomon-bpf/Dockerfile:4-5` — `mcr.microsoft.com/devcontainers/python:dev-3.14-trixie`
+- `wings-cgroups/v1-legacy/t3a-slice-manager/Dockerfile:1` — `golang:1.25` (the series pinned
+  only the distroless RUNTIME stage, line 8-10)
+- `wings-cgroups/v1-legacy/test/e2e-systemd/Dockerfile:5,13` — `golang:1.25` and `debian:13-slim`
+- `scripts/debian-install-v2/testing/vm/Dockerfile:28` — `debian:trixie-slim`
+- `legacy-experiments/voice2text-ai/*` — `python:3.13-slim`, `python:3.11-slim`,
+  `node:18-alpine`, `ubuntu:22.04` (several files)
+- `ciu/docs/v8-dstdns-demo/examples/monorepo/tester-unified/Dockerfile:5` — `python:3.12-slim`
+
+**Deliberately excluded, with the reason:** `mdt-cockpit/benchmarks/recompression/Dockerfile:6-7`
+takes a caller-supplied `${SOURCE_IMAGE}` with no default; it is a generic re-export wrapper, so
+the caller owns the source reference's immutability. `scratch`, internal build stages, and
+local-image arguments are not external base sites at all.
+
+**Two constraints any fix must respect.** (a) `debian:13-slim` is a MOVING MINOR (Trixie on
+`13`) and is worse than an obvious `latest`, because the tag looks deliberate; it needs a
+digest pin plus a comment saying why. (b) A tree with no `cmru.toml` and no `run-gate.toml`
+cannot enforce a pin, so a pin there is UNENFORCED unless it is documented as such — the
+`wings-cgroups/v1-legacy` case, where the P3 series added exactly that comment.
+
+**Also relevant:** KI-235 in `cmru/KNOWN_ISSUES_TODO_BACKLOG.md` — a `selection = "semver"`
+CMRU OCI target cannot record a digest at all (`oci_candidates()` never sets `Candidate.digest`),
+so pinning a semver-selected base to a CMRU record needs that gap closed first. Until then a
+hand-resolved digest in a comment is the only option, which is what most of the list above
+would need.
+
+## TB-19 - v1001 and r1002 lost `tester-unified:local` with no rebuild trigger
+
+**Status:** OPEN (filed 2026-12-09 by the cmru sub-controller, found when a cmru gate died in 4 s;
+cause identified the same day — see "CAUSE FOUND" below).
+
+**Problem.** On 2026-12-09 `v1001` held 2 images, neither a tester: a cmru `assay-r0-r1` gate
+returned `Error response from daemon: No such image: tester-unified:local` (run-gate rc=2, no
+code judged). The last PASSING gate was 2026-12-05T19:10Z (`agctl tests`) on
+`tester-unified:local` (id `sha256:0cbdc247...`, built 2026-11-27), and the last cmru gate to
+judge code (`rgw-assay-r0-r1-20261205T174556-v1001`) used it at 17:46Z. `r1002` has no tester
+image either. `docker events` history does not reach back far enough to name the untag/prune,
+and the docker journal shows no prune; nothing in the estate records WHO removed it or WHY.
+
+**Consequence.** Every gate in the estate is unusable on both gate workers and fails with a
+message that names an image rather than the condition: a rebuild trigger is missing, so a host
+cleanup, restart or disk-pressure prune silently disarms the whole gate estate. The failure is
+4 seconds long and looks like a lane error in the log tail.
+
+**Where the keep-set question lives.** DIV2-BL-27 in `scripts/debian-install-v2/TODO.md` (the unit that
+performs the prune): it records why an exemption must be per-image and derived, and why the durable answer is a
+published family rather than a longer age bound.
+
+**CAUSE FOUND (2026-12-09, measured — it was intended, not sabotage).** `v1001` runs
+`vbpub-docker-cleanup.timer` (installed by `scripts/debian-install-v2`; the unit text is not
+carried in the repo, see DIV2-BL-14 there). Its ExecStart legs are
+`docker container prune -f --filter until=240h`, `docker image prune -af --filter until=240h`
+and `docker builder prune -af --filter until=240h`. It last ran **2026-12-07 00:11:08 CET**;
+`systemctl status` shows the **image-prune leg exited 0** (success) and the builder leg exited
+2 (the documented mdt buildx shim failure). The lost image was built 2026-11-27T00:09:37 CET —
+exactly 10 days (`240h`) old at the 12-07 run, so the weekly prune removed it by design. A
+freshly built image survives a prune for 10 days, which is why this is a latent trap that only
+fires on a gate image nobody rebuilt in that window. **The estate's docs disagree on whether
+that is acceptable**: `mdt-cockpit/docs/RELEASE-PLAN-2026-11-03.md:230-245` says `tester-unified:local`
+is "Leave untouched throughout … **No:** … `docker image prune`", while
+`mdt-cockpit/docs/BUILD-ARCHITECTURE.md:429` calls `docker image prune` the space lever. That
+contradiction is the actual defect: an image the gate estate depends on cannot be both
+protected and prunable.
+
+**Second host confirms the same cause.** `r1002` runs the same unit and its copy last ran
+**2026-12-07 00:17:07 CET**; `tester-base:local` and `tester-unified:local` are both absent there
+today. Two hosts, two independent runs of the same weekly job, same result — this is the job,
+not an accident on one box.
+
+**Repaired 2026-12-09 by hand** (cmru sub-controller, to unblock a gate): imported `main`
+(`4096f179e`) to v1001 with `~/bin/sync-from-devcontainer`, built `tester-base:local` =
+`a34d73a39b05` (`BUILDX_BUILDER=default` + `TESTER_BASE_SOURCE_HASH`), then
+`tester-unified:local` from it with `--run-gate-published latest --no-cache` and
+`CGROUP_PARENT_DEV_GATES=dev-gates.slice` (the builder refuses an ungoverned build; a
+`--wheel-dir` developer image is refused by cmru's own release gate). r1002 still owed.
+
+**Wanted.** (a) a gate preflight that FAILS LOUDLY before checkout when the declared lane image
+is absent, naming the exact rebuild command for that host; (b) a rebuild trigger on the host so
+that after `vbpub-docker-cleanup` (whose `until=240h` window is shorter than the rebuild cadence
+of some gate images) the image is restored without a human — either a post-cleanup
+`build-tester-unified.sh` leg on the host or an `[images]` keep-list in the cleanup unit; (c) settle
+the RELEASE-PLAN "do not image-prune `tester-unified:local`" vs BUILD-ARCHITECTURE "image prune
+is the space lever" contradiction in one canonical place; (d) estate state records the image
+identity (`0cbdc247...`) so a re-appearance/absence is detectable in a diff rather than by
+memory.
+
+**Close when.** A gate on a host with no tester image refuses with the rebuild instruction in
+under 5 s, and the estate can show the image restored after a prune without a human.

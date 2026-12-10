@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Start a round-1 pi review on the Open Design account the implementer did NOT
 # use, and prove the review left the reviewed worktree exactly as it found it.
 # Usage: pi-review.sh <worktree> <absolute-prompt-file> <run-name>
@@ -17,14 +18,22 @@
 #
 # Read-only, enforced and detected.
 #
-# 1. ENFORCED before the launch: pi is started with a tool set that has no
-#    shell and no writer -- `--tools read,grep,find,ls`, `--exclude-tools
-#    mcp__*`, `--no-extensions`, `--no-mcp` -- passed through pi-impl.sh's
-#    PI_EXTRA_ARGS seam. The reviewer cannot run a program, so it cannot loop
-#    in a shell or write a multi-gigabyte stream through one. What it needs
-#    instead is pre-rendered: the commits, the diff and the file list are
-#    written to <runs-dir>/<run>.review/ (OUTSIDE the reviewed worktree) and a
-#    copy of the prompt naming those files and the tool set is what pi reads.
+# 1. ENFORCED before the launch: the run is started in pi-impl.sh's REVIEW mode
+#    (`PI_RUN_MODE=review`), whose read-only tool set has no shell and no writer:
+#    `--tools read,grep,find,ls --exclude-tools mcp__* --no-extensions --no-mcp`.
+#    The list has ONE definition, the tracked file `pi-review-argv` beside
+#    pi-impl.sh; this launcher sets the mode and never carries a second copy of
+#    it. The reviewer cannot run a program, so it cannot loop in a shell or write
+#    a multi-gigabyte stream through one. What it needs instead is pre-rendered:
+#    the commits, the diff and the file list are written to
+#    <runs-dir>/<run>.review/ (OUTSIDE the reviewed worktree) and a copy of the
+#    prompt naming those files and the tool set is what pi reads. The mode is
+#    sticky per run name and per pi session: a later resume of this name is
+#    forced back into review mode even when the caller does not ask for it, and
+#    a resume of that session under a fresh name is also forced into review.
+#    Either resume is refused if the caller asks for implementer mode. pi-impl.sh also
+#    appends its own fixed review rule paragraph (`review-prompt-rules.md`:
+#    execute nothing) to the prompt of every launch.
 #    A review report is not written by the reviewer either (it has no write
 #    tool): the reviewer's FINAL assistant message is the report, and this
 #    wrapper persists it at --report after the run settles -- but ONLY for a
@@ -71,8 +80,17 @@
 # The rest is pi-impl.sh's, unchanged: its outcome vocabulary and its run
 # records (--report is NOT passed to it, because the reviewer cannot write the
 # file; the wrapper persists the final message instead). The model and thinking
-# level are pi-impl.sh's defaults (the eco model at `max`) unless the caller
-# already set PI_MODEL / PI_THINKING, which pi-impl.sh preserves.
+# level are pi-impl.sh's defaults (the eco model at `high`) unless the caller
+# already set PI_MODEL / PI_THINKING, `controller.local.env` names a PI_THINKING,
+# or `start_job` passed `effort` for this launch. This wrapper itself sets only
+# PI_ROUTE and PI_REPORT, so a review that names none of those runs at `high`,
+# the same default as an implementer (operator rule of 2026-11-29, P-plat-CTX
+# item 2). The run's mode
+# record (<run>.mode) is review for a name this launcher starts, and pi-impl.sh
+# also records the learned session id. A manual `pi-impl.sh ... resume
+# <session-id>` of either that name or session is a review too (pi-impl.sh forces
+# review and refuses an implementer resume), and it does the same for a name
+# that carries <run>.review/ material but no mode record.
 #
 # Exit codes: 2 for the refusals above (usage, unreadable worktree, report
 # inside the worktree, an existing report, an earlier review of this name's own
@@ -99,18 +117,21 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 controller_init
 
 usage() {
-  echo "usage: $0 <worktree> <absolute-prompt-file> <run-name> --report <absolute-review-path> (--implementer-run <run> | --account volker|github2)" >&2
+  echo "usage: $0 <worktree> <absolute-prompt-file> <run-name> --report <absolute-review-path> [--base <sha>] (--implementer-run <run> | --account volker|github2|openai-volker|openai-github2)" >&2
   exit 2
 }
 
 report_path=''
 implementer=''
 account=''
+review_base=''
 positional=()
 while (( $# > 0 )); do
   case $1 in
     --report) (( $# >= 2 )) || usage; report_path=$2; shift 2 ;;
     --report=*) report_path=${1#--report=}; shift ;;
+    --base) (( $# >= 2 )) || usage; review_base=$2; shift 2 ;;
+    --base=*) review_base=${1#--base=}; shift ;;
     --implementer-run) (( $# >= 2 )) || usage; implementer=$2; shift 2 ;;
     --implementer-run=*) implementer=${1#--implementer-run=}; shift ;;
     --account) (( $# >= 2 )) || usage; account=$2; shift 2 ;;
@@ -132,8 +153,9 @@ if [[ -z $implementer && -z $account ]]; then
   echo 'give one of --implementer-run <run> and --account volker|github2' >&2
   exit 2
 fi
-if [[ -n $account && $account != volker && $account != github2 ]]; then
-  echo "unknown account: $account (expected volker or github2)" >&2
+if [[ -n $account && $account != volker && $account != github2 && \
+  $account != openai-volker && $account != openai-github2 ]]; then
+  echo "unknown account: $account (expected volker, github2, openai-volker or openai-github2)" >&2
   exit 2
 fi
 
@@ -195,7 +217,15 @@ if [[ -e $REVIEW_MATERIAL_DIR/before-state.txt ]]; then
 fi
 
 review_account=''
-if [[ -n $account ]]; then
+if [[ -n $account && $account == openai-* ]]; then
+  # A ChatGPT-subscription account, not an Open Design one: there is no
+  # implementer record to cross-check (the subscription route writes no Open
+  # Design thread map), so the caller's pin is the whole assertion. The route
+  # name carries the subscription, and pi-impl derives provider and model from
+  # that subscription's own agent dir.
+  review_route=openai-codex-${account#openai-}
+  echo "--account $account pins a subscription reviewer with no implementer record to cross-check" >&2
+elif [[ -n $account ]]; then
   review_account=$account
   # The caller is asserting a fact the wrapper cannot check: nothing here
   # compares the pin with an implementer record, so say so at the call site.
@@ -250,6 +280,7 @@ else
     *) echo 'account lookup returned an invalid account' >&2; exit 2 ;;
   esac
 fi
+review_route=${review_route:-deepseek-pi-$review_account}
 
 TREE_HEAD=''
 TREE_SYMHEAD=''
@@ -327,10 +358,10 @@ before_diff=$TREE_DIFF
 # review of a ~1200-line diff did not finish inside 3600 s, so a 30-minute
 # default stopped real reviews and reported them as budget stops. The budget
 # bounds a runaway; it must not pace an expected review.
-review_max_seconds=${PI_REVIEW_MAX_SECONDS:-7200}
-review_max_bytes=${PI_REVIEW_MAX_STREAM_BYTES:-268435456}
-review_poll=${PI_REVIEW_POLL_SECONDS:-15}
-review_kill_wait=${PI_REVIEW_KILL_WAIT_SECONDS:-10}
+review_max_seconds=${PI_REVIEW_MAX_SECONDS:?PI_REVIEW_MAX_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 7200 in the shipped default)}
+review_max_bytes=${PI_REVIEW_MAX_STREAM_BYTES:?PI_REVIEW_MAX_STREAM_BYTES is not set: it comes from scripts/controller/.env.controller (bytes, 268435456 in the shipped default)}
+review_poll=${PI_REVIEW_POLL_SECONDS:?PI_REVIEW_POLL_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 15 in the shipped default)}
+review_kill_wait=${PI_REVIEW_KILL_WAIT_SECONDS:?PI_REVIEW_KILL_WAIT_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 10 in the shipped default)}
 for pair in "PI_REVIEW_MAX_SECONDS=$review_max_seconds" "PI_REVIEW_MAX_STREAM_BYTES=$review_max_bytes" \
   "PI_REVIEW_POLL_SECONDS=$review_poll" "PI_REVIEW_KILL_WAIT_SECONDS=$review_kill_wait"; do
   value=${pair#*=}
@@ -377,17 +408,61 @@ marker_is_ours() {
 # refusal can run before this function writes anything.)
 review_prompt=''
 prepare_review_material() {
-  local wt=$1 base='' path=$REVIEW_MATERIAL_DIR
+  local wt=$1 base='' base_source='' path=$REVIEW_MATERIAL_DIR
   mkdir -p -- "$path" || return 1
-  # The base is the merge base with the upstream branch the guard and the gate
-  # already use, resolved through HEAD's own history (never a guessed commit).
-  if base=$(git -C "$wt" --no-optional-locks merge-base HEAD origin/main 2>/dev/null) && [[ -n $base ]]; then
-    :
-  elif base=$(git -C "$wt" --no-optional-locks rev-parse --verify -q 'HEAD^' 2>/dev/null) && [[ -n $base ]]; then
-    :
+  # THE BASE IS EXPLICIT OR IT IS THE BRANCH'S OWN FORK EDGE (CTL-103).
+  #
+  # A review must see exactly the series under review. The old default here was
+  # `merge-base HEAD origin/main`, which on a long-lived branch returns the point
+  # where the branch FORKED -- so an L4 review was handed 46 commits and 23 files,
+  # including a whole merged package from an earlier series, instead of the 18 and
+  # 13 that belonged to it. That is not a filtering detail: a reviewer reads what
+  # it is given, and reports on it (reports/l4-series-review.md item 5 was exactly
+  # that false finding). With origin/main AHEAD it narrows the same way.
+  #
+  # So: a caller-supplied --base is used verbatim. Failing that, the branch's OWN
+  # upstream (`@{upstream}`) if it has one, which is the branch's own base and
+  # cannot be a branch that moved underneath it. Only with no upstream does it
+  # fall back to `merge-base HEAD origin/main` -- the very mechanism that mis-based
+  # an L4 review -- and then the base is RECORDED (base.txt) and quoted to the
+  # reviewer, so a widened range is VISIBLE instead of implied. A base that cannot
+  # be established at all is a refusal rather than a silent review of everything.
+  # A controlled series still passes --base: the fallback cannot know where its
+  # series began. CONTROLLER_BASE_REF is deliberately NOT honoured here (CTL-103:
+  # an environment hook that can steer the default turns a review's scope into an
+  # assertion nobody can see).
+  if [[ -n $review_base ]]; then
+    if ! base=$(git -C "$wt" --no-optional-locks rev-parse --verify -q "$review_base^{commit}"); then
+      echo "pi-review: --base $review_base is not a commit in $wt" >&2
+      return 1
+    fi
+    base_source=explicit
   else
-    base=''
+    local upstream=''
+    if upstream=$(git -C "$wt" --no-optional-locks rev-parse -q --abbrev-ref '@{upstream}' 2>/dev/null) &&
+      [[ -n $upstream ]] &&
+      base=$(git -C "$wt" --no-optional-locks merge-base HEAD "$upstream" 2>/dev/null) &&
+      [[ -n $base ]]; then
+      # The branch's own base. NOT "explicit": the caller did not state it, and
+      # not the fallback either -- a reader of base.txt should be told which of
+      # the three happened, so the label is its own.
+      base_source=upstream
+    elif base=$(git -C "$wt" --no-optional-locks merge-base HEAD origin/main 2>/dev/null) && [[ -n $base ]]; then
+      # The merge-base fallback, possibly only the fork point.
+      base_source=origin/main-fallback
+    else
+      base=''
+    fi
   fi
+  if [[ -z $base ]]; then
+    echo "pi-review: no review base could be established for $wt; pass --base <sha> naming the commit the series started from" >&2
+    return 1
+  fi
+  # The base is RECORDED with the material, so a reader of the review later can
+  # see exactly which range was judged rather than assuming it.
+  printf 'base=%s\n' "$base" > "$path/base.txt"
+  printf 'base_source=%s\n' "$base_source" \
+    >> "$path/base.txt"
   if [[ -n $base ]]; then
     git -C "$wt" --no-optional-locks log --no-decorate --format='%h %s' "$base..HEAD" \
       > "$path/commits.txt" 2>/dev/null || return 1
@@ -434,6 +509,7 @@ prepare_review_material() {
 `ls`. You cannot run `git`, a script, or any command. The change under review is rendered for you:\n\n'
     if [[ -n $base ]]; then
       printf '* `%s/commits.txt` -- the commits under review (`%s..HEAD`, one `sha subject` line each)\n' "$path" "${base:0:12}"
+      printf '* `%s/base.txt` -- the review base this range starts from (`%s`), so the scope is not inferred\n' "$path" "$base"
       printf '* `%s/uncommitted.diff` -- the uncommitted change against HEAD (`git diff HEAD`), when the tree is dirty\n' "$path"
     else
       printf '* `%s/commits.txt` -- the repository has no upstream base; recent commits, one `sha subject` line each\n' "$path"
@@ -453,14 +529,17 @@ if ! prepare_review_material "$worktree"; then
   exit 2
 fi
 
-# The read-only tool set, through pi-impl.sh's PI_EXTRA_ARGS seam (one argv
-# element per line, so nothing here is word-split). The launcher owns this
-# variable: a caller's value is replaced, not merged, so a review cannot be
-# widened back to a shell.
-# Built with printf, one element per line, so the list is readable and a
-# mutant of it is plain text.
-export PI_EXTRA_ARGS
-PI_EXTRA_ARGS=$(printf '%s\n' --tools read,grep,find,ls --exclude-tools 'mcp__*' --no-extensions --no-mcp)
+# The read-only tool set has ONE definition: `pi-review-argv` beside
+# pi-impl.sh, which pi-impl.sh reads in review mode and puts in its own argv, so
+# the first run, every automatic continuation and every resume carry it alike.
+# This launcher sets the mode instead of exporting the list through the
+# PI_EXTRA_ARGS seam (which pi-impl.sh also refuses, by name, for anything that
+# would add a tool, an extension, a skill, a prompt template or project trust in
+# review mode). `export` is used so the value survives into the launch below;
+# a caller's PI_EXTRA_ARGS is cleared rather than replaced, because review mode
+# refuses a widened seam by name and does not need a restricted one.
+# shellcheck disable=SC2034 # PI_EXTRA_ARGS is read by pi-impl.sh, not here
+export PI_RUN_MODE=review PI_EXTRA_ARGS=''
 
 # --- the launch, under the budget --------------------------------------------
 # `set -m` puts the launch in its OWN process group, which is what makes a stop
@@ -472,8 +551,11 @@ budget_reason=''
 set -m
 # PI_REPORT is cleared: the reviewer cannot write the file, so pi-impl.sh must
 # not run its report check (that would always read NO-REPORT); the report is
-# persisted below from the run's final message.
-PI_ROUTE="deepseek-pi-$review_account" PI_REPORT='' \
+# persisted below from the run's final message. PI_RUN_MODE is exported rather
+# than passed as an assignment: the sticky mode record is what a later resume
+# reads, and this launch must state its mode the same way every other launch
+# does.
+PI_ROUTE="$review_route" PI_REPORT='' \
   "$SCRIPT_DIR/pi-impl.sh" "$worktree" "$review_prompt" "$name" &
 launch_pid=$!
 set +m

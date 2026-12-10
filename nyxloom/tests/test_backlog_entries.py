@@ -23,7 +23,7 @@ import pytest
 import structlog.contextvars
 import logging
 
-from nyxloom import backlog_entries, cli, lint, log
+from nyxloom import backlog_entries, backlog_wizard, cli, lint, log
 from nyxloom.cli_ctl import main as ctl_main
 from nyxloom.cli_registry import primary_cli
 from nyxloom.frontmatter import HandoffParseError
@@ -96,6 +96,24 @@ def valid_fm(**over):
     return fm
 
 
+def backlog_type_values():
+    schema_path = (
+        Path(backlog_entries.__file__).parent
+        / "schemas"
+        / "backlog-entry.schema.json"
+    )
+    return tuple(
+        json.loads(schema_path.read_text(encoding="utf-8"))["properties"]["type"]["enum"]
+    )
+
+
+def registry_backlog_type_choices():
+    backlog = primary_cli().delegates["backlog"]
+    new = next(verb for verb in backlog.registered_verbs if verb.name == "new")
+    option = next(option for option in new.options if "--type" in option.flags)
+    return tuple(option.parser_kwargs["choices"])
+
+
 # ----- fixtures -----
 
 @pytest.fixture()
@@ -106,6 +124,46 @@ def cfg(tmp_path):
 # ----- O1: entry contract -----
 
 class TestO1EntryContract:
+    def test_type_vocabulary_matches_schema_wizard_and_registry(self):
+        schema_values = backlog_type_values()
+        assert tuple(backlog_wizard._CHOICES["type"]) == schema_values
+        assert registry_backlog_type_choices() == schema_values
+
+    @pytest.mark.parametrize("entry_type", backlog_type_values())
+    def test_every_type_value_validates_and_is_accepted_by_wizard_and_cli(
+        self, cfg, entry_type
+    ):
+        entry_id = f"CIU-{backlog_type_values().index(entry_type) + 1}"
+        directory = backlog_entries.resolve_dir(cfg)
+        write_entry(
+            directory,
+            f"{entry_id}-type.md",
+            valid_fm(id=entry_id, type=entry_type),
+        )
+        assert backlog_entries.validate_dir(cfg) == []
+
+        runtime = SimpleNamespace(
+            prompts=SimpleNamespace(select=lambda _label, choices, default: entry_type)
+        )
+        assert backlog_wizard._prompt_choice(
+            runtime, "type", None, rerun_command="nyxloom backlog new --interactive"
+        ) == entry_type
+        parsed = primary_cli().delegates["backlog"].parse_args(
+            ["new", "sample entry", "--type", entry_type]
+        )
+        assert parsed.type == entry_type
+
+    def test_cli_refusal_for_unknown_type_names_allowed_values(self):
+        from cli_extended.parser import UsageError
+
+        with pytest.raises(UsageError) as exc_info:
+            primary_cli().delegates["backlog"].parse_args(
+                ["new", "sample entry", "--type", "docz"]
+            )
+        message = str(exc_info.value)
+        assert "docz" in message
+        assert all(value in message for value in backlog_type_values())
+
     def test_resolve_dir_none_without_section(self, tmp_path):
         cfg = make_cfg(tmp_path, with_entries=False)
         assert backlog_entries.resolve_dir(cfg) is None
@@ -389,6 +447,31 @@ class TestO4StatusMachine:
 # ----- lint integration -----
 
 class TestLintIntegration:
+    def test_nyxloom_lint_accepts_each_type_and_rejects_unknown_type(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        cfg = make_cfg(tmp_path)
+        directory = backlog_entries.resolve_dir(cfg)
+        for index, entry_type in enumerate(backlog_type_values(), start=1):
+            write_entry(
+                directory,
+                f"CIU-{index}-type.md",
+                valid_fm(id=f"CIU-{index}", type=entry_type),
+            )
+        backlog_entries.write_index(cfg)
+        monkeypatch.chdir(cfg.root)
+        assert cli.main(["lint"]) == 0
+        assert "BLG2" not in capsys.readouterr().out
+
+        write_entry(
+            directory,
+            "CIU-99-unknown-type.md",
+            valid_fm(id="CIU-99", type="docz"),
+        )
+        backlog_entries.write_index(cfg)
+        assert cli.main(["lint"]) != 0
+        assert "BLG2" in capsys.readouterr().out
+
     def test_lint_project_surfaces_blb2_blb3(self, tmp_path):
         cfg = make_cfg(tmp_path)
         d = backlog_entries.resolve_dir(cfg)

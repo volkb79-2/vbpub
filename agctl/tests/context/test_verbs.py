@@ -1,0 +1,285 @@
+"""The delegated CLI reads named files, emits stable schemas and writes nothing."""
+
+from __future__ import annotations
+
+import io
+import json
+import socket
+from argparse import Namespace
+
+import pytest
+from cli_extended import CliIdentity
+
+from agctl import config as ag_config
+from agctl.cli import build_cli
+from agctl.context.verbs import _advice_inputs, load_scenarios
+
+
+def _app():
+    return build_cli(CliIdentity("AGCTL", "1.0", "agent control", "agctl"))
+
+
+def _run(app, argv):
+    stdout, stderr = io.StringIO(), io.StringIO()
+    status = app.run(argv=argv, stdout=stdout, stderr=stderr)
+    return status, stdout.getvalue(), stderr.getvalue()
+
+
+def test_analyze_emits_the_reference_batch_schema_and_numbers(context_examples, isolated_controller_home, monkeypatch):
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: (_ for _ in ()).throw(AssertionError("network")))
+    app = _app()
+    status, stdout, stderr = _run(
+        app,
+        ["context", "analyze", "--scenario", str(context_examples / "scenarios.json"), "--json"],
+    )
+
+    report = json.loads(stdout)
+    assert status == 0 and stderr == ""
+    assert report["schema"] == "compaction-batch/1"
+    assert len(report["results"]) == 3
+    assert report["results"][0]["orientation"]["ready_context"] == 70000
+    assert report["results"][0]["orientation"]["cost_usd"] == pytest.approx(0.02313)
+    assert report["results"][0]["schema"] == "compaction-simulation/1"
+    assert list(isolated_controller_home.iterdir()) == []
+
+
+def test_analyze_json_is_byte_identical_at_repeated_runs(context_examples, isolated_controller_home):
+    argv = ["context", "analyze", "--scenario", str(context_examples / "scenarios.json"), "--json"]
+    first = _run(_app(), argv)
+    second = _run(_app(), argv)
+
+    assert first[0] == second[0] == 0
+    assert first[1] == second[1]
+    assert first[2] == second[2] == ""
+
+
+def test_analyze_single_scenario_interval_sweep_renders_feasible_and_infeasible_rows(context_examples, tmp_path):
+    one = json.loads((context_examples / "scenarios.json").read_text(encoding="utf-8"))["scenarios"][0]
+    path = tmp_path / "one-scenario.json"
+    path.write_text(json.dumps(one), encoding="utf-8")
+    status, stdout, stderr = _run(
+        _app(), ["context", "analyze", "--scenario", str(path), "--interval", "1", "--interval", "10000"]
+    )
+
+    assert status == 0 and stderr == ""
+    assert "interval=1: $" in stdout
+    assert "interval=10000: infeasible (" in stdout
+
+
+def test_load_scenarios_refuses_empty_or_extra_batch_keys(tmp_path):
+    for data in ({"scenarios": []}, {"scenarios": [], "other": 1}):
+        path = tmp_path / "bad.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        with pytest.raises(ValueError, match="nonempty scenarios array"):
+            load_scenarios(path)
+
+
+def test_load_scenarios_accepts_single_and_batch_files(context_examples, tmp_path):
+    batch = load_scenarios(context_examples / "scenarios.json")
+    single_data = json.loads((context_examples / "scenarios.json").read_text(encoding="utf-8"))["scenarios"][0]
+    single_path = tmp_path / "single.json"
+    single_path.write_text(json.dumps(single_data), encoding="utf-8")
+    single = load_scenarios(single_path)
+
+    assert [scenario.name for scenario in batch] == [
+        "controller (illustrative)",
+        "implementer (synthetic)",
+        "reviewer (synthetic)",
+    ]
+    assert len(single) == 1 and single[0].name == batch[0].name
+
+
+def test_advise_emits_reference_advice_and_is_deterministic(
+    context_examples, isolated_controller_home, monkeypatch
+):
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: (_ for _ in ()).throw(AssertionError("network")))
+    argv = [
+        "context",
+        "advise",
+        "--config",
+        str(context_examples / "advice.json"),
+        "--events",
+        str(context_examples / "events.jsonl"),
+        "--session",
+        "impl-live",
+        "--json",
+    ]
+    first = _run(_app(), argv)
+    second = _run(_app(), argv)
+    report = json.loads(first[1])
+
+    assert first[0] == second[0] == 0
+    assert first[1] == second[1]
+    assert report["schema"] == "compaction-advice/1"
+    assert report["urgency"] == "yield_at_boundary"
+    assert report["growth"]["mean"] == 2640
+    assert report["growth"]["p90"] == 4200
+    assert report["successor"]["ready_context"] == 45000
+    assert report["renewal"]["threshold_tokens"] == 171720
+    assert report["session"]["availability"]["growth"]["state"] == "available"
+    assert list(isolated_controller_home.iterdir()) == []
+
+
+def test_advise_uses_selected_agctl_role_profile_for_missing_facts(context_examples, isolated_controller_home):
+    (isolated_controller_home / ag_config.TOML_NAME).write_text(
+        "[context]\nmin_growth_samples = 5\n"
+        "[[role_profile]]\n"
+        'id = "impl"\nrole = "implementer"\nmodel = "illustrative-deepseek"\n'
+        'effort = "high"\ncontext_window = 320000\noutput_reserve = 8000\n'
+        "fresh = 0.30\ncache_read = 0.006\noutput = 1.20\n"
+        "history_miss_fraction = 0\n",
+        encoding="utf-8",
+    )
+    advice_config = isolated_controller_home / "advice.json"
+    advice_config.write_text(
+        json.dumps({"successor": {"ready_context": 45000, "orientation_cost_usd": 0.015}}),
+        encoding="utf-8",
+    )
+
+    status, stdout, stderr = _run(
+        _app(),
+        [
+            "context",
+            "advise",
+            "--config",
+            str(advice_config),
+            "--events",
+            str(context_examples / "events.jsonl"),
+            "--session",
+            "impl-live",
+            "--profile",
+            "impl",
+            "--json",
+        ],
+    )
+    report = json.loads(stdout)
+
+    assert status == 0 and stderr == ""
+    assert report["profile"] == {
+        "id": "impl",
+        "role": "implementer",
+        "model": "illustrative-deepseek",
+        "effort": "high",
+    }
+    assert report["urgency"] == "yield_at_boundary"
+
+
+def test_profile_fills_missing_pricing_fields_and_explicit_json_wins(context_examples, isolated_controller_home):
+    (isolated_controller_home / ag_config.TOML_NAME).write_text(
+        '[[role_profile]]\n'
+        'id = "impl"\nrole = "implementer"\nmodel = "illustrative-deepseek"\n'
+        'effort = "high"\ncontext_window = 320000\noutput_reserve = 8000\n'
+        'fresh = 0.30\ncache_read = 0.006\noutput = 1.20\n'
+        'history_miss_fraction = 0\n',
+        encoding="utf-8",
+    )
+    config_path = isolated_controller_home / "advice.json"
+    config_path.write_text(
+        json.dumps({"pricing": {"fresh": 0.31}, "context_window": 300000}),
+        encoding="utf-8",
+    )
+
+    values, _, profile = _advice_inputs(
+        Namespace(config=str(config_path), profile="impl"),
+        env={"CONTROLLER_HOME": str(isolated_controller_home)},
+    )
+
+    assert profile is not None
+    assert values["pricing"] == {"fresh": 0.31, "cache_read": 0.006, "output": 1.20}
+    assert values["context_window"] == 300000
+    assert values["output_reserve"] == 8000
+
+
+def test_advise_profile_mismatch_and_unknown_session_refuse_with_exit_two(context_examples, isolated_controller_home):
+    (isolated_controller_home / ag_config.TOML_NAME).write_text(
+        "[[role_profile]]\n"
+        'id = "other"\nrole = "reviewer"\nmodel = "different-model"\n'
+        'effort = "medium"\ncontext_window = 320000\noutput_reserve = 8000\n'
+        "fresh = 0.30\ncache_read = 0.006\noutput = 1.20\n"
+        "history_miss_fraction = 0\n",
+        encoding="utf-8",
+    )
+    advice_config = context_examples / "advice.json"
+    common = [
+        "context", "advise", "--config", str(advice_config),
+        "--events", str(context_examples / "events.jsonl"), "--json",
+    ]
+
+    status, _, error = _run(_app(), [*common, "--session", "impl-live", "--profile", "missing"])
+    assert status == 2
+    assert "role_profile" in error and "missing" in error
+    status, _, error = _run(_app(), [*common, "--session", "impl-live", "--profile", "other"])
+    assert status == 2
+    assert "role_profile" in error and "different-model" in error
+    status, _, error = _run(_app(), [*common, "--session", "absent", "--profile", "other"])
+    assert status == 2
+    assert "unknown session 'absent'" in error
+
+
+def test_replay_json_and_human_outputs_name_the_schema_and_infeasibility(
+    context_examples, isolated_controller_home, monkeypatch, tmp_path
+):
+    run_cwd = tmp_path / "run-cwd"
+    run_cwd.mkdir()
+    monkeypatch.chdir(run_cwd)
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: (_ for _ in ()).throw(AssertionError("network")))
+    config = str(context_examples / "replay.json")
+    first = _run(_app(), ["context", "replay", "--config", config, "--json"])
+    second = _run(_app(), ["context", "replay", "--config", config, "--json"])
+    status, stdout, stderr = first
+    report = json.loads(stdout)
+    assert status == 0 and stderr == ""
+    assert first == second
+    assert report["schema"] == "compaction-boundary-replay/1"
+    assert report["policies"]["never"]["feasible"] is False
+    assert report["policies"]["never"]["reason"]
+
+    status, human, stderr = _run(_app(), ["context", "replay", "--config", config])
+    assert status == 0 and stderr == ""
+    assert "never: infeasible (" in human
+    assert "hindsight_oracle: $" in human
+    assert list(run_cwd.iterdir()) == []
+    assert list(isolated_controller_home.iterdir()) == []
+
+
+def test_cli_help_registers_the_three_read_only_verbs():
+    status, output, error = _run(_app(), ["context", "--help"])
+
+    assert status == 0 and error == ""
+    assert "analyze" in output and "advise" in output and "replay" in output
+    for command in ("analyze", "advise", "replay"):
+        status, output, error = _run(_app(), ["context", command, "--help"])
+        assert status == 0 and error == ""
+        assert "--json" in output
+
+
+def test_context_verbs_return_usage_errors_for_invalid_advice_replay_and_interval_inputs(
+    context_examples, tmp_path
+):
+    status, _, error = _run(
+        _app(),
+        [
+            "context", "analyze", "--scenario", str(context_examples / "scenarios.json"),
+            "--interval", "0",
+        ],
+    )
+    assert status == 2
+    assert "interval must be positive" in error
+
+    advice_path = tmp_path / "not-an-object.json"
+    advice_path.write_text("[]", encoding="utf-8")
+    status, _, error = _run(
+        _app(),
+        [
+            "context", "advise", "--config", str(advice_path),
+            "--events", str(context_examples / "events.jsonl"), "--session", "impl-live",
+        ],
+    )
+    assert status == 2
+    assert "advice config must be an object" in error
+
+    replay_path = tmp_path / "invalid-replay.json"
+    replay_path.write_text("{}", encoding="utf-8")
+    status, _, error = _run(_app(), ["context", "replay", "--config", str(replay_path)])
+    assert status == 2
+    assert "invalid replay config" in error

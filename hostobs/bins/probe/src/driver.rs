@@ -2,12 +2,14 @@
 //!
 //! One poll turn has a fixed order: stop check, backend turn, accepts, reads, timers, then
 //! writes. Every socket is non-blocking, every operation has a per-turn bound, and one
-//! connection owns exactly one `UnixStream`. The driver never binds, spawns or installs a
-//! signal handler.
+//! connection owns exactly one `UnixStream`. The driver never binds or spawns; `SIGTERM`
+//! is received through `signalfd` in this loop.
+
+#![allow(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, IoSlice, Read, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
@@ -21,6 +23,7 @@ use hostobs_serve::backend::Turn;
 use hostobs_serve::conn::{CgroupKey, Peer};
 use hostobs_serve::hub::ConnId;
 use hostobs_serve::limits::Level;
+use hostobs_serve::query::QueryBackend;
 use hostobs_serve::server::{Accept, Server};
 
 /// The longest one poll call waits, in milliseconds.
@@ -38,6 +41,65 @@ const UCRED_LEN: usize = 12;
 const MAX_COMM_BYTES: usize = 16;
 const MAX_CGROUP_BYTES: usize = 4 * 1024;
 const MAX_CGROUP_DEPTH: usize = 64;
+const SIGTERM: i32 = 15;
+const SIG_BLOCK: i32 = 0;
+const SFD_CLOEXEC: i32 = 0o2000000;
+const SFD_NONBLOCK: i32 = 0o4000;
+
+/// Linux libc's fixed-size signal set ABI.
+#[repr(C)]
+struct SignalSet {
+    words: [u64; 16],
+}
+
+extern "C" {
+    fn sigemptyset(set: *mut SignalSet) -> i32;
+    fn sigaddset(set: *mut SignalSet, signal: i32) -> i32;
+    fn pthread_sigmask(how: i32, set: *const SignalSet, old_set: *mut SignalSet) -> i32;
+    fn signalfd(fd: i32, set: *const SignalSet, flags: i32) -> i32;
+}
+
+/// Block `SIGTERM` and return a non-blocking descriptor for it.
+///
+/// Call this before spawning the sampler: POSIX threads inherit the creator's signal mask,
+/// so every probe thread keeps the signal blocked and process-directed `SIGTERM` is queued for
+/// this descriptor instead of taking the default action.
+pub(crate) fn signal_fd() -> io::Result<OwnedFd> {
+    let mut set = SignalSet { words: [0; 16] };
+    // SAFETY: SignalSet matches Linux libc's 128-byte, 8-byte-aligned sigset_t ABI. The
+    // functions receive valid pointers to this live object; pthread_sigmask returns its error
+    // number directly, and signalfd returns either a new fd or -1 with errno set.
+    let (empty_result, add_result, mask_result, fd) = unsafe {
+        let empty = sigemptyset(&mut set);
+        let add = if empty == 0 {
+            sigaddset(&mut set, SIGTERM)
+        } else {
+            -1
+        };
+        let mask = if empty == 0 && add == 0 {
+            pthread_sigmask(SIG_BLOCK, &set, std::ptr::null_mut())
+        } else {
+            -1
+        };
+        let fd = if empty == 0 && add == 0 && mask == 0 {
+            signalfd(-1, &set, SFD_CLOEXEC | SFD_NONBLOCK)
+        } else {
+            -1
+        };
+        (empty, add, mask, fd)
+    };
+    if empty_result != 0 || add_result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if mask_result != 0 {
+        return Err(io::Error::from_raw_os_error(mask_result));
+    }
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful signalfd returns a new descriptor owned by this call.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
 
 struct Open {
     stream: UnixStream,
@@ -47,6 +109,7 @@ struct Open {
 #[derive(Clone, Copy)]
 enum PollKey {
     Wake,
+    Signal,
     Listener(usize),
     Connection(ConnId),
 }
@@ -54,6 +117,7 @@ enum PollKey {
 #[derive(Default)]
 struct Ready {
     wake: bool,
+    signal: bool,
     listeners: BTreeSet<usize>,
     reads: BTreeSet<ConnId>,
     broken: BTreeSet<ConnId>,
@@ -225,7 +289,7 @@ struct PeerRoots<'a> {
     cgroup: &'a Path,
 }
 
-fn accept_ready<B: Turn>(
+fn accept_ready<B: Turn + QueryBackend>(
     server: &mut Server<B>,
     listeners: &mut [(Level, UnixListener)],
     sockets: &mut BTreeMap<ConnId, Open>,
@@ -301,7 +365,7 @@ fn drain_wake(wake: &OwnedFd) -> io::Result<()> {
     }
 }
 
-fn read_ready<B: Turn>(
+fn read_ready<B: Turn + QueryBackend>(
     server: &mut Server<B>,
     sockets: &mut BTreeMap<ConnId, Open>,
     ready: &BTreeSet<ConnId>,
@@ -340,7 +404,7 @@ fn write_final(sockets: &mut BTreeMap<ConnId, Open>, id: ConnId, bytes: &[u8]) {
     }
 }
 
-fn finish_if_closed<B: Turn>(
+fn finish_if_closed<B: Turn + QueryBackend>(
     server: &mut Server<B>,
     sockets: &mut BTreeMap<ConnId, Open>,
     id: ConnId,
@@ -356,7 +420,11 @@ fn finish_if_closed<B: Turn>(
     true
 }
 
-fn write_ready<B: Turn>(server: &mut Server<B>, sockets: &mut BTreeMap<ConnId, Open>, now_ns: u64) {
+fn write_ready<B: Turn + QueryBackend>(
+    server: &mut Server<B>,
+    sockets: &mut BTreeMap<ConnId, Open>,
+    now_ns: u64,
+) {
     let ids: Vec<ConnId> = sockets.keys().copied().collect();
     for id in ids {
         if finish_if_closed(server, sockets, id) {
@@ -405,7 +473,7 @@ fn write_ready<B: Turn>(server: &mut Server<B>, sockets: &mut BTreeMap<ConnId, O
     }
 }
 
-fn finish_broken<B: Turn>(
+fn finish_broken<B: Turn + QueryBackend>(
     server: &mut Server<B>,
     sockets: &mut BTreeMap<ConnId, Open>,
     broken: &BTreeSet<ConnId>,
@@ -418,7 +486,10 @@ fn finish_broken<B: Turn>(
     }
 }
 
-fn graceful_stop<B: Turn>(server: &mut Server<B>, sockets: &mut BTreeMap<ConnId, Open>) {
+fn graceful_stop<B: Turn + QueryBackend>(
+    server: &mut Server<B>,
+    sockets: &mut BTreeMap<ConnId, Open>,
+) {
     let swept = server.shutdown();
     drop_finished(sockets, &swept);
     for id in server.ids() {
@@ -428,27 +499,66 @@ fn graceful_stop<B: Turn>(server: &mut Server<B>, sockets: &mut BTreeMap<ConnId,
         server.finish(id);
     }
     sockets.clear();
+    // Every connection is finished, so the backend may publish what it buffered (the probe seals
+    // its store) after the last `connection_closed`, once per process and on both stop causes.
+    server.stopped();
 }
 
-/// Serve the activated listeners until `stop` is set.
+pub(crate) struct PollDescriptors {
+    pub(crate) wake: OwnedFd,
+    pub(crate) signal: OwnedFd,
+}
+
+/// Why the loop stopped, recorded where the stop flag was set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StopCause {
+    /// The sampler's guard (a panic or a return) requested the stop.
+    Internal,
+    /// A `SIGTERM` was the transition that set the stop flag.
+    Signal,
+}
+
+impl StopCause {
+    /// The process exit status this cause maps to: a `SIGTERM` stop is the operator's requested
+    /// graceful stop (0), while an internal stop is a failure (`Restart=on-failure`).
+    pub(crate) fn exit_status(self) -> i32 {
+        match self {
+            StopCause::Internal => 1,
+            StopCause::Signal => 0,
+        }
+    }
+}
+
+// The loop is handed its eight facts as they arrive from `serve` (the server, the activated
+// listeners, the two descriptors, the stop flag with the cause recorded where it was set, and
+// the two paths plus the clock it reads each turn). Bundling them into a struct here buys nothing
+// but a second type to read alongside this one; the count is the cost of `run` owning the loop.
+#[allow(clippy::too_many_arguments)]
+/// Serve the activated listeners until a stop is requested; return the recorded cause.
 ///
-/// `now_ns` is called exactly once for a turn that is served. A stop observed at the top of
-/// a turn closes every connection with `shutting-down`, gives each held final frame one
-/// non-blocking write, releases every socket and returns `Ok(())`.
+/// `now_ns` is called once for every served turn and once for an internal stop turn. A stop
+/// observed at the top of a turn closes every connection with `shutting-down`, gives each held final
+/// frame one non-blocking write, releases every socket, and then makes the one `Backend::stopped`
+/// call that lets the backend publish buffered state (the probe seals its store there).
+///
+/// The cause comes from the flag recorded where the stop was requested, never from the signal
+/// descriptor's readiness: a `SIGTERM` queued after an internal stop leaves the descriptor readable
+/// while the stop remains internal.
 ///
 /// # Errors
 ///
-/// An error polling the wake descriptor. Socket errors are local to the connection and
-/// finish it without stopping the process.
-pub(crate) fn run<B: Turn>(
+/// An error polling the wake or signal descriptor. Socket errors are local to the connection
+/// and finish it without stopping the process.
+pub(crate) fn run<B: Turn + QueryBackend>(
     mut server: Server<B>,
     mut listeners: Vec<(Level, UnixListener)>,
-    wake: OwnedFd,
+    descriptors: PollDescriptors,
     stop: Arc<AtomicBool>,
+    signal_cause: Arc<AtomicBool>,
     proc_root: &Path,
     cgroup_root: &Path,
     now_ns: &mut dyn FnMut() -> u64,
-) -> io::Result<()> {
+) -> io::Result<StopCause> {
     let timeout = Timespec {
         tv_sec: i64::try_from(TURN_MS / 1_000).unwrap_or(i64::MAX),
         tv_nsec: i64::try_from((TURN_MS % 1_000).saturating_mul(NS_PER_MS)).unwrap_or(i64::MAX),
@@ -463,13 +573,17 @@ pub(crate) fn run<B: Turn>(
             let skipped = std::mem::take(&mut skip_next);
             let mut fds = Vec::with_capacity(
                 1usize
+                    .saturating_add(1)
                     .saturating_add(listeners.len())
                     .saturating_add(sockets.len()),
             );
             let mut keys = Vec::with_capacity(fds.capacity());
 
-            fds.push(PollFd::new(&wake, PollFlags::IN));
+            fds.push(PollFd::new(&descriptors.wake, PollFlags::IN));
             keys.push(PollKey::Wake);
+
+            fds.push(PollFd::new(&descriptors.signal, PollFlags::IN));
+            keys.push(PollKey::Signal);
 
             for (index, (_level, listener)) in listeners.iter().enumerate() {
                 if skipped.contains(&index) {
@@ -510,6 +624,13 @@ pub(crate) fn run<B: Turn>(
                                     ready.wake = true;
                                 }
                             }
+                            PollKey::Signal => {
+                                if revents
+                                    .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
+                                {
+                                    ready.signal = true;
+                                }
+                            }
                             PollKey::Listener(index) => {
                                 if revents
                                     .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
@@ -535,13 +656,22 @@ pub(crate) fn run<B: Turn>(
             }
         }
 
+        if ready.signal && !stop.swap(true, Ordering::SeqCst) {
+            signal_cause.store(true, Ordering::SeqCst);
+        }
         if stop.load(Ordering::SeqCst) {
+            let stop_now_ns = now_ns();
+            server.backend_mut().begin_turn(stop_now_ns);
             graceful_stop(&mut server, &mut sockets);
-            return Ok(());
+            return Ok(if signal_cause.load(Ordering::SeqCst) {
+                StopCause::Signal
+            } else {
+                StopCause::Internal
+            });
         }
 
         if ready.wake {
-            drain_wake(&wake)?;
+            drain_wake(&descriptors.wake)?;
         }
 
         let now_ns = now_ns();
@@ -581,34 +711,45 @@ pub(crate) fn run<B: Turn>(
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Read, Write};
+    use std::io::{self, BufRead, BufReader, Read, Write};
     use std::net::Shutdown;
     use std::os::fd::OwnedFd;
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    use std::sync::mpsc::{Receiver, Sender};
     use std::sync::Arc;
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
+    use hostobs_probe::live::ProbeBackend;
     use hostobs_proto::envelope::{check_end, check_evt, check_rep};
+    use hostobs_proto::event::decode_event_frame;
     use hostobs_proto::frame::{decode_block, FrameHeader, FrameType};
     use rustix::event::{eventfd, EventfdFlags};
 
     use super::{
         cgroup_path_identity, parse_comm, peer_from_ucred, read_bounded, read_cgroup_key,
-        read_cgroup_key_from, run, MAX_CGROUP_BYTES,
+        read_cgroup_key_from, run, PollDescriptors, StopCause, MAX_CGROUP_BYTES,
     };
     use hostobs_serve::backend::{
-        Backend, BackendError, FixedBackend, Identity, StatusInfo, TickData, Turn,
+        AnnotateArgs, AnnotateRefusal, AnnotateReply, Backend, BackendError, FixedBackend,
+        Identity, StatusInfo, TickData, Turn,
     };
-    use hostobs_serve::conn::CgroupKey;
+    use hostobs_serve::conn::{CgroupKey, Peer};
     use hostobs_serve::encode::{control_frame, server_prefix};
     use hostobs_serve::limits::Level;
+    use hostobs_serve::query::QueryBackend;
     use hostobs_serve::selection::Selection;
     use hostobs_serve::server::{Server, ServerLimits};
     use hostobs_serve::tick::{query_block, BlockBounds};
+    use hostobs_store::annotate::Annotator;
+    use hostobs_store::events::EventKind;
+    use hostobs_store::fsio::testdir::TempDir;
+    use hostobs_store::store::{Store, StoreConfig};
+
+    use crate::sampler::Published;
 
     const CLIENT_WAIT: Duration = Duration::from_secs(30);
     const HELLO_ARGS: &str = r#"{"client":"driver-test","proto":{"major":1,"minor":2}}"#;
@@ -632,16 +773,47 @@ mod tests {
         fixed: FixedBackend,
         seq: Arc<AtomicU64>,
         data: TickData,
+        annotate_wake: OwnedFd,
+        closed: Arc<AtomicU64>,
+        stopped: Arc<AtomicU64>,
+        block: Option<(Sender<()>, Receiver<()>)>,
     }
 
     impl TestBackend {
-        fn new(seq: Arc<AtomicU64>, data: TickData) -> TestBackend {
+        fn new(
+            seq: Arc<AtomicU64>,
+            data: TickData,
+            annotate_wake: OwnedFd,
+            closed: Arc<AtomicU64>,
+            stopped: Arc<AtomicU64>,
+        ) -> TestBackend {
             let mut fixed = FixedBackend::new();
             fixed.identity.boot_id = String::from("00000000-0000-4000-8000-000000000009");
-            TestBackend { fixed, seq, data }
+            TestBackend {
+                fixed,
+                seq,
+                data,
+                annotate_wake,
+                closed,
+                stopped,
+                block: None,
+            }
+        }
+
+        fn blocking_once(mut self, entered: Sender<()>, release: Receiver<()>) -> TestBackend {
+            self.block = Some((entered, release));
+            self
         }
     }
 
+    #[cfg(test)]
+    hostobs_serve::unavailable_query_backend!(
+        TestBackend,
+        hostobs_serve::codes::Pool::Rows,
+        hostobs_serve::codes::Pool::Procs
+    );
+
+    #[cfg(test)]
     impl Backend for TestBackend {
         fn identity(&self) -> Identity {
             self.fixed.identity()
@@ -660,10 +832,61 @@ mod tests {
             data.header.seq = self.fixed.seen;
             Ok(data)
         }
+
+        fn annotate(
+            &mut self,
+            _conn: hostobs_serve::hub::ConnId,
+            _peer: &hostobs_serve::conn::Peer,
+            args: &hostobs_serve::backend::AnnotateArgs,
+        ) -> Result<hostobs_serve::backend::AnnotateReply, hostobs_serve::backend::AnnotateRefusal>
+        {
+            assert_eq!(args.kind, hostobs_serve::backend::AnnotateKind::Point);
+            assert_eq!(args.name, "driver.window");
+            self.seq.fetch_add(1, Ordering::SeqCst);
+            rustix::io::write(&self.annotate_wake, &1u64.to_le_bytes())
+                .expect("annotate wakes the server for the next turn");
+            Ok(hostobs_serve::backend::AnnotateReply {
+                t_mono_ns: 17,
+                span: None,
+            })
+        }
+
+        fn events(
+            &mut self,
+            args: &hostobs_serve::backend::EventsArgs,
+        ) -> Result<hostobs_serve::backend::EventWindow, hostobs_serve::backend::PageRefusal>
+        {
+            self.fixed.events(args)
+        }
+
+        fn spans(
+            &mut self,
+            args: &hostobs_serve::backend::SpansArgs,
+        ) -> Result<hostobs_serve::backend::SpanWindow, hostobs_serve::backend::PageRefusal>
+        {
+            self.fixed.spans(args)
+        }
+
+        fn connection_closed(&mut self, conn: hostobs_serve::hub::ConnId) {
+            self.closed.fetch_add(1, Ordering::SeqCst);
+            self.fixed.connection_closed(conn);
+        }
+
+        fn stopped(&mut self) {
+            // Recorded after every `connection_closed` of the stop path, so a test can tell the
+            // one stop notice from a call somewhere in an ordinary turn.
+            self.stopped.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     impl Turn for TestBackend {
         fn begin_turn(&mut self, _now_ns: u64) -> bool {
+            if let Some((entered, release)) = self.block.take() {
+                entered.send(()).expect("test observes the blocked turn");
+                release
+                    .recv_timeout(CLIENT_WAIT)
+                    .expect("test releases the blocked turn");
+            }
             let seq = self.seq.load(Ordering::SeqCst);
             let fresh = seq != self.fixed.seen;
             self.fixed.seen = seq;
@@ -671,22 +894,117 @@ mod tests {
         }
     }
 
+    struct ProbeCloseBackend {
+        inner: ProbeBackend,
+        closed: OwnedFd,
+    }
+
+    #[cfg(test)]
+    hostobs_serve::unavailable_query_backend!(
+        ProbeCloseBackend,
+        hostobs_serve::codes::Pool::Rows,
+        hostobs_serve::codes::Pool::Procs
+    );
+
+    #[cfg(test)]
+    impl Backend for ProbeCloseBackend {
+        fn identity(&self) -> Identity {
+            self.inner.identity()
+        }
+
+        fn status(&self) -> StatusInfo {
+            self.inner.status()
+        }
+
+        fn current(&self, selection: &Selection, max_rows: u32) -> Result<TickData, BackendError> {
+            self.inner.current(selection, max_rows)
+        }
+
+        fn annotate(
+            &mut self,
+            conn: hostobs_serve::hub::ConnId,
+            peer: &Peer,
+            args: &AnnotateArgs,
+        ) -> Result<AnnotateReply, AnnotateRefusal> {
+            self.inner.annotate(conn, peer, args)
+        }
+
+        fn events(
+            &mut self,
+            args: &hostobs_serve::backend::EventsArgs,
+        ) -> Result<hostobs_serve::backend::EventWindow, hostobs_serve::backend::PageRefusal>
+        {
+            self.inner.events(args)
+        }
+
+        fn spans(
+            &mut self,
+            args: &hostobs_serve::backend::SpansArgs,
+        ) -> Result<hostobs_serve::backend::SpanWindow, hostobs_serve::backend::PageRefusal>
+        {
+            self.inner.spans(args)
+        }
+
+        fn connection_closed(&mut self, conn: hostobs_serve::hub::ConnId) {
+            self.inner.connection_closed(conn);
+            rustix::io::write(&self.closed, &1_u64.to_le_bytes())
+                .expect("connection close signals the test");
+        }
+
+        fn stopped(&mut self) {
+            self.inner.stopped();
+        }
+    }
+
+    impl Turn for ProbeCloseBackend {
+        fn begin_turn(&mut self, now_ns: u64) -> bool {
+            self.inner.begin_turn(now_ns)
+        }
+    }
+
     struct Rig {
         addresses: Vec<(Level, SocketAddr)>,
-        wake: OwnedFd,
+        descriptors: PollDescriptors,
         stop: Arc<AtomicBool>,
         seq: Arc<AtomicU64>,
         now: Arc<AtomicU64>,
-        join: Option<JoinHandle<io::Result<()>>>,
+        closed: Arc<AtomicU64>,
+        stopped: Arc<AtomicU64>,
+        join: Option<JoinHandle<io::Result<StopCause>>>,
     }
 
     impl Rig {
         fn new(limits: ServerLimits, levels: &[Level], data: TickData) -> Rig {
+            Self::with_backend(
+                limits,
+                levels,
+                move |annotate_wake, seq, closed, stopped| {
+                    TestBackend::new(seq, data, annotate_wake, closed, stopped)
+                },
+            )
+        }
+
+        fn with_backend<B>(
+            limits: ServerLimits,
+            levels: &[Level],
+            build_backend: impl FnOnce(OwnedFd, Arc<AtomicU64>, Arc<AtomicU64>, Arc<AtomicU64>) -> B,
+        ) -> Rig
+        where
+            B: Backend + Turn + QueryBackend + Send + 'static,
+        {
             let wake =
                 eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).expect("wake eventfd");
             let sampler_wake = wake.try_clone().expect("clone wake fd");
+            let annotate_wake = wake.try_clone().expect("clone annotate wake fd");
+            let signal =
+                eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).expect("signal eventfd");
+            let sampler_signal = signal.try_clone().expect("clone signal fd");
+            let closed = Arc::new(AtomicU64::new(0));
+            let stopped = Arc::new(AtomicU64::new(0));
             let stop = Arc::new(AtomicBool::new(false));
+            let signal_cause = Arc::new(AtomicBool::new(false));
             let sampler_stop = Arc::clone(&stop);
+            let sampler_signal_cause = Arc::clone(&signal_cause);
             let seq = Arc::new(AtomicU64::new(0));
             let now = Arc::new(AtomicU64::new(1));
             let thread_now = Arc::clone(&now);
@@ -710,7 +1028,12 @@ mod tests {
                 listeners.push((*level, listener));
             }
 
-            let backend = TestBackend::new(Arc::clone(&seq), data);
+            let backend = build_backend(
+                annotate_wake,
+                Arc::clone(&seq),
+                Arc::clone(&closed),
+                Arc::clone(&stopped),
+            );
             let server = Server::new(limits, backend);
             let proc_root = peer_fixture_root().join("proc");
             let cgroup_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -720,8 +1043,12 @@ mod tests {
                 run(
                     server,
                     listeners,
-                    wake,
+                    PollDescriptors {
+                        wake,
+                        signal: sampler_signal,
+                    },
                     sampler_stop,
+                    sampler_signal_cause,
                     &proc_root,
                     &cgroup_root,
                     &mut clock,
@@ -730,10 +1057,15 @@ mod tests {
 
             Rig {
                 addresses,
-                wake: sampler_wake,
+                descriptors: PollDescriptors {
+                    wake: sampler_wake,
+                    signal,
+                },
                 stop,
                 seq,
                 now,
+                closed,
+                stopped,
                 join: Some(join),
             }
         }
@@ -754,18 +1086,42 @@ mod tests {
             Client { stream }
         }
 
+        fn connect_json(&self, level: Level) -> JsonClient {
+            let address = self
+                .addresses
+                .iter()
+                .find_map(|(held, address)| (*held == level).then_some(address))
+                .expect("configured level");
+            let stream = UnixStream::connect_addr(address).expect("connect JSON client");
+            stream
+                .set_read_timeout(Some(CLIENT_WAIT))
+                .expect("read timeout");
+            stream
+                .set_write_timeout(Some(CLIENT_WAIT))
+                .expect("write timeout");
+            JsonClient {
+                reader: BufReader::new(stream),
+            }
+        }
+
         fn tick(&self) {
             let next = self.seq.fetch_add(1, Ordering::SeqCst).saturating_add(1);
             assert_eq!(self.seq.load(Ordering::SeqCst), next);
             self.now.fetch_add(1_000, Ordering::SeqCst);
-            rustix::io::write(&self.wake, &1u64.to_le_bytes()).expect("wake eventfd");
+            rustix::io::write(&self.descriptors.wake, &1u64.to_le_bytes()).expect("wake eventfd");
         }
 
         fn stop_and_join(&mut self) -> io::Result<()> {
             if let Some(join) = self.join.take() {
                 self.stop.store(true, Ordering::SeqCst);
-                rustix::io::write(&self.wake, &1u64.to_le_bytes()).expect("stop wake");
-                join.join().expect("driver thread does not panic")
+                rustix::io::write(&self.descriptors.wake, &1u64.to_le_bytes()).expect("stop wake");
+                let cause = join.join().expect("driver thread does not panic")?;
+                assert_eq!(
+                    cause,
+                    StopCause::Internal,
+                    "internal stop is reported as not signal-triggered"
+                );
+                Ok(())
             } else {
                 Ok(())
             }
@@ -776,7 +1132,7 @@ mod tests {
         fn drop(&mut self) {
             if let Some(join) = self.join.take() {
                 self.stop.store(true, Ordering::SeqCst);
-                let _ = rustix::io::write(&self.wake, &1u64.to_le_bytes());
+                let _ = rustix::io::write(&self.descriptors.wake, &1u64.to_le_bytes());
                 let _ = join.join();
             }
         }
@@ -784,6 +1140,25 @@ mod tests {
 
     struct Client {
         stream: UnixStream,
+    }
+
+    struct JsonClient {
+        reader: BufReader<UnixStream>,
+    }
+
+    impl JsonClient {
+        fn request(&mut self, body: &str) -> String {
+            let stream = self.reader.get_mut();
+            stream
+                .write_all(body.as_bytes())
+                .expect("write JSON request");
+            stream.write_all(b"\n").expect("write JSON newline");
+            let mut line = String::new();
+            self.reader
+                .read_line(&mut line)
+                .expect("read JSON reply line");
+            line
+        }
     }
 
     fn request_frame(corr: u32, verb: &str, args: &str) -> Vec<u8> {
@@ -995,6 +1370,199 @@ mod tests {
         assert_eq!(client.block_seq(2), 1);
         rig.tick();
         assert_eq!(client.block_seq(2), 2);
+    }
+
+    #[test]
+    fn an_annotate_tick_published_during_a_request_reaches_subscribers_next_turn() {
+        let mut limits = ServerLimits::new();
+        limits.probe.tick_ms = 1_000;
+        let rig = Rig::new(limits, &[Level::Observe, Level::Observer], small_data());
+        let mut subscriber = rig.connect(Level::Observe);
+        subscriber.hello();
+        subscriber.subscribe(2, &selection_args(&[String::from("m")]));
+        rig.tick();
+        assert_eq!(subscriber.block_seq(2), 1);
+
+        let mut emitter = rig.connect_json(Level::Observer);
+        let reply = emitter.request(
+            r#"{"corr":1,"verb":"annotate","args":{"kind":"point","name":"driver.window","key":null,"ctx":{},"outcome":null,"code":null,"attrs":{}}}"#,
+        );
+        assert!(reply.contains(r#""ok":true"#), "{reply}");
+        assert!(reply.contains(r#""t_mono_ns":17"#), "{reply}");
+        assert_eq!(subscriber.block_seq(2), 2);
+    }
+
+    #[test]
+    fn observer_eof_after_idle_window_stores_the_inferred_end_at_close_time() {
+        let temp = TempDir::new("driver-span-close");
+        let mut store_config = StoreConfig::plan_v4(temp.path(), 4242, 1).expect("store config");
+        for tier in &mut store_config.tiers {
+            tier.require_tmpfs = false;
+        }
+        let store = Store::open(store_config.clone()).expect("store");
+        let fixed = FixedBackend::new();
+        let started_mono_ns = 1;
+        let started_real_ns = 1_000;
+        let probe = ProbeBackend::new(
+            fixed.identity(),
+            Arc::new(Published::new(started_mono_ns, started_real_ns)),
+            store,
+            Annotator::new(50, 64).expect("annotator"),
+            || 0,
+        );
+        let close_signal = eventfd(0, EventfdFlags::CLOEXEC).expect("close eventfd");
+        let backend_signal = close_signal.try_clone().expect("clone close eventfd");
+        let mut rig = Rig::with_backend(
+            ServerLimits::new(),
+            &[Level::Observer],
+            move |_annotate_wake, _seq, _closed, _stopped| ProbeCloseBackend {
+                inner: probe,
+                closed: backend_signal,
+            },
+        );
+
+        let mut client = rig.connect_json(Level::Observer);
+        let hello = format!("{{\"corr\":1,\"verb\":\"hello\",\"args\":{HELLO_ARGS}}}");
+        assert!(client.request(&hello).contains(r#""ok":true"#));
+        let begin = concat!(
+            r#"{"corr":2,"verb":"annotate","args":{"kind":"begin","name":"run","#,
+            r#""key":null,"ctx":{},"outcome":null,"code":null,"attrs":{}}}"#,
+        );
+        assert!(client.request(begin).contains(r#""span":1"#));
+
+        let close_ns = 400_000_000_001_u64;
+        assert!(close_ns > 300_000_000_000, "close is beyond idle_ms");
+        rig.now.store(close_ns, Ordering::SeqCst);
+        drop(client);
+        let mut signal = [0_u8; 8];
+        assert_eq!(
+            rustix::io::read(&close_signal, &mut signal).expect("peer EOF closes the span"),
+            signal.len()
+        );
+        rig.stop_and_join().expect("driver stops cleanly");
+
+        let expected_real_ns = started_real_ns
+            .checked_add(i64::try_from(close_ns - started_mono_ns).expect("elapsed fits"))
+            .expect("real time fits");
+        let store = Store::open(store_config).expect("reopen store");
+        let disk = store
+            .events()
+            .range(0, i64::MAX, 8, 1 << 16)
+            .expect("read event records");
+        assert_eq!(disk.len(), 2, "begin and inferred end are on disk");
+        let ends: Vec<_> = disk
+            .records
+            .iter()
+            .filter_map(|record| {
+                decode_event_frame(&record.payload)
+                    .ok()
+                    .filter(|payload| payload.kind == EventKind::End.code())
+                    .map(|payload| (record.real_ns, payload))
+            })
+            .collect();
+        assert_eq!(ends.len(), 1);
+        let (real_ns, payload) = &ends[0];
+        assert_eq!(*real_ns, expected_real_ns);
+        assert_eq!(
+            payload.t_mono_ns,
+            i64::try_from(close_ns).expect("monotonic time fits")
+        );
+        assert_eq!(payload.span, 1);
+        assert!(payload.inferred);
+    }
+
+    #[test]
+    fn internal_shutdown_finishes_a_live_connection_once() {
+        let mut rig = Rig::new(ServerLimits::new(), &[Level::Observer], small_data());
+        let mut client = rig.connect(Level::Observer);
+        client.hello();
+
+        rig.stop_and_join().expect("internal shutdown succeeds");
+        assert_eq!(rig.closed.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            rig.stopped.load(Ordering::SeqCst),
+            1,
+            "the internal stop path hands the backend one stop notice"
+        );
+    }
+
+    #[test]
+    fn signal_eventfd_triggers_internal_shutdown_and_reports_signal_stop() {
+        let mut rig = Rig::new(ServerLimits::new(), &[Level::Observer], small_data());
+        let mut client = rig.connect(Level::Observer);
+        client.hello();
+
+        rustix::io::write(&rig.descriptors.signal, &1u64.to_le_bytes())
+            .expect("write signal eventfd");
+        let cause = rig
+            .join
+            .take()
+            .expect("driver thread is running")
+            .join()
+            .expect("driver thread does not panic")
+            .expect("signal shutdown succeeds");
+        assert_eq!(
+            cause,
+            StopCause::Signal,
+            "signal descriptor caused the stop"
+        );
+        // The internal path closes every connection with the `closing` EVT (`shutting-down`), the
+        // same shape `stop_closes_every_client_with_shutting_down_then_returns` asserts. An END
+        // would be a different wire event and would claim the stream completed.
+        let closing = client
+            .frame()
+            .expect("signal shutdown sends the closing EVT");
+        assert_frame(&closing, FrameType::Evt, 0);
+        let body = payload(&closing);
+        check_evt(body).expect("closing event");
+        assert_eq!(
+            String::from_utf8(body.to_vec()).expect("UTF-8 closing"),
+            r#"{"event":"closing","reason":"shutting-down"}"#
+        );
+        client.expect_clean_eof();
+        assert_eq!(rig.closed.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            rig.stopped.load(Ordering::SeqCst),
+            1,
+            "the signal stop path hands the backend one stop notice"
+        );
+    }
+
+    #[test]
+    fn a_queued_signal_does_not_override_a_sampler_stop() {
+        // The sampler's guard sets the stop flag first, then a SIGTERM is queued. The signal
+        // descriptor is readable when the loop observes the stop, so returning its readiness
+        // would call this graceful and exit 0; the recorded cause is what decides.
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let mut rig = Rig::with_backend(
+            ServerLimits::new(),
+            &[Level::Observer],
+            move |annotate_wake, seq, closed, stopped| {
+                TestBackend::new(seq, small_data(), annotate_wake, closed, stopped)
+                    .blocking_once(entered_tx, release_rx)
+            },
+        );
+        rig.tick();
+        entered_rx
+            .recv_timeout(CLIENT_WAIT)
+            .expect("backend reaches the blocked turn after its stop check");
+        rig.stop.store(true, Ordering::SeqCst);
+        rustix::io::write(&rig.descriptors.signal, &1u64.to_le_bytes())
+            .expect("write signal eventfd");
+        release_tx.send(()).expect("release the blocked turn");
+        let cause = rig
+            .join
+            .take()
+            .expect("driver thread is running")
+            .join()
+            .expect("driver thread does not panic")
+            .expect("queued-signal shutdown succeeds");
+        assert_eq!(
+            cause,
+            StopCause::Internal,
+            "the queued signal is readable, but the sampler stop was recorded first"
+        );
     }
 
     #[test]

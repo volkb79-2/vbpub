@@ -238,6 +238,8 @@ class Contract:
             "/usr/local/share/mdt-cockpit/nanorc": "customization/nanorc",
             "/usr/local/share/mdt-cockpit/profile.sh": "customization/profile.sh",
             "/usr/local/share/mdt-cockpit/shell.env": "customization/shell.env",
+            "/usr/local/share/mdt-cockpit/claude-od.d/settings.json":
+                "customization/claude-od.d/settings.json",
         }
         result = self.box("sha256sum " + " ".join(sources))
         self.assertOk(result)

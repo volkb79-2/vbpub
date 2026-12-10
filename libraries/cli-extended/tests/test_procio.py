@@ -16,6 +16,7 @@ import threading
 import time
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal, get_type_hints
 
 import pytest
@@ -62,6 +63,17 @@ def _wait_gone(*pids: int) -> None:
     while time.monotonic() < deadline and any(_alive(pid) for pid in pids):
         time.sleep(0.05)
     assert not any(_alive(pid) for pid in pids), f"still running: {[p for p in pids if _alive(p)]}"
+
+
+def _wait_tree_line(root_pid: int, line: str) -> list[procio.ProcessEntry]:
+    deadline = time.monotonic() + JOIN_LIMIT
+    tree = procio.process_tree(root_pid)
+    while time.monotonic() < deadline:
+        if tree and tree[-1].line == line:
+            return tree
+        time.sleep(0.05)
+        tree = procio.process_tree(root_pid)
+    return tree
 
 
 def _kill_quietly(pid: int | None) -> None:
@@ -1374,7 +1386,7 @@ def test_process_tree_lists_a_real_process_and_its_descendants(tmp_path, reap_or
     )
     try:
         child = _wait_pidfile(child_pidfile)
-        tree = procio.process_tree(process.pid)
+        tree = _wait_tree_line(process.pid, f"{child} {process.pid} S sleep 600")
         assert [entry.pid for entry in tree] == [process.pid, child]
         assert tree[0].ppid == os.getpid() and tree[1].ppid == process.pid
         assert tree[0].pgid == tree[1].pgid == process.pid
@@ -1382,6 +1394,49 @@ def test_process_tree_lists_a_real_process_and_its_descendants(tmp_path, reap_or
         assert procio.process_tree(2**30) == []
     finally:
         procio.reap_process_group(process, 5.0)
+
+
+def _fake_helper_clock(monkeypatch):
+    """Replace this module's ``time`` so that only ``sleep`` advances the helper's deadline."""
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(sys.modules[__name__], "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+
+
+def test_wait_tree_line_waits_until_expected_last_entry(monkeypatch):
+    _fake_helper_clock(monkeypatch)
+    before =[procio.ProcessEntry(20, 10, "R", 10, "bash -c sleep 600")]
+    after = [procio.ProcessEntry(20, 10, "S", 10, "sleep 600")]
+    reads = iter((before, before, after))
+    calls = 0
+
+    def process_tree(root_pid):
+        nonlocal calls
+        calls += 1
+        return next(reads)
+
+    monkeypatch.setattr(procio, "process_tree", process_tree)
+    tree = _wait_tree_line(10, "20 10 S sleep 600")
+    assert tree == after
+    assert calls > 1
+
+
+def test_wait_tree_line_returns_last_tree_on_expiry(monkeypatch):
+    _fake_helper_clock(monkeypatch)
+    reads = []
+
+    def process_tree(root_pid):
+        reads.append([procio.ProcessEntry(20, 10, "R", 10, "bash -c sleep 600")])
+        return reads[-1]
+
+    monkeypatch.setattr(procio, "process_tree", process_tree)
+    monkeypatch.setattr(sys.modules[__name__], "JOIN_LIMIT", 0.11)
+    tree = _wait_tree_line(10, "20 10 S sleep 600")
+    assert len(reads) > 1
+    assert tree is reads[-1]
 
 
 def _fake_proc(root: Path, pid: int, comm: str, state: str, ppid: int, pgid: int, cmdline: bytes):
@@ -1461,3 +1516,111 @@ def test_procio_is_importable_as_a_submodule_without_touching_the_contract_versi
 
     assert cli_extended.procio is procio
     assert cli_extended.CONTRACT_VERSION == 1
+
+
+# ------------------- 9. a caller's own SIGTERM/SIGHUP handler is kept (CLI-EXT-51)
+
+
+@pytest.mark.parametrize("function", ["stream", "capture"])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
+def test_a_callers_recording_handler_survives_the_child_that_signals_the_caller(
+    tmp_path, default_signals, function, signum,
+):
+    """A handler the caller installed runs, the call goes on and the handler stays installed."""
+    recorded: list[int] = []
+
+    def handler(received, _frame):
+        recorded.append(received)
+
+    signal.signal(signum, handler)
+    script = "import os,sys; os.kill(os.getppid(), int(sys.argv[1])); print('done')"
+    argv = [sys.executable, "-c", script, str(int(signum))]
+    if function == "stream":
+        result, lines = _stream(argv, tmp_path)
+        assert lines == ["done\n"]
+    else:
+        result = _capture(argv, tmp_path)
+        assert result.stdout == "done\n"
+    assert result.returncode == 0 and not result.abandoned
+    assert recorded == [signum], "the caller's own handler runs, and the call still returns"
+    assert signal.getsignal(signum) is handler
+
+
+def test_terminate_as_exit_keeps_the_callers_sigterm_handler(default_signals):
+    def handler(_signum, _frame):
+        raise AssertionError("the caller's SIGTERM handler must not run in this test")
+
+    signal.signal(signal.SIGTERM, handler)
+    with procio.terminate_as_exit():
+        assert signal.getsignal(signal.SIGTERM) is handler, "a caller's handler stays"
+        replaced = signal.getsignal(signal.SIGHUP)
+        assert callable(replaced) and replaced is not signal.SIG_DFL, "a default one is taken over"
+    assert signal.getsignal(signal.SIGTERM) is handler
+    assert signal.getsignal(signal.SIGHUP) == signal.SIG_DFL
+
+
+def test_a_nested_call_takes_over_an_enclosing_scope_handler(tmp_path, default_signals):
+    """An enclosing scope's handler counts as the default, so a nested call still defers spawns."""
+    seen: dict[int, object] = {}
+    with procio.terminate_as_exit():
+        outer = signal.getsignal(signal.SIGTERM)
+        assert callable(outer), "the enclosing scope installed its own handler"
+        procio.run_streaming(
+            ["echo", "hi"], cwd=tmp_path, env=None, on_line=lambda _l: seen.update(_handlers()),
+            no_progress_seconds=600,
+        )
+        assert callable(seen[signal.SIGTERM]) and seen[signal.SIGTERM] is not outer
+        assert signal.getsignal(signal.SIGTERM) is outer, "the enclosed scope restored the outer one"
+
+
+def test_a_signal_during_a_nested_spawn_is_deferred_and_the_child_is_reaped(
+    tmp_path, monkeypatch, default_signals,
+):
+    started = _signalling_popen(monkeypatch, signal.SIGTERM)
+    try:
+        with pytest.raises(SystemExit) as raised:
+            with procio.terminate_as_exit():
+                _stream(["sleep", "600"], tmp_path)
+        assert raised.value.code == 128 + signal.SIGTERM
+        assert started and not _alive(started[0]), "the child was left running after the signal"
+    finally:
+        for pid in started:
+            _kill_quietly(pid)
+
+
+def test_a_handler_that_python_cannot_name_is_not_taken_over(monkeypatch):
+    """``getsignal`` returns ``None`` for a handler not installed from Python: leave it alone."""
+    calls: list[tuple[int, object]] = []
+    monkeypatch.setattr(signal, "getsignal", lambda _signum: None)
+    monkeypatch.setattr(signal, "signal", lambda signum, handler: calls.append((signum, handler)))
+    with procio.terminate_as_exit():
+        pass
+    assert calls == []
+
+
+def test_a_callers_handler_that_compares_equal_to_everything_is_kept(default_signals):
+    """Only the default disposition is unowned: never take over a caller object by ``==``."""
+
+    class _CallerHandler:
+        __hash__ = object.__hash__
+
+        def __call__(self, _signum: int, _frame: object) -> None:
+            raise AssertionError("procio must not have installed its own handler")
+
+        def __eq__(self, _other: object) -> bool:
+            return True
+
+    handler = _CallerHandler()
+    signal.signal(signal.SIGTERM, handler)
+    with procio.terminate_as_exit():
+        assert signal.getsignal(signal.SIGTERM) is handler
+
+
+def test_a_nested_scope_takes_over_an_enclosing_sigint_handler(default_signals):
+    """An enclosing scope's SIGINT handler counts as the default, so a nested scope is installed."""
+    with procio._SignalScope((signal.SIGINT,)) as outer:
+        assert signal.getsignal(signal.SIGINT) is outer
+        with procio._SignalScope((signal.SIGINT,)) as inner:
+            assert signal.getsignal(signal.SIGINT) is inner
+        assert signal.getsignal(signal.SIGINT) is outer, "the inner scope restored the outer one"
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler

@@ -1,0 +1,304 @@
+"""Read-only ``agctl context`` verbs over caller-named JSON inputs.
+
+This module adapts the context library to agctl's existing cli-extended
+registry. The handlers read only the supplied scenario, event and advice files;
+optional role facts come from agctl's already-declared ``agctl.toml``. They do
+not locate a session, inspect a checkout, write state or call a provider.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any, Mapping
+
+from cli_extended import CliFailure, CliIdentity, CliRegistry, CliRuntime, OptionSpec, VerbSpec
+
+from .. import config as ag_config
+from ..config import Config, ConfigError
+
+PROG = "agctl"
+
+
+def _read_json(path: str | Path) -> Any:
+    with Path(path).expanduser().open(encoding="utf-8") as source:
+        return json.load(source)
+
+
+def load_scenarios(path: str | Path) -> list[Any]:
+    """Load one strict scenario or a nonempty ``{"scenarios": [...]}`` batch."""
+
+    from .model import scenario_from_dict
+
+    data = _read_json(path)
+    if isinstance(data, dict) and "scenarios" in data:
+        if set(data) != {"scenarios"} or not isinstance(data["scenarios"], list) or not data["scenarios"]:
+            raise ValueError("batch must be an object with a nonempty scenarios array")
+        return [scenario_from_dict(row) for row in data["scenarios"]]
+    return [scenario_from_dict(data)]
+
+
+def render_analysis(payload: Mapping[str, Any]) -> str:
+    """Render the same cost and feasibility facts as the analysis JSON."""
+
+    lines: list[str] = []
+    for result in payload["results"]:
+        optimum = result["recurring_optimum"]
+        orientation = result["orientation"]
+        lines.extend(
+            [
+                result["scenario"]["name"],
+                f"  ready context: {orientation['ready_context']:,} tokens; "
+                f"orientation: ${orientation['cost_usd']:.6f}",
+                f"  recurring interval: {optimum['interval']}; "
+                f"threshold: {optimum['threshold_tokens']}; "
+                f"action: {result['threshold_policy_action']}",
+                "  average cost per productive request: "
+                f"${optimum['cost_per_productive_request_usd']:.6f}",
+                "  first strictly profitable one-reset request: "
+                f"{result['first_strictly_profitable_request']}",
+            ]
+        )
+        for name, forecast in result["forecasts"].items():
+            if forecast["feasible"]:
+                lines.append(
+                    f"  {name}: ${forecast['cost_usd']:.6f}; {forecast['resets']} resets"
+                )
+            else:
+                lines.append(f"  {name}: infeasible ({forecast['reason']})")
+        for row in result.get("sweep", []):
+            if "cost_per_productive_request_usd" in row:
+                lines.append(
+                    f"  interval={row['interval']}: "
+                    f"${row['cost_per_productive_request_usd']:.6f}/request"
+                )
+            else:
+                lines.append(f"  interval={row['interval']}: infeasible ({row['reason']})")
+    return "\n".join(lines)
+
+
+def analyze_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    """Analyze scenario JSON supplied on ``--scenario``."""
+
+    from .model import analyze, cycle
+
+    try:
+        results = []
+        for scenario in load_scenarios(args.scenario):
+            result = analyze(scenario)
+            if args.interval:
+                result["sweep"] = []
+                for interval in args.interval:
+                    if interval < 1:
+                        raise ValueError("--interval must be positive")
+                    try:
+                        row = cycle(scenario, interval)
+                    except ValueError as error:
+                        row = {"interval": interval, "reason": str(error)}
+                    result["sweep"].append(row)
+            results.append(result)
+    except (OSError, TypeError, ValueError) as error:
+        raise CliFailure(str(error), exit_code=2) from error
+    payload = {"schema": "compaction-batch/1", "results": results}
+    runtime.output.primary(payload if runtime.json_mode else render_analysis(payload))
+    return 0
+
+
+def _advice_inputs(
+    args: argparse.Namespace,
+    *,
+    config: Config | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[dict[str, Any], Config, ag_config.RoleProfile | None]:
+    raw = _read_json(args.config)
+    if not isinstance(raw, dict):
+        raise ValueError("advice config must be an object")
+    resolved = ag_config.load(env) if config is None else config
+    values: dict[str, Any] = resolved.context.as_dict()
+    values.update(raw)
+    profile = None
+    if args.profile is not None:
+        profile = next((row for row in resolved.role_profiles if row.id == args.profile), None)
+        if profile is None:
+            raise ConfigError(
+                f"{resolved.toml_path}: [[role_profile]].id does not declare profile {args.profile!r}"
+            )
+        profile_values = profile.advice_values()
+        for key, value in profile_values.items():
+            if key == "pricing" and isinstance(values.get(key), dict):
+                merged_pricing = dict(value)
+                merged_pricing.update(values[key])
+                values[key] = merged_pricing
+            else:
+                values.setdefault(key, value)
+    return values, resolved, profile
+
+
+def advise_view(
+    args: argparse.Namespace,
+    runtime: CliRuntime,
+    *,
+    config: Config | None = None,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """Advise from named normalized events and an explicit advice configuration."""
+
+    from .live import advise, read_events
+
+    try:
+        advice_config, resolved, profile = _advice_inputs(args, config=config, env=env)
+        observer = read_events(args.events)
+        if profile is not None:
+            session = observer.sessions.get(args.session)
+            if session is None:
+                raise ValueError(f"unknown session {args.session!r} in {args.events}")
+            if (session.role, session.model) != (profile.role, profile.model):
+                raise ConfigError(
+                    f"{resolved.toml_path}: [[role_profile]] {profile.id!r} names "
+                    f"{profile.role}/{profile.model}, but events name {session.role}/{session.model}"
+                )
+        report = advise(observer, args.session, advice_config)
+    except (OSError, TypeError, ValueError) as error:
+        raise CliFailure(str(error), exit_code=2) from error
+    if profile is not None:
+        report["profile"] = {
+            "id": profile.id,
+            "role": profile.role,
+            "model": profile.model,
+            "effort": profile.effort,
+        }
+    runtime.output.primary(
+        report if runtime.json_mode else json.dumps(report, indent=2, allow_nan=False)
+    )
+    return 0
+
+
+def replay_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    """Replay explicitly configured semantic work units."""
+
+    from .boundary import replay
+
+    try:
+        report = replay(_read_json(args.config))
+    except (OSError, TypeError, ValueError) as error:
+        raise CliFailure(str(error), exit_code=2) from error
+    if runtime.json_mode:
+        rendered: Any = report
+    else:
+        lines = []
+        for name, result in report["policies"].items():
+            if result["feasible"]:
+                lines.append(f"{name}: ${result['cost_usd']:.6f}; {result['resets']} resets")
+            else:
+                lines.append(f"{name}: infeasible ({result['reason']})")
+        rendered = "\n".join(lines)
+    runtime.output.primary(rendered)
+    return 0
+
+
+def build_context_cli(parent_identity: CliIdentity):
+    """Build the delegated child registry used by ``agctl context``."""
+
+    identity = CliIdentity(
+        parent_identity.name,
+        parent_identity.version,
+        "agent control: context economics",
+        PROG,
+    )
+    registry = CliRegistry(
+        identity,
+        prog=f"{PROG} context",
+        description="Analyze explicit context economics inputs. Read-only; no live session is discovered.",
+        logging_logger=PROG,
+        unexpected_exceptions="report",
+        expected_exceptions=(ConfigError, OSError, ValueError),
+    )
+    registry.register(
+        VerbSpec(
+            "analyze",
+            description="analyze one or more explicit cost scenarios (read-only)",
+            group="EXPLORATION",
+            examples=("agctl context analyze --scenario examples/context/scenarios.json --json",),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--scenario",),
+                    "scenario JSON file or a batch with a scenarios array",
+                    group="INPUT",
+                    metavar="FILE",
+                    parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--interval",),
+                    "also evaluate this productive request interval; repeatable",
+                    group="SIMULATION",
+                    metavar="N",
+                    parser_kwargs={"type": int, "action": "append"},
+                ),
+            ),
+            handler=analyze_view,
+        )
+    )
+    registry.register(
+        VerbSpec(
+            "advise",
+            description="report advisory successor economics from named normalized events (read-only)",
+            group="EXPLORATION",
+            examples=(
+                "agctl context advise --config examples/context/advice.json "
+                "--events examples/context/events.jsonl --session impl-live --json",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--config",),
+                    "JSON advice inputs",
+                    group="INPUT",
+                    metavar="FILE",
+                    parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--events",),
+                    "normalized session event JSONL",
+                    group="INPUT",
+                    metavar="FILE",
+                    parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--session",),
+                    "session id in the named event file",
+                    group="INPUT",
+                    metavar="ID",
+                    parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--profile",),
+                    "role/model/effort pricing and headroom profile from agctl.toml",
+                    group="INPUT",
+                    metavar="ID",
+                ),
+            ),
+            handler=advise_view,
+        )
+    )
+    registry.register(
+        VerbSpec(
+            "replay",
+            description="compare boundary-only policies on explicit productive work (read-only)",
+            group="EXPLORATION",
+            examples=("agctl context replay --config examples/context/replay.json --json",),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--config",),
+                    "semantic-boundary replay JSON",
+                    group="INPUT",
+                    metavar="FILE",
+                    parser_kwargs={"required": True},
+                ),
+            ),
+            handler=replay_view,
+        )
+    )
+    return registry.build()

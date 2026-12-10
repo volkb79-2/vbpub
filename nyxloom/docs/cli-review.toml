@@ -1,6 +1,6 @@
 schema_version = 1
 cli_id = "nyxloom"
-max_candidates = 200
+max_candidates = 202
 
 [[cases]]
 id = "case:route:entrypoint:nyxloom/backlog/edit/argument-shape/argument:route:entrypoint:nyxloom/backlog/edit/entry_id"
@@ -370,7 +370,7 @@ test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[3
 id = "case:route:entrypoint:nyxloom/backlog/new/option-choice/option:route:entrypoint:nyxloom/backlog/new/--type/1ff4393bcd"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:9dc6d47f9c36c8d26547ceee1825f77677b0511fd33a17b16230d4bbbd3d4498"
+reviewed_signature = "sha256:c52ffc70666368a7c97aed4f39b83e87137545bcbb8ee6ac1643b0175dd4053a"
 rationale = "`feature` is an accepted choice for `--type` on `nyxloom backlog new`."
 invocation = ["backlog", "new", "--type", "feature"]
 expected_exit_status = 0
@@ -380,10 +380,62 @@ effects = ["Parser only: accepts this public grammar case and returns its parsed
 test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[e6428b6d5e80]"]
 
 [[cases]]
+id = "case:route:entrypoint:nyxloom/backlog/new/option-choice/option:route:entrypoint:nyxloom/backlog/new/--type/0807ce842a"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:82c7867c069eeede9aa0a323f85630d1a2159436b65aad398f748b2378704c64"
+rationale = "`decision` is an accepted choice for `--type` on `nyxloom backlog new`."
+invocation = ["backlog", "new", "--type", "decision"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[2df0c576a020]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom/backlog/new/option-choice/option:route:entrypoint:nyxloom/backlog/new/--type/5310eeb1d1"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:c7df386db1c6d5b18aa42d4ed19972cb10c46fb8097ccae9f04e655c8e3184fd"
+rationale = "`docs` is an accepted choice for `--type` on `nyxloom backlog new`."
+invocation = ["backlog", "new", "--type", "docs"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[0ea4e0e4a3ef]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom/backlog/new/option-choice/option:route:entrypoint:nyxloom/backlog/new/--type/59c1e466eb"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:15d96b538999ca54cc2c409546fe4798f8ef51f674250a287fa8735f88daa1b9"
+rationale = "`enhancement` is an accepted choice for `--type` on `nyxloom backlog new`."
+invocation = ["backlog", "new", "--type", "enhancement"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[9a666d12dd04]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom/backlog/new/option-choice/option:route:entrypoint:nyxloom/backlog/new/--type/6b6ba85cae"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:ba9e48a31ebbfbf67d2c2988e82bc84fb20af59b6157ddd98e394ecdb1a211d3"
+rationale = "`cleanup` is an accepted choice for `--type` on `nyxloom backlog new`."
+invocation = ["backlog", "new", "--type", "cleanup"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[911bf6f9acca]"]
+
+[[cases]]
 id = "case:route:entrypoint:nyxloom/backlog/new/option-choice/option:route:entrypoint:nyxloom/backlog/new/--type/b0807f5c43"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:504f33bd375ff702017ec8edd7f7398847f0d37200981628ba3ed85a551ac645"
+reviewed_signature = "sha256:a10e0cf03961153c6e33ea49b9fcd1819c5a4d8ea1539bb6364a3d92c2b89e9a"
 rationale = "`bugfix` is an accepted choice for `--type` on `nyxloom backlog new`."
 invocation = ["backlog", "new", "--type", "bugfix"]
 expected_exit_status = 0
@@ -565,7 +617,7 @@ test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[2
 id = "case:route:entrypoint:nyxloom/backlog/new/option-spelling/option:route:entrypoint:nyxloom/backlog/new/--type/--type"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:e44fe01a7bb85dd12cf43e296642903b9e5dd60926aec6c942f538705307bc42"
+reviewed_signature = "sha256:03a85ff7945d0f8cb6cedb768015b19def9449561317d7fba17439f13ca8528f"
 rationale = "`--type` is an accepted option spelling on `nyxloom backlog new`."
 invocation = ["backlog", "new", "--type", "feature"]
 expected_exit_status = 0

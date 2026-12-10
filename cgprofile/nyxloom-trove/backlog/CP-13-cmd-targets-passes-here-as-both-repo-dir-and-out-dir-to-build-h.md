@@ -8,6 +8,8 @@ type: "bugfix"
 severity: "medium"
 provenance: "dstdns controller session, 2026-09-22; renumbered during RG-55 P6 integration because RG-55 CP-12 is reserved"
 filed_date: "2026-09-22"
+closed_date: "2026-10-21"
+closed_reason: "CGP-110: cmd_targets now passes DEFAULT_OUT as the distinct output mount, so the duplicate mount point cannot occur (2026-10-21, read-reviewed)."
 ---
 
 ## Observed mechanism

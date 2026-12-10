@@ -26,8 +26,24 @@ PRIORITIES = ("merge-gate", "dev", "gate", "campaign")
 MAX_JOB_ID_LENGTH = 128
 JOB_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 GROUP_RE = JOB_ID_RE
+AMBIGUOUS_CONTAINER_NAME_REASON = (
+    "container_name must not be 12-63 lowercase hexadecimal characters"
+)
+_AMBIGUOUS_CONTAINER_NAME_RE = re.compile(r"[0-9a-f]{12,63}\Z")
 PSI_MEMORY_FULL_REFUSE_AVG10_PCT = 3.0
 QUEUE_RECHECK_S = 0.25
+TERMINAL_RESULT_FIELDS = (
+    "verdict", "exit_code", "lane", "api", "collected_at", "result_sha256", "result_size",
+)
+_TERMINAL_VERDICTS = {"PASS", "FAIL", "ERROR", "NOT_RUN", "BUDGET_EXCEEDED", "CANCELLED"}
+_TERMINAL_EXIT_CODES = {0, 1, 2, 3, 4, 70, 71, 72, 75, 76, 77, 78, 79, 143}
+ADMITTED_JOB_SCHEMA = "fleet-admission/1"
+
+
+def is_ambiguous_container_name(value: object) -> bool:
+    """Return whether a name could be resolved by Docker as an ID prefix."""
+
+    return isinstance(value, str) and _AMBIGUOUS_CONTAINER_NAME_RE.fullmatch(value) is not None
 
 
 class ExitCode:
@@ -140,8 +156,9 @@ class PolicyFacts:
     footprint_charges_bytes: Fact[Mapping[str, int]]
     priority_classes_by_principal: Fact[Mapping[str, tuple[str, ...]]]
     disk_floors: Fact[Mapping[str, int]]
+    max_upload_store_bytes: Fact[int]
     psi_refuse_some_avg10: Fact[float]
-    admission: Fact[Mapping[str, float]]
+    admission: Fact[Mapping[str, object]]
     aging_s: Fact[float]
     legacy_charge_bytes: Fact[int]
     legacy_planned_cores: Fact[float]
@@ -614,7 +631,7 @@ def _read_terminal_record(path: Path, *, expected_id: str) -> dict[str, object]:
     except AdmissionError as exc:
         raise AdmissionError(ExitCode.QUEUED_WITHDRAWN,
                              f"terminal record {path.name!r} is invalid: {exc.reason}") from exc
-    return {
+    record: dict[str, object] = {
         "schema": "fleet-admission-terminal/1",
         "job_id": expected_id,
         "group": group,
@@ -622,6 +639,36 @@ def _read_terminal_record(path: Path, *, expected_id: str) -> dict[str, object]:
         "state": "completed",
         "completed_at": completed_at,
     }
+    present_details = set(value).intersection(TERMINAL_RESULT_FIELDS)
+    if present_details and present_details != set(TERMINAL_RESULT_FIELDS):
+        raise AdmissionError(
+            ExitCode.QUEUED_WITHDRAWN,
+            f"terminal record {path.name!r} has incomplete executor result details",
+        )
+    if present_details:
+        verdict = value.get("verdict")
+        exit_code = value.get("exit_code")
+        lane = value.get("lane")
+        api = value.get("api")
+        collected_at = value.get("collected_at")
+        result_sha256 = value.get("result_sha256")
+        result_size = value.get("result_size")
+        if not isinstance(verdict, str) or verdict not in _TERMINAL_VERDICTS:
+            raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "terminal record has an invalid executor verdict")
+        if type(exit_code) is not int or exit_code not in _TERMINAL_EXIT_CODES:
+            raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "terminal record has an invalid executor exit code")
+        if not isinstance(lane, str) or not lane or not isinstance(api, str) or api != "fleet-host-agent/1":
+            raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "terminal record has invalid executor identity details")
+        if not isinstance(collected_at, str) or re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z", collected_at,
+        ) is None:
+            raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "terminal record has an invalid collected_at")
+        if not isinstance(result_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", result_sha256) is None:
+            raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "terminal record has an invalid result sha256")
+        if type(result_size) is not int or result_size < 0:
+            raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "terminal record has an invalid result size")
+        record.update({field: value[field] for field in TERMINAL_RESULT_FIELDS})
+    return record
 
 
 def _open_lock(path: Path, *, blocking: bool) -> int | None:
@@ -661,6 +708,8 @@ def _fsync_dir(path: Path) -> None:
 
 def _atomic_json(path: Path, value: Mapping[str, object]) -> None:
     temporary: str | None = None
+    # Positively "the rename did not happen" only until os.replace returned.
+    renamed = False
     try:
         payload = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
         fd, temporary = tempfile.mkstemp(prefix=".admission-", dir=path.parent)
@@ -669,6 +718,7 @@ def _atomic_json(path: Path, value: Mapping[str, object]) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
+        renamed = True
         _fsync_dir(path.parent)
     except (OSError, TypeError, ValueError) as exc:
         if temporary is not None:
@@ -676,7 +726,12 @@ def _atomic_json(path: Path, value: Mapping[str, object]) -> None:
                 os.unlink(temporary)
             except FileNotFoundError:
                 pass
-        raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, f"cannot atomically write admission record: {exc}") from exc
+        failure = AdmissionError(
+            ExitCode.QUEUED_WITHDRAWN, f"cannot atomically write admission record: {exc}"
+        )
+        if not renamed:
+            failure.precedes_rename = True
+        raise failure from exc
 
 
 def _atomic_new_json(path: Path, value: Mapping[str, object]) -> None:
@@ -685,6 +740,10 @@ def _atomic_new_json(path: Path, value: Mapping[str, object]) -> None:
     try:
         _atomic_json(path, value)
     except BaseException as original:
+        if getattr(original, "precedes_rename", False):
+            # Nothing was renamed into the path: unlinking it could only destroy
+            # a record that was already there.
+            raise
         try:
             path.unlink(missing_ok=True)
             _fsync_dir(path.parent)
@@ -731,8 +790,8 @@ class AdmissionHandle:
             fd, self._lock_fd = self._lock_fd, None
             _unlock_close(fd)
 
-    def complete(self) -> None:
-        self._book.complete(self)
+    def complete(self, terminal_details: Mapping[str, object] | None = None) -> None:
+        self._book.complete(self, terminal_details=terminal_details)
 
 class LeaseHandle:
     """A pending/bound lease flock; close never releases its durable accounting record."""
@@ -1057,6 +1116,36 @@ class AdmissionBook:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, f"cannot read lease records: {exc}") from exc
         return {path.stem: _read_lease_record(path, expected_id=path.stem) for path in paths}
 
+    def lease_records(self) -> tuple[Mapping[str, object], ...]:
+        """Return a stable snapshot of durable lease records for reconciliation."""
+
+        queue_fd = self._queue_lock()
+        try:
+            return tuple(dict(record) for record in self._lease_records_locked().values())
+        finally:
+            _unlock_close(queue_fd)
+
+    def admitted_job_records(self) -> tuple[Mapping[str, object], ...]:
+        """List readable admitted jobs that have no durable terminal record."""
+        queue_fd = self._queue_lock()
+        try:
+            try:
+                paths = sorted(path for path in self.admitted_dir.iterdir() if path.name.endswith(".json"))
+                terminal_names = {path.name for path in self.completed_dir.iterdir() if path.name.endswith(".json")}
+            except OSError as exc:
+                raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, f"cannot list admitted jobs: {exc}") from exc
+            records: list[Mapping[str, object]] = []
+            for path in paths:
+                if path.name in terminal_names:
+                    continue
+                try:
+                    records.append(dict(_read_json_record(path, expected_id=path.stem)))
+                except AdmissionError:
+                    continue
+            return tuple(records)
+        finally:
+            _unlock_close(queue_fd)
+
     @staticmethod
     def _inspection(inspector: Callable[[str], InspectorAnswer], target: str) -> InspectorAnswer | object:
         try:
@@ -1133,7 +1222,7 @@ class AdmissionBook:
             raise AdmissionError(ExitCode.QUEUED_WITHDRAWN,
                                  "job flock is held without a readable admission record")
         record: dict[str, object] = {
-            "schema": "fleet-admission/1",
+            "schema": ADMITTED_JOB_SCHEMA,
             "job_id": job_id,
             "group": authenticated_group,
             "digest": digest,
@@ -1144,6 +1233,7 @@ class AdmissionBook:
             "current_warm_bytes": 0,
             "state": "admitted",
             "created_at": created_at,
+            "start_requested": False,
         }
         try:
             _atomic_new_json(self._record_path(job_id), record)
@@ -1356,26 +1446,24 @@ class AdmissionBook:
             return False
         candidate_key = self._queue_key(candidate)
         # The reservation belongs to the first aged waiter in queue order, whether
-        # it fits now or not. Exactly one waiter holds it, so two waiters can
-        # never block each other.
+        # it fits now or not. Continue the scan after finding it: a fitting waiter
+        # ahead of the candidate must still block the candidate, even when the
+        # reservation holder sits between them in queue order.
         reservation_holder: Mapping[str, object] | None = None
         earlier_fitting: list[Mapping[str, object]] = []
         for row in ordered:
-            if row["job_id"] == candidate["job_id"]:
-                if now - float(candidate["submitted_at"]) >= aging_s:
-                    reservation_holder = candidate
-                    break
-                continue
             try:
                 static_eligibility(capacity, str(row["footprint"]), float(row["planned_cores"]))
             except AdmissionError:
                 # Candidate feasibility already established every shared host fact;
                 # a waiter-specific footprint or core request can only be refused.
                 continue
-            if now - float(row["submitted_at"]) >= aging_s:
+            if (
+                reservation_holder is None
+                and now - float(row["submitted_at"]) >= aging_s
+            ):
                 reservation_holder = row
-                break
-            if self._queue_key(row) < candidate_key:
+            if row["job_id"] != candidate["job_id"] and self._queue_key(row) < candidate_key:
                 row_fits, _row_metrics = self._candidate_fits(row, capacity, records, legacy_ids)
                 if row_fits:
                     earlier_fitting.append(row)
@@ -1408,11 +1496,16 @@ class AdmissionBook:
         return _nonnegative_number(policy["wait_s"], "policy.admission.wait_s")
 
     def _expire_waiter(
-        self, job_id: str, authenticated_group: str, digest: str, last_refusal: str | None
+        self, job_id: str, authenticated_group: str, digest: str, last_refusal: str | None, *, is_lease: bool
     ) -> AdmissionResult:
         queue_fd = self._queue_lock()
         try:
             self._remove_waiter_locked(job_id, digest, authenticated_group)
+            existing = self._existing_request_locked(job_id, authenticated_group, digest, is_lease=is_lease)
+            if existing is not None:
+                # The record appeared while this waiter was queued: it is the
+                # record for this request, so the wait did not end unstarted.
+                return existing
         finally:
             _unlock_close(queue_fd)
         reason = "wait expired; waiter withdrawn and the book confirms the job never started"
@@ -1439,6 +1532,7 @@ class AdmissionBook:
         legacy_jobs_provider: Callable[[], Iterable[str]],
         wait_s: float | None = None,
         inspector: Callable[[str], InspectorAnswer] | None = None,
+        waiter: Callable[[float], None] | None = None,
     ) -> AdmissionResult:
         """Queue one /1 request, holding its waiter flock until admission or withdrawal."""
 
@@ -1446,6 +1540,8 @@ class AdmissionBook:
         is_lease = isinstance(request, LeaseRequest)
         if is_lease:
             _validate_name(request.container_name, "container_name")
+            if is_ambiguous_container_name(request.container_name):
+                raise AdmissionError(ExitCode.REFUSAL, AMBIGUOUS_CONTAINER_NAME_REASON)
             if inspector is None:
                 raise AdmissionError(ExitCode.REFUSAL, "lease admission requires an injected object inspector")
         digest = request.digest()
@@ -1521,12 +1617,13 @@ class AdmissionBook:
             _unlock_close(queue_fd)
 
         deadline = submitted_at + wait_limit
+        wait_for_next_check = self.waiter if waiter is None else waiter
         # Why the latest decision did not admit; reported when the wait expires.
         last_refusal: str | None = None
         try:
             while True:
                 if _nonnegative_number(self.clock(), "clock") >= deadline:
-                    return self._expire_waiter(request.job_id, group, digest, last_refusal)
+                    return self._expire_waiter(request.job_id, group, digest, last_refusal, is_lease=is_lease)
                 queue_fd = self._queue_lock()
                 try:
                     waiter_path = self._waiting_path(request.job_id)
@@ -1595,8 +1692,16 @@ class AdmissionBook:
 
                 now = _nonnegative_number(self.clock(), "clock")
                 if now >= deadline:
-                    return self._expire_waiter(request.job_id, group, digest, last_refusal)
-                self.waiter(min(QUEUE_RECHECK_S, deadline - now))
+                    return self._expire_waiter(request.job_id, group, digest, last_refusal, is_lease=is_lease)
+                try:
+                    wait_for_next_check(min(QUEUE_RECHECK_S, deadline - now))
+                except AdmissionError:
+                    cleanup_fd = self._queue_lock()
+                    try:
+                        self._remove_waiter_locked(request.job_id, digest, group)
+                    finally:
+                        _unlock_close(cleanup_fd)
+                    raise
         finally:
             if waiter_fd is not None:
                 _unlock_close(waiter_fd)
@@ -1610,6 +1715,7 @@ class AdmissionBook:
         legacy_jobs_provider: Callable[[], Iterable[str]],
         inspector: Callable[[str], InspectorAnswer],
         wait_s: float | None = None,
+        waiter: Callable[[float], None] | None = None,
     ) -> AdmissionResult:
         """Reserve a local-run-gate lease through the same priority and wait queue."""
 
@@ -1620,6 +1726,7 @@ class AdmissionBook:
             legacy_jobs_provider=legacy_jobs_provider,
             wait_s=wait_s,
             inspector=inspector,
+            waiter=waiter,
         )
 
     def bind_lease(
@@ -1723,6 +1830,29 @@ class AdmissionBook:
             if lock_fd is None:
                 return AdmissionResult(record, None, True)
             return AdmissionResult(record, AdmissionHandle(self, record, lock_fd), False)
+        finally:
+            _unlock_close(queue_fd)
+
+    def mark_start_requested(self, handle: AdmissionHandle) -> Mapping[str, object]:
+        """Durably record that this job's executor start is about to be requested.
+
+        The marker is the positive proof that a later caller may never rely on
+        absence for: only a record it was written to can be released as never
+        started, and a failed write raises so no start is requested at all.
+        """
+
+        if handle._book is not self or not handle.live:
+            raise AdmissionError(ExitCode.REFUSAL, "start request marking requires this book's live job handle")
+        job_id = str(handle.record["job_id"])
+        queue_fd = self._queue_lock()
+        try:
+            record = _read_json_record(self._record_path(job_id), expected_id=job_id)
+            if record["group"] != handle.record["group"] or record["digest"] != handle.record["digest"]:
+                raise AdmissionError(ExitCode.REFUSAL, "admission record changed before the start request marker")
+            record["start_requested"] = True
+            _atomic_json(self._record_path(job_id), record)
+            handle.record = dict(record)
+            return record
         finally:
             _unlock_close(queue_fd)
 
@@ -1896,6 +2026,24 @@ class AdmissionBook:
         finally:
             _unlock_close(queue_fd)
 
+    def read_record(self, job_id: str) -> Mapping[str, object] | None:
+        """Read any durable admission record without reconciling dead waiters."""
+
+        _validate_name(job_id, "job_id")
+        queue_fd = self._queue_lock()
+        try:
+            for path, reader in (
+                (self._terminal_path(job_id), _read_terminal_record),
+                (self._record_path(job_id), _read_json_record),
+                (self._lease_path(job_id), _read_lease_record),
+                (self._waiting_path(job_id), _read_waiter_record),
+            ):
+                if path.exists() or path.is_symlink():
+                    return reader(path, expected_id=job_id)
+            return None
+        finally:
+            _unlock_close(queue_fd)
+
     def is_live(self, job_id: str) -> bool:
         """Report executor liveness from the per-job flock without deleting its charge."""
 
@@ -1936,11 +2084,37 @@ class AdmissionBook:
         finally:
             _unlock_close(queue_fd)
 
-    def complete(self, handle: AdmissionHandle) -> None:
+    def complete(
+        self, handle: AdmissionHandle, *, terminal_details: Mapping[str, object] | None = None,
+    ) -> None:
         """Persist completion before removing the charge-bearing admission record."""
 
         if handle._book is not self or not handle.live:
             raise AdmissionError(ExitCode.REFUSAL, "completion requires this book's live job handle")
+        if terminal_details is not None:
+            if set(terminal_details) != set(TERMINAL_RESULT_FIELDS):
+                raise AdmissionError(ExitCode.REFUSAL, "executor terminal details do not match the closed field set")
+            verdict = terminal_details.get("verdict")
+            exit_code = terminal_details.get("exit_code")
+            lane = terminal_details.get("lane")
+            api = terminal_details.get("api")
+            collected_at = terminal_details.get("collected_at")
+            result_sha256 = terminal_details.get("result_sha256")
+            result_size = terminal_details.get("result_size")
+            if not isinstance(verdict, str) or verdict not in _TERMINAL_VERDICTS:
+                raise AdmissionError(ExitCode.REFUSAL, "executor terminal verdict is invalid")
+            if type(exit_code) is not int or exit_code not in _TERMINAL_EXIT_CODES:
+                raise AdmissionError(ExitCode.REFUSAL, "executor terminal exit code is invalid")
+            if not isinstance(lane, str) or not lane or api != "fleet-host-agent/1":
+                raise AdmissionError(ExitCode.REFUSAL, "executor terminal identity details are invalid")
+            if not isinstance(collected_at, str) or re.fullmatch(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z", collected_at,
+            ) is None:
+                raise AdmissionError(ExitCode.REFUSAL, "executor terminal collected_at is invalid")
+            if not isinstance(result_sha256, str) or re.fullmatch(r"[0-9a-f]{64}", result_sha256) is None:
+                raise AdmissionError(ExitCode.REFUSAL, "executor terminal result sha256 is invalid")
+            if type(result_size) is not int or result_size < 0:
+                raise AdmissionError(ExitCode.REFUSAL, "executor terminal result size is invalid")
         job_id = str(handle.record["job_id"])
         queue_fd = self._queue_lock()
         try:
@@ -1962,6 +2136,8 @@ class AdmissionBook:
                     "state": "completed",
                     "completed_at": _nonnegative_number(self.clock(), "clock"),
                 }
+                if terminal_details is not None:
+                    terminal.update(terminal_details)
                 _atomic_new_json(terminal_path, terminal)
             try:
                 path.unlink()

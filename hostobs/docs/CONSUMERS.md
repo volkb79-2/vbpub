@@ -20,14 +20,15 @@ The command is installed at `.venv/bin/hostobs-mark` and is available as
 `hostobs-mark` while the environment is active. Its target is
 `hostobs_client.mark:main`.
 
-**Current server and deployment status:** No hostobs probe currently serves
-`annotate`. `deploy/` installs the observer socket
+**Current server and deployment status:** The probe serves `annotate` on the
+observer socket. `deploy/` installs the observer socket
 (`hostobs-observer.socket`), and connecting to it needs membership in the
-`hostobs-observer` group. Until `annotate` is served, `hostobs-mark` prints a
-notice and exits 0; adding `--require` makes it exit 1.
+`hostobs-observer` group. `hostobs-mark` exits 0 once the probe accepts the
+annotation. When the annotation cannot be written (variable unset, socket
+unreachable, error reply or bad reply), `hostobs-mark` prints a notice and exits
+0; adding `--require` makes it exit 1.
 
-Once the probe serves `annotate`, set the socket path and pass an annotation name
-accepted by WIRE §4.12:
+Set the socket path and pass an annotation name accepted by WIRE §4.12:
 
 ```sh
 HOSTOBS_OBSERVER_SOCKET=/run/hostobs/observer/hostobs.sock \
@@ -35,6 +36,46 @@ HOSTOBS_OBSERVER_SOCKET=/run/hostobs/observer/hostobs.sock \
 ```
 
 Usage errors exit 2 (WIRE §8.5 and `hostobs/python/hostobs_client/mark.py`).
+
+## Observer host facts: `resource-limits/1` (declared, unserved)
+
+The future observer-level `resource-limits/1` request asks for one systemd unit and returns its
+resolved cgroup plus per-slice facts for its containing slice and slice ancestors; if the requested unit is itself a slice, that slice is included. Connect through the public socket
+config key `HOSTOBS_OBSERVER_SOCKET`. The host config also requires a nonempty
+`[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml` when the verb ships;
+the daemon will not invent a root when this list is absent. Do not add this table before M5:
+the shipped parser refuses unknown tables (exit 2). The request is one JSON line in JSON mode:
+
+```sh
+python3 -c 'import os,socket; s=socket.socket(socket.AF_UNIX); s.connect(os.environ["HOSTOBS_OBSERVER_SOCKET"]); s.sendall(b"{\"verb\":\"resource-limits\",\"args\":{\"unit\":\"dev.slice\"}}\n"); print(s.makefile("r").readline(), end="")'
+```
+
+The request line sent by that example is:
+
+```json
+{"verb":"resource-limits","corr":1,"args":{"unit":"dev.slice"}}
+```
+
+A representative successful reply has these exact WIRE field names (ellipses stand for values):
+
+```json
+{"ok":true,"corr":1,"result":{"unit":"dev.slice","control_group":"/dev.slice","slices":[{"unit":"dev.slice","control_group":"/dev.slice","memory":{"current":{"value":123456,"state":"value"},"max":{"value":"max","state":"value"},"high":{"value":262144,"state":"value"}},"cpu":{"max":{"quota":{"value":"max","state":"value"},"period":{"value":100000,"state":"value"}}},"psi":{"cpu":{"some":{"avg10":{"value":0.01,"state":"value"},"avg60":{"value":0.02,"state":"value"},"avg300":{"value":0.03,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}},"memory":{"some":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}}}}]}}
+||||||| de7919732
+{"ok":true,"corr":1,"result":{"unit":"dev.slice","load_state":"loaded","control_group":"/dev.slice","slices":[{"unit":"dev.slice","control_group":"/dev.slice","memory":{"current":{"value":123456,"state":"value"},"max":{"value":"max","state":"value"},"high":{"value":262144,"state":"value"}},"cpu":{"max":{"quota":{"value":"max","state":"value"},"period":{"value":100000,"state":"value"}}},"psi":{"cpu":{"some":{"avg10":{"value":0.01,"state":"value"},"avg60":{"value":0.02,"state":"value"},"avg300":{"value":0.03,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}},"memory":{"some":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}}}}]}}
+
+```
+
+Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, and
+`cgroup-path-not-absolute` identify distinct unit-resolution failures. A fact state of `unsupported`
+means the kernel does not provide it; `not-implemented` means this build does not read it; `unknown`
+means it could not be determined. `budget` is not used for any of these. Once served, requests at
+`observe`, `operator` and `control` are `forbidden` (a known verb at the wrong level, WIRE §4.3); in
+the current build the reserved verb answers `unknown-verb` at every level.
+
+**Retargeting.** Until `resource-limits` ships, the interim is cgpd extended: add `cpu.max` and one
+generic unit/pid fact verb. When this verb ships, vm-lab drops the bridge's D-Bus mount and `/hostproc`.
+The design keeps one privileged path, never both. See [the rationale](DESIGN-GUIDE.md#observer-host-facts-hob-124)
+and [HOB-124](../KNOWN_ISSUES_TODO_BACKLOG.md#hob-124-host-facts-for-containerised-consumers-the-requirement-is-hostobss-resource-limits-is-the-delivery-vm-lab-is-the-first-consumer).
 
 # Using the hostobs Rust lanes
 
@@ -256,6 +297,205 @@ version), while the growth and line-count gates and every other test run. The la
 Assay. Run it the same way as any lane (`scripts/controller/gate-run.sh conformance` in a linked
 worktree, or `remote-gate.sh v1001 hostobs conformance <commit>`).
 
+## Adopting the client: one run, one span, one event read
+
+A consumer writes one `annotate` line per span (rule 2, in the Boundaries section) and reads the events ring for
+the events its own lanes emitted. The package is standard-library only: adopting it adds a distribution to
+the consumer's environment, never a runtime dependency (rule 2a, also in rule 2). `hostobs_client` needs no
+release to be importable from a checkout; the wheel's own story is in [`PACKAGING.md`](PACKAGING.md).
+
+The socket paths come from the environment, one variable per level: `HOSTOBS_OBSERVER_SOCKET`,
+`HOSTOBS_OBSERVE_SOCKET` and `HOSTOBS_OPERATOR_SOCKET`. `HOSTOBS_CTX_RUN`, `HOSTOBS_CTX_LANE`,
+`HOSTOBS_CTX_CANDIDATE`, `HOSTOBS_CTX_TXN` and `HOSTOBS_CTX_SESSION` are the run context
+`context_from_environment()` collects; an unset or empty variable is simply absent from `ctx`.
+
+### One state per run
+
+`require_profiling(level, required)` probes the level's socket once at start and returns the state of plan
+D.2: `absent`, `unconfigured`, `unreachable`, `refused`, `lost`, or `available`. `state.notice` is printed
+verbatim — it is the text an operator reads, and rewording it destroys the diagnosis. `state.refuse` is a
+required run that must not start; `state.connection` is the open connection for the read verbs below and is
+`None` in every other state.
+
+```python
+import os
+import sys
+
+from hostobs_client import require_profiling
+from hostobs_client.mark import build_args, context_from_environment, send_mark
+
+SOCKET = os.environ.get("HOSTOBS_OBSERVER_SOCKET", "/run/hostobs/observer/hostobs.sock")
+REQUIRED = os.environ.get("HOSTOBS_REQUIRED") == "1"
+
+state = require_profiling("observer", REQUIRED)   # access needed: hostobs-observer group
+if state.notice:
+    print(state.notice, file=sys.stderr)          # verbatim, once per run
+if state.refuse:
+    raise SystemExit(2)                           # required profiling is unavailable
+connection = state.connection                     # None unless state.name == "available"
+```
+
+`state.outcome` is `"EVIDENCE_INVALID"` for a required run after `lost`; a consumer that reaches that state
+records it in its own results rather than reporting a profile it no longer has.
+
+### One span: `begin`, `end` and a `point`
+
+`build_args(kind, name, *, key, outcome, code, attrs, ctx)` builds the `annotate` args of WIRE §4.12
+(every key present) and validates them locally; `send_mark(path, args)` sends that one line and returns the
+result, raising `MarkError` when the line could not be written and `ServerError` when the probe refused it.
+Kinds are `begin`, `end` and `point`; `outcome` is only valid on `end`, and is one of `ok`, `fail`,
+`error`, `skipped`, `cancelled`, `timeout` or `abandoned` (with `code` for the reason, `None` for none);
+`ctx` carries `run`, `lane`, `candidate`, `txn` and `session`, and `attrs` at most eight pairs whose keys
+may not be the reserved `uid`, `gid`, `pid`, `comm`, `peer` or `issuer`.
+
+```python
+# Continues the block above: the same socket path and the same imports.
+import os
+
+SOCKET = os.environ.get("HOSTOBS_OBSERVER_SOCKET", "/run/hostobs/observer/hostobs.sock")
+
+# `cgroup_id` is ONE text form: "dev:inode" from stat(2) on the cgroup directory
+# (`st_dev`:`st_ino`). The emitter and every reader compare that same text, and `dev`
+# is not a mount id. See "Select a published cgroup" for the selector, which wants the
+# pair, not this text.
+CGROUP = "/sys/fs/cgroup/run.slice/candidate-7"   # the cgroup directory this run publishes
+CAND = "candidate-7"                              # this run's candidate id
+STEP = "step-1"                                   # this run's step id
+TXN = "txn-1"                                     # the transaction id, if you have one
+SESSION = "session-1"                             # the run-session id, if you have one
+BOOT_ID = open("/proc/sys/kernel/random/boot_id", encoding="utf-8").read().strip()
+SEQ = 1                                           # your own per-run counter, monotonic
+
+st = os.stat(CGROUP)
+CGID = f"{st.st_dev}:{st.st_ino}"                 # the text both sides of the stream use
+
+ctx = context_from_environment(os.environ)
+attrs = {"cgroup_id": CGID}
+
+send_mark(SOCKET, build_args("begin", "candidate.run", key=f"cand-{CAND}", ctx=ctx, attrs=attrs))
+# ... the candidate runs ...
+send_mark(SOCKET, build_args("end", "candidate.run", key=f"cand-{CAND}", outcome="ok", code=None,
+                             ctx=ctx, attrs=attrs))
+
+# A `point`: `key` names the step; `boot_id` and `seq` must be sent together (WIRE §4.12 idempotency).
+send_mark(SOCKET, build_args("point", "txn.step", key=STEP,
+                             ctx=dict(ctx, txn=TXN, session=SESSION),
+                             attrs={"cgroup_id": CGID, "boot_id": BOOT_ID, "seq": str(SEQ)}))
+```
+
+Both sides of the stream use this same `dev:inode` text: the emitter formats it, and a reader that
+compares events to a cgroup (the freeze-state reader below) compares the identical string.
+
+**`send_mark` opens its own short connection for each call.** So a `begin`/`end` pair sent as two
+`send_mark` calls is two connections: the `begin` connection closes first, the probe records its open span
+with `outcome: "abandoned"` and `inferred: true` (WIRE §4.12, "Spans belong to the connection"), and the
+second `end` closes nothing. That is the honest shape for a one-shot emitter — `python3 -m
+hostobs_client.mark begin NAME` is the same thing — but a consumer that needs **one** closed span must keep
+one connection open across both lines (`connection.request("annotate", args)` twice on the same
+connection) or accept the inferred close. `thrashguard.freeze`/`.thaw` are `point`s with `ctx.run`, `key` =
+the unit, `attrs` `cgroup`, `cgroup_id`, `boot_id` and `seq`, `seconds` on the thaw only and `code` as the
+thaw reason (WIRE, "Registered names").
+
+### Reading the events ring for freeze and thaw
+
+`events` args are all required: `from_real_ns` and `to_real_ns` (i64), `names` (0..16 names, here the two
+freeze names), `limit` (1..1000) and `cursor` (`null` or ≤ 256 B — the previous page's `next`). The result
+carries `events`, `next`, `displaced`, `oldest_real_ns` and `started_real_ns`. `ctx` is **not** an `events`
+argument: filter `ctx` and `attrs` client-side (attrs are not filterable in M3).
+
+The completeness rule (WIRE §4.10): a page set covers the window completely only when
+`from_real_ns >= started_real_ns` and (`displaced == 0` or, on the first page,
+`from_real_ns > oldest_real_ns`). Anything else is a gap: restart the read and accept the reported gap.
+Iterate `next` until it is `null`; an item repeated across continuation pages is page overlap, not a
+duplicate event; a displaced continuation is `cursor-invalid` and restarts the read.
+
+```python
+FREEZE_NAMES = ["thrashguard.freeze", "thrashguard.thaw"]
+
+def read_events(connection, t0, t1):
+    """Every freeze/thaw item in [t0, t1), or None when the window is incomplete."""
+    window = {"from_real_ns": t0, "to_real_ns": t1, "names": FREEZE_NAMES,
+              "limit": 1000, "cursor": None}
+    seen = []
+    first = True
+    while True:
+        try:
+            reply = connection.request("events", window)
+        except Exception:
+            return None                       # a failed read is unknown, never an empty window
+        # WIRE §4.10: complete iff `from >= started` and (`displaced == 0` or, on the first
+        # page, `from > oldest`). Anything else is a gap: restart the read and accept it.
+        if t0 < reply["started_real_ns"]:
+            return None
+        if reply["displaced"] != 0:
+            oldest = reply["oldest_real_ns"]
+            if first and oldest is not None and t0 > oldest:
+                pass                          # the first page's displacement is covered
+            else:
+                return None                   # a displaced continuation: restart the read
+        seen.extend(reply["events"])
+        if reply["next"] is None:
+            return seen
+        window["cursor"] = reply["next"]
+        first = False
+```
+
+### A freeze-state reader (fleetd, run-gate, assay)
+
+The question is "was this guard unit frozen at any point in the window, and is it frozen now"; this is the
+shape the freeze-state readers are meant to take, and fleetd, run-gate and assay do not implement it yet.
+The window must cover **at least** the guard's own `max_park_s` — a shorter window cannot see the freeze that
+parked it. The answer is a three-valued state, and an incomplete or failed read is `unknown`, never 0: no
+freeze seen is not the same as no freeze taken.
+
+```python
+def freeze_state(connection, cgid, t0, t1, frozen_now):
+    """True = frozen, False = not frozen in the window, "unknown" = could not tell.
+
+    `frozen_now` is the cgroup's `cgevents.frozen` reading for the same window — a registered State
+    metric (`0`/`1`), which a consumer reads with a `current` selection naming that metric and the
+    cgroup's `cgroup_id` pair (see "Select a published cgroup"); pass `None` when it has no such reading.
+    """
+    items = read_events(connection, t0, t1)
+    if items is None:
+        return "unknown"                        # incomplete or failed read: never 0
+    ours = [i for i in items if i["attrs"].get("cgroup_id") == cgid]   # attrs are matched client-side
+    freezes = [i for i in ours if i["name"] == "thrashguard.freeze"]
+    thaws = [i for i in ours if i["name"] == "thrashguard.thaw"]
+    unmatched = [f for f in freezes if f["key"] not in {t["key"] for t in thaws}]
+    if unmatched:
+        # A lost thaw leaves the freeze unmatched. Cross-check the sampler's cgevents.frozen for the
+        # window; without that sample the honest answer is unknown.
+        return "unknown" if frozen_now is None else bool(frozen_now)
+    return False if thaws else bool(freezes)
+```
+
+A freeze with no matching thaw at the end of the window leaves `unmatched` non-empty: the answer is the
+supplied `cgevents.frozen` sample when there is one, and `"unknown"` when it is `None` — a window that
+ends while the unit is still frozen cannot be decided from the annotation stream alone.
+
+`cgroup.freeze` is the cgroup's own setting and `cgevents.frozen` its effective state (DESIGN-GUIDE,
+"Collecting the host"); the sampler records both, so a consumer reads the sample for the same window rather
+than guessing from the annotation stream alone. A probe restart empties the ring: `from_real_ns <
+started_real_ns`, or `displaced != 0` except a first page whose `from_real_ns > oldest_real_ns`, is exactly
+when the reader must say `unknown, never 0`.
+
+### Provenance: `issuer` is the fact, everything else is a label
+
+The subject of an event — the `ctx` (`run`, `lane`, `candidate`, `txn`, `session`) and the `attrs`
+(`cgroup`, `cgroup_id`) — is written by the client and never verified by the probe. A reader therefore
+accepts a `thrashguard.*` event only when its `issuer` is the expected uid: `uid:0` for the root emitter, or
+the uid the consumer configured for thrashguard. `issuer` comes from `SO_PEERCRED` on the server side and
+is the one field a non-root peer cannot forge. The advisory `peer` label (`pid`, `comm`, `cgroup`, read
+from `/proc` after the connect) may describe another process and carries no authority, dedupe or quota
+weight; no name is authorized by issuer yet (`HOB-106`).
+
+**Root emitters share one bucket.** The annotate rate limit is one token bucket per uid, probe-wide across
+all of that uid's connections (`annotate_rate_per_s` 50, `annotate_burst` 64). Every root emitter — root
+cmru, root run-gate, a root campaign — draws from the same bucket, so a busy root campaign can drain it and
+make another root annotate call `rate-limited` with `retry_after_ms`. A non-root consumer has its own
+bucket; a root consumer must either retry or keep its own emission rate well under the limit.
+
 ## Working with the model in a probe or test
 
 Identity is an incarnation, never a path:
@@ -470,18 +710,24 @@ The hostobs live slice is on `main`. It is **not** a versioned release: no tag, 
 installer. Use it from a checkout (`PYTHONPATH=hostobs/python`; the units in `hostobs/deploy`
 are installed by hand).
 
-**Available:** the observe and operator sockets; the verbs `hello`, `status`, `current`,
-`subscribe` and `unsubscribe`; fixed-width BLOCK frames with a quality byte per value; the
-Rust client (`hostobs/crates/client`) and the stdlib-only Python `hostobs_client`; the
-`cgroup_id` selector and the `limit.cpu.max.*` metrics (wire minor 2). `deploy/` also installs the
-observer socket, which answers only `hello` so far.
+**Available:** the observe and operator sockets; observer `hello` and `annotate`; the observe and
+operator verbs `hello`, `status`, `current`, `subscribe`, `unsubscribe`, `snapshot_at`,
+`series_batch`, `events`, `spans` and `procs` (that is the order of the server's verb table in
+[`crates/serve/src/verbs.rs`](../crates/serve/src/verbs.rs), which is what `hello.verbs` reports);
+fixed-width BLOCK
+frames with a quality byte per value; the Rust client (`hostobs/crates/client`) and the stdlib-only
+Python `hostobs_client`; the `cgroup_id` selector and the `limit.cpu.max.*` metrics (wire minor 2).
+`deploy/` installs the observer socket.
 
-`hostobs-operator` is reserved for reads with command-line details (`procs`, not served yet);
-today it returns the same data as `hostobs-observe`.
+`snapshot_at`, `series_batch` and `procs` are served at observe and operator, but the live probe has
+no production source behind them yet: no history store, `/proc` reader, cgroup-membership or
+provenance reader exists (P5c, `HOB-62`), so on a live probe they answer `budget`
+(`{"pool":"rows"}` for `snapshot_at` and `series_batch`, `{"pool":"procs"}` for `procs`), not data.
+`procs` accepts the field `cmdline` only at operator; observe refuses it as `forbidden`.
+`hostobs-operator` is the level that serves `procs` with `cmdline`; until P5c lands it returns
+the same data as `hostobs-observe`.
 
-**Not available yet:** `events` and `spans` (they answer `unknown-verb` at observe and operator);
-`annotate` (`unknown-verb` on the observer socket, `forbidden` at observe and operator); the
-control level and sessions; the install CLI. Version 0.1.0 follows after M3, once the release
+**Not available yet:** the control level and sessions; the install CLI. Version 0.1.0 follows after M3, once the release
 packages are in.
 
 Limits:
@@ -542,12 +788,65 @@ follow them.
    observer features are built in hostobs.
 2. **A span is one JSON line on the observer socket.** The line is a JSON-mode request
    (WIRE §8.1, §8.2) with verb `annotate` and the args of WIRE §4.12 (typed span fields in plan v4
-   §C.4). WIRE §4.12 fixes its args and result; WIRE §4.3 specifies probe service for M3, but
-    the current probe does not serve `annotate` yet. A future control client sends the same line
-    to act on the control socket. The intended integration keeps the judges, assay and run-gate
-    dependency-free; they write that line themselves. `hostobs_client` (WIRE §7) and
-    `hostobs-mark` (WIRE §8.5) serve importers such as cmru, iobench and `cgprofile mark`:
-    programs and scripts that would rather call a helper than speak the wire.
+   §C.4). WIRE §4.12 fixes its args and result, and the probe serves `annotate` on the observer
+   socket. The future control client sends
+   the same line to act on the control socket. The intended integration keeps the judges, assay and
+   run-gate dependency-free; they write that line themselves. `hostobs_client` (WIRE §7) and
+   `hostobs-mark` (WIRE §8.5) serve importers such as cmru, iobench and `cgprofile mark`:
+   programs and scripts that would rather call a helper than speak the wire.
+
+   **Rule 2a.**
+
+   assay and run-gate may import `hostobs_client` for read verbs (`current`, `subscribe`, `events`) behind an
+   optional resource source whose default is off. The import is lazy and its absence changes no verdict. Spans
+   are still written as raw lines (rule 2).
+
+   Rule 2 still holds for `annotate` itself: a judge writes its span line itself, and `hostobs_client` is an
+   optional import for a consumer that would rather call a helper — never a new dependency of assay or run-gate.
+
+   The server takes `t_mono_ns` from the current turn's monotonic clock. It derives `real_ns` from
+   the startup wall-clock and monotonic-clock pair, so a wall-clock step after startup does not move
+   event time. Peer `uid` comes from `SO_PEERCRED`; pid, comm and cgroup are advisory labels. Every
+   observer member may emit any grammar-valid event name, so a reader trusts `thrashguard.*` only
+   when `issuer` is the expected uid. All root emitters share one uid rate bucket across connections.
+
+   A span belongs to its connection. It may stay quiet longer than `idle_ms`, and it ends when its
+   connection closes; until then it holds one connection slot. The observer caps remain 128 open
+   connections total and 64 per peer uid. A one-shot `hostobs-mark begin` connection closes when
+   the command exits, so its open span is recorded as `abandoned`. A normal connection close also
+   writes inferred abandoned ends. On `SIGTERM` the probe runs that same close path: it finishes
+   every connection, writes the inferred `abandoned` ends for open spans, seals the store
+   (`Store::seal_all`) so those records are in a sealed segment a consumer reads, and exits 0, so
+   `systemctl stop` and `systemctl restart` are the normal upgrade path, not a crash. The
+   `closing shutting-down` EVT is one best-effort non-blocking write a client must not depend on
+   (WIRE §5.4); a full socket drops or truncates it. A crash or `SIGKILL` does none of this and
+   leaves those spans open.
+
+   Appends run synchronously on the server thread and do not fsync for an ordinary record. Sealing
+   a segment (and any eviction during that append) can fsync and stall the turn. All clients' replies
+   and subscription ticks wait for it. A stall shorter than a tick interval delays the tick; a longer
+   stall lets the sampler publish several ticks while the server is blocked, then the next
+   `begin_turn` reads the newest published tick and delivers only that one. A new epoch or bucket
+   seal that keeps failing (for example, a full disk) makes every append return `internal` until an
+   append succeeds again. Appends are unsynced and can be lost on a host crash.
+
+   A probe restart empties the events ring, spans and idempotency cache. For an idempotent point,
+   readers may dedupe by `(name, boot_id, seq)` using the `attrs` carried by that point; generic
+   event items do not carry that identity. `annotate_rate_per_s` and `annotate_burst` are
+   required `[limits]` keys; installed configurations must add both.
+
+   **Reading the event ring.** `events` is a process-local RAM window. Treat any request with
+   `from_real_ns < started_real_ns` as incomplete; `displaced` resets to zero at restart, so it
+   cannot identify events lost before that process started. A page set is complete only under the
+   WIRE §4.10 completeness rule; restart the read when a gap appears. Order generic items by
+   `(t_mono_ns, ordinal)`. A repeated item across continuation pages is overlap, not a duplicate
+   event; a displaced window means restart the read and accept the reported gap. Size `events_ring_bytes` for the consumer's expected lane
+   length: at the roughly 9.5 KB worst item, a 4 MiB ring holds about 440 events, and one observer
+   member emitting at the 64-event burst plus 50/s rate can fill it in about 8 seconds. `attrs`
+   are not filterable in M3; readers match them client-side.
+   **Reading intervals.** `spans` returns closed and open spans with `duration_ns`; an open span
+   may remain open forever, so a reader must not assume it will close. A displaced span window
+   must be restarted, and the required `ctx` filter may be `{}` to match every span.
 3. **act never writes `io.cost`, `io.weight` or sysctl.** `hostobs-act` serves only the verbs
    of plan v4 §A.2, and iogovmon owns `io.cost.*`, `io.weight` and the sysctls (plan v4 §A.1,
    "Never does" column for `hostobs-act`).

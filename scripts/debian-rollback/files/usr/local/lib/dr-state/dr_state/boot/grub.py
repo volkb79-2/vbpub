@@ -71,7 +71,7 @@ class GrubBoot:
         if marker is None:
             raise Refused(
                 f"bootloader marker {self.paths.esp_marker} is missing; "
-                "run install-grub first"
+                f"check that the ESP {self.paths.esp} is mounted, and run install-grub only if it is"
             )
         if marker != self.name:
             raise BootConfigError(
@@ -110,17 +110,18 @@ class GrubBoot:
         )
 
     def _menu_text(self, targets: Sequence[BootTarget]) -> str:
+        env_path = f"/{self.paths.esp_grubenv.relative_to(self.paths.esp).as_posix()}"
         head = (
             f"{_CFG_MARKER}\n"
             "serial --unit=0 --speed=115200\n"
             "terminal_input serial console\n"
             "terminal_output serial console\n"
             "set timeout=5\n"
-            "load_env\n"
+            f"load_env -f {env_path}\n"
             'if [ "${next_entry}" ]; then\n'
             '  set default="${next_entry}"\n'
             "  set next_entry=\n"
-            "  save_env next_entry\n"
+            f"  save_env -f {env_path} next_entry\n"
             "else\n"
             '  set default="${saved_entry}"\n'
             "fi\n"

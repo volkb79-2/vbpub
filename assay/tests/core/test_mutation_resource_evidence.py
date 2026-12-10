@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -110,6 +111,44 @@ def test_o9_a_legacy_file_without_pids_keeps_the_merged_view(tmp_path: Path) -> 
 def test_o9_a_missing_or_absent_events_file_has_no_rows(tmp_path: Path) -> None:
     assert liveness.baseline_phase_durations(None) == []
     assert liveness.baseline_phase_durations(tmp_path / "absent.ndjson") == []
+
+
+def test_per_test_baseline_uses_the_last_duration_for_each_repeated_phase(
+    tmp_path: Path,
+) -> None:
+    events = _write(
+        tmp_path / "repeated-nodeid.ndjson",
+        [
+            {"event": "session_start", "pid": 100},
+            _phase("same", "setup", 1.0),
+            {**_call("same"), "duration_s": 2.0},
+            _phase("same", "teardown", 3.0),
+            _phase("same", "setup", 4.0),
+            {**_call("same"), "duration_s": 5.0},
+            _phase("same", "teardown", 6.0),
+        ],
+    )
+    # Each phase uses the second occurrence; the two test runs are not added
+    # together into a single, inflated per-test CPU baseline.
+    assert liveness.baseline_per_test_seconds(events) == {"same": 15.0}
+
+
+def test_per_test_baseline_skips_unusable_nodes_and_other_phase_kinds(
+    tmp_path: Path,
+) -> None:
+    events = _write(
+        tmp_path / "unusable-baseline-records.ndjson",
+        [
+            _phase("ignored", "other", 9.0),
+            _phase(["unhashable"], "setup", 8.0),
+            _call(["unhashable"]),
+            _phase("kept", "setup", 1.0),
+            _call("kept"),
+            _phase("kept", "teardown", 3.0),
+        ],
+    )
+
+    assert liveness.baseline_per_test_seconds(events) == {"kept": 5.0}
 
 
 # --------------------------------------------------------------------------
@@ -245,7 +284,7 @@ def test_the_sidecar_is_written_with_the_spawn_time_only(tmp_path: Path) -> None
 # --------------------------------------------------------------------------
 
 
-def _failed(nodeid: Any, pid: int = 9, outcome: str = "failed") -> dict[str, Any]:
+def _failed(nodeid: Any, pid: int | None = 9, outcome: str = "failed") -> dict[str, Any]:
     return {"event": "test", "when": "call", "nodeid": nodeid, "outcome": outcome,
             "duration_s": 1.0, "t": 1.0, "pid": pid}
 
@@ -277,6 +316,333 @@ def test_first_failing_test_is_none_when_unknown(tmp_path: Path) -> None:
         [{"event": "session_start", "t": 0.0, "pid": 9}, _failed(["a"]), _failed("")],
     )
     assert liveness.first_failing_test(nameless) is None
+    # B578: a collection error writes no hook record at all.
+    collected = _write(
+        tmp_path / "c.ndjson",
+        [{"event": "session_start", "t": 0.0, "pid": 9},
+         {"event": "session_finish", "exitstatus": 2, "t": 2.0, "pid": 9}],
+    )
+    assert liveness.first_failing_test(collected) is None
+
+
+def _failed_phase(nodeid: Any, when: str, pid: int = 9, outcome: str = "failed") -> dict[str, Any]:
+    return {"event": "phase", "when": when, "nodeid": nodeid, "outcome": outcome,
+            "duration_s": 1.0, "t": 1.0, "pid": pid}
+
+
+def test_first_failing_test_names_a_setup_failure(tmp_path: Path) -> None:
+    """B578: with `-x` the run stops on the first failed report of ANY phase.
+
+    A fixture that raises in setup writes a `phase` record and (for the
+    first item) no `test` record at all; reading only `test` records left the
+    kill unnamed.
+    """
+    events = _write(
+        tmp_path / "setup.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/a.py::test_breaks_in_fixture", "setup"),
+            _failed_phase("tests/a.py::test_never_runs", "setup", outcome="skipped"),
+        ],
+    )
+    assert liveness.first_failing_test(events) == "tests/a.py::test_breaks_in_fixture"
+
+
+def test_first_failing_test_names_a_teardown_failure_after_a_passed_call(
+    tmp_path: Path,
+) -> None:
+    events = _write(
+        tmp_path / "teardown.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/a.py::test_passes_then_breaks", "setup", outcome="passed"),
+            _failed("tests/a.py::test_passes_then_breaks", outcome="passed"),
+            _failed_phase("tests/a.py::test_passes_then_breaks", "teardown"),
+        ],
+    )
+    assert liveness.first_failing_test(events) == "tests/a.py::test_passes_then_breaks"
+
+
+def test_first_failing_test_is_the_first_failed_record_in_stream_order(
+    tmp_path: Path,
+) -> None:
+    call_first = _write(
+        tmp_path / "call-first.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed("tests/a.py::test_call_fails"),
+            _failed_phase("tests/b.py::test_setup_fails", "setup"),
+        ],
+    )
+    phase_first = _write(
+        tmp_path / "phase-first.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/b.py::test_setup_fails", "setup"),
+            _failed("tests/a.py::test_call_fails"),
+        ],
+    )
+    assert liveness.first_failing_test(call_first) == "tests/a.py::test_call_fails"
+    assert liveness.first_failing_test(phase_first) == "tests/b.py::test_setup_fails"
+
+
+def test_first_failing_test_does_not_name_passed_or_skipped_phase_records(
+    tmp_path: Path,
+) -> None:
+    events = _write(
+        tmp_path / "not-failed.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/a.py::test_one", "setup", outcome="passed"),
+            _failed_phase("tests/a.py::test_one", "teardown", outcome="skipped"),
+            _failed_phase("tests/a.py::test_two", "setup", outcome="passed"),
+            _failed("tests/a.py::test_two", outcome="passed"),
+        ],
+    )
+    assert liveness.first_failing_test(events) is None
+
+
+def test_first_failing_test_ignores_a_foreign_pid_phase_with_no_test_record(
+    tmp_path: Path,
+) -> None:
+    """B578 nested-process guard: with no `test` record `_owner_stream`
+    cannot apply its `test`-record pid rule and returns the merged stream, so
+    a foreign producer's failed `phase` record must be filtered here."""
+    events = _write(
+        tmp_path / "foreign.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/foreign.py::test_setup", "setup", pid=8),
+            _failed_phase("tests/mine.py::test_setup", "setup"),
+        ],
+    )
+    assert liveness.first_failing_test(events) == "tests/mine.py::test_setup"
+    unstamped = _write(
+        tmp_path / "unstamped.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/a.py::test_setup", "setup", pid=None),
+            _failed_phase("tests/a.py::test_setup", "setup", pid=8),
+        ],
+    )
+    assert liveness.first_failing_test(unstamped) == "tests/a.py::test_setup"
+    foreign_only = _write(
+        tmp_path / "foreign-only.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/foreign.py::test_setup", "setup", pid=8),
+        ],
+    )
+    assert liveness.first_failing_test(foreign_only) is None
+
+
+def test_first_failing_test_names_the_relayed_twin_of_a_worker_setup_failure(
+    tmp_path: Path,
+) -> None:
+    """B622: the xdist shape with NO `test` record at all.
+
+    The owner (pid 9) wrote `session_start`; a worker (pid 8) wrote the failed
+    `setup` phase record and the controller RELAYED it as its own report
+    stamped with the owner pid. Because no `test` record exists,
+    `_owner_stream` cannot establish the owner from `test` records and returns
+    the merged stream, so the pid rule inside `first_failing_test` decides: the
+    worker's record is ignored and the controller's relayed twin is named.
+
+    The two records carry different node ids here (a relayed nested-process
+    report can name a different node from the worker's own record), so the
+    assertion can tell the relayed record from the worker record; in a real
+    xdist run the ids coincide and the pid decides alone.
+    """
+    events = _write(
+        tmp_path / "relayed.ndjson",
+        [
+            {"event": "session_start", "t": 0.0, "pid": 9},
+            _failed_phase("tests/worker.py::test_setup", "setup", pid=8),
+            _failed_phase("tests/relayed.py::test_setup", "setup", pid=9),
+        ],
+    )
+    assert liveness.first_failing_test(events) == "tests/relayed.py::test_setup"
+    # Not merely "a name came back": the worker's own record is what the
+    # merged (unstamped) view would have named first.
+    assert liveness.first_failing_test(
+        _write(
+            tmp_path / "worker-first.ndjson",
+            [
+                {"event": "session_start", "t": 0.0, "pid": 9},
+                _failed_phase("tests/worker.py::test_setup", "setup", pid=None),
+                _failed_phase("tests/relayed.py::test_setup", "setup", pid=9),
+            ],
+        )
+    ) == "tests/worker.py::test_setup"
+
+
+def _timeout_message(argv: list[str], cwd: Path, expired: Any) -> str:
+    """(B630) Name what ran and print the child's output as text."""
+
+    def readable(output: bytes | str | None) -> str:
+        if output is None:
+            return "<none>"
+        if isinstance(output, bytes):
+            return output.decode("utf-8", errors="replace")
+        return output
+
+    return (
+        f"the real pytest child for B578 did not finish within {expired.timeout}s; "
+        f"argv={argv!r} cwd={cwd}\n"
+        f"stdout:\n{readable(expired.stdout)}\nstderr:\n{readable(expired.stderr)}"
+    )
+
+
+def test_the_real_child_timeout_message_names_argv_and_readable_output(
+    tmp_path: Path,
+) -> None:
+    import subprocess as _subprocess
+
+    expired = _subprocess.TimeoutExpired(["py"], 120, output=b"partial \xc3\xa9")
+    message = _timeout_message(["py", "-m", "pytest"], tmp_path, expired)
+    assert "argv=['py', '-m', 'pytest']" in message
+    assert f"cwd={tmp_path}" in message
+    assert "stdout:\npartial é\n" in message
+    assert message.endswith("stderr:\n<none>")
+
+
+def _real_child_env(
+    base: Mapping[str, str], liveness_dir: Path, events_path: Path
+) -> dict[str, str]:
+    """(B630, B644) Build the real pytest child's environment from ``base``."""
+    child_env = {
+        name: value for name, value in base.items() if not name.startswith("PYTEST_")
+    }
+    # (B630) Only the plugins named with `-p` are loaded.
+    child_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    child_env[liveness.ASSAY_LIVENESS_EVENTS_ENV] = str(events_path)
+    child_env.pop(liveness.ASSAY_LIVENESS_EXIT_ENV, None)
+    # (B644) The child needs only the plugin directory; no path is inherited.
+    child_env["PYTHONPATH"] = str(liveness_dir)
+    return child_env
+
+
+def test_the_real_child_environment_drops_pytest_names_and_the_inherited_path(
+    tmp_path: Path,
+) -> None:
+    base = {
+        "PATH": "/usr/bin",
+        "PYTEST_ADDOPTS": "-x",
+        "PYTEST_SOME_LATER_NAME": "1",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "",
+        "PYTHONPATH": "/inherited",
+        liveness.ASSAY_LIVENESS_EVENTS_ENV: "/inherited/events",
+        liveness.ASSAY_LIVENESS_EXIT_ENV: "/inherited/exit",
+    }
+    liveness_dir = tmp_path / "liveness"
+    events_path = tmp_path / "events.ndjson"
+
+    assert _real_child_env(base, liveness_dir, events_path) == {
+        "PATH": "/usr/bin",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        liveness.ASSAY_LIVENESS_EVENTS_ENV: str(events_path),
+        "PYTHONPATH": str(liveness_dir),
+    }
+
+
+def _run_real_child(argv: list[str], cwd: Path, env: dict[str, str]) -> Any:
+    """(B630, B644) Run the child with a bound; a timeout fails readably."""
+    import subprocess as _subprocess
+
+    try:
+        return _subprocess.run(
+            argv,
+            cwd=cwd,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except _subprocess.TimeoutExpired as expired:
+        raise AssertionError(_timeout_message(argv, cwd, expired)) from expired
+
+
+def test_the_real_child_runs_in_the_given_directory_with_the_given_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess as _subprocess
+
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+    finished = object()
+
+    def record(argv: list[str], **kwargs: Any) -> Any:
+        calls.append((argv, kwargs))
+        return finished
+
+    monkeypatch.setattr(_subprocess, "run", record)
+    env = {"ONLY": "this"}
+
+    assert _run_real_child(["py", "-m", "pytest"], tmp_path, env) is finished
+
+    [(argv, kwargs)] = calls
+    assert argv == ["py", "-m", "pytest"]
+    assert kwargs["cwd"] == tmp_path
+    assert kwargs["env"] == {"ONLY": "this"}
+
+
+def test_a_real_child_timeout_fails_with_the_readable_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess as _subprocess
+
+    def never_finishes(argv: list[str], **kwargs: Any) -> Any:
+        raise _subprocess.TimeoutExpired(argv, kwargs["timeout"], output=b"partial")
+
+    monkeypatch.setattr(_subprocess, "run", never_finishes)
+
+    with pytest.raises(AssertionError) as caught:
+        _run_real_child(["py", "-m", "pytest"], tmp_path, {})
+
+    message = str(caught.value)
+    assert "did not finish within 120s" in message
+    assert "argv=['py', '-m', 'pytest']" in message
+    assert f"cwd={tmp_path}" in message
+    assert "stdout:\npartial\n" in message
+
+
+def test_first_failing_test_names_a_setup_failure_of_a_real_pytest_run(
+    tmp_path: Path,
+) -> None:
+    """B578 real behaviour: a real pytest process under the real materialized
+    plugin, whose ONLY failure is a fixture raising in setup, exits 1 and its
+    events file names that test."""
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "test_sample.py").write_text(
+        "import pytest\n\n"
+        "@pytest.fixture\ndef broken():\n"
+        "    raise RuntimeError('fixture setup failure')\n\n"
+        "def test_needs_broken_fixture(broken):\n"
+        "    assert True\n\n"
+        "def test_would_pass():\n"
+        "    assert True\n",
+        encoding="utf-8",
+    )
+    # B621: pin config discovery to THIS temporary project, so an ambient
+    # pytest configuration (a parent `pytest.ini`/`tox.ini`/`pyproject.toml`
+    # section with `addopts` or a `testpaths`) cannot change what the child
+    # collects or how it reports.
+    (project / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    liveness_dir = tmp_path / "liveness"
+    plugin_path = liveness.materialize_liveness_plugin(liveness_dir)
+    assert plugin_path.is_file()
+    events_path = tmp_path / "events.ndjson"
+    child_env = _real_child_env(os.environ, liveness_dir, events_path)
+    argv = [
+        sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:pytest_cov",
+        "-p", liveness.LIVENESS_PLUGIN_MODULE_NAME,
+        "-c", str(project / "pytest.ini"), "--rootdir", str(project),
+        str(project / "test_sample.py"),
+    ]
+    result = _run_real_child(argv, project, child_env)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert liveness.first_failing_test(events_path) == "test_sample.py::test_needs_broken_fixture"
 
 
 # --------------------------------------------------------------------------

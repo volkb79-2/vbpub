@@ -497,6 +497,8 @@ def _run_queue_case(
     baseline_equivalence: bytes | None = None,
     resource_counter_reader=None,
     deadline=None,
+    liveness_watch_armed: bool = False,
+    liveness_per_test_baseline_s=None,
     state_root_guard=None,
     state_root_fd=None,
     return_repo: bool = False,
@@ -568,6 +570,12 @@ def _run_queue_case(
             shard_index=shard_index,
             shard_count=shard_count,
             progress_stream=progress_stream,
+            liveness_watch_armed=liveness_watch_armed,
+            liveness_per_test_baseline_s=(
+                {}
+                if liveness_per_test_baseline_s is None
+                else liveness_per_test_baseline_s
+            ),
             budget_per_candidate_seconds=budget_per_candidate_seconds,
             equivalence_artifact=equivalence_artifact,
             baseline_equivalence=baseline_equivalence,
@@ -1007,6 +1015,35 @@ def test_deadline_expiring_during_snapshot_cleanup_leaves_candidate_unclassified
     assert not result.killed
     assert not result.survived
     assert list(state_root.glob("*.json")) == []
+
+
+def test_deadline_cut_before_first_record_commit_leaves_no_component_sidecar(
+    tmp_path, monkeypatch
+):
+    now = [0.0]
+    deadline = make_deadline(budget_seconds=10.0, monotonic=lambda: now[0])
+    state_root = tmp_path / "deadline-before-first-record-state"
+
+    def expire_during_candidate(argv, *, env, cwd, timeout):
+        now[0] = 11.0
+        return _always_pass(argv, env=env, cwd=cwd, timeout=timeout)
+
+    result = _run_queue_case(
+        tmp_path,
+        monkeypatch,
+        name="deadline-before-first-record",
+        targets=_TARGET_A,
+        text=_TEXT3,
+        jobs=1,
+        process_runner=expire_during_candidate,
+        state_root=state_root,
+        deadline=deadline,
+    )
+
+    assert result.budget_exceeded
+    assert not tuple(
+        (state_root / ".diagnostics" / "judge-components").glob("*.json")
+    )
 
 
 def test_deadline_is_rechecked_on_the_main_thread_before_candidate_state_commit(
@@ -2206,6 +2243,284 @@ def test_judged_buckets_never_retried(tmp_path, monkeypatch):
     assert result.crashed == ()
 
 
+# --- B583/B595: the tail-retry ADMISSION rule and what a cut-off retry is ---
+#
+# The shipped rule (pinned here, NOT changed): when
+# `budget_per_candidate_seconds` is None, or when the liveness watch is
+# ARMED, a tail retry is admitted on ANY positive lane remainder
+# (`src/assay/mutation.py:5345-5357`); when a budget is set and the watch is
+# NOT armed, it needs `remaining >= budget` (unchanged, and already pinned by
+# `test_serial_retry_requires_a_full_candidate_budget_to_fit` and by
+# `test_retry_respects_campaign_deadline`'s second half).
+#
+# A test here is driven through a fake ``monotonic`` clock, never a sleep. The
+# two admission-boundary tests below reach the ONE retry-admission read through
+# :class:`_RetryAdmissionDeadline`, because handing an attempt's own real Git
+# work a millisecond-numeric budget would make the test depend on host load.
+# (B583 fix1) The ARMED watch is driven the same way: ``_run_queue_case`` takes
+# ``liveness_watch_armed`` and the sweep-level test at the end of this file pins
+# BOTH halves of armed behaviour -- the ADMISSION (a retry whose per-candidate
+# budget is larger than what is left of the lane still runs, because while the
+# watch is armed the lane deadline is the only gate) and the CUT-OFF (an armed
+# attempt whose command spends the rest of the lane raises
+# ``BUDGET_EXCEEDED``/``LANE_TIMEOUT`` at the next deadline check and writes NO
+# record, so it can never be counted killed or survived).)
+
+
+class _RetryAdmissionDeadline:
+    """A lane deadline that answers a CHOSEN remainder at the tail-retry
+    admission read in ``_execute_mutation_jobs`` -- the one place a retry guard
+    can decline a retry -- and delegates every other read to the real deadline.
+
+    The admission read is found structurally (the caller frame is
+    ``_execute_mutation_jobs`` and the first attempt has already finished),
+    never by a wall-clock threshold.
+
+    ``mode="tiny"`` answers ``TINY`` there: ANY positive remainder must admit
+    the retry. ``mode="zero"`` advances the injected clock to the lane's own
+    ``expires_at``, so the real deadline refuses (``remaining() <= 0``) exactly
+    as it does at a genuinely exhausted remainder.
+    """
+
+    TINY = 0.001
+
+    def __init__(self, inner, clock_now, mode):
+        assert mode in {"tiny", "zero"}
+        self._inner = inner
+        self._clock_now = clock_now
+        self._mode = mode
+        self._attempt_done = False
+        self.admissions = 0
+        #: Every remainder this instance answered ITSELF (only the intercepted
+        #: read is its own answer; every other read delegates to the real
+        #: deadline), so a test can pin exactly what an admission decision saw.
+        self.answered: list[float] = []
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def mark_first_attempt_done(self) -> None:
+        self._attempt_done = True
+
+    def remaining(self) -> float:
+        import sys
+
+        if (
+            self._attempt_done
+            and sys._getframe(1).f_code.co_name == "_execute_mutation_jobs"
+        ):
+            self.admissions += 1
+            if self._mode == "tiny":
+                self.answered.append(self.TINY)
+                return self.TINY
+            self._clock_now[0] = self._inner.expires_at
+        return self._inner.remaining()
+
+
+@pytest.mark.parametrize(
+    ("budget", "retry_runs"),
+    [
+        pytest.param(None, True, id="no-budget"),
+        pytest.param(5.0, False, id="budget-above-the-tiny-remainder"),
+    ],
+)
+def test_no_budget_tail_retry_runs_on_a_tiny_positive_remainder(
+    tmp_path, monkeypatch, budget, retry_runs
+):
+    """B583/B595 T1: a fractional second of lane time left -- what the tail
+    retry admission decides there.
+
+    ``budget=None``: the retry is admitted and runs; the lane deadline is the
+    only gate. Fails if a guard is introduced that declines the retry below
+    some threshold (a reserve, a minimum, or any new constant).
+
+    ``budget=5.0`` (watch NOT armed) is the CONTROL: the same tiny answer now
+    DECLINES the retry, because an unarmed attempt needs `remaining >= budget`.
+    It shows the intercepted reads include the admission read -- had the
+    admission seen the real remainder (~10 s, comfortably above 5.0 s), the
+    retry would have run.
+    """
+    now = [0.0]
+    deadline = _RetryAdmissionDeadline(
+        make_deadline(budget_seconds=10.0, monotonic=lambda: now[0]),
+        now,
+        "tiny",
+    )
+    calls = 0
+
+    def crash_then_pass(argv, cwd):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # From here on, the retry admission read reports 1 ms.
+            deadline.mark_first_attempt_done()
+            return _signaled_process(argv, signal.SIGKILL)
+        return completed_process(list(argv), 0, "", "")
+
+    result = _run_queue_case(
+        tmp_path,
+        monkeypatch,
+        name=f"tiny-remainder-{budget}",
+        targets=_TARGET_A,
+        text=_TEXT3,
+        jobs=1,
+        process_runner=_decide5(tmp_path, {"a": crash_then_pass}),
+        deadline=deadline,
+        budget_per_candidate_seconds=budget,
+    )
+
+    assert deadline.admissions >= 1
+    if retry_runs:
+        assert calls == 2
+        assert len(result.survived) == 1
+        assert result.crashed == ()
+    else:
+        # Declined on the tiny remainder: the first attempt's crash stands.
+        assert calls == 1
+        assert result.survived == ()
+        assert len(result.crashed) == 1
+
+
+def test_no_budget_tail_retry_cut_off_raises_and_saves_no_record(
+    tmp_path, monkeypatch
+):
+    """B583/B595 T2: no per-candidate budget; the retry attempt is itself
+    cut off by the lane remainder and comes back the way the real runner
+    returns a timeout (`execute_plan` turns `TimeoutExpired` into
+    BUDGET_EXCEEDED/LANE_TIMEOUT).
+
+    The attempt is reported as the lane deadline, not folded into a bucket, no
+    `candidate_retry` event is emitted for it, and the retry's own record is
+    never saved -- the FIRST attempt's `crashed` record stays the one on disk.
+    Fails if such a attempt is ever classified as killed or survived, or if a
+    `candidate_retry` event is emitted for it.
+    """
+    now = [0.0]
+    deadline = make_deadline(budget_seconds=10.0, monotonic=lambda: now[0])
+    state_root = tmp_path / "no-budget-cut-off-state"
+    events: list[dict] = []
+    calls = 0
+
+    def crash_then_time_out(argv, cwd):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            now[0] = 5.0
+            return _signaled_process(argv, signal.SIGKILL)
+        raise timeout_expired(list(argv), timeout=5.0, output=b"")
+
+    with pytest.raises(AssayError) as caught:
+        _run_queue_case(
+            tmp_path,
+            monkeypatch,
+            name="no-budget-cut-off",
+            targets=_TARGET_A,
+            text=_TEXT3,
+            jobs=1,
+            process_runner=_decide5(tmp_path, {"a": crash_then_time_out}),
+            state_root=state_root,
+            progress_events=events,
+            deadline=deadline,
+        )
+
+    assert caught.value.outcome is Outcome.BUDGET_EXCEEDED
+    assert caught.value.reason_code is ReasonCode.LANE_TIMEOUT
+    assert calls == 2
+    assert not any(
+        event.get("event") == "candidate_retry" for event in events
+    )
+    job = collect_mutation_sites(
+        _TARGET_A,
+        adapter=PythonAdapter(),
+        operators=("python:bool-const-flip",),
+        limit=50,
+    )[0]
+    record = json.loads(
+        (state_root / f"{candidate_id(job)}.json").read_text(encoding="utf-8")
+    )
+    assert record["outcome_bucket"] == "crashed"
+
+    assert "a record saved by an earlier attempt is kept" in str(caught.value)
+
+    def unexpected_candidate_run(argv, *, env, cwd, timeout):
+        raise AssertionError("resume must reuse the first attempt's crashed record")
+
+    resumed = _run_queue_case(
+        tmp_path,
+        monkeypatch,
+        name="no-budget-cut-off-resume",
+        targets=_TARGET_A,
+        text=_TEXT3,
+        jobs=1,
+        process_runner=unexpected_candidate_run,
+        repo=_seed_repo(tmp_path, "no-budget-cut-off-resume-repo", _TEXT3),
+        state_root=state_root,
+        resume=True,
+    )
+
+    assert len(resumed.crashed) == 1
+    assert calls == 2
+
+
+def test_no_budget_tail_retry_never_started_at_exact_zero_remainder(
+    tmp_path, monkeypatch
+):
+    """B583/B595 T4: the lane remainder is exactly zero at the retry
+    admission point -- `LaneDeadline.remaining()` refuses (`<= 0`), so the sweep
+    ends as a lane timeout and the retry never runs.
+
+    `test_retry_respects_campaign_deadline` pins the same raise at the same
+    site for a NEGATIVE remainder (budget None, watched by
+    `ExpireAfterRetryEvent`); this one pins the equality boundary, so a change
+    from `<= 0` to `< 0` fails here and not there.
+    """
+    now = [0.0]
+    deadline = _RetryAdmissionDeadline(
+        make_deadline(budget_seconds=10.0, monotonic=lambda: now[0]),
+        now,
+        "zero",
+    )
+    state_root = tmp_path / "no-budget-zero-remainder-state"
+    calls = 0
+
+    def crash_then_pass(argv, cwd):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # From here on, the retry admission read is at the lane's end.
+            deadline.mark_first_attempt_done()
+            return _signaled_process(argv, signal.SIGKILL)
+        return completed_process(list(argv), 0, "", "")
+
+    with pytest.raises(AssayError) as caught:
+        _run_queue_case(
+            tmp_path,
+            monkeypatch,
+            name="no-budget-zero-remainder",
+            targets=_TARGET_A,
+            text=_TEXT3,
+            jobs=1,
+            process_runner=_decide5(tmp_path, {"a": crash_then_pass}),
+            state_root=state_root,
+            deadline=deadline,
+        )
+
+    assert caught.value.outcome is Outcome.BUDGET_EXCEEDED
+    assert caught.value.reason_code is ReasonCode.LANE_TIMEOUT
+    assert deadline.admissions >= 1
+    assert calls == 1
+    job = collect_mutation_sites(
+        _TARGET_A,
+        adapter=PythonAdapter(),
+        operators=("python:bool-const-flip",),
+        limit=50,
+    )[0]
+    record = json.loads(
+        (state_root / f"{candidate_id(job)}.json").read_text(encoding="utf-8")
+    )
+    assert record["outcome_bucket"] == "crashed"
+
+
 def test_retry_respects_campaign_deadline(tmp_path, monkeypatch):
     now = [0.0]
     deadline = make_deadline(budget_seconds=10.0, monotonic=lambda: now[0])
@@ -2428,3 +2743,145 @@ def test_progress_emits_candidate_retry(tmp_path, monkeypatch):
     assert retry_event["candidate_id"] == candidate_id(job)
     assert retry_event["first_bucket"] == "crashed"
     assert retry_event["final_bucket"] == "survived"
+
+
+def test_armed_first_attempt_cut_off_saves_no_record_and_resume_runs_it_again(
+    tmp_path, monkeypatch
+):
+    """B638 (decided 2026-11-29): an armed first attempt cut off by the lane
+    remainder, with a per-candidate budget smaller than that remainder, is listed
+    as ``budget_exceeded`` in the result but saves no record, so resume runs the
+    candidate again.
+    """
+    now = [0.0]
+    deadline = make_deadline(budget_seconds=10.0, monotonic=lambda: now[0])
+    state_root = tmp_path / "armed-first-cut-off-state"
+    runs_before_resume: list[str] = []
+
+    def spend_the_lane(argv, cwd):
+        runs_before_resume.append(Path(cwd).name)
+        now[0] = deadline.expires_at
+        raise timeout_expired(list(argv), timeout=1.0, output=b"")
+
+    cut_off = _run_queue_case(
+        tmp_path,
+        monkeypatch,
+        name="armed-first-cut-off",
+        targets=_TARGET_A,
+        text=_TEXT3,
+        jobs=1,
+        process_runner=_decide5(tmp_path, {"a": spend_the_lane}),
+        state_root=state_root,
+        deadline=deadline,
+        budget_per_candidate_seconds=1.0,
+        liveness_watch_armed=True,
+    )
+
+    assert len(runs_before_resume) == 1
+    assert len(cut_off.budget_exceeded) == 1
+    assert list(state_root.rglob("*.json")) == []
+
+    runs_on_resume: list[str] = []
+
+    def pass_candidate(argv, cwd):
+        runs_on_resume.append(Path(cwd).name)
+        return completed_process(list(argv), 0, "", "")
+
+    resumed = _run_queue_case(
+        tmp_path,
+        monkeypatch,
+        name="armed-first-cut-off-resume",
+        targets=_TARGET_A,
+        text=_TEXT3,
+        jobs=1,
+        process_runner=_decide5(tmp_path, {"a": pass_candidate}),
+        repo=_seed_repo(tmp_path, "armed-first-cut-off-resume-repo", _TEXT3),
+        state_root=state_root,
+        resume=True,
+    )
+
+    assert len(runs_on_resume) == 1
+    assert len(resumed.survived) == 1
+
+
+@pytest.mark.parametrize(
+    ("budget", "message"),
+    [
+        pytest.param(1.0, "lane-wide deadline expired", id="budget-below-remainder"),
+        pytest.param(100.0, "attempt is unclassified", id="budget-above-remainder"),
+    ],
+)
+def test_armed_watch_lane_cut_off_raises_and_saves_no_record(
+    tmp_path, monkeypatch, budget, message
+):
+    """B583 fix1 (T5): with the liveness watch ARMED, an attempt's command
+    deadline is the WHOLE lane remainder even when the per-candidate budget is
+    SMALLER than that remainder -- ``src/assay/mutation.py`` ~4196-4213 leaves
+    ``lane_bound`` False AND does not shorten ``command_deadline``. So the retry
+    command can spend the rest of the lane and then time out; the NEXT deadline
+    check raises ``BUDGET_EXCEEDED``/``LANE_TIMEOUT`` and NO record is written
+    for that attempt. It is never a kill and never a survivor: the first
+    attempt's ``crashed`` record is what stays on disk.
+
+    ``budget=1.0`` (5 s of lane left when the retry starts) pins the armed
+    CUT-OFF: the cut-off attempt is never classified, so the classifier's
+    ``budget_exceeded`` is never reached -- the deadline check raises first.
+    ``budget=100.0`` (larger than the remainder) pins the armed ADMISSION: the
+    retry still RUNS, because while the watch is armed the (advisory) budget is
+    not a gate, and the lane-bound raise names the attempt unclassified.
+
+    Fails if a cut-off attempt is counted killed or survived, if ANY record is
+    written for it, or if a ``candidate_retry`` event is emitted for it.
+    """
+    now = [0.0]
+    deadline = make_deadline(budget_seconds=10.0, monotonic=lambda: now[0])
+    state_root = tmp_path / f"armed-cut-off-state-{budget}"
+    events: list[dict] = []
+    calls = 0
+
+    def crash_then_spend_the_lane(argv, cwd):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # 5 of the lane's 10 seconds are left when the retry is admitted.
+            now[0] = 5.0
+            return _signaled_process(argv, signal.SIGKILL)
+        # The retry command spends the rest of the lane and then times out,
+        # exactly as `execute_plan` reports a real command timeout.
+        now[0] = deadline.expires_at
+        raise timeout_expired(list(argv), timeout=float(budget), output=b"")
+
+    with pytest.raises(AssayError) as caught:
+        _run_queue_case(
+            tmp_path,
+            monkeypatch,
+            name=f"armed-cut-off-{budget}",
+            targets=_TARGET_A,
+            text=_TEXT3,
+            jobs=1,
+            process_runner=_decide5(tmp_path, {"a": crash_then_spend_the_lane}),
+            state_root=state_root,
+            progress_events=events,
+            deadline=deadline,
+            budget_per_candidate_seconds=budget,
+            liveness_watch_armed=True,
+        )
+
+    assert caught.value.outcome is Outcome.BUDGET_EXCEEDED
+    assert caught.value.reason_code is ReasonCode.LANE_TIMEOUT
+    assert message in str(caught.value)
+    # Both budgets ran the retry: armed admission never declines it on the
+    # advisory budget, and the lane remainder alone decides.
+    assert calls == 2
+    assert not any(event.get("event") == "candidate_retry" for event in events)
+    job = collect_mutation_sites(
+        _TARGET_A,
+        adapter=PythonAdapter(),
+        operators=("python:bool-const-flip",),
+        limit=50,
+    )[0]
+    record = json.loads(
+        (state_root / f"{candidate_id(job)}.json").read_text(encoding="utf-8")
+    )
+    # The cut-off attempt left no record of its own: only the first attempt's.
+    assert record["outcome_bucket"] == "crashed"

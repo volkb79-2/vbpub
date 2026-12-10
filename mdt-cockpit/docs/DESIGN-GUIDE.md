@@ -427,10 +427,41 @@ secret discovery opt-in and lets consumers use the same startup mechanism for an
 
 Provider effort belongs to the model configuration. The OpenDesign DeepSeek Flash Eco entry sets
 `max` as its default in Codex, OpenCode, and Pi, while other models retain their own defaults. Each
-harness maps a one-invocation override (`model_reasoning_effort="high"`, `#high`, or
-`--thinking high`) to the provider's request field, so choosing a different effort does not rewrite
-the stored default. The [consumer guide](AI-HARNESSES.md) documents the matching account keys and
-configuration.
+harness maps a one-invocation override (`model_reasoning_effort="high"`, `#high`,
+`--thinking high`, or Claude Code's `--effort high`) to the provider's request field, so choosing a
+different effort does not rewrite the stored default. The [consumer guide](AI-HARNESSES.md)
+documents the matching account keys and configuration.
+
+## An Open Design account is a key, not a second sign-in
+
+Codex needs one `CODEX_HOME` per Open Design account because Codex keeps its provider blocks, its
+threads and its auth in that directory, so a second account is a second profile directory. Claude
+Code is different in the one way that matters: a third-party route there is a bearer token plus a
+base URL, not a sign-in profile. `ANTHROPIC_PROFILE` selects a claude.ai or Console *account*, so
+it cannot name an Open Design route at all, and `ANTHROPIC_API_KEY` would be sent as `x-api-key`
+and shadow the token.
+
+Two consequences, and both are why `claude-od` is a launcher rather than a config directory:
+
+- **The session store stays single.** `CLAUDE_CONFIG_DIR` is not set, so sessions from both
+  accounts and from the subscription land in the same `~/.claude/projects`, and `--resume`
+  reaches a session whichever route wrote it. The user asked for exactly this: one store, several
+  ways in. A second directory would also need symlinks for `projects`, `sessions`, `file-history`,
+  `history.jsonl`, `skills`, `plugins`, `settings.json` and `.claude.json`, and anything missed
+  among them silently splits state — the failure mode that a shared store simply does not have.
+- **Route facts live in a settings file, the secret does not.** The base URL, the alias-to-model
+  mapping and the compaction window are shipping facts, so they live in
+  `customization/claude-od.d/settings.json` and are installed image-wide; the key stays in
+  `~/.env.ai` and only the selected account's key is exported. `.env.ai` is not sourced into the
+  caller's shell, so no other key from it reaches the process.
+
+The base URL follows the protocol family, not the harness. The gateway serves OpenAI under `/v1`
+and Anthropic at the host root, and Claude Code appends `/v1/messages` itself, so a `/v1` base
+asks for `/v1/v1/messages` and the gateway's 404 arrives as "the selected model may not exist".
+That message names everything except the cause, so the launcher refuses a `/v1` base by name
+instead of passing it through. The compaction window is set for the same reason: Claude Code
+assumes a 1M-token window for a model it does not recognize, while the gateway's budget for these
+models is 328000.
 
 ## VS Code terminal sessions
 
@@ -534,7 +565,7 @@ and with `INSTALL_CLAUDE_CODE=false` the registry is not consulted. The tools th
 user-updatable in this sense follow the estate's 14-day rule, enforced by `cmru versions` rather than by
 a resolver of our own: copilot, openclaw and claudelink (npm targets in `cmru.toml`, which needs a
 `package.json` beside it in cmru 6.1.0) install the newest release at least 14 days old, and staging reads
-the committed record offline (`cmru versions check` queries every target of the project, including
+the committed record offline (`cmru versions preview` queries every target of the project, including
 rate-limited OCI registries, so a build would fail on an unrelated 429). Environment pins are refused, not
 silently ignored; cmru's reasoned `version` + `reason` override is the one supported pin. The OCI targets of
 the project are literal patch tags (a rolling family tag younger than the window makes `resolve` refuse the
@@ -661,6 +692,38 @@ config value, and is never executed.
 Rejected alternatives: **cmru-only env vars** (`username_env`/`token_env`) - a second copy of the secret
 that only one tool reads; **an mdt env file** - a plaintext secret in the persisted home next to the real
 store; **ciu secrets** - the login is a property of the host user's Docker client, not of any stack.
+
+### The editor's credential store, measured (2026-12-04)
+
+The store the rule names is, in a VS Code devcontainer, the Dev Containers extension's own: `config.json`
+sets `"credsStore": "dev-containers-<generation>"`, and that helper is a shim that forwards a JSON request
+over the Unix socket named by `$REMOTE_CONTAINERS_IPC` to the extension server of *its window's generation*.
+Measured in this devcontainer:
+
+* A helper of one generation answers only requests from that generation. Every VS Code window attached to
+  one devcontainer has its own generation and its own socket, and the window that connected last owns
+  `config.json`. A terminal belonging to another window exports the other generation's socket, so every
+  credential lookup there fails with `error getting credentials - err: exit status 255` - and with it a plain
+  `docker pull`, every BuildKit base-image resolve, and `docker login`'s attempt to store the login.
+* The store is not inherently read-only: reached with the right socket, `store`, `get`, `erase` and `list`
+  all work. A store of an *older* generation can even answer `list` while its `get` returns the token-seed
+  placeholder - the reason the doctor's old "an entry exists" check was a false green.
+* Precedence is docker's, not ours: `credsStore` is consulted before `credHelpers`, the config's own `auths`,
+  and the image registry's inferred entry (`docker/cli` `resolveAuthConfigFromImage`), and a failing helper
+  is an error, not a fall-through. An inline `auths` entry alone therefore cannot paper over a broken store.
+* Nothing reaps a generation's server when its window goes away: this devcontainer had 11 generations and
+  ~90 MiB of server processes, and an orphaned helper held a release's output pipe for 11 minutes on
+  2026-11-17 (MDT-104).
+
+So the conditional rule stands, with the environment repaired rather than the config rewritten: the
+configured generation's socket is applied to the shell (`mdt-docker-auth env`, `customization/profile.sh`
+for interactive shells), the login is written through the store while it is reachable, and only a store
+whose socket is gone entirely is detached (0600 backup) for an `auths` entry. Docker writes the resulting
+config itself; this tool never guesses at a `credsStore`/`credHelpers` entry after a login, and the
+verification that decides success re-reads the config and classifies it. Live as of the repair: the
+devcontainer's config has no store and holds the login inline in `auths` (0600), so the editor's generation
+can no longer break a pull. `mdt doctor` reports the measured verdict (`ok` / `env` / `failing` / `absent`),
+and `mdt-docker-auth sessions --end-stale` ends the generations that can no longer answer.
 
 ## The oci-push test runs where its tools are
 

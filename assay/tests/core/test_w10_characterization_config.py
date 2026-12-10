@@ -88,6 +88,36 @@ def test_infrastructure_accepts_a_single_character_name_and_declaration(project)
     assert call().infrastructure
 
 
+def test_infrastructure_table_form_keeps_source_and_immutable_opt_out(project):
+    _path, call = _load_lane(
+        project,
+        infrastructure={"X": {"source": "required-env:X", "identity": False, "reason": "host transport"}},
+    )
+    lane = call()
+    assert lane.infrastructure == {"X": "required-env:X"}
+    assert lane.infrastructure_identity_opt_outs == {"X": "host transport"}
+    with pytest.raises(TypeError):
+        lane.infrastructure_identity_opt_outs["X"] = "changed"
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        {"source": "required-env:X", "identity": False},
+        {"source": "required-env:X", "identity": True, "reason": "because"},
+        {"source": "required-env:X", "identity": False, "reason": ""},
+        {"source": "required-env:X", "identity": False, "reason": "bad\nreason"},
+        {"source": "invented:X", "identity": False, "reason": "because"},
+        {"source": "required-env:X", "identity": False, "reason": "r" * 201},
+        {"source": "required-env:X", "identity": False, "reason": "because", "extra": 1},
+    ],
+)
+def test_infrastructure_table_form_rejects_invalid_opt_out(project, declaration):
+    _path, call = _load_lane(project, infrastructure={"X": declaration})
+    with pytest.raises(LaneConfigError, match="infrastructure.X"):
+        call()
+
+
 # ---- _validate_evidence_dir: non-empty string ----------------------------------
 
 

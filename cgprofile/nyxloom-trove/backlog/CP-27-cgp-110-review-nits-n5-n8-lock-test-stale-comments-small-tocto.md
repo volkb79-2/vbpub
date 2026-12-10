@@ -13,6 +13,8 @@ filed_by: "vbpub maintenance"
 spec_owner: "cgroup-profiler daemon"
 priority: 3
 filed_date: "2026-10-21"
+closed_date: "2026-11-04"
+closed_reason: "CGP-110 N5-N12 landed (N5-N8 at 51d42dad3, N9-N11 at 05ea66bda, N12 on 2026-10-27): session-locked finalization, DAMON close under the session lock, shared-budget stop join."
 ---
 
 ## Source

@@ -117,8 +117,11 @@ JSON output contains no ANSI styling.
 `extract-report --type report-sheet` is the compact operator overview;
 `report-detailed` is a readable row per API call; `csv` is for spreadsheets
 and scripts. The old `--detailed` spelling aliases `csv`. `extract-sessions`
-accepts `claude`, `codex`, or `opencode` to infer environment-aware roots, or
-a path. Directory discovery recurses by default; for example,
+accepts `claude`, `codex`, `opencode`, or `pi` to infer environment-aware
+roots, or a path. Pi sessions are listed flat because its one-file-per-session
+store records no parent/child agent lineage; `--format pi` also accepts a
+session file, a Pi store, or a project directory whose recorded cwd selects
+the sessions. Directory discovery recurses by default; for example,
 `CODEX_HOME="$HOME/.codex2" nyxloom-harness extract-sessions codex` scans
 `~/.codex2/sessions` and its dated subdirectories.
 
@@ -711,7 +714,7 @@ rejects `--redact-pattern`; use `extract` for a redacted stream.
 ## Follow mode (`--follow`/`-f`)
 
 `extract --follow` and `extract-lossless --follow` keep printing new content
-as the session grows. Claude Code, Codex, and Reasonix use the same
+as the session grows. Claude Code, Codex, Pi, and Reasonix use the same
 byte-offset JSONL source path; opencode retains its indexed SQLite source.
 It is a flag on **both** verbs rather than a fourth
 verb, so each keeps its own selection semantics live: `extract --follow`
@@ -973,7 +976,7 @@ chain two real hops and assert the second returns nothing, not a replay.
 
 ## Lossless dump
 
-`nyxloom-harness extract-lossless` (Claude Code, Codex, Reasonix, and opencode today,
+`nyxloom-harness extract-lossless` (Claude Code, Codex, Pi, Reasonix, and opencode today,
 `lossless.py`; a separate verb from `extract` since 2026-09-11 -- see `cli.py`'s
 `cmd_extract_lossless` docstring for why) bypasses classification/windowing
 entirely: it keeps every text/thinking
@@ -1227,8 +1230,10 @@ for how this could fit the hard-reset-past-N-boundaries case specifically.
   `extract-report` and `extract-sessions` remain unsupported for Reasonix:
   the chat records do not establish a usage/timeline ledger or parent/child
   lineage, and inventing either would make those commands report false facts.
-- `extract-lossless` supports Claude Code, Codex, Reasonix, and opencode;
-  `extract-report` supports Claude Code, Codex, and opencode (2026-09-10) -- see
+- `extract-lossless` supports Claude Code, Codex, Pi, Reasonix, and opencode;
+  Pi keeps only source-backed text/thinking blocks and stored summaries; tool
+  calls/results and bookkeeping never become prose. `extract-report` supports
+  Claude Code, Codex, Pi, and opencode (2026-09-10) -- see
   `stats.py`/`lossless.py`'s own module
   docstrings for the real per-format usage-ledger shape and gaps each
   found (incl. a correction to `adapters/codex.py`'s own claim about

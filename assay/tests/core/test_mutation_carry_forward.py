@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import shlex
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -298,8 +299,37 @@ def test_survivor_is_carried_pessimistically_and_keeps_the_r2_claim_failing(
     r2 = next(claim for claim in verdict["claims"] if claim["rigor"] == "R2")
     assert r2["status"] == "FAIL"
     assert code == 1, (out, err)
-    assert out.count("--rejudge-carried") == 1
-    assert "WP4 replay" in out
+    command = "assay run unit --resume --rejudge-outcome survived"
+    assert out.count(command) == 1
+    assert "--rejudge-carried" not in out
+
+    code, _rejudge_out, rejudge_err, rejudged = _run_text(
+        git_repo,
+        None,
+        tmp_path / "rejudged.jsonl",
+        "--rejudge-outcome",
+        "survived",
+    )
+    assert code == 1, rejudge_err
+    assert _event(rejudged, "resume")["rejudged_total"] == 1
+    assert len([event for event in rejudged if event.get("event") == "candidate"]) == 1
+    (rejudged_record,) = _records(mutation.default_state_root(git_repo.path))
+    assert rejudged_record.get("provenance", {}).get("kind") != "carried"
+
+    explicit_state = tmp_path / "state with spaces"
+    code, explicit_out, _err, _events = _run_text(
+        git_repo,
+        explicit_state,
+        tmp_path / "explicit-state.jsonl",
+        "--carry-forward",
+        str(source_store),
+    )
+    assert code == 1
+    command = (
+        "assay run unit --resume --rejudge-outcome survived --state-dir "
+        + shlex.quote(str(explicit_state))
+    )
+    assert explicit_out.count(command) == 1
 
 
 def test_carry_forward_records_the_outcome_without_progress(
@@ -541,6 +571,261 @@ def test_locus_carry_stays_locus_across_a_judge_only_change(
         "reason": mutation_store.CARRY_FORWARD_REASON,
     }
     assert mutation.record_provenance(third_record) == third_record["provenance"]
+
+
+def _stamp_hint_provenance(
+    record: dict, *, from_candidate_id: str, source: Path
+) -> dict:
+    """Seed a VALID chained record whose stored provenance match is ``hint``.
+
+    The carry block and provenance come from the production writer (B628);
+    *source* is the earlier store the chain names, and ``"f" * 64`` stands for
+    the judge of the run that carried the record.
+    """
+    mutation_store._set_carry_over_provenance(
+        record,
+        kind="carried",
+        match="hint",
+        from_candidate_id=from_candidate_id,
+        from_judge_sha256=record["judge_sha256"],
+        into_judge_sha256="f" * 64,
+        source=source,
+        reason=mutation_store.CARRY_FORWARD_REASON,
+        imported_at="2026-11-28T00:00:00Z",
+    )
+    return record
+
+
+def test_provenance_match_order_covers_the_provenance_match_vocabulary() -> None:
+    """B623: the two hand-maintained provenance-match literals must agree.
+
+    `_PROVENANCE_MATCHES` is the closed vocabulary a record's `provenance.match`
+    must belong to; `_PROVENANCE_MATCH_ORDER` is the ONLY ranking of it. A value
+    added to the vocabulary alone would reach `_PROVENANCE_MATCH_ORDER.index()`
+    and raise `ValueError` inside carry-forward -- the B574 failure -- while the
+    vocabulary check accepted the record as well formed.
+    """
+    order = mutation_store._PROVENANCE_MATCH_ORDER
+    assert set(order) == set(mutation_store._PROVENANCE_MATCHES)
+    assert len(order) == len(set(order)), f"{order!r} repeats a match value"
+    # Weakest last: a chained carry keeps the weaker of the stored and the
+    # current match, so `hint` has to rank below every current lookup kind.
+    # (B629) The full strength order is pinned: swapping two lookup kinds would
+    # let the wrong stored match win.
+    assert order == ("exact-id", "locus", "window", "hint")
+
+
+def test_stored_hint_survivor_is_carried_with_the_weaker_match(
+    git_repo: GitRepo, tmp_path: Path
+):
+    _seed_method(git_repo, _BLIND)
+    source_store = git_repo.path / ".assay" / "prior"
+    _code, first = _run(git_repo, source_store, tmp_path / "first.jsonl")
+    assert _event(first, "candidate")["outcome_bucket"] == "survived"
+    earlier = tmp_path / "earlier-store"
+    earlier.mkdir()
+    (prior_path,) = source_store.glob("*.json")
+    prior = _stamp_hint_provenance(
+        json.loads(prior_path.read_text(encoding="utf-8")),
+        from_candidate_id="e" * 64,
+        source=earlier,
+    )
+    # A stored ``hint`` provenance is well formed, not a malformed record.
+    assert mutation.record_provenance(prior) == prior["provenance"]
+    assert prior["provenance"]["match"] == "hint"
+    prior_path.write_text(json.dumps(prior), encoding="utf-8")
+
+    git_repo.write("pkg/other.py", "VALUE = 1\n")
+    git_repo.commit_all("change the judged tree outside the candidate")
+
+    final_state = tmp_path / "final-state"
+    code, final = _run(
+        git_repo,
+        final_state,
+        tmp_path / "final.jsonl",
+        "--carry-forward",
+        str(source_store),
+        verdict=tmp_path / "carried-verdict.json",
+    )
+    carry = _event(final, "carry_forward")
+    assert carry["survivors_carried"] == 1
+    (record,) = _records(final_state)
+    assert record["provenance"]["match"] == "hint"
+    assert record["provenance"]["from_candidate_id"] == "e" * 64
+    assert record["provenance"]["from_judge_sha256"] == prior["judge_sha256"]
+    assert record["outcome_bucket"] == "survived"
+    assert code == 1
+
+
+def test_stored_hint_kill_with_a_witness_produces_a_hint_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    job = _job(_METHOD)
+    source = tmp_path / "source"
+    source.mkdir()
+    payload = _stamp_hint_provenance(
+        {
+            "candidate_id": mutation.candidate_id(job),
+            "judge_sha256": "a" * 64,
+            "outcome_bucket": "killed",
+            "execution": {
+                "mode": "full",
+                "witness": {
+                    "node_id": "pkg/tests/test_flags.py::test_flag",
+                    "when": "call",
+                    "outcome": "failed",
+                    "session_exit_status": 1,
+                    "process_exit_status": 1,
+                },
+            },
+        },
+        from_candidate_id="e" * 64,
+        source=source,
+    )
+    assert mutation.record_provenance(payload) == payload["provenance"]
+    match = mutation_store._CarryForwardMatch(
+        kind="locus",
+        source=source,
+        payload=payload,
+        effective_judge="f" * 64,
+    )
+    monkeypatch.setattr(
+        mutation_store,
+        "_carry_forward_match_candidates",
+        lambda *_args, **_kwargs: ({mutation.candidate_id(job): (match,)}, 0, 0, 0),
+    )
+    monkeypatch.setattr(
+        mutation_store,
+        "_validate_carry_forward_match",
+        lambda *_args, **_kwargs: match.payload,
+    )
+    result = mutation_store._carry_forward_records(
+        mutation.FlexOptions(carry_forward_sources=(source,)),
+        jobs=[job],
+        judge="j" * 64,
+        state_root=tmp_path / "target",
+        state_root_fd=None,
+        state_root_guard=None,
+        campaign_deadline_sha256=None,
+        context=mutation_store.RecordContext(),
+        rejudge_outcomes=frozenset(),
+        clock=lambda: datetime.now(timezone.utc),
+    )
+    assert result.records == ()
+    assert result.kills_requeued == 1
+    (hint,) = result.hints
+    assert hint.match == "hint"
+    assert hint.from_candidate_id == "e" * 64
+    assert hint.from_judge_sha256 == "a" * 64
+    assert hint.node_id == "pkg/tests/test_flags.py::test_flag"
+    assert hint.source == "store"
+
+
+def test_stored_hint_kill_with_a_witness_is_a_hint_through_the_real_path(
+    git_repo: GitRepo, tmp_path: Path
+):
+    """B624: the real matcher and the real record loader reach `hint`.
+
+The sibling test above stubs `_carry_forward_match_candidates` and
+`_validate_carry_forward_match`, so it pins the ranking arithmetic only. Here
+every step is the production one: a REAL run writes the prior record (so its
+terminal and resource evidence really validate), the test only stamps the
+valid chained provenance and the witness such a judge would have stored, and
+`_carry_forward_records` is called with no stub at all.
+
+The stored match is `hint` and the current exact-id lookup of the SAME prior
+record is `exact-id`; a ranking that consulted only the current match would
+report `exact-id`, so `hint` can only come from `max()` over both.
+"""
+    _seed_method(git_repo, _KILL_METHOD)
+    source_store = git_repo.path / ".assay" / "prior"
+    _code, first = _run(git_repo, source_store, tmp_path / "first.jsonl")
+    assert _event(first, "candidate")["outcome_bucket"] == "killed"
+    (prior_path,) = source_store.glob("*.json")
+    earlier = tmp_path / "earlier-store"
+    earlier.mkdir()
+    prior = json.loads(prior_path.read_text(encoding="utf-8"))
+    _stamp_hint_provenance(prior, from_candidate_id="e" * 64, source=earlier)
+    assert mutation.record_provenance(prior) == prior["provenance"]
+    # A shell judge records no witness; this prior record carries the failure
+    # report a witness-based judge would have stored for the same kill.
+    assert prior["execution"] == {"mode": "full"}
+    prior["execution"]["witness"] = {
+        "node_id": "pkg/tests/test_flags.py::test_flag",
+        "when": "call",
+        "outcome": "failed",
+        "session_exit_status": 1,
+        "process_exit_status": 1,
+    }
+    mutation_store._write_mutation_state_record(source_store, prior)
+    assert list(source_store.glob("*.json")) == [prior_path]
+
+    result = mutation_store._carry_forward_records(
+        mutation.FlexOptions(carry_forward_sources=(source_store,)),
+        jobs=[_job(_METHOD)],
+        judge="j" * 64,
+        state_root=tmp_path / "target",
+        state_root_fd=None,
+        state_root_guard=None,
+        campaign_deadline_sha256=None,
+        context=mutation_store.RecordContext(),
+        rejudge_outcomes=frozenset(),
+        clock=lambda: datetime.now(timezone.utc),
+    )
+    # A prior kill is never carried: the candidate is re-run for a fresh
+    # verdict, and the hint carries the evidence to replay.
+    assert result.records == ()
+    assert result.kills_requeued == 1
+    # The current lookup of that record is exact-id; the stored match is weaker.
+    assert (result.exact_id, result.locus, result.window) == (1, 0, 0)
+    (hint,) = result.hints
+    assert hint.match == "hint"
+    assert hint.from_candidate_id == "e" * 64
+    assert hint.from_judge_sha256 == prior["judge_sha256"]
+    assert hint.node_id == "pkg/tests/test_flags.py::test_flag"
+    assert hint.source == "store"
+
+
+def test_stored_hint_kill_record_leaves_the_candidate_pending_in_a_full_run(
+    git_repo: GitRepo, tmp_path: Path
+):
+    _seed_method(git_repo, _KILL_METHOD)
+    source_store = git_repo.path / ".assay" / "prior"
+    _code, first = _run(git_repo, source_store, tmp_path / "first.jsonl")
+    assert _event(first, "candidate")["outcome_bucket"] == "killed"
+    earlier = tmp_path / "earlier-store"
+    earlier.mkdir()
+    (prior_path,) = source_store.glob("*.json")
+    prior = _stamp_hint_provenance(
+        json.loads(prior_path.read_text(encoding="utf-8")),
+        from_candidate_id="e" * 64,
+        source=earlier,
+    )
+    assert mutation.record_provenance(prior) == prior["provenance"]
+    prior_path.write_text(json.dumps(prior), encoding="utf-8")
+
+    git_repo.write("pkg/other.py", "VALUE = 1\n")
+    git_repo.commit_all("change the judged tree outside the candidate")
+
+    final_state = tmp_path / "final-state"
+    code, err = _invoke_run(
+        git_repo,
+        final_state,
+        tmp_path / "final.jsonl",
+        "--carry-forward",
+        str(source_store),
+    )
+    final = [
+        json.loads(line)
+        for line in (tmp_path / "final.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    carry = _event(final, "carry_forward")
+    assert carry["kills_requeued"] == 1
+    candidate = _event(final, "candidate")
+    assert candidate is not None
+    assert candidate["outcome_bucket"] == "killed"
+    assert "provenance" not in _records(final_state)[0]
+    assert code == 0, err
 
 
 def test_f13_locus_collision_ignores_both_candidates_after_id_dedup(tmp_path: Path):

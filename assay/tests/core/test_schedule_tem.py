@@ -260,6 +260,65 @@ def test_next_candidate_never_stalls_with_nothing_running():
     assert sorted(order) == list(range(6))
 
 
+# -- B597: deferred candidates (the ones a resume dispatches last) ----------
+
+
+def test_deferred_indices_run_last_and_in_the_given_order():
+    """Deferred candidates wait for every class queue and keep the resume's
+    order -- given order, NOT canonical index order."""
+    pairs = _pairs(5)
+    predictions = [_profile(10.0, 100)] * 5
+    scheduler = TemScheduler(
+        pairs, predictions, budget_bytes=None, workers=3, deferred=[4, 1]
+    )
+    assert scheduler.remaining == 5
+    assert scheduler.remaining_indices() == [0, 1, 2, 3, 4]
+    started = []
+    while True:
+        index = scheduler.next_candidate(0.0)
+        if index is None:
+            break
+        started.append(index)
+    assert started == [0, 2, 3, 4, 1]
+    assert scheduler.remaining_indices() == []
+
+
+def test_a_deferred_index_waits_for_the_budget_and_runs_when_nothing_runs():
+    pairs = _pairs(2)
+    predictions = [_profile(10.0, 100), _profile(10.0, 900)]
+    scheduler = TemScheduler(
+        pairs, predictions, budget_bytes=500 * MIB, workers=2, deferred=[1]
+    )
+    assert scheduler.next_candidate(0.0) == 0
+    # 100 MiB running + the deferred candidate's 900 MiB is over the budget.
+    assert scheduler.next_candidate(0.0) is None
+    assert scheduler.remaining_indices() == [1]
+    scheduler.complete(0, 10.0, wall_seconds=10.0, rss_peak_bytes=100 * MIB)
+    assert scheduler.next_candidate(10.0) == 1
+    assert scheduler.remaining == 0
+
+
+def test_a_live_median_update_never_queues_a_deferred_index_early():
+    """Five completions on one path re-key every queued candidate; a deferred
+    one stays deferred and still dispatches last."""
+    pairs = _pairs(7)
+    predictions = [Prediction(None, None, _schedule.SOURCE_NONE)] * 7
+    scheduler = TemScheduler(
+        pairs, predictions, budget_bytes=None, workers=1, deferred=[6]
+    )
+    for step in range(5):
+        index = scheduler.next_candidate(float(step))
+        assert index == step
+        scheduler.complete(
+            index, step + 1.0, wall_seconds=30.0, rss_peak_bytes=200 * MIB
+        )
+    assert scheduler.prediction(5).source == _schedule.SOURCE_LIVE_FILE
+    assert scheduler.prediction(6).source == _schedule.SOURCE_NONE
+    assert scheduler.remaining_indices() == [5, 6]
+    assert scheduler.next_candidate(6.0) == 5
+    assert scheduler.next_candidate(6.0) == 6
+
+
 # -- replay of recorded-shape suites ----------------------------------------
 
 

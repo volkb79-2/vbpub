@@ -61,6 +61,22 @@ def _write_fixture(tmp_path: Path) -> Path:
     return fp
 
 
+def test_block_cost_preserves_unknown_and_recorded_zero():
+    def row(cost):
+        return stats.CallRow(
+            marker="call", timestamp="", elapsed_since_prev_s=None,
+            kind="api_call", text_preview="", words=0,
+            input_tokens=None, cache_creation_tokens=None,
+            cache_creation_1h_tokens=None, cache_creation_5m_tokens=None,
+            cache_read_tokens=None, output_tokens=None, thinking_tokens=None,
+            cost_usd=cost,
+        )
+
+    assert stats._block_cost([row(None)]) is None
+    assert stats._block_cost([row(0.0)]) == 0.0
+    assert stats._block_cost([row(0.25), row(None)]) is None
+
+
 def test_extract_compaction_metadata_requires_a_nonempty_structural_record():
     assert stats.extract_compaction_metadata({
         "type": "system",

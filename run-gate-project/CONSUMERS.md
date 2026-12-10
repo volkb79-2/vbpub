@@ -3119,6 +3119,163 @@ Uniqueness: nanosecond stamp, never reissued within a process, and docker refuse
 and have no `run-gate.*` labels. A cancel/cleanup tool must match BOTH: the label filter and
 `^run-gate-` by name (dedupe with `sort -u`). Exec-mode containers keep the declared `container_name`.
 
+## Host-owned job event file
+
+A host controller that needs the container identity and Run-Gate's verdict can
+invoke a lane with both flags:
+
+```bash
+run-gate suite --event-file /var/lib/fleetd/jobs/JOB/events.jsonl --job-id JOB
+```
+
+`--event-file` must be an absolute path with an existing parent, outside the
+judged worktree, repository, and every host path mounted into the lane
+container. Existing destinations must be regular, single-link files, never
+symlinks. Run-Gate opens the file append-only without following the final symlink and enforces
+mode `0600`. The file is not mounted into the lane container. `--job-id` is
+required with it; IDs match `^[A-Za-z0-9][A-Za-z0-9._-]*$` and are at most 128
+characters. There is no environment-variable fallback. The flags apply only
+to lane runs and cannot be combined with `--dry-run`. Use one fresh path for
+one Run-Gate invocation; the file is append-only, and a refusal after opening
+can leave an empty file. With the event writer active, an unresolvable host
+source on a Docker mount-bearing token causes a named pre-start refusal. The
+path is compared with every Docker mount source in Run-Gate's own mount
+namespace, without resolving the sources: run Run-Gate in the Docker host's
+namespace and keep the event directory out of reach of a symlinked mount source
+(RG-331).
+
+Each line is one JSON event with `api: "fleet-host-agent/1"`, `job_id`, and
+`lane`. Run-Gate writes until a whole line is complete, then flushes it to
+disk. `lane-started` carries Docker's full `container_id` and `image_id`,
+plus `adopted`; a container ID is present only when its source is a full
+lowercase 64-hex Docker id. Otherwise it is null with reason
+`container-id-unrecognised`; `image_id` is null whenever `container_id` is. A
+lane with no container carries null IDs and a `reason`. A shard run reports its
+`lane` as `<lane>.shard<K>of<N>`, in the events and in the anchored line; a
+composite run forwards its members' `lane-started` lines under the member lane
+names, so match a request against those names.
+`lane-verdict` carries Run-Gate's `verdict`, process `exit_code`, and
+`lane_exit_code` (the raw lane status printed by the anchored summary, or
+null). The event is written after the summary line; for `--json`, the JSON
+result stays on stdout and the summary is printed to stderr. Members of
+composites, nested retries, and worker dispatches do not inherit the flags or
+the file; their start facts are forwarded to the parent-owned event stream,
+while only the top-level invocation writes a verdict event. A failed event
+write after lane start produces one warning but does not change Run-Gate's
+verdict or process status. A write error after a partial write can leave an
+unparseable final line; ignore that last line. A missing verdict is not
+passed, and any other unparseable line means not passed.
+
+**Acceptance rule:** a verdict is accepted only when the file contains exactly
+one parseable `lane-verdict` event for this `job_id` and all three sources
+agree. Zero or multiple matching verdicts are not passed:
+
+- the `lane-verdict` event's `exit_code` equals the Run-Gate process status;
+- its `verdict` and `lane_exit_code` equal the verdict and raw `exit_code` in
+  the last lane-log line beginning with the exact anchored prefix
+  `run-gate: lane '<lane>' verdict` (both lane exit codes are null when the
+  summary omits `exit_code`); and
+- the process status matches Run-Gate's closed verdict table.
+
+No `lane-verdict` event means the job did not pass. A line printed by lane
+output cannot replace Run-Gate's event or final summary. For each non-null
+`container_id`, select the inspection rule from the consumer's own request's
+resolved lane environment mode and expected runner name, matched to the
+event's `lane`; `adopted` alone does not identify the mode. For `mode =
+"exec"`, inspect the requested persistent runner name, require its inspected
+full ID to equal the event ID, and verify that it mounts the submitted
+checkout path. The persistent runner has no Run-Gate labels, so labels are not
+required. For a Run-Gate-started container lane, including an adopted
+container lane, require both the expected `run-gate.*` labels and the checkout
+mount. The checkout-mount check applies in both modes. A null ID has no
+container to inspect. Never identify a lane container from its name alone.
+When SIGTERM or SIGINT is deferred until cleanup after the verdict event, the
+resulting process status falls outside the closed verdict table, so the
+consumer treats the run as not passed. If a partial `docker run` failure
+emits `lane-started` before Run-Gate removes the container, its identity can
+no longer be confirmed by `docker inspect`, and the ERROR verdict is not
+passed.
+
+## Retained lane containers (`--retain-lane-container`)
+
+A job that wants the lane's container to outlive Run-Gate's own cleanup adds the third member of the event pair:
+
+```bash
+run-gate suite --event-file /var/lib/fleetd/jobs/JOB/events.jsonl --job-id JOB \
+  --retain-lane-container
+```
+
+The flag takes no value and has no default or environment fallback; Run-Gate
+refuses it on its own (`--retain-lane-container requires --event-file and
+--job-id`). With it, Run-Gate skips both `docker rm -f` and the removal of the
+in-flight record **only** when three facts hold — the flag, a full lowercase
+64-hex container id, and a nonempty `run-gate.job` label. Otherwise the container
+and the record are handled exactly as without the flag, and one line names the
+missing half. A record with a `retained` marker that is present, ownerless and
+not proven removable now refuses (exit 2) instead of collecting; the consumer
+owns that container.
+
+**What the consumer must do.** The record at
+`<effective project dir>/.run-gate/inflight/<lane>.json` (schema `2`) carries
+`retained: {container, container_id, job, recorded}`, and the run's log says the
+container was retained, naming the same name, full id, job and record path. Read
+those facts, then reduce the container to nothing yourself:
+
+1. `docker inspect --type container --format '{{.Id}} {{.State.Running}}' \
+   <container_id>` and require the id to equal the recorded one (a name can be
+   re-worn by another container; only the full id is an identity).
+2. `docker inspect --format '{{index .Config.Labels "run-gate.job"}}' \
+   <container_id>` and require it to equal the recorded `job` before touching
+   anything — that label is the ownership claim Run-Gate did not verify for you.
+3. Read the run's own facts from the container while it still exists (logs,
+   `docker inspect` timings, exits) — once it is removed nothing is left to read.
+4. Remove it by `docker rm <container_id>` — the exact id, never the name, and
+   only after it is stopped; `docker rm -f` (or `docker rm` on a running
+   container) is your decision about your own container, not a sanctioned way for
+   the next gate to free a lane.
+
+Run-Gate does not write `recorded: true` until the run's history entry exists, so
+a marker without it means this run's result may not have been recorded; Run-Gate
+still lets a later invocation record the run `aborted` when the container is
+gone without that flag. With `--retain-lane-container` every `lane-started`
+event carries a boolean `retain` (`R-39c`); without the flag the key is absent.
+`retain: true` means this run's ephemeral container was kept for the owning job
+(flag, full 64-hex id and `run-gate.job` label); `retain: false` means a start
+that did not retain — a fresh start that cannot retain, a failed `docker run`,
+an adopted in-flight container, any exec-lane form, a sequence's own start, or
+a host or bare-host lane. An absent key means the flag was not given, never
+that a container was not retained. Either way the in-flight record and the log
+line remain the facts to act on: the container name, the full id and the
+owning job.
+
+**Retries.** A retained run is not rechecked serially, so a failure that the
+serial recheck might have explained keeps its plain FAIL reason instead of
+`XDIST_ISOLATION`.
+
+**The escape.** If a retained container must be cleared without the consumer,
+stop it (`docker stop <container_id>`) and run the same lane with `--fresh`.
+`--fresh` removes it only when every condition is proven: a well-formed marker
+whose id equals the record's own, owner liveness exactly `dead`, and one
+inspect by that full id answering the same id, the recorded name and
+`State.Running` exactly `false`. It then runs `docker rm <full id>` (never by
+name, never `-f`), clears the record and starts an ordinary fresh ephemeral run
+that retains per the flag. Anything unproven refuses (exit 2) and keeps the
+record; `--dry-run --fresh` names the same decision and removes nothing.
+
+**Without `--fresh`.** A present, ownerless retained container is refused (exit
+2), so a run that passes no escape request cannot remove one. `--dry-run` removes and
+clears nothing, with or without `--fresh`; without it the escape is not even
+considered, so a dry run cannot announce a removal
+(`SPEC.md` `R-39c`).
+
+**A record of an unknown schema that carries a `retained` key** is refused with
+and without `--fresh`: a marker under a grammar this client does not read is
+unreadable, not absent, so nothing is removed, attached to, collected or cleared
+and `--fresh` does not apply to it. **A `retained` value that cannot be read**
+(it is not a JSON object) is still a retention: a client that finishes or
+promotes that run keeps the container and the record, removes and clears nothing,
+and says the marker is unreadable rather than naming no id or job.
+
 ## Partner integration notes
 
 - **assay:** see the split table above. assay's own docs document

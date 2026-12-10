@@ -142,11 +142,16 @@ def default_state_dir(name: str) -> Path:
 
 
 def resolve_state_dir_argument(args: argparse.Namespace) -> None:
-    """Fill a missing --state-dir with <vm-lab folder>/<name>; only `start` creates it."""
+    """Fill a missing --state-dir with <vm-lab folder>/<name>; only `start` creates it.
+
+    A `start` refused for running as root must write nothing, so the folder is created by the
+    launcher (``vm_lab.cmd_start``) only after that refusal has not fired.
+    """
     if getattr(args, "state_dir", "") is not None or not hasattr(args, "name"):
         return
     state_dir = default_state_dir(args.name)
     if args.command == "start":
+        vm_lab.require_unprivileged_start()
         state_dir.mkdir(parents=True, exist_ok=True)
     args.state_dir = str(state_dir)
 

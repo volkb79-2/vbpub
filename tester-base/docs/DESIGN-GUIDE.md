@@ -133,9 +133,10 @@ Remove them by exact tag; the cleanup command is in CONSUMERS.
   (tester-unified has no cmru project of its own to own them).
 - **Why rolling targets on literal patch tags.** Measured with the installed cmru (6.1.1): a rolling
   target on the family tag (`3.14-trixie`) is refused while that tag's current digest is younger than the
-  window and cannot pick an older digest; a semver target (`{version}-trixie`) picks the newest old-enough
-  patch tag but its record carries no digest, and for `docker.io/library/node` it fails ("listed more than
-  5000 tags"); both enumerate tags against Docker Hub's 100-per-hour anonymous limit. A rolling target on
+  window and cannot pick an older digest. At that release, a semver target (`{version}-trixie`) picked
+  the newest old-enough patch tag but its record carried no digest; current CMRU records the digest from
+  the same manifest request. For `docker.io/library/node` it also failed ("listed more than 5000 tags");
+  both selection forms enumerate tags against Docker Hub's 100-per-hour anonymous limit. A rolling target on
   a *literal* patch tag (`3.14.7-trixie`, `26.9.0-trixie`) is the shape that records the digest, enforces the
   age window on the chosen tag and needs one manifest request. Choosing the tag is therefore a reviewed edit
   (bump the tag in `cmru.toml` and the Dockerfile together; `cmru versions resolve tester-base` then

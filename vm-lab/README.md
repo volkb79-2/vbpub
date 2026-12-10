@@ -101,13 +101,19 @@ Prerequisites:
 - Python 3.11 or newer, as required by vm-lab;
 - a reachable local Docker daemon;
 - run vm-lab as an unprivileged user in the `docker` group, never as root:
-  as root the guest's QEMU runs as container UID 0 (VML-BL-14);
+  `start` refuses `os.getuid() == 0` before any Docker call and before it writes
+  anything, because the container runs as the invoking UID and the guest's QEMU
+  would be container UID 0. There is no override flag (VML-BL-14);
 - the QEMU guest image, either built as the local `vm-lab-qemu:local` tag with
   `vm-lab/vm-lab image build` or named by `VM_LAB_QEMU_IMAGE`;
 - the host OVMF code and variable template (Debian package `ovmf`; the guest
   image does not ship them; without root, `apt-get download ovmf` and
   `dpkg-deb -x` into a job directory work) at
-  `/usr/share/OVMF/OVMF_CODE_4M.fd` and `/usr/share/OVMF/OVMF_VARS_4M.fd`.
+  `/usr/share/OVMF/OVMF_CODE_4M.fd` and `/usr/share/OVMF/OVMF_VARS_4M.fd`. For
+  a **Secure Boot** guest use the SB-capable pair instead of these two — see
+  [Secure Boot firmware](#secure-boot-firmware) below. The plain pair boots with
+  Secure Boot DISABLED and proves nothing about it; picking the wrong pair
+  silently produces a non-SB guest.
 
 Choose one exact guest token and reuse it unchanged in the container name, state
 directory basename, network name, and every teardown command. Use plain ASCII
@@ -155,10 +161,103 @@ vm-lab/vm-lab start \
 
 The network must be a dedicated user-defined network whose Docker driver is
 `bridge`; vm-lab refuses `host`, `none`, `container:<name>`, and networks on
-`macvlan`, `ipvlan`, or `overlay`. For an installed disk that boots without
-builder media, omit both `--seed-iso` and `--boot-order dc`. For a CIDATA
+`macvlan`, `ipvlan`, or `overlay`. For a CIDATA
 configuration image, add `--config-disk "$CONFIG_DISK"`; it is attached read-only
 as a virtio disk.
+
+### Secure Boot firmware
+
+The OVMF pair above (`OVMF_CODE_4M.fd` + `OVMF_VARS_4M.fd`) is the **plain**
+build: it boots with Secure Boot OFF. `start` still takes the pair you supply
+and stages it into the guest state directory unchanged. Add `--secure-boot` when
+the guest is meant to boot with Secure Boot ON: before taking the start lock or
+calling Docker, vm-lab checks that `--ovmf-code` resolves to the `.secboot.fd`
+build and that `--ovmf-vars` contains Microsoft's enrolled PK/KEK/db entries.
+It refuses if either check fails and names the plain pair as the alternative.
+Without `--secure-boot`, plain firmware remains legal.
+
+The same Debian package `ovmf` ships the SB pair beside the plain one:
+
+```sh
+--ovmf-code /usr/share/OVMF/OVMF_CODE_4M.secboot.fd \
+--ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.ms.fd \
+--secure-boot
+```
+
+- `OVMF_CODE_4M.secboot.fd` is the Secure Boot-capable firmware binary. The
+  `OVMF_CODE_4M.ms.fd` name is a symlink to it — either works for `--ovmf-code`.
+- `OVMF_VARS_4M.ms.fd` is the variable store with **Microsoft's certificates
+  already enrolled** (the PK/KEK/db that a stock Secure Boot host trusts). That is
+  what lets this repository's Debian-signed shim (`shimx64.efi`) and GRUB chain
+  verify against firmware defaults without your own key ceremony. The plain
+  `OVMF_VARS_4M.fd` ships an empty/placeholder store and will not verify a signed
+  chain.
+- Verify the pair you are about to use actually carries the Microsoft keys before
+  a run, because a wrong pair fails silently as a non-SB boot:
+
+  ```sh
+  python3 - <<'PY'
+  d = open("/usr/share/OVMF/OVMF_VARS_4M.ms.fd", "rb").read()
+  print("Microsoft cert entries:", d.count(b"Microsoft Corporation"))  # want > 0
+  PY
+  ```
+
+  (10 or more entries is the normal count. Zero means you passed a non-SB VARS
+  file and the guest is not proving Secure Boot.)
+
+To read the firmware's own Secure Boot state from inside the booted system, use
+`mokutil --sb-state` (prints `SecureBoot enabled` / `disabled`). Confirm shim
+loaded and the second stage verified from the serial console and `dmesg`.
+Never infer SB from "the disk booted" — the plain firmware boots a signed disk
+too; only the SB pair changes what the firmware will accept.
+
+### Boot the installed disk after an install
+
+The command above is the *install* start: it boots the installer ISO
+(`--boot-order dc`) and the guest installs onto its own disk. Once the
+installation is complete, the guest powers off (or `vm-lab/vm-lab stop` ends
+it), and the same guest continues from its disk with the same name, state
+directory and disk, and the media detached:
+
+```sh
+vm-lab/vm-lab start \
+  --plain-host \
+  --name "$GUEST" \
+  --state-dir "$STATE_DIR" \
+  --network "$NETWORK" \
+  --cgroup-parent "$SLICE" \
+  --max-concurrent-guests 1 \
+  --base-disk "$BASE" \
+  --base-format raw \
+  --allow-full-copy \
+  --ovmf-code /usr/share/OVMF/OVMF_CODE_4M.fd \
+  --ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.fd \
+  --memory-mib 2048 \
+  --cpus 2 \
+  --cpu-shares 64 \
+  --display-device std \
+  --forward 2222:22 \
+  --resume \
+  --serial-console
+```
+
+That is the install command without the media options and without
+`--boot-order dc`, and with `--resume`; repeat `--config-disk` and every
+`--data-disk-size` value of the install start, because those are still compared.
+`--resume` accepts the omission of the media, attaches no CD-ROM, keeps the
+recorded `readonly_media` entry in `runner.json`, and does not need the recorded
+ISO file to still exist. The recorded boot order is replaced by this start's
+(`c`, so the key is absent as on any disk boot). A resume that gives
+`--readonly-media`/`--iso`/`--seed-iso` must name the recorded ISO exactly; a
+different ISO is refused, also after any number of media-less resumes.
+
+**Keep the installer ISO if the guest may ever boot it again.** Deleting or
+replacing it is irreversible for that guest: `rebind-media` can move the record
+to a new path only while the recorded file is still present and unchanged, a
+resume that names a re-downloaded copy is refused (its inode and mtime differ),
+and a media-less resume keeps the entry in `runner.json`, so once the recorded
+file is gone no later start can attach media again. (The reason is in the
+[design guide](docs/DESIGN-GUIDE.md#boot-inputs-are-a-record-not-identity).)
 
 The selected slice must be active and loaded. An inactive slice has an empty
 `ControlGroup`, so vm-lab refuses it; the host lease must select one that is active
@@ -184,8 +283,12 @@ docker network rm "$NETWORK"
 
 `stop` requests a guest ACPI shutdown and never force-kills. `destroy` removes
 only the stopped, exact-name container. Remove the network only after no
-container uses it. To resume the same guest, rerun the original `start` command
-with `--resume` and the same base, firmware, media, network and slice.
+container uses it. To resume the same guest in the state it was left in, rerun
+the `start` command with `--resume` and the same base, firmware, network and
+slice. Boot inputs are a record, not identity: the media may be omitted on
+resume (see [Boot the installed disk after an install](#boot-the-installed-disk-after-an-install)),
+and `--boot-order` may change between starts. A resume that names media must
+match the recorded ISO exactly.
 
 If QEMU reports the guest as paused, stop that paused QEMU process while keeping
 state:
@@ -396,7 +499,11 @@ needs `pwmcp` on PATH and pwmcp's OCR sidecar enabled. See
   Docker's default. The plain-host test command uses 64 to match the historical
   rollback guest configuration.
 - `--boot-order {c,dc}`: `c` boots the disk (default); `dc` boots CD-ROM then
-  disk and refuses unless read-only media is attached.
+  disk and refuses unless read-only media is attached to *that* start. The
+  value is recorded in `runner.json` (`dc` only; absent means `c`) and is not
+  part of the resume identity, so an install started with `dc` may resume with
+  `c` and boot the installed disk; the record then follows that start.
+  (`--boot-order dc` still needs media on the resume itself.)
 - `--lock-dir DIR` (also on `disk promote`): where the start admission lock file
   lives, used only when no Git repository is found next to the installed module
   (a wheel in site-packages); otherwise the variable `VM_LAB_ADMISSION_LOCK_DIR`
@@ -425,6 +532,12 @@ needs `pwmcp` on PATH and pwmcp's OCR sidecar enabled. See
   `--vnc-console`, `--serial-console`, `--resume` (reuses the existing
   overlay or `disk.raw`; the recorded disk format must match; a raw guest
   resumes even when its base file was moved, replaced or deleted).
+  On `--resume` the media may be omitted: no CD-ROM is attached, the recorded
+  `readonly_media` entry stays in `runner.json`, and the recorded ISO file need
+  not exist any more. Media that is given must match the recorded entry exactly;
+  a guest recorded without media may still add one on a resume. Media and boot
+  order are how one start boots the guest, not what the guest is, so neither is
+  part of the resume identity.
 - `--max-concurrent-guests N` (1 to 3, default 3) and
   `--memory-psi-full-avg10-limit`: see the admission rules below.
 
@@ -438,13 +551,20 @@ example, including `disk promote`, is in
 Start refuses unless all of these hold: the systemd slice is loaded and has a
 finite `memory.max`; memory pressure (PSI) at the slice and its ancestors is
 under policy; the slice CPU quota allows `--cpus`; the Docker network and image
-exist; and fewer than the allowed number of guests are running.
+exist; and fewer than the allowed number of guests are running. It also refuses
+`os.getuid() == 0` (every profile, both modes) before any Docker call and before
+anything is written: the container runs as the invoking UID, so a root start
+would run QEMU as container UID 0. There is no override flag; run vm-lab as an
+unprivileged user in the `docker` group.
 
-In cockpit mode the host cgroup inspector mounts the host cgroup v2 filesystem
-and system D-Bus socket read-only. It can keep private PID and cgroup namespaces:
-vm-lab resolves the Docker container's systemd scope and checks that it is
-loaded, active, and has tasks before reading the scope's resource limits. That
-path does not need a host PID namespace or writable access to host cgroups.
+In cockpit mode vm-lab discovers exactly one running host cgroup inspector by
+the Docker label `io.vbpub.hostctx=1`; the inspector mounts the host cgroup v2
+filesystem and system D-Bus socket read-only. A missing, duplicate, or
+read-write labelled inspector is refused. It can keep private PID and cgroup
+namespaces: vm-lab resolves the Docker container's systemd scope and checks
+that it is loaded, active, and has tasks before reading the scope's resource
+limits. That path does not need a host PID namespace or writable access to host
+cgroups.
 `--plain-host` instead checks the loaded slice with the local systemd manager,
 reads `/sys/fs/cgroup` directly, and verifies the launched container through
 `/proc/<pid>/cgroup`. The TrueNAS live gate still resolves guest placement with

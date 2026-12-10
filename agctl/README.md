@@ -5,12 +5,51 @@ which state, which branch and head a worktree holds, whether that head is merged
 `origin/main`, which runs are live, which gate slots are held and which recorded gate result
 belongs to which head — each field naming the source it came from and that source's age.
 
-**Status: slice 1 is being built.** `agctl estate` reads git, the legacy flat run records, the
-remote-gate results and gate lock files, each peer's `STATE.md` package lines, the handover's
-merge-queue line and the handover ages; the routes, `run`, `status`/`check`/`limits`, `plan.yaml`
-and the handover verbs are later packages (backlog AGC-4 and AGC-6). `agctl estate --header`
-prints the compact block DESIGN section 8 item 1d describes. Design:
-[`docs/design/agctl/DESIGN.md`](../../docs/design/agctl/DESIGN.md) sections 2, 4a and 8 item 1d.
+**Status:** the read-only estate and launch-registry views are shipped, as are the
+first-party context economics library and `agctl context` verbs. `run`,
+`status`/`check`/`limits`, live provider availability, `plan.yaml` and handover verbs remain
+later packages (backlog AGC-4 and AGC-6). `agctl estate --header` prints the compact block
+DESIGN section 8 item 1d describes. Design: [`docs/design/agctl/DESIGN.md`](../docs/design/agctl/DESIGN.md)
+sections 2, 4a, 5 and 8 item 1d.
+
+## Context economics
+
+`agctl context` is a deterministic, read-only model over files the caller names. It does not
+discover a live session or checkout, contact a provider, or change the harness's hard limits.
+Advice can say `continue`, `plan_yield`, `seek_boundary`, `yield_at_boundary`, `urgent` or
+`unavailable`; it never blocks or triggers a handoff.
+
+```bash
+agctl context analyze --scenario examples/context/scenarios.json --json
+agctl context advise --config examples/context/advice.json \
+  --events examples/context/events.jsonl --session impl-live --json
+agctl context replay --config examples/context/replay.json --json
+```
+
+`analyze` accepts one scenario or a `{"scenarios": [...]}` batch and emits
+`compaction-batch/1` with nested `compaction-simulation/1` results. `advise` reads normalized
+event JSONL and explicit economic assumptions; each request row states its fresh, cache-read,
+cache-write (including an explicit zero) and output counts. It emits `compaction-advice/1`.
+`replay` compares finite boundary policies and emits `compaction-boundary-replay/1`. An
+infeasible forecast has `feasible: false`, `cost_usd: null` and a reason; an unavailable input
+has `null` plus a status reason or an `urgency: "unavailable"` explanation. Missing price,
+growth or headroom is never silently priced as zero.
+
+`agctl.toml` may carry `[context]` sampling settings. When that table is absent, the defaults
+are `min_growth_samples = 5`, `recent_requests = 30`, and `min_reset_samples = 3`. These are
+sample counts, not token thresholds. `[[role_profile]]` entries provide explicit role, model,
+effort, context window, output reserve, prices and `history_miss_fraction`; select one with
+`advise --profile ID`. Advice JSON names `pricing`, `context_window`, `output_reserve`, optional
+`pending_prompt_tokens` and `successor`; missing pending input remains unknown with a reason.
+`AGCTL_TOML` selects the file as it does for the other agctl settings.
+See the paste-ready [`CONSUMERS.md`](docs/CONSUMERS.md) example, the formulas and assumptions in
+[`CONTEXT-ECONOMICS.md`](docs/CONTEXT-ECONOMICS.md), and the reasons for these boundaries in
+[`DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md).
+
+Harness adapters may emit the documented `AGCTL_STATE v1` markers `orientation_read`, `ready`,
+`subtask_start id=...`, `semantic_boundary id=... next=...`, `preparing_handoff`, and
+`handoff_complete`. This package documents the vocabulary and reads normalized event JSONL; it
+does not parse live sessions or raw marker lines.
 
 ## Install
 
@@ -28,7 +67,95 @@ python3 -m pip install --no-index --find-links . agctl-*.whl cli_extended-*.whl
 agctl estate             # human rows, one per package, with field provenance
 agctl estate --json      # the same rows as agctl-estate/1 JSON
 agctl estate --header    # the compact injected block (merge queue, leases, live runs, ages)
+agctl providers          # the loaded provider registry: service facts and credential readiness
+agctl routes             # the loaded route registry: each route's own model, effort, harnesses
 ```
+
+### The two launch registries (DESIGN §5)
+
+A launch identity is the operator's tuple `(harness, provider/account, model, effort)`, and
+it is spelled by two files under `$CONTROLLER_HOME` (`~/controller` by default), both written
+by the operator and both gitignored:
+
+| file | declares | verb |
+|---|---|---|
+| `providers.toml` | `[[provider]]` elements: `id` plus the service facts (`kind`, `api_dialect`, `base_url` where applicable, the documentation-only `default_effort`), and one `[[provider.account]]` element per subscription/credential | `agctl providers` |
+| `routes.toml` | `[[route]]` elements: `id`, then the assignment `provider`, `account`, `model`, **`effort`**, `harnesses = [...]` | `agctl routes` |
+
+Both files are `schema_version = 2`, an **array of tables**. Every entry names itself with
+`id = "..."`, a value in its own right: `id = "gpt-6.2-sol"` is one id, exactly like
+`id = "openai-codex"`. No id ever needs quoting.
+- **Every route states its own `effort`.** A route without it is refused at load, naming the
+  route and the field; a provider's `default_effort` is documentation the view labels
+  "not inherited" and no launch ever reads. A route whose effort differs from the provider's
+  documented default is an ordinary use-case choice, not an error (DESIGN §5.4).
+- **The load is strict.** An unknown key, a missing or dangling `provider`/`account`
+  reference, a duplicate identity, an `api_dialect` outside the supported set, an effort
+  outside the seven Pi accepts (`off, minimal, low, medium, high, xhigh, max`), a duplicate
+  `id`, an orphaned `[[provider.account]]`, or a `schema_version` other than `2` refuses the
+  whole file with exit 2, naming the file, table and field; no partially built registry is ever
+  used. Absence is a refusal naming the path, never "no providers".
+- **Schema 1 is refused, never translated.** A file still written as root tables
+  (`[provider."openai-codex"]`, `[route.<id>]`) or declaring `schema_version = 1` is a
+  configuration error naming the file, the version found and the arrays to write instead. It
+  is never auto-migrated: a silent rewrite would turn a deliberate operator decision into an
+  invisible edit.
+- **Capability is checked per `(harness, api_dialect)` pair.** Only the pairs an adapter really
+  exercises are enabled — `pi` with `openai-codex` and `pi` with `openai-compatible` in this
+  milestone. Claude Code and Codex have no enabled pair yet, so a route listing them is
+  refused with the accepted pairs named. Protocol compatibility alone proves nothing.
+- **No id needs quoting, ever.** Entries are array elements, and an `id` is a value rather
+  than a dotted table key, so TOML has nothing to split — the retired rule that a dotted id
+  had to be quoted (`[provider."gpt-6.2-sol"]`, because `[provider.gpt-6.2-sol]` splits into
+  `provider.gpt-6` + `.2-sol`) has no counterpart here. A `[[provider.account]]` attaches to
+  the most recently declared `[[provider]]`, so an account written before any provider is
+  refused by its own id rather than silently left on no provider.
+- **`agctl providers` reports credential readiness, not model availability.** Each account
+  gets `credential=ready` or `credential=not_ready:<reason>` in its own field: a subscription
+  is ready when its agent directory holds the `auth.json` pi reads, a key account when its
+  variable resolves. A credential that resolves does not prove the account serves a model
+  (DESIGN §5.3, measured 2026-12-05), so the two facts are never merged and no message or view
+  ever prints a credential value.
+- **`--registry PATH`** names a file instead of the controller-home default, **`--provider`/
+  `--route`** restrict the view to one entry and refuse an undeclared id with exit 2 naming it
+  and the declared ids, and `--json` prints `agctl-providers/1` / `agctl-routes/1`. Both verbs
+  are read-only: nothing is written, no lock is taken, no host or network is reached and no
+  subprocess runs.
+
+A `providers.toml` in the shipped shape:
+
+```toml
+schema_version = 2
+
+[[provider]]
+id = "openai-codex"
+kind = "openai-subscription"
+api_dialect = "openai-codex"
+default_effort = "xhigh"      # documentation only; never inherited by a route
+
+[[provider.account]]
+id = "github2"
+auth_home = "~/.pi-codex-github2"
+```
+
+A `routes.toml` in the shipped shape, resolved against the provider registry beside it:
+
+```toml
+schema_version = 2
+
+[[route]]
+id = "impl-github2-luna"
+provider = "openai-codex"
+account = "github2"
+model = "gpt-6-luna"
+effort = "xhigh"
+harnesses = ["pi"]
+```
+
+The two committed `providers.sample.toml` and `routes.sample.toml` beside the modules are a
+**starting point, never a default**: nothing falls back to them, and a missing live file is a
+refusal naming its path. Adoption steps and pasteable examples:
+[`docs/CONSUMERS.md`](docs/CONSUMERS.md); why it works this way: [`docs/DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md).
 
 ### Rows: what the key is, and what a row is not
 
@@ -70,6 +197,8 @@ question, one shape of answer.
 | merged into `origin/main` | `git branch --merged origin/main --format=%(refname)` | read |
 | repository root | `$CONTROLLER_REPO` when set, else the caller's cwd | read; `CONTROLLER_REPO` that names no checkout is a stated error, and the **controller home is never asked** |
 | run records | `$CONTROLLER_RUNS_DIR`, `$CONTROLLER_HOME/runs`, `~/c5-runs`, `[runs].legacy_dirs` in `agctl.toml` | read: `.done` outcome, `.live` context, `.wt`/`.route`/`.thread`, `.last.txt` READY/YIELD position, `<run>-y<N>` chains, `.lock` |
+| provider and route registries | `$CONTROLLER_HOME/providers.toml` and `routes.toml`, or `--registry PATH` | read, strictly: a missing, malformed, mismatched or partly invalid file is a refusal (exit 2), never a partial registry |
+| account credential readiness | the account's `auth_home`/`auth.json`, else its `key_var` from the inherited environment or its `env_file` | read as a yes/no readiness fact; never a value, never a model-availability claim |
 | registry records | `<runs>/<id>/run.json` | read when present, parseable, schema `agctl-run/1` and id == its directory; ignored otherwise |
 | run liveness | the run's `.lock` file, matched by device **and** inode in `/proc/locks` | read: `active` (held), `DIED` (free and no `.done`), `undecided` (no lock file at all) |
 | gate slots | `$CONTROLLER_HOME/remote-gate-locks/*.admit`, `*.slot<N>` | read: held/free from `/proc/locks` by device **and** inode, `unknown` when that cannot be decided |
@@ -124,6 +253,11 @@ real gate admission or launcher see "busy"; held/free is decided from `/proc/loc
 and no network is contacted, and the only subprocess is `git` with `--no-optional-locks` and an
 allow-listed environment (never the caller's whole one: an exported `GIT_DIR` would make
 `worktree list` describe another repository).
+
+The registry files are read whole (they are small and human-sized, one document each) and the
+credential file is read as data, not sourced: `KEY=VALUE` lines with an optional `export`, no
+shell expansion and no subprocess, and a line that is neither is refused by its **line number**,
+never by its content.
 
 Every read is bounded: record files at 4 KB, `STATE.md` at 256 KB, and the two files whose *last*
 matching line is the answer (`last.txt`'s READY/YIELD position, `lane.log`'s verdict,

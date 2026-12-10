@@ -183,6 +183,127 @@ if ! { [ "$MARKER_RC" != 0 ] && grep -Fq 'DR-BUILD-FAIL unknown-bootloader:grub2
   bad "marker-block-unknown: rc=$MARKER_RC output='$MARKER_OUT'"
 fi
 
+# --- the NoCloud path's root SSH key (contract 3 of P-rollback-31b)
+KEY_ED='AAAAC3NzaC1lZDI1NTE5AAAAIexampleEdKeyBase64Pad='
+KEY_RSA='AAAAB3NzaC1yc2EAAAADAQABAAABgQexampleRsaKey'
+printf '%s\n' "ssh-ed25519 $KEY_ED root@builder" >"$WORK/key-ok"
+printf '%s\n' "ssh-rsa $KEY_RSA" >"$WORK/key-no-comment"
+printf '%s\n' "ssh-ed25519 $KEY_ED" "ssh-rsa $KEY_RSA" >"$WORK/key-two-lines"
+printf '%s\n' "ssh-ed25519 $KEY_ED" "" >"$WORK/key-blank-line"
+printf '%s\n' "command=\"/bin/true\" ssh-ed25519 ${KEY_ED}" >"$WORK/key-options"
+printf '%s\n' '-----BEGIN OPENSSH PRIVATE KEY-----' 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmU' \
+  '-----END OPENSSH PRIVATE KEY-----' >"$WORK/key-private"
+printf '%s\n' 'ssh-ed25519' >"$WORK/key-type-only"
+printf '%s\r\n' "ssh-ed25519 $KEY_ED root@builder" >"$WORK/key-crlf"
+# The operator's own key type and the other accepted types: the same rule, so every accepted type stages.
+NIST521_B64='AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAC'
+for ((i = 0; i < 43; i++)); do NIST521_B64+='AAAA'; done
+NIST521_B64+='AAA=='
+[ "${#NIST521_B64}" = 232 ] || bad "fixture nistp521 base64 has ${#NIST521_B64} characters, want 232"
+printf '%s\n' "ecdsa-sha2-nistp521 $NIST521_B64 operator@host.example.net-dot" >"$WORK/key-p521"
+printf '%s\n' 'ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQexampleEcdsa384Key' >"$WORK/key-p384"
+
+# keyless staging leaves no key file on the medium; a validated key is staged as exactly one line
+keyless=$WORK/key-stage-keyless
+stage_seed "$keyless" grub "$HERE/../files" "" >/dev/null 2>"$WORK/keyless.stage.err"
+rc=$?
+[ "$rc" = 0 ] || bad "keyless staging failed with rc=$rc: $(tr '\n' ' ' <"$WORK/keyless.stage.err")"
+[ ! -e "$keyless/root-ssh-authorized-key" ] || bad "keyless staging put a key file on the medium"
+for spec in "ok:$WORK/key-ok" "crlf:$WORK/key-crlf" "no-comment:$WORK/key-no-comment" \
+  "p521:$WORK/key-p521" "p384:$WORK/key-p384"; do
+  label=${spec%%:*}; key_file=${spec#*:}
+  want=$(validate_root_ssh_authorized_key_file "$key_file" 2>"$WORK/key-$label.err")
+  rc=$?
+  [ "$rc" = 0 ] || bad "validate-$label: a valid key file was refused: $(tr '\n' ' ' <"$WORK/key-$label.err")"
+  stage=$WORK/key-stage-$label
+  stage_seed "$stage" grub "$HERE/../files" "$want" >/dev/null 2>"$WORK/key-$label.stage.err"
+  rc=$?
+  [ "$rc" = 0 ] || bad "stage-$label: staging with a key failed with rc=$rc: $(tr '\n' ' ' <"$WORK/key-$label.stage.err")"
+  [ "$(wc -l <"$stage/root-ssh-authorized-key")" = 1 ] \
+    || bad "stage-$label: the staged key file does not hold exactly one line"
+  [ "$(cat "$stage/root-ssh-authorized-key")" = "$want" ] \
+    || bad "stage-$label: the staged key line is not the validated one"
+done
+[ "$(cat "$WORK/key-stage-crlf/root-ssh-authorized-key")" = "ssh-ed25519 $KEY_ED root@builder" ] \
+  || bad "crlf: the trailing CR was not removed from the staged key line"
+
+refuse_key_file() { # refuse_key_file LABEL KEY_FILE
+  local label=$1 key_file=$2 rc
+  validate_root_ssh_authorized_key_file "$key_file" >"$WORK/key-$label.out" 2>"$WORK/key-$label.err"
+  rc=$?
+  [ "$rc" != 0 ] || bad "refuse-$label: a refused key file was accepted"
+  [ ! -s "$WORK/key-$label.out" ] || bad "refuse-$label: the refusal still printed a key line"
+  grep -qF -- '--root-ssh-authorized-key-file' "$WORK/key-$label.err" \
+    || bad "refuse-$label: the refusal does not name the option: $(cat "$WORK/key-$label.err")"
+  if grep -qF 'AAAAIexample' "$WORK/key-$label.err"; then
+    bad "refuse-$label: the refusal echoed the value"
+  fi
+}
+refuse_key_file two-lines "$WORK/key-two-lines"
+refuse_key_file blank-line "$WORK/key-blank-line"
+refuse_key_file options "$WORK/key-options"
+refuse_key_file private-key "$WORK/key-private"
+refuse_key_file type-only "$WORK/key-type-only"
+refuse_key_file missing-file "$WORK/no-such-key-file"
+
+# Through the CLI: a refused key never reaches a medium, both option forms work, and a usage error is 2.
+"$HERE/build-seed.sh" --root-ssh-authorized-key-file "$WORK/key-two-lines" "$WORK/two-keys.iso" \
+  >"$WORK/two-keys.out" 2>"$WORK/two-keys.err"
+rc=$?
+[ "$rc" != 0 ] || bad "the CLI accepted a two-line key file"
+[ ! -e "$WORK/two-keys.iso" ] || bad "a refused key file still produced a medium"
+mkdir "$WORK/fake-xorriso-key"
+# shellcheck disable=SC2016  # literal expressions for the generated fake command
+printf '%s\n' '#!/bin/bash' \
+  'out=' \
+  'while [ "$#" -gt 0 ]; do' \
+  '  case "$1" in' \
+  '    -o) out=$2; shift 2 ;;' \
+  '    *) shift ;;' \
+  '  esac' \
+  'done' \
+  'printf "%s\n" iso >"$out"' >"$WORK/fake-xorriso-key/xorriso"
+chmod +x "$WORK/fake-xorriso-key/xorriso"
+PATH="$WORK/fake-xorriso-key:$PATH" "$HERE/build-seed.sh" \
+  --root-ssh-authorized-key-file="$WORK/key-ok" "$WORK/with-key.iso" \
+  >"$WORK/with-key.out" 2>"$WORK/with-key.err"
+rc=$?
+[ "$rc" = 0 ] || bad "the CLI refused --root-ssh-authorized-key-file=FILE: $(tr '\n' ' ' <"$WORK/with-key.err")"
+[ -s "$WORK/with-key.iso" ] || bad "no medium was produced for a valid key file"
+"$HERE/build-seed.sh" --root-ssh-authorized-key-file "$WORK/key-ok" \
+  >"$WORK/key-no-out.out" 2>"$WORK/key-no-out.err"
+rc=$?
+[ "$rc" = 2 ] || bad "a key file without an output path: rc=$rc, want 2 (usage)"
+
+# user-data passes the key only when the staged file exists, and then as one argument.
+mkdir -p "$WORK/seed-with-key/poc" "$WORK/seed-with-comment/poc"
+printf 'grub\n' >"$WORK/seed-with-key/bootloader"
+printf 'ssh-ed25519 %s\n' "$KEY_ED" >"$WORK/seed-with-key/root-ssh-authorized-key"
+printf 'grub\n' >"$WORK/seed-with-comment/bootloader"
+printf 'ssh-ed25519 %s root@builder\n' "$KEY_ED" >"$WORK/seed-with-comment/root-ssh-authorized-key"
+run_marker_block with-key "$WORK/seed-with-key"
+[ "$MARKER_RC" = 0 ] && [ "$MARKER_OUT" = "BL:grub" ] \
+  || bad "marker-block with a staged key: rc=$MARKER_RC output='$MARKER_OUT'"
+# The key is ONE argv entry: the line right after the option, never split on its space.
+key_after_option() { # key_after_option LABEL ARGV_FILE -> the argv entry that follows --root-ssh-authorized-key
+  local label=$1 file=$2 n
+  n=$(grep -n -x -- '--root-ssh-authorized-key' "$file" | cut -d: -f1)
+  if [ -z "$n" ]; then
+    bad "$label: user-data did not pass --root-ssh-authorized-key: $(tr '\n' ' ' <"$file")"
+    return
+  fi
+  sed -n "$((n + 1))p" "$file"
+}
+out=$(key_after_option with-key "$WORK/with-key.argv")
+[ "$out" = "ssh-ed25519 $KEY_ED" ] \
+  || bad "with-key: the key reached the installer as '$out' (want one argument 'ssh-ed25519 $KEY_ED')"
+[ "$(wc -l <"$WORK/with-key.argv")" = 7 ] \
+  || bad "with-key: the installer argv has $(wc -l <"$WORK/with-key.argv") lines, want 7 (option + key, not the key split)"
+run_marker_block with-key-comment "$WORK/seed-with-comment"
+out=$(key_after_option with-key-comment "$WORK/with-key-comment.argv")
+[ "$out" = "ssh-ed25519 $KEY_ED root@builder" ] \
+  || bad "with-key-comment: the comment was lost on the way to the installer: '$out'"
+
 # Unknown values are refused before staging or packing.
 "$HERE/build-seed.sh" --bootloader grub2 "$WORK/unknown.iso" >"$WORK/unknown.out" 2>"$WORK/unknown.err"
 rc=$?

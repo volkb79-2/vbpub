@@ -718,22 +718,21 @@ Progress uses cli-extended's existing renderer on stderr with the standard
 `--fast` is an opt-in approximate path for raw JSONL stores. It requires
 ripgrep, ASCII query words, and an explicit `--client codex` and/or
 `--client claude`; it refuses OpenCode and refuses the all-client default
-instead of silently omitting a client. Ripgrep emits only complete matching
-tokens with `--only-matching`; Nyxloom counts those occurrences directly and
-does not parse candidate transcript records for matching or read matched-file
-tails. The 64-hit cap,
-any/all filter, exact/prefix matching, and relevance ranking still apply. File
-modification time supplies the date sort and is labeled `FILE MTIME (UTC)`;
-it is a filesystem proxy for activity, not the transcript's recorded last
-activity.
+instead of silently omitting a client. Ripgrep emits complete matching
+serialized records, and Nyxloom counts at most one hit per record for each
+query term, up to 2,000 records per session and term. Candidate records that
+may contain the search call or a paired result are parsed for self-filtering;
+a separate record-count pass supplies BM25 document lengths. Neither pass
+reads matched-file activity tails. File modification time supplies the date
+sort and is labeled `FILE MTIME (UTC)`; it is a filesystem proxy for activity,
+not the transcript's recorded last activity.
 
 Raw mode searches serialized JSON, including keys and metadata, so a match may
 come from text the regular search deliberately excludes. Escaped query letters
 and Unicode case-fold expansions may be missed. Those tradeoffs are why raw
 mode is opt-in. Session discovery still reads the small identifying metadata
-needed to map source paths to session IDs and deduplicate aliases; the match
-counting pass itself uses only ripgrep's returned tokens. For the precise
-text-field behavior, use the default search path.
+needed to map source paths to session IDs and deduplicate aliases. For
+text-field matching, use the default search path.
 
 Codex homes can be aliases of one another (for example, `~/.codex2/sessions`
 symlinked to `~/.codex/sessions`). Search and bare-ID resolution compare
@@ -745,12 +744,30 @@ single-root `extract-sessions` walk does not union the default Codex homes, so
 it does not need this particular root-alias check; file aliases inside one
 selected tree remain a possible separate cleanup if that layout appears.
 
-The default `best` order favors sessions matching more distinct query words,
-then weights rare terms more heavily and modestly rewards repeats. Counts
-saturate at 64 occurrences of each query word per session: matching presence
-and matched-word output stay exact, while further repetitions no longer raise
-that word's relevance score. `date` puts newer recorded activity first.
+The default `best` order scores distinct matching records with length-normalized
+BM25, then uses matched-word count and activity as tie-breakers. Each query
+term contributes at most 2,000 matching records per session. This caps its
+ranking contribution; selected stores are still scanned. Repeating a word many
+times in one record does not increase its record count. OpenCode counts one
+message and its parts as one record, matching the JSONL line unit used by
+Claude Code and Codex. `date` puts newer recorded activity first.
 Results include the exact source path so a same-ID collision across local
 clients remains distinguishable. The
 [consumer recipe](CONSUMERS.md#search-local-session-history) shows the
 copyable command and output fields.
+
+The invoking session is removed when a selected client provides its ID through
+a recognized environment variable. Without an ID, the five-minute
+modification-time fallback applies to Claude Code and Codex JSONL transcripts.
+It excludes a transcript only when exactly one recent transcript contains the
+search invocation; if several qualify, it excludes none and reports the
+ambiguity. A single historical invocation in the window can still be mistaken
+for the current session, so an exported ID is the reliable choice (D-024).
+OpenCode rows have no per-session file mtime; without an ID, search may still
+return other matching records from that session. Recognized search-call/result
+pairs are filtered in every session when their records match Nyxloom's search
+signature, including historical invocations. The OpenCode ID and record shape
+have fixture coverage only (NL-86); the secondary Claude and Codex ID variable
+names also need validation (NL-88). `--include-current` disables session
+exclusion but keeps the call/result-pair filter. Subagent family roll-up
+remains tracked by NL-48 and is not included in the summary line.

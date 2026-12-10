@@ -95,18 +95,6 @@ Offer the QEMU image through a ciu service instead of a local `docker build`, so
 
 **Problem.** `cleanup_failed_start` never force-stops after a startup verification failure, including a placement or network identity failure that requires the container to stop immediately. **Wanted.** After a bounded graceful attempt, force-stop the exact managed container while preserving state; tests should cover placement and network-verification failures at the Docker boundary.
 
-## VML-BL-14 — Plain-host root starts the guest container as UID 0
-
-**State:** open · **Severity:** high · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py, vm-lab/README.md
-
-**Problem.** In plain-host mode the container user is the invoking host UID. Running vm-lab as root therefore runs QEMU as container UID 0 despite the otherwise hardened container. **Wanted.** Refuse a root invocation or provide an explicit, documented privilege-drop contract with tests at the Docker boundary.
-
-## VML-BL-15 — Boot order is part of the resume identity
-
-**State:** open · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py
-
-**Problem.** `boot_order` is recorded in `runner.json`, so an install started with `dc` cannot later be resumed for normal disk boot with `c`; resume refuses although the guest and disks are valid. **Wanted.** Separate installation/bootstrap inputs from steady-state resume identity, or define and document an explicit transition.
-
 ## VML-BL-16 — Validate and verify CPU shares
 
 **State:** open · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py, vm-lab/README.md
@@ -130,12 +118,6 @@ Offer the QEMU image through a ciu service instead of a local `docker build`, so
 **State:** open · **Severity:** low · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py, vm-lab/tests/test_vm_lab_plain_host.py
 
 **Problem.** `inspect_network` must refuse zero, multiple, and malformed records from `docker network inspect --format '{{.Name}} {{.Driver}}'`, but the tests patch `inspect_network` and the fake Docker boundary ignores its argv. Neither the "N records" nor the malformed-output refusal is exercised. **Wanted.** Drive those refusals from representative Docker output at the fake process boundary.
-
-## VML-BL-20 — Resume recipe retains installation boot inputs
-
-**State:** open · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/README.md, VML-BL-15
-
-**Problem.** The one-guest recipe tells the operator to resume the original command, which keeps both `--boot-order dc` and the builder ISO attached after installation even when a normal disk boot is intended. **Wanted.** Define the installed-disk resume command after VML-BL-15 separates installation inputs from steady-state resume identity; warn explicitly until then.
 
 ## VML-BL-21 — Recipe network is not internal
 
@@ -208,3 +190,11 @@ Offer the QEMU image through a ciu service instead of a local `docker build`, so
 **State:** blocked · **Severity:** medium · **Owner:** rollback · **Links:** blocked-by P-rollback-31b, P-rollback-31c, VML-BL-28, vm-lab/docs/DESIGN-GUEST-SESSION.md
 
 **Problem.** `vm_lab.guest` is merged with its live behaviour pinned only at fake boundaries. Two live checks are still owed: design section 6's container-address reachability through `attached_to_network`, including a Docker `--internal` guest network, and VML-BL-28's `ssh -M -N -f` startup under captured pipes. They were not run for P-31a: the probe as written runs from the cockpit container, which is cockpit-only, and a stock Debian cloud guest has no working sshd without a seed, so an SSH-capable guest exists only after P-31b (install key and `DR-HOSTKEY` lines). **Wanted.** P-31c's leased live check runs both on the rebuilt bases, from a capped container standing in for the cockpit, and records the results in section 6 of the design note.
+
+## VML-BL-33 — `start` cannot tell a Secure Boot guest from a plain one
+
+**State:** open · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py, vm-lab/README.md#secure-boot-firmware, DR-186
+
+**Problem.** `start` stages the caller's `--ovmf-code` / `--ovmf-vars` into the guest state directory unchanged and never looks at which firmware build they are. A guest meant to prove a signed Secure Boot chain is therefore only SB if the caller happened to pass the SB pair (`OVMF_CODE_4M.secboot.fd` + `OVMF_VARS_4M.ms.fd`); with the plain pair (`OVMF_CODE_4M.fd` + `OVMF_VARS_4M.fd`) it boots with Secure Boot OFF and looks identical from the outside — the disk still boots, so nothing signals the miss. This bit the debian-rollback m1-20261201 run: its OVMF was byte-identical to the plain `OVMF_CODE_4M.fd`, so every SB claim would have been false. The README now documents the pair and a pre-run check (the `Microsoft Corporation` count in the VARS file), but documentation alone leaves the silent failure reachable from `start`.
+
+**Wanted.** An explicit `--secure-boot` intent on `start` that fails closed: when given, `start` verifies the firmware it was handed is SB-capable (the CODE resolves to the secboot build, and the VARS carries non-zero Microsoft PK/KEK/db entries) and refuses with a message naming the plain pair as the alternative before any Docker call or state write; when absent, behaviour is unchanged (plain firmware stays legal for every existing caller). The refusal is the "no silent non-SB guest" guarantee the README only asks a human to remember. Add `run-gate`-visible tests for the refuse/pass paths using the two real firmware pairs as fixtures, and a CHANGES entry. The engine change is a coded run, not the controller's: filed so it is not a local workaround.

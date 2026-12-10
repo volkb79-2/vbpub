@@ -65,10 +65,10 @@ def test_assay_coverage_base_matches_shallow_clone_tip() -> None:
 def test_ledger_current_series_identity_matches_active_patch_bytes() -> None:
     ledger = json.loads((WINGS / "image-ledger.json").read_text(encoding="utf-8"))
     current = ledger["current_series"]
-    active = parse(WINGS / "patches" / "pterodactyl-v1.13.4")
+    active = parse(WINGS / "patches" / "pterodactyl-v1.13.6")
 
-    assert current["upstream_version"] == "1.13.4"
-    assert current["upstream_commit"] == "747bc4393daf5d95fdf61d76382f5e23749cffe9"
+    assert current["upstream_version"] == "1.13.6"
+    assert current["upstream_commit"] == "4ff4cae99a0c84c3823013ec91d381701d232a2d"
     assert current["series_digest"] == series_digest(
         active, current["upstream_commit"]
     )
@@ -82,6 +82,10 @@ def test_ledger_current_series_identity_matches_active_patch_bytes() -> None:
             "fbe1fcddd19c59127f45d3afb923c532a15d054dfdd23f7d3f6c398c48838dec",
             "923d9296e08ab5dcbaaec6a722625c99f0e14a968f424685e8c48dfc452257c7",
         ),
+        ("1.13.6", "cgroup.1"): (
+            "a7459f0b0497b44a7e30550f89b0422224ad04115f91e7ec517f07608f5dda8f",
+            "a7459f0b0497b44a7e30550f89b0422224ad04115f91e7ec517f07608f5dda8f",
+        ),
     }
     actual_builds = {
         (item["upstream"], item["suffix"]): (
@@ -94,6 +98,7 @@ def test_ledger_current_series_identity_matches_active_patch_bytes() -> None:
     upstream_commits = {
         "1.13.3": "6987d5e6f0612133e031255a99655e822d30579a",
         "1.13.4": "747bc4393daf5d95fdf61d76382f5e23749cffe9",
+        "1.13.6": "4ff4cae99a0c84c3823013ec91d381701d232a2d",
     }
     for item in ledger["builds"]:
         series = parse(WINGS / "patches" / f"pterodactyl-v{item['upstream']}")
@@ -220,7 +225,7 @@ def _export_fixture(tmp_path: Path) -> tuple[Path, Path, Path]:
 
     source = repo / "wings-cgroups" / "build" / "wings-pterodactyl"
     source.mkdir(parents=True)
-    destination = wings / "patches" / "pterodactyl-v1.13.4"
+    destination = wings / "patches" / "pterodactyl-v1.13.6"
     destination.mkdir(parents=True)
     (destination / "0001-old.patch").write_text("old committed series\n", encoding="utf-8")
     fake_bin = tmp_path / "fake-bin"

@@ -143,9 +143,10 @@ def test_the_cli_verb_image_build_reaches_docker_build_with_the_default_tag(monk
     assert runner.calls[0][0][:4] == ["docker", "build", "--tag", "other:2"]
 
 
-def test_the_dockerfile_is_plain_trixie_with_qemu_and_no_ovmf_or_user_pin():
+def test_the_dockerfile_uses_a_trixie_digest_base_with_qemu_and_no_ovmf_or_user_pin():
     text = (IMAGE_CONTEXT / "Dockerfile").read_text()
-    assert "FROM debian:trixie-slim" in text
+    assert any(line.startswith("ARG DEBIAN_RELEASE=trixie-") for line in text.splitlines())
+    assert "FROM debian:${DEBIAN_RELEASE}-slim@${DEBIAN_IMAGE_DIGEST}" in text
     assert "qemu-system-x86" in text and "qemu-utils" in text
     instructions = [line for line in text.splitlines() if line and not line.startswith("#")]
     assert not any(line.startswith("USER ") for line in instructions)

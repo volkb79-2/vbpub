@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# dr-parse-hostkeys: turn the target host public keys of an install console (or a recorded serial log) into the pins
+# that are stored beside a base image.
+#
+#   dr-parse-hostkeys FILE        (use "-" for stdin)
+#
+# install-btrfs.sh prints one `DR-AUTOINSTALL-HOSTKEY <type> <base64>` line per target host public key on stdout, which
+# the console and the serial log carry. A base is a disk image with its own host keys, so those pins must be recorded
+# beside it. The pins are what gets recorded, never the raw install log: the log also carries the console's own copy of
+# the install's other lines, and a recorded serial log of a first boot holds the generated root password.
+#
+# Prints `<type> <base64>` per marker line, unique, in order of first appearance. A marker line is one that, after one
+# trailing CR is stripped, is from its first to its last character either the bare `DR-AUTOINSTALL-HOSTKEY <type> <base64>`
+# line or exactly one journal console prefix followed by that bare line. The prefix is `[ <seconds>] dr-autoinstall[<pid>]: `,
+# which is what an unattended ISO install writes: its unit runs with StandardOutput=journal+console (iso/config-hook), so
+# journald puts that in front of every installer line on the console and in the recorded serial log (kernel, systemd and
+# getty lines do not carry it). Exit 0 on success and 2 on a usage error, otherwise 1 with nothing on stdout when:
+#   * a line containing DR-AUTOINSTALL-HOSTKEY is something other than the bare line or exactly one console prefix in front
+#     of it (kernel text appended to it, another identifier, a doubled prefix, text in front of it, a line cut before the
+#     key field),
+#   * one type appears with two different keys,
+#   * no ssh-ed25519 line exists.
+# A cut INSIDE the base64 is not detected (DR-158): the remainder simply becomes that type's pin, and the blob's own
+# type header and length are not checked here.
+set -uo pipefail
+
+if [ "$#" -ne 1 ] || [ -z "${1:-}" ] || [ "$1" = --help ] || [ "$1" = -h ]; then
+  echo "usage: dr-parse-hostkeys FILE   (use - for stdin)" >&2
+  exit 2
+fi
+FILE=$1
+if [ "$FILE" = - ]; then
+  INPUT=$(cat) || exit 1
+else
+  [ -f "$FILE" ] && [ -r "$FILE" ] || { echo "dr-parse-hostkeys: $FILE is not a readable regular file" >&2; exit 1; }
+  INPUT=$(cat -- "$FILE") || exit 1
+fi
+
+# One marker line, from the first to the last character: `<type> <base64>` (base64 padding allowed), no comment.
+line_re='DR-AUTOINSTALL-HOSTKEY (ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) ([A-Za-z0-9+/]+=*)'
+# The one text that may stand in front of that line: the journal console prefix dr-autoinstall's unit produces. The unit
+# runs with StandardOutput=journal+console (iso/config-hook), so journald writes `<stamp> <identifier>[<pid>]: ` in front
+# of every installer line on the console and in the serial log. Three unit settings shape this: StandardOutput= (what
+# puts the journal copy on the console), SyslogIdentifier= (it replaces the identifier, whose default is ExecStart's
+# basename) and ExecStart itself. iso/test-dr-parse-hostkeys.sh pins all three. Anything else in front, a doubled prefix,
+# or text behind the line is refused.
+prefix_re='(\[ *[0-9]+\.[0-9]+\] dr-autoinstall\[[0-9]+\]: )?'
+# The optional prefix group takes index 1 of BASH_REMATCH, so the line rule's groups are 2 (type) and 3 (key).
+declare -A SEEN=()   # type -> key it was first printed with
+declare -a ORDER=()  # types, in order of first appearance
+OUTPUT=""
+ed25519=0
+
+while IFS= read -r line || [ -n "$line" ]; do
+  line=${line%$'\r'}
+  case "$line" in *DR-AUTOINSTALL-HOSTKEY*) ;; *) continue ;; esac
+  if [[ ! "$line" =~ ^$prefix_re$line_re$ ]]; then
+    echo "dr-parse-hostkeys: a DR-AUTOINSTALL-HOSTKEY line does not match the line rule (cut short, or other text on it)" >&2
+    exit 1
+  fi
+  type=${BASH_REMATCH[2]}
+  key=${BASH_REMATCH[3]}
+  if [ -n "${SEEN[$type]+x}" ]; then
+    [ "${SEEN[$type]}" = "$key" ] || { echo "dr-parse-hostkeys: $type appears with two different keys" >&2; exit 1; }
+    continue
+  fi
+  SEEN[$type]=$key
+  ORDER+=("$type")
+  OUTPUT+="$type $key"$'\n'
+  [ "$type" != ssh-ed25519 ] || ed25519=1
+done <<<"$INPUT"
+
+[ "$ed25519" = 1 ] || { echo "dr-parse-hostkeys: no ssh-ed25519 line in the input" >&2; exit 1; }
+if [ "${#ORDER[@]}" -gt 0 ]; then printf '%s' "$OUTPUT"; fi

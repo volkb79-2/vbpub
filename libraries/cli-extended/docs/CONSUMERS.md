@@ -1351,6 +1351,16 @@ session and has no controlling terminal. The caller's tests should keep one
 integration test of its own call site: a fake child that spawns `sleep 600`
 with inherited stdout and exits 3 must return 3 after the drain.
 
+Signals: `run_streaming`, `run_capture` and `terminate_as_exit()` take over
+SIGTERM and SIGHUP only from the default disposition (the two `run_*`
+functions also take over SIGINT, only from Python's default handler) or from
+an enclosing call of this library. A handler your CLI installed, including one
+not installed from Python, stays in place, and an ignored signal stays
+ignored. With your own handler there is no automatic group reap on that
+signal: reaping the child is your job. An exception your handler raises while
+the call is supervising the child reaps the group; one raised while the child
+is being spawned can leave it running.
+
 ## Consumer responsibilities
 
 | `cli-extended` guarantees | The adopting CLI must decide and implement |
@@ -1364,6 +1374,7 @@ with inherited stdout and exits 3 must return 3 after the drain.
 | redaction of explicitly registered secrets in output, logging, JSON results, prompts, and progress | identify/provide secret values and avoid leaking them through external subprocesses, files, or messages emitted outside the helper |
 | scoped standard-library logging for the configured logger namespace | put application loggers under that namespace or configure `logging_logger`; retain useful log calls and classify secret-bearing data |
 | a black-box help/version/parse-error contract assertion | launch the real executable in tests and separately prove help/version made no API, credential, or filesystem side effects |
+| reap of a `procio` child's process group on SIGTERM, SIGHUP or SIGINT while that signal has its default handling | reap the child yourself when your CLI installs its own handler for that signal |
 
 `--yes` is not a safety policy. A handler must finish target/config/API
 validation before asking for consent. The helper cannot decide whether a

@@ -7,7 +7,9 @@
 # USER here; UEFI firmware (OVMF) is NOT in the image: the caller passes its own host files to `start` and they are
 # bind-mounted read-only. The container script needs only qemu-system-x86_64 and qemu-img; procps is kept for the
 # same reason as in the harness image (ps/pgrep when a guest has to be inspected from inside).
-FROM debian:trixie-slim
+ARG DEBIAN_RELEASE=trixie-20261104
+ARG DEBIAN_IMAGE_DIGEST=sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+FROM debian:${DEBIAN_RELEASE}-slim@${DEBIAN_IMAGE_DIGEST}
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         qemu-system-x86 qemu-utils \

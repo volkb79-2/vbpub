@@ -717,7 +717,13 @@ def _check_v15_r2(
         source_lane.get("env") != {}
         or source_lane.get("env_passthrough") != ["PATH"]
         or source_lane.get("infrastructure")
-        != {"ASSAY_RESOURCE_OBSERVER_SOCKET": "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET"}
+        != {
+            "ASSAY_RESOURCE_OBSERVER_SOCKET": {
+                "source": "required-env:ASSAY_RESOURCE_OBSERVER_SOCKET",
+                "identity": False,
+                "reason": "host observer transport socket",
+            }
+        }
     ):
         raise ValueError("committed qualification lane environment policy differs")
     effective_env = document.get("env_effective")
