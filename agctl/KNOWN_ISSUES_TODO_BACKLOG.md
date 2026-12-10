@@ -24,6 +24,42 @@ read them via `importlib.resources`, or drop the locator sentence and state that
 from a checkout. Either way `CONSUMERS.md` and the shipped wheel agree. `pyproject.toml` is
 outside P01's file list, which is why this is filed rather than fixed here.
 
+## AGC-8 — pi route readiness and run mode are bash flags a caller can get wrong
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** scripts/controller/README.md "OpenAI subscription routes", scripts/controller/pi-impl.sh (:1360-1376 subscription readiness, :1471 run mode), scripts/controller/pi-review.sh, scripts/controller/pi-auth-reseed.py, CTL-111
+
+**Problem.** Two decisions that a caller must get exactly right today live in shell arguments and
+environment variables, and both were measured wrong on 2026-12-09:
+
+(a) **Route readiness.** pi selects its credential file with `PI_CODING_AGENT_DIR`, not `HOME`. A
+readiness probe written as `HOME=~/.pi-codex-github2 pi auth check` answers
+`credentials_not_configured` for a healthy account — the same answer a dead route gives — and an
+agent concluded "all automated reviewer routes are dead" while github2 was ready/oauth. The
+correct probe is `PI_CODING_AGENT_DIR=~/.pi-codex-<account> pi auth check --provider openai-codex`
+(volker was `invalid`; a codex `sol` route's 401 `token_expired` says nothing about the pi accounts).
+
+(b) **Run mode.** A review relaunched through `pi-impl.sh` prints `run mode implementer (default)`:
+a writable toolset aimed at the very head under review. Review must go through `pi-review.sh`,
+which sets review mode and the read-only tool set. Nothing in the invocation makes that choice
+visible, so the caller has to remember it.
+
+**Wanted.** One Python entry point (agctl) that owns both choices, with the bash launchers kept as
+the execution layer but never as the decision layer:
+
+- `agctl pi check --account <account>` returns a closed status per account — `ready` (with
+  `oauth`/`api-key`), `invalid`, `expired`, `not-configured`, `unreachable` — probed with
+  `PI_CODING_AGENT_DIR` and never folding "not configured" into "dead". JSON and a human line.
+- `agctl run` / `agctl review` select the launcher and mode by verb; `review` cannot select
+  implementer argv, and the chosen mode is recorded and reported before the run starts (the
+  existing `.mode`/`session-modes` records stay the source of truth).
+- `agctl auth reseed --from-codex-home <home> --account <account>` wraps
+  `pi-auth-reseed.py` (dry-run first; no token on stdout).
+
+**Acceptance.** Fake agent dirs covering each readiness state (a `HOME`-only probe must be named as
+the wrong method, not silently used); a review verb whose argv is asserted read-only in a test; a
+reseed that refuses an API-key and an expired source. The point is that an operator cannot pick the
+wrong launcher or believe a healthy account is dead.
+
 ## AGC-4 — the machine plan source and a real gate-to-package join
 
 **State:** open · **Severity:** medium · **Owner:** platform · **Links:** reopens AGC-1, docs/design/agctl/DESIGN.md sections 3 and 4a, agctl/src/agctl/runs.py, agctl/src/agctl/sources.py

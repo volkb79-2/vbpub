@@ -103,7 +103,7 @@ esac
 hosts_file=${CONTROLLER_REMOTE_HOSTS_FILE:-$CONTROLLER_HOSTS_FILE}
 [[ $hosts_file == /* ]] || hosts_file=$CONTROLLER_HOME/$hosts_file
 [[ -f $hosts_file ]] || die "host table missing: $hosts_file"
-py=${CONTROLLER_REMOTE_PYTHON:-python3}
+py=${CONTROLLER_REMOTE_PYTHON:?CONTROLLER_REMOTE_PYTHON is not set: it comes from scripts/controller/.env.controller (python3 in the shipped default, needs 3.11+ for tomllib)}
 "$py" -c 'import tomllib' 2>/dev/null || die "$py cannot import tomllib (needs Python 3.11+); set CONTROLLER_REMOTE_PYTHON"
 repo=$(git -C "$CONTROLLER_REPO" rev-parse --show-toplevel 2>/dev/null) || die "CONTROLLER_REPO is not a git checkout: $CONTROLLER_REPO"
 
@@ -136,9 +136,9 @@ remote_probe() {
 api_check >/dev/null 2>&1 || die "provider identity check for $host FAILED; refusing to contact the host" 3
 
 # 3. admission: weight (MiB) -> k of N flock slots
-slots=${CONTROLLER_REMOTE_SLOTS:-4}      # total slots; unit = budget / slots. Keep one value for every caller.
+slots=${CONTROLLER_REMOTE_SLOTS:?CONTROLLER_REMOTE_SLOTS is not set: it comes from scripts/controller/.env.controller (1..8, 4 in the shipped default)}      # total slots; unit = budget / slots. Keep one value for every caller.
 [[ $slots =~ ^[1-8]$ ]] || die 'CONTROLLER_REMOTE_SLOTS must be 1..8'
-budget_mb=${CONTROLLER_REMOTE_BUDGET_MB:-5120}   # the host gate slice's MemoryHigh (host-owned limit)
+budget_mb=${CONTROLLER_REMOTE_BUDGET_MB:?CONTROLLER_REMOTE_BUDGET_MB is not set: it comes from scripts/controller/.env.controller (MiB, 5120 in the shipped default)}   # the host gate slice's MemoryHigh (host-owned limit)
 [[ $budget_mb =~ ^[0-9]+$ && $budget_mb -ge $slots ]] || die 'CONTROLLER_REMOTE_BUDGET_MB must be a positive integer MiB, at least one per slot'
 unit=$(( budget_mb / slots ))
 weights_file=${CONTROLLER_REMOTE_WEIGHTS_FILE:-$CONTROLLER_HOME/remote-gate-weights.tsv}
@@ -184,7 +184,7 @@ PYEOF
 need=$(( (weight + unit - 1) / unit )); (( need < 1 )) && need=1; (( need > slots )) && need=$slots
 lockdir=$CONTROLLER_HOME/remote-gate-locks
 mkdir -p -- "$lockdir"
-admit_deadline=${CONTROLLER_REMOTE_SLOT_WAIT_S:-7200}
+admit_deadline=${CONTROLLER_REMOTE_SLOT_WAIT_S:?CONTROLLER_REMOTE_SLOT_WAIT_S is not set: it comes from scripts/controller/.env.controller (seconds, 7200 in the shipped default)}
 [[ $admit_deadline =~ ^[0-9]+$ ]] || die 'CONTROLLER_REMOTE_SLOT_WAIT_S must be a non-negative integer'
 exec {mfd}>"$lockdir/$host.admit"
 flock -w "$admit_deadline" "$mfd" || die "admission ticket not obtained within ${admit_deadline}s" 75
@@ -210,7 +210,7 @@ close_slots() {
   for fd in "${lockfds[@]}"; do eval "exec $fd>&-"; done
 }
 if [[ -n ${CONTROLLER_REMOTE_DRYRUN:-} ]]; then
-  ( close_slots; exec sleep "${CONTROLLER_REMOTE_DRY_HOLD:-0}" )
+  ( close_slots; exec sleep "${CONTROLLER_REMOTE_DRY_HOLD:?CONTROLLER_REMOTE_DRY_HOLD is not set: it comes from scripts/controller/.env.controller (seconds, 0 in the shipped default)}" )
   echo "remote-gate.sh: dry run, nothing sent to the host" >&2
   exit 0
 fi
@@ -244,7 +244,7 @@ rg=${CONTROLLER_REMOTE_GATE_PY:-}
 if [[ -z $rg ]]; then
   # The runner is taken from the reference branch, never from the commit under test: a gate must not run its own runner.
   rg=$CONTROLLER_HOME/tools/remote-gate-main.py
-  runner_ref=${CONTROLLER_REMOTE_GATE_PY_REF:-origin/main}
+  runner_ref=${CONTROLLER_REMOTE_GATE_PY_REF:?CONTROLLER_REMOTE_GATE_PY_REF is not set: it comes from scripts/controller/.env.controller (origin/main in the shipped default)}
   # Concurrent runs share this path: each writes its own temporary file in the same directory and renames it over the
   # snapshot (atomic), so one run can never publish or truncate the other's half-written copy.
   rg_tmp=$(mktemp "$rg.XXXXXX") || die "cannot create a temporary runner snapshot beside $rg" 3
@@ -258,10 +258,10 @@ fi
 [[ -f $rg ]] || die "remote-gate.py not found: $rg" 3
 
 run_args=(--hosts-file "$hosts_file" --out-dir "$out" run "$host" . "$lane" --project-dir "$pdir")
-run_args+=(--repo "${CONTROLLER_REMOTE_REPO_NAME:-vbpub}")   # this IS the vbpub repo: the checkout directory name must not decide
+run_args+=(--repo "${CONTROLLER_REMOTE_REPO_NAME:?CONTROLLER_REMOTE_REPO_NAME is not set: it comes from scripts/controller/.env.controller (vbpub in the shipped default)}")   # this IS the vbpub repo: the checkout directory name must not decide
 [[ -z $base ]] || run_args+=(--base "$base")
 run_args+=(${store_args[@]+"${store_args[@]}"})
-run_args+=(--name "$name" --wait-psi "${CONTROLLER_REMOTE_WAIT_PSI:-120}")
+run_args+=(--name "$name" --wait-psi "${CONTROLLER_REMOTE_WAIT_PSI:?CONTROLLER_REMOTE_WAIT_PSI is not set: it comes from scripts/controller/.env.controller (seconds, 120 in the shipped default)}")
 tmp=$(mktemp "$CONTROLLER_HOME/.rgw-XXXXXX.out")
 ( close_slots; cd "$wt" && "$py" "$rg" "${run_args[@]}" ${extra[@]+-- "${extra[@]}"} ) 2>&1 | ( close_slots; exec tee "$tmp" >&2 )
 rc=${PIPESTATUS[0]}

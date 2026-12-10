@@ -38,6 +38,13 @@ VOCABULARY = {
     "reserved attrs keys": ("uid", "gid", "pid", "comm", "peer", "issuer"),
     "events args": ("from_real_ns", "to_real_ns", "names", "limit", "cursor"),
     "rule 2a read verbs": ("current", "subscribe", "events"),
+    "resource-limits refusals": (
+        "unit-unresolvable",
+        "unit-not-loaded",
+        "cgroup-path-not-absolute",
+    ),
+    "resource-limits fact states": ("value", "unsupported", "not-implemented", "unknown"),
+    "required resource-limits config": ("[resource_limits].authored_fragment_roots",),
 }
 
 #: A markdown link target: `[text](target)` and `![alt](target)`.
@@ -175,6 +182,12 @@ class DeployedConfig(unittest.TestCase):
         for key in ("annotate_rate_per_s", "annotate_burst"):
             self.assertIn(key, data["limits"], f"[limits] lost {key}")
         self.assertIn("events_ring_bytes", data["store"], "[store] lost events_ring_bytes")
+        # HOB-124's documented key is deferred until M5: the shipped parser is
+        # `deny_unknown_fields` with only probe/limits/store, so installing
+        # `[resource_limits]` now exits 2. Keep the installed example clean.
+        self.assertNotIn(
+            "resource_limits", data, "[resource_limits] must not be installed before M5"
+        )
 
 
 if __name__ == "__main__":

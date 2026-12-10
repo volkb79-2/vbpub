@@ -19,6 +19,22 @@ shutil.copy2(repo / "scripts/controller/pi-live.py", controller / "pi-live.py")
 shutil.copy2(repo / "scripts/controller/job-status.sh", controller / "job-status.sh")
 shutil.copy2(repo / "scripts/controller/resume-lib.sh", controller / "resume-lib.sh")
 
+
+# Every controller script reads its defaults from `.env.controller` with `${KEY:?}`
+# (see tests/test-config-centralized.sh), so the committed default set and the
+# context policy travel WITH the scripts. A variant without them would be judged
+# on a missing configuration instead of on the change it carries -- the wrapper
+# would refuse at launch rather than run with the value under test.
+CONFIG_SIBLINGS = (".env.controller", "context-policy.json")
+
+
+def copy_config(destination: Path) -> None:
+    for name in CONFIG_SIBLINGS:
+        shutil.copy2(repo / "scripts/controller" / name, destination / name)
+
+
+copy_config(controller)
+
 # A mutant wrapper must be judged on the change it carries, not on a missing
 # sibling file: the continuation prompt and the run-mode rule files are read from
 # SCRIPT_DIR, and review mode reads the one read-only argv definition.
@@ -43,6 +59,7 @@ def account_helper_mutant(name: str, before: str, after: str) -> Path:
                      "continue-empty-completion.md", "implementer-prompt-rules.md",
                      "implementer-yield-block.md"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
+    copy_config(variant)
     target = variant / "opendesign-accounts.py"
     target.write_text(original.replace(before, after, 1), encoding="utf-8")
     target.chmod(0o755)
@@ -170,6 +187,7 @@ def pi_review_mutant(name: str, before: str, after: str) -> Path:
                      "continue-empty-completion.md", "review-prompt-rules.md",
                      "implementer-prompt-rules.md", "implementer-yield-block.md", "pi-review-argv"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
+    copy_config(variant)
     # pi-impl.sh refuses to launch without its signal-guard shims beside it.
     shutil.copytree(repo / "scripts/controller/pi-shims", variant / "pi-shims")
     target = variant / "pi-review.sh"
@@ -207,6 +225,7 @@ def pi_review_argv_mutant(name: str, before: str, after: str) -> Path:
                      "review-prompt-rules.md", "implementer-prompt-rules.md",
                      "implementer-yield-block.md"):
         shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
+    copy_config(variant)
     shutil.copytree(repo / "scripts/controller/pi-shims", variant / "pi-shims")
     original = (repo / "scripts/controller/pi-review-argv").read_text(encoding="utf-8")
     if original.count(before) != 1:
@@ -463,6 +482,7 @@ def codex_wrapper_with_lib_mutant(name: str, before: str, after: str) -> Path:
     shutil.copy2(repo / "scripts/controller/continue-empty-completion.md", variant / "continue-empty-completion.md")
     shutil.copy2(repo / "scripts/controller/implementer-prompt-rules.md", variant / "implementer-prompt-rules.md")
     shutil.copy2(repo / "scripts/controller/implementer-yield-block.md", variant / "implementer-yield-block.md")
+    copy_config(variant)
     mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
     return variant / "codex-impl.sh"
 
@@ -537,8 +557,8 @@ mutant("scripts/controller/codex-impl.sh", "codex-pinned-route-effort.sh",
        '    od_start_kind=pinned\n'
        '    default_model=deepseek-v4.1-flash-eco\n'
        '    default_effort=max')
-mutant("scripts/controller/opencode-impl.sh", "opencode-default-provider.sh",
-       'provider=${OPENCODE_PROVIDER:-opendesign_github2}', 'provider=${OPENCODE_PROVIDER:-opendesign}')
+mutant("scripts/controller/.env.controller", "opencode-default-provider.sh",
+       'OPENCODE_PROVIDER=opendesign_github2', 'OPENCODE_PROVIDER=opendesign')
 mutant("scripts/controller/README.md", "README-home-override-route.md",
        '`CODEX_HOME_OVERRIDE` wins on Luna and an explicit `CODEX_ROUTE=sol`',
        '`CODEX_HOME_OVERRIDE` is honoured on every route.')
@@ -557,7 +577,7 @@ mutant("scripts/controller/codex-impl.sh", "codex-autoresume-attempt-stream.sh",
 mutant("scripts/controller/codex-impl.sh", "codex-autoresume-limit-validation.sh",
        'raise SystemExit(0 if value <= 2147483647 else 1)', 'raise SystemExit(0)')
 mutant("scripts/controller/codex-impl.sh", "codex-stale-run-markers.sh",
-       '  if (( ${#existing[@]} > 0 )); then\n    if [[ ${CONTROLLER_RUN_FORCE:-0} != 1 ]]; then',
+       '  if (( ${#existing[@]} > 0 )); then\n    if [[ ${CONTROLLER_RUN_FORCE:?CONTROLLER_RUN_FORCE is not set: it comes from scripts/controller/.env.controller (0 refuses a name with evidence, 1 replaces one)} != 1 ]]; then',
        '  if (( ${#existing[@]} > 0 )); then\n    if false; then')
 mutant("scripts/controller/codex-impl.sh", "codex-stale-run-resume-mode.sh",
        'if [[ $mode == new ]]; then\n  existing=()',
@@ -629,7 +649,7 @@ mutant("scripts/controller/gate-run.sh", "gate-run-refusal-example.sh",
        'gate-run: configure the gate lock paths before running')
 for _name, _before, _after in (
     ("slots-range", '[[ $slots =~ ^[12345678]$ ]] || {', '[[ $slots =~ ^[0-9]+$ ]] || {'),
-    ("slots-default", 'slots=${CONTROLLER_GATE_SLOTS:-2}', 'slots=${CONTROLLER_GATE_SLOTS:-3}'),
+    ("slots-default", 'slots=${CONTROLLER_GATE_SLOTS:-$(controller_gate_slots_default)}', 'slots=3'),
     ("one-slot-needs-gate2", 'if (( slots == 1 )); then\n  required_locks', 'if false; then\n  required_locks'),
     ("one-slot-message", 'gate-run: CONTROLLER_GATE_LOCK must be configured as an absolute path (CONTROLLER_GATE_SLOTS=1 uses one slot)',
      'gate-run: CONTROLLER_GATE_LOCK and CONTROLLER_GATE2_LOCK must be set (CONTROLLER_GATE_SLOTS=1 uses one slot)'),
@@ -676,6 +696,7 @@ def gate_with_lib_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
     variant.mkdir(parents=True, exist_ok=True)
     shutil.copy2(repo / "scripts/controller/gate-run.sh", variant / "gate-run.sh")
+    copy_config(variant)
     mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
     return variant / "gate-run.sh"
 
@@ -781,7 +802,7 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-limits-order.py",
        '    urge = max(inform, positive("CTX_URGE_AT", URGE_AT))',
        '    urge = positive("CTX_URGE_AT", URGE_AT)')
 mutant("scripts/controller/resume-read.sh", "resume-read-no-budget.sh",
-       'TOTAL=${RESUME_READ_TOTAL:-26500}', 'TOTAL=0')
+       'TOTAL=${RESUME_READ_TOTAL:?RESUME_READ_TOTAL is not set: it comes from scripts/controller/.env.controller (bytes, 26500 in the shipped default)}', 'TOTAL=0')
 # CTL-105: a project role is DERIVED, so the derivation is what gets mutated -- both
 # halves of it. Dropping the STATE.md requirement would turn a typo into a silent
 # empty read (the fail-open this estate treats as a hazard), and dropping the
@@ -877,7 +898,7 @@ mutant("scripts/controller/pi-impl.sh", "pi-run-name-guard.sh",
        '[[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $name != *..* ]] || {',
        '[[ -n $name ]] || {')
 mutant("scripts/controller/pi-impl.sh", "pi-run-collision-guard.sh",
-       '    if [[ ${CONTROLLER_RUN_FORCE:-0} != 1 ]]; then',
+       '    if [[ ${CONTROLLER_RUN_FORCE:?CONTROLLER_RUN_FORCE is not configured (see .env.controller)} != 1 ]]; then',
        '    if false; then')
 # CTL-14: the run-name ownership guard. Three ways it can be lost: no claim at
 # all (two wrappers interleave), a claim taken but never released (a killed
@@ -928,6 +949,7 @@ def pi_wrapper_with_lib_mutant(name: str, before: str, after: str) -> Path:
                     "implementer-prompt-rules.md", "implementer-yield-block.md", "review-prompt-rules.md",
                     "pi-review-argv"):
         shutil.copy2(repo / "scripts/controller" / sibling, variant / sibling)
+    copy_config(variant)
     mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
     return variant / "pi-impl.sh"
 
@@ -1178,11 +1200,17 @@ mutant("scripts/controller/pi-impl.sh", "pi-mode-local-env-flip.sh",
 # P-plat-26d: every implementer shell has the fixed pi extension, a successful
 # preflight before the name is claimed, and no caller extension-control seam.
 mutant("scripts/controller/pi-impl.sh", "pi-pidns-args-dropped.sh",
-       '  base_pi_args+=(--no-extensions -e "$pidns_extension")',
+       '  if [[ $pidns_mode == on ]]; then\n    base_pi_args+=(-e "$pidns_extension")\n  fi',
        '  : # the implementer shell extension is omitted')
 mutant("scripts/controller/pi-impl.sh", "pi-pidns-project-extensions-enabled.sh",
-       '  base_pi_args+=(--no-extensions -e "$pidns_extension")',
+       '  base_pi_args+=(--no-extensions)',
+       '  : # extension discovery stays enabled')
+mutant("scripts/controller/pi-impl.sh", "pi-pidns-off-still-wraps.sh",
+       '  if [[ $pidns_mode == on ]]; then\n    base_pi_args+=(-e "$pidns_extension")\n  fi',
        '  base_pi_args+=(-e "$pidns_extension")')
+mutant("scripts/controller/pi-impl.sh", "pi-pidns-typo-accepted.sh",
+       "  *) printf 'ERROR: PI_CTL_PIDNS=%s; use on or off\\n' \"$pidns_mode\" >&2; exit 2 ;;",
+       "  *) : ;;")
 mutant("scripts/controller/pi-impl.sh", "pi-pidns-preflight-dropped.sh",
        '  if pidns_probe_output=$(/usr/bin/env -u SHELLOPTS -u BASHOPTS "$pidns_wrapper" -c true 2>&1); then',
        '  if true; then')
@@ -1616,12 +1644,10 @@ mutant("scripts/controller/job-status.sh", "job-status-no-live.sh",
        '    if False:')
 # The documented defaults (600 s quiet, 1800 s in one tool call) must hold when
 # no environment override is given.
-mutant("scripts/controller/job-status.sh", "job-status-default-stall.sh",
-       'stall_seconds=${JOB_STATUS_STALL_SECONDS:-600}',
-       'stall_seconds=${JOB_STATUS_STALL_SECONDS:-6000}')
-mutant("scripts/controller/job-status.sh", "job-status-default-hung.sh",
-       'hung_tool_seconds=${JOB_STATUS_HUNG_TOOL_SECONDS:-1800}',
-       'hung_tool_seconds=${JOB_STATUS_HUNG_TOOL_SECONDS:-18000}')
+mutant("scripts/controller/.env.controller", "job-status-default-stall.sh",
+       'JOB_STATUS_STALL_SECONDS=600', 'JOB_STATUS_STALL_SECONDS=6000')
+mutant("scripts/controller/.env.controller", "job-status-default-hung.sh",
+       'JOB_STATUS_HUNG_TOOL_SECONDS=1800', 'JOB_STATUS_HUNG_TOOL_SECONDS=18000')
 # Liveness is the OWNER RECORD's verdict, not `kill -0` on the payload's pid:
 # a recycled pid answers "alive" for a stranger.
 mutant("scripts/controller/job-status.sh", "job-status-owner-record-ignored.sh",
@@ -1840,10 +1866,10 @@ queue_with_lib_variant(
     'isinstance(x, str) and x.count("|") == 1 and "\\n" not in x and "\\r" not in x\n        and all(part.strip() for part in x.split("|", 1))',
     'isinstance(x, str) and "|" in x',
 )
-mutant("scripts/controller/gate-run.sh", "gate-run-profile-default.sh",
-       'export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-off}', 'export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-on}')
+mutant("scripts/controller/lib.sh", "gate-run-profile-default.sh",
+       "controller_run_gate_profile_default() {\n  printf 'off\\n'", "controller_run_gate_profile_default() {\n  printf 'on\\n'")
 mutant("scripts/controller/gate-run.sh", "gate-run-profile-override.sh",
-       'export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-off}', 'export RUN_GATE_PROFILE=off')
+       'export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-$(controller_run_gate_profile_default)}', 'export RUN_GATE_PROFILE=off')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-identity.sh",
        'api_check >/dev/null 2>&1 || die "provider identity', 'true || die "provider identity')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-allow-list.sh",
@@ -1881,7 +1907,7 @@ for _name, _before, _after in (
     ("old-env-dry-hold", " REMOTE_GATE_DRY_HOLD:CONTROLLER_REMOTE_DRY_HOLD; do", "; do"),
     ("weights-unreadable-silent", "except FileNotFoundError:\n    pass", "except OSError:\n    pass"),
     ("weights-missing-warns", "except FileNotFoundError:\n    pass", "except KeyError:\n    pass"),
-    ("repo-name-default", '"${CONTROLLER_REMOTE_REPO_NAME:-vbpub}"', '"${CONTROLLER_REMOTE_REPO_NAME:-}"'),
+    ("repo-name-default", '--repo "${CONTROLLER_REMOTE_REPO_NAME:?CONTROLLER_REMOTE_REPO_NAME is not set: it comes from scripts/controller/.env.controller (vbpub in the shipped default)}"', '--repo "not-vbpub"'),
     ("snapshot-fixed-name", 'rg_tmp=$(mktemp "$rg.XXXXXX") || die "cannot create a temporary runner snapshot beside $rg" 3', 'rg_tmp=$rg.new'),
     ("snapshot-leftover", '    rm -f -- "$rg_tmp"\n    die "cannot read scripts', '    die "cannot read scripts'),
 ):
@@ -1940,6 +1966,7 @@ def doctor_with_lib_mutant(name: str, before: str, after: str) -> Path:
     variant.mkdir(parents=True, exist_ok=True)
     shutil.copy2(repo / "scripts/controller/ctl-doctor.sh", variant / "ctl-doctor.sh")
     shutil.copy2(repo / "scripts/controller/ctl-hygiene.sh", variant / "ctl-hygiene.sh")
+    copy_config(variant)
     mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
     return variant / "ctl-doctor.sh"
 
@@ -1977,7 +2004,7 @@ for _name, _before, _after in (
     ("pinned-logs", "--exclude-dir=logs ", ""),
     ("pinned-scan", '[[ ${#scan_dirs[@]} -eq 0 ]] || scan_roots+=("${scan_dirs[@]}")', ":"),
     ("pinned-home", 'scan_roots=("$CONTROLLER_HOME")', "scan_roots=()"),
-    ("profile-default", "${RUN_GATE_PROFILE:-off} (gate-run.sh", "${RUN_GATE_PROFILE:-on} (gate-run.sh"),
+    ("profile-default", 'run_gate_profile=${RUN_GATE_PROFILE:-$(controller_run_gate_profile_default)}', 'run_gate_profile=off'),
     ("gate-lock-unset", "another directory'; fi\n  if [[ -z $path ]]; then", "another directory'; fi\n  if false; then"),
     ("gate-lock-absolute", "elif [[ $path != /* ]]; then", "elif false; then"),
     ("gate-lock-parent", "if [[ -d $parent && -w $parent ]]; then record OK", "if true; then record OK"),

@@ -15,6 +15,10 @@ priority: 2
 filed_date: "2026-12-09"
 ---
 
+## Dependency resolved (2026-12-09)
+
+NL-90 landed the same day: `type` now accepts the six values the estate writes, so this trove lints clean (`nyxloom lint` from `cgprofile/` exits 0, measured against the repo source). The five findings that could not be fixed without relabelling a record are therefore gone for the right reason, and the remaining work in this entry is only the lane.
+
 ## Problem
 
 `nyxloom lint` on this trove reported **53** `BLG2` errors, and every one of
