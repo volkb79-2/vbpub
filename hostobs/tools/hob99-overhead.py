@@ -43,6 +43,11 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent
 
+# The imports below load sibling source and the reference client from the mounted checkout; keep the
+# judged tree bytecode-free however the tool is invoked (the lanes mount it read/write and check it
+# stays clean).
+sys.dont_write_bytecode = True
+
 #: The Rust gate/dev image marker `tools/live-demo.py` checks; the same fact and message shape.
 CONTAINER_MARKER = Path("/usr/local/share/hostobs-Cargo.lock.registry-sha256")
 WATCH_TIMEOUT_FLOOR_S = 20
