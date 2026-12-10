@@ -251,3 +251,35 @@ def test_cli_help_registers_the_three_read_only_verbs():
         status, output, error = _run(_app(), ["context", command, "--help"])
         assert status == 0 and error == ""
         assert "--json" in output
+
+
+def test_context_verbs_return_usage_errors_for_invalid_advice_replay_and_interval_inputs(
+    context_examples, tmp_path
+):
+    status, _, error = _run(
+        _app(),
+        [
+            "context", "analyze", "--scenario", str(context_examples / "scenarios.json"),
+            "--interval", "0",
+        ],
+    )
+    assert status == 2
+    assert "interval must be positive" in error
+
+    advice_path = tmp_path / "not-an-object.json"
+    advice_path.write_text("[]", encoding="utf-8")
+    status, _, error = _run(
+        _app(),
+        [
+            "context", "advise", "--config", str(advice_path),
+            "--events", str(context_examples / "events.jsonl"), "--session", "impl-live",
+        ],
+    )
+    assert status == 2
+    assert "advice config must be an object" in error
+
+    replay_path = tmp_path / "invalid-replay.json"
+    replay_path.write_text("{}", encoding="utf-8")
+    status, _, error = _run(_app(), ["context", "replay", "--config", str(replay_path)])
+    assert status == 2
+    assert "invalid replay config" in error

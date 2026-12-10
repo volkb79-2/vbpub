@@ -195,7 +195,7 @@ operator-owned `$CONTROLLER_HOME/agctl.toml` (default `~/controller/agctl.toml`)
 different file with `AGCTL_TOML`. The profile below is synthetic fixture data; replace the
 role/model/effort and prices with verified values before using a profile for advice.
 
-```toml
+```text
 [context]
 min_growth_samples = 5
 recent_requests = 30
