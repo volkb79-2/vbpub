@@ -1440,20 +1440,21 @@ process figure are different scopes and not interchangeable). The probe's own pr
 new recipe, [`docs/OBSERVED-OVERHEAD.md`](docs/OBSERVED-OVERHEAD.md), and the controller records
 the block its run printed beside this issue. The tool hard-codes none of these numbers.
 
-**The block the recipe prints (2026-12-10, head `850e1a5d7`, `HOB99_VERDICT PASS`).**
+**The block the recipe prints (2026-12-10, head `08f0de54f`, `HOB99_VERDICT PASS`).**
 `HOB99_PROBE_PROC_CPU_USEC = 80000` over 60 intervals, i.e. **`HOB99_PROBE_CPU_PER_TICK_US = 1333`
 — about 1.3 ms of probe CPU per one-second tick, ~0.13 % of one core**. The counter's quantum
 bounds that: `SC_CLK_TCK = 100`, so the delta is 8 clock ticks and the per-tick figure is
-1250–1417 µs. Three runs of this recipe have printed 7, 8 and 9 clock ticks (70,000 / 80,000 /
-90,000 µs, per-tick 1166 / 1333 / 1500 µs): they agree on the order of magnitude and disagree on
-the digit, which is what a 10 ms counter gives, not a stability result. `HOB99_SCAN_MS = 0` (one
-entity), `HOB99_TICKS_SKIPPED_VALUES = [0]`, `HOB99_STATUS_SEQ = 62` (the last delivered tick, so
-inside the measured window). The container-cgroup figure beside it (`HOB99_ENTITY_CPU_USEC`) was
-91,384 µs, the extra being the two clients and the harness in the same cgroup.
-`HOB99_SCOPE` for the recorded run:
+1250–1417 µs. Four runs have printed 7, 8, 8 and 9 clock ticks (70,000 / 80,000 / 80,000 /
+90,000 µs, per-tick 1166 / 1333 / 1333 / 1500 µs): they agree on the order of magnitude and
+disagree on the digit, which is what a 10 ms counter gives, not a stability result.
+`HOB99_SCAN_MS = 0` (one entity), `HOB99_TICKS_SKIPPED_VALUES = [0]`, `HOB99_STATUS_SEQ = 62`
+(the last delivered tick, so inside the measured window). The container-cgroup figure beside it
+(`HOB99_ENTITY_CPU_USEC`) was 92,135 µs, the extra being the two clients and the harness in the
+same cgroup. `HOB99_SCOPE` for the recorded run:
 `entity=/ entities=1 sampled-cgroup=/ block-contents=not-enumerated process=probe(pid=363)
-pid-shape=exec-in-place spawner=363 observed_argv0=sh attempts=2`. The controller's evidence
-(block, transcript, conditions) is
+pid-shape=exec-in-place spawner=363 attempts=1`. The resolver's first read named the probe here
+(no race to catch); another run on the same recipe printed `observed_argv0=sh attempts=2`. The
+controller's evidence (block, transcript, conditions) is
 `.controller-state/hostobs/evidence/hob99-native-container-20261210/REPORT.md`.
 
 The measured half is the **release build on native hardware in a container with one entity**,
