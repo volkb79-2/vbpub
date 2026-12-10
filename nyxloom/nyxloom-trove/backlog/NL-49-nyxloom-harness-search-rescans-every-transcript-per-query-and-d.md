@@ -50,4 +50,4 @@ The harness store is owned by Nyxloom's search and extract layer. Per-session da
 
 **2026-12-10** — An intermediate v6 schema bump invalidated v5 rows so Pi extension and system records were reclassified as synthetic.
 
-**2026-12-10** — The current index schema is v8. It invalidates older cached projections so Codex's canonical `event_msg` prose layer, Claude's synthetic framing/API-error classes, and metadata-only records are rebuilt correctly; existing saved search handles are cleared by the rebuild. Real-store cold-build size/time and common-query latency remain unmeasured, so this entry stays open.
+**2026-12-10** — The current index schema is v9. It invalidates older cached projections so Codex's canonical `event_msg` prose layer, Claude's synthetic framing/API-error and tag-only command-echo classes, Pi's declared file-entry skips, and metadata-only records are rebuilt correctly; existing saved search handles are cleared by the rebuild. Real-store cold-build size/time and common-query latency remain unmeasured, so this entry stays open.

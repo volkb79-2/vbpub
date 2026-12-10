@@ -722,7 +722,10 @@ the cache is sensitive local data and should be protected like the source logs.
 Each record is indexed into separate title, first-prompt, operator,
 assistant, tool, and other fields. OpenCode messages and their parts form one
 record. Pi's session header is used for discovery but is not searchable
-conversation evidence. FTS5 narrows candidates; Nyxloom applies token
+conversation evidence. Pi file-entry metadata and duplicate run-stream events
+declared in the adapter's deliberate-skip set are also excluded. `context_edit`
+remains searchable lifecycle evidence because the Pi adapter emits it as a
+lifecycle marker. FTS5 narrows candidates; Nyxloom applies token
 boundaries, role, phrase, synthetic-record, and activity-date filters to the
 indexed content. SQL narrows candidates by role, and Python checks the role
 again before accepting each record; that second check is intentional defense
@@ -732,8 +735,9 @@ or add to the operator-breadth ranking bonus. This includes Pi extension
 `custom_message` and `system` records, Codex `compacted` records, and Claude
 records with `isCompactSummary: true`, `isMeta`,
 `isVisibleInTranscriptOnly`, `interruptedMessageId`, or
-`isApiErrorMessage`. Cards mark a best snippet drawn from a synthetic record,
-and JSON carries `snippet_synthetic` for the same distinction.
+`isApiErrorMessage`, or tag-only slash-command echoes. Cards mark a best
+snippet drawn from a synthetic record, and JSON carries `snippet_synthetic`
+for the same distinction.
 Nyxloom's own search invocation remains indexed for current-session detection,
 but it does not contribute to the session's turn or record totals.
 Codex conversation prose comes from the adapter's canonical `event_msg`
