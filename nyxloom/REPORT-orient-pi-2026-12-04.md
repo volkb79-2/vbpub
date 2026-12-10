@@ -273,7 +273,15 @@ files, including the exact-file source root `tools/jsonl-metrics.py`; no lines
 or branches were missing, excluded, or unclassified. Later follow-ups split
 record completeness from path classification, flag unmeasured result shapes and
 duplicate starts, and classify cwd-relative bare filenames. Their gate evidence
-is recorded after it runs.
+follows.
+
+| sha | run id | result | coverage |
+|---|---|---|---|
+| `63baf7e9cd016cdf0d95da1be83dd101f97439a3` | `rgw-tester-unified-20261210T153423-v1001` | R0 PASS; R1 PASS | 3,326/3,326 lines; 960/960 branches |
+
+This run resolved base `591d94871790196649da1a29bb8a28a947ded09a` and judged
+10 files, including the exact-file source root `tools/jsonl-metrics.py`. No
+lines or branches were missing, excluded, or unclassified.
 ## What only a real host / VM can prove
 
 - That the gate image's Python reads a 90k-line stream in acceptable time on a
