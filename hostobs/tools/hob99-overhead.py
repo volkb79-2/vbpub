@@ -120,6 +120,7 @@ class Measurement:
     proc_cpu_usec: int
     cpu_per_tick_us: int
     scan_ms: int
+    status_seq: int
     skipped_values: list[int]
     scope: str
 
@@ -741,6 +742,16 @@ def measure(
         return Refusal(
             f"the status reply carries no status.tick.scan_ms: {json.dumps(reply)[:200]}"
         )
+    status_seq = tick.get("seq") if isinstance(tick, dict) else None
+    if type(status_seq) is not int or status_seq < 0:
+        return Refusal(
+            f"the status reply carries no status.tick.seq: {json.dumps(reply)[:200]}"
+        )
+    if not first_seq <= status_seq <= last_seq:
+        return Refusal(
+            f"the status reply is from tick seq {status_seq}, outside the measured window "
+            f"{first_seq}..{last_seq}; status.tick.scan_ms is not the measured window's figure"
+        )
 
     kernel = os.uname().release
     if not kernel:
@@ -778,6 +789,7 @@ def measure(
         f" proc_utime_stime={first['utime']}+{first['stime']}"
         f"->{last['utime']}+{last['stime']}"
         f" proc_hz={hz}"
+        f" status_seq={status_seq}"
         f" observe_blocks={len(sequence)} seq={first_seq}..{last_seq} intervals={intervals}"
         f" samples=cgroup@first-and-last-delivered-tick proc@first-and-last-delivered-tick"
     )
@@ -793,6 +805,7 @@ def measure(
         proc_cpu_usec=proc_cpu_usec,
         cpu_per_tick_us=cpu_per_tick_us,
         scan_ms=scan_ms,
+        status_seq=status_seq,
         skipped_values=skipped_values,
         scope=scope,
     )
@@ -815,6 +828,7 @@ def render(result: Measurement | Refusal) -> list[str]:
         f"HOB99_PROBE_PROC_CPU_USEC={measurement.proc_cpu_usec}",
         f"HOB99_PROBE_CPU_PER_TICK_US={measurement.cpu_per_tick_us}",
         f"HOB99_SCAN_MS={measurement.scan_ms}",
+        f"HOB99_STATUS_SEQ={measurement.status_seq}",
         f"HOB99_TICKS_SKIPPED_VALUES={json.dumps(measurement.skipped_values)}",
         f"HOB99_SCOPE={measurement.scope}",
         "HOB99_VERDICT PASS",
@@ -927,6 +941,13 @@ def main(argv: list[str]) -> int:
                 transcript.append("watch stderr:")
                 transcript.extend(observe_stderr.rstrip("\n").splitlines())
             transcript.append(f"watch exit: {observe_status}")
+            # The status request goes out immediately after the last observe block, before the
+            # operator watch: the reply's tick.seq is then inside the measured window, and
+            # `measure()` refuses it otherwise. A whole operator tick later would already be the
+            # next tick and could not be tied to the window it is quoted beside.
+            status_text = request_status(observe_path)
+            transcript.extend([STATUS_SECTION])
+            transcript.extend(status_text.splitlines())
             append_watch(
                 transcript,
                 DEMO.WATCH_OPERATOR,
@@ -943,9 +964,6 @@ def main(argv: list[str]) -> int:
                 if last_sample is not None
                 else "last\terror=the last tick block never arrived"
             )
-            status_text = request_status(observe_path)
-            transcript.extend([STATUS_SECTION])
-            transcript.extend(status_text.splitlines())
         except OSError as error:
             print(f"hob99-overhead: cannot start child: {error}", file=sys.stderr)
             return 1

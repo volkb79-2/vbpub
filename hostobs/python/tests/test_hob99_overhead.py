@@ -122,7 +122,7 @@ class MeasurementBlock(unittest.TestCase):
         result = TOOL.measure(transcript(), 2)
         self.assertIsInstance(result, TOOL.Measurement)
         lines = TOOL.render(result)
-        self.assertEqual([line.split("=")[0] for line in lines[:13]], [
+        self.assertEqual([line.split("=")[0] for line in lines[:14]], [
             "HOB99_KERNEL",
             "HOB99_CPU_MODEL",
             "HOB99_PROBE_PATH",
@@ -134,6 +134,7 @@ class MeasurementBlock(unittest.TestCase):
             "HOB99_PROBE_PROC_CPU_USEC",
             "HOB99_PROBE_CPU_PER_TICK_US",
             "HOB99_SCAN_MS",
+            "HOB99_STATUS_SEQ",
             "HOB99_TICKS_SKIPPED_VALUES",
             "HOB99_SCOPE",
         ])
@@ -148,6 +149,8 @@ class MeasurementBlock(unittest.TestCase):
         self.assertEqual(result.proc_cpu_usec, 10_000_000)
         self.assertEqual(result.cpu_per_tick_us, 5_000_000)
         self.assertEqual(result.scan_ms, 7)
+        # The status reply's own tick seq is inside the window it is quoted beside.
+        self.assertEqual(result.status_seq, 4)
         self.assertEqual(result.skipped_values, [0])
         self.assertIn("entity=/", result.scope)
         self.assertIn("entities=1", result.scope)
@@ -191,6 +194,18 @@ class Refusals(unittest.TestCase):
                 transcript(probe_binary=["path=/tmp/hostobs-probe", "sha256=deadbeef"]), 2
             ),
             "the probe binary's SHA-256 was not read",
+        )
+
+    def test_a_status_reply_from_outside_the_window_is_refused(self):
+        status = json.dumps({"uptime_ms": 60, "tick": {"seq": 5, "scan_ms": 7}})
+        self.assertRefused(
+            TOOL.measure(transcript(status=status), 2), "outside the measured window 2..4"
+        )
+
+    def test_a_status_reply_without_its_tick_seq_is_refused(self):
+        status = json.dumps({"uptime_ms": 60, "tick": {"scan_ms": 7}})
+        self.assertRefused(
+            TOOL.measure(transcript(status=status), 2), "no status.tick.seq"
         )
 
     def test_a_missing_scan_ms_is_refused_by_name(self):
