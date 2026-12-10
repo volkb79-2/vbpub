@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 import unittest
 from pathlib import Path
 
@@ -20,6 +21,11 @@ SCRIPT = HOSTOBS / "tools" / "hob99-overhead.py"
 def load_tool():
     spec = importlib.util.spec_from_file_location("hostobs_hob99_overhead", SCRIPT)
     module = importlib.util.module_from_spec(spec)
+    # `exec_module` does not register the module, and `dataclass(frozen=True)` resolves its own
+    # module through `sys.modules[cls.__module__]`; without this line the import fails with
+    # `AttributeError: 'NoneType' object has no attribute '__dict__'` (the conformance lane's
+    # collection error, 2026-12-10) instead of running a single case.
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -111,9 +117,9 @@ class MeasurementBlock(unittest.TestCase):
         self.assertEqual(result.wall_s, 60.0)
         # cpu.usage_usec delta from the first block (100) to the last (300).
         self.assertEqual(result.cgroup_cpu_usec, 200)
-        # (1010-10 + 2-2) = 1000 ticks at 100 Hz = 10,000 usec; 10,000 // 2 intervals.
-        self.assertEqual(result.proc_cpu_usec, 10000)
-        self.assertEqual(result.cpu_per_tick_us, 5000)
+        # (1010-10 + 2-2) = 1000 ticks at 100 Hz = 10 s = 10,000,000 usec; 10,000,000 // 2 intervals.
+        self.assertEqual(result.proc_cpu_usec, 10_000_000)
+        self.assertEqual(result.cpu_per_tick_us, 5_000_000)
         self.assertEqual(result.scan_ms, 7)
         self.assertEqual(result.skipped_values, [0])
         self.assertIn("entity=/", result.scope)
