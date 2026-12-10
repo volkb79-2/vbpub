@@ -602,6 +602,35 @@ def test_a_run_started_without_collect_store_asks_the_host_for_no_store(tmp_path
     assert not (run_dir / "assay-store.tgz").exists()
 
 
+# ---- the texts a consumer reads: --collect-store help, the cancel verb, and cancel's own sentence ----
+
+def test_the_collect_store_help_names_both_new_lines_and_the_cancelled_rc(capsys):
+    with pytest.raises(SystemExit):
+        rg.parser().parse_args(["run", "--help"])
+    h = capsys.readouterr().out
+    assert "STORE-COLLECT-CUT-SHORT" in h and "STORE-COLLECT-SKIPPED" in h, h
+    assert "exits 143 (CANCELLED)" in h and "never STORE_RC 77" in h, h
+    assert "STORE_CANCEL_STOP_CAP_S" in h and "STORE_CANCEL_PACK_CAP_S" in h, h
+
+
+def test_the_cancel_verb_has_a_one_line_help_of_its_own(capsys):
+    with pytest.raises(SystemExit):
+        rg.parser().parse_args(["--help"])
+    h = capsys.readouterr().out
+    assert "cancel" in h and "stop a run, keeping its --collect-store store" in h, h
+
+
+def test_the_cancel_sentence_depends_on_whether_the_run_has_a_store(tmp_path):
+    ctx, out = ctx_for(tmp_path, git_handlers() + [psi(1, 1), ("ls /home/runner/checkouts", rg.Result(0, ""))])
+    rg.cmd_run(ctx, run_args(tmp_path, "r1002", "/wt", "suite", "--detach", "--name", "t8",
+                             "--collect-store", "scripts/.run-gate/assay-shards/k1"))
+    assert rg.cmd_cancel(ctx, rg.parser().parse_args(["cancel", "t8"])) == 0
+    assert "packs the --collect-store store" in out[-1], out[-1]
+    rg.cmd_run(ctx, run_args(tmp_path, "r1002", "/wt", "suite", "--detach", "--name", "t9"))
+    assert rg.cmd_cancel(ctx, rg.parser().parse_args(["cancel", "t9"])) == 0
+    assert "no --collect-store store to pack" in out[-1], out[-1]  # nothing is packed, so nothing may be claimed
+
+
 def test_a_stale_local_store_file_never_survives_a_recollect(tmp_path):
     good = hashlib.sha256(PAYLOAD.encode()).hexdigest()
     ctx, out, rc, run_dir = collected(tmp_path, f"{good}  assay-store.tgz\n")
