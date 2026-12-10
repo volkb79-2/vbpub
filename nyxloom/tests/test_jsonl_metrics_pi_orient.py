@@ -595,6 +595,28 @@ def test_path_helpers_cover_repo_cwd_and_external_boundaries(metrics):
     assert metrics._unclassified_python_paths(
         "python -c \"Path('/tmp/external/src/a.py').read_text()\""
     ) == ["/tmp/external/src/a.py"]
+    assert metrics._unclassified_python_paths(
+        "python -c \"Path('plain-name') + open('*.py') + Path('relative/a.py')\""
+    ) == ["relative/a.py"]
+
+
+def test_pi_bash_path_resolution_uses_cwd_then_known_roots(metrics):
+    classified, outside = metrics._pi_bash_paths(
+        "cat /workspaces/dstdns/libs/a.py && cat libs/b.py && "
+        "cat new-project/src/c.py && cat /checkout/nyxloom/d.py",
+        ("/checkout/",),
+    )
+    assert [row[0] for row in classified] == [
+        "libs/a.py", "libs/b.py", "new-project/src/c.py", "nyxloom/d.py"]
+    assert outside == []
+    assert metrics._pi_bash_paths("cat unknown/a.py", ()) == ([], ["unknown/a.py"])
+    assert metrics._pi_bash_paths("cd ~ && cat unknown/a.py", ("/checkout/",)) == (
+        [], ["unknown/a.py"])
+    assert metrics._pi_bash_paths("cd - && cat unknown/a.py", ("/checkout/",)) == (
+        [], ["unknown/a.py"])
+    assert metrics._pi_bash_paths("cd $ROOT && cat unknown/a.py", ("/checkout/",)) == (
+        [], ["unknown/a.py"])
+    assert metrics._pi_bash_paths("cat new-project/*.py && cat plain", ()) == ([], [])
 
 
 def test_bash_mutation_heuristic_covers_common_writers_and_filters(metrics):
@@ -606,7 +628,8 @@ def test_bash_mutation_heuristic_covers_common_writers_and_filters(metrics):
         "rm src/g.py && touch src/h.py && truncate -s 0 src/i.py && "
         "mkdir build && rmdir old-build && chmod +x src/j.py && "
         "echo ignored > /dev/null && tee /dev/null && "
-        "perl -i -pe 's/a/b/' src/*.py && cp src/a.py src/*.py"
+        "perl -i -pe 's/a/b/' src/*.py && cp src/a.py src/*.py && "
+        "rm /dev/null src/*.py"
     )
     targets = set(metrics._bash_mutation_targets(command))
     assert {"report.txt", "src/a.py", "src/b.py", "src/c.py", "src/d.py",
@@ -617,15 +640,52 @@ def test_bash_mutation_heuristic_covers_common_writers_and_filters(metrics):
     assert "src/*.py" in targets
 
 
+def test_claude_orientation_counts_paths_before_bash_and_native_writes(metrics, tmp_path):
+    transcript = _write(tmp_path, "claude-mutations.jsonl", [
+        {"type": "assistant", "timestamp": "2026-12-04T00:00:00Z",
+         "message": {"usage": {"input_tokens": 1, "output_tokens": 1}, "content": [
+             {"type": "tool_use", "id": "ignored", "name": "TaskCreate", "input": {}},
+         ]}},
+        {"type": "assistant", "timestamp": "2026-12-04T00:00:01Z",
+         "message": {"usage": {"input_tokens": 1, "output_tokens": 1}, "content": [
+             {"type": "tool_use", "id": "read", "name": "Bash",
+              "input": {"command": "cat nyxloom/docs/a.md nyxloom/docs/b.md"}},
+         ]}},
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "read", "content": "r" * 400},
+        ]}},
+        {"type": "assistant", "timestamp": "2026-12-04T00:00:02Z",
+         "message": {"usage": {"input_tokens": 1, "output_tokens": 1}, "content": [
+             {"type": "tool_use", "id": "write1", "name": "Bash",
+              "input": {"command": "echo x > nyxloom/docs/out.txt"}},
+         ]}},
+        {"type": "assistant", "timestamp": "2026-12-04T00:00:03Z",
+         "message": {"usage": {"input_tokens": 1, "output_tokens": 1}, "content": [
+             {"type": "tool_use", "id": "write2", "name": "Bash",
+              "input": {"command": "tee nyxloom/docs/later.txt"}},
+         ]}},
+    ])
+    d = metrics.compute_orientation(transcript)
+    assert d["boundary_idx"] == 2
+    assert d["boundary_kind"] == "bash_write"
+    assert d["boundary_target"] == "nyxloom/docs/out.txt"
+    assert d["orientation_calls"] == 1
+    assert d["mutating_bash_calls"] == 2
+    assert d["first_mutating_bash_call"] == 2
+    assert d["per_file"]["nyxloom/docs/a.md"]["chars"] == 400
+    assert d["per_file"]["nyxloom/docs/b.md"]["chars"] == 0
+
+
 def test_pi_reader_helpers_reject_bad_shapes_without_losing_valid_records(metrics, tmp_path):
     missing = tmp_path / "missing.jsonl"
     assert metrics._pi_stream_header(missing) == {
         "shape": "unreadable", "version": None, "cwd": ""}
     assert metrics._pi_stream_prefixes(missing) == ()
     assert metrics._pi_stream_header(_write(tmp_path, "empty.jsonl", []))["shape"] == "other"
+    assert metrics._pi_stream_prefixes(tmp_path / "empty.jsonl") == ()
 
     header = tmp_path / "header.jsonl"
-    header.write_text("\nnot-json\n[]\n{\"type\": 7}\n"
+    header.write_text("\nnot-json\n[]\n{\"type\": 7}\n{\"quoted\":\"session\"}\n"
                       + json.dumps(_session()) + "\n"
                       + json.dumps({"type": "turn_start"}) + "\n")
     info = metrics._pi_stream_header(header)
@@ -649,7 +709,8 @@ def test_pi_reader_helpers_reject_bad_shapes_without_losing_valid_records(metric
     ]}}) == 3
 
     import io
-    records = io.StringIO("not-json\n" + json.dumps({"type": "tool_execution_start"}) + "\n"
+    records = io.StringIO("not-json\n{bad, \"tool_execution_start\"}\n"
+                         + json.dumps({"type": "tool_execution_start"}) + "\n"
                          + json.dumps({"type": "tool_execution_end"}) + "\n"
                          + json.dumps({"quoted": "tool_execution_start"}) + "\n")
     assert list(metrics._pi_relevant_lines(records, "tool_execution_start")) == [
@@ -663,6 +724,7 @@ def test_pi_cli_reports_malformed_records_and_refuses_unsupported_shapes(
     path = tmp_path / "malformed.jsonl"
     path.write_text("\n".join([
         json.dumps(_session()),
+        "",
         "not-json",
         json.dumps("not-an-object"),
         json.dumps({"type": 7}),

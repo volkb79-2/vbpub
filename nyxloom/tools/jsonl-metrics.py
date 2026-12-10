@@ -1240,8 +1240,6 @@ def _pi_bash_paths(command: str, extra_prefixes: tuple[str, ...] = (),
         return None, absolute
 
     for tokens in _bash_segments(command):
-        if not tokens:
-            continue
         prog = Path(tokens[0]).name
         rest = tokens[1:]
         if prog == "cd":
@@ -1291,8 +1289,6 @@ def _bash_mutation_targets(command: str) -> list[str]:
         if target and not target.startswith(("/dev/", "&")):
             targets.append(_normalize_path(target))
     for tokens in _bash_segments(stripped):
-        if not tokens:
-            continue
         prog = Path(tokens[0]).name
         rest = tokens[1:]
         non_flags = [t for t in rest if not t.startswith("-")]
