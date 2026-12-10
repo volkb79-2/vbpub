@@ -48,12 +48,20 @@ default mount inside the container and read `HOB99_SCOPE`'s `entities=` beside t
 
 **2. In a container, entity `/` is not the probe.** It is the container's cgroup and holds the
 probe, the two `watch` processes, the status client **and** the harness process that reads
-`/proc`, so `cpu.usage_usec` there is the whole container's cost, not the probe's. Bounding the probe's own interference therefore needs the probe's **process**
-cost, which no shipped verb reports. The tool reads `/proc/<pid>/stat` when the first and the
+`/proc`, so `cpu.usage_usec` there is the whole container's cost, not the probe's. Bounding the
+probe's own interference therefore needs the probe's **process** cost, which no shipped verb
+reports. The tool reads `/proc/<pid>/stat` when the first and the
 last tick block arrive (the same instant the cgroup value for those blocks was sampled), so both
-deltas cover the same window. The pid is the tool's own child: `tools/live-demo.py`'s spawner
-`exec`s the probe, so the recorded pid is the probe, and the tool checks `/proc/<pid>/cmdline`
-against the `--probe` path before it measures.
+deltas cover the same window. **Which pid is the probe is confirmed by bounded observation, not
+by one instantaneous read.** `tools/live-demo.py`'s spawner is `sh`, and the `exec` that becomes
+the probe happens after `Popen` returns, so the spawner pid may name `sh` for a moment and a shell
+may not replace itself in place at all. The tool polls `<proc-root>/<spawner>/cmdline` for
+`PROBE_PID_CONFIRM_MS` (2000) in 50 ms steps (`pid-shape=exec-in-place`), and if that window ends
+without a match it walks the spawner's `task/<tid>/children` to depth 4 and takes the descendant
+whose cmdline names the `--probe` path (`pid-shape=child-of-spawner`). Only then does it sample
+that pid at both tick boundaries. When neither shape is found it exits 2 naming **both** facts
+(the argv[0] it read and the descendant scan's result) instead of measuring an unconfirmed pid.
+`--proc-root` overrides `/proc` (the unit test drives the resolver through a fixture tree).
 
 `HOB99_SCOPE` also prints `entities=`, the number of sampled entities: the probe's per-tick cost
 includes the cgroup walk, so a figure over one entity (the container root) is the probe's fixed
@@ -85,7 +93,8 @@ a checkout whose target directory is not the pinned one, derive it exactly as
 Exit codes: `0` the block is a measurement and the verdict is `PASS`; `1` the verdict is `FAIL`,
 and the stdout is the single refusal line (or the block passed but `--out` could not be written,
 which is also announced on stderr); `2` nothing was measured (not a dev/lane container,
-not the container's own cgroup root, bad arguments, or a started pid that is not the probe).
+not the container's own cgroup root, bad arguments, or a spawner whose pid shape was never
+confirmed as the probe).
 
 ## Reading the block
 
@@ -100,22 +109,24 @@ HOB99_PROBE_PROC_CPU_USEC=...
 HOB99_PROBE_CPU_PER_TICK_US=...
 HOB99_SCAN_MS=...
 HOB99_TICKS_SKIPPED_VALUES=[0]
-HOB99_SCOPE=entity=/ block-cgroup=container(probe+clients+tool) process-cgroup=probe-only(pid=...) entities=...
+HOB99_SCOPE=entity=/ block-cgroup=container(probe+clients+tool) process-cgroup=probe-only(pid=...) pid-shape=... spawner=... entities=...
  ...
 HOB99_VERDICT PASS
 ```
 
 `HOB99_SCOPE` is the line to quote next to the numbers: it names the entity, both scopes, the
-number of sampled entities, the
+confirmed `pid-shape` and its spawner, the number of sampled entities, the
 `cpu.usage_usec` first/last values with their seqs, the `utime+stime` first/last values with the
 tick rate, the block and interval counts, and the sample points. A figure copied without its
 scope line is a number without its meaning.
 
 The tool prints **no number it did not read**. A missing `status.tick.scan_ms`, a missing
 `/proc/<pid>/stat` sample or pid, a non-zero `probe.ticks_skipped`, a status reply that never
-arrived, a probe that did not exit 0 on `SIGTERM`, and a window in which the process CPU did not
-increase are each a single line `HOB99_VERDICT FAIL <reason naming the fact>`, with no value
-lines at all — never a zero and never a guess.
+arrived, a probe that did not exit 0 on `SIGTERM`, a window in which the process CPU did not
+increase, and a pid that changes between the first and the last tick are each a single line
+`HOB99_VERDICT FAIL <reason naming the fact>`, with no value lines at all — never a zero and
+never a guess. An unconfirmed probe pid is refused before the stream starts (exit 2), naming both
+the argv[0] that was read and the descendant scan's result.
 
 ## The first recorded figures (native, release, container)
 
