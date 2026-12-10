@@ -692,6 +692,12 @@ def test_pi_reader_helpers_reject_bad_shapes_without_losing_valid_records(metric
     assert metrics._pi_stream_prefixes(missing) == ()
     assert metrics._pi_stream_header(_write(tmp_path, "empty.jsonl", []))["shape"] == "other"
     assert metrics._pi_stream_prefixes(tmp_path / "empty.jsonl") == ()
+    full_prefix = tmp_path / "full-prefix.jsonl"
+    full_prefix.write_text("\n".join(
+        json.dumps({"type": "turn_start", "n": i})
+        for i in range(metrics.PI_LINE_PEEK)
+    ) + "\n")
+    assert metrics._pi_stream_prefixes(full_prefix) == ()
 
     header = tmp_path / "header.jsonl"
     header.write_text("\nnot-json\n[]\n{\"type\": 7}\n{bad, \"session\"}\n"
