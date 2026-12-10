@@ -947,7 +947,7 @@ mod tests {
         seq: Arc<AtomicU64>,
         now: Arc<AtomicU64>,
         closed: Arc<AtomicU64>,
-        join: Option<JoinHandle<io::Result<bool>>>,
+        join: Option<JoinHandle<io::Result<StopCause>>>,
     }
 
     impl Rig {
