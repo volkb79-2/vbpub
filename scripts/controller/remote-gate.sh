@@ -235,6 +235,31 @@ has_run_records() {
   [[ -e $run_dir || -L $run_dir || -e $final || -L $final ]] && return 0
   compgen -G "$logs/$name.verdict-*.json" >/dev/null
 }
+# A record left STAGED by an invocation that died between its launch and publication
+# (SIGKILL ran no trap) still belongs to this name: the staging directory carries the
+# name, so ownership is provable, never guessed. Publish the record with the same
+# no-replacement rename the normal path uses, so `remote-gate status|logs|collect
+# <name>` can read the interrupted run's own record, and leave a staging directory
+# that owns no meta.json removed (it holds no record at all).
+recovered_record=0
+recover_staged_record() {
+  local staged
+  while IFS= read -r -d '' staged; do
+    if [[ -f $staged/$name/meta.json ]]; then
+      mv -Tn -- "$staged/$name" "$run_dir" 2>/dev/null || true
+      if [[ ! -e $staged/$name && ! -L $staged/$name ]]; then
+        recovered_record=1
+        rm -rf -- "$staged"
+      fi
+    else
+      rm -rf -- "$staged"
+    fi
+  done < <(find "$out" -maxdepth 1 -type d -name ".$name.stage.*" -print0 2>/dev/null)
+}
+recover_staged_record
+if (( recovered_record )); then
+  echo "remote-gate.sh: recovered an interrupted run's record into $run_dir; no verdict or artifact from it is reported here" >&2
+fi
 has_run_records && die "run name '$name' already has records; run record: NOT CREATED" 2
 # The scratch worktree is created and removed per run. Keep it OUTSIDE every editor workspace folder (the default sits under
 # $CONTROLLER_HOME, which an IDE may have open): extensions that scan folders adopt it as a repository or index it.

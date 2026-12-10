@@ -569,7 +569,9 @@ mutant("scripts/controller/codex-impl.sh", "codex-autoresume-bound.sh",
        'while (( auto_count < auto_limit )) && reasoning_end',
        'while (( auto_count <= auto_limit )) && reasoning_end')
 mutant("scripts/controller/codex-impl.sh", "codex-project-doc-budget.sh",
-       'project_doc_args=(-c project_doc_max_bytes=131072)', 'project_doc_args=()')
+       'project_doc_args=(-c "$project_doc_key=$project_doc_bytes")', 'project_doc_args=()')
+mutant("scripts/controller/codex-impl.sh", "codex-project-doc-guard.sh",
+       '    *"$project_doc_key"*) return 0 ;;', '    *) return 0 ;;')
 mutant("scripts/controller/codex-impl.sh", "codex-autoresume-attempt-stream.sh",
        '  # The whole invocation stream is the source of truth. A failed or empty later\n'
        '  # attempt must not erase a completed agent message that this invocation\'s\n'
@@ -1925,6 +1927,8 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-reads-unpublished-recor
        'run_published=0', 'run_published=1')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-incomplete-is-record.sh",
        'if [[ -f $staged_run_dir/meta.json ]]; then', 'if [[ -d $staged_run_dir ]]; then')
+mutant("scripts/controller/remote-gate.sh", "remote-gate-orphan-stage.sh",
+       '-name ".$name.stage.*"', '-name ".$name.stage.never"')
 for _name, _before, _after in (
     ("old-env-silent", '[[ -z ${!old_name:-} ]] || echo', 'true || echo'),
     ("old-env-one-dropped", " REMOTE_GATE_DRYRUN:CONTROLLER_REMOTE_DRYRUN \\\n", " \\\n"),

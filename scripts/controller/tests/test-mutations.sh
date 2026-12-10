@@ -138,6 +138,8 @@ expect_killed codex-run-name-claim \
   env CODEX_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/codex-run-name-claim.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
 expect_killed codex-project-doc-budget \
   env CODEX_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/codex-project-doc-budget.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
+expect_killed codex-project-doc-guard \
+  env CODEX_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/codex-project-doc-guard.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
 expect_killed codex-resume-stale-marker \
   env CODEX_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/codex-resume-stale-marker.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
 expect_killed codex-resume-stale-last-text \
@@ -642,7 +644,7 @@ for gate_run_profile_mutant in default override; do
     env GATE_RUN_SCRIPT="$ROOT/mutants/scripts/controller/gate-run-profile-$gate_run_profile_mutant.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
 done
 for remote_gate_mutant in identity allow-list project-dir-guard slot-roundup weight-min oom-delta budget-verdict verdict-anchor verdict-shard commit-binding slot-descriptors base-forward api-override runner-ref base-passthrough base-twice \
-                          name-truncates-pid reads-unpublished-record incomplete-is-record \
+                          name-truncates-pid reads-unpublished-record incomplete-is-record orphan-stage \
                           old-env-silent old-env-one-dropped old-env-py-name old-env-dry-hold weights-unreadable-silent weights-missing-warns repo-name-default snapshot-fixed-name snapshot-leftover; do
   expect_killed "remote-gate-$remote_gate_mutant" \
     env REMOTE_GATE_SCRIPT="$ROOT/mutants/scripts/controller/remote-gate-$remote_gate_mutant.sh" bash "$SCRIPT_DIR/test-remote-gate.sh"

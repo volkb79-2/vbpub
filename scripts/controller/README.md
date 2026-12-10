@@ -157,7 +157,10 @@ Use this order for each implementation task.
 
    Every Codex new launch, manual resume, and automatic continuation sets
    `project_doc_max_bytes=131072`, so repository instructions such as this
-   checkout's `AGENTS.md` fit within Codex's project-document budget.
+   checkout's `AGENTS.md` fit within Codex's project-document budget. The
+   installed CLI silently ignores a `-c` key it does not know, so the wrapper
+   probes the key before it claims the run and refuses to launch when the CLI
+   does not name it: a bound the tool ignores is worse than no bound.
 
    Pi is the favored Open Design DeepSeek route. Start the wrapper detached so
    the controller can return immediately; it writes run evidence under
@@ -1474,7 +1477,12 @@ Run names have the form `rgw-<UTC-second>-p<PID>-<lane>-<host>`, truncated to
 runner writes into a private per-invocation directory; the wrapper publishes
 and reads a result only when that directory contains its `meta.json`. A
 refusal without its own record says `run record: NOT CREATED` and does not
-report or copy another run's log, verdict, or artifacts.
+report or copy another run's log, verdict, or artifacts. A wrapper that dies
+between its launch and that publication leaves its record staged under
+`.rgw-<name>.stage.*/`; the next invocation of that name publishes it (the
+staging directory carries the name, so ownership is proven, not guessed), so a
+later `remote-gate status|logs|collect <name>` can still read the interrupted
+run, and then refuses to take the name itself.
 `-- --base <ref>` (or `--base=<ref>`) after the commit is accepted as a spelling
 of `--base <ref>`: either way the base commit travels to the host with the
 bundle and `--base` is forwarded to the host's `run-gate` once.
