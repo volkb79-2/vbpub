@@ -48,7 +48,7 @@ functional:
   **Every write goes through one module**, `crates/store/src/fsio.rs`, and the `lint` lane
   refuses a write anywhere else (plan v4 §A.3). The byte layout is specified in
   [`docs/SEGMENT-FORMAT.md`](docs/SEGMENT-FORMAT.md).
-- **Observer host facts (planned, HOB-124):** `resource-limits/1` will answer slice and ancestor memory limits, `cpu.max` quota/period, PSI and authored-unit resolution via `HOSTOBS_OBSERVER_SOCKET`, with trusted roots from `[resource_limits].authored_fragment_roots`; refusals are `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`, `unsupported`, `unavailable` or `unknown` ([design rationale](docs/DESIGN-GUIDE.md#observer-host-facts-hob-124)).
+- **Observer host facts (planned, HOB-124):** `resource-limits/1` will answer slice and ancestor memory limits, `cpu.max` quota/period, PSI and authored-unit resolution via `HOSTOBS_OBSERVER_SOCKET`, with trusted roots from the required `[resource_limits].authored_fragment_roots`; refusals are `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`, `unsupported`, `not-implemented` or `unknown`. Do not add this table before M5: the shipped parser refuses unknown tables (exit 2). ([design rationale](docs/DESIGN-GUIDE.md#observer-host-facts-hob-124)).
 
 The three crates are pure in the sense that matters: facts in, typed answers out, and every
 refusal is a typed error rather than a panic or an invented zero. The codec's refusals cover
@@ -78,8 +78,12 @@ payload bound — before accepting a payload.
 The `probe` binary is now the activated process: `hostobs-probe --config <path>` adopts exactly
 the named `LISTEN_FDS` sockets configured in `[probe] levels`, starts the sampler, and serves the
 sans-IO `Server` from one bounded non-blocking poll loop. It never binds, spawns or installs a
-signal handler; `SIGTERM` keeps its default action. `hostobs-probe --version` prints the
-package name and version. The installed config path supplied explicitly by the unit is
+signal handler; `SIGTERM` is blocked before the sampler starts and watched through a signalfd in
+the poll loop. On `SIGTERM` the probe finishes every connection, writes inferred `abandoned`
+ends for open spans, seals the store so a consumer reads a sealed segment rather than the one the
+process was still writing, and exits 0; the `closing shutting-down` EVT is one best-effort
+non-blocking write a client must not depend on (WIRE §5.4). A crash or `SIGKILL` does none of that.
+`hostobs-probe --version` prints the package name and version. The installed config path supplied explicitly by the unit is
 `/etc/hostobs/hostobsd.toml`; a start-up refusal is one stderr line and exit 2.
 
 ### Crate layout

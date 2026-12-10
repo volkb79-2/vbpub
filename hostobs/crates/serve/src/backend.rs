@@ -514,6 +514,11 @@ pub trait Backend {
     fn spans(&mut self, args: &SpansArgs) -> Result<SpanWindow, PageRefusal>;
     /// Close spans owned by a connection that the server is removing.
     fn connection_closed(&mut self, conn: ConnId);
+    /// The server has stopped serving and closed every connection; a backend with buffered
+    /// state publishes it here. Called exactly once per served process, by the stop path, after
+    /// the last `connection_closed` of both stop causes (see
+    /// [`Server::stopped`](crate::server::Server::stopped)).
+    fn stopped(&mut self) {}
 }
 
 /// The driver's per-turn hook (docs/PROBE-PROCESS.md §(b)).
