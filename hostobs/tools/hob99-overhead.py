@@ -168,10 +168,10 @@ def parse_args(argv: list[str]) -> Arguments | int:
     return Arguments(probe, watch, ticks, cgroup_root, proc_root, out)
 
 
-def self_cgroup() -> str | None:
-    """The run's cgroup v2 membership path, or None when it cannot be read."""
+def self_cgroup(proc_root: Path = DEFAULT_PROC_ROOT) -> str | None:
+    """The run's cgroup v2 membership path from `<proc_root>/self/cgroup`, or None."""
     try:
-        text = Path("/proc/self/cgroup").read_text(encoding="utf-8")
+        text = (proc_root / "self" / "cgroup").read_text(encoding="utf-8")
     except OSError:
         return None
     for line in text.splitlines():
@@ -180,7 +180,7 @@ def self_cgroup() -> str | None:
     return None
 
 
-def quiet_tree_refusal() -> str | None:
+def quiet_tree_refusal(proc_root: Path = DEFAULT_PROC_ROOT) -> str | None:
     """The gate's own-tree condition, checked before any probe process exists.
 
     A container with a private cgroup namespace reports `0::/`, and its `/sys/fs/cgroup` is that
@@ -188,17 +188,17 @@ def quiet_tree_refusal() -> str | None:
     whose row count can change mid-run; live-demo's assess() would then (correctly) fail it, so
     this refuses to start rather than measuring a tree the recipe says it does not measure.
     """
-    found = self_cgroup()
+    found = self_cgroup(proc_root)
     if found is None:
         return (
-            "cannot read /proc/self/cgroup, so the cgroup-namespace root is unknown; "
-            "bind /sys/fs/cgroup only inside a container whose own root is the target"
+            f"cannot read {proc_root / 'self' / 'cgroup'}, so the cgroup-namespace root is "
+            "unknown; bind /sys/fs/cgroup only inside a container whose own root is the target"
         )
     if found != "/":
         return (
-            f"/proc/self/cgroup says 0::{found}, not 0::/; the measurement needs the "
-            "container's own cgroup-namespace root as a quiet tree (one entity), and a shared "
-            "tree's row count changes mid-run"
+            f"{proc_root / 'self' / 'cgroup'} says 0::{found}, not 0::/; the measurement needs "
+            "the container's own cgroup-namespace root as a quiet tree (one entity), and a "
+            "shared tree's row count changes mid-run"
         )
     return None
 
@@ -533,10 +533,10 @@ def stop_unconfirmed(spawner) -> None:
         spawner.wait()
 
 
-def cpu_model() -> str:
-    """The CPU model line of `/proc/cpuinfo`, in the kernel's own spelling."""
+def cpu_model(proc_root: Path = DEFAULT_PROC_ROOT) -> str:
+    """The CPU model line of `<proc_root>/cpuinfo`, in the kernel's own spelling."""
     try:
-        text = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace")
+        text = (proc_root / "cpuinfo").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
     for key in ("model name", "Model", "Processor", "Hardware", "cpu model"):
@@ -563,7 +563,11 @@ def json_error(text: str) -> str:
     return ""
 
 
-def measure(transcript: str, requested_ticks: int) -> Measurement | Refusal:
+def measure(
+    transcript: str,
+    requested_ticks: int,
+    proc_root: Path = DEFAULT_PROC_ROOT,
+) -> Measurement | Refusal:
     """Read the block's facts out of a transcript; refuse by name when one was not read.
 
     The stream rules are `live-demo.py`'s own `assess()` (imported above): exactly
@@ -720,7 +724,7 @@ def measure(transcript: str, requested_ticks: int) -> Measurement | Refusal:
     kernel = os.uname().release
     if not kernel:
         return Refusal("the running kernel release was not read (os.uname().release is empty)")
-    model = cpu_model()
+    model = cpu_model(proc_root)
     if not model:
         return Refusal("the CPU model was not read: /proc/cpuinfo carries no model line")
 
@@ -730,7 +734,7 @@ def measure(transcript: str, requested_ticks: int) -> Measurement | Refusal:
         f" process-cgroup=probe-only(pid={probe_pid})"
         f" pid-shape={shape} spawner={spawner}"
         f" entities={len(cpu)}"
-        f" cgroup-root={self_cgroup() or 'unknown'}"
+        f" cgroup-root={self_cgroup(proc_root) or 'unknown'}"
         f" cpu.usage_usec={first_value}@seq{first_seq}->{last_value}@seq{last_seq}"
         f" proc=utime+stime {first['utime']}+{first['stime']}"
         f"->{last['utime']}+{last['stime']}@{hz}Hz"
@@ -781,7 +785,7 @@ def main(argv: list[str]) -> int:
         return usage_error(
             f"refusing outside a dev/lane container: marker {CONTAINER_MARKER} is absent"
         )
-    refusal = quiet_tree_refusal()
+    refusal = quiet_tree_refusal(parsed.proc_root)
     if refusal is not None:
         return usage_error(f"refusing: {refusal}")
 
@@ -832,10 +836,15 @@ def main(argv: list[str]) -> int:
             )
             try:
                 transcript.extend(
-                    Path("/proc/self/cgroup").read_text(encoding="utf-8").rstrip("\n").splitlines()
+                    (parsed.proc_root / "self" / "cgroup")
+                    .read_text(encoding="utf-8")
+                    .rstrip("\n")
+                    .splitlines()
                 )
             except OSError as error:
-                transcript.append(f"<cannot read /proc/self/cgroup: {error}>")
+                transcript.append(
+                    f"<cannot read {parsed.proc_root / 'self' / 'cgroup'}: {error}>"
+                )
             transcript.extend(["=== config ===", config.read_text(encoding="utf-8").rstrip("\n")])
             transcript.extend(
                 [
@@ -913,7 +922,7 @@ def main(argv: list[str]) -> int:
                 tmpfs_tiers.cleanup()
 
     rendered = "\n".join(transcript) + "\n"
-    result = measure(rendered, parsed.ticks)
+    result = measure(rendered, parsed.ticks, parsed.proc_root)
     print("\n".join(render(result)))
     if parsed.out is not None:
         try:
