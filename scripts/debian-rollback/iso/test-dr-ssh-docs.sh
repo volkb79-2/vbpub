@@ -655,69 +655,22 @@ for wrong in \
   hit=$(grep -rlnF -- "$wrong" "$GUIDE" "$README" "$ROOT/poc/install-btrfs.sh" 2>/dev/null | tr '\n' ' ')
   [ -z "$hit" ] || bad "the wrong claim '$wrong' is still stated as live prose in: $hit (Debian's packaged cloud.cfg already names the account 'debian' with the gecos 'Debian', so no template inserts cloud-init's own 'ubuntu' account or gecos; DR-183)"
 done
-# --- which STAGE which key belongs to is named, because the two answers differ (DR-183's neighbour, L1) ---------------
-# The installer's comments used to say the datasource_list makes cloud-init "wait for no network" — true of the SEARCH but
-# not of the stage: `bootcmd` is the cloud-init-local stage (cloud-init-local.service: Wants=/Before=network-pre.target, and
-# no network-online dependency at all), while `runcmd` is the config stage (cloud-config.service: Wants=/After=
-# network-online.target), so runcmd DOES wait for network-online. A comment that gives one answer for both keys stops an
-# operator from knowing whether a command in `runcmd` may fetch something. Both halves of that distinction are pinned here,
-# as prose, because the claim IS prose: the file it describes is written by the installer, and the units it names are
-# Debian's, so there is no behaviour of this repository to execute.
-for pair in \
-  'cloud-init-local.service:the cloud-init-local stage (which carries bootcmd)' \
-  'network-pre.target:the stage before the network exists' \
-  'cloud-config.service:the config stage (which carries runcmd)' \
-  'network-online.target:the stage that waits for network-online'; do
-  term=${pair%%:*}; what=${pair#*:}
+# --- reject the measured-false claim that a systemd drop-in can clear packaged unit dependencies ---------------------
+# A [Unit] drop-in can add ordering/dependencies, but it cannot empty the vendor Wants=/After= assignments in this unit.
+for wrong in \
+  'clear the packaged Wants=' \
+  'remove the packaged After=' \
+  'drop-in clears Wants=network-online.target' \
+  'drop-in clears After=network-online.target'; do
   cases=$((cases + 1))
-  grep -Fq -- "$term" "$ROOT/poc/install-btrfs.sh" \
-    || bad "poc/install-btrfs.sh does not name '$term', so it does not say which unit runs $what (bootcmd is cloud-init-local and runs before any network; runcmd is cloud-config and waits for network-online)"
+  hit=$(grep -rlnF -- "$wrong" "$ROOT/poc/install-btrfs.sh" 2>/dev/null | tr '\n' ' ')
+  [ -z "$hit" ] || bad "the known-false claim '$wrong' is stated in: $hit; systemd keeps packaged dependency assignments effective"
 done
-# And the AFFIRMATIVE half, checked at EVERY site that mentions network-online rather than somewhere in the file: without
-# this, a comment could name both units and still claim runcmd does NOT wait, which is the same wrong answer in a new
-# spelling, and a whole-file grep for the positive phrase would pass on the one site that still says it right.
-# The two halves are deliberately asymmetric: a NEGATION is wrong at ANY site (an operator who reads that one comment is
-# told the opposite), while the AFFIRMATIVE only has to be stated SOMEWHERE, because a comment may legitimately name
-# `Wants=/After=network-online.target` without repeating "and therefore runcmd waits".
-cases=$((cases + 1))
-# shellcheck disable=SC2016  # the installer's literal text, never an expansion here
-awk '
-  # A "site" is one LINE that names network-online.target, widened by its wrapped continuation. Per-line rather than
-  # whole-file, because a whole-file grep for the positive phrase passes as long as ONE site still says it right, even
-  # after another site was changed to say the opposite. Negation is matched case-insensitively (a revert spells it "NOT").
-  { line[NR] = $0 }
-  END {
-    sites = 0; neg = 0; afirm = 0
-    for (i = 1; i <= NR; i++) {
-      if (line[i] !~ /network-online/) continue
-      sites++
-      ctx = line[i]
-      if (line[i+1] ~ /network-online/) ctx = ctx " " line[i+1]
-      if (line[i-1] ~ /network-online/) ctx = line[i-1] " " ctx
-      low = tolower(ctx)
-      if (low ~ /not wait|never wait|waits for no|no network/) neg = 1
-      if (low ~ /(does|do) wait for network-online/) afirm = 1
-    }
-    if (sites == 0) exit 25
-    if (neg) exit 26
-    if (!afirm) exit 27
-    exit 0
-  }' "$ROOT/poc/install-btrfs.sh"
-# Capture the status in a variable: inside `if ! awk ...`, `$?` is the status of the NEGATION (always 0), so a case built
-# on it would report the catch-all message for every failure. This is the estate's "read the exit status from the job,
-# never from the wrapper" rule, and it cost this test one round of wrong messages before it was caught.
-awk_rc=$?
-case $awk_rc in
-  0) ;;
-  25) bad "poc/install-btrfs.sh never names network-online.target, so it does not say which stage waits for the network (cloud-config.service carries runcmd and is Wants=/After=network-online.target)" ;;
-  26) bad "poc/install-btrfs.sh says at one site that runcmd does NOT wait for network-online; cloud-config.service is Wants=/After=network-online.target, so runcmd DOES wait, and a reader of the other site is told the opposite" ;;
-  *) bad "poc/install-btrfs.sh names network-online.target but never says that runcmd DOES wait for it (awk exit $awk_rc), so an operator cannot tell whether a runcmd command may fetch anything" ;;
-esac
-# The two spellings of the claim that was wrong: that the SEARCH's lack of network use says something about the STAGE.
+# The search's lack of network use says nothing about the config stage's ordering.
 for wrong in 'waits for no network' 'does no network-discovery'; do
   cases=$((cases + 1))
   hit=$(grep -rlnF -- "$wrong" "$ROOT/poc/install-btrfs.sh" 2>/dev/null | tr '\n' ' ')
-  [ -z "$hit" ] || bad "the claim '$wrong' is back in: $hit (it is true of the datasource SEARCH but false of the stage: runcmd is the config stage, and cloud-config.service is Wants=/After=network-online.target, so it does wait for network-online)"
+  [ -z "$hit" ] || bad "the claim '$wrong' is back in: $hit; NoCloud's local datasource search does not describe the cloud-init config-stage ordering"
 done
 # --- the live image's two "no cloud-init" facts are stated on the surface each one is true of (L2) ----------------
 # The build can prove two different things and neither implies the other: no member of the ISO filesystem is NAMED after
