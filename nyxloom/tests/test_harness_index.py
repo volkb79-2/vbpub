@@ -1818,6 +1818,20 @@ def test_search_guard_clears_handles_before_rejecting_invalid_options(
     assert "new-query" in error
     assert "failed-usage mode" in error
 
+    assert harness_cli().run(argv=["search", "needle", "--client", "codex"]) == 0
+    capsys.readouterr()
+
+    def fail_save(_index, *_args, **_kwargs):
+        raise RuntimeError("index write refused")
+
+    monkeypatch.setattr(HarnessSearchIndex, "save_last_results", fail_save)
+    assert harness_cli().run(
+        argv=["search", "new-query", "--client", "codex", "--limit", "-1"],
+    ) == 2
+    warning = capsys.readouterr().err
+    assert "could not invalidate saved search handles" in warning
+    assert "index write refused" in warning
+
 
 def test_fast_search_warns_when_stale_handles_cannot_be_invalidated(
     tmp_path, monkeypatch, capsys,
