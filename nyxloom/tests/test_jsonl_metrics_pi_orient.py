@@ -815,9 +815,13 @@ def test_nested_shell_scanner_has_a_named_depth_limit(metrics):
         command = f"bash -c '{command}'"
 
     assert metrics._bash_redirect_targets(command) == ["out.txt"]
+    assert metrics._bash_commands(command) == [["cat", ">", "out.txt"]]
 
     too_deep = f"bash -c '{command}'"
     assert len(metrics._bash_nested_scripts(too_deep)) <= metrics.MAX_SHELL_NESTING
+    assert metrics._bash_redirect_targets(too_deep) == []
+    assert metrics._bash_commands(too_deep) == []
+    assert metrics._bash_mutation_targets(too_deep) == []
     assert metrics._bash_nested_script_targets(
         "bash -c 'echo x'", depth=metrics.MAX_SHELL_NESTING,
     ) == []

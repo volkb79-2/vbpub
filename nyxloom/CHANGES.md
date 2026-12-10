@@ -21,9 +21,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   detector is explicitly heuristic, and the output reports that limitation,
   unknown record types, duplicate starts, unmeasured result shapes, incomplete
   result pairs and unclassified file paths. Duplicate starts do not count as
-  orientation calls or charge the same result twice. Record completeness and
-  path classification have separate status lines; cwd-relative bare filenames
-  are classified when the stream gives a cwd, and otherwise remain visible as
+  orientation calls or charge the same result twice. Record completeness is
+  reported separately from path counts; cwd-relative bare filenames are
+  classified when the stream gives a cwd, and otherwise remain visible as
   unclassified. Pi path accounting
   handles worktree-relative `cd`, `awk`, `wc`, and sed slices; wildcard patterns
   are not counted as files. Claude Bash rows retain `kind=cmd`, while Pi Bash
@@ -31,8 +31,8 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   remain available, with a pi-only `tool split:` line. The tester-unified lane
   now instruments `tools/` and declares `tools/jsonl-metrics.py` as an
   exact-file Assay source root, so R1 judges the changed implementation.
-- Claude `orient` prints the count of unclassified absolute file paths when
-  any were reported; the line describes the measured exceptions without
+- Claude `orient` prints the count of unclassified absolute file paths on
+  every report; the line describes measured exceptions without
   claiming every path in every command was discovered.
 - The existing Claude `orient` engine now stops on recognized Bash-mediated
   writes and counts every pre-boundary result in the run total, including calls
