@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import hashlib
 import json
+import signal
 import sys
 import tempfile
 import unittest
@@ -369,6 +370,33 @@ class ProbePidResolution(unittest.TestCase):
             self.assertIsInstance(result, TOOL.PidResolution)
             self.assertEqual(result.pid, child)
 
+    def test_a_late_exec_between_the_poll_and_the_scan_is_still_confirmed(self):
+        """The re-read after the descendant scan closes the exec-between-poll-and-scan window."""
+        with tempfile.TemporaryDirectory(prefix="hob99-proc-") as temporary:
+            root = Path(temporary)
+            probe = (root / "hostobs-probe").resolve()
+            spawner = 4321
+            write_cmdline(root, spawner, ["sh", "-c", 'exec "$0"'])
+            write_children(root, spawner, [])
+            real_descendants = TOOL.descendants
+            rewrites: list[bool] = []
+
+            def descendants_then_exec(proc_root, pid):
+                if not rewrites:
+                    rewrites.append(True)
+                    write_cmdline(root, spawner, [str(probe), "--config", "/tmp/x.toml"])
+                return real_descendants(proc_root, pid)
+
+            TOOL.descendants = descendants_then_exec
+            try:
+                result = TOOL.resolve_probe_pid(spawner, probe, proc_root=root, confirm_ms=0)
+            finally:
+                TOOL.descendants = real_descendants
+            self.assertIsInstance(result, TOOL.PidResolution)
+            self.assertEqual((result.pid, result.shape), (spawner, "exec-in-place"))
+            self.assertEqual(result.observed_argv0, "sh")
+            self.assertEqual(result.attempts, 2)
+
     def test_neither_shape_refuses_naming_both_facts(self):
         """(c) No pid names the probe: the refusal carries argv[0] and the scan's result."""
         with tempfile.TemporaryDirectory(prefix="hob99-proc-") as temporary:
@@ -384,6 +412,59 @@ class ProbePidResolution(unittest.TestCase):
             self.assertIn("descendant scan examined 0 descendant(s)", result.reason)
             self.assertIn(str(probe), result.reason)
             self.assertEqual(TOOL.render(result), [f"HOB99_VERDICT FAIL {result.reason}"])
+
+
+class FakeSpawner:
+    """A duck-typed spawner: `stop_unconfirmed` only polls, signals and reaps it."""
+
+    def __init__(self, pid: int = 4321) -> None:
+        self.pid = pid
+        self.returncode = 0
+        self.signalled: list[int] = []
+
+    def poll(self):
+        return None
+
+    def send_signal(self, sig) -> None:
+        self.signalled.append(sig)
+        self.returncode = -sig
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def kill(self) -> None:
+        self.signalled.append(signal.SIGKILL)
+
+
+class UnconfirmedCleanup(unittest.TestCase):
+    """The unconfirmed cleanup reports what it could read, and claims no more."""
+
+    def test_an_unreadable_descendant_scan_says_a_probe_may_survive(self):
+        with tempfile.TemporaryDirectory(prefix="hob99-proc-") as temporary:
+            root = Path(temporary)
+            probe = (root / "hostobs-probe").resolve()
+            write_cmdline(root, 4321, ["sh", "-c", 'exec "$0"'])  # no task/<tid>/children
+            spawner = FakeSpawner()
+            notes = TOOL.stop_unconfirmed(spawner, probe, root)
+            self.assertEqual(spawner.signalled, [signal.SIGTERM])
+            self.assertTrue(
+                any("cannot rule out a probe descendant" in note for note in notes), notes
+            )
+
+    def test_a_readable_scan_that_finds_no_probe_says_so(self):
+        with tempfile.TemporaryDirectory(prefix="hob99-proc-") as temporary:
+            root = Path(temporary)
+            probe = (root / "hostobs-probe").resolve()
+            write_cmdline(root, 4321, ["sh", "-c", 'exec "$0"'])
+            write_children(root, 4321, [])
+            spawner = FakeSpawner()
+            notes = TOOL.stop_unconfirmed(spawner, probe, root)
+            self.assertTrue(
+                any("no descendant names the probe" in note for note in notes), notes
+            )
+            self.assertFalse(
+                any("cannot rule out" in note for note in notes), notes
+            )
 
 
 if __name__ == "__main__":

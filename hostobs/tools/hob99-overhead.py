@@ -477,6 +477,22 @@ def resolve_probe_pid(
     )
     if unreadable:
         scan += f"; no readable task/<tid>/children under {', '.join(map(str, unreadable))}"
+    # The scan's own unreadable window cannot be closed by another scan, so the re-read below is
+    # only the last, cheap chance to see the exec land.
+    # One re-read AFTER the scan: the exec can land between the last poll and the descendant scan,
+    # and a refusal must not outrun a fact that has since become true.
+    attempts += 1
+    argv = read_argv(spawner_pid, proc_root)
+    if names_probe(argv, probe):
+        return PidResolution(
+            pid=spawner_pid,
+            shape="exec-in-place",
+            spawner=spawner_pid,
+            observed_argv0=first_observed,
+            cmdline=" ".join(argv or []),
+            attempts=attempts,
+        )
+    observed = argv[0] if argv else observed
     return Refusal(
         f"cannot confirm the probe pid for spawner {spawner_pid}: argv[0] read as {observed!r} "
         f"after {attempts} attempt(s) in {confirm_ms} ms; {scan}"
@@ -534,19 +550,50 @@ def stop_probe(
     return spawner.returncode, sent_sigterm, notes
 
 
-def stop_unconfirmed(spawner) -> None:
-    """Stop a spawner whose pid shape was not confirmed: nothing it started may linger.
+def stop_unconfirmed(spawner, probe: Path, proc_root: Path) -> list[str]:
+    """Stop a spawner whose pid shape was not confirmed, and say what the cleanup could prove.
 
-    The refusal already says no descendant's cmdline named the probe, so there is no probe
-    descendant to leave behind; the spawner itself is still a process this run started.
+    The refusal already says no descendant's cmdline named the probe, but a scan whose
+    `task/<tid>/children` files were unreadable proves nothing: in the forking-shell shape the
+    probe may be an unseen descendant, and this function signals only the spawner it started.
+    It therefore reports, as notes for the transcript and the refusal, whether the descendant
+    scan was readable and whether any remaining descendant names the probe. It never scans an
+    arbitrary `/proc` for the probe path (that could signal another run's probe), and it never
+    claims a descendant cannot exist when it could not read the files that would say so.
     """
+    notes = [f"probe shape=unconfirmed spawner={spawner.pid}"]
     if spawner.poll() is None:
+        children, readable = descendants(proc_root, spawner.pid)
+        if not readable:
+            notes.append(
+                f"cannot rule out a probe descendant: {proc_root}/{spawner.pid}/task/<tid>/"
+                "children was unreadable, so only the spawner was signalled"
+            )
+        else:
+            named = [
+                child
+                for child in children
+                if names_probe(read_argv(child, proc_root), probe)
+            ]
+            if named:
+                notes.append(
+                    f"descendant(s) {', '.join(map(str, named))} name the probe; only the "
+                    "spawner was signalled"
+                )
+            else:
+                notes.append(
+                    "the descendant scan was readable and no descendant names the probe"
+                )
         spawner.send_signal(signal.SIGTERM)
+    else:
+        notes.append("the spawner had already exited; its descendants were not scanned")
     try:
         spawner.wait(timeout=PROBE_STOP_S)
     except subprocess.TimeoutExpired:
         spawner.kill()
         spawner.wait()
+        notes.append(f"the spawner did not exit within {PROBE_STOP_S}s and was killed")
+    return notes
 
 
 def cpu_model(proc_root: Path = DEFAULT_PROC_ROOT) -> str:
@@ -897,8 +944,16 @@ def main(argv: list[str]) -> int:
                 spawner_pid, parsed.probe, proc_root=parsed.proc_root
             )
             if isinstance(resolution, Refusal):
-                stop_unconfirmed(child)
-                print(f"hob99-overhead: {resolution.reason}", file=sys.stderr)
+                cleanup_notes = stop_unconfirmed(child, parsed.probe, parsed.proc_root)
+                for note in cleanup_notes:
+                    print(f"hob99-overhead: cleanup: {note}", file=sys.stderr)
+                print(
+                    f"hob99-overhead: refusing: {resolution.reason}; cleanup: "
+                    + "; ".join(cleanup_notes),
+                    file=sys.stderr,
+                )
+                # It has been stopped and reported above; the finally block must not stop it twice.
+                child = None
                 return 2
             confirmed = resolution
             pid = confirmed.pid
@@ -1014,6 +1069,11 @@ def main(argv: list[str]) -> int:
                     ["=== probe exit ===", f"probe exit: {status} ({label})"]
                     + [f"probe stop: {note}" for note in notes]
                 )
+            elif child is not None:
+                # An exception path left the spawner running: stop it and report what that could
+                # prove, the same as an unconfirmed shape.
+                for note in stop_unconfirmed(child, parsed.probe, parsed.proc_root):
+                    print(f"hob99-overhead: cleanup: {note}", file=sys.stderr)
             if tmpfs_tiers is not None:
                 tmpfs_tiers.cleanup()
 
