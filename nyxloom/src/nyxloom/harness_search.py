@@ -35,7 +35,7 @@ from typing import Any
 
 from .harness_errors import SearchError, SearchUsageError
 from .harness_index import METADATA_KIND, IndexedSession
-from .session_extract.adapters import claude_code, codex, opencode
+from .session_extract.adapters import claude_code, codex, opencode, pi
 from .session_extract.layout import strip_system_reminders
 from .session_extract.locate import (
     LocateError,
@@ -2295,7 +2295,7 @@ def _index_record(
             claude_code.is_framing_record(record),
             claude_code.is_interrupted_record(record),
             claude_code.is_api_error_record(record),
-        ))
+        )) or (bool(text.strip()) and claude_code.is_harness_tag_only(text))
     if client == "pi":
         message = record.get("message")
         message_role = message.get("role") if isinstance(message, dict) else None
@@ -2565,9 +2565,14 @@ def _iter_jsonl_index_records(
                         continue
                     if not isinstance(record, dict):
                         continue
-                    if client == "pi" and record.get("type") == "session":
-                        # The Pi header contains identity and cwd fields, not
-                        # conversational evidence. Discovery already reads it.
+                    if client == "pi" and pi.record_type(record) in pi.DELIBERATE_SKIP_RECORDS:
+                        # Keep file-entry metadata and repeated run-stream
+                        # events aligned with the adapter's declared skip set.
+                        # In particular, do not count model/level/label/session
+                        # metadata as conversation evidence. `context_edit`
+                        # intentionally remains searchable: the adapter emits
+                        # it as a lifecycle marker and does not declare it a
+                        # skipped file entry.
                         continue
                     if client == "codex" and record.get("type") in {
                         "turn_context", "world_state",

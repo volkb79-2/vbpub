@@ -112,8 +112,10 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   counts or the operator-breadth ranking bonus. Pi extension `custom_message`
   and system records, Codex `compacted` records, and Claude records marked
   `isCompactSummary`, `isMeta`, `isVisibleInTranscriptOnly`,
-  `interruptedMessageId`, or `isApiErrorMessage` use this classification.
-  Schema v8 rebuilds older cache rows and clears saved search handles; cards
+  `interruptedMessageId`, `isApiErrorMessage`, or tag-only slash-command echoes
+  use this classification. Pi file-entry and duplicate run-stream records in
+  the adapter's deliberate-skip set are excluded from transcript indexing.
+  Schema v9 rebuilds older cache rows and clears saved search handles; cards
   label a synthetic best snippet, and JSON exposes that fact.
 - Codex prose search uses the adapter's canonical `event_msg` projection for
   old and `item_completed` records. Raw `response_item.message` copies,

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-_SCHEMA_VERSION = 8
+_SCHEMA_VERSION = 9
 METADATA_KIND = "metadata"
 
 

@@ -81,11 +81,16 @@ Extend the existing search surface rather than add another top-level tool:
    searchable text, synthetic/kind classification, timestamp, and source
    metadata; extraction and indexed search consume that projection instead of
    inferring prose from arbitrary JSON keys. The projection explicitly settles
-   thinking/reasoning and tool-call/result handling for each client. Emit
-   timestamp, source kind, project, source path, parent session id when
-   applicable, subagent id when applicable, role, record type, and the matching
-   text. A `--context N` value adds up to N normalized neighbor records, never
-   raw multi-line JSON envelopes.
+   thinking/reasoning and tool-call/result handling for each client. Its `kind`
+   must identify conversation, synthetic, and metadata-only records, including
+   Pi file-entry metadata and Claude/Codex title/session metadata. Those metadata
+   records must not count as conversation rows or BM25 length and must remain
+   reachable only through their declared metadata fields. Lifecycle records
+   such as Pi `context_edit` stay distinct from file-entry metadata because the
+   adapter emits them as lifecycle evidence. Emit timestamp, source kind,
+   project, source path, parent session id when applicable, subagent id when
+   applicable, role, record type, and the matching text. A `--context N` value
+   adds up to N normalized neighbor records, never raw multi-line JSON envelopes.
 5. Filter with closed role and record-type values. The record-type vocabulary
    must distinguish operator text, assistant prose, tool input, tool result,
    agent input/prompt, agent result/notification, system metadata, and persisted
@@ -123,6 +128,10 @@ investigations do not pay the full traversal again.
 - A controlled implementation that still sends all matching through
   `--tool-calls intent-or-call` misses the task-notification and separate-run-log
   fixtures, so the new path must fail that negative.
+- For each conversation adapter, its declared file-entry metadata fixtures
+  produce no transcript hit, do not increment `record_count` or BM25 length,
+  and remain available only through the specified metadata fields; lifecycle
+  events such as Pi `context_edit` retain their declared projection.
 - A source that cannot be narrowed by a safe raw prefilter still returns every
   normalized match; a prefilter that drops a regex match is a failed optimization,
   not an acceptable approximation.
@@ -173,4 +182,7 @@ extract communication modes, and source-family resolution respectively.
 recursive text extraction with per-client classification, leaving Claude thinking and
 Codex reasoning with different visibility rules. Include the shared adapter projection
 as an explicit design step in this source-aware search series; keep it outside the
-completed session-finder package.
+completed session-finder package. A follow-up review also found that the projection
+contract must name client file-entry metadata as a distinct `kind` and give that
+invariant a behavioral oracle; Pi `context_edit` is an adapter-emitted lifecycle marker,
+not a declared file-entry skip.
