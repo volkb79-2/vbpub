@@ -124,9 +124,10 @@ check_name_and_body_refusals() {
   contains "$out" 'unknown option' 'an unknown option is refused'
   # A refusal must leave no message behind: a half-valid write would be a
   # message the receiving session could act on.
-  # Four messages exist by now: the plain send, the stdin send and the two
-  # sender-override sends above. A refusal must not add a fifth.
-  [[ $(find "$STATE/inbox" -name '*.msg' | wc -l) == 4 ]] || fail 'a refused send still wrote a message file'
+  # Five messages exist by now: the plain send, the stdin send, the two
+  # sender-override sends and the host-config sender send above. A refusal must
+  # not add a sixth.
+  [[ $(find "$STATE/inbox" -name '*.msg' | wc -l) == 5 ]] || fail 'a refused send still wrote a message file'
 }
 
 check_size_limit() {
@@ -145,7 +146,7 @@ check_size_limit() {
     fail 'a size limit below the extension minimum was accepted'
   fi
   contains "$out" 'PI_CTL_MAX_SEND_BYTES must be an integer' 'a size limit below the minimum is refused'
-  [[ $(find "$STATE/inbox" -name '*.msg' | wc -l) == 4 ]] || fail 'a refused size still wrote a message file'
+  [[ $(find "$STATE/inbox" -name '*.msg' | wc -l) == 5 ]] || fail 'a refused size still wrote a message file'
   # The limit is honoured, not just parsed: a body exactly at the limit passes and
   # the message after it is counted.
   local exact
@@ -153,7 +154,7 @@ check_size_limit() {
   if ! run_send "$WORK" PI_CTL_MAX_SEND_BYTES=256 -- hostobs "$exact" > "$out" 2>&1; then
     fail 'a body exactly at the configured limit was refused'
   fi
-  [[ $(find "$STATE/inbox" -name '*.msg' | wc -l) == 5 ]] || fail 'an accepted body did not produce exactly one message file'
+  [[ $(find "$STATE/inbox" -name '*.msg' | wc -l) == 6 ]] || fail 'an accepted body did not produce exactly one message file'
 }
 
 check_path_refusals() {
