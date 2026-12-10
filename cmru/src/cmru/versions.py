@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -1572,8 +1573,15 @@ def _record_age(
 
 
 def _record_refresh_command(config_path: Path, target_id: str) -> str:
-    """The exact command that refreshes one record, for the stale verdict."""
-    return f"cmru versions resolve --config {config_path} --target {target_id}"
+    """The exact command that refreshes one record, for the stale verdict.
+
+    Joined by ``shlex``: the string is meant to be PASTED into a shell, and a
+    config path with a space would otherwise split into two arguments and refresh
+    the wrong file.
+    """
+    return shlex.join(
+        ["cmru", "versions", "resolve", "--config", str(config_path), "--target", target_id]
+    )
 
 
 def _report_record(
