@@ -610,6 +610,10 @@ def test_pi_bash_path_resolution_uses_cwd_then_known_roots(metrics):
         "libs/a.py", "libs/b.py", "new-project/src/c.py", "nyxloom/d.py"]
     assert outside == []
     assert metrics._pi_bash_paths("cat unknown/a.py", ()) == ([], ["unknown/a.py"])
+    assert metrics._pi_bash_paths("cat libs/a.py", ()) == (
+        [("libs/a.py", "cat", "full")], [])
+    assert metrics._pi_bash_paths("cat new-project/src/b.py", ()) == (
+        [], ["new-project/src/b.py"])
     assert metrics._pi_bash_paths("cd ~ && cat unknown/a.py", ("/checkout/",)) == (
         [], ["unknown/a.py"])
     assert metrics._pi_bash_paths("cd - && cat unknown/a.py", ("/checkout/",)) == (
@@ -664,6 +668,11 @@ def test_claude_orientation_counts_paths_before_bash_and_native_writes(metrics, 
              {"type": "tool_use", "id": "write2", "name": "Bash",
               "input": {"command": "tee nyxloom/docs/later.txt"}},
          ]}},
+        {"type": "assistant", "timestamp": "2026-12-04T00:00:04Z",
+         "message": {"usage": {"input_tokens": 1, "output_tokens": 1}, "content": [
+             {"type": "tool_use", "id": "late-read", "name": "Bash",
+              "input": {"command": "cat nyxloom/docs/after.md"}},
+         ]}},
     ])
     d = metrics.compute_orientation(transcript)
     assert d["boundary_idx"] == 2
@@ -685,7 +694,8 @@ def test_pi_reader_helpers_reject_bad_shapes_without_losing_valid_records(metric
     assert metrics._pi_stream_prefixes(tmp_path / "empty.jsonl") == ()
 
     header = tmp_path / "header.jsonl"
-    header.write_text("\nnot-json\n[]\n{\"type\": 7}\n{\"quoted\":\"session\"}\n"
+    header.write_text("\nnot-json\n[]\n{\"type\": 7}\n{bad, \"session\"}\n"
+                      "{\"quoted\":\"session\"}\n"
                       + json.dumps(_session()) + "\n"
                       + json.dumps({"type": "turn_start"}) + "\n")
     info = metrics._pi_stream_header(header)
