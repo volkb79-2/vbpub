@@ -2205,6 +2205,7 @@ guard_refuses_when_shim_absent() {
   local kind=$1 shim=$2 mutilated=$ROOT/mutilated-$1
   rm -rf "$mutilated"; mkdir -p "$mutilated"
   ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+  ln -s "$(dirname -- "$SRC")/.env.controller" "$mutilated/.env.controller"
   # `rm -f` and not `rm -rf`: the glob above made pi-shims a SYMLINK to the real
   # directory, and -f removes the link without ever following it.
   rm -f "$mutilated/pi-shims"
@@ -2977,6 +2978,7 @@ check_rule_file_missing_refused() {
     mutilated=$ROOT/rules-missing-$mode
     rm -rf "$mutilated"; mkdir -p "$mutilated"
     ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+    ln -s "$(dirname -- "$SRC")/.env.controller" "$mutilated/.env.controller"
     rm -f "$mutilated/implementer-prompt-rules.md" "$mutilated/review-prompt-rules.md" \
       "$mutilated/implementer-yield-block.md"
     rm -f "$mutilated/pi-shims"
@@ -3235,6 +3237,7 @@ check_yield_block_refused() {
   mutilated=$ROOT/yield-block-missing
   rm -rf "$mutilated"; mkdir -p "$mutilated"
   ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+  ln -s "$(dirname -- "$SRC")/.env.controller" "$mutilated/.env.controller"
   rm -f "$mutilated/implementer-yield-block.md" "$mutilated/pi-shims"
   cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
   before=$(pi_invocations)
@@ -4508,6 +4511,7 @@ PY
       mutilated=$ROOT/mode-no-argv-tree
       rm -rf "$mutilated"; mkdir -p "$mutilated"
       ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+      ln -s "$(dirname -- "$SRC")/.env.controller" "$mutilated/.env.controller"
       rm -f "$mutilated/pi-review-argv"
       rm -f "$mutilated/pi-shims"
       cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
@@ -4528,6 +4532,7 @@ PY
       mutilated=$ROOT/mode-empty-argv-tree
       rm -rf "$mutilated"; mkdir -p "$mutilated"
       ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+      ln -s "$(dirname -- "$SRC")/.env.controller" "$mutilated/.env.controller"
       rm -f "$mutilated/pi-review-argv"; : > "$mutilated/pi-review-argv"
       rm -f "$mutilated/pi-shims"
       cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
