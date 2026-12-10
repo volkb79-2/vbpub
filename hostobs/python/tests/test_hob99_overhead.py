@@ -9,6 +9,7 @@ one-command recipe, not this test.
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import sys
 import tempfile
@@ -55,6 +56,7 @@ def transcript(
     identity: str | None = None,
     probe_exit: int = 0,
     decoy: str | None = None,
+    probe_binary: list[str] | None = None,
 ) -> str:
     """A transcript that passes live-demo's assess() for `ticks + 1` observe blocks."""
     blocks = ticks + 1
@@ -83,8 +85,12 @@ def transcript(
             "\tcmdline=/tmp/hostobs-probe --config /tmp/x.toml"
         )
     kind = "graceful SIGTERM" if probe_exit == 0 else "exit"
+    if probe_binary is None:
+        probe_binary = ["path=/tmp/hostobs-probe", "sha256=" + "a" * 64]
     return "\n".join(
         [
+            TOOL.BINARY_SECTION,
+            *probe_binary,
             DEMO.WATCH_OBSERVE,
             "hello\tlevel=observe\ttick_ms=1000\tmin_interval_ms=1000\tmax_rows=1024"
             "\tmax_block_bytes=1048576\tinterval_ms=1000",
@@ -116,9 +122,11 @@ class MeasurementBlock(unittest.TestCase):
         result = TOOL.measure(transcript(), 2)
         self.assertIsInstance(result, TOOL.Measurement)
         lines = TOOL.render(result)
-        self.assertEqual([line.split("=")[0] for line in lines[:11]], [
+        self.assertEqual([line.split("=")[0] for line in lines[:13]], [
             "HOB99_KERNEL",
             "HOB99_CPU_MODEL",
+            "HOB99_PROBE_PATH",
+            "HOB99_PROBE_SHA256",
             "HOB99_TICK_MS",
             "HOB99_TICKS",
             "HOB99_WALL_S",
@@ -170,6 +178,20 @@ class Refusals(unittest.TestCase):
         lines = TOOL.render(result)
         self.assertEqual(lines, [f"HOB99_VERDICT FAIL {result.reason}"])
         self.assertFalse(any(line.startswith("HOB99_KERNEL") for line in lines))
+
+    def test_a_missing_probe_binary_path_is_refused(self):
+        self.assertRefused(
+            TOOL.measure(transcript(probe_binary=[]), 2),
+            "the probe binary path was not read",
+        )
+
+    def test_a_probe_binary_sha256_that_is_not_a_digest_is_refused(self):
+        self.assertRefused(
+            TOOL.measure(
+                transcript(probe_binary=["path=/tmp/hostobs-probe", "sha256=deadbeef"]), 2
+            ),
+            "the probe binary's SHA-256 was not read",
+        )
 
     def test_a_missing_scan_ms_is_refused_by_name(self):
         status = json.dumps({"uptime_ms": 60, "tick": {"seq": 4}})
@@ -231,6 +253,17 @@ class Refusals(unittest.TestCase):
             ),
             "did not increase across the window",
         )
+
+
+class ProbeBinary(unittest.TestCase):
+    def test_the_block_hash_is_the_bytes_of_the_probe_file(self):
+        with tempfile.TemporaryDirectory(prefix="hob99-hash-") as temporary:
+            probe = Path(temporary) / "hostobs-probe"
+            probe.write_bytes(b"release build bytes")
+            self.assertEqual(
+                TOOL.file_sha256(probe),
+                hashlib.sha256(b"release build bytes").hexdigest(),
+            )
 
 
 def write_cmdline(root: Path, pid: int, argv: list[str]) -> None:
