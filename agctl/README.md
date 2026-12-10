@@ -23,12 +23,15 @@ Advice can say `continue`, `plan_yield`, `seek_boundary`, `yield_at_boundary`, `
 agctl context analyze --scenario examples/context/scenarios.json --json
 agctl context advise --config examples/context/advice.json \
   --events examples/context/events.jsonl --session impl-live --json
+agctl context advise --config examples/context/advice.json \
+  --pi-session tests/context/fixtures/pi-session-v3.jsonl --role implementer --json
 agctl context replay --config examples/context/replay.json --json
 ```
 
 `analyze` accepts one scenario or a `{"scenarios": [...]}` batch and emits
 `compaction-batch/1` with nested `compaction-simulation/1` results. `advise` reads normalized
-event JSONL and explicit economic assumptions; each request row states its fresh, cache-read,
+event JSONL or a version-3 Pi session plus its required `--role`, and explicit economic
+assumptions; each request row states its fresh, cache-read,
 cache-write (including an explicit zero) and output counts. It emits `compaction-advice/1`.
 `replay` compares finite boundary policies and emits `compaction-boundary-replay/1`. An
 infeasible forecast has `feasible: false`, `cost_usd: null` and a reason; an unavailable input
@@ -44,12 +47,17 @@ effort, context window, output reserve, prices and `history_miss_fraction`; sele
 `AGCTL_TOML` selects the file as it does for the other agctl settings.
 See the paste-ready [`CONSUMERS.md`](docs/CONSUMERS.md) example, the formulas and assumptions in
 [`CONTEXT-ECONOMICS.md`](docs/CONTEXT-ECONOMICS.md), and the reasons for these boundaries in
-[`DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md).
+[`DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md), including the
+[`Pi session adapter`](docs/DESIGN-GUIDE.md#pi-session-adapter) design.
 
 Harness adapters may emit the documented `AGCTL_STATE v1` markers `orientation_read`, `ready`,
 `subtask_start id=...`, `semantic_boundary id=... next=...`, `preparing_handoff`, and
-`handoff_complete`. This package documents the vocabulary and reads normalized event JSONL; it
-does not parse live sessions or raw marker lines.
+`handoff_complete`. The Pi session adapter accepts those exact marker lines in user messages;
+malformed lines beginning `AGCTL_STATE` are refused with their transcript line number. It
+requires `--role`, refuses versions other than 3, sessions without a model change before the
+first assistant request, and later model switches. A `cost.total`
+with `totalFromProvider: false` is absent, never free. The example command above uses only a
+synthetic fixture.
 
 ## Install
 

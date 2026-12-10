@@ -1,0 +1,2 @@
+{"type":"session","version":3,"id":"synthetic-missing-model"}
+{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Synthetic request."}],"usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0},"stopReason":"stop"}}
