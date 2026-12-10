@@ -275,12 +275,13 @@ def routes_view(
 def build_cli(cli_identity: CliIdentity | None = None):
     """Build the registry (resolving its identity when omitted)."""
 
+    resolved_identity = cli_identity or identity()
     registry = CliRegistry(
-        cli_identity or identity(),
+        resolved_identity,
         prog=PROG,
-        description="Read controller and estate state. Read-only: this CLI writes no file, "
-        "takes no lock and reaches no host.",
-        getting_started=("agctl estate", "agctl estate --json"),
+        description="Read controller and estate state, or analyze explicit context inputs. "
+        "Read-only: this CLI writes no file, takes no lock and reaches no host.",
+        getting_started=("agctl estate", "agctl estate --json", "agctl context analyze --help"),
         logging_logger=PROG,
         unexpected_exceptions="report",
         expected_exceptions=(ConfigError, OSError, ValueError),
@@ -367,6 +368,15 @@ def build_cli(cli_identity: CliIdentity | None = None):
             ),
             handler=routes_view,
         ),
+    )
+    from .context.verbs import build_context_cli
+
+    registry.register(
+        VerbSpec(
+            "context",
+            description="analyze context cost and successor advice from explicit inputs (read-only)",
+            delegate=build_context_cli(resolved_identity),
+        )
     )
     return registry.build()
 
