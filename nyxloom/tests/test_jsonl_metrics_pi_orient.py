@@ -827,7 +827,9 @@ def test_nested_shell_scanner_has_a_named_depth_limit(metrics):
 
 
 def test_extract_bash_writes_uses_shared_scans(metrics):
-    assert metrics.extract_bash_writes("printf x > output.txt") == ["output.txt"]
+    assert metrics.extract_bash_writes("printf x > src/output.txt") == [
+        "src/output.txt",
+    ]
 
 
 def test_bash_path_scanner_trims_closing_shell_punctuation(metrics):
