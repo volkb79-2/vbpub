@@ -6739,3 +6739,56 @@ def test_a_sweep_with_a_declaration_blocker_and_a_refusal_exits_two(monkeypatch,
     # A single blocker is re-raised unchanged, so the report never wraps one.
     assert "1 version target(s)" not in error
     assert (project_root / "cmru.toml").read_bytes() == before
+
+
+def test_preview_gives_a_stale_ROOT_target_record_its_refresh_command_against_the_root_config(
+    tmp_path, monkeypatch, capsys,
+):
+    """KI-238 review of KI-233: the ROOT-target branch had no stale-record test.
+
+    The campaign mutant `versions.py:1737:python:compare-swap` (the root target's
+    `... if report_config is not None else None`) survived because every stale
+    test used a PROJECT target. A root target's record lives in the file preview
+    was invoked with, so its refresh command must name THAT file and not the
+    project's, and dropping the hint entirely must be visible.
+    """
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    recorded_at = now - timedelta(days=versions.RECORD_MAX_AGE_DAYS + 1)
+    root_versions = _versions_table(14) + f'''
+[versions.targets."pypi.requests".resolved]
+version = "2.32.0"
+resolved_at = "{versions._timestamp(recorded_at)}"
+age_cutoff = "{versions._timestamp(recorded_at - timedelta(days=14))}"
+
+[versions.targets."pypi.requests".resolved.sources.pypi]
+version = "2.32.0"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+'''
+    root_config, project_root = _estate(tmp_path, root_versions=root_versions)
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "candidates", lambda *_args: {
+        "2.32.0": _candidate("2.32.0", now - timedelta(days=100), "pypi-upload-time"),
+    })
+    monkeypatch.chdir(tmp_path)
+
+    assert versions.main(["preview", "all", "--config", str(root_config), "--json"]) == 4
+    report = json.loads(capsys.readouterr().out)
+    record = next(item for item in report["targets"] if item["target"] == "pypi.requests")
+    assert record["stale_record"] is True
+    expected = (
+        f"cmru versions resolve --config {root_config} --target pypi.requests"
+    )
+    # The ROOT config, not <project>/cmru.toml: the record is in the file preview read.
+    assert record["refresh_record"] == expected
+    assert str(project_root / "cmru.toml") not in record["refresh_record"]
+
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == 4
+    captured = capsys.readouterr()
+    assert "STALE" in captured.out and expected in captured.out
