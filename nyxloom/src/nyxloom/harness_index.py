@@ -9,6 +9,7 @@ private to the invoking user.
 from __future__ import annotations
 
 import os
+import json
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -16,7 +17,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-_SCHEMA_VERSION = 9
+from .session_extract.record_projection import (
+    PROJECTION_VERSION,
+    SEARCHABLE_METADATA_FIELDS,
+)
+
+_SCHEMA_VERSION = 10
 METADATA_KIND = "metadata"
 
 
@@ -35,6 +41,11 @@ class IndexedRecord:
     prompt_text: str = ""
     self_search: bool = False
     search_command: str = ""
+    projection_kind: str = "conversation"
+    record_type: str = "unknown"
+    source_kind: str = ""
+    metadata_fields: Mapping[str, str] | None = None
+    projection_role: str = "unknown"
 
 
 @dataclass(frozen=True)
@@ -87,6 +98,22 @@ class HarnessSearchIndex:
                     f"local harness search index {self.path} has schema version {version}; "
                     f"expected {_SCHEMA_VERSION}; run search first to rebuild it"
                 )
+            try:
+                with self._transaction() as connection:
+                    row = connection.execute(
+                        "SELECT value FROM index_meta WHERE key='projection_version'",
+                    ).fetchone()
+            except sqlite3.Error as exc:
+                raise RuntimeError(
+                    f"could not inspect projection version in harness search index "
+                    f"{self.path}: {exc}"
+                ) from exc
+            if row is None or int(row["value"]) != PROJECTION_VERSION:
+                actual = row["value"] if row is not None else "missing"
+                raise RuntimeError(
+                    f"local harness search index {self.path} has projection version "
+                    f"{actual}; expected {PROJECTION_VERSION}; run search first to rebuild it"
+                )
         else:
             try:
                 self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -131,7 +158,20 @@ class HarnessSearchIndex:
         try:
             with self._transaction() as connection:
                 version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-                if version not in (0, _SCHEMA_VERSION):
+                projection_version = None
+                if version == _SCHEMA_VERSION:
+                    has_meta = connection.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='index_meta'",
+                    ).fetchone()
+                    if has_meta:
+                        try:
+                            row = connection.execute(
+                                "SELECT value FROM index_meta WHERE key='projection_version'",
+                            ).fetchone()
+                            projection_version = int(row[0]) if row is not None else None
+                        except (sqlite3.Error, TypeError, ValueError):
+                            projection_version = None
+                if version not in (0, _SCHEMA_VERSION) or projection_version != PROJECTION_VERSION:
                     connection.executescript(
                         "DROP TRIGGER IF EXISTS indexed_docs_ai;"
                         "DROP TRIGGER IF EXISTS indexed_docs_ad;"
@@ -141,6 +181,7 @@ class HarnessSearchIndex:
                         "DROP TABLE IF EXISTS indexed_sources;"
                         "DROP TABLE IF EXISTS last_results;"
                         "DROP TABLE IF EXISTS last_search;"
+                        "DROP TABLE IF EXISTS index_meta;"
                     )
                     # Incompatible indexes are disposable; reclaim old
                     # transcript pages before rebuilding the smaller schema.
@@ -165,7 +206,10 @@ class HarnessSearchIndex:
                     " timestamp TEXT, synthetic INTEGER NOT NULL, self_search INTEGER NOT NULL,"
                     " search_command TEXT NOT NULL,"
                     " title TEXT NOT NULL, prompt TEXT NOT NULL, operator TEXT NOT NULL,"
-                    " assistant TEXT NOT NULL, tool TEXT NOT NULL, other TEXT NOT NULL);"
+                    " assistant TEXT NOT NULL, tool TEXT NOT NULL, other TEXT NOT NULL,"
+                    " projection_kind TEXT NOT NULL, record_type TEXT NOT NULL,"
+                    " source_kind TEXT NOT NULL, metadata_json TEXT NOT NULL,"
+                    " projection_metadata TEXT NOT NULL);"
                     "CREATE INDEX IF NOT EXISTS indexed_docs_session"
                     " ON indexed_docs(client, session_id, source);"
                     "CREATE INDEX IF NOT EXISTS indexed_docs_time"
@@ -176,17 +220,24 @@ class HarnessSearchIndex:
                     "CREATE TABLE IF NOT EXISTS last_search ("
                     " id INTEGER PRIMARY KEY CHECK(id=1), query TEXT NOT NULL,"
                     " saved_at TEXT NOT NULL, mode TEXT NOT NULL);"
+                    "CREATE TABLE IF NOT EXISTS index_meta ("
+                    " key TEXT PRIMARY KEY, value TEXT NOT NULL);"
                     "CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5("
-                    " title, prompt, operator, assistant, tool, other,"
+                    " title, prompt, operator, assistant, tool, other, projection_metadata,"
                     " content='indexed_docs', content_rowid='rowid', tokenize='unicode61');"
                     "CREATE TRIGGER IF NOT EXISTS indexed_docs_ai AFTER INSERT ON indexed_docs BEGIN"
-                    " INSERT INTO search_fts(rowid,title,prompt,operator,assistant,tool,other)"
-                    " VALUES(new.rowid,new.title,new.prompt,new.operator,new.assistant,new.tool,new.other);"
+                    " INSERT INTO search_fts(rowid,title,prompt,operator,assistant,tool,other,projection_metadata)"
+                    " VALUES(new.rowid,new.title,new.prompt,new.operator,new.assistant,new.tool,new.other,new.projection_metadata);"
                     "END;"
                     "CREATE TRIGGER IF NOT EXISTS indexed_docs_ad AFTER DELETE ON indexed_docs BEGIN"
-                    " INSERT INTO search_fts(search_fts,rowid,title,prompt,operator,assistant,tool,other)"
-                    " VALUES('delete',old.rowid,old.title,old.prompt,old.operator,old.assistant,old.tool,old.other);"
+                    " INSERT INTO search_fts(search_fts,rowid,title,prompt,operator,assistant,tool,other,projection_metadata)"
+                    " VALUES('delete',old.rowid,old.title,old.prompt,old.operator,old.assistant,old.tool,old.other,old.projection_metadata);"
                     "END;"
+                )
+                connection.execute(
+                    "INSERT INTO index_meta(key,value) VALUES('projection_version',?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (str(PROJECTION_VERSION),),
                 )
                 connection.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
         except sqlite3.Error as exc:
@@ -254,6 +305,7 @@ class HarnessSearchIndex:
                         "title": values.get("title"),
                         "title_priority": int(values.get("title_priority") or 0),
                         "cwd": values.get("cwd"),
+                        "metadata_fields": dict(values.get("metadata_fields") or {}),
                         "modified_epoch": values.get("modified_epoch"),
                         "first_activity": None,
                         "last_activity": values.get("last_activity"),
@@ -268,7 +320,7 @@ class HarnessSearchIndex:
                 for ordinal, (session_id, item) in enumerate(records, 1):
                     row = current.setdefault(session_id, {
                         "parent_id": None, "title": None, "title_priority": 0,
-                        "cwd": None,
+                        "cwd": None, "metadata_fields": {},
                         "modified_epoch": None,
                         "first_activity": None, "last_activity": None,
                         "first_prompt": None, "last_assistant": None,
@@ -282,6 +334,12 @@ class HarnessSearchIndex:
                     synthetic = bool(item.get("synthetic", False))
                     self_search = bool(item.get("self_search", False))
                     row["parent_id"] = _optional_text(item.get("parent_id")) or row["parent_id"]
+                    incoming_fields = item.get("metadata_fields")
+                    if isinstance(incoming_fields, Mapping):
+                        fields = row["metadata_fields"]
+                        for field_name, field_value in incoming_fields.items():
+                            if isinstance(field_name, str) and isinstance(field_value, str) and field_value:
+                                fields[field_name] = field_value
                     title = _optional_text(item.get("title"))
                     cwd = _optional_text(item.get("cwd"))
                     title_priority = int(item.get("title_priority") or 0)
@@ -304,20 +362,27 @@ class HarnessSearchIndex:
                                 row["last_assistant"] = content
                         if not self_search:
                             row["record_count"] = int(row["record_count"]) + 1
-                        self._insert_record(
-                            connection,
-                            client=client,
-                            session_id=session_id,
-                            source=source_text,
-                            ordinal=ordinal,
-                            role=role,
-                            timestamp=timestamp,
-                            text=content,
-                            synthetic=synthetic,
-                            self_search=self_search,
-                            search_command=str(item.get("search_command") or ""),
-                            kind=kind,
-                        )
+                    self._insert_record(
+                        connection,
+                        client=client,
+                        session_id=session_id,
+                        source=source_text,
+                        ordinal=ordinal,
+                        role=role,
+                        timestamp=timestamp,
+                        text=content,
+                        synthetic=synthetic,
+                        self_search=self_search,
+                        search_command=str(item.get("search_command") or ""),
+                        kind=kind,
+                        projection_kind=str(item.get("projection_kind") or "conversation"),
+                        record_type=str(item.get("record_type") or "unknown"),
+                        source_kind=str(item.get("source_kind") or ""),
+                        projection_role=str(item.get("projection_role") or role),
+                        metadata_fields=(
+                            incoming_fields if isinstance(incoming_fields, Mapping) else {}
+                        ),
+                    )
 
                 for session_id, row in current.items():
                     parent_id = _optional_text(row.get("parent_id"))
@@ -327,6 +392,7 @@ class HarnessSearchIndex:
                     last_activity = _optional_text(row.get("last_activity"))
                     first_prompt = _optional_text(row.get("first_prompt"))
                     last_assistant = _optional_text(row.get("last_assistant"))
+                    metadata_fields = row.get("metadata_fields")
                     stored_title = title[:1_000] if title else None
                     stored_prompt = first_prompt[:4_000] if first_prompt else None
                     stored_last_assistant = last_assistant[:4_000] if last_assistant else None
@@ -353,6 +419,14 @@ class HarnessSearchIndex:
                         kind=METADATA_KIND,
                         title=title or "",
                         prompt=first_prompt or "",
+                        projection_kind="metadata",
+                        record_type="client_metadata",
+                        source_kind=(metadata_fields.get("source_kind", "")
+                                     if isinstance(metadata_fields, Mapping) else ""),
+                        projection_role="metadata",
+                        metadata_fields=(
+                            metadata_fields if isinstance(metadata_fields, Mapping) else {}
+                        ),
                     )
                 connection.execute(
                     "INSERT INTO indexed_sources(client,source,size,mtime_ns) VALUES(?,?,?,?)",
@@ -379,6 +453,11 @@ class HarnessSearchIndex:
         kind: str = "record",
         title: str = "",
         prompt: str = "",
+        projection_kind: str = "conversation",
+        record_type: str = "unknown",
+        source_kind: str = "",
+        projection_role: str = "unknown",
+        metadata_fields: Mapping[str, str] | None = None,
     ) -> None:
         field = {
             "user": "operator", "assistant": "assistant", "tool": "tool",
@@ -389,16 +468,29 @@ class HarnessSearchIndex:
         values["prompt"] = prompt
         if kind == "record":
             values[field] = text
+        fields = {
+            key: value for key, value in (metadata_fields or {}).items()
+            if isinstance(key, str) and isinstance(value, str) and value
+        }
+        fields["_projection_role"] = projection_role
+        projection_metadata = "\n".join(
+            f"{name}: {fields[name]}"
+            for name in sorted(SEARCHABLE_METADATA_FIELDS)
+            if fields.get(name)
+        )
+        metadata_json = json.dumps(fields, ensure_ascii=False, sort_keys=True)
         connection.execute(
             "INSERT INTO indexed_docs(client,session_id,source,ordinal,kind,role,"
-            "timestamp,synthetic,self_search,search_command,title,prompt,operator,assistant,tool,other)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "timestamp,synthetic,self_search,search_command,title,prompt,operator,assistant,tool,other,"
+            "projection_kind,record_type,source_kind,metadata_json,projection_metadata)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 client, session_id, source, ordinal, kind, role, timestamp,
                 int(synthetic), int(self_search), search_command,
                 values["title"], values["prompt"],
                 values["operator"], values["assistant"], values["tool"],
-                values["other"],
+                values["other"], projection_kind, record_type, source_kind,
+                metadata_json, projection_metadata,
             ),
         )
 
@@ -487,7 +579,8 @@ class HarnessSearchIndex:
             "SELECT d.client,d.session_id,d.source,d.ordinal,d.role,d.timestamp,"
             "CASE d.role WHEN 'user' THEN d.operator WHEN 'assistant' THEN d.assistant "
             "WHEN 'tool' THEN d.tool ELSE d.other END AS text,"
-            "d.synthetic,d.kind,d.title,d.prompt,d.self_search,d.search_command "
+            "d.synthetic,d.kind,d.title,d.prompt,d.self_search,d.search_command,"
+            "d.projection_kind,d.record_type,d.source_kind,d.metadata_json "
             "FROM search_fts CROSS JOIN indexed_docs AS d "
             "WHERE d.rowid=search_fts.rowid AND " + " AND ".join(clauses)
         )
@@ -508,15 +601,48 @@ class HarnessSearchIndex:
                 )
             cursor = connection.execute(query, parameters)
             for row in cursor:
-                yield IndexedRecord(
-                    str(row["client"]), str(row["session_id"]), str(row["source"]),
-                    int(row["ordinal"]), str(row["role"]), row["timestamp"],
-                    str(row["text"]), bool(row["synthetic"]), str(row["kind"]),
-                    str(row["title"]), str(row["prompt"]),
-                    bool(row["self_search"]), str(row["search_command"]),
-                )
+                yield _indexed_record(row)
         except sqlite3.Error as exc:
             raise RuntimeError(f"could not query harness search index {self.path}: {exc}") from exc
+        finally:
+            connection.close()
+
+    def iter_projection_records(
+        self,
+        keys: Sequence[tuple[str, str, str]],
+    ) -> Iterator[IndexedRecord]:
+        """Stream every normalized projection row for selected sessions."""
+        if not keys:
+            return
+        try:
+            connection = self._connect()
+        except sqlite3.Error as exc:
+            raise RuntimeError(f"could not read harness projection index {self.path}: {exc}") from exc
+        try:
+            connection.execute(
+                "CREATE TEMP TABLE selected_sessions ("
+                "client TEXT NOT NULL, session_id TEXT NOT NULL, source TEXT NOT NULL, "
+                "PRIMARY KEY(client,session_id,source)) WITHOUT ROWID"
+            )
+            connection.executemany(
+                "INSERT OR IGNORE INTO selected_sessions(client,session_id,source) "
+                "VALUES(?,?,?)",
+                keys,
+            )
+            query = (
+                "SELECT d.client,d.session_id,d.source,d.ordinal,d.role,d.timestamp,"
+                "CASE d.role WHEN 'user' THEN d.operator WHEN 'assistant' THEN d.assistant "
+                "WHEN 'tool' THEN d.tool ELSE d.other END AS text,"
+                "d.synthetic,d.kind,d.title,d.prompt,d.self_search,d.search_command,"
+                "d.projection_kind,d.record_type,d.source_kind,d.metadata_json "
+                "FROM indexed_docs AS d JOIN selected_sessions AS s "
+                "ON s.client=d.client AND s.session_id=d.session_id AND s.source=d.source "
+                "WHERE d.ordinal >= 0 ORDER BY d.source,d.session_id,d.ordinal"
+            )
+            for row in connection.execute(query):
+                yield _indexed_record(row)
+        except sqlite3.Error as exc:
+            raise RuntimeError(f"could not read harness projection index {self.path}: {exc}") from exc
         finally:
             connection.close()
 
@@ -564,21 +690,15 @@ class HarnessSearchIndex:
                     "SELECT client,session_id,source,ordinal,role,timestamp,"
                     "substr(CASE role WHEN 'user' THEN operator WHEN 'assistant' THEN assistant "
                     "WHEN 'tool' THEN tool ELSE other END,1,?) AS text,"
-                    "synthetic,kind,title,prompt,self_search,search_command "
+                    "synthetic,kind,title,prompt,self_search,search_command,"
+                    "projection_kind,record_type,source_kind,metadata_json "
                     "FROM indexed_docs WHERE client=? AND session_id=? AND source=? "
                     "AND kind='record' ORDER BY ordinal LIMIT ?",
                     (max_chars, client, session_id, source, limit),
                 ).fetchall()
         except sqlite3.Error as exc:
             raise RuntimeError(f"could not read indexed session {session_id}: {exc}") from exc
-        return [IndexedRecord(
-            str(row["client"]), str(row["session_id"]), str(row["source"]),
-            int(row["ordinal"]), str(row["role"]), row["timestamp"],
-            str(row["text"]), bool(row["synthetic"]), str(row["kind"]),
-            str(row["title"]), str(row["prompt"]),
-            bool(row["self_search"]),
-            str(row["search_command"]),
-        ) for row in rows]
+        return [_indexed_record(row) for row in rows]
 
     def save_last_results(
         self, results: Sequence[tuple[str, str, str, float]],
@@ -667,6 +787,32 @@ def _optional_text(value: object) -> str | None:
         return None
     cleaned = value.strip()
     return cleaned or None
+
+
+def _indexed_record(row: sqlite3.Row) -> IndexedRecord:
+    try:
+        value = json.loads(str(row["metadata_json"]))
+    except (KeyError, TypeError, json.JSONDecodeError):
+        value = {}
+    projection_role = "unknown"
+    if isinstance(value, dict):
+        projection_role = str(value.pop("_projection_role", row["role"]))
+    fields = (
+        {
+            key: item for key, item in value.items()
+            if isinstance(key, str) and isinstance(item, str)
+        }
+        if isinstance(value, dict) else {}
+    )
+    return IndexedRecord(
+        str(row["client"]), str(row["session_id"]), str(row["source"]),
+        int(row["ordinal"]), str(row["role"]), row["timestamp"],
+        str(row["text"]), bool(row["synthetic"]), str(row["kind"]),
+        str(row["title"]), str(row["prompt"]),
+        bool(row["self_search"]), str(row["search_command"]),
+        str(row["projection_kind"]), str(row["record_type"]),
+        str(row["source_kind"]), fields, projection_role,
+    )
 
 
 def _session_from_row(row: sqlite3.Row) -> IndexedSession:

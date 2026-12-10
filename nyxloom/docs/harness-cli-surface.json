@@ -1455,6 +1455,7 @@
       "kind": "minimum",
       "members": [
         "argument:route:entrypoint:nyxloom-harness/extract/path",
+        "option:route:entrypoint:nyxloom-harness/extract/--include-subagents",
         "option:route:entrypoint:nyxloom-harness/extract/--follow",
         "option:route:entrypoint:nyxloom-harness/extract/--bell",
         "option:route:entrypoint:nyxloom-harness/extract/--goal-prompt",
@@ -1484,6 +1485,7 @@
       "route_id": "route:entrypoint:nyxloom-harness/extract",
       "shape": {
         "defaulted_options": [
+          "option:route:entrypoint:nyxloom-harness/extract/--include-subagents",
           "option:route:entrypoint:nyxloom-harness/extract/--follow",
           "option:route:entrypoint:nyxloom-harness/extract/--bell",
           "option:route:entrypoint:nyxloom-harness/extract/--goal-prompt",
@@ -1519,7 +1521,7 @@
         "required_exclusive_groups": {},
         "required_options": []
       },
-      "signature": "sha256:e9956a37394565830410983f833a336d5e9a2961898842884cdcef421c4ce801"
+      "signature": "sha256:8851e94d398d0da624e43dd2785dbd431b76e69459f764c5cce367a1fc7d3743"
     },
     {
       "id": "case:route:entrypoint:nyxloom-harness/extract/option-choice/option:route:entrypoint:nyxloom-harness/extract/--agent-comms/1e5941238a",
@@ -2406,6 +2408,19 @@
       "signature": "sha256:4cfeb0c6977e49bbf9a7c8f1fa344239a6718f349fa1e6af51f4b0d0bc38b0fc"
     },
     {
+      "id": "case:route:entrypoint:nyxloom-harness/extract/option-spelling/option:route:entrypoint:nyxloom-harness/extract/--include-subagents/--include-subagents",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/extract/--include-subagents"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/extract",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/extract/--include-subagents",
+        "spelling": "--include-subagents"
+      },
+      "signature": "sha256:92bc2d454eb44dabb490577b25cb534ec70e0b2e687a5e7014ff742f82664e90"
+    },
+    {
       "id": "case:route:entrypoint:nyxloom-harness/extract/option-spelling/option:route:entrypoint:nyxloom-harness/extract/--include-thinking/--include-thinking",
       "kind": "option-spelling",
       "members": [
@@ -3124,12 +3139,16 @@
       "kind": "minimum",
       "members": [
         "argument:route:entrypoint:nyxloom-harness/search/words",
+        "option:route:entrypoint:nyxloom-harness/search/--view",
         "option:route:entrypoint:nyxloom-harness/search/--sort-by",
         "option:route:entrypoint:nyxloom-harness/search/--word-match",
         "option:route:entrypoint:nyxloom-harness/search/--term-match",
         "option:route:entrypoint:nyxloom-harness/search/--include-synthetic",
         "option:route:entrypoint:nyxloom-harness/search/--all",
         "option:route:entrypoint:nyxloom-harness/search/--include-subagents",
+        "option:route:entrypoint:nyxloom-harness/search/--literal",
+        "option:route:entrypoint:nyxloom-harness/search/--case-sensitive",
+        "option:route:entrypoint:nyxloom-harness/search/--context",
         "option:route:entrypoint:nyxloom-harness/search/--explain",
         "option:route:entrypoint:nyxloom-harness/search/--reindex",
         "option:route:entrypoint:nyxloom-harness/search/--no-index",
@@ -3141,12 +3160,16 @@
       "route_id": "route:entrypoint:nyxloom-harness/search",
       "shape": {
         "defaulted_options": [
+          "option:route:entrypoint:nyxloom-harness/search/--view",
           "option:route:entrypoint:nyxloom-harness/search/--sort-by",
           "option:route:entrypoint:nyxloom-harness/search/--word-match",
           "option:route:entrypoint:nyxloom-harness/search/--term-match",
           "option:route:entrypoint:nyxloom-harness/search/--include-synthetic",
           "option:route:entrypoint:nyxloom-harness/search/--all",
           "option:route:entrypoint:nyxloom-harness/search/--include-subagents",
+          "option:route:entrypoint:nyxloom-harness/search/--literal",
+          "option:route:entrypoint:nyxloom-harness/search/--case-sensitive",
+          "option:route:entrypoint:nyxloom-harness/search/--context",
           "option:route:entrypoint:nyxloom-harness/search/--explain",
           "option:route:entrypoint:nyxloom-harness/search/--reindex",
           "option:route:entrypoint:nyxloom-harness/search/--no-index",
@@ -3164,7 +3187,7 @@
         "required_exclusive_groups": {},
         "required_options": []
       },
-      "signature": "sha256:fa4a66df05ec4e86073f80d7c6ce8a3fdd0a4ea5145692b084b245cf8a366bf9"
+      "signature": "sha256:7400f487c64fa320433e3db9ff745023e36e8feb5686f65ff2681c1aeaa1b06c"
     },
     {
       "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--client/08f6b58559",
@@ -3245,6 +3268,188 @@
       "signature": "sha256:15c17bc6cff9078661cc714b5dd1ac2889d4dec5e93df0eb80c4d52f3a60c0e8"
     },
     {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/4e5c22166d",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "agent_metadata",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      },
+      "signature": "sha256:d528bcfa9ecbbf6b0ca04371da61f44bfba54427800067c91287627e0523f9dc"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/60f4f63adb",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "agent_result",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      },
+      "signature": "sha256:23772577640c31224e099f3b189103a42bb7b9e329d253dde61ed8b51411b7cc"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/71a9ff6995",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "assistant_thinking",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      },
+      "signature": "sha256:41d5c9e0fdace2d537dda73092f178e649c303a8312fdf436b645f626190d82b"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/92d3d896f0",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "tool_input",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      },
+      "signature": "sha256:6d5e5abda77c7140e13d05aaec7c79f93670e8cd46971efa099825fdde86bdaa"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/9b8199bdc8",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "operator_text",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      },
+      "signature": "sha256:59ef2e6c5ccf9cd2f80bd9522c8f257c1abed1b2144fd2cddf38670829db520c"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/9e0cce5ddb",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "agent_input",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      },
+      "signature": "sha256:60363deda4a6a494227e018ca62f7154c45ec0c000622f58169cdd546f18733f"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/a203e8655c",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "tool_result",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      },
+      "signature": "sha256:112b045e5644616987de87610d9136828e86c79522bd0627cc7a2fa9f09f6913"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/c512c0c9df",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "lifecycle_marker",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      },
+      "signature": "sha256:a7888d36474b5b4e4982473a4f2274ca7d588ce1147f9d6a6f9876fe26676d47"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/d26c146f11",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "assistant_prose",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      },
+      "signature": "sha256:a95a55c2c576afcd217ac1fa03cdb79adece87305a5dd334799e1f7fad9055b5"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/dfffe84c66",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "system_metadata",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      },
+      "signature": "sha256:fbff2801c20300008dedbce8273bee883898fb3215558e7f6cc51d2732804d97"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/eb8bf0d80d",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "unknown",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      },
+      "signature": "sha256:3a307b1e77985fc659f3c8d07103dd9a9742fdacd80f6a1e91c0fbf2f1c5c409"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/edcc9e8941",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "client_metadata",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      },
+      "signature": "sha256:e33d74b9d2bde517ab1242ee49fe4743707fcdb62601a5b23debb3e63ca877e5"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/f321cc77f1",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "persisted_document",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      },
+      "signature": "sha256:16b87457611efb5f29eab4fcd01b3f5cf9ee8c4eb596af351587a67c84d9b0a7"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/0dc8cd0a92",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--role"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "system",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--role"
+      },
+      "signature": "sha256:a8f6a79a764d6aa4a1cd353cc48c6684f6fa2b7477e0c662a66650cf23d34ce9"
+    },
+    {
       "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/251ecb599a",
       "kind": "option-choice",
       "members": [
@@ -3255,7 +3460,7 @@
         "choice": "any",
         "option_id": "option:route:entrypoint:nyxloom-harness/search/--role"
       },
-      "signature": "sha256:6826a6674fce384c1da0721cd1e02f10480b27790ad4b8a2703ed6c8ab5c70cd"
+      "signature": "sha256:338ad31b8af84afe1b7dec6e0191b0b5da0ff6e399f60171f93e88a767b6fe0f"
     },
     {
       "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/3190d261d1",
@@ -3268,7 +3473,7 @@
         "choice": "user",
         "option_id": "option:route:entrypoint:nyxloom-harness/search/--role"
       },
-      "signature": "sha256:d74675cdb1cf64977f0ce613141b05e4a6ff8ea0193eed436327f2a5c2355222"
+      "signature": "sha256:288b9c2da2d8540f1b2a593a73cc047dd970593e98abb48026b056611d3a1f6d"
     },
     {
       "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/43f3a43f5a",
@@ -3281,7 +3486,150 @@
         "choice": "assistant",
         "option_id": "option:route:entrypoint:nyxloom-harness/search/--role"
       },
-      "signature": "sha256:d879d76fee549d2e9276de626871d60764b2cf1f129db89766d6bcf02934baa9"
+      "signature": "sha256:8660cbc6637a8c71bde6c918e7dd34b9bf25b703995fef351036a362e6af3b89"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/64ac8e6155",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--role"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "document",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--role"
+      },
+      "signature": "sha256:0dcced8618d4c2867158c08189008caf1fbb135302d2b311204d3622eb404f6d"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/7649b444a3",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--role"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "agent",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--role"
+      },
+      "signature": "sha256:78c63a67b8d2ca6d2e7bd2b3c2f277125e0588fa97b7aa14f6328a7e314b9883"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/97b83da863",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--role"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "operator",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--role"
+      },
+      "signature": "sha256:53cc2d7c1e425b1eb7aaa41c4703404eb760e356aabc3f2d50683d76f30bea7c"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/cad5d1ef00",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--role"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "metadata",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--role"
+      },
+      "signature": "sha256:3712103391d9b4b683ee9a74a1b7f2567b2e8be9df71f8c1c085041d13dfe7e6"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/dd04afac1b",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--role"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "tool",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--role"
+      },
+      "signature": "sha256:98fa09b7f7e1909e0ca6538b771bf6b38003d9ab6db025328e0841589741be14"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--scope/09cb27ea4b",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--scope"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "codex-run-logs",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--scope"
+      },
+      "signature": "sha256:244d9ba4dc98294d44d2e6ea86f452868802a277c7d9cf8eac9dcb7fa9513a7e"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--scope/1018d79fea",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--scope"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "default-stores",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--scope"
+      },
+      "signature": "sha256:5e395e50edb93cf0b56ebeeb75e02fe2389f1a246c347c8e0f94e2b83cbf6829"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--scope/471cacee86",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--scope"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "project",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--scope"
+      },
+      "signature": "sha256:4f9bbe14674dadfeed4773693446133f717cd4eeeb244c532332560733477712"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--scope/694df57a79",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--scope"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "current",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--scope"
+      },
+      "signature": "sha256:dc43e8e33d6ed34e831b168824f885c5dfbf74d67fadf1d5bd3ce88ddc97242e"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--scope/8a646146ca",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--scope"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "family",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--scope"
+      },
+      "signature": "sha256:56fcdabe3b6428d64490bc3a0de3336eada604474e1eb6b819eb614cefdda44b"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--scope/ed1bf81af2",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--scope"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "extra",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--scope"
+      },
+      "signature": "sha256:32306edc5581c736dc85408e6ead856844f24a4772f8a576852a800d4c166540"
     },
     {
       "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--sort-by/e9a1b69465",
@@ -3336,6 +3684,32 @@
       "signature": "sha256:ffbff3ad40cfedfab12ef9fbbda582dd2ed16fbd5b8832bf0408b0d6e1ca6454"
     },
     {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--view/3aa3af749c",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--view"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "hits",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--view"
+      },
+      "signature": "sha256:6d402d7c97385eb2fe42c0ebeceb03755b101cdb46df706b965433e7ed7f327f"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--view/7e0af93388",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--view"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "choice": "sessions",
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--view"
+      },
+      "signature": "sha256:a683291162915aef8f5d3dc75aa615f72e74bd48ad6b8e1d8630212bb6614235"
+    },
+    {
       "id": "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--word-match/251ecb599a",
       "kind": "option-choice",
       "members": [
@@ -3388,6 +3762,19 @@
       "signature": "sha256:ad6588ae799c314ef4f6ed8d71affec6776cb7369d434d9ac211cae965fe70b5"
     },
     {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--case-sensitive/--case-sensitive",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--case-sensitive"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--case-sensitive",
+        "spelling": "--case-sensitive"
+      },
+      "signature": "sha256:1942c6a0fd796f71222304bd09f6e521f1577e629e65fc1d1c94fcada0355d8f"
+    },
+    {
       "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--client/--client",
       "kind": "option-spelling",
       "members": [
@@ -3399,6 +3786,19 @@
         "spelling": "--client"
       },
       "signature": "sha256:bcb4e89da93b2875e9e51098c7480af943330f101ecb41cfd9c8751656a8de49"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--context/--context",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--context"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--context",
+        "spelling": "--context"
+      },
+      "signature": "sha256:439cbd4b9726a189f6046a1f96394075a81f2f42b39c2b3e5175c43348bf519e"
     },
     {
       "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--date-order/--date-order",
@@ -3438,6 +3838,19 @@
         "spelling": "--explain"
       },
       "signature": "sha256:b90f6545b22c25eee304d1513bd9dd13fba1194fff82726552011cf32361579a"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--extra/--extra",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--extra"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--extra",
+        "spelling": "--extra"
+      },
+      "signature": "sha256:7a4917fb5872a691bc0e08377b0c01906d0f16fb8935ae2d14272e7306f30608"
     },
     {
       "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--fast/--fast",
@@ -3531,6 +3944,19 @@
       "signature": "sha256:7d70b694c39abf1d0f118c48b746de155a7ae187c39d726090669b36aacf4a85"
     },
     {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--literal/--literal",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--literal"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--literal",
+        "spelling": "--literal"
+      },
+      "signature": "sha256:444642ef48ca630525b50101d4a1c960291f100882e9ca828e29ed6fe95a9f00"
+    },
+    {
       "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--no-index/--no-index",
       "kind": "option-spelling",
       "members": [
@@ -3570,6 +3996,32 @@
       "signature": "sha256:a4da6401cc3ad860e0f6c5fe9a3a72c440853c7b1bb07ea7f561fb39877d63a3"
     },
     {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--project-dir/--project-dir",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--project-dir"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--project-dir",
+        "spelling": "--project-dir"
+      },
+      "signature": "sha256:6db24540c7f32f5d260bb344f25e5bb4b82102550a76efee52f51c5d9953deb0"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--record-type/--record-type",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--record-type"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--record-type",
+        "spelling": "--record-type"
+      },
+      "signature": "sha256:9cd962c6efab341b6c5ae693c41248aa87996885492c0d013e672f98a504103a"
+    },
+    {
       "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--reindex/--reindex",
       "kind": "option-spelling",
       "members": [
@@ -3593,7 +4045,33 @@
         "option_id": "option:route:entrypoint:nyxloom-harness/search/--role",
         "spelling": "--role"
       },
-      "signature": "sha256:f9b36b6dc6946c64ffb83cb324d0dd9a9c0ff9a59a735dd51a0ba83239f41a53"
+      "signature": "sha256:003f7125fb80ec1975e83d622627d0199ea3eeb0d2cf34192183d75eb210eefe"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--scope/--scope",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--scope"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--scope",
+        "spelling": "--scope"
+      },
+      "signature": "sha256:1c4d8705fe3e0cfce81d7aff83efe272b9cf36b254d6ff84485641d0ce42a42b"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--session-ref/--session-ref",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--session-ref"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--session-ref",
+        "spelling": "--session-ref"
+      },
+      "signature": "sha256:b1933aae1fa709b25719b6c187f35f6596223675586baa9ce10ba94665baefd1"
     },
     {
       "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--sort-by/--sort-by",
@@ -3672,6 +4150,19 @@
         "spelling": "--traceback"
       },
       "signature": "sha256:6129f6cbfa4bcee5e22ca9dc641e97abc26e7212ad8ae49a60ddccc7af0122bd"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--view/--view",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/search/--view"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/search",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/search/--view",
+        "spelling": "--view"
+      },
+      "signature": "sha256:c36ca6c1e616f5637d2b3561353bb0e832f8fc56956f8ee517fcc36463d8deda"
     },
     {
       "id": "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--word-match/--word-match",
@@ -3877,6 +4368,45 @@
           "nargs": null,
           "parser_kwargs": {
             "default": null
+          },
+          "parser_path": [
+            "extract"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreTrueAction",
+          "before_nested_subcommand": false,
+          "canonical": "--include-subagents",
+          "choices": null,
+          "const": true,
+          "default": false,
+          "default_present": true,
+          "description": "Extract the complete resolved parent family; default remains the selected transcript only",
+          "dest": "include_subagents",
+          "effective_default": false,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--include-subagents"
+          ],
+          "help_group": "Source & range",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/extract/--include-subagents",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 0,
+          "nargs": 0,
+          "parser_kwargs": {
+            "action": "store_true",
+            "default": false
           },
           "parser_path": [
             "extract"
@@ -9430,6 +9960,51 @@
         {
           "action": "argparse._StoreAction",
           "before_nested_subcommand": false,
+          "canonical": "--view",
+          "choices": [
+            "sessions",
+            "hits"
+          ],
+          "const": null,
+          "default": "sessions",
+          "default_present": true,
+          "description": "Search sessions (default) or normalized record hits",
+          "dest": "view",
+          "effective_default": "sessions",
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--view"
+          ],
+          "help_group": "SEARCH MODE",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/search/--view",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "choices": [
+              "sessions",
+              "hits"
+            ],
+            "default": "sessions"
+          },
+          "parser_path": [
+            "search"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
           "canonical": "--sort-by",
           "choices": [
             "best",
@@ -9608,12 +10183,18 @@
           "choices": [
             "user",
             "assistant",
-            "any"
+            "any",
+            "operator",
+            "tool",
+            "agent",
+            "system",
+            "document",
+            "metadata"
           ],
           "const": null,
           "default": null,
           "default_present": true,
-          "description": "Match operator (default), assistant, or any conversation records; title and prompt metadata can still match",
+          "description": "Session view: user, assistant, or any; hit view: normalized projection role",
           "dest": "role",
           "effective_default": null,
           "exclusive_group": null,
@@ -9632,7 +10213,13 @@
             "choices": [
               "user",
               "assistant",
-              "any"
+              "any",
+              "operator",
+              "tool",
+              "agent",
+              "system",
+              "document",
+              "metadata"
             ],
             "default": null
           },
@@ -9998,6 +10585,367 @@
           "parser_kwargs": {
             "action": "store_true",
             "default": false
+          },
+          "parser_path": [
+            "search"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._AppendAction",
+          "before_nested_subcommand": false,
+          "canonical": "--scope",
+          "choices": [
+            "current",
+            "project",
+            "family",
+            "default-stores",
+            "codex-run-logs",
+            "extra"
+          ],
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "Hit view source scope; repeat to combine current, project, family, default-stores, codex-run-logs, or extra",
+          "dest": "scope",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--scope"
+          ],
+          "help_group": "SESSION SOURCE",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/search/--scope",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "action": "append",
+            "choices": [
+              "current",
+              "project",
+              "family",
+              "default-stores",
+              "codex-run-logs",
+              "extra"
+            ],
+            "default": null
+          },
+          "parser_path": [
+            "search"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
+          "canonical": "--project-dir",
+          "choices": null,
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "Project directory for --scope project or --scope codex-run-logs",
+          "dest": "project_dir",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--project-dir"
+          ],
+          "help_group": "SESSION SOURCE",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/search/--project-dir",
+          "kind": "option",
+          "metavar": "DIR",
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "default": null,
+            "metavar": "DIR"
+          },
+          "parser_path": [
+            "search"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
+          "canonical": "--session-ref",
+          "choices": null,
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "Session path or id for --scope family",
+          "dest": "session_ref",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--session-ref"
+          ],
+          "help_group": "SESSION SOURCE",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/search/--session-ref",
+          "kind": "option",
+          "metavar": "SESSION",
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "default": null,
+            "metavar": "SESSION"
+          },
+          "parser_path": [
+            "search"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._AppendAction",
+          "before_nested_subcommand": false,
+          "canonical": "--extra",
+          "choices": null,
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "Additional file or directory for hit search; repeatable",
+          "dest": "extra",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--extra"
+          ],
+          "help_group": "SESSION SOURCE",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/search/--extra",
+          "kind": "option",
+          "metavar": "PATH",
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "action": "append",
+            "default": null,
+            "metavar": "PATH"
+          },
+          "parser_path": [
+            "search"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreTrueAction",
+          "before_nested_subcommand": false,
+          "canonical": "--literal",
+          "choices": null,
+          "const": true,
+          "default": false,
+          "default_present": true,
+          "description": "Treat the hit pattern as literal text instead of a regular expression",
+          "dest": "literal",
+          "effective_default": false,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--literal"
+          ],
+          "help_group": "WORD MATCH",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/search/--literal",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 0,
+          "nargs": 0,
+          "parser_kwargs": {
+            "action": "store_true",
+            "default": false
+          },
+          "parser_path": [
+            "search"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreTrueAction",
+          "before_nested_subcommand": false,
+          "canonical": "--case-sensitive",
+          "choices": null,
+          "const": true,
+          "default": false,
+          "default_present": true,
+          "description": "Make hit matching case-sensitive (default is case-insensitive)",
+          "dest": "case_sensitive",
+          "effective_default": false,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--case-sensitive"
+          ],
+          "help_group": "WORD MATCH",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/search/--case-sensitive",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 0,
+          "nargs": 0,
+          "parser_kwargs": {
+            "action": "store_true",
+            "default": false
+          },
+          "parser_path": [
+            "search"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
+          "canonical": "--context",
+          "choices": null,
+          "const": null,
+          "default": 0,
+          "default_present": true,
+          "description": "Hit view: include up to N normalized neighboring records on each side",
+          "dest": "context",
+          "effective_default": 0,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--context"
+          ],
+          "help_group": "WORD MATCH",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/search/--context",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "default": 0,
+            "type": {
+              "callable": "builtins.int"
+            }
+          },
+          "parser_path": [
+            "search"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": {
+            "callable": "builtins.int"
+          }
+        },
+        {
+          "action": "argparse._AppendAction",
+          "before_nested_subcommand": false,
+          "canonical": "--record-type",
+          "choices": [
+            "agent_input",
+            "agent_metadata",
+            "agent_result",
+            "assistant_prose",
+            "assistant_thinking",
+            "client_metadata",
+            "lifecycle_marker",
+            "operator_text",
+            "persisted_document",
+            "system_metadata",
+            "tool_input",
+            "tool_result",
+            "unknown"
+          ],
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "Hit view: match only these normalized record types; repeatable",
+          "dest": "record_type",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--record-type"
+          ],
+          "help_group": "WORD MATCH",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/search/--record-type",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "action": "append",
+            "choices": [
+              "agent_input",
+              "agent_metadata",
+              "agent_result",
+              "assistant_prose",
+              "assistant_thinking",
+              "client_metadata",
+              "lifecycle_marker",
+              "operator_text",
+              "persisted_document",
+              "system_metadata",
+              "tool_input",
+              "tool_result",
+              "unknown"
+            ],
+            "default": null
           },
           "parser_path": [
             "search"

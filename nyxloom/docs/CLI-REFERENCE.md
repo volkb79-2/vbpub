@@ -63,7 +63,7 @@ Options and choices named here are detailed in the option table below. Effects d
 | `nyxloom-harness extract-debug SESSION_LOG [options]` | Inspect extraction selection, classification, and gap decisions. | Read-only source path; defaults to operator-review. Output controls do not change the session. |
 | `nyxloom-harness extract-report SESSION_LOG [options]` | Report session tool calls, costs, and timeline. | Read-only. Supports report-sheet by default, report-detailed, CSV, or JSON; Pi preserves known finite numeric usage/cost dimensions, leaves missing values unknown, and does not label its unverified cost currency as USD. Pi report-sheet JSON includes blocks and the exact per-call ledger. Report formats exclude Reasonix. |
 | `nyxloom-harness extract-sessions FAMILY_OR_PATH [options]` | Discover sessions in the requested harness family or store. | Read-only filesystem/database discovery. Pi can list a session file/store or match a project's recorded cwd; its list is flat because Pi records no parent/child agent lineage. Recursion defaults to true; `--recurse false` narrows traversal. |
-| `nyxloom-harness search WORD... [filters] [--client CLIENT]... [--source-root PATH]... [--json|--table]` | Find local sessions and print ranked cards. | Maintains a private incremental SQLite FTS5 cache at the XDG cache path; it contains transcript text and metadata. Cards include short prompt/snippet excerpts, ranking evidence, resume, and extract commands. Best order weights title, first prompt, operator, assistant, tool, and other fields and groups family evidence by default. Phrase, role, synthetic-record, date, and active-day filters are record-scoped. It filters recognized search-call/result pairs and excludes the invoking session by client-scoped ID or a unique recent-source fallback. `--reindex` rebuilds selected sources; `--fast` bypasses the index and is approximate. It probes stores before indexing; default searches report unusable stores and continue (exit 3 if partial, 1 if none searchable), while explicit client selection remains strict. |
+| `nyxloom-harness search WORD... [--view sessions|hits] [filters] [--scope SCOPE]... [--json|--table]` | Find ranked sessions or normalized record hits. | The default `sessions` view keeps the private incremental SQLite FTS5 session index and ranked cards. The `hits` view applies a case-insensitive regular expression by default to normalized records from explicit or safely inferred scopes, includes normalized context and counts by source kind, role, and record type, and supports JSON. Hit search requires the index; `--fast`, `--no-index`, `--table`, and session-ranking filters are rejected in this view. The index contains private transcript text and metadata. |
 | `nyxloom-harness show SESSION_OR_PATH\|#N [--json]` | Open a bounded indexed session sheet. | `#N` resolves against the complete saved search result list, even when `--limit` printed fewer cards, and reports its query, UTC save time, and mode; unavailable handles name the last search. A session ID or source path resolves directly and ambiguous IDs are reported. Displays prompt history, the last assistant response, activity, counts, source, and resume/extract commands. Reads an existing current-schema private index without creating or changing it; if absent or stale, run search first. |
 | `nyxloomctl project add PROJECT_ID PROJECT_ROOT` | Register one project path in local host state. | Writes registry. Duplicate IDs and invalid roots refuse. |
 | `nyxloomctl project list` | List registered projects. | Read-only; does not require a daemon. |
@@ -95,6 +95,69 @@ Options and choices named here are detailed in the option table below. Effects d
 | `nyxloomctl route doctor [--no-probe]` | Validate route configuration and optionally probe providers. | Schema-only read with `--no-probe`; otherwise may make external provider calls. |
 | `nyxloomctl finding record [options]` | Record a typed finding in the selected local project store. | Writes finding state. Kind-specific required fields are handler-validated; repeated `--field` values supply typed data. |
 | `nyxloomctl finding list [--project-id ID] [--kind KIND]` | List findings from one selected store or registered projects. | Read-only. Explicit project ID addresses that store key even if the project is not registered. |
+
+### Source-aware record-hit search
+
+`nyxloom-harness search` keeps session ranking as the default. Use `--view hits`
+when the question needs exact evidence records, normalized neighbors, and counts
+across more than one source family:
+
+```bash
+nyxloom-harness search '\beBPF\b' --view hits \
+  --scope project --project-dir "$PWD" --scope codex-run-logs \
+  --extra ./reports --context 2 --json
+
+nyxloom-harness search 'agent timeout' --view hits \
+  --scope family --session-ref "$SESSION_ID" --scope extra \
+  --extra ./nyxloom-trove/reports --context 1
+```
+
+Scopes are repeatable and closed:
+
+| Scope | Sources and required selector |
+|---|---|
+| `current` | Exact session IDs exported by the owning harness. |
+| `project` | Sessions whose source metadata records the requested project cwd; `--project-dir DIR` supplies it, or the Git root is derived when omitted. |
+| `family` | The resolved parent and child transcripts, sidecar metadata, and associated run logs for `--session-ref SESSION`. |
+| `default-stores` | The selected clients' configured or default local stores; `--client` and `--source-root` narrow them. |
+| `codex-run-logs` | Run logs associated with `--project-dir DIR` or `--session-ref SESSION`. |
+| `extra` | Every repeated `--extra PATH` file or directory. |
+
+When `--scope` is omitted, Nyxloom selects the current Git project when its
+source metadata can be resolved and adds the current session only when its
+harness exports an exact ID. It refuses to guess or to silently scan every
+home store when neither identity is available. Project membership comes from
+source-declared cwd values, not escaped directory names alone. Aliased paths
+are deduplicated by physical file identity. Incomplete family sidecars are
+reported as partial; unreadable or ambiguous family state is indeterminate.
+
+The pattern is a regular expression, case-insensitive by default. `--literal`
+quotes regex metacharacters, and `--case-sensitive` opts into case-sensitive
+matching. An invalid expression is rejected before source discovery. `--role`
+accepts normalized roles `operator`, `assistant`, `tool`, `agent`, `system`,
+`document`, `metadata`, or `any`; the session view retains `user`, `assistant`,
+and `any`. `--record-type` filters the closed normalized record types:
+`operator_text`, `assistant_prose`, `assistant_thinking`, `tool_input`,
+`tool_result`, `agent_input`, `agent_result`, `lifecycle_marker`,
+`system_metadata`, `client_metadata`, `agent_metadata`,
+`persisted_document`, and `unknown`.
+
+`--context N` shows up to N normalized text records on each side of a match,
+within the same source session. JSON and text output include each hit's source,
+record type, role, timestamp, matched fields, and context, plus totals grouped
+by source kind, role, and record type. The projection's only searchable
+metadata fields are session ID, cwd/project, parent session ID, subagent ID,
+spawn depth, agent type, description, and title. Source paths and source-kind
+labels are provenance only and never match. `--view hits` uses the private
+incremental index and rejects `--fast`, `--no-index`, `--table`, and options
+that only control ranked session cards.
+
+Search and extraction share the same closed record projection for declared
+prose, thinking, and lifecycle evidence. Extraction applies its own readback
+redaction and rendering policy after that classification. Pi `context_edit`
+records expose the target and remove/replace action without the replacement
+payload; Pi message timestamps override wrapper timestamps, and stored-session
+records remain distinct from `pi-run-stream` records.
 
 ### Command migration map
 
@@ -345,7 +408,7 @@ The executable name is included in every valid command path. Each row is a comma
 | `nyxloom-harness search` | `--word-match` | string; choices: any, all; 1 value; repeat accepted; the last supplied value wins | `any` | Require any or all query words. | After the complete leaf path; may appear before or after query words. Effect: changes which matching sessions are included. |
 | `nyxloom-harness search` | `--term-match` | string; choices: exact, prefix; 1 value; repeat accepted; the last supplied value wins | `exact` | Match exact words or words beginning with each query word. | After the complete leaf path; may appear before or after query words. Effect: controls whether `qcow` matches `qcow2`; results still report the query token. |
 | `nyxloom-harness search` | `--phrase` | string; 1 value; repeat accepted; the last supplied value wins | omitted: no phrase constraint | Require this exact contiguous phrase after whitespace normalization. | After the complete leaf path; may appear before or after query words. Effect: the phrase must occur in one field of a record that matches at least one query word; with `--word-match all`, query words may match across the session. |
-| `nyxloom-harness search` | `--role` | string; choices: user, assistant, any; 1 value; repeat accepted; last supplied value wins | argparse default `None`; handler resolves `user` for indexed search and `any` for `--fast`/`--no-index` | Match operator, assistant, or any conversation records; title and prompt metadata can still match. | After the complete leaf path; may appear before or after query words. Effect: filters conversation evidence by role; title and prompt metadata remain searchable for every role. |
+| `nyxloom-harness search` | `--role` | string; session choices: user, assistant, any; hit choices: operator, assistant, tool, agent, system, document, metadata, any | omitted: operator for hit view; user for indexed session view; any for fast/no-index session view | Match the session role or normalized hit role. | After the complete leaf path; hit roles require `--view hits`, and session-only roles are checked by the session-view guard. Metadata remains available through its declared fields. |
 | `nyxloom-harness search` | `--include-synthetic` | boolean flag; 0 values | false | Include marked synthetic summaries, framing, API errors, skill injections, and command echoes. | After the complete leaf path; may appear before or after query words. Effect: includes Codex `compacted`, Claude summary/framing/interrupt/API-error and tag-only slash-command echoes, and Pi extension/system records; synthetic records do not count as operator turns or add to the operator-breadth ranking bonus. |
 | `nyxloom-harness search` | `--on` | date string; 1 value; repeat accepted; the last supplied value wins | omitted: no day restriction | Restrict matching records to this UTC calendar day. | After the complete leaf path; may appear before or after query words. Effect: filters conversation-record timestamps; title and prompt metadata are excluded. |
 | `nyxloom-harness search` | `--from` | date string; 1 value; repeat accepted; the last supplied value wins | omitted: no lower date bound | Include matching records from this UTC date. | After the complete leaf path; may appear before or after query words. Effect: filters conversation-record timestamps; title and prompt metadata are excluded. |
@@ -361,6 +424,14 @@ The executable name is included in every valid command path. Each row is a comma
 | `nyxloom-harness search` | `--no-index` | boolean flag; 0 values | false | Bypass the SQLite index and use basic word search. | After the complete leaf path; may appear before or after query words. Effect: searches without retaining transcript text; role, phrase, synthetic, family, date, active-day, and explain filters are unsupported; result handles are cleared when the existing cache is writable. |
 | `nyxloom-harness search` | `--client` | string; choices: codex, claude, opencode, pi; 1 value per occurrence; repeatable; repeat accepted; values accumulate | omitted: search all four supported clients | Limit search to a harness client; repeat to select several. | After the complete leaf path; may appear before or after query words. Effect: reads selected clients' local stores and prints matching cards. |
 | `nyxloom-harness search` | `--source-root` | string path; 1 value per occurrence; repeatable; repeat accepted; values accumulate | omitted: each adapter uses configured/default roots | Search this harness data directory or OpenCode database; repeat to add roots. | After the complete leaf path; may appear before or after query words. Effect: narrows discovery; Claude Code, Codex, and Pi scan directories, while OpenCode accepts a database file or a directory containing `opencode.db`. |
+| `nyxloom-harness search` | `--view` | string; choices: sessions, hits; 1 value | `sessions` | Choose ranked session cards or normalized record hits. | `hits` uses the indexed projection and rejects fast/no-index and session-card-only controls. |
+| `nyxloom-harness search` | `--scope` | string; choices: current, project, family, default-stores, codex-run-logs, extra; append; repeat values accumulate | omitted: infer exact current project/session only; otherwise require an explicit scope | Select one or more bounded source families. | Family requires `--session-ref`; extra requires `--extra`; project defaults to the current Git root; Codex run logs require a project or session selector. |
+| `nyxloom-harness search` | `--project-dir` | path; 1 value | omitted: derive Git root for project scope | Project directory for project and Codex run-log scopes. | Membership uses source-declared cwd values. |
+| `nyxloom-harness search` | `--session-ref` | path or session ID; 1 value | omitted: no family selector | Select the session family and its associated run logs. | IDs are resolved within an explicit client when provided; ambiguity refuses. |
+| `nyxloom-harness search` | `--extra` | path; append; repeat values accumulate | omitted: no additional paths | Add a file or directory to hit search. | Only accepted with hit view; directory traversal is bounded by the selected path and deduplicated by physical file identity. |
+| `nyxloom-harness search` | `--literal`, `--case-sensitive` | boolean flags; 0 values | false; regex is case-insensitive by default | Use a literal pattern or opt into case-sensitive matching. | Apply only to hit view; invalid regex is rejected before source discovery. |
+| `nyxloom-harness search` | `--context` | integer; 1 value | `0`; no neighboring records | Include up to N normalized records on each side of a hit. | Context stays within one source session and never includes raw JSON envelopes. |
+| `nyxloom-harness search` | `--record-type` | string; closed normalized record type; append; repeat values accumulate | omitted: all record types | Filter hits by normalized record type. | Apply only to hit view; metadata-only records have separate classification and do not count as conversation rows. |
 | `nyxloom-harness search` | `--json` | boolean flag; 0 values | false | Emit structured session cards. | After the complete leaf path; may appear before or after query words. Effect: serializes result cards and store diagnostics as JSON. |
 | `nyxloom-harness search` | `--table` | boolean flag; 0 values | false | Print the legacy metadata table. | After the complete leaf path; may appear before or after query words. Effect: selects the compact text renderer. |
 | `nyxloom-harness search` | `--progress` | string; choices: auto, tty, plain, quiet, rawjson; 1 value; repeat accepted; the last supplied value wins | `auto` | Choose progress: auto, tty, plain, quiet, rawjson (rawjson uses stdout). | After the complete leaf path; may appear before or after query words. Effect: selects progress rendering; quiet suppresses progress and rawjson emits progress records. |

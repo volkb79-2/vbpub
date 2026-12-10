@@ -81,13 +81,44 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..config import ExtractConfig
 from ..events import EventKind, NormalizedEvent
 
+if TYPE_CHECKING:
+    from ..record_projection import ProjectedRecord
+    from ..sessions import SessionNode
+
 name = "opencode"
+
+
+def project_record(
+    record: dict, *, source_path: Path | None = None, session_id: str = "",
+    parent_session_id: str | None = None, subagent_id: str | None = None,
+    cwd: str | None = None,
+) -> tuple[ProjectedRecord, ...]:
+    """Shared search/extract projection for one OpenCode message and parts."""
+    from ..record_projection import project_jsonl_record
+
+    return project_jsonl_record(
+        "opencode", record, source_path=source_path, session_id=session_id,
+        parent_session_id=parent_session_id, subagent_id=subagent_id, cwd=cwd,
+    )
+
+
+def project_session_metadata(
+    *, source_path: Path, session_id: str, fields: dict[str, object],
+):
+    """Project one SQLite session row's declared title, directory, and parent."""
+    from ..record_projection import project_metadata_record
+
+    return project_metadata_record(
+        client="opencode", source_path=source_path, session_id=session_id,
+        source_kind="opencode-session", fields=fields,
+    )
 
 
 def _db_path(path: Path) -> Path | None:
@@ -115,7 +146,7 @@ def sniff(path: Path) -> bool:
         return False
 
 
-def list_agents(path: Path) -> list["SessionNode"]:
+def list_agents(path: Path) -> list[SessionNode]:
     """Every session in the store, root and forked alike -- there is no
     single-file scoping concept here the way path scopes a Claude Code/
     Codex family, so this is the whole store's forest, not one session's
@@ -127,8 +158,13 @@ def list_agents(path: Path) -> list["SessionNode"]:
         raise ValueError(f"{path} is not an opencode SQLite store")
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
+        session_columns = {
+            str(row[1]) for row in conn.execute("PRAGMA table_info(session)").fetchall()
+        }
+        directory_column = "directory" if "directory" in session_columns else "NULL AS directory"
         rows = conn.execute(
-            "SELECT id, parent_id, title, agent, time_created, time_updated FROM session"
+            "SELECT id, parent_id, title, agent, time_created, time_updated, "
+            f"{directory_column} FROM session"
         ).fetchall()
         counts = dict(conn.execute("SELECT session_id, COUNT(*) FROM message GROUP BY session_id"))
     finally:
@@ -147,25 +183,26 @@ def list_agents(path: Path) -> list["SessionNode"]:
         return 1 + _depth(p, seen)
 
     nodes = []
-    for sid, parent_id, title, agent, time_created, time_updated in rows:
+    for sid, parent_id, title, agent, time_created, time_updated, directory in rows:
         label = title or "(untitled session)"
         if agent:
             label = f"{label} [{agent}]"
         nodes.append(SessionNode(
             id=sid,
-            parent_id=parent_id if parent_id in parent_of else None,
+            parent_id=parent_id if isinstance(parent_id, str) else None,
             depth=_depth(sid),
             label=label,
             path=str(path),
             record_count=counts.get(sid, 0),
             first_ts=_ms_to_iso(time_created),
             last_ts=_ms_to_iso(time_updated),
+            cwd=directory if isinstance(directory, str) else None,
         ))
     return nodes
 
 
 def _ms_to_iso(ms: int | None) -> str | None:
-    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat() if ms else None
+    return datetime.fromtimestamp(ms / 1000, tz=UTC).isoformat() if ms else None
 
 
 def list_sessions(path: Path) -> list[str]:
@@ -192,13 +229,35 @@ def event_for_texts(
         data = json.loads(data_json)
     except json.JSONDecodeError:
         return None
-    role = data.get("role")
-    if role not in ("user", "assistant") or not texts:
+    if not texts:
         return None
-
-    ts = datetime.fromtimestamp(time_created / 1000, tz=timezone.utc).isoformat()
-    kind = EventKind.OPERATOR_TEXT if role == "user" else EventKind.ASSISTANT_TEXT
-    return NormalizedEvent(seq, msg_id, ts, kind, "\n".join(texts))
+    projected = project_record({
+        "message": data,
+        "role": data.get("role"),
+        "timestamp": time_created,
+        "parts": [{"type": "text", "text": text} for text in texts],
+    }, session_id=msg_id)
+    visible = [
+        item for item in projected
+        if item.record_type in {"operator_text", "assistant_prose", "lifecycle_marker"}
+    ]
+    if not visible:
+        return None
+    first = visible[0]
+    if first.kind == "lifecycle":
+        event = NormalizedEvent(
+            seq, msg_id, first.timestamp or "", EventKind.LIFECYCLE_MARKER,
+            "\n".join(item.text for item in visible),
+        )
+        event.meta["boundary_type"] = "compact_command"
+        return event
+    kind = EventKind.OPERATOR_TEXT if first.role == "operator" else EventKind.ASSISTANT_TEXT
+    ts = first.timestamp or datetime.fromtimestamp(
+        time_created / 1000, tz=UTC,
+    ).isoformat()
+    return NormalizedEvent(
+        seq, msg_id, ts, kind, "\n".join(item.text for item in visible),
+    )
 
 
 def event_for_row(

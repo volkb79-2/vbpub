@@ -156,14 +156,33 @@ Known gaps, left honest rather than guessed:
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..config import ExtractConfig
 from ..events import EventKind, NormalizedEvent
 
+if TYPE_CHECKING:
+    from ..record_projection import ProjectedRecord
+    from ..sessions import SessionNode
+
 name = "codex"
+
+
+def project_record(
+    record: dict[str, Any], *, source_path: Path | None = None, session_id: str = "",
+    parent_session_id: str | None = None, subagent_id: str | None = None,
+    cwd: str | None = None,
+) -> tuple[ProjectedRecord, ...]:
+    """Shared search/extract projection for one Codex rollout record."""
+    from ..record_projection import project_jsonl_record
+
+    return project_jsonl_record(
+        "codex", record, source_path=source_path, session_id=session_id,
+        parent_session_id=parent_session_id, subagent_id=subagent_id, cwd=cwd,
+    )
 
 _TOP_LEVEL_TYPES = {"event_msg", "compacted", "response_item"}
 _LEGACY_MARKER_TYPES = {"event_msg", "compacted"}
@@ -257,7 +276,7 @@ def _scan_event_counts(path: Path) -> tuple[int, str | None, str | None]:
     return count, first_ts, last_ts
 
 
-def list_agents(path: Path) -> list["SessionNode"]:
+def list_agents(path: Path) -> list[SessionNode]:
     """Discovery for `nyxloom extract-sessions` -- every rollout file that
     shares path's own root `session_id`, walked from real, verified schema
     (2026-09-11 live test, corrected this module's earlier wrong "inline
@@ -308,6 +327,7 @@ def list_agents(path: Path) -> list["SessionNode"]:
         nodes.append(SessionNode(
             id=cid, parent_id=parent_id, depth=depth, label=label, path=str(candidate),
             record_count=count, first_ts=first_ts, last_ts=last_ts,
+            cwd=(str(meta["cwd"]) if isinstance(meta.get("cwd"), str) else None),
         ))
     return nodes
 
@@ -590,11 +610,11 @@ def prime_stream_state(
         return
     records: list[dict[str, Any]] = []
     consumed = 0
-    try:
-        handle = Path(path).open("rb")
-    except OSError:
-        return
-    with handle:
+    with ExitStack() as stack:
+        try:
+            handle = stack.enter_context(Path(path).open("rb"))
+        except OSError:
+            return
         for raw_line in handle:
             next_consumed = consumed + len(raw_line)
             if next_consumed > upto_bytes:
@@ -720,6 +740,7 @@ def parse_record(
     ts = rec.get("timestamp", "")
     payload = rec.get("payload", {}) or {}
     ptype = payload.get("type")
+    projected_records = project_record(rec)
 
     if rec.get("type") == "compacted":
         # NEW generation's top-level compaction record -- carries Codex's own
@@ -728,13 +749,20 @@ def parse_record(
         text = payload.get("message", "") or "[compacted]"
         if config.hide_compaction_content:
             text = "[compaction summary omitted]"
+        lifecycle = next((item for item in projected_records if item.kind == "lifecycle"), None)
+        if lifecycle is None:
+            return []
         event = NormalizedEvent(seq, ordinal, ts, EventKind.LIFECYCLE_MARKER, text)
         event.meta["boundary_type"] = "compaction"
         return [event]
 
     if rec.get("type") == "response_item":
         item_type = payload.get("type")
-        if item_type == "function_call" and payload.get("name") == "request_user_input_async":
+        if (
+            item_type == "function_call"
+            and payload.get("name") == "request_user_input_async"
+            and any(item.record_type == "tool_input" for item in projected_records)
+        ):
             prompts = state.remember_question_call(payload)
             return [
                 NormalizedEvent(
@@ -743,7 +771,11 @@ def parse_record(
                 )
                 for prompt in prompts
             ]
-        if item_type == "custom_tool_call" and config.show_tool_calls:
+        if (
+            item_type == "custom_tool_call"
+            and any(item.record_type == "tool_input" for item in projected_records)
+            and config.show_tool_calls
+        ):
             name = str(payload.get("name") or "unknown")
             intent = ""
             raw_input = payload.get("input")
@@ -755,14 +787,26 @@ def parse_record(
             return [NormalizedEvent(seq, ordinal, ts, EventKind.TOOL_CALL, label)]
         return []
 
-    projection = message_projection(rec)
+    projection = next((
+        item for item in projected_records
+        if item.record_type in {
+            "operator_text", "assistant_prose", "assistant_thinking", "lifecycle_marker",
+        }
+    ), None)
     if projection is not None:
-        role, text = projection
-        if text and role == "user":
+        text = projection.text
+        if projection.kind == "lifecycle":
+            event = NormalizedEvent(seq, ordinal, ts, EventKind.LIFECYCLE_MARKER, text)
+            event.meta["boundary_type"] = (
+                "compact_command" if text.lstrip().startswith("/compact")
+                else "compaction"
+            )
+            return [event]
+        if projection.role == "operator" and projection.record_type == "operator_text":
             event = _operator_event(seq, ordinal, ts, text, state)
             state.clear_pending_prose_copies()
             return [event]
-        if text and role == "assistant":
+        if projection.record_type == "assistant_prose":
             copy_prompts = state.consume_question_prose_copy(text)
             if copy_prompts is not None:
                 return [NormalizedEvent(
@@ -774,11 +818,14 @@ def parse_record(
         event.meta["boundary_type"] = "compaction"
         return [event]
     elif ptype == "item_completed":  # NEW generation
-        item = payload.get("item") or {}
-        if item.get("type") == "Reasoning" and config.include_thinking:
-            text = "\n".join(item.get("raw_content") or [])
-            if text:
-                return [NormalizedEvent(seq, ordinal, ts, EventKind.THINKING, text)]
+        thinking = next((
+            item for item in projected_records
+            if item.record_type == "assistant_thinking"
+        ), None)
+        if thinking is not None and config.include_thinking:
+            return [NormalizedEvent(
+                seq, ordinal, ts, EventKind.THINKING, thinking.text,
+            )]
         # else: itype in _SKIPPED_ITEM_TYPES, or an unrecognized future item
         # type -- either way, machine/tool noise, not emitted.
         # CollabAgentToolCall (sub-agent dispatch) included: the spawned

@@ -131,13 +131,30 @@ import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .. import agentcomms, toolresult
 from ..config import ExtractConfig
 from ..events import EventKind, NormalizedEvent
 
+if TYPE_CHECKING:
+    from ..record_projection import ProjectedRecord
+
 name = "pi"
+
+
+def project_record(
+    record: dict[str, Any], *, source_path: Path | None = None, session_id: str = "",
+    parent_session_id: str | None = None, subagent_id: str | None = None,
+    cwd: str | None = None,
+) -> tuple[ProjectedRecord, ...]:
+    """Shared search/extract projection for one stored or streaming Pi record."""
+    from ..record_projection import project_jsonl_record
+
+    return project_jsonl_record(
+        "pi", record, source_path=source_path, session_id=session_id,
+        parent_session_id=parent_session_id, subagent_id=subagent_id, cwd=cwd,
+    )
 
 _SNIFF_SCAN_LINES = 10
 COMPACTION_LABEL = "[compact boundary]"
@@ -522,7 +539,7 @@ def bash_execution_event(
 
 
 def context_edit_event(
-    rec: dict[str, Any], seq: int, marker: str, ts: str,
+    projection: ProjectedRecord, seq: int, marker: str, ts: str,
 ) -> NormalizedEvent:
     """A ``context_edit`` as a LIFECYCLE_MARKER naming what it did.
 
@@ -532,12 +549,7 @@ def context_edit_event(
     original content -- the marker and the skip report say so instead of
     letting a reader believe the primer and the model saw the same thing.
     """
-    target = rec.get("targetId")
-    target_text = target if isinstance(target, str) and target else "unknown"
-    if rec.get("replacement") is None and "replacement" in rec:
-        text = f"{CONTEXT_EDIT_LABEL} target={target_text} removed from model context"
-    else:
-        text = f"{CONTEXT_EDIT_LABEL} target={target_text} content replaced"
+    text = projection.text
     event = NormalizedEvent(seq, marker, ts, EventKind.LIFECYCLE_MARKER, text)
     event.meta["boundary_type"] = "context_edit"
     return event
@@ -664,13 +676,23 @@ def message_events(
     """
     role = message.get("role")
     ts = record_timestamp(rec, message)
+    projected_records = project_record(rec)
     blocks_ = blocks(message)
     _count_blocks(blocks_, report)
     if role == "user":
-        text = block_text(blocks_, "text", "text")
-        if not text:
+        projected = next((item for item in projected_records if item.role == "operator"), None)
+        if projected is None:
             return []
-        return [NormalizedEvent(seq, marker, ts, EventKind.OPERATOR_TEXT, text)]
+        if projected.kind == "lifecycle":
+            event = NormalizedEvent(
+                seq, marker, ts, EventKind.LIFECYCLE_MARKER, projected.text,
+            )
+            event.meta["boundary_type"] = "compact_command"
+            return [event]
+        return [NormalizedEvent(
+            seq, marker, projected.timestamp or ts, EventKind.OPERATOR_TEXT,
+            projected.text,
+        )]
     if role == "toolResult":
         event = tool_result_event(seq, marker, ts, message, config, calls)
         if event is None:
@@ -682,7 +704,10 @@ def message_events(
         return [bash_execution_event(message, seq, marker, ts, config)]
     if role == "custom":
         source = message.get("customType")
-        text = custom_message_text(message.get("content"))
+        projected = next((
+            item for item in projected_records if item.record_type == "assistant_prose"
+        ), None)
+        text = projected.text if projected is not None else ""
         if not text:
             # A `custom` message with no renderable text (an image-only or
             # empty extension message) is a deliberate skip, not a silence:
@@ -695,13 +720,17 @@ def message_events(
             seq, marker, ts,
         )]
     if role == "branchSummary":
-        summary = message.get("summary")
+        summary = next((
+            item.text for item in projected_records if item.record_type == "assistant_prose"
+        ), None)
         return [summary_marker(
             BRANCH_LABEL, BRANCH_SUMMARY_LABEL, summary, "branch_summary",
             seq, marker, ts, config,
         )]
     if role == "compactionSummary":
-        summary = message.get("summary")
+        summary = next((
+            item.text for item in projected_records if item.record_type == "assistant_prose"
+        ), None)
         return [summary_marker(
             COMPACTION_LABEL, COMPACTION_SUMMARY_LABEL, summary, "compaction_summary",
             seq, marker, ts, config,
@@ -713,22 +742,53 @@ def message_events(
         bucket = report.roles if name in DELIBERATE_SKIP_ROLES else report.unknown_roles
         report.bump(bucket, name)
         return []
+    projected_prose = [
+        item for item in projected_records if item.record_type == "assistant_prose"
+    ]
+    projected_thinking = [
+        item for item in projected_records if item.record_type == "assistant_thinking"
+    ]
     events: list[NormalizedEvent] = []
     for block in blocks_:
         kind = block.get("type")
         if kind == "text":
             text = block.get("text")
             if isinstance(text, str) and text:
+                match_index = next(
+                    (i for i, item in enumerate(projected_prose) if item.text == text), None,
+                )
+                if match_index is None:
+                    continue
+                projected = projected_prose.pop(match_index)
                 events.append(
-                    NormalizedEvent(seq, marker, ts, EventKind.ASSISTANT_TEXT, text)
+                    NormalizedEvent(
+                        seq, marker, projected.timestamp or ts,
+                        EventKind.ASSISTANT_TEXT, projected.text,
+                    )
                 )
         elif kind == "thinking":
             thinking = block.get("thinking")
             if config.include_thinking and isinstance(thinking, str) and thinking:
+                match_index = next(
+                    (i for i, item in enumerate(projected_thinking)
+                     if item.text == thinking), None,
+                )
+                if match_index is None:
+                    continue
+                projected = projected_thinking.pop(match_index)
                 events.append(
-                    NormalizedEvent(seq, marker, ts, EventKind.THINKING, thinking)
+                    NormalizedEvent(
+                        seq, marker, projected.timestamp or ts,
+                        EventKind.THINKING, projected.text,
+                    )
                 )
         elif kind == "toolCall":
+            projected_call = next((
+                item for item in projected_records
+                if item.record_type == "tool_input"
+            ), None)
+            if projected_call is None:
+                continue
             call_id = block.get("id")
             if isinstance(call_id, str) and call_id:
                 calls[call_id] = toolresult.summarize_call(
@@ -797,15 +857,30 @@ def _record_events(
     message = message_of(rec)
     if message is not None:
         return message_events(rec, message, marker, config, calls, seq, report)
+    projected_records = project_record(rec)
     if rtype in COMPACTION_RECORD_TYPES:
+        if not any(item.kind == "lifecycle" for item in projected_records):
+            report.bump(report.unknown_records, f"{rtype} (unprojected)")
+            return []
         return compaction_events(rec, seq, marker, record_timestamp(rec, {}), config)
     if rtype == "branch_summary":
+        projection = next((
+            item for item in projected_records if item.kind == "lifecycle"
+        ), None)
+        if projection is None:
+            report.bump(report.unknown_records, "branch_summary (unprojected)")
+            return []
         return [summary_marker(
-            BRANCH_LABEL, BRANCH_SUMMARY_LABEL, rec.get("summary"),
-            "branch_summary", seq, marker, record_timestamp(rec, {}), config,
+            BRANCH_LABEL, BRANCH_SUMMARY_LABEL,
+            rec.get("summary") if rec.get("summary") else projection.text,
+            "branch_summary", seq, marker, projection.timestamp or record_timestamp(rec, {}), config,
         )]
     if rtype == "custom_message":
-        text = custom_message_text(rec.get("content"))
+        projection = next((
+            item for item in projected_records
+            if item.record_type == "assistant_prose"
+        ), None)
+        text = projection.text if projection is not None else ""
         source = rec.get("customType")
         if text:
             return [custom_message_event(
@@ -815,10 +890,18 @@ def _record_events(
         report.bump(report.blocks, "custom_message (no text)")
         return []
     if rtype == "context_edit":
+        projection = next((
+            item for item in projected_records if item.kind == "lifecycle"
+        ), None)
+        if projection is None:
+            report.bump(report.unknown_records, "context_edit (unprojected)")
+            return []
         report.context_edits += 1
         if rec.get("replacement") is None and "replacement" in rec:
             report.context_edits_masked += 1
-        return [context_edit_event(rec, seq, marker, record_timestamp(rec, {}))]
+        return [context_edit_event(
+            projection, seq, marker, projection.timestamp or record_timestamp(rec, {}),
+        )]
     bucket = report.records if rtype in DELIBERATE_SKIP_RECORDS else report.unknown_records
     report.bump(bucket, rtype or "missing type")
     return []

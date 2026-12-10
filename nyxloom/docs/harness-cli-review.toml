@@ -1384,7 +1384,7 @@ test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[a
 id = "case:route:entrypoint:nyxloom-harness/extract/minimum"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:e9956a37394565830410983f833a336d5e9a2961898842884cdcef421c4ce801"
+reviewed_signature = "sha256:8851e94d398d0da624e43dd2785dbd431b76e69459f764c5cce367a1fc7d3743"
 rationale = "The minimum invocation of `nyxloom-harness extract` supplies its required positional arguments."
 invocation = ["extract", "sample"]
 expected_exit_status = 0
@@ -2996,7 +2996,7 @@ test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[6
 id = "case:route:entrypoint:nyxloom-harness/search/minimum"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:fa4a66df05ec4e86073f80d7c6ce8a3fdd0a4ea5145692b084b245cf8a366bf9"
+reviewed_signature = "sha256:7400f487c64fa320433e3db9ff745023e36e8feb5686f65ff2681c1aeaa1b06c"
 rationale = "The minimum invocation of `nyxloom-harness search` supplies its required positional arguments."
 invocation = ["search", "sample"]
 expected_exit_status = 0
@@ -3295,8 +3295,8 @@ test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[0
 id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/251ecb599a"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:6826a6674fce384c1da0721cd1e02f10480b27790ad4b8a2703ed6c8ab5c70cd"
-rationale = "`any` is an accepted value for `--role` on `nyxloom-harness search`."
+reviewed_signature = "sha256:338ad31b8af84afe1b7dec6e0191b0b5da0ff6e399f60171f93e88a767b6fe0f"
+rationale = "`any` remains a supported session-view role; hit view also accepts the closed normalized projection-role vocabulary."
 invocation = ["search", "sample", "--role", "any"]
 expected_exit_status = 0
 expected_stdout_contains = ""
@@ -3308,8 +3308,8 @@ test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[9
 id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/3190d261d1"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:d74675cdb1cf64977f0ce613141b05e4a6ff8ea0193eed436327f2a5c2355222"
-rationale = "`user` is an accepted value for `--role` on `nyxloom-harness search`."
+reviewed_signature = "sha256:288b9c2da2d8540f1b2a593a73cc047dd970593e98abb48026b056611d3a1f6d"
+rationale = "`user` remains a supported session-view role; hit view also accepts the closed normalized projection-role vocabulary."
 invocation = ["search", "sample", "--role", "user"]
 expected_exit_status = 0
 expected_stdout_contains = ""
@@ -3321,8 +3321,8 @@ test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[c
 id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/43f3a43f5a"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:d879d76fee549d2e9276de626871d60764b2cf1f129db89766d6bcf02934baa9"
-rationale = "`assistant` is an accepted value for `--role` on `nyxloom-harness search`."
+reviewed_signature = "sha256:8660cbc6637a8c71bde6c918e7dd34b9bf25b703995fef351036a362e6af3b89"
+rationale = "`assistant` remains a supported session-view role; hit view also accepts the closed normalized projection-role vocabulary."
 invocation = ["search", "sample", "--role", "assistant"]
 expected_exit_status = 0
 expected_stdout_contains = ""
@@ -3503,8 +3503,8 @@ test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[3
 id = "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--role/--role"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:f9b36b6dc6946c64ffb83cb324d0dd9a9c0ff9a59a735dd51a0ba83239f41a53"
-rationale = "`--role` is an accepted option spelling on `nyxloom-harness search`."
+reviewed_signature = "sha256:003f7125fb80ec1975e83d622627d0199ea3eeb0d2cf34192183d75eb210eefe"
+rationale = "`--role` keeps its user/assistant/any session filter and also accepts closed projection roles when `--view hits` is selected."
 invocation = ["search", "sample", "--role", "any"]
 expected_exit_status = 0
 expected_stdout_contains = ""
@@ -3602,3 +3602,484 @@ expected_stdout_contains = ""
 expected_stderr_contains = ""
 effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
 test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[49076e44f57b]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/extract/option-spelling/option:route:entrypoint:nyxloom-harness/extract/--include-subagents/--include-subagents"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:92bc2d454eb44dabb490577b25cb534ec70e0b2e687a5e7014ff742f82664e90"
+rationale = "`--include-subagents` is the explicit opt-in to include resolved child transcripts in extraction."
+invocation = ["extract", "sample", "--include-subagents"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[a13082d5b334]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/4e5c22166d"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:d528bcfa9ecbbf6b0ca04371da61f44bfba54427800067c91287627e0523f9dc"
+rationale = "`agent_metadata` is a closed normalized record type available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--record-type", "agent_metadata"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[3732bbb550d8]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/60f4f63adb"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:23772577640c31224e099f3b189103a42bb7b9e329d253dde61ed8b51411b7cc"
+rationale = "`agent_result` is a closed normalized record type available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--record-type", "agent_result"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[37bbdc5e087e]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/71a9ff6995"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:41d5c9e0fdace2d537dda73092f178e649c303a8312fdf436b645f626190d82b"
+rationale = "`assistant_thinking` is a closed normalized record type available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--record-type", "assistant_thinking"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[431de9ff5e0b]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/92d3d896f0"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:6d5e5abda77c7140e13d05aaec7c79f93670e8cd46971efa099825fdde86bdaa"
+rationale = "`tool_input` is a closed normalized record type available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--record-type", "tool_input"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[888f8e52f895]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/9b8199bdc8"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:59ef2e6c5ccf9cd2f80bd9522c8f257c1abed1b2144fd2cddf38670829db520c"
+rationale = "`operator_text` is a closed normalized record type available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--record-type", "operator_text"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[b13726be7a1f]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/9e0cce5ddb"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:60363deda4a6a494227e018ca62f7154c45ec0c000622f58169cdd546f18733f"
+rationale = "`agent_input` is a closed normalized record type available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--record-type", "agent_input"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[6b347d26385f]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/a203e8655c"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:112b045e5644616987de87610d9136828e86c79522bd0627cc7a2fa9f09f6913"
+rationale = "`tool_result` is a closed normalized record type available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--record-type", "tool_result"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[e53e534ceffc]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/c512c0c9df"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:a7888d36474b5b4e4982473a4f2274ca7d588ce1147f9d6a6f9876fe26676d47"
+rationale = "`lifecycle_marker` is a closed normalized record type available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--record-type", "lifecycle_marker"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[98894b81bdc7]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/d26c146f11"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:a95a55c2c576afcd217ac1fa03cdb79adece87305a5dd334799e1f7fad9055b5"
+rationale = "`assistant_prose` is a closed normalized record type available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--record-type", "assistant_prose"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[309ac3ea27d1]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/dfffe84c66"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:fbff2801c20300008dedbce8273bee883898fb3215558e7f6cc51d2732804d97"
+rationale = "`system_metadata` is a closed normalized record type available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--record-type", "system_metadata"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[63796e35b5d5]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/eb8bf0d80d"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:3a307b1e77985fc659f3c8d07103dd9a9742fdacd80f6a1e91c0fbf2f1c5c409"
+rationale = "`unknown` is a closed normalized record type available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--record-type", "unknown"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[1b40de084b75]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/edcc9e8941"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:e33d74b9d2bde517ab1242ee49fe4743707fcdb62601a5b23debb3e63ca877e5"
+rationale = "`client_metadata` is a closed normalized record type available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--record-type", "client_metadata"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[8eef3d8c3018]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--record-type/f321cc77f1"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:16b87457611efb5f29eab4fcd01b3f5cf9ee8c4eb596af351587a67c84d9b0a7"
+rationale = "`persisted_document` is a closed normalized record type available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--record-type", "persisted_document"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[eab8f849d425]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/0dc8cd0a92"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:a8f6a79a764d6aa4a1cd353cc48c6684f6fa2b7477e0c662a66650cf23d34ce9"
+rationale = "`system` is a closed normalized projection role available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--role", "system"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[5f2f2db8df5f]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/64ac8e6155"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:0dcced8618d4c2867158c08189008caf1fbb135302d2b311204d3622eb404f6d"
+rationale = "`document` is a closed normalized projection role available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--role", "document"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[54caab650e3b]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/7649b444a3"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:78c63a67b8d2ca6d2e7bd2b3c2f277125e0588fa97b7aa14f6328a7e314b9883"
+rationale = "`agent` is a closed normalized projection role available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--role", "agent"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[e431e9260d4f]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/97b83da863"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:53cc2d7c1e425b1eb7aaa41c4703404eb760e356aabc3f2d50683d76f30bea7c"
+rationale = "`operator` is a closed normalized projection role available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--role", "operator"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[6d2bf8727253]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/cad5d1ef00"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:3712103391d9b4b683ee9a74a1b7f2567b2e8be9df71f8c1c085041d13dfe7e6"
+rationale = "`metadata` is a closed normalized projection role available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--role", "metadata"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[2078d0fc9c3d]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--role/dd04afac1b"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:98fa09b7f7e1909e0ca6538b771bf6b38003d9ab6db025328e0841589741be14"
+rationale = "`tool` is a closed normalized projection role available with `--view hits`."
+invocation = ["search", "sample", "--view", "hits", "--role", "tool"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[bdf009f8f1c1]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--scope/09cb27ea4b"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:244d9ba4dc98294d44d2e6ea86f452868802a277c7d9cf8eac9dcb7fa9513a7e"
+rationale = "`codex-run-logs` is one of the repeatable, closed source scopes for record-hit search."
+invocation = ["search", "sample", "--scope", "codex-run-logs", "--project-dir", "."]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[d7ef12c59cff]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--scope/1018d79fea"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:5e395e50edb93cf0b56ebeeb75e02fe2389f1a246c347c8e0f94e2b83cbf6829"
+rationale = "`default-stores` is one of the repeatable, closed source scopes for record-hit search."
+invocation = ["search", "sample", "--scope", "default-stores"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[5221cf178717]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--scope/471cacee86"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:4f9bbe14674dadfeed4773693446133f717cd4eeeb244c532332560733477712"
+rationale = "`project` is one of the repeatable, closed source scopes for record-hit search."
+invocation = ["search", "sample", "--scope", "project", "--project-dir", "."]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[6cb4b6d69382]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--scope/694df57a79"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:dc43e8e33d6ed34e831b168824f885c5dfbf74d67fadf1d5bd3ce88ddc97242e"
+rationale = "`current` is one of the repeatable, closed source scopes for record-hit search."
+invocation = ["search", "sample", "--scope", "current"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[7e5ddd2a3962]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--scope/8a646146ca"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:56fcdabe3b6428d64490bc3a0de3336eada604474e1eb6b819eb614cefdda44b"
+rationale = "`family` is one of the repeatable, closed source scopes for record-hit search."
+invocation = ["search", "sample", "--scope", "family", "--session-ref", "sample-session"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[9c65bc6ef702]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--scope/ed1bf81af2"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:32306edc5581c736dc85408e6ead856844f24a4772f8a576852a800d4c166540"
+rationale = "`extra` is one of the repeatable, closed source scopes for record-hit search."
+invocation = ["search", "sample", "--scope", "extra", "--extra", "/tmp/search-evidence"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[8fb95a54703f]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--view/3aa3af749c"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:6d402d7c97385eb2fe42c0ebeceb03755b101cdb46df706b965433e7ed7f327f"
+rationale = "`hits` selects one of the two supported search result views."
+invocation = ["search", "sample", "--view", "hits"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[433bb7227865]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-choice/option:route:entrypoint:nyxloom-harness/search/--view/7e0af93388"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:a683291162915aef8f5d3dc75aa615f72e74bd48ad6b8e1d8630212bb6614235"
+rationale = "`sessions` selects one of the two supported search result views."
+invocation = ["search", "sample", "--view", "sessions"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[3bf96b0e7bbf]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--case-sensitive/--case-sensitive"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:1942c6a0fd796f71222304bd09f6e521f1577e629e65fc1d1c94fcada0355d8f"
+rationale = "`--case-sensitive` opts record-hit matching into case-sensitive regex behavior."
+invocation = ["search", "sample", "--view", "hits", "--case-sensitive"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[b73db1f0a5a2]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--context/--context"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:439cbd4b9726a189f6046a1f96394075a81f2f42b39c2b3e5175c43348bf519e"
+rationale = "`--context` accepts the requested count of normalized neighboring records."
+invocation = ["search", "sample", "--view", "hits", "--context", "1"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[a518ef80d72b]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--extra/--extra"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:7a4917fb5872a691bc0e08377b0c01906d0f16fb8935ae2d14272e7306f30608"
+rationale = "`--extra` accepts an additional evidence path for hit search."
+invocation = ["search", "sample", "--view", "hits", "--scope", "extra", "--extra", "/tmp/search-evidence"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[4987bf92bca4]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--literal/--literal"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:444642ef48ca630525b50101d4a1c960291f100882e9ca828e29ed6fe95a9f00"
+rationale = "`--literal` selects literal matching instead of regular-expression matching."
+invocation = ["search", "sample", "--view", "hits", "--literal"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[27c8944c07a7]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--project-dir/--project-dir"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:6db24540c7f32f5d260bb344f25e5bb4b82102550a76efee52f51c5d9953deb0"
+rationale = "`--project-dir` supplies the exact project root for project and Codex run-log scopes."
+invocation = ["search", "sample", "--view", "hits", "--scope", "project", "--project-dir", "."]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[073abc972f15]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--record-type/--record-type"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:9cd962c6efab341b6c5ae693c41248aa87996885492c0d013e672f98a504103a"
+rationale = "`--record-type` accepts one closed normalized record type for hit search."
+invocation = ["search", "sample", "--view", "hits", "--record-type", "operator_text"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[0cc70e359eb7]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--scope/--scope"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:1c4d8705fe3e0cfce81d7aff83efe272b9cf36b254d6ff84485641d0ce42a42b"
+rationale = "`--scope` is repeatable so one hit query can combine source families."
+invocation = ["search", "sample", "--view", "hits", "--scope", "current"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[a22a63b82cbf]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--session-ref/--session-ref"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:b1933aae1fa709b25719b6c187f35f6596223675586baa9ce10ba94665baefd1"
+rationale = "`--session-ref` identifies the root session for family and associated run-log scopes."
+invocation = ["search", "sample", "--view", "hits", "--scope", "family", "--session-ref", "sample-session"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[3363785cf398]"]
+
+[[cases]]
+id = "case:route:entrypoint:nyxloom-harness/search/option-spelling/option:route:entrypoint:nyxloom-harness/search/--view/--view"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:c36ca6c1e616f5637d2b3561353bb0e832f8fc56956f8ee517fcc36463d8deda"
+rationale = "`--view` selects ranked session cards or normalized record hits."
+invocation = ["search", "sample", "--view", "hits"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[237d7674c586]"]

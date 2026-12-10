@@ -568,7 +568,7 @@ same opt-in rule; inline `<system-reminder>` blocks are removed from indexed
 Claude prose. Codex prose comes from its canonical `event_msg` layer; raw
 `response_item.message` copies, runtime instructions, and reasoning records
 are excluded.
-Subagent evidence rolls into its parent card by default;
+In session-card view, subagent evidence rolls into its parent card by default;
 `--include-subagents` returns separate cards.
 Family cards list their matched member IDs. A best snippet drawn from synthetic
 context is labeled in text output and marked by `snippet_synthetic` in JSON.
@@ -631,6 +631,74 @@ while JSON-escaped query letters or Unicode case-fold equivalents can be
 missed. Its date column is `FILE MTIME (UTC)`, a filesystem proxy. Session
 discovery still reads identifying metadata. Use the default mode when matching
 only the usual text-bearing fields matters.
+
+### Search normalized record hits across source families
+
+Use `--view hits` when a session-card result is not enough and you need the
+matching records, neighboring evidence, and source totals in one query. Unlike
+the default session view, this mode treats the query as a case-insensitive
+regular expression and indexes all supported text-bearing record kinds,
+including tool inputs/results, agent prompts/results, lifecycle markers, and
+persisted reports:
+
+```bash
+nyxloom-harness search '\beBPF\b' --view hits \
+  --scope project --project-dir "$PWD" --scope codex-run-logs \
+  --extra ./nyxloom-trove/reports --context 2 --json
+
+nyxloom-harness search 'agent timeout' --view hits \
+  --scope family --session-ref "$SESSION_ID" --scope extra \
+  --extra ./evidence --role agent --record-type agent_result --context 1
+```
+
+Repeat `--scope` to combine bounded sources: `current` resolves only exact IDs
+exported by the active harness; `project` discovers sessions from the selected
+project's source-declared cwd; `family` includes the parent, children, metadata
+sidecars, and associated run logs; `default-stores` searches configured local
+stores; `codex-run-logs` selects run logs for a project or session; and `extra`
+adds each `--extra PATH` file or directory. If no scope is supplied, the tool
+uses the current Git project when it can identify one and adds the current
+session only when its harness exports an exact ID. It does not silently expand
+to all home stores. Physical aliases are deduplicated.
+
+`--project-dir` is optional when `--scope project` can derive the current Git
+root. Use `--session-ref` for a parent family or its run logs. OpenCode session
+IDs are matched as exact database keys, so another session in the same SQLite
+store cannot leak into a project or family result. `--source-root` is accepted
+only with `--scope default-stores`.
+
+The closed `--role` values for hits are `operator`, `assistant`, `tool`,
+`agent`, `system`, `document`, `metadata`, and `any`. `--record-type` accepts
+`operator_text`, `assistant_prose`, `assistant_thinking`, `tool_input`,
+`tool_result`, `agent_input`, `agent_result`, `lifecycle_marker`,
+`system_metadata`, `client_metadata`, `agent_metadata`,
+`persisted_document`, or `unknown`. The session view retains its existing
+`user`, `assistant`, and `any` role values. `--literal` disables regex syntax;
+`--case-sensitive` changes the default case-insensitive match. Invalid regex is
+rejected before source discovery. `--context N` includes up to N normalized
+neighbor records before and after each hit, without printing raw JSON envelopes.
+JSON and text output group totals by source kind, role, and record type. Only
+source-declared session/project/family metadata fields are searchable; source
+paths and source-kind labels remain provenance.
+
+Search-hit queries use the private incremental index. `--fast`, `--no-index`,
+`--table`, and controls that only apply to ranked session cards are rejected in
+hit view. If a family has missing or malformed sidecar data, the output reports
+the partial evidence; unreadable or ambiguous family state is indeterminate.
+For extraction, `--include-subagents` is a separate opt-in that renders a
+resolved family with parent, child, and metadata labels; the default
+`nyxloom-harness extract SESSION` continues to read only the selected transcript.
+
+Indexed hit search and extraction share the closed per-client projection for
+operator and assistant prose, thinking, and lifecycle records. Extraction maps
+those records into its readback event model and still applies its own redaction,
+selection, tool-call summaries, and Q&A formatting. Metadata-only projection
+rows are indexed through their declared fields; they do not become transcript
+events or increase conversation counts. Pi `context_edit` hits expose only the
+target and `action=remove|replace`, never the replacement payload. Raw Pi
+`/compact` messages are lifecycle markers, message-level timestamps take
+precedence over wrapper timestamps, and stored sessions remain distinguishable
+from `pi-run-stream` evidence.
 
 Start with a normal compact brief:
 
