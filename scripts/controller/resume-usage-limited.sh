@@ -28,7 +28,7 @@ while (($#)); do
     *) usage ;;
   esac
 done
-max_age=${RESUME_MAX_AGE_MINUTES:-180}
+max_age=${RESUME_MAX_AGE_MINUTES:?RESUME_MAX_AGE_MINUTES is not set: it comes from scripts/controller/.env.controller (minutes, 180 in the shipped default)}
 if [[ ! $max_age =~ ^[0-9]+$ ]] || (( max_age <= 0 )); then
   echo 'RESUME_MAX_AGE_MINUTES must be a positive integer' >&2
   exit 2

@@ -829,7 +829,7 @@ if ! git -C "$worktree" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   exit 2
 fi
 
-retry_limit=${PI_EMPTY_RETRY_LIMIT:-2}
+retry_limit=${PI_EMPTY_RETRY_LIMIT:?PI_EMPTY_RETRY_LIMIT is not configured (see .env.controller)}
 [[ $retry_limit =~ ^[0-9]+$ ]] || {
   echo 'PI_EMPTY_RETRY_LIMIT must be a non-negative integer' >&2
   exit 2
@@ -955,7 +955,7 @@ if [[ $run_mode == implementer ]]; then
     exit 2
   fi
 fi
-live_interval=${PI_LIVE_INTERVAL_SECONDS:-30}
+live_interval=${PI_LIVE_INTERVAL_SECONDS:?PI_LIVE_INTERVAL_SECONDS is not configured (see .env.controller)}
 if [[ ! $live_interval =~ ^[0-9]+$ ]] || (( live_interval == 0 )); then
   echo 'PI_LIVE_INTERVAL_SECONDS must be a positive integer' >&2
   exit 2
@@ -1227,7 +1227,7 @@ if [[ $mode == new ]]; then
     if [[ -e $out/$name.$extension ]]; then existing+=("$out/$name.$extension"); fi
   done < <(controller_run_record_extensions)
   if (( ${#existing[@]} > 0 )); then
-    if [[ ${CONTROLLER_RUN_FORCE:-0} != 1 ]]; then
+    if [[ ${CONTROLLER_RUN_FORCE:?CONTROLLER_RUN_FORCE is not configured (see .env.controller)} != 1 ]]; then
       echo "controller run name already has evidence: $name" >&2
       printf '  %s\n' "${existing[@]}" >&2
       echo 'set CONTROLLER_RUN_FORCE=1 only to replace an intentionally abandoned or failed run' >&2
@@ -1410,7 +1410,7 @@ PY
   # only an explicit PI_COROUTE_MODEL overrides it.
   provider=${PI_CODEX_PROVIDER:-${pi_provider:-openai-codex}}
   model=${PI_COROUTE_MODEL:-${pi_model:-gpt-6-luna}}
-  thinking=${PI_COROUTE_THINKING:-xhigh}
+  thinking=${PI_COROUTE_THINKING:?PI_COROUTE_THINKING is not configured (see .env.controller)}
   session_dir=$pi_agent_dir/sessions
   export PI_CODING_AGENT_DIR=$pi_agent_dir
 fi
@@ -1754,7 +1754,7 @@ live_stop() {
 # and SIGTERM (bash runs it for TERM), and a SIGKILL leaves it to the kernel,
 # which releases the flock when the last holder dies.
 trap 'live_stop; controller_run_release' EXIT
-if [[ ${PI_LIVE:-1} == 1 ]]; then
+if [[ ${PI_LIVE:?PI_LIVE is not configured (see .env.controller)} == 1 ]]; then
   # The sidecar must not inherit the name lock: it can outlive a killed wrapper
   # by one interval, and it holds no ownership of the run name.
   ( controller_close_ownership_fds

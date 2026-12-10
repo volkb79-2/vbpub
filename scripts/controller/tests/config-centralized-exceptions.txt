@@ -1,0 +1,19 @@
+# Inline-default exceptions for tests/test-config-centralized.sh.
+#
+# Format, one per line, TAB separated: <path> <reason> <owner>
+# <path> is relative to scripts/controller/ and names a FILE, not a line: the
+# finding it excuses may move inside the file without the exception changing.
+#
+# TWO RULES FOR THIS FILE (either of them makes the check fail):
+#   1. an entry whose path has NO finding is STALE -- delete it. A stale
+#      exception is a permanent loophole for the next default in that file.
+#      This is why the file is empty by design: PHASE 2 OF THE
+#      `controller-config-sweep` PACKAGE emptied it: phase 2 swept the three
+#      files the parallel change owned, and no exception is in force.
+#   2. a path that is not a real file, or an entry with missing fields, is a
+#      FAIL, not a skip.
+#
+# Phase 2 swept `pi-impl.sh`, `pi-ctl/extension.mjs` and `pi-ctl/core.mjs` after the
+# opt-in-PID-namespace change landed on main. The last two had no literal environment
+# fallback after all, so their entries were stale and are gone; the file stays empty so a
+# new default has to be swept, not excused.

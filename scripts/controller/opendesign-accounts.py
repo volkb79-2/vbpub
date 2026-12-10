@@ -154,7 +154,17 @@ def pick_available(state, now):
         )
         raise SystemExit(3)
 
-    prefer_expiring = os.environ.get("CONTROLLER_OD_PREFER_EXPIRING", "0")
+    # The default lives in scripts/controller/.env.controller
+    # (`CONTROLLER_OD_PREFER_EXPIRING=0`): a literal here would be the second home
+    # for a config value that tests/test-config-centralized.sh fails on. Every
+    # controller script that runs this tool loads that file, so an UNSET key means
+    # the configuration was never loaded -- say that instead of guessing 0.
+    prefer_expiring = os.environ.get("CONTROLLER_OD_PREFER_EXPIRING")
+    if prefer_expiring is None:
+        raise StateError(
+            "CONTROLLER_OD_PREFER_EXPIRING is unset: it comes from scripts/controller/.env.controller (0 or 1); "
+            "export it, or run this tool from a controller script that loads that file"
+        )
     if prefer_expiring not in ("0", "1"):
         raise StateError("CONTROLLER_OD_PREFER_EXPIRING must be 0 or 1")
     if prefer_expiring == "1":
