@@ -1433,17 +1433,21 @@ cgroup-namespace root (`/proc/self/cgroup` = `0::/`), one entity `/`, 60 interva
 `tick_ms = 1000`. The controller's recorded baseline: `cpu.usage_usec` for entity `/` (the
 container cgroup, which holds the probe **and** both clients) rose 51,373,727 (seq 2) →
 51,470,160 (seq 62), a delta of **96,433 µs**. For scale the S1 TCG guest measured 4,940,500 µs
-over the same window: ~51× apart. The probe's own process `(utime+stime)` delta and
+over the same window: ~51× the cgroup delta, and ≈70× the scope-matched process figure. The probe's own process `(utime+stime)` delta and
 `status.tick.scan_ms` — the figures this issue actually asks for — are printed beside it by the
 new recipe, [`docs/OBSERVED-OVERHEAD.md`](docs/OBSERVED-OVERHEAD.md), and the controller records
 the block its run printed beside this issue. The tool hard-codes none of these numbers.
 
 **The block the recipe prints (2026-12-10, `8bbdff477`, three runs, all `HOB99_VERDICT PASS`).**
 `HOB99_PROBE_PROC_CPU_USEC = 70000` over 60 intervals, i.e. **`HOB99_PROBE_CPU_PER_TICK_US = 1166`
-— about 1.17 ms of probe CPU per one-second tick, ~0.12 % of one core**, identical in all three
-runs; `HOB99_SCAN_MS = 0` (one entity) and `HOB99_TICKS_SKIPPED_VALUES = [0]`. The container-cgroup
-figure beside it was 85,449 / 89,252 / 86,122 µs, the extra being the two clients and the harness in
-the same cgroup. `HOB99_SCOPE` for each run: `entity=/ pid-shape=exec-in-place entities=1`.
+— about 1.17 ms of probe CPU per one-second tick, ~0.12 % of one core**. The counter's quantum
+bounds that: `SC_CLK_TCK = 100`, so the delta is 7 clock ticks and the per-tick figure is
+1000–1333 µs; three runs printing the same integers is the 10 ms counter's granularity, not a
+stability result. `HOB99_SCAN_MS = 0` (one entity), `HOB99_STATUS_SEQ` fell inside the measured
+window, and `HOB99_TICKS_SKIPPED_VALUES = [0]`. The container-cgroup figure beside it
+(`HOB99_ENTITY_CPU_USEC`) was 85,449 / 89,252 / 86,122 µs, the extra being the two clients and the
+harness in the same cgroup. `HOB99_SCOPE` for each run:
+`entity=/ entities=1 sampled-cgroup=/ pid-shape=exec-in-place`.
 The controller's evidence (block, transcript, conditions) is
 `.controller-state/hostobs/evidence/hob99-native-container-20261210/REPORT.md`.
 
@@ -1984,3 +1988,38 @@ cross-links the rationale, per the estate docs rule.
 
 Source: operator directive 2026-12-09 (hostctx-bridge position and measurements,
 `.controller-state/hostobs/hostctx-bridge-position-20261209.md` and its Rev 2; WIRE §4.3; HOB-62).
+
+## HOB-125 — Make `live-demo.py`'s `spawn_probe` race-free instead of resolving the pid afterwards
+
+**Where:** `tools/live-demo.py:332-365` (`spawn_probe`, the `sh -c '… LISTEN_PID=$$ exec "$0" …'`
+spawner), `tools/hob99-overhead.py` (`resolve_probe_pid`, `PidResolution`, the two pid shapes and
+the descendant scan) and `python/tests/test_hob99_overhead.py`'s fake-/proc cases.
+
+`spawn_probe` starts the real probe through
+`sh -c 'exec 3<&"$2" && exec 4<&"$3" && LISTEN_PID=$$ exec "$0" --config "$1"'`, so `Popen.pid` names
+the shell for a moment. Every consumer that needs to attribute a `/proc` fact to the probe must
+resolve the pid afterwards: HOB-99 pays for this with bounded observation, a depth-4 descendant
+scan, two shapes, a `--proc-root` resolver seam and a fake-/proc test suite. `live-demo.py`'s own
+stop path has the same latent race — `stop_probe(child)` SIGTERMs the spawner pid.
+
+**Proposal.** Make the spawn race-free in the harness, where every caller benefits:
+`subprocess.Popen([str(probe), "--config", str(config)], pass_fds=(observe_fd, operator_fd),
+preexec_fn=…)`, with the `preexec_fn` duplicating the sockets to fds 3 and 4 and setting
+`LISTEN_PID=os.getpid()` (the child pid is known inside the preexec). The tool then deletes
+`resolve_probe_pid`, its shapes, the descendant scan and `PidResolution.observed_argv0`/`attempts`,
+and samples `/proc/<Popen.pid>/stat` directly.
+
+**Benefit.** One place pays for the race instead of every consumer, and `live-demo.py`'s own
+`stop_probe(child)` race goes with it: the spawner pid is the probe pid from the first instant.
+**Caveat:** `preexec_fn` is unsafe in a multi-threaded parent (it runs between fork and exec);
+live-demo has no threads and the tool spawns before it starts its stderr-drain thread, so it is
+safe today — if that changes, a small C shim must set `LISTEN_PID` instead.
+
+**Not in this round.** This touches a shared harness every tool imports, so the round-2 fixes keep
+the resolver and only add a re-read after the descendant scan (closing the
+exec-between-poll-and-scan window). The resolver stays until this item lands; then it and its
+tests are deleted, not kept as a fallback.
+
+Source: the HOB-99 round-2 independent review's design critique
+(`artifacts/release-program-20261027/logs/hob99-recipe-review-20261210.md`, "Design critique"),
+and `tools/live-demo.py:332-365`.
