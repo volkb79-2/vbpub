@@ -97,6 +97,9 @@ check_sender_override() {
     || fail 'a sender from controller.local.env was not honoured'
   id=$(<"$out")
   [[ -f $STATE/inbox/hostobs/$id-from-host.msg ]] || fail 'controller.local.env did not supply the sender'
+  # Later checks expect the shipped default sender again: this host file is one
+  # case's fixture, not a persistent override.
+  rm -f -- "$ROOT/home/controller/controller.local.env"
 }
 
 check_name_and_body_refusals() {
