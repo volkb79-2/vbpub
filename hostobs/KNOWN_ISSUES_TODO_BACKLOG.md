@@ -83,7 +83,7 @@ holds the full bodies.
 | HOB-89 | The conformance lane's 10-minute budget was never measured on a complete cold run | Minor | OPEN (P-hostobs-09 r1/r2) |
 | HOB-90 | rustix 1.1.6 `socket_peercred` has undefined behavior when the peer pid is invisible | Major | RESOLVED (M3 B1 raw `SO_PEERCRED` guard) |
 | HOB-91 | `max_rows` up to 4,096 is accepted but the default `max_block_bytes` fits only about 1,200 rows | Minor | OPEN (P-hostobs-09 report) |
-| HOB-92 | `SIGTERM` keeps its default action; only the internal stop path writes inferred span ends | Major | CLOSED (S3 graceful signalfd path) |
+| HOB-92 | `SIGTERM` took its default action; a stopped probe wrote no inferred span ends | Major | CLOSED (S3 signalfd path finishes connections, writes inferred `abandoned` ends and exits 0) |
 | HOB-93 | P-hostobs-09 residual doc and test nits | Minor | OPEN (P-hostobs-09 r2) |
 | HOB-94 | `current` before the first tick answers `internal`, but WIRE §4.7's live-block rule names `unavailable` | Major | OPEN (P-hostobs-11(a) r1 candidate 3) |
 | HOB-95 | The `selftest` lane never builds or runs the example tests | Minor | OPEN (P-hostobs-11(a) r1/r2) |
@@ -1293,10 +1293,10 @@ tests (`Verdict`, `:65-134`) run.
 
 What that leaves uncovered is `tools/live-demo.py`'s own path over a real two-level run: its argv
 handling, the harness it builds, the transcript it writes and the verdict it reaches. It is **not**
-activation or signal handling in general: `python/tests/test_probe_socket.py:32-180` already runs a
-real socket-activated probe (`LISTEN_FDS` at `:89`), sends `SIGTERM` (`:166`), asserts the probe dies
-by that signal (`:168`) and that the client observes the loss (`:170-177`), and it hard-fails rather
-than skips when the binary is absent (`:34-39`) — in this same lane.
+activation or signal handling in general: `python/tests/test_probe_socket.py` already runs a real
+socket-activated probe, sends `SIGTERM`, asserts a clean exit 0 and the `closing shutting-down` EVT,
+and (since the S2/S3 review) decodes the persisted events segment to assert the inferred `abandoned`
+end; it hard-fails rather than skips when the binary is absent — in this same lane.
 
 **Exit criteria.** `tools/live-demo.py` refuses with exit 2 when its container marker
 `/usr/local/share/hostobs-Cargo.lock.registry-sha256` (`tools/live-demo.py:20`, check at `:301-302`)
@@ -1899,7 +1899,7 @@ where it does, not as an available exit path.
 Source: M3 B560 closure review finding L1 (`.controller-state/hostobs/reviews/m3b560-pirev-r2.md`);
 `assay/docs/CONSUMERS.md:3336-3341` for the `10 x baseline, at least 25 s` rule.
 
-## HOB-124 — Host facts for containerised consumers: the requirement is hostobs's, `resource-limits` is the delivery, vm-lab is the first consumer
+## HOB-124: Host facts for containerised consumers: the requirement is hostobs's, `resource-limits` is the delivery, vm-lab is the first consumer
 
 **Where:** `docs/WIRE.md` §4.3 (verb table: `resource-limits` is *reserved for M5* at the observer
 level); `deploy/systemd/hostobs-observe.socket` (`0660 root:hostobs-observe`); consumers: `vm-lab`
