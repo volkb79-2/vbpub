@@ -1790,6 +1790,35 @@ def test_failed_indexed_search_clears_handles_and_labels_failed_query(
     assert "failed-usage mode" in error
 
 
+def test_search_guard_clears_handles_before_rejecting_invalid_options(
+    tmp_path, monkeypatch, capsys,
+):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    session = _write_codex_session(
+        tmp_path / "old-session.jsonl", "old-session",
+        [("user", "needle from the previous search", "2026-12-01T10:00:00Z", False)],
+    )
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, None))
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [session])
+
+    assert harness_cli().run(argv=["search", "needle", "--client", "codex"]) == 0
+    assert "old-session" in capsys.readouterr().out
+    assert harness_cli().run(argv=["show", "#1"]) == 0
+    assert "Search result from 'needle'" in capsys.readouterr().out
+
+    assert harness_cli().run(
+        argv=["search", "new-query", "--client", "codex", "--limit", "-1"],
+    ) == 2
+    assert "--limit must be zero or a positive integer" in capsys.readouterr().err
+    assert harness_cli().run(argv=["show", "#1"]) == 1
+    error = capsys.readouterr().err
+    assert "no saved search result #1" in error
+    assert "new-query" in error
+    assert "failed-usage mode" in error
+
+
 def test_fast_search_warns_when_stale_handles_cannot_be_invalidated(
     tmp_path, monkeypatch, capsys,
 ):
