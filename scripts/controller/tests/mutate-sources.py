@@ -649,7 +649,7 @@ mutant("scripts/controller/gate-run.sh", "gate-run-refusal-example.sh",
        'gate-run: configure the gate lock paths before running')
 for _name, _before, _after in (
     ("slots-range", '[[ $slots =~ ^[12345678]$ ]] || {', '[[ $slots =~ ^[0-9]+$ ]] || {'),
-    ("slots-default", 'slots=${CONTROLLER_GATE_SLOTS:-2}', 'slots=${CONTROLLER_GATE_SLOTS:-3}'),
+    ("slots-default", 'slots=${CONTROLLER_GATE_SLOTS:-$(controller_gate_slots_default)}', 'slots=3'),
     ("one-slot-needs-gate2", 'if (( slots == 1 )); then\n  required_locks', 'if false; then\n  required_locks'),
     ("one-slot-message", 'gate-run: CONTROLLER_GATE_LOCK must be configured as an absolute path (CONTROLLER_GATE_SLOTS=1 uses one slot)',
      'gate-run: CONTROLLER_GATE_LOCK and CONTROLLER_GATE2_LOCK must be set (CONTROLLER_GATE_SLOTS=1 uses one slot)'),
@@ -1907,7 +1907,7 @@ for _name, _before, _after in (
     ("old-env-dry-hold", " REMOTE_GATE_DRY_HOLD:CONTROLLER_REMOTE_DRY_HOLD; do", "; do"),
     ("weights-unreadable-silent", "except FileNotFoundError:\n    pass", "except OSError:\n    pass"),
     ("weights-missing-warns", "except FileNotFoundError:\n    pass", "except KeyError:\n    pass"),
-    ("repo-name-default", '"${CONTROLLER_REMOTE_REPO_NAME:-vbpub}"', '"${CONTROLLER_REMOTE_REPO_NAME:-}"'),
+    ("repo-name-default", '--repo "${CONTROLLER_REMOTE_REPO_NAME:?CONTROLLER_REMOTE_REPO_NAME is not set: it comes from scripts/controller/.env.controller (vbpub in the shipped default)}"', '--repo "not-vbpub"'),
     ("snapshot-fixed-name", 'rg_tmp=$(mktemp "$rg.XXXXXX") || die "cannot create a temporary runner snapshot beside $rg" 3', 'rg_tmp=$rg.new'),
     ("snapshot-leftover", '    rm -f -- "$rg_tmp"\n    die "cannot read scripts', '    die "cannot read scripts'),
 ):
@@ -2004,7 +2004,7 @@ for _name, _before, _after in (
     ("pinned-logs", "--exclude-dir=logs ", ""),
     ("pinned-scan", '[[ ${#scan_dirs[@]} -eq 0 ]] || scan_roots+=("${scan_dirs[@]}")', ":"),
     ("pinned-home", 'scan_roots=("$CONTROLLER_HOME")', "scan_roots=()"),
-    ("profile-default", "${RUN_GATE_PROFILE:-off} (gate-run.sh", "${RUN_GATE_PROFILE:-on} (gate-run.sh"),
+    ("profile-default", "(gate-run.sh defaults to off when unset", "(gate-run.sh defaults to on when unset"),
     ("gate-lock-unset", "another directory'; fi\n  if [[ -z $path ]]; then", "another directory'; fi\n  if false; then"),
     ("gate-lock-absolute", "elif [[ $path != /* ]]; then", "elif false; then"),
     ("gate-lock-parent", "if [[ -d $parent && -w $parent ]]; then record OK", "if true; then record OK"),
