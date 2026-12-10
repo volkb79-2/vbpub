@@ -504,17 +504,17 @@ mutant("scripts/controller/codex-impl.sh", "codex-newlaunch-child-close.sh",
        '    nice codex exec -C "$worktree"')
 mutant("scripts/controller/codex-impl.sh", "codex-resume-child-close.sh",
        '  if (cd -- "$worktree" && controller_close_ownership_fds && \\\n'
-       '    nice codex exec resume -m "$model" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
+       '    nice codex exec resume -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
        '    --skip-git-repo-check --json "$session_id"',
        '  if (cd -- "$worktree" && \\\n'
-       '    nice codex exec resume -m "$model" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
+       '    nice codex exec resume -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
        '    --skip-git-repo-check --json "$session_id"')
 mutant("scripts/controller/codex-impl.sh", "codex-autoresume-child-close.sh",
        '  if (cd -- "$worktree" && controller_close_ownership_fds && \\\n'
-       '    nice codex exec resume -m "$model" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
+       '    nice codex exec resume -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
        '    --skip-git-repo-check --json "$thread_id"',
        '  if (cd -- "$worktree" && \\\n'
-       '    nice codex exec resume -m "$model" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
+       '    nice codex exec resume -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
        '    --skip-git-repo-check --json "$thread_id"')
 mutant("scripts/controller/job-check.sh", "job-check-report-litter.sh",
        "stray=$(git -C \"$worktree\" status --short --ignored 2>/dev/null | grep -E '^\\?\\? (reports|scripts/.*/reports)/' | head -2 || true)",
