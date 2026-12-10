@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+- **Added (HOB-99):** `tools/hob99-overhead.py` measures the probe's own CPU cost over a
+  `--ticks`-interval window (`tick_ms = 1000`) and prints one machine-readable block: the
+  probe-reported `cpu.usage_usec` delta of the container cgroup (`PROBE_CGROUP_CPU_USEC`, which
+  includes the clients and the harness), the probe process's own `/proc/<pid>/stat` `(utime+stime)` delta
+  (`PROBE_PROC_CPU_USEC`, the HOB-99 figure), the derived per-tick cost, `status.tick.scan_ms`,
+  the `probe.ticks_skipped` values and a scope line. It refuses before spawning when
+  `/proc/self/cgroup` is not the container's own root (`0::/`), and it prints no number it did
+  not read: a missing `scan_ms`, a missing pid or `/proc` sample, a non-zero `ticks_skipped`, a
+  status reply that never arrived, or a probe that did not exit 0 on `SIGTERM` is one
+  `HOB99_VERDICT FAIL <reason>` line with no value lines. The recipe and the recorded first
+  native figure are in [`docs/OBSERVED-OVERHEAD.md`](docs/OBSERVED-OVERHEAD.md); README links it
+  and `docs/LIVE-DEMO.md` cross-references it. `python/tests/test_hob99_overhead.py` witnesses
+  the parser/verdict refusals without starting a process.
+
 - **Declared (HOB-124):** `resource-limits/1` now has an observer-level consumer contract in WIRE; the verb remains reserved and unserved in this build.
 - **Changed (HOB-92):** `hostobs-probe` blocks `SIGTERM` before starting the sampler, watches it
   through a signalfd in the existing poll loop, and runs the same graceful close path as an
