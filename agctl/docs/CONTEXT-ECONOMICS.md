@@ -198,7 +198,7 @@ to normalized event consumers, but are not inferred from Pi transcript entries.
 Use the synthetic fixture from the agctl project directory:
 
 ```bash
-agctl context advise --config examples/context/advice.json \
+agctl context advise --config examples/context/advice-pi.json \
   --pi-session tests/context/fixtures/pi-session-v3.jsonl --role implementer --json
 ```
 

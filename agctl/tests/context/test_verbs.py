@@ -127,19 +127,18 @@ def test_advise_pi_session_matches_normalized_events_and_keeps_schema(
 ):
     pi_session = Path(__file__).parent / "fixtures" / "pi-session-v3.jsonl"
     normalized_events = tmp_path / "normalized-events.jsonl"
-    advice_config = json.loads(
-        (context_examples / "advice.json").read_text(encoding="utf-8")
-    )
-    advice_config["pricing"]["cache_write"] = 0.01
-    advice_config["pricing"]["write_fraction"] = 0
-    advice_path = tmp_path / "advice-with-cache-write.json"
-    advice_path.write_text(json.dumps(advice_config), encoding="utf-8")
     events = read_pi_session_events(pi_session, "implementer")
     normalized_events.write_text(
         "".join(json.dumps(event, separators=(",", ":")) + "\n" for event in events),
         encoding="utf-8",
     )
-    common = ["context", "advise", "--config", str(advice_path), "--json"]
+    common = [
+        "context",
+        "advise",
+        "--config",
+        str(context_examples / "advice-pi.json"),
+        "--json",
+    ]
 
     pi_first = _run(
         _app(), [*common, "--pi-session", str(pi_session), "--role", "implementer"]
