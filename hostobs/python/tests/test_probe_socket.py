@@ -615,6 +615,12 @@ class RealProbeSocket(unittest.TestCase):
         The `spans` verb reads the process-local ring, so a restarted probe cannot see a
         span the previous process closed; the segment is the persisted record. This helper
         is the store side of the signal-path assertion.
+
+        Each record decodes to the event/1 **code** integers for `kind` and `outcome`
+        (`hostobs_wire_ref.EVENT_KIND_NAMES`/`EVENT_OUTCOME_NAMES` name them), never to the
+        vocabulary strings a request types; a filter that compares them to `"end"` or
+        `"abandoned"` matches nothing. `describe_stored_events` prints the names beside the
+        codes so a refused assertion shows what the store actually holds.
         """
         reference = HOSTOBS_ROOT / "python" / "reference"
         if str(reference) not in sys.path:
@@ -640,6 +646,35 @@ class RealProbeSocket(unittest.TestCase):
                 body = hostobs_wire_ref.event_body_from_frame(frame)
                 events.append(hostobs_wire_ref.decode_event_payload(body))
         return events
+
+    def describe_stored_events(self, events: list[dict]) -> str:
+        """Every decoded event as `kind`/`name`/`key`/`span`/`outcome`/`inferred`, one per line.
+
+        A failing assertion carries the store's real content instead of a count. `kind` and
+        `outcome` arrive as code integers, so the name each code maps to is printed beside it
+        (`hostobs_wire_ref.event_kind_name`/`event_outcome_name`).
+        """
+        reference = HOSTOBS_ROOT / "python" / "reference"
+        if str(reference) not in sys.path:
+            sys.path.insert(0, str(reference))
+        import hostobs_wire_ref
+
+        if not events:
+            return "  (the store holds no event/1 record)"
+        lines = []
+        for event in events:
+            outcome = event["outcome"]
+            outcome_label = (
+                "none"
+                if outcome == 0
+                else f"{outcome}({hostobs_wire_ref.event_outcome_name(outcome)})"
+            )
+            kind = f"{event['kind']}({hostobs_wire_ref.event_kind_name(event['kind'])})"
+            lines.append(
+                f"  kind={kind} name={event['name']!r} key={event['key']!r}"
+                f" span={event['span']} outcome={outcome_label} inferred={event['inferred']}"
+            )
+        return "\n".join(lines)
 
     def test_sigterm_writes_the_inferred_abandoned_end_to_the_store(self) -> None:
         """The signal path must finish the connection with `connection_closed`, not just exit 0."""
@@ -689,7 +724,13 @@ class RealProbeSocket(unittest.TestCase):
                 and event["name"] == name
                 and event["key"] == key
             ]
-            self.assertEqual(len(ends), 1, f"no inferred end for {key!r} below {self.store_dir}")
+            self.assertEqual(
+                len(ends),
+                1,
+                f"no inferred end for {key!r} below {self.store_dir}\n"
+                f"stored events ({len(events)}):\n{self.describe_stored_events(events)}\n"
+                f"child stderr: {stderr!r}",
+            )
             end = ends[0]
             self.assertEqual(end["span"], begin["span"])
             self.assertEqual(end["outcome"], "abandoned")
