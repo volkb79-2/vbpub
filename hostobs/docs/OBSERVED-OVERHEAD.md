@@ -62,7 +62,8 @@ may not replace itself in place at all. The tool polls `<proc-root>/<spawner>/cm
 without a match it walks the spawner's `task/<tid>/children` to depth 4 and takes the descendant
 whose `argv[0]` resolves to the `--probe` path (`pid-shape=child-of-spawner`; the probe's own
 cmdline does not carry `--probe`). The scope prints the **first** `argv[0]` it read
-(`observed_argv0=`, shell-quoted) and the attempt count, and one re-read after the scan closes an
+(`observed_argv0=`, shell-quoted, or `<empty>`/`<unread>`) and the attempt count, and one re-read
+after the scan closes an
 `exec` that lands between the last poll and the scan. Only then does it sample
 that pid at both tick boundaries. When neither shape is found it exits 2 naming **both** facts
 (the argv[0] it read and the descendant scan's result) instead of measuring an unconfirmed pid.
@@ -133,7 +134,8 @@ it splits unambiguously (`awk`, `cut`, a shell loop). It names the entity and th
 entities sampled at both boundaries, the `sampled-cgroup=` membership path the tool read
 (`block-contents=not-enumerated`, because it does not check what else shares that cgroup), the
 process stat and its pid, the confirmed `pid-shape` with its spawner and the resolver's first
-`observed_argv0=` and `attempts=`, the `cpu.usage_usec` first/last values with their seqs, the
+`observed_argv0=` (the read argv, or `<empty>`/`<unread>`, which say which read produced nothing)
+and `attempts=`, the `cpu.usage_usec` first/last values with their seqs, the
 raw `utime+stime` values and the tick rate, the status reply's `status_seq`, the block and
 interval counts, and the sample points. A figure copied without its scope line is a number
 without its meaning.
@@ -148,57 +150,61 @@ never a guess. An unconfirmed probe pid is refused before the stream starts (exi
 the argv[0] that was read and the descendant scan's result, plus what the cleanup could and
 could not prove about a descendant.
 
-## The first recorded figures (native, release, container)
+## The recorded figures (native, release, container)
 
-The controller's final-head run on **r1002, 2026-12-10** (head `8bbdff477`, three runs, all
-`HOB99_VERDICT PASS`), kernel `7.3.4+deb13-amd64` (native, no TCG), CPU
-`AMD EPYC 9645 96-Core Processor`, release build, `tick_ms=1000`, 60 intervals, one entity
-(`/`, the container cgroup). The final-head block, verbatim:
+The controller's run on **r1002, 2026-12-10**, head `850e1a5d7`, `HOB99_VERDICT PASS`, kernel
+`7.3.4+deb13-amd64` (native, no TCG), CPU `AMD EPYC 9645 96-Core Processor`, release build,
+`tick_ms=1000`, 60 intervals, one entity (`/`, the container cgroup). The block, verbatim:
 
 ```
 HOB99_KERNEL=7.3.4+deb13-amd64
 HOB99_CPU_MODEL=AMD EPYC 9645 96-Core Processor
+HOB99_PROBE_PATH=/home/gate/.cache/hostobs-target/release/hostobs-probe
+HOB99_PROBE_SHA256=340f88ba1b80eb587e5dd350f411870a21cfe0efae28ec2a243fcd6fa599a4c0
 HOB99_TICK_MS=1000
 HOB99_TICKS=60
-HOB99_WALL_S=59.993
-HOB99_PROBE_CGROUP_CPU_USEC=86122
-HOB99_PROBE_PROC_CPU_USEC=70000
-HOB99_PROBE_CPU_PER_TICK_US=1166
+HOB99_WALL_S=59.998
+HOB99_ENTITY_CPU_USEC=91384
+HOB99_PROBE_PROC_CPU_USEC=80000
+HOB99_PROBE_CPU_PER_TICK_US=1333
 HOB99_SCAN_MS=0
+HOB99_STATUS_SEQ=62
 HOB99_TICKS_SKIPPED_VALUES=[0]
-HOB99_SCOPE=entity=/ block-cgroup=container(probe+clients+tool) process-cgroup=probe-only(pid=356) pid-shape=exec-in-place spawner=356 entities=1 cgroup-root=/ cpu.usage_usec=69843030@seq2->69929152@seq62 proc=utime+stime 0+0->3+4@100Hz observe_blocks=61 seq=2..62 intervals=60 samples=cgroup@first-and-last-delivered-tick proc@first-and-last-delivered-tick
+HOB99_SCOPE=entity=/ entities=1 sampled-cgroup=/ block-contents=not-enumerated process=probe(pid=363) pid-shape=exec-in-place spawner=363 observed_argv0=sh attempts=2 cpu.usage_usec=51706947@seq2->51798331@seq62 proc_utime_stime=0+0->4+4 proc_hz=100 status_seq=62 observe_blocks=61 seq=2..62 intervals=60 samples=cgroup@first-and-last-delivered-tick proc@first-and-last-delivered-tick
 HOB99_VERDICT PASS
 ```
 
-That is the run's own stdout, verbatim, so it predates this round's additions. The current tool prints
-the same figures with `HOB99_ENTITY_CPU_USEC` in place of `HOB99_PROBE_CGROUP_CPU_USEC`, adds
-`HOB99_PROBE_PATH`, `HOB99_PROBE_SHA256` and `HOB99_STATUS_SEQ`, and its scope carries
-`sampled-cgroup=`, `block-contents=not-enumerated`, `process=probe(pid=)`, `observed_argv0=` and
-`attempts=` instead of `block-cgroup=`/`process-cgroup=`. A re-run on the current head prints the
-current form; these numbers are the recorded run's.
-
-**The HOB-99 figure is the process one: 70,000 µs of probe CPU over 60 one-second ticks,
-`70000 / 60 = 1166` µs per tick — about 1.17 ms, ~0.12 % of one core.** The
-`HOB99_ENTITY_CPU_USEC=86122` beside it is the container cgroup's `cpu.usage_usec` delta, which
-also counts the two `watch` clients and this tool: in the three runs it was 85,449 / 89,252 /
-86,122 µs, 20–28 % above the probe's own CPU, and it is **not** the probe's cost.
+**The HOB-99 figure is the process one: 80,000 µs of probe CPU over 60 one-second ticks,
+`80000 / 60 = 1333` µs per tick — about 1.3 ms, ~0.13 % of one core.** The
+`HOB99_ENTITY_CPU_USEC=91384` beside it is the container cgroup's `cpu.usage_usec` delta, which
+also counts the two `watch` clients and this tool, and it is **not** the probe's cost.
 
 **The counter's quantum bounds the number; the repetition does not.** `SC_CLK_TCK` is 100 Hz, so
-`/proc` resolution is 10 ms: the process delta is 7 clock ticks (`0+0 -> 3+4` in the scope), i.e.
-*between* 65 and 75 ms of CPU over the window, and the per-tick figure is therefore in
-**1000–1333 µs**, not 1166 exactly. All three runs printing the same integers is what a 10 ms
-counter gives over 60 s; it is not evidence of stability. A finer figure needs a longer window or
-a higher tick rate.
+`/proc` resolution is 10 ms: this run's process delta is 8 clock ticks (`0+0 -> 4+4` in the scope),
+i.e. *between* 75 and 85 ms of CPU over the window, so the per-tick figure is in
+**1250–1417 µs**, not 1333 exactly. Three runs of this recipe have printed 7, 8 and 9 clock ticks
+(70,000 / 80,000 / 90,000 µs, per-tick 1166 / 1333 / 1500 µs) — all inside the same 10 ms quantum,
+so they agree on the order of magnitude and disagree on the digit. Neither the printed integer nor
+their agreement is evidence of stability; a finer figure needs a longer window or a higher tick
+rate.
 
 For scale, the S1 TCG guest measured **4,940,500 µs** over the same 60-tick window (process
-scope): ≈70× the probe's process figure. That guest figure was a debug build under emulation, so
-it is an order-of-magnitude contrast, not a baseline.
+scope): ≈62× the probe's process figure here. That guest figure was a debug build under emulation,
+so it is an order-of-magnitude contrast, not a baseline.
 
 **The earlier baseline (a different run, its own scope).** Before the block carried the process
 figure, the controller recorded the container-cgroup delta alone: `cpu.usage_usec` first 51,373,727
 (seq 2), last 51,470,160 (seq 62), delta **96,433 µs** — entity `/`, i.e. probe + both clients +
 the harness, over that run's window. It is not the HOB-99 figure and is not comparable with the
 process one; it is kept only as the earlier run's observation.
+
+**The identity facts in the block.** `observed_argv0` carries what the resolver's *first* `/proc`
+read produced: the shell-quoted argv when that read named something (`sh` here — the race is
+visible), `<empty>` when the `cmdline` was read during the kernel's own in-exec window, and
+`<unread>` only when the file could not be read at all. `attempts=2` is the poll count that
+confirmed the shape. `HOB99_STATUS_SEQ` must lie inside `seq=first..last` (62 here, the last
+delivered tick); the tool refuses a `status` reply from outside the measured window rather than
+quoting a `scan_ms` that belongs to another tick.
 
 **What the block does not record.** It carries the probe path and SHA-256 but not the build
 profile: the recipe command's `--release` does. A figure is comparable only with the same command,

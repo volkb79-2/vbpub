@@ -15,7 +15,10 @@
   not read: a missing `scan_ms` or `STATUS_SEQ`, a missing pid or `/proc` sample, a non-zero
   `ticks_skipped`, a status reply that never arrived, a probe with no readable path/SHA-256, or
   a probe that did not exit 0 on `SIGTERM` is one `HOB99_VERDICT FAIL <reason>` line with no
-  value lines; "nothing measured" (including any exception before a block is printed) is exit 2. The
+  value lines; "nothing measured" (including any exception before a block is printed) is exit 2.
+  The identity line distinguishes the resolver's three first-read outcomes — the read argv,
+  `<empty>` (the kernel's own in-exec window) and `<unread>` (the file could not be read) — so a
+  successful read of nothing is never reported as a failed read. The
   recipe and the recorded final-head figure are in
   [`docs/OBSERVED-OVERHEAD.md`](docs/OBSERVED-OVERHEAD.md); README links it and
   `docs/LIVE-DEMO.md` cross-references it. `python/tests/test_hob99_overhead.py` witnesses the
