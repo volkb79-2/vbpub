@@ -333,6 +333,19 @@ class LiveTests(unittest.TestCase):
             observer = read_events(path)
         self.assertEqual(len(observer.sessions), 4)
 
+    def test_non_work_marker_preserves_subtask_estimates(self):
+        observer = Observer()
+        _start(observer)
+        _request(observer, 's', 1, 100)
+        _marker(observer, 's', 2, 'ready')
+        _marker(observer, 's', 3, 'subtask_start', next_requests=3, next_growth_tokens=25)
+
+        _marker(observer, 's', 4, 'session_end')
+
+        session = observer.sessions['s']
+        self.assertEqual(session.next_requests, 3)
+        self.assertEqual(session.next_growth_tokens, 25)
+
     def test_reset_samples_require_one_completed_attributable_parent_child_pair(self):
         observer = Observer()
 
