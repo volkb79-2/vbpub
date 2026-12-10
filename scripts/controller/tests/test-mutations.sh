@@ -198,6 +198,15 @@ expect_killed ctl-status-pi-stall \
   env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-pi-stall.sh" bash "$SCRIPT_DIR/test-ctl-status.sh"
 expect_killed hx-provider-identity-guard \
   env HX_WRAPPER="$ROOT/mutants/scripts/controller/hx-identity.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
+# The opt-in switch itself, judged through a variant directory that carries the mutated lib.sh
+for hx_lib_mutant in provider-switch-inverted; do
+  expect_killed "hx-lib-$hx_lib_mutant" \
+    env HX_WRAPPER="$ROOT/mutants/scripts/controller/hx-lib-$hx_lib_mutant/hx.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
+done
+for remote_gate_lib_mutant in provider-switch-inverted provider-switch-nonempty; do
+  expect_killed "remote-gate-lib-$remote_gate_lib_mutant" \
+    env REMOTE_GATE_SCRIPT="$ROOT/mutants/scripts/controller/remote-gate-lib-$remote_gate_lib_mutant/remote-gate.sh" bash "$SCRIPT_DIR/test-remote-gate.sh"
+done
 expect_killed release-evidence-archive \
   env RELEASE_SCRIPT="$ROOT/mutants/scripts/controller/release-archive.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
 expect_killed release-clean-worktree-guard \
@@ -629,6 +638,7 @@ for gate_run_profile_mutant in default override; do
     env GATE_RUN_SCRIPT="$ROOT/mutants/scripts/controller/gate-run-profile-$gate_run_profile_mutant.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
 done
 for remote_gate_mutant in identity allow-list project-dir-guard slot-roundup weight-min oom-delta budget-verdict verdict-anchor commit-binding slot-descriptors base-forward api-override runner-ref base-passthrough base-twice \
+                          api-switch-ignored api-switch-lax \
                           old-env-silent old-env-one-dropped old-env-py-name old-env-dry-hold weights-unreadable-silent weights-missing-warns repo-name-default snapshot-fixed-name snapshot-leftover; do
   expect_killed "remote-gate-$remote_gate_mutant" \
     env REMOTE_GATE_SCRIPT="$ROOT/mutants/scripts/controller/remote-gate-$remote_gate_mutant.sh" bash "$SCRIPT_DIR/test-remote-gate.sh"

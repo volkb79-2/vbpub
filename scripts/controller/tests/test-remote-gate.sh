@@ -118,7 +118,9 @@ rg() { "$RG_SCRIPT" "$@"; }
 # --- happy path: identity first, commit-pinned throwaway worktree, binding line, verdict copies, worktree removed
 reset_logs
 rg gate-a proj small topic > "$ROOT/ok.out" 2> "$ROOT/ok.err" || { cat "$ROOT/ok.err" >&2; fail 'happy path failed'; }
-contains "$API_LOG" 'called gate-a' 'identity check ran with the host alias'
+# Operator decision 2026-12-10: normal operation does NOT call the provider API (an outage must not
+# block a host that SSH reaches and whose on-host guard passes). The opt-in path is tested below.
+[[ ! -e $API_LOG ]] || fail 'the provider identity API was called with the switch off'
 contains "$ROOT/ok.err" "slots [1] of 4 (weight 500 MiB, unit 1024), commit $SHA, proj:small" 'admission line names slots, weight and the resolved commit'
 [[ $(sed -n 2p "$RG_LOG.cwd") == "$SHA" ]] || fail 'remote-gate.py ran in a worktree that is not the requested commit'
 [[ $(sed -n 1p "$RG_LOG.cwd") == "$ROOT/controller/remote-gate-work/"* ]] || fail 'throwaway worktree must live under the controller home, not in the repo'
@@ -189,17 +191,47 @@ if CONTROLLER_REMOTE_SLOT_WAIT_S=soon rg gate-a proj small "$SHA" > /dev/null 2>
 if CONTROLLER_REMOTE_BUDGET_MB=2 rg gate-a proj small "$SHA" > /dev/null 2>&1; then fail 'a budget below one MiB per slot was accepted'; fi
 [[ ! -e $SSH_LOG && ! -e $RG_LOG ]] || fail 'a refused limit reached the host or the runner'
 
-# --- identity: a failing check refuses with exit 3 and nothing else runs
+# --- identity, OPT-IN: the switch turns the provider control-panel call on
 reset_logs
-if API_RC=1 rg gate-a proj small "$SHA" > "$ROOT/idfail.out" 2>&1; then fail 'failed provider identity was accepted'; else rc=$?; [[ $rc == 3 ]] || fail "identity failure exit was $rc, expected 3"; fi
+CONTROLLER_HOST_API_CHECK_REQUIRED=on rg gate-a proj small "$SHA" > /dev/null 2>&1 || fail 'run with the identity check enabled failed'
+contains "$API_LOG" 'called gate-a' 'CONTROLLER_HOST_API_CHECK_REQUIRED=on runs the host-table identity command with the alias'
+# an operator's boolean vocabulary: every accepted spelling turns it on, `0`/`false`/`no`/`off` off
+for spelling in 1 true yes on TRUE; do
+  reset_logs
+  CONTROLLER_HOST_API_CHECK_REQUIRED=$spelling rg gate-a proj small "$SHA" > /dev/null 2>&1 || fail "switch value $spelling was refused or failed"
+  contains "$API_LOG" 'called gate-a' "switch value $spelling enables the provider check"
+done
+for spelling in 0 false no off; do
+  reset_logs
+  CONTROLLER_HOST_API_CHECK_REQUIRED=$spelling rg gate-a proj small "$SHA" > /dev/null 2>&1 || fail "switch value $spelling failed"
+  [[ ! -e $API_LOG ]] || fail "switch value $spelling must DISABLE the provider check (a bare non-empty test enables it)"
+done
+# any other value refuses before the host or the runner is touched
+reset_logs
+if CONTROLLER_HOST_API_CHECK_REQUIRED=maybe rg gate-a proj small "$SHA" > "$ROOT/flagbad.out" 2>&1; then fail 'a non-boolean switch value was accepted'; fi
+contains "$ROOT/flagbad.out" 'is not a boolean' 'a non-boolean switch value is named'
+[[ ! -e $API_LOG && ! -e $SSH_LOG && ! -e $RG_LOG ]] || fail 'a refused switch value reached the provider, the host or the runner'
+
+# --- identity, OPT-IN: a failing check refuses with exit 3 and nothing else runs
+reset_logs
+if CONTROLLER_HOST_API_CHECK_REQUIRED=on API_RC=1 rg gate-a proj small "$SHA" > "$ROOT/idfail.out" 2>&1; then fail 'failed provider identity was accepted'; else rc=$?; [[ $rc == 3 ]] || fail "identity failure exit was $rc, expected 3"; fi
 contains "$ROOT/idfail.out" 'identity check for gate-a FAILED' 'identity refusal is explained'
 [[ ! -e $SSH_LOG && ! -e $RG_LOG ]] || fail 'host or runner reached after a failed identity check'
+# ... and with the switch off the same broken command cannot block a host the guard protects
+reset_logs
+API_RC=1 rg gate-a proj small "$SHA" > /dev/null 2>&1 || fail 'a provider outage blocked a gate although the switch is off'
+[[ ! -e $API_LOG ]] || fail 'the provider command ran although the switch is off'
+contains "$SSH_LOG" 'gate-a-marker' 'the on-host guard still ran on the switch-off path'
 reset_logs
 if CONTROLLER_REMOTE_GATE_HOSTS=ghost rg ghost proj small "$SHA" > /dev/null 2>&1; then fail 'an alias missing from the host table was accepted'; else rc=$?; [[ $rc == 3 ]] || fail "unknown alias exit was $rc, expected 3"; fi
+# the override only SELECTS which check runs; it does not enable one by itself
 reset_logs
-CONTROLLER_REMOTE_API_CHECK="$ROOT/bin/api-check-alt" rg gate-a proj small "$SHA" > /dev/null 2>&1 || fail 'run with the identity-check override failed'
+CONTROLLER_HOST_API_CHECK_REQUIRED=on CONTROLLER_REMOTE_API_CHECK="$ROOT/bin/api-check-alt" rg gate-a proj small "$SHA" > /dev/null 2>&1 || fail 'run with the identity-check override failed'
 contains "$API_ALT_LOG" 'alt gate-a' 'CONTROLLER_REMOTE_API_CHECK replaces the host-table check'
 [[ ! -e $API_LOG ]] || fail 'host-table identity check ran although an override is configured'
+reset_logs
+CONTROLLER_REMOTE_API_CHECK="$ROOT/bin/api-check-alt" rg gate-a proj small "$SHA" > /dev/null 2>&1 || fail 'run with an override but the switch off failed'
+[[ ! -e $API_ALT_LOG ]] || fail 'the override ran although the switch is off (it selects the command, it does not enable the check)'
 
 # --- pass-through of --base and extra run-gate arguments
 reset_logs

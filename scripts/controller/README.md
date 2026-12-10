@@ -39,8 +39,8 @@ cp scripts/controller/hosts.local.json.example "$HOME/controller/hosts.local.jso
 chmod 600 "$HOME/controller/controller.local.env" "$HOME/controller/hosts.local.json"
 ```
 
-Fill in the controller environment, host SSH argv, provider identity command,
-and account homes. `controller.local.env` holds only YOUR overrides: the shipped
+Fill in the controller environment, host SSH argv, remote `guard` (and the provider
+identity command only if you want the opt-in provider API check), and account homes. `controller.local.env` holds only YOUR overrides: the shipped
 defaults are in `scripts/controller/.env.controller` (committed, versioned) and are
 read first, so a key you do not set there is already configured. Precedence is
 caller environment > `controller.local.env` > `.env.controller`; the full table,
@@ -69,7 +69,8 @@ every WARN and FAIL. It checks: `$CONTROLLER_HOME` and `controller.local.env`
 hold assignments only: the doctor flags any other line but cannot make a value
 inert, `A=$(cmd)` runs when sourced); every
 host-table alias (`ssh`, `api_check`, `guard`, `queue_lanes`, the SSH key file with
-mode 600, the pinned `known_hosts` file, `StrictHostKeyChecking=yes`, the identity
+mode 600, the pinned `known_hosts` file, `StrictHostKeyChecking=yes`, and -- when the
+`api_check` column is filled in, which the table validator requires -- that the identity
 command is executable); that `CONTROLLER_REMOTE_GATE_HOSTS` names only aliases of the
 host table; `flock`, `git`, `python3`, `jq` (failures) and `docker`, `shellcheck`
 (warnings) on `PATH`; the default tester image of `run-gate.root.toml` by exact name
@@ -352,7 +353,8 @@ Use this order for each implementation task.
    On a `rel-*` branch, the wrapper archives existing project `logs/`,
    `artifacts/`, and `evidence/` under `$CONTROLLER_HOME/releases-archive/`
    before invoking release.
-8. **Do host work last.** Use `hx.sh` for identity-checked SSH. For an
+8. **Do host work last.** Use `hx.sh` for guard-checked SSH (the provider API check is
+   opt-in, `CONTROLLER_HOST_API_CHECK_REQUIRED`). For an
    exclusive host operation, pause the matching queue, wait for its
    `<host>.current` marker to clear, then do the host operation and resume.
    Follow the runner guide for queue details and the atomic queue update steps
@@ -1447,7 +1449,7 @@ cannot be read is not waited on: exit 75 at once, `not admitted (memory PSI unre
 scripts/controller/remote-gate.sh <host-alias> <project-dir> <lane> <commit-or-branch> [--base <ref>] [-- extra run-gate args]
 ```
 
-`remote-gate.sh` is the identity-checked, commit-pinned, slot-admitted wrapper
+`remote-gate.sh` is the guard-checked, commit-pinned, slot-admitted wrapper
 around `scripts/netcup/runner/remote-gate.py`. It resolves the commit in the
 controller checkout, runs the provider identity check from the host table,
 admits the lane by weight into k of N flock slots (declared

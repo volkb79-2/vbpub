@@ -12,8 +12,9 @@ chmod 600 "$HOME/controller/controller.local.env" "$HOME/controller/hosts.local.
 ```
 
 Edit the local files. Replace every host-table placeholder with an accepted
-remote-gate alias, SSH argv, provider identity command, remote guard, and
-`project|lane` assignment. A lane value must have exactly one `|`, with both
+remote-gate alias, SSH argv, remote guard, provider identity command (the table
+requires one; the provider API check only RUNS when
+`CONTROLLER_HOST_API_CHECK_REQUIRED` is on, default off), and `project|lane` assignment. A lane value must have exactly one `|`, with both
 sides non-empty. For example:
 
 ```json
@@ -561,7 +562,7 @@ scripts/netcup/runner/host-sat-queue.sh pause runner-alias
 scripts/netcup/runner/host-sat-queue.sh resume runner-alias
 ```
 
-Use the identity-checked `scripts/controller/hx.sh runner-alias 'command'`
+Use the guard-checked `scripts/controller/hx.sh runner-alias 'command'`
 for a bounded host operation. For queue updates, follow the pause, drain,
 stop, wait, atomic replacement, and verify procedure in the
 [controller README](../README.md#installing-a-queue-update).
