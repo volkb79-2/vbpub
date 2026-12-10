@@ -653,6 +653,21 @@ def test_record_timestamp_follows_the_record_that_carries_it(tmp_path):
     assert record_timestamp({}, {}) == ""
 
 
+def test_extracted_pi_message_keeps_the_message_epoch_timestamp(tmp_path):
+    message = {
+        "type": "message", "timestamp": "2026-12-01T00:00:01Z",
+        "message": {
+            "role": "user", "timestamp": 1796083200123,
+            "content": [_text("timestamped operator message")],
+        },
+    }
+    path = _stored(tmp_path / "epoch-message.jsonl", [_session_header(), message])
+
+    event = next(event for event in _events(path) if event.kind is EventKind.OPERATOR_TEXT)
+
+    assert event.timestamp == "2026-12-01T00:00:00.123000+00:00"
+
+
 def test_sniff_ignores_blank_lines_and_a_non_numeric_session_version(tmp_path):
     path = _stored(tmp_path / "blank.jsonl", [
         {},
@@ -1099,4 +1114,3 @@ def test_an_assistant_message_with_no_role_is_counted_as_MISSING(tmp_path):
     assert _events(path) == []
     _, report = pi.parse_with_stats(path, str(path), ExtractConfig())
     assert report.unknown_roles == {"missing": 1}
-

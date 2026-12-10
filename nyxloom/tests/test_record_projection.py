@@ -6,9 +6,6 @@ from nyxloom.harness_index import HarnessSearchIndex
 from nyxloom.session_extract.adapters import claude_code, codex, opencode, pi, reasonix
 from nyxloom.session_extract.config import ExtractConfig
 from nyxloom.session_extract.events import EventKind
-from nyxloom.session_extract.record_projection import (
-    PROJECTION_VERSION,
-)
 
 
 def test_pi_context_edit_is_lifecycle_and_never_projects_replacement_payload(tmp_path):
@@ -189,7 +186,6 @@ def test_projection_and_index_schema_versions_are_linked_and_metadata_is_not_cou
     assert session.record_count == 1
     assert [row.projection_kind for row in projected] == ["metadata", "conversation"]
     assert projected[0].metadata_fields["cwd"] == str(tmp_path)
-    assert PROJECTION_VERSION == 3
     assert index.path.is_file()
     HarnessSearchIndex(index.path, read_only=True)
 

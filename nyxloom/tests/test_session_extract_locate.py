@@ -515,6 +515,25 @@ def test_project_scope_does_not_trust_claude_escaped_store_name_alone(home, tmp_
     assert scope.status == "complete"
 
 
+def test_project_scope_reports_claude_conversation_without_identity_metadata(home, tmp_path):
+    project = tmp_path / "work"
+    project.mkdir()
+    candidate = home / ".claude" / "projects" / escape_cwd(project) / "broken.jsonl"
+    candidate.parent.mkdir(parents=True)
+    candidate.write_text(
+        '{"type":"user","message":{"content":"conversation without identity"}}\n',
+        encoding="utf-8",
+    )
+
+    scope = locate.resolve_project_families(project, clients=("claude",))
+
+    assert scope.families == ()
+    assert scope.status == "partial"
+    assert [(issue.code, issue.client) for issue in scope.issues] == [
+        ("missing_project_metadata", "claude"),
+    ]
+
+
 def test_project_scope_uses_codex_recorded_cwd_and_parent_links(home, tmp_path, monkeypatch):
     project = tmp_path / "project"
     project.mkdir()
@@ -566,6 +585,24 @@ def test_project_scope_uses_pi_header_cwd(home, tmp_path, monkeypatch):
     assert len(scope.families) == 1
     assert scope.families[0].primary is not None
     assert scope.families[0].primary.path == path
+
+
+def test_pi_and_reasonix_family_resolution_use_native_session_ids(home, tmp_path):
+    pi_path = tmp_path / "2026-12-10T00-00-00-000Z_pi-native-id.jsonl"
+    pi_path.write_text(json.dumps({
+        "type": "session", "version": 3, "id": "pi-native-id", "cwd": str(tmp_path),
+    }) + "\n", encoding="utf-8")
+    pi_family = locate._adapter_session_family(locate.SessionRef(pi_path), "pi")
+
+    reasonix_path = _reasonix_session(home, "-workspaces-vbpub", _REASONIX_SID)
+    reasonix_family = locate._adapter_session_family(
+        locate.SessionRef(reasonix_path), "reasonix",
+    )
+
+    assert pi_family.primary is not None
+    assert pi_family.primary.session_id == "pi-native-id"
+    assert reasonix_family.primary is not None
+    assert reasonix_family.primary.session_id == _REASONIX_SID
 
 
 def test_project_scope_uses_opencode_directory_and_returns_parent_family(home, tmp_path, monkeypatch):
