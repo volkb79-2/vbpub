@@ -4,10 +4,6 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
-- KI-202: every release now posts `make_latest: "false"`, so a release never takes the repository-wide GitHub "Latest" badge. In a monorepo with per-tool tag prefixes that badge follows whichever tool released last — measured 2026-12-09, `releases/latest` returned the thin pointer release `cmru-latest`. To clear a badge an existing release already holds (this touches OTHER tools' releases, so it is documented, never run automatically): `gh api -X PATCH repos/volkb79-2/vbpub/releases/<id> -f make_latest=false` (`gh api repos/volkb79-2/vbpub/releases/latest --jq .tag_name` names the current holder). The installer `get.py` single-page `resolve_latest_tag` limit stays open as its own item.
-- KI-233: `cmru versions preview` now gives a committed record an AGE verdict. A record carries no expiry of its own, so a consumer that checks a pin against the record's `resolved_at` compares two historical values and passes forever (`tester-base/tests/test_pins.py` did exactly that with a 2026-10-19 record). A record older than `RECORD_MAX_AGE_DAYS` (28 days — twice the 14-day default window) is reported `STALE` with the exact `cmru versions resolve --config FILE --target ID` that refreshes it, and `preview` exits **4** (`REFUSED`: nothing is invalid, one refresh clears it). The verdict judges the RECORD, not the target's `age_window_days`, so a target with `age_window_days = 0` gets the signal too. `preview --json` carries `recorded_at`, `stale_record` and `refresh_record` per target — deliberately their own keys, not new `status` spellings, whose four values are a published contract. `resolve` is unchanged: it refreshes the records it reports, so it has no age to judge.
-- KI-212: the mutation fixture no longer copies or fingerprints `nyxloom/pyproject.toml` and `nyxloom/src`; the test that named them (`test_tester_unified_image`'s `_nyxloom_wheel_inputs()`) moved to `tester-unified/tests/` and cmru never collects it. Two guards that lost their subject with those paths now name carried ones instead, so a drift or an untracked file in the candidate fixture is still caught.
-
 <!-- KI-30 originally refused a tagged release while this body was non-empty. KI-78 now
      folds pending notes into the version section in the disposable release candidate.
      KI-23 still refuses a hand-authored `## [6.0.0] - UNRELEASED` heading, so this file
@@ -40,6 +36,27 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 <!-- cmru: pending release notes end -->
 
 <!-- cmru: release history -->
+
+## [8.1.0] - 2026-12-10
+<!-- cmru: generated -->
+<!-- cmru: source-end=19b38076400f09491dd21b7024cf11fb903ea369 -->
+
+### Added
+- feat(cmru): give a committed record an age verdict in versions preview (KI-233) (60ed49c1b)
+
+### Fixed
+- fix(cmru): quote the stale-record refresh command for the shell that pastes it (8.1.0 review) (f281703ef)
+- fix(cmru): drop nyxloom collection inputs no cmru test reads (KI-212) (fce046679)
+- fix(cmru): never take the repository-wide GitHub Latest badge (KI-202) (71d44e74f)
+
+### Documentation
+- docs(cmru): record KI-212/KI-233 in the changelog and name the new verdict in the synopses (b44f1b220)
+
+<!-- cmru: pending release notes begin -->
+- KI-202: every release now posts `make_latest: "false"`, so a release never takes the repository-wide GitHub "Latest" badge. In a monorepo with per-tool tag prefixes that badge follows whichever tool released last — measured 2026-12-09, `releases/latest` returned the thin pointer release `cmru-latest`. To clear a badge an existing release already holds (this touches OTHER tools' releases, so it is documented, never run automatically): `gh api -X PATCH repos/volkb79-2/vbpub/releases/<id> -f make_latest=false` (`gh api repos/volkb79-2/vbpub/releases/latest --jq .tag_name` names the current holder). The installer `get.py` single-page `resolve_latest_tag` limit stays open as its own item.
+- KI-233: `cmru versions preview` now gives a committed record an AGE verdict. A record carries no expiry of its own, so a consumer that checks a pin against the record's `resolved_at` compares two historical values and passes forever (`tester-base/tests/test_pins.py` did exactly that with a 2026-10-19 record). A record older than `RECORD_MAX_AGE_DAYS` (28 days — twice the 14-day default window) is reported `STALE` with the exact `cmru versions resolve --config FILE --target ID` that refreshes it, and `preview` exits **4** (`REFUSED`: nothing is invalid, one refresh clears it). The verdict judges the RECORD, not the target's `age_window_days`, so a target with `age_window_days = 0` gets the signal too. `preview --json` carries `recorded_at`, `stale_record` and `refresh_record` per target — deliberately their own keys, not new `status` spellings, whose four values are a published contract. `resolve` is unchanged: it refreshes the records it reports, so it has no age to judge.
+- KI-212: the mutation fixture no longer copies or fingerprints `nyxloom/pyproject.toml` and `nyxloom/src`; the test that named them (`test_tester_unified_image`'s `_nyxloom_wheel_inputs()`) moved to `tester-unified/tests/` and cmru never collects it. Two guards that lost their subject with those paths now name carried ones instead, so a drift or an untracked file in the candidate fixture is still caught.
+<!-- cmru: pending release notes end -->
 
 ## [8.0.0] - 2026-12-09
 <!-- cmru: generated -->
