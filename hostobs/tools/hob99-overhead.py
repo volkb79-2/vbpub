@@ -360,6 +360,9 @@ class PidResolution:
     #: shell has not exec'd yet). It is the evidence that the confirmation saw a race at all; the
     #: confirmed pid's own cmdline is the fact that proves the shape.
     observed_argv0: str | None
+    #: What the first read produced: `read`, `empty` (the kernel's in-exec window) or `unread`.
+    #: `observed_argv0` is None for the last two, and the block names which one it was.
+    observed_state: str
     cmdline: str
     attempts: int
 
@@ -372,6 +375,34 @@ def read_argv(pid: int, proc_root: Path = DEFAULT_PROC_ROOT) -> list[str] | None
         return None
     argv = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
     return argv or None
+
+
+def read_argv_detail(pid: int, proc_root: Path = DEFAULT_PROC_ROOT) -> tuple[list[str] | None, str]:
+    """One pid's argv plus what the read produced.
+
+    `read` is a non-empty argv, `empty` is a `cmdline` that was read and carries no argument
+    (the kernel's own in-exec window, before the new image is installed), and `unread` is a
+    file that could not be read at all. Folding the first two together would report a
+    successful read of nothing as a failed read.
+    """
+    try:
+        raw = (proc_root / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return None, "unread"
+    argv = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+    return (argv, "read") if argv else (None, "empty")
+
+
+def observed_token(resolution: "PidResolution") -> str:
+    """The block's `observed_argv0` value: the read argv, or which read produced nothing.
+
+    `<empty>` is a `cmdline` that was read during the kernel's in-exec window and carried no
+    argument; `<unread>` is a file that could not be read. Reporting both as unread would claim
+    a failed read that did not happen, and reporting `<empty>` as a value would invent one.
+    """
+    if resolution.observed_argv0 is not None:
+        return shlex.quote(resolution.observed_argv0)
+    return "<empty>" if resolution.observed_state == "empty" else "<unread>"
 
 
 def names_probe(argv: list[str] | None, probe: Path) -> bool:
@@ -424,13 +455,14 @@ def resolve_probe_pid(
     observed: str | None = None
     #: The first read is the fact that shows the race; the last read is what a refusal reports.
     first_observed: str | None = None
+    first_state = "unread"
     attempts = 0
     deadline = time.monotonic() + confirm_ms / 1000
     while True:
-        argv = read_argv(spawner_pid, proc_root)
+        argv, state = read_argv_detail(spawner_pid, proc_root)
         observed = argv[0] if argv else None
         if attempts == 0:
-            first_observed = observed
+            first_observed, first_state = observed, state
         attempts += 1
         if names_probe(argv, probe):
             return PidResolution(
@@ -438,6 +470,7 @@ def resolve_probe_pid(
                 shape="exec-in-place",
                 spawner=spawner_pid,
                 observed_argv0=first_observed,
+                observed_state=first_state,
                 cmdline=" ".join(argv or []),
                 attempts=attempts,
             )
@@ -466,6 +499,7 @@ def resolve_probe_pid(
                     shape="child-of-spawner",
                     spawner=spawner_pid,
                     observed_argv0=first_observed,
+                    observed_state=first_state,
                     cmdline=" ".join(argv or []),
                     attempts=attempts,
                 )
@@ -489,6 +523,7 @@ def resolve_probe_pid(
             shape="exec-in-place",
             spawner=spawner_pid,
             observed_argv0=first_observed,
+            observed_state=first_state,
             cmdline=" ".join(argv or []),
             attempts=attempts,
         )
@@ -950,11 +985,7 @@ def main(argv: list[str]) -> int:
                 return 2
             confirmed = resolution
             pid = confirmed.pid
-            observed = (
-                shlex.quote(confirmed.observed_argv0)
-                if confirmed.observed_argv0 is not None
-                else "<unread>"
-            )
+            observed = observed_token(confirmed)
             transcript.extend(
                 [
                     BINARY_SECTION,
