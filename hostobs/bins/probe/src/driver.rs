@@ -975,20 +975,19 @@ mod tests {
 
     impl Rig {
         fn new(limits: ServerLimits, levels: &[Level], data: TickData) -> Rig {
-            Self::with_backend(limits, levels, move |annotate_wake, seq, closed, stopped| {
-                TestBackend::new(seq, data, annotate_wake, closed, stopped)
-            })
+            Self::with_backend(
+                limits,
+                levels,
+                move |annotate_wake, seq, closed, stopped| {
+                    TestBackend::new(seq, data, annotate_wake, closed, stopped)
+                },
+            )
         }
 
         fn with_backend<B>(
             limits: ServerLimits,
             levels: &[Level],
-            build_backend: impl FnOnce(
-                OwnedFd,
-                Arc<AtomicU64>,
-                Arc<AtomicU64>,
-                Arc<AtomicU64>,
-            ) -> B,
+            build_backend: impl FnOnce(OwnedFd, Arc<AtomicU64>, Arc<AtomicU64>, Arc<AtomicU64>) -> B,
         ) -> Rig
         where
             B: Backend + Turn + QueryBackend + Send + 'static,
