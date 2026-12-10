@@ -3732,11 +3732,13 @@ def test_implicit_hit_scopes_include_both_current_project_and_current_session(
     current_path.touch()
     project_member = SimpleNamespace(
         client="codex", session_id="project-session", path=project_path,
-        role="primary", parent_id=None, cwd=str(project),
+        role="primary", parent_id=None, cwd=str(project), subagent_id=None,
+        spawn_depth=None, agent_type=None, description=None,
     )
     current_member = SimpleNamespace(
         client="claude", session_id="current-session", path=current_path,
-        role="primary", parent_id=None, cwd=str(tmp_path),
+        role="primary", parent_id=None, cwd=str(tmp_path), subagent_id=None,
+        spawn_depth=None, agent_type=None, description=None,
     )
     project_family = SimpleNamespace(
         client="codex", root_session_id="project-session", primary=project_member,
@@ -3977,9 +3979,9 @@ def test_record_hit_family_search_combines_parent_subagent_run_log_and_extra(
     }) + "\n", encoding="utf-8")
     _write_jsonl(
         parent,
-        {"type": "user", "sessionId": root_id, "cwd": str(project),
+        {"type": "user", "sessionId": root_id, "parentUuid": None, "cwd": str(project),
          "message": {"content": "parent transcript needle"}},
-        {"type": "assistant", "sessionId": root_id, "cwd": str(project),
+        {"type": "assistant", "sessionId": root_id, "parentUuid": None, "cwd": str(project),
          "message": {"content": [{"type": "tool_use", "name": "Bash", "id": "call-1",
                                     "input": {"command": "scripts/controller/codex-impl.sh brief.md run-123"}}]}},
     )
@@ -3987,7 +3989,7 @@ def test_record_hit_family_search_combines_parent_subagent_run_log_and_extra(
     child = subagents / f"agent-{agent_id}.jsonl"
     _write_jsonl(
         child,
-        {"type": "user", "sessionId": agent_id, "cwd": str(project),
+        {"type": "user", "sessionId": agent_id, "parentUuid": None, "cwd": str(project),
          "message": {"content": "subagent transcript needle"}},
     )
     (subagents / f"agent-{agent_id}.meta.json").write_text(json.dumps({
@@ -5478,9 +5480,10 @@ def test_opencode_index_input_reads_optional_session_metadata_and_skips_bad_mess
     }}
     records = list(stream)
     assert [session_id for session_id, _record in records] == ["session-one", "session-one"]
-    assert records[0][1]["role"] == "user"
-    assert records[0][1]["text"] == "needle in OpenCode"
-    assert records[1][1]["role"] == "other"
+    assert records[0][1]["role"] == "meta"
+    assert records[0][1]["kind"] == "metadata"
+    assert records[1][1]["role"] == "user"
+    assert records[1][1]["text"] == "needle in OpenCode"
 
     empty_db = tmp_path / "empty-opencode.db"
     connection = sqlite3.connect(empty_db)

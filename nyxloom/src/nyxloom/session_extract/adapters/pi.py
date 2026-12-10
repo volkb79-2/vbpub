@@ -128,7 +128,6 @@ text the run acts on), and a session ending on ``toolUse`` is TOOL-USE.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -259,6 +258,8 @@ def shared_tool_name(tool_name: str) -> str:
 
 def blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
     content = message.get("content")
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
     if not isinstance(content, list):
         return []
     return [block for block in content if isinstance(block, dict)]
@@ -556,14 +557,13 @@ def context_edit_event(
         projected = projection
     if projected is None:
         target = projection.get("targetId") or projection.get("target_id") or "unknown"
-        action = "unspecified"
-    else:
-        match = re.fullmatch(
-            r"context_edit target=(.*?) action=(remove|replace|unspecified)",
-            projected.text,
+        action = (
+            "remove" if "replacement" in projection and projection.get("replacement") is None
+            else "replace" if "replacement" in projection else "unspecified"
         )
-        target = match.group(1) if match else "unknown"
-        action = match.group(2) if match else "unspecified"
+    else:
+        target = projected.context_target or "unknown"
+        action = projected.context_action or "unspecified"
     description = {
         "remove": "removed from model context",
         "replace": "content replaced",

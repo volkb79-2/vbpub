@@ -17,6 +17,7 @@ from nyxloom.cli_registry import harness_cli
 from nyxloom.harness_index import (
     _SCHEMA_VERSION, HarnessSearchIndex, IndexedRecord, default_index_path,
 )
+from nyxloom.session_extract.record_projection import PROJECTION_VERSION
 
 
 def _record(text: str, *, role: str = "user", timestamp: str = "2026-12-01T10:00:00Z"):
@@ -211,6 +212,31 @@ def test_read_only_index_reports_malformed_projection_version_cleanly(tmp_path):
 
     with pytest.raises(RuntimeError, match="has projection version not-a-version"):
         HarnessSearchIndex(index_path, read_only=True)
+
+
+def test_writable_index_rebuilds_for_a_different_valid_projection_version(tmp_path):
+    index_path = tmp_path / "cache" / "harness.db"
+    index = HarnessSearchIndex(index_path)
+    source = tmp_path / "sessions" / "one.jsonl"
+    size, mtime_ns = _source(source, "source")
+    index.refresh_source(
+        client="pi", source=source, size=size, mtime_ns=mtime_ns,
+        sessions={"pi-session": {}},
+        records=(("pi-session", _record("old projection row")),),
+    )
+    with sqlite3.connect(index_path) as connection:
+        connection.execute(
+            "UPDATE index_meta SET value=? WHERE key='projection_version'",
+            (str(PROJECTION_VERSION - 1),),
+        )
+
+    rebuilt = HarnessSearchIndex(index_path)
+
+    assert rebuilt.get_sessions() == []
+    with sqlite3.connect(index_path) as connection:
+        assert connection.execute(
+            "SELECT value FROM index_meta WHERE key='projection_version'",
+        ).fetchone()[0] == str(PROJECTION_VERSION)
 
 
 def test_pruning_removes_only_entries_inside_the_declared_source_scope(tmp_path):

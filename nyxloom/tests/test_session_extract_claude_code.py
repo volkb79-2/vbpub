@@ -462,6 +462,22 @@ def test_is_compact_summary_flag_is_a_lifecycle_marker(tmp_path):
     assert events[0].text == "[compact summary]"
 
 
+def test_assistant_compact_summary_uses_the_same_lifecycle_projection(tmp_path):
+    record = _rec(
+        type="assistant", uuid="a-summary", timestamp="2026-01-01T00:00:00Z",
+        isCompactSummary=True,
+        message={"role": "assistant", "content": "retained context summary"},
+    )
+    fp = tmp_path / "session.jsonl"
+    fp.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    events = claude_code.parse(fp, str(fp), ExtractConfig())
+
+    assert len(events) == 1
+    assert events[0].kind is EventKind.LIFECYCLE_MARKER
+    assert events[0].text == "[compact summary]"
+
+
 def test_user_list_content_with_only_text_blocks_becomes_operator_text(tmp_path):
     # A real operator turn can arrive as a list containing a lone "text"
     # block instead of a plain string -- both shapes mean the same thing.

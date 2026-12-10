@@ -333,6 +333,7 @@ class HarnessSearchIndex:
                     content = str(item.get("text") or "")
                     synthetic = bool(item.get("synthetic", False))
                     self_search = bool(item.get("self_search", False))
+                    record_type = str(item.get("record_type") or "unknown")
                     row["parent_id"] = _optional_text(item.get("parent_id")) or row["parent_id"]
                     incoming_fields = item.get("metadata_fields")
                     if isinstance(incoming_fields, Mapping):
@@ -356,11 +357,12 @@ class HarnessSearchIndex:
                             row["operator_turns"] = int(row["operator_turns"]) + 1
                             if content.strip() and row["first_prompt"] is None:
                                 row["first_prompt"] = content
-                        elif role == "assistant" and not synthetic and not self_search:
+                        elif (role == "assistant" and record_type != "assistant_thinking"
+                              and not synthetic and not self_search):
                             row["assistant_turns"] = int(row["assistant_turns"]) + 1
                             if content.strip():
                                 row["last_assistant"] = content
-                        if not self_search:
+                        if not self_search and record_type != "assistant_thinking":
                             row["record_count"] = int(row["record_count"]) + 1
                     self._insert_record(
                         connection,

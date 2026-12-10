@@ -1117,6 +1117,16 @@ def parse_record(
         return events
 
     if rtype == "assistant":
+        if rec.get("isCompactSummary") is True:
+            projected = next((
+                item for item in projected_records if item.record_type == "lifecycle_marker"
+            ), None)
+            if projected is not None:
+                event = NormalizedEvent(
+                    seq, uuid, ts, EventKind.LIFECYCLE_MARKER, "[compact summary]",
+                )
+                event.meta["boundary_type"] = "compaction_summary"
+                return [event]
         content = rec.get("message", {}).get("content", []) or []
         projected_prose = [
             item for item in projected_records
@@ -1308,11 +1318,15 @@ def parse_record(
             return events
 
         cmd = _command_name(raw_text)
-        cleaned = _strip_harness_tags(raw_text)
         projected_lifecycle = next((
             item for item in projected_records
             if item.record_type == "lifecycle_marker" and item.role == "operator"
         ), None)
+        if cmd not in _LIFECYCLE_COMMANDS and projected_lifecycle is not None:
+            raw_command = re.match(r"^/(compact|clear)(?:\s|$)", raw_text.lstrip(), re.I)
+            if raw_command:
+                cmd = raw_command.group(1).lower()
+        cleaned = _strip_harness_tags(raw_text)
         if cmd in _LIFECYCLE_COMMANDS:
             if projected_lifecycle is None:
                 return events

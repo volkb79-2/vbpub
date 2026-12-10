@@ -3054,7 +3054,7 @@ def _extra_files(paths: Sequence[str | Path]) -> tuple[Path, ...]:
 def _extra_discovered_sessions(paths: Sequence[str | Path]) -> dict[str, list[_DiscoveredSession]]:
     """Classify explicit extra sources by declared adapter schema or as text."""
     from .session_extract.adapters import (
-        DetectionError, claude_code, codex, codex_exec, detect, opencode, pi,
+        DetectionError, claude_code, codex, detect, opencode, pi,
     )
 
     discovered: dict[str, list[_DiscoveredSession]] = {}
@@ -3655,7 +3655,7 @@ def _search_indexed_sessions(
 
     def candidate_stream() -> Iterator[Any]:
         try:
-            yield from index.iter_search_records(
+            for record in index.iter_search_records(
                 expression,
                 clients=selected,
                 sources=active_sources,
@@ -3663,7 +3663,9 @@ def _search_indexed_sessions(
                 since=date_lower,
                 until=date_upper,
                 include_synthetic=include_synthetic,
-            )
+            ):
+                if record.record_type != "assistant_thinking":
+                    yield record
         except RuntimeError as exc:
             raise SearchError(str(exc)) from exc
 

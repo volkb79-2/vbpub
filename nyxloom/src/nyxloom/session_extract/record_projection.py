@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-PROJECTION_VERSION = 3
+PROJECTION_VERSION = 4
 
 PROJECTION_KINDS = frozenset({"conversation", "synthetic", "metadata", "lifecycle"})
 PROJECTION_ROLES = frozenset({
@@ -64,6 +64,8 @@ class ProjectedRecord:
     text: str
     synthetic: bool = False
     metadata_fields: Mapping[str, str] | None = None
+    context_target: str | None = None
+    context_action: str | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in PROJECTION_KINDS:
@@ -78,6 +80,8 @@ class ProjectedRecord:
         unknown = set(fields) - METADATA_FIELDS
         if unknown:
             raise ValueError(f"unknown projection metadata field {min(unknown)!r}")
+        if self.context_action not in {None, "remove", "replace", "unspecified"}:
+            raise ValueError(f"unknown projected context action {self.context_action!r}")
 
     @property
     def metadata_text(self) -> str:
@@ -148,6 +152,7 @@ def _record(
     timestamp: Any, role: str, record_type: str, kind: ProjectionKind,
     text: str = "", synthetic: bool = False,
     metadata_fields: Mapping[str, str] | None = None,
+    context_target: str | None = None, context_action: str | None = None,
 ) -> ProjectedRecord:
     fields = dict(metadata_fields or {})
     fields.update({
@@ -165,6 +170,7 @@ def _record(
         source_kind=source_kind, timestamp=normalized_time, role=role,
         record_type=record_type, kind=kind, text=text,
         synthetic=synthetic, metadata_fields=fields,
+        context_target=context_target, context_action=context_action,
     )
 
 
@@ -227,9 +233,13 @@ def _project_claude(
     is_compaction_boundary = (
         rtype == "system" and record.get("subtype") == "compact_boundary"
     )
-    is_compaction_summary = rtype == "user" and record.get("isCompactSummary") is True
+    is_compaction_summary = (
+        rtype in {"user", "assistant"} and record.get("isCompactSummary") is True
+    )
     if rtype in {"compact_boundary", "compact_summary"} or is_compaction_boundary or is_compaction_summary:
-        text = str(record.get("content") or "[compact boundary]")
+        message = record.get("message")
+        content = message.get("content") if isinstance(message, dict) else record.get("content")
+        text = _content_text(content) or "[compact boundary]"
         return (_record(
             client="claude", session_id=session_id, source_path=source_path,
             source_kind="claude-transcript", timestamp=timestamp, role="system",
@@ -268,14 +278,27 @@ def _project_claude(
                 text = agentcomms.notification_free_text(text)
             if not text.strip():
                 continue
-            if (_lifecycle_command(text)
-                    or claude_code._command_name(text) in {"compact", "clear"}):
+            raw_text = text
+            command = claude_code._command_name(raw_text)
+            is_lifecycle = False
+            if command in {"compact", "clear"}:
+                text = f"[/{command}]"
+                is_lifecycle = True
+            elif _lifecycle_command(raw_text):
+                text = raw_text.strip()
+                is_lifecycle = True
+            if is_lifecycle:
                 out.append(_record(
                     client="claude", session_id=session_id, source_path=source_path,
                     source_kind="claude-transcript", timestamp=timestamp,
                     role="operator", record_type="lifecycle_marker", kind="lifecycle",
                     text=text, synthetic=True, metadata_fields=_clean_fields(fields),
                 ))
+                continue
+            from .layout import strip_system_reminders
+            text = strip_system_reminders(text)
+            text = claude_code._strip_harness_tags(text)
+            if not text:
                 continue
             synthetic = (
                 claude_code.is_framing_record(record)
@@ -432,7 +455,7 @@ def _project_codex(
                     metadata_fields=_clean_fields(fields),
                 ),)
     if rtype == "compacted":
-        text = "[compaction boundary]"
+        text = _content_text(payload.get("message")) or "[compaction boundary]"
         return (_record(
             client="codex", session_id=session_id, source_path=source_path,
             source_kind="codex-rollout", timestamp=timestamp, role="system",
@@ -491,7 +514,7 @@ def _project_pi(
         return ()
     if rtype == "context_edit":
         target = next((record.get(key) for key in ("targetId", "target_id", "id")
-                       if isinstance(record.get(key), str)), "unknown")
+                       if isinstance(record.get(key), str) and record.get(key)), "unknown")
         disposition = (
             "remove" if "replacement" in record and record.get("replacement") is None
             else "replace" if "replacement" in record else "unspecified"
@@ -502,6 +525,7 @@ def _project_pi(
             record_type="lifecycle_marker", kind="lifecycle",
             text=f"context_edit target={target} action={disposition}",
             synthetic=True, metadata_fields=fields,
+            context_target=target, context_action=disposition,
         ),)
     if rtype in {"compaction", "compaction_end", "branch_summary"}:
         return (_record(

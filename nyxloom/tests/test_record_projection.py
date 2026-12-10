@@ -30,8 +30,10 @@ def test_pi_context_edit_is_lifecycle_and_never_projects_replacement_payload(tmp
         0, source, ExtractConfig(),
     )
     assert any(event.kind == EventKind.LIFECYCLE_MARKER for event in events)
-    assert any("action=replace" in event.text for event in events)
+    assert any("content replaced" in event.text for event in events)
     assert all("SECRET_REPLACEMENT_PAYLOAD" not in event.text for event in events)
+    assert replacement[0].context_target == "entry-7"
+    assert replacement[0].context_action == "replace"
 
 
 def test_pi_raw_compact_message_timestamp_and_stream_kind_are_explicit(tmp_path):
