@@ -54,7 +54,7 @@ fn entry(arguments: &[String]) -> i32 {
             0
         }
         Ok(Action::Run { config }) => match serve(&config) {
-            Ok(()) => 1,
+            Ok(status) => status,
             Err(ProcessError::Startup(error)) => refuse(error),
             Err(ProcessError::Run(error)) => {
                 eprintln!("hostobs-probe: server loop: {error}");
@@ -65,7 +65,7 @@ fn entry(arguments: &[String]) -> i32 {
     }
 }
 
-fn serve(config_path: &Path) -> Result<(), ProcessError> {
+fn serve(config_path: &Path) -> Result<i32, ProcessError> {
     let listen_pid = listen_variable("LISTEN_PID").map_err(ProcessError::Startup)?;
     let listen_fds = listen_variable("LISTEN_FDS").map_err(ProcessError::Startup)?;
     let listen_fdnames = listen_variable("LISTEN_FDNAMES").map_err(ProcessError::Startup)?;
@@ -106,6 +106,8 @@ fn serve(config_path: &Path) -> Result<(), ProcessError> {
     let sampler_wake = wake
         .try_clone()
         .map_err(|error| ProcessError::Startup(StartupError::WakeClone(error)))?;
+    let signal = driver::signal_fd()
+        .map_err(|error| ProcessError::Startup(StartupError::SignalFd(error)))?;
     let limits = config.server_limits();
     let published = Arc::new(Published::new(started_mono_ns, started_real_ns));
     let sampler_cfg = SamplerConfig {
@@ -116,6 +118,7 @@ fn serve(config_path: &Path) -> Result<(), ProcessError> {
         max_rows: config.max_rows,
     };
     let stop = Arc::new(AtomicBool::new(false));
+    let signal_cause = Arc::new(AtomicBool::new(false));
     let _sampler = sampler::spawn(
         sampler_cfg,
         Arc::clone(&published),
@@ -136,13 +139,16 @@ fn serve(config_path: &Path) -> Result<(), ProcessError> {
     let result = driver::run(
         server,
         listeners,
-        wake,
+        driver::PollDescriptors { wake, signal },
         stop,
+        signal_cause,
         Path::new(PROC_ROOT),
         &config.cgroup_root,
         &mut now_ns,
     );
-    result.map_err(ProcessError::Run)
+    result
+        .map(driver::StopCause::exit_status)
+        .map_err(ProcessError::Run)
 }
 
 fn open_store(config: hostobs_store::store::StoreConfig) -> Result<Store, StartupError> {
@@ -201,6 +207,7 @@ enum StartupError {
     BootId(IdentityError),
     Eventfd(io::Error),
     WakeClone(io::Error),
+    SignalFd(io::Error),
     Sampler(SamplerError),
     AnnotatorConfig(AnnotatorConfigError),
     Store(StoreError),
@@ -218,6 +225,7 @@ impl fmt::Display for StartupError {
             StartupError::BootId(error) => write!(f, "cannot read {BOOT_ID_PATH}: {error}"),
             StartupError::Eventfd(error) => write!(f, "cannot create wake eventfd: {error}"),
             StartupError::WakeClone(error) => write!(f, "cannot clone wake eventfd: {error}"),
+            StartupError::SignalFd(error) => write!(f, "cannot prepare SIGTERM signalfd: {error}"),
             StartupError::Sampler(error) => error.fmt(f),
             StartupError::AnnotatorConfig(error) => match error {
                 AnnotatorConfigError::Rate => {

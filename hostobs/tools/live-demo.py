@@ -314,8 +314,8 @@ def assess(transcript: str, expected_ticks: int) -> tuple[bool, str]:
     probe_text = "\n".join(probe_lines)
     match = re.search(r"probe exit:\s*(-?\d+)", probe_text)
     status = int(match.group(1)) if match else None
-    if status != -signal.SIGTERM or "SIGTERM" not in probe_text:
-        return False, f"probe did not exit by SIGTERM (status {status})"
+    if status != 0 or "graceful SIGTERM" not in probe_text:
+        return False, f"probe did not exit gracefully after SIGTERM (status {status})"
     if "panicked at" in "\n".join(section(transcript, "=== probe stderr ===")):
         return False, "probe panicked"
     return True, "PASS"
@@ -395,15 +395,16 @@ def run_watch(watch: Path, path: Path, level: str, ticks: int, timeout_s: int) -
     return stdout, stderr, child.returncode
 
 
-def stop_probe(child: subprocess.Popen[str]) -> int | None:
-    if child.poll() is None:
+def stop_probe(child: subprocess.Popen[str]) -> tuple[int | None, bool]:
+    sent_sigterm = child.poll() is None
+    if sent_sigterm:
         child.send_signal(signal.SIGTERM)
     try:
         child.wait(timeout=PROBE_STOP_S)
     except subprocess.TimeoutExpired:
         child.kill()
         child.wait()
-    return child.returncode
+    return child.returncode, sent_sigterm
 
 
 def config_text(cgroup_root: Path, store_dir: Path, tmpfs_dir: Path) -> str:
@@ -498,13 +499,18 @@ def main(argv: list[str]) -> int:
             if operator is not None:
                 operator.close()
             if child is not None:
-                status = stop_probe(child)
+                status, sent_sigterm = stop_probe(child)
                 try:
                     stderr = probe_stderr.read_text(encoding="utf-8").rstrip("\n")
                 except OSError as error:
                     stderr = f"<cannot read probe stderr: {error}>"
                 transcript.extend(["=== probe stderr ===", stderr])
-                label = "SIGTERM" if status == -signal.SIGTERM else "exit"
+                if sent_sigterm and status == 0:
+                    label = "graceful SIGTERM"
+                elif status == -signal.SIGTERM:
+                    label = "SIGTERM"
+                else:
+                    label = "exit"
                 transcript.extend(["=== probe exit ===", f"probe exit: {status} ({label})"])
             if tmpfs_tiers is not None:
                 tmpfs_tiers.cleanup()

@@ -562,6 +562,7 @@ check_extra_args_announced() {
   # and the gate image has no bubblewrap: run a copy whose wrapper is a stub.
   rm -rf -- "$tree"; mkdir -p "$tree"
   ln -s "$(cd -- "$SCRIPT_DIR/.." && pwd -P)"/* "$tree"/
+  ln -s "$(cd -- "$SCRIPT_DIR/.." && pwd -P)/.env.controller" "$tree/.env.controller"
   rm -f -- "$tree/pi-pidns-bash"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$tree/pi-pidns-bash"
   chmod 0755 "$tree/pi-pidns-bash"

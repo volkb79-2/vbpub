@@ -17,11 +17,16 @@ controller_init
 # This script OWNS this default (it is the only reader, and chain-run.sh must pass its environment
 # through untouched so a lane sees RUN_GATE_PROFILE only when a caller set it). A default in
 # `.env.controller` would export it into every child of every controller command instead.
-# UNSET means: nobody asked for profiling, so run without it.
-export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-off}
+# UNSET means: nobody asked for profiling, so run without it. The shipped value is
+# `controller_run_gate_profile_default` in lib.sh -- one statement, read here and by
+# `ctl-doctor.sh`, and outside `.env.controller` for the reason above.
+export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-$(controller_run_gate_profile_default)}
 
 [[ $# -gt 0 ]] || { echo "usage: $0 <run-gate arguments...>" >&2; exit 2; }
-slots=${CONTROLLER_GATE_SLOTS:-2}
+# The shipped count is `controller_gate_slots_default` in lib.sh (a host-owned limit:
+# a host sets CONTROLLER_GATE_SLOTS in controller.local.env, and ctl-doctor.sh must
+# still report that nobody configured it).
+slots=${CONTROLLER_GATE_SLOTS:-$(controller_gate_slots_default)}
 [[ $slots =~ ^[12345678]$ ]] || {
   echo 'gate-run: CONTROLLER_GATE_SLOTS must be an integer from 1 to 8 (unset it for the default 2)' >&2
   exit 2
@@ -70,7 +75,7 @@ command -v run-gate >/dev/null 2>&1 || { echo 'run-gate is required on PATH' >&2
 # memory `full` avg10 >= 3, and scripts/netcup/runner/remote-gate.py on memory `some` / io `full` avg10 > 25 (operator
 # 2026-11-04b) for host choice and job start.
 psi_file=${CONTROLLER_GATE_PSI_FILE:-/proc/pressure/memory}
-psi_wait_limit=${CONTROLLER_GATE_PSI_WAIT_S:-1800}
+psi_wait_limit=${CONTROLLER_GATE_PSI_WAIT_S:?CONTROLLER_GATE_PSI_WAIT_S is not set: it comes from scripts/controller/.env.controller (whole seconds, 1800 in the shipped default)}
 [[ $psi_wait_limit =~ ^[0-9]+$ ]] || {
   echo 'gate-run: CONTROLLER_GATE_PSI_WAIT_S must be a whole number of seconds (unset it for the default 1800)' >&2
   exit 2

@@ -80,6 +80,21 @@ contains "$ROOT/rules.stdin" 'YIELD run=rules gauge=' \
 contains "$ROOT/rules.stdin" '## 1 Position' \
   'the yield block does not ask for the 8-heading priming brief'
 
+# --- 2b. the thresholds the block renders are context-policy.json's -----------
+# The Codex route used to render `120000`/`250000` inline while the policy -- the
+# file pi-ctx-extension.js ENFORCES -- said `220000`/`252000`, so a Codex
+# implementer was told to yield at sizes the harness disagreed with. Both routes
+# now read the policy through the one accessor (lib.sh controller_policy_threshold),
+# so this check binds the RENDERED number to the ENFORCED one.
+policy_soft=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["soft_tokens"])' "$SCRIPT_DIR/../context-policy.json")
+policy_hard=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hard_tokens"])' "$SCRIPT_DIR/../context-policy.json")
+soft_line=$(grep -m1 '@E021_SOFT@' "$YIELD_BLOCK")
+hard_line=$(grep -m1 '@E021_HARD@' "$YIELD_BLOCK")
+contains "$ROOT/rules.stdin" "${soft_line//@E021_SOFT@/$policy_soft}" \
+  'the Codex yield block does not render the policy soft threshold'
+contains "$ROOT/rules.stdin" "${hard_line//@E021_HARD@/$policy_hard}" \
+  'the Codex yield block does not render the policy hard threshold'
+
 # --- 3. --report is honoured, and its absence is NO-REPORT -------------------
 run_codex report -- --report "$ROOT/report.md" || { cat "$ROOT/report.out" >&2; fail 'the --report launch failed'; }
 [[ $(cat "$ROOT/controller/runs/report.done") == *'NO-REPORT'* ]] \

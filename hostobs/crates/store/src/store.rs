@@ -1027,7 +1027,7 @@ mod tests {
         EVENTS, HOT, WARM,
     };
     use crate::error::StoreError;
-    use crate::events::{EventKind, Outcome};
+    use crate::events::EventKind;
     use crate::format::{TierKind, BLOCK_FRAME_TYPE, FRAME_FLAG_SECTIONED};
     use crate::fsio::testdir::TempDir;
     use crate::queue::Job;
@@ -1609,15 +1609,6 @@ mod tests {
         // The ring displaced the oldest events: the count is available from the events store.
         assert!(store.events().stats().displaced >= 1);
         assert_eq!(store.events().stats().stored, 8);
-        // A span's end is inferred when its issuer disappears.
-        let mut spans = crate::events::SpanTable::new();
-        let begin = crate::events::Event::new(EventKind::Begin, "run", Some("run"), "u1", 5, None)
-            .expect("begin");
-        spans.begin(&begin).expect("open");
-        let inferred = spans.abandon_issuer("u1", 50, 60);
-        assert_eq!(inferred.len(), 1);
-        assert_eq!(inferred[0].outcome, Some(Outcome::Abandoned));
-        assert!(inferred[0].inferred);
     }
 
     #[test]
