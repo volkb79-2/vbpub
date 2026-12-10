@@ -635,16 +635,27 @@ def _extract_guard(args: Any) -> None:
 
 
 def _search_guard(args: Any) -> None:
+    def reject(message: str) -> None:
+        query = " ".join(getattr(args, "words", ()))
+        warning = cli._save_empty_search_handle_state(query, "failed-usage")
+        if warning:
+            runtime = getattr(args, "runtime", None)
+            output = getattr(runtime, "output", None)
+            cli._warn_saved_handles_may_be_stale(
+                warning, stderr=getattr(output, "stderr", None),
+            )
+        raise CliFailure(message, exit_code=2, show_help=True)
+
     limit = getattr(args, "limit", None)
     if limit is not None and limit < 0:
-        raise CliFailure("--limit must be zero or a positive integer", exit_code=2, show_help=True)
+        reject("--limit must be zero or a positive integer")
     no_index = getattr(args, "no_index", False)
     if no_index and getattr(args, "fast", False):
-        raise CliFailure("--no-index cannot be combined with --fast", exit_code=2, show_help=True)
+        reject("--no-index cannot be combined with --fast")
     if getattr(args, "all", False) and getattr(args, "limit", None) is not None:
-        raise CliFailure("--all cannot be combined with --limit", exit_code=2, show_help=True)
+        reject("--all cannot be combined with --limit")
     if getattr(args, "json", False) and getattr(args, "table", False):
-        raise CliFailure("--json cannot be combined with --table", exit_code=2, show_help=True)
+        reject("--json cannot be combined with --table")
 
 
 def _extract_report_guard(args: Any) -> None:
