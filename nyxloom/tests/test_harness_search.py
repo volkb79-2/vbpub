@@ -97,6 +97,10 @@ def test_search_self_record_detection_reads_nested_command_shapes_and_paired_res
         '["literal", {"command":"run"}]', "literal", "run",
     ]
     assert list(search._command_values(42)) == []
+    assert not search._search_record_is_self(
+        {"type": "message", "message": {"role": "toolResult", "content": "no id"}},
+        search._SearchRecordFilter(("needle",), set()),
+    )
 
     call = {"type": "assistant", "message": {"content": [{
         "type": "tool_use", "id": "call-7", "input": {
@@ -4629,6 +4633,7 @@ def test_index_time_normalizers_preserve_utc_and_reject_unusable_values():
         ("codex", {"type": "response_item", "payload": {"type": "message", "role": "assistant"}}, "other"),
         ("codex", {"type": "response_item", "payload": {"type": "function_call"}}, "tool"),
         ("codex", {"type": "response_item", "payload": {"type": "function_call_output"}}, "tool"),
+        ("codex", {"type": "response_item", "payload": {"type": "custom_tool_call"}}, "other"),
         ("codex", {"type": "response_item", "payload": {"type": "reasoning"}}, "other"),
         ("codex", {"type": "event_msg", "payload": None}, "other"),
         ("pi", {"type": "message", "message": {"role": "user"}}, "user"),
@@ -4678,6 +4683,14 @@ def test_index_record_extracts_client_metadata_timestamps_and_synthetic_messages
     assert (codex["title"], codex["cwd"], codex["parent_id"], codex["timestamp"]) == (
         "Codex title", "/codex", "root", "2026-12-01T11:00:00.000Z",
     )
+    raw_codex_message = search._index_record("codex", {
+        "type": "response_item", "payload": {
+            "type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "duplicate prose"}],
+        },
+    })
+    assert raw_codex_message["role"] == "other"
+    assert raw_codex_message["text"] == ""
     pi_summary = search._index_record("pi", {
         "type": "message", "message": {"role": "compactionSummary", "content": "shortened"},
     })

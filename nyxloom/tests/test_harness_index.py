@@ -1003,11 +1003,11 @@ def test_search_deduplicates_copied_session_sources_before_family_counts(
     assert len(grouped) == 1
     assert grouped[0].session_id == "root"
     assert grouped[0].matched_sessions == ("child",)
-    assert grouped[0].matching_records == 2
+    assert grouped[0].matching_records == 1
     assert grouped[0].subagent_count == 1
     assert [item.session_id for item in separate] == ["child"]
     assert separate[0].title == "needle child copy"
-    assert separate[0].matching_records == 2
+    assert separate[0].matching_records == 1
 
 
 def test_excluding_current_child_does_not_exclude_its_sibling(tmp_path, monkeypatch):
