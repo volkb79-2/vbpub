@@ -30,6 +30,22 @@ SELECTION = {"entities": [{"all": True}], "metrics": ["cpu.usage_usec"]}
 CHILD_WAIT_S = 30
 
 
+def import_reference():
+    """The `python/reference/` decoders, with that directory on `sys.path`.
+
+    They are deliberately not a package, so every caller that decodes persisted bytes reaches
+    them here instead of repeating the path insert; `hostobs_wire_ref` is the one that names
+    the event/1 kind and outcome codes.
+    """
+    reference = HOSTOBS_ROOT / "python" / "reference"
+    if str(reference) not in sys.path:
+        sys.path.insert(0, str(reference))
+    import hostobs_segment_ref
+    import hostobs_wire_ref
+
+    return hostobs_segment_ref, hostobs_wire_ref
+
+
 class RealProbeSocket(unittest.TestCase):
     def setUp(self) -> None:
         binary = os.environ.get("HOSTOBS_PROBE_BIN")
@@ -622,11 +638,7 @@ class RealProbeSocket(unittest.TestCase):
         `"abandoned"` matches nothing. `describe_stored_events` prints the names beside the
         codes so a refused assertion shows what the store actually holds.
         """
-        reference = HOSTOBS_ROOT / "python" / "reference"
-        if str(reference) not in sys.path:
-            sys.path.insert(0, str(reference))
-        import hostobs_segment_ref
-        import hostobs_wire_ref
+        hostobs_segment_ref, hostobs_wire_ref = import_reference()
 
         events_dir = self.store_dir / "events"
         paths = sorted(
@@ -654,10 +666,7 @@ class RealProbeSocket(unittest.TestCase):
         `outcome` arrive as code integers, so the name each code maps to is printed beside it
         (`hostobs_wire_ref.event_kind_name`/`event_outcome_name`).
         """
-        reference = HOSTOBS_ROOT / "python" / "reference"
-        if str(reference) not in sys.path:
-            sys.path.insert(0, str(reference))
-        import hostobs_wire_ref
+        _, hostobs_wire_ref = import_reference()
 
         if not events:
             return "  (the store holds no event/1 record)"
@@ -717,10 +726,11 @@ class RealProbeSocket(unittest.TestCase):
             observer.close()
             observer = None
             events = self.persisted_events()
+            _, hostobs_wire_ref = import_reference()
             ends = [
                 event
                 for event in events
-                if event["kind"] == "end"
+                if hostobs_wire_ref.event_kind_name(event["kind"]) == "end"
                 and event["name"] == name
                 and event["key"] == key
             ]
@@ -733,7 +743,9 @@ class RealProbeSocket(unittest.TestCase):
             )
             end = ends[0]
             self.assertEqual(end["span"], begin["span"])
-            self.assertEqual(end["outcome"], "abandoned")
+            self.assertEqual(
+                hostobs_wire_ref.event_outcome_name(end["outcome"]), "abandoned"
+            )
             self.assertTrue(end["inferred"])
         finally:
             if observer is not None:
