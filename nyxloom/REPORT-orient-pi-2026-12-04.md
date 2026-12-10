@@ -228,15 +228,28 @@ history and are not acceptance evidence for the current tool.
 
 ## Revalidation status — 2026-12-10
 
-The Volker review of head `faa3d9e5d` found that Bash-mediated writes could be
-counted as orientation, stored pi sessions could produce a false zero, and
-unknown pi events were not surfaced. The test-only commit
-`8b16857a5da0f7c9a2fd7a94a895813bacb6ea3e` then failed the registered
-tester-unified lane at `test_bash_file_writes_end_orientation_and_are_reported`
-(`rgw-tester-unified-20261210T124229-v1001`), as intended. A follow-up change
-is in progress: it includes the tool as an exact-file R1 source root and adds
-behavioral witnesses for the review findings. This report will be updated with
-the final reviewed head and gate binding before integration.
+The Volker review of `405832775493fde354d3deaf68580f0ad8631e8a` returned
+FIX-FIRST. It found that a quoted `>` in an `awk` or `grep` read pattern could
+be mistaken for a Bash redirect, producing a false mutation boundary. The
+follow-up recognizes redirects only after quote-aware shell tokenization and
+has behavioral witnesses for quoted operators, actual redirects, empty and
+quoted targets, malformed quoting, and the resulting orientation boundary.
+
+The three archived runs above were remeasured after this correction. The
+resulting calls, tokens, and boundary targets are recorded in the table above;
+the y1 measurement now stops at its first Bash-mediated write to `/tmp/msg1.txt`.
+
+Registered gate on code head `26aba68f671b1335a2401700fc6d73d0d91a5eea`:
+
+| run id | result | R1 scope |
+|---|---|---|
+| `rgw-tester-unified-20261210T142635-v1001` | PASS — R0 and R1 | 3,190/3,190 changed executable lines; 880/880 branches |
+
+The gate resolved its merge base to `591d94871790196649da1a29bb8a28a947ded09a`
+on `v1001` and judged `src` plus the exact-file source root
+`tools/jsonl-metrics.py`. The lane reported 10 considered files, no missing or
+unclassified lines, and 100% line and branch coverage. This evidence supersedes
+the first-implementation gate history above for the current tool.
 ## What only a real host / VM can prove
 
 - That the gate image's Python reads a 90k-line stream in acceptable time on a
