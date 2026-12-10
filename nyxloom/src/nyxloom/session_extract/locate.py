@@ -122,6 +122,7 @@ class FamilyIssue:
     path: Path
     detail: str
     disposition: Literal["partial", "indeterminate"]
+    client: str | None = None
 
 
 @dataclass(frozen=True)
@@ -162,7 +163,12 @@ class SessionFamily:
 
 @dataclass(frozen=True)
 class ProjectScope:
-    """All discovered session families whose source metadata names a project."""
+    """Families with at least one member whose source metadata names a project.
+
+    The selected unit is the whole family. A parent or sibling can therefore
+    have a different recorded cwd from the member that matched the project;
+    consumers retain each member's own provenance when reporting its records.
+    """
 
     project_dir: Path
     families: tuple[SessionFamily, ...]
@@ -175,6 +181,16 @@ class ProjectScope:
         if "indeterminate" in dispositions:
             return "indeterminate"
         return "partial" if dispositions else "complete"
+
+
+def _family_issue_client(issue: FamilyIssue) -> str:
+    """Return the affected client for project-scope diagnostics."""
+    if issue.client:
+        return issue.client
+    for client in ("claude", "codex", "opencode", "pi", "reasonix", "controller"):
+        if client in issue.code:
+            return client
+    return "unknown"
 
 
 _UUID_RE = re.compile(
@@ -927,7 +943,7 @@ def _project_families_from_nodes(
                 issues_by_root.setdefault(session_id, []).append(FamilyIssue(
                     "parent_cycle", requested_path,
                     f"{client} parent links contain a cycle at {current!r}",
-                    "indeterminate",
+                    "indeterminate", client,
                 ))
                 break
             chain.add(current)
@@ -940,7 +956,7 @@ def _project_families_from_nodes(
                 issues_by_root.setdefault(current, []).append(FamilyIssue(
                     "missing_parent", Path(getattr(by_id[current], "path", requested_path)),
                     f"parent session {parent_id!r} is not present in the discovered store",
-                    "partial",
+                    "partial", client,
                 ))
                 break
             current = parent_id
@@ -990,7 +1006,7 @@ def _select_project_families(
                 "missing_member_cwd", member.path,
                 f"{member.client} session {member.session_id!r} has no source-declared cwd; "
                 "project membership for this family member is unresolved",
-                "partial",
+                "partial", member.client,
             ) for member in missing)
             family = SessionFamily(
                 family.client, family.root_session_id, family.requested_path,
@@ -1038,6 +1054,9 @@ def _project_claude_families(
                 if candidate_mode is None or not stat.S_ISREG(candidate_mode):
                     continue
                 metadata = claude_code.session_metadata(candidate)
+                has_conversation = (
+                    metadata is None and claude_code.has_conversation_records(candidate)
+                )
             except (OSError, LocateError) as exc:
                 issues.append(FamilyIssue(
                     "unreadable_claude_transcript", candidate,
@@ -1046,12 +1065,12 @@ def _project_claude_families(
                 ))
                 continue
             if metadata is None:
-                if project_store.name == escaped_target and claude_code.sniff(candidate):
+                if project_store.name == escaped_target and has_conversation:
                     issues.append(FamilyIssue(
                         "missing_project_metadata", candidate,
                         "Claude transcript has no source-declared cwd; escaped directory "
                         "name alone is not enough to assign it to this project",
-                        "partial",
+                        "partial", "claude",
                     ))
                 continue
             try:
@@ -1119,7 +1138,7 @@ def _project_codex_families(
         if not isinstance(session_id, str) or not session_id:
             issues.append(FamilyIssue(
                 "missing_session_id", path,
-                "Codex session_meta has no stable session id", "partial",
+                "Codex session_meta has no stable session id", "partial", "codex",
             ))
             continue
         try:
@@ -1167,7 +1186,17 @@ def _project_opencode_families(
     seen_stores: set[tuple[int, int]] = set()
     for store in stores:
         try:
+            store_stat = store.stat()
+            if not stat.S_ISREG(store_stat.st_mode):
+                continue
             if not opencode.sniff(store):
+                probe_error = _sqlite_read_probe_error(store)
+                if probe_error is not None:
+                    issues.append(FamilyIssue(
+                        "unreadable_opencode_store", store,
+                        f"could not inspect database schema: {probe_error}",
+                        "indeterminate", "opencode",
+                    ))
                 continue
             resolved = store.resolve(strict=True)
             metadata = resolved.stat()
@@ -1177,7 +1206,7 @@ def _project_opencode_families(
             issues.append(FamilyIssue(
                 "unreadable_opencode_store", store,
                 f"could not inspect database: {type(exc).__name__}: {exc}",
-                "indeterminate",
+                "indeterminate", "opencode",
             ))
             continue
         identity = (metadata.st_dev, metadata.st_ino)
@@ -1190,7 +1219,7 @@ def _project_opencode_families(
             issues.append(FamilyIssue(
                 "unreadable_opencode_store", resolved,
                 f"could not list session metadata: {type(exc).__name__}: {exc}",
-                "indeterminate",
+                "indeterminate", "opencode",
             ))
             continue
         discovered = _project_families_from_nodes("opencode", nodes, resolved)
@@ -1568,7 +1597,7 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
 
 def _adapter_session_family(target: SessionRef, client: str) -> SessionFamily:
     from .sessions import list_agents
-    from .adapters import get_adapter
+    from .adapters import get_adapter, pi
 
     path = target.path.resolve(strict=False)
     target_id = target.session_id
@@ -1577,8 +1606,21 @@ def _adapter_session_family(target: SessionRef, client: str) -> SessionFamily:
             "an OpenCode database path names a store, not one session; pass a bare "
             "OpenCode session id or its --opencode-session value"
         )
+    if client == "pi":
+        try:
+            header = pi.session_header(path, strict=True)
+        except OSError as exc:
+            raise LocateError(
+                f"could not read Pi session identity from {path}: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+        if header is None or not isinstance(header.get("id"), str) or not header["id"]:
+            raise LocateError(f"Pi session {path} has no valid native session id")
+        target_id = header["id"]
+    elif client == "reasonix" and target_id is None:
+        target_id = path.stem
     if not hasattr(get_adapter(client), "list_agents"):
-        member = FamilyMember(client, target_id or str(path), path, "session")
+        member = FamilyMember(client, target_id or path.stem, path, "session")
         return SessionFamily(client, member.session_id, path, member, (member,))
     try:
         nodes = list_agents(target.path, fmt=client)
@@ -1586,7 +1628,7 @@ def _adapter_session_family(target: SessionRef, client: str) -> SessionFamily:
         raise LocateError(f"could not resolve {client} session family for {path}: {exc}") from exc
     if not nodes:
         node_path = path
-        member = FamilyMember(client, target_id or str(path), node_path, "session")
+        member = FamilyMember(client, target_id or path.stem, node_path, "session")
         return SessionFamily(client, member.session_id, path, member, (member,))
 
     selected = next((node for node in nodes if (

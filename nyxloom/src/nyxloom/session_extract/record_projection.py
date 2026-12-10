@@ -268,7 +268,8 @@ def _project_claude(
                 text = agentcomms.notification_free_text(text)
             if not text.strip():
                 continue
-            if _lifecycle_command(text):
+            if (_lifecycle_command(text)
+                    or claude_code._command_name(text) in {"compact", "clear"}):
                 out.append(_record(
                     client="claude", session_id=session_id, source_path=source_path,
                     source_kind="claude-transcript", timestamp=timestamp,
@@ -379,6 +380,21 @@ def _project_codex(
                     kind="conversation", text=text, synthetic=False,
                     metadata_fields=_clean_fields(fields),
                 ),)
+        if payload.get("type") == "item_completed":
+            item = payload.get("item") if isinstance(payload.get("item"), dict) else {}
+            if item.get("type") == "Reasoning":
+                raw = item.get("raw_content")
+                text = "\n".join(
+                    value for value in raw if isinstance(value, str)
+                ) if isinstance(raw, list) else ""
+                if text:
+                    return (_record(
+                        client="codex", session_id=session_id, source_path=source_path,
+                        source_kind="codex-rollout", timestamp=timestamp,
+                        role="assistant", record_type="assistant_thinking",
+                        kind="conversation", text=text,
+                        metadata_fields=_clean_fields(fields),
+                    ),)
         return ()
     if rtype == "response_item":
         item_type = payload.get("type")
@@ -502,6 +518,11 @@ def _project_pi(
     blocks = pi.blocks(message)
     if role in {"branchSummary", "compactionSummary", "custom"}:
         body = pi.block_text(blocks, "text", "text")
+        if not body and role in {"branchSummary", "compactionSummary"}:
+            summary = message.get("summary")
+            body = summary if isinstance(summary, str) else ""
+        if not body and role == "custom":
+            body = pi.custom_message_text(message.get("content"))
         if body:
             out.append(_record(
                 client="pi", session_id=session_id, source_path=source_path,
@@ -591,30 +612,37 @@ def _project_opencode(
     if role not in {"user", "assistant"}:
         return ()
     fields = dict(inherited)
-    out = []
     parts = record.get("parts")
+    text_parts = []
     for part in parts if isinstance(parts, list) else []:
         if not isinstance(part, dict) or part.get("type") != "text":
             continue
         text = part.get("text")
         if not isinstance(text, str) or not text:
             continue
-        if role == "user" and _lifecycle_command(text):
-            out.append(_record(
-                client="opencode", session_id=session_id, source_path=source_path,
-                source_kind="opencode-session", timestamp=timestamp, role="operator",
-                record_type="lifecycle_marker", kind="lifecycle", text=text,
-                synthetic=True, metadata_fields=_clean_fields(fields),
-            ))
-        else:
-            out.append(_record(
-                client="opencode", session_id=session_id, source_path=source_path,
-                source_kind="opencode-session", timestamp=timestamp,
-                role="operator" if role == "user" else "assistant",
-                record_type="operator_text" if role == "user" else "assistant_prose",
-                kind="conversation", text=text,
-                metadata_fields=_clean_fields(fields),
-            ))
+        text_parts.append(text)
+    if not text_parts:
+        return ()
+    lifecycle = [text for text in text_parts if role == "user" and _lifecycle_command(text)]
+    prose = [text for text in text_parts if text not in lifecycle]
+    out = []
+    if lifecycle:
+        out.append(_record(
+            client="opencode", session_id=session_id, source_path=source_path,
+            source_kind="opencode-session", timestamp=timestamp, role="operator",
+            record_type="lifecycle_marker", kind="lifecycle",
+            text="\n".join(lifecycle), synthetic=True,
+            metadata_fields=_clean_fields(fields),
+        ))
+    if prose:
+        out.append(_record(
+            client="opencode", session_id=session_id, source_path=source_path,
+            source_kind="opencode-session", timestamp=timestamp,
+            role="operator" if role == "user" else "assistant",
+            record_type="operator_text" if role == "user" else "assistant_prose",
+            kind="conversation", text="\n".join(prose),
+            metadata_fields=_clean_fields(fields),
+        ))
     return tuple(out)
 
 

@@ -128,6 +128,7 @@ text the run acts on), and a session ending on ``toolUse`` is TOOL-USE.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -539,7 +540,7 @@ def bash_execution_event(
 
 
 def context_edit_event(
-    projection: ProjectedRecord, seq: int, marker: str, ts: str,
+    projection: ProjectedRecord | dict[str, Any], seq: int, marker: str, ts: str,
 ) -> NormalizedEvent:
     """A ``context_edit`` as a LIFECYCLE_MARKER naming what it did.
 
@@ -549,7 +550,26 @@ def context_edit_event(
     original content -- the marker and the skip report say so instead of
     letting a reader believe the primer and the model saw the same thing.
     """
-    text = projection.text
+    if isinstance(projection, dict):
+        projected = next(iter(project_record(projection)), None)
+    else:
+        projected = projection
+    if projected is None:
+        target = projection.get("targetId") or projection.get("target_id") or "unknown"
+        action = "unspecified"
+    else:
+        match = re.fullmatch(
+            r"context_edit target=(.*?) action=(remove|replace|unspecified)",
+            projected.text,
+        )
+        target = match.group(1) if match else "unknown"
+        action = match.group(2) if match else "unspecified"
+    description = {
+        "remove": "removed from model context",
+        "replace": "content replaced",
+        "unspecified": "context updated",
+    }[action]
+    text = f"[context edit] target={target} {description}"
     event = NormalizedEvent(seq, marker, ts, EventKind.LIFECYCLE_MARKER, text)
     event.meta["boundary_type"] = "context_edit"
     return event
@@ -690,7 +710,7 @@ def message_events(
             event.meta["boundary_type"] = "compact_command"
             return [event]
         return [NormalizedEvent(
-            seq, marker, projected.timestamp or ts, EventKind.OPERATOR_TEXT,
+            seq, marker, ts, EventKind.OPERATOR_TEXT,
             projected.text,
         )]
     if role == "toolResult":
@@ -762,7 +782,7 @@ def message_events(
                 projected = projected_prose.pop(match_index)
                 events.append(
                     NormalizedEvent(
-                        seq, marker, projected.timestamp or ts,
+                        seq, marker, ts,
                         EventKind.ASSISTANT_TEXT, projected.text,
                     )
                 )
@@ -778,7 +798,7 @@ def message_events(
                 projected = projected_thinking.pop(match_index)
                 events.append(
                     NormalizedEvent(
-                        seq, marker, projected.timestamp or ts,
+                        seq, marker, ts,
                         EventKind.THINKING, projected.text,
                     )
                 )
@@ -873,7 +893,7 @@ def _record_events(
         return [summary_marker(
             BRANCH_LABEL, BRANCH_SUMMARY_LABEL,
             rec.get("summary") if rec.get("summary") else projection.text,
-            "branch_summary", seq, marker, projection.timestamp or record_timestamp(rec, {}), config,
+            "branch_summary", seq, marker, record_timestamp(rec, {}), config,
         )]
     if rtype == "custom_message":
         projection = next((
@@ -900,7 +920,7 @@ def _record_events(
         if rec.get("replacement") is None and "replacement" in rec:
             report.context_edits_masked += 1
         return [context_edit_event(
-            projection, seq, marker, projection.timestamp or record_timestamp(rec, {}),
+            projection, seq, marker, record_timestamp(rec, {}),
         )]
     bucket = report.records if rtype in DELIBERATE_SKIP_RECORDS else report.unknown_records
     report.bump(bucket, rtype or "missing type")

@@ -117,7 +117,7 @@ Scopes are repeatable and closed:
 | Scope | Sources and required selector |
 |---|---|
 | `current` | Exact session IDs exported by the owning harness. |
-| `project` | Sessions whose source metadata records the requested project cwd; `--project-dir DIR` supplies it, or the Git root is derived when omitted. |
+| `project` | Families with at least one member whose source metadata records the requested project cwd; `--project-dir DIR` supplies it, or the Git root is derived when omitted and required if it cannot be identified. |
 | `family` | The resolved parent and child transcripts, sidecar metadata, and associated run logs for `--session-ref SESSION`. |
 | `default-stores` | The selected clients' configured or default local stores; `--client` and `--source-root` narrow them. |
 | `codex-run-logs` | Run logs associated with `--project-dir DIR` or `--session-ref SESSION`. |
@@ -127,8 +127,9 @@ When `--scope` is omitted, Nyxloom selects the current Git project when its
 source metadata can be resolved and adds the current session only when its
 harness exports an exact ID. It refuses to guess or to silently scan every
 home store when neither identity is available. Project membership comes from
-source-declared cwd values, not escaped directory names alone. Aliased paths
-are deduplicated by physical file identity. Incomplete family sidecars are
+source-declared cwd values, not escaped directory names alone; a matching
+member selects its whole family, and each record retains its member's own
+project provenance. Aliased paths are deduplicated by physical file identity. Incomplete family sidecars are
 reported as partial; unreadable or ambiguous family state is indeterminate.
 
 The pattern is a regular expression, case-insensitive by default. `--literal`
@@ -425,8 +426,8 @@ The executable name is included in every valid command path. Each row is a comma
 | `nyxloom-harness search` | `--client` | string; choices: codex, claude, opencode, pi; 1 value per occurrence; repeatable; repeat accepted; values accumulate | omitted: search all four supported clients | Limit search to a harness client; repeat to select several. | After the complete leaf path; may appear before or after query words. Effect: reads selected clients' local stores and prints matching cards. |
 | `nyxloom-harness search` | `--source-root` | string path; 1 value per occurrence; repeatable; repeat accepted; values accumulate | omitted: each adapter uses configured/default roots | Search this harness data directory or OpenCode database; repeat to add roots. | After the complete leaf path; may appear before or after query words. Effect: narrows discovery; Claude Code, Codex, and Pi scan directories, while OpenCode accepts a database file or a directory containing `opencode.db`. |
 | `nyxloom-harness search` | `--view` | string; choices: sessions, hits; 1 value | `sessions` | Choose ranked session cards or normalized record hits. | `hits` uses the indexed projection and rejects fast/no-index and session-card-only controls. |
-| `nyxloom-harness search` | `--scope` | string; choices: current, project, family, default-stores, codex-run-logs, extra; append; repeat values accumulate | omitted: infer exact current project/session only; otherwise require an explicit scope | Select one or more bounded source families. | Family requires `--session-ref`; extra requires `--extra`; project defaults to the current Git root; Codex run logs require a project or session selector. |
-| `nyxloom-harness search` | `--project-dir` | path; 1 value | omitted: derive Git root for project scope | Project directory for project and Codex run-log scopes. | Membership uses source-declared cwd values. |
+| `nyxloom-harness search` | `--scope` | string; choices: current, project, family, default-stores, codex-run-logs, extra; append; repeat values accumulate | omitted: infer exact current project/session only; otherwise require an explicit scope | Select one or more bounded source families. | Family requires `--session-ref`; extra requires `--extra`; project derives the current Git root and requires `--project-dir` if that root cannot be identified; Codex run logs require a project or session selector. |
+| `nyxloom-harness search` | `--project-dir` | path; 1 value | omitted: derive Git root for project scope when available | Project directory for project and Codex run-log scopes. | Membership uses source-declared cwd values; a matching member selects its whole family, while each hit retains its own member provenance. |
 | `nyxloom-harness search` | `--session-ref` | path or session ID; 1 value | omitted: no family selector | Select the session family and its associated run logs. | IDs are resolved within an explicit client when provided; ambiguity refuses. |
 | `nyxloom-harness search` | `--extra` | path; append; repeat values accumulate | omitted: no additional paths | Add a file or directory to hit search. | Only accepted with hit view; directory traversal is bounded by the selected path and deduplicated by physical file identity. |
 | `nyxloom-harness search` | `--literal`, `--case-sensitive` | boolean flags; 0 values | false; regex is case-insensitive by default | Use a literal pattern or opt into case-sensitive matching. | Apply only to hit view; invalid regex is rejected before source discovery. |

@@ -653,7 +653,8 @@ nyxloom-harness search 'agent timeout' --view hits \
 
 Repeat `--scope` to combine bounded sources: `current` resolves only exact IDs
 exported by the active harness; `project` discovers sessions from the selected
-project's source-declared cwd; `family` includes the parent, children, metadata
+project's source-declared cwd and includes the whole family when any member
+matches; `family` includes the parent, children, metadata
 sidecars, and associated run logs; `default-stores` searches configured local
 stores; `codex-run-logs` selects run logs for a project or session; and `extra`
 adds each `--extra PATH` file or directory. If no scope is supplied, the tool
@@ -662,7 +663,9 @@ session only when its harness exports an exact ID. It does not silently expand
 to all home stores. Physical aliases are deduplicated.
 
 `--project-dir` is optional when `--scope project` can derive the current Git
-root. Use `--session-ref` for a parent family or its run logs. OpenCode session
+root; otherwise it is required. A selected family may include members whose
+own cwd differs from the project, and each hit reports that member's own
+project provenance. Use `--session-ref` for a parent family or its run logs. OpenCode session
 IDs are matched as exact database keys, so another session in the same SQLite
 store cannot leak into a project or family result. `--source-root` is accepted
 only with `--scope default-stores`.
