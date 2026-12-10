@@ -16,6 +16,7 @@ import pytest
 from nyxloom.cli import _render_search_card
 from nyxloom.cli_registry import harness_cli
 from nyxloom.harness_index import HarnessSearchIndex
+from nyxloom.session_extract.adapters import pi as pi_adapter
 from nyxloom.session_extract.locate import LocateError
 
 from nyxloom import harness_search as search
@@ -3027,6 +3028,84 @@ def test_pi_tool_result_paired_with_harness_search_does_not_inflate_hits(
     assert hit.operator_turns == 1
     [session] = HarnessSearchIndex(index_path).get_sessions(clients=("pi",))
     assert session.record_count == 1
+
+
+def test_pi_declared_metadata_records_are_not_searchable_or_counted(
+    tmp_path, monkeypatch, capsys,
+):
+    root = tmp_path / "pi-sessions"
+    source = root / "--project--" / "session.jsonl"
+    metadata_records = [
+        {"type": record_type, "metadata_probe": "piMetadataOnlyNeedle"}
+        for record_type in sorted(pi_adapter.DELIBERATE_SKIP_RECORDS - {"session"})
+    ]
+    _write_jsonl(
+        source,
+        {"type": "session", "version": 3, "id": "pi-metadata", "cwd": "/project"},
+        *metadata_records,
+        {"type": "message", "id": "entry001", "parentId": None,
+         "timestamp": "2026-12-01T10:00:00.000Z",
+         "message": {"role": "user", "content": "ordinary operator request"}},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    index_path = tmp_path / "cache" / "nyxloom" / "harness-index.db"
+
+    assert search.search_sessions(
+        "pimetadataonlyneedle", client="pi", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    ) == []
+
+    [session] = HarnessSearchIndex(index_path).get_sessions(clients=("pi",))
+    assert session.record_count == 1
+    assert harness_cli().run(argv=["show", "pi-metadata"]) == 0
+    assert "1 records;" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["compact", "clear"])
+def test_claude_tag_only_slash_command_echo_is_synthetic(
+    tmp_path, monkeypatch, capsys, command,
+):
+    root = tmp_path / "claude-projects"
+    source = root / "project" / "claude-command.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "user", "uuid": "echo", "sessionId": "claude-command",
+         "parentUuid": None, "timestamp": "2026-12-01T10:00:00Z",
+         "message": {"content": (
+             f"<command-name>/{command}</command-name>\n"
+             f"<command-message>{command}</command-message>"
+         )}},
+        {"type": "system", "subtype": "compact_boundary", "uuid": "boundary",
+         "content": "Conversation compacted", "timestamp": "2026-12-01T10:01:00Z"},
+        {"type": "user", "uuid": "real", "sessionId": "claude-command",
+         "parentUuid": "echo", "timestamp": "2026-12-01T10:02:00Z",
+         "message": {"content": "real operator request"}},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    index_path = tmp_path / "cache" / "nyxloom" / "harness-index.db"
+
+    assert search.search_sessions(
+        command, client="claude", source_roots=(root,), role="user",
+        index_path=index_path,
+    ) == []
+    [hit] = search.search_sessions(
+        command, client="claude", source_roots=(root,), role="user",
+        include_synthetic=True, index_path=index_path,
+    )
+
+    assert hit.snippet_synthetic is True
+    assert hit.matching_records == 1
+    assert hit.operator_turns == 1
+    assert hit.matching_operator_turns == 0
+    assert hit.first_prompt == "real operator request"
+    assert harness_cli().run(argv=["show", "claude-command"]) == 0
+    output = capsys.readouterr().out
+    assert "real operator request" in output
+    assert "<command-name>" not in output
 
 
 def test_claude_is_compact_summary_marker_is_synthetic_without_text_heuristic(
