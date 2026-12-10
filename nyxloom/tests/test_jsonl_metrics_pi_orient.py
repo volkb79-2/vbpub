@@ -531,7 +531,7 @@ def test_file_paths_outside_known_roots_are_reported_unclassified(metrics, monke
     out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
     assert "Pi record measurement: complete" in out
     assert "Path report: 1 unclassified file path(s) reported" in out
-    assert "unclassified file paths" in out
+    assert "unclassified file paths from 1 calls:" in out
     assert "/tmp/external-project/src/module.py" in out
 
 
