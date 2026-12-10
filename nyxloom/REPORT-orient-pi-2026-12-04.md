@@ -244,7 +244,8 @@ detection. The remeasured y1 stream now stops at its first recognized write to
 `tests/test_versions.py` at call #9. These measurements also reduce duplicate
 punctuation-tainted path entries in all three runs.
 
-Registered gate on code head `26aba68f671b1335a2401700fc6d73d0d91a5eea`:
+Previous registered gate on code head `26aba68f671b1335a2401700fc6d73d0d91a5eea`
+(before the second Volker review) passed:
 
 | run id | result | R1 scope |
 |---|---|---|
@@ -252,9 +253,24 @@ Registered gate on code head `26aba68f671b1335a2401700fc6d73d0d91a5eea`:
 
 The gate resolved its merge base to `591d94871790196649da1a29bb8a28a947ded09a`
 on `v1001` and judged `src` plus the exact-file source root
-`tools/jsonl-metrics.py`. The lane reported 10 considered files, no missing or
-unclassified lines, and 100% line and branch coverage. This evidence supersedes
-the first-implementation gate history above for the current tool.
+`tools/jsonl-metrics.py`. That result is superseded by the re-review below.
+
+Final tester-unified gate for the quote-aware redirect scanner, command lexer,
+and wrapper handling:
+
+| sha | run id | result | coverage |
+|---|---|---|---|
+| `5e862509a5532ad3bb304b3d026f77a1ee63a633` | `rgw-tester-unified-20261210T150928-v1001` | R0 PASS; R1 FAIL `UNCOVERED_LINES` | 3,269/3,282 lines; 923/938 branches |
+| `10015e1bb13a575285d5f85a4f3c587fb6b9190e` | `rgw-tester-unified-20261210T151437-v1001` | R0 PASS; R1 FAIL `UNCOVERED_BRANCHES` | 3,282/3,282 lines; 937/938 branches |
+| `c3fecb7fb0f2ec0129385394c4b67695c3058f6f` | `rgw-tester-unified-20261210T151814-v1001` | R0 PASS; R1 PASS | 3,282/3,282 lines; 938/938 branches |
+
+Each run was bound to its listed commit on `v1001` and resolved the same
+`591d94871790196649da1a29bb8a28a947ded09a` merge base. The last run judged 10
+files, including the exact-file source root `tools/jsonl-metrics.py`; no lines
+or branches were missing, excluded, or unclassified. The code and changelog in
+the passing tree are unchanged from `5e862509a553`; the two follow-up commits
+only add behavioral coverage for the parser's uncommon shell forms. The final
+report update is documentation-only.
 ## What only a real host / VM can prove
 
 - That the gate image's Python reads a 90k-line stream in acceptable time on a
