@@ -53,13 +53,16 @@ python3 -c 'import os,socket; s=socket.socket(socket.AF_UNIX); s.connect(os.envi
 The request line sent by that example is:
 
 ```json
-{"verb":"resource-limits","args":{"unit":"dev.slice"}}
+{"verb":"resource-limits","corr":1,"args":{"unit":"dev.slice"}}
 ```
 
 A representative successful reply has these exact WIRE field names (ellipses stand for values):
 
 ```json
-{"ok":true,"result":{"unit":"dev.slice","control_group":"/dev.slice","slices":[{"unit":"dev.slice","control_group":"/dev.slice","memory":{"current":{"value":123456,"state":"value"},"max":{"value":"max","state":"value"},"high":{"value":262144,"state":"value"}},"cpu":{"max":{"quota":{"value":"max","state":"value"},"period":{"value":100000,"state":"value"}}},"psi":{"cpu":{"some":{"avg10":{"value":0.01,"state":"value"},"avg60":{"value":0.02,"state":"value"},"avg300":{"value":0.03,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}},"memory":{"some":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}}}}]}}
+{"ok":true,"corr":1,"result":{"unit":"dev.slice","control_group":"/dev.slice","slices":[{"unit":"dev.slice","control_group":"/dev.slice","memory":{"current":{"value":123456,"state":"value"},"max":{"value":"max","state":"value"},"high":{"value":262144,"state":"value"}},"cpu":{"max":{"quota":{"value":"max","state":"value"},"period":{"value":100000,"state":"value"}}},"psi":{"cpu":{"some":{"avg10":{"value":0.01,"state":"value"},"avg60":{"value":0.02,"state":"value"},"avg300":{"value":0.03,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}},"memory":{"some":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}}}}]}}
+||||||| de7919732
+{"ok":true,"corr":1,"result":{"unit":"dev.slice","load_state":"loaded","control_group":"/dev.slice","slices":[{"unit":"dev.slice","control_group":"/dev.slice","memory":{"current":{"value":123456,"state":"value"},"max":{"value":"max","state":"value"},"high":{"value":262144,"state":"value"}},"cpu":{"max":{"quota":{"value":"max","state":"value"},"period":{"value":100000,"state":"value"}}},"psi":{"cpu":{"some":{"avg10":{"value":0.01,"state":"value"},"avg60":{"value":0.02,"state":"value"},"avg300":{"value":0.03,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}},"memory":{"some":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}}}}]}}
+
 ```
 
 Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, and
