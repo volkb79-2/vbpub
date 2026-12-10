@@ -117,10 +117,13 @@ def test_quoted_greater_than_in_read_commands_does_not_create_write_boundary(
         "awk 'NR > 5' nyxloom/src/file.py",
         "grep -rn '-> str' nyxloom/src",
         "grep -n 'a => b' nyxloom/src",
+        "grep -rn 'cat > docs/x.md' docs",
+        "grep -rn 'see > nyxloom/tools/jsonl-metrics.py' .",
         "echo '>' nyxloom/src/file.py",
         "printf 'a->b'",
         "printf x > ''",
         "echo x > '/dev/null'",
+        'echo "unterminated > nyxloom/src/file.py',
         "awk 'NR > 5 nyxloom/src/file.py",
     ):
         assert metrics._bash_mutation_targets(command) == [], command
@@ -674,6 +677,30 @@ def test_bash_mutation_heuristic_covers_common_writers_and_filters(metrics):
     assert "/dev/null" not in targets
     # A wildcard write target is kept conservatively as a possible mutation.
     assert "src/*.py" in targets
+
+
+def test_bash_lexer_finds_writes_in_loops_wrappers_and_chains(metrics):
+    loop = "for n in 1 2; do perl -i -pe 's/x/y/' src/a.py; done"
+    chained = "sed -n '1,5p' a.py; sed -i 's/x/y/' b.py"
+    wrapped = "sudo env MODE=x nohup time perl -i -pe 's/x/y/' src/c.py"
+    nested_shell = "bash -c 'sed -i s/x/y/ src/d.py'"
+    find_exec = r"find src -name '*.py' -exec perl -i -pe 's/x/y/' {} \;"
+
+    assert "src/a.py" in metrics._bash_mutation_targets(loop)
+    assert metrics._bash_mutation_targets(chained) == ["b.py"]
+    assert "src/c.py" in metrics._bash_mutation_targets(wrapped)
+    assert "src/d.py" in metrics._bash_mutation_targets(nested_shell)
+    assert any(Path(tokens[0]).name == "perl"
+               for tokens in metrics._bash_commands(find_exec))
+
+    classified, outside = metrics._pi_bash_paths(
+        "cd /checkout; cat src/a.py; grep needle src/b.py", ("/checkout/",)
+    )
+    assert classified == [
+        ("src/a.py", "cat", "full"), ("src/b.py", "grep", "full")
+    ]
+    assert outside == []
+    assert metrics.is_gate_command("sed -n '1,5p' a.py; pytest -q") is True
 
 
 def test_claude_orientation_counts_paths_before_bash_and_native_writes(metrics, tmp_path):

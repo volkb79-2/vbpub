@@ -29,7 +29,13 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   writes and counts every pre-boundary result in the run total, including calls
   without a classified repository path. Shared `awk`/`wc`/glob path accounting
   also changes `readset`, overlap, and pack inputs; historical comparisons can
-  therefore shift.
+  therefore shift. Its boundary index is an assistant-message number. When one
+  Bash call reads several files, its result length is charged to the first file
+  only and later file rows carry zero tokens.
+- Bash boundary detection now splits punctuation-aware command chains and
+  unwraps loop bodies, common wrappers, nested `bash -c`, and `find -exec`.
+  This can change the first recognized write, path counts, gate detection, and
+  edit-cluster boundaries. It remains a command-line heuristic.
 - `nyxloom-harness extract --format pi` reads both pi session shapes with one
   adapter (`session_extract/adapters/pi.py`): the durable stored session under
   `~/.pi/agent/sessions/<encoded-cwd>/<time>_<uuid>.jsonl` (including a `resume`

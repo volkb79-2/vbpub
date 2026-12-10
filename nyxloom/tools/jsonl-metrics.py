@@ -707,7 +707,7 @@ def _unclassified_absolute_paths(command: str,
                                  extra_prefixes: tuple[str, ...] = ()) -> list[str]:
     """Absolute file-looking Bash arguments outside every known repo prefix."""
     found: list[str] = []
-    for tokens in _bash_segments(command):
+    for tokens in _bash_commands(command):
         for raw in tokens[1:]:
             token = raw.rstrip(",;)")
             if (not token.startswith("/") or token.startswith("/dev/")
@@ -926,7 +926,6 @@ SEARCH_PROGS = {"grep", "rg", "ag", "find", "ls", "cat", "head", "tail", "sed", 
 # only 5 Write calls — so edit-cluster detection MUST cover them or it sees
 # almost no clusters on exactly the runs that matter most.
 HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
-REDIRECT_RE = re.compile(r"(?<![0-9<>&])>>?\s*(['\"]?)([^\s'\"|&;<>]+)\1")
 PY_WRITE_RE = re.compile(r"write_text\s*\(|open\s*\([^)]*['\"][wa]\+?['\"]")
 PY_PATH_RE = re.compile(r"Path\s*\(\s*['\"]([^'\"]+)['\"]\s*\)|open\s*\(\s*['\"]([^'\"]+)['\"]")
 
@@ -1238,7 +1237,7 @@ def _pi_bash_paths(command: str, extra_prefixes: tuple[str, ...] = (),
                 return _normalize_path(absolute), None
         return None, absolute
 
-    for tokens in _bash_segments(command):
+    for tokens in _bash_commands(command):
         prog = Path(tokens[0]).name
         rest = tokens[1:]
         if prog == "cd":
@@ -1282,41 +1281,11 @@ def _bash_mutation_targets(command: str) -> list[str]:
     heuristic; arbitrary programs can write in ways a command-line scan cannot
     see, so callers are told when Bash calls are in the measured interval.
     """
-    targets = list(extract_bash_writes(command))
     stripped = strip_heredoc_bodies(command)
-    # Tokenize shell punctuation before looking for redirects. A regex over the
-    # raw command mistakes operators inside quoted grep/awk patterns (for
-    # example ``awk 'NR > 5'``) for file writes and can fabricate a boundary.
-    try:
-        # Preserve quote marks here so a quoted standalone ``'>'`` remains a
-        # word token instead of becoming indistinguishable from an operator.
-        # Validate with the normal POSIX lexer first: non-POSIX shlex accepts
-        # an unmatched quote and would expose its contents as punctuation.
-        shlex.split(stripped, posix=True)
-        lexer = shlex.shlex(stripped, posix=False, punctuation_chars="();<>|&")
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        shell_tokens = list(lexer)
-    except ValueError:
-        shell_tokens = []
-    redirect_ops = {">", ">>", ">|", "&>", "&>>"}
-    shell_operators = {
-        ";", "&&", "||", "|", "&", ")", "(", "<", "<<", ">", ">>",
-        ">|", "&>", "&>>", ">&", ">>&",
-    }
-    for index, operator in enumerate(shell_tokens[:-1]):
-        if operator not in redirect_ops:
-            continue
-        target = shell_tokens[index + 1]
-        if target in shell_operators or target.startswith(("/dev/", "&")):
-            continue
-        # The punctuation lexer yields one shell word here. An empty quoted
-        # word is legal shell syntax but is not a useful file target.
-        target = next(iter(shlex.split(target, posix=True)), "")
-        if not target or target.startswith("/dev/"):
-            continue
-        targets.append(_normalize_path(target))
-    for tokens in _bash_segments(stripped):
+    redirect_targets = _bash_redirect_targets(stripped)
+    targets = list(extract_bash_writes(command))
+    targets.extend(_normalize_path(target) for target in redirect_targets)
+    for tokens in _bash_commands(stripped):
         prog = Path(tokens[0]).name
         rest = tokens[1:]
         non_flags = [t for t in rest if not t.startswith("-")]
@@ -1344,6 +1313,43 @@ def _bash_mutation_targets(command: str) -> list[str]:
                 if token and not token.startswith("/dev/") and not PI_PATH_GLOB_RE.search(token):
                     targets.append(_normalize_path(token))
     return list(dict.fromkeys(targets))
+
+
+def _bash_redirect_targets(command: str) -> list[str]:
+    """Return redirect targets from valid shell syntax, with quotes respected.
+
+    This is the single redirect scanner for both ``extract_bash_writes`` and
+    ``_bash_mutation_targets``. A POSIX validation pass rejects malformed
+    quoting before the quote-preserving lexer separates punctuation, so a
+    ``>`` inside a quoted grep/awk pattern cannot become a write boundary.
+    """
+    stripped = strip_heredoc_bodies(command)
+    try:
+        shlex.split(stripped, comments=True, posix=True)
+        lexer = shlex.shlex(stripped, posix=False, punctuation_chars="();<>|&")
+        lexer.whitespace_split = True
+        lexer.commenters = "#"
+        shell_tokens = list(lexer)
+    except ValueError:
+        return []
+
+    redirect_ops = {">", ">>", ">|", "&>", "&>>"}
+    shell_operators = {
+        ";", "&&", "||", "|", "&", ")", "(", "<", "<<", ">", ">>",
+        ">|", "&>", "&>>", ">&", ">>&",
+    }
+    targets: list[str] = []
+    for index, operator in enumerate(shell_tokens[:-1]):
+        if operator not in redirect_ops:
+            continue
+        raw_target = shell_tokens[index + 1]
+        if raw_target in shell_operators or raw_target.startswith(("/dev/", "&")):
+            continue
+        # A quoted empty word is valid syntax but is not a file target.
+        target = next(iter(shlex.split(raw_target, posix=True)), "")
+        if target and not target.startswith(("/dev/", "&")):
+            targets.append(target)
+    return targets
 
 
 def _pi_relevant_lines(f, wanted: str):
@@ -1873,10 +1879,10 @@ def extract_bash_writes(command: str) -> list[str]:
     Read-only commands return []."""
     targets: list[str] = []
     stripped = strip_heredoc_bodies(command)
-    for _pre, tok in REDIRECT_RE.findall(stripped):
+    for tok in _bash_redirect_targets(stripped):
         if _is_write_path(tok):
             targets.append(_normalize_path(tok))
-    for tokens in _bash_segments(stripped):
+    for tokens in _bash_commands(stripped):
         prog = Path(tokens[0]).name
         rest = tokens[1:]
         non_flags = [t for t in rest if not t.startswith("-")]
@@ -1906,25 +1912,37 @@ def extract_bash_writes(command: str) -> list[str]:
 
 
 BASH_OPERATORS = {"&&", "||", ";", "|", "&"}
+BASH_OPERATOR_CHARS = frozenset(";&|")
+SHELL_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+WRAPPER_OPTIONS_WITH_VALUE = {
+    "sudo": {"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
+             "-C", "--close-from", "-D", "--chdir", "-R", "--chroot"},
+    "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
+    "time": {"-o", "--output"},
+    "xargs": {"-a", "--arg-file", "-d", "--delimiter", "-E", "--eof", "-e",
+              "-I", "--replace", "-L", "--max-lines", "-n", "--max-args",
+              "-P", "--max-procs", "-s", "--max-chars"},
+}
 
 
 def _bash_segments(command: str) -> list[list[str]]:
     """Split a Bash command into per-program token segments, QUOTE-AWARE.
 
-    Distinct from `extract_bash_paths`'s regex split (kept byte-identical for
-    E-006/E-007 reproducibility): splitting the raw string on `|` cuts through
-    quoted grep alternations like "^def \\|^@pytest\\|...", orphaning a
-    fragment whose first token then looks like a program name — which is how
-    a plain grep got counted as a gate run. shlex tokenizes first, so a quoted
-    pattern stays inside its own program's segment."""
+    Punctuation-aware splitting keeps quoted grep patterns intact while
+    separating `;`, `&&`, `||`, and `|` chains into their actual commands.
+    Invalid shell quoting produces no segments: an invalid command cannot
+    establish a recognized read, write, or gate boundary."""
     try:
-        tokens = shlex.split(command, comments=False, posix=True)
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+        lexer.whitespace_split = True
+        lexer.commenters = "#"
+        tokens = list(lexer)
     except ValueError:
-        return [t.split() for t in (x.strip() for x in SPLIT_RE.split(command)) if t.strip()]
+        return []
     segs: list[list[str]] = []
     cur: list[str] = []
     for tok in tokens:
-        if tok in BASH_OPERATORS:
+        if tok and all(char in BASH_OPERATOR_CHARS for char in tok):
             if cur:
                 segs.append(cur)
             cur = []
@@ -1935,6 +1953,90 @@ def _bash_segments(command: str) -> list[list[str]]:
     return segs
 
 
+def _unwrap_shell_prefix(tokens: list[str]) -> list[str]:
+    """Remove leading shell control words and common command wrappers."""
+    command = list(tokens)
+    while command:
+        word = command[0]
+        if word in {"fi", "done", "}"} or word == "for":
+            return []
+        if word in {"do", "then", "else", "elif", "if", "while", "until", "!", "{"}:
+            command.pop(0)
+            continue
+        if SHELL_ASSIGNMENT_RE.match(word):
+            command.pop(0)
+            continue
+        if word not in WRAPPER_OPTIONS_WITH_VALUE and word not in {"sudo", "env", "time", "xargs", "nohup"}:
+            break
+        command.pop(0)
+        if word in {"sudo", "env", "time", "xargs"}:
+            option_values = WRAPPER_OPTIONS_WITH_VALUE.get(word, set())
+            while command and command[0].startswith("-"):
+                option = command.pop(0)
+                if option == "--":
+                    break
+                if option in option_values and command:
+                    command.pop(0)
+        elif word == "nohup" and command and command[0] == "--":
+            command.pop(0)
+        while command and SHELL_ASSIGNMENT_RE.match(command[0]):
+            command.pop(0)
+    return command
+
+
+def _shell_c_script(tokens: list[str]) -> str | None:
+    """Return the script argument of a shell ``-c`` invocation, if present."""
+    if not tokens or Path(tokens[0]).name not in {"bash", "sh", "dash", "zsh", "ksh"}:
+        return None
+    for index, token in enumerate(tokens[1:], 1):
+        if token == "--":
+            continue
+        if token == "-c" or (token.startswith("-") and "c" in token[1:]):
+            return tokens[index + 1] if index + 1 < len(tokens) else ""
+    return None
+
+
+def _find_exec_commands(tokens: list[str]) -> list[list[str]]:
+    commands: list[list[str]] = []
+    for index, token in enumerate(tokens):
+        if token not in {"-exec", "-execdir"}:
+            continue
+        target = tokens[index + 1:]
+        for end, word in enumerate(target):
+            if word in {";", "+"}:
+                target = target[:end]
+                break
+        if not target:
+            continue
+        if target[-1] in {"{}", r"\{}"}:
+            target[-1] = "<find target>"
+        commands.append(target)
+    return commands
+
+
+def _bash_commands_from_tokens(tokens: list[str]) -> list[list[str]]:
+    command = _unwrap_shell_prefix(tokens)
+    if not command:
+        return []
+    script = _shell_c_script(command)
+    if script is not None:
+        return _bash_commands(script)
+    commands = [command]
+    if Path(command[0]).name == "find":
+        for nested in _find_exec_commands(command):
+            commands.extend(_bash_commands_from_tokens(nested))
+    return commands
+
+
+def _bash_commands(command: str) -> list[list[str]]:
+    """Return command segments after unwrapping common shell syntax."""
+    return [
+        effective
+        for segment in _bash_segments(command)
+        for effective in _bash_commands_from_tokens(segment)
+    ]
+
+
 def is_gate_command(command: str) -> bool:
     """True when the command RUNS a gate, not when it merely mentions one.
     Heredoc bodies are stripped first, and a segment whose program is a
@@ -1943,7 +2045,7 @@ def is_gate_command(command: str) -> bool:
     command = strip_heredoc_bodies(command)
     if not GATE_CMD_RE.search(command):
         return False
-    for tokens in _bash_segments(command):
+    for tokens in _bash_commands(command):
         prog = Path(tokens[0]).name
         if prog in SEARCH_PROGS:
             continue
