@@ -2004,7 +2004,7 @@ for _name, _before, _after in (
     ("pinned-logs", "--exclude-dir=logs ", ""),
     ("pinned-scan", '[[ ${#scan_dirs[@]} -eq 0 ]] || scan_roots+=("${scan_dirs[@]}")', ":"),
     ("pinned-home", 'scan_roots=("$CONTROLLER_HOME")', "scan_roots=()"),
-    ("profile-default", "(gate-run.sh defaults to off when unset", "(gate-run.sh defaults to on when unset"),
+    ("profile-default", 'run_gate_profile=${RUN_GATE_PROFILE:-$(controller_run_gate_profile_default)}', 'run_gate_profile=off'),
     ("gate-lock-unset", "another directory'; fi\n  if [[ -z $path ]]; then", "another directory'; fi\n  if false; then"),
     ("gate-lock-absolute", "elif [[ $path != /* ]]; then", "elif false; then"),
     ("gate-lock-parent", "if [[ -d $parent && -w $parent ]]; then record OK", "if true; then record OK"),
