@@ -225,12 +225,22 @@ def get_host(ctx: Ctx, name: str) -> Host:
 
 
 def identity(ctx: Ctx, host: Host) -> None:
-    """Provider-side API identity check (once per invocation); every remote command also repeats the on-host guard."""
+    """Provider-side API identity check (once per invocation) -- OPT-IN, see below.
+
+    Every remote command already repeats the on-host `guard`, which reads the provider-assigned
+    /etc/vbpub/server-id (804027 / 799611) and the hostname; an answered SSH proves DNS/address
+    and liveness. Calling the provider control-panel API as well is a provider-AVAILABILITY
+    dependency, and on 2026-12-10 netcup's API answered HTTP 503 for every server-details call,
+    refusing every remote gate while SSH and the hosts were healthy. Operator decision 2026-12-10:
+    normal operation relies on DNS and the saved host identity, not on the provider API.
+    Set CONTROLLER_HOST_API_CHECK_REQUIRED=1 to restore the provider call deliberately.
+    """
     if host.name in ctx.verified:
         return
-    r = ctx.runner.run(host.api_check, timeout=120)
-    if r.rc != 0:
-        raise GateError(f"{host.name}: Netcup identity check failed (rc {r.rc}): {(r.err or r.out).strip()[:300]}", 3)
+    if os.environ.get("CONTROLLER_HOST_API_CHECK_REQUIRED"):
+        r = ctx.runner.run(host.api_check, timeout=120)
+        if r.rc != 0:
+            raise GateError(f"{host.name}: Netcup identity check failed (rc {r.rc}): {(r.err or r.out).strip()[:300]}", 3)
     ctx.verified.add(host.name)
 
 
