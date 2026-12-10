@@ -1307,14 +1307,13 @@ def _bash_mutation_targets(command: str) -> list[str]:
         target = shell_tokens[index + 1]
         if target in shell_operators or target.startswith(("/dev/", "&")):
             continue
-        try:
-            parsed_target = shlex.split(target, posix=True)
-        except ValueError:
+        parsed_target = shlex.split(target, posix=True)
+        if len(parsed_target) != 1:
             continue
-        if len(parsed_target) == 1:
-            target = parsed_target[0]
-        if target and not target.startswith("/dev/"):
-            targets.append(_normalize_path(target))
+        target = parsed_target[0]
+        if target.startswith("/dev/"):
+            continue
+        targets.append(_normalize_path(target))
     for tokens in _bash_segments(stripped):
         prog = Path(tokens[0]).name
         rest = tokens[1:]
