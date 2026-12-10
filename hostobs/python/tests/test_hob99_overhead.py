@@ -8,8 +8,10 @@ one-command recipe, not this test.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import hashlib
+import io
 import json
 import signal
 import sys
@@ -465,6 +467,87 @@ class UnconfirmedCleanup(unittest.TestCase):
             self.assertFalse(
                 any("cannot rule out" in note for note in notes), notes
             )
+
+
+class ProcRootPlumbing(unittest.TestCase):
+    """`--proc-root` reaches every reader, not only the resolver and the stat samples."""
+
+    def test_self_cgroup_is_read_from_the_given_root(self):
+        with tempfile.TemporaryDirectory(prefix="hob99-proc-") as temporary:
+            root = Path(temporary)
+            (root / "self").mkdir()
+            (root / "self" / "cgroup").write_text("0::/user.slice/x\n", encoding="utf-8")
+            self.assertEqual(TOOL.self_cgroup(root), "/user.slice/x")
+
+    def test_the_cpu_model_is_read_from_the_given_root(self):
+        with tempfile.TemporaryDirectory(prefix="hob99-proc-") as temporary:
+            root = Path(temporary)
+            (root / "cpuinfo").write_text(
+                "processor\t: 0\nmodel name\t: Fixture CPU\n", encoding="utf-8"
+            )
+            self.assertEqual(TOOL.cpu_model(root), "Fixture CPU")
+
+
+class MainExitCodes(unittest.TestCase):
+    """`main()` with a fixture root: the quiet-tree gate and the "nothing measured" code."""
+
+    def setUp(self):
+        self._temporary = tempfile.TemporaryDirectory(prefix="hob99-main-")
+        self.root = Path(self._temporary.name)
+        self.proc = self.root / "proc"
+        (self.proc / "self").mkdir(parents=True)
+        self.cgroup_file = self.proc / "self" / "cgroup"
+        self.cgroup_file.write_text("0::/\n", encoding="utf-8")
+        (self.proc / "cpuinfo").write_text("model name\t: Fixture CPU\n", encoding="utf-8")
+        self.marker = self.root / "hostobs-Cargo.lock.registry-sha256"
+        self.marker.write_text("fixture\n", encoding="utf-8")
+        self.cgroup_root = self.root / "cgroup"
+        self.cgroup_root.mkdir()
+        self.probe = self.root / "hostobs-probe"
+        self.watch = self.root / "watch"
+        for stub in (self.probe, self.watch):
+            stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            stub.chmod(0o755)
+        self.saved_marker = TOOL.CONTAINER_MARKER
+        TOOL.CONTAINER_MARKER = self.marker
+
+    def tearDown(self):
+        TOOL.CONTAINER_MARKER = self.saved_marker
+        self._temporary.cleanup()
+
+    def argv(self) -> list[str]:
+        return [
+            "--probe", str(self.probe),
+            "--watch", str(self.watch),
+            "--proc-root", str(self.proc),
+            "--cgroup-root", str(self.cgroup_root),
+            "--ticks", "1",
+        ]
+
+    def test_a_shared_cgroup_tree_is_refused_before_anything_starts(self):
+        self.cgroup_file.write_text("0::/user.slice/x\n", encoding="utf-8")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = TOOL.main(self.argv())
+        self.assertEqual(code, 2)
+        self.assertIn("says 0::/user.slice/x, not 0::/", stderr.getvalue())
+
+    def test_an_exception_before_the_stream_is_exit_2_not_1(self):
+        real = TOOL.file_sha256
+
+        def fail(_path):
+            raise ValueError("fixture failure")
+
+        TOOL.file_sha256 = fail
+        stderr = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(stderr):
+                code = TOOL.main(self.argv())
+        finally:
+            TOOL.file_sha256 = real
+        self.assertEqual(code, 2)
+        self.assertIn("ValueError: fixture failure", stderr.getvalue())
+        self.assertNotIn("Traceback", stderr.getvalue())
 
 
 if __name__ == "__main__":
