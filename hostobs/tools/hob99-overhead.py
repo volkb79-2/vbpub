@@ -966,7 +966,10 @@ def main(argv: list[str]) -> int:
             )
         except OSError as error:
             print(f"hob99-overhead: cannot start child: {error}", file=sys.stderr)
-            return 1
+            return 2
+        except Exception as error:  # noqa: BLE001 - "nothing measured" is exit 2, not 1
+            print(f"hob99-overhead: {type(error).__name__}: {error}", file=sys.stderr)
+            return 2
         finally:
             if observe is not None:
                 observe.close()
