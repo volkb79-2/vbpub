@@ -77,6 +77,7 @@ docs landed together.
 | NC-69 | Concurrent remote-gate runs from one controller checkout share the temporary ref `refs/remote-gate/base`, so one run can ship another run's base and fail rc 72 | Should-fix | OPEN 2026-11-24 |
 | NC-70 | `--base main~1` / `main^` (and a declared `judge.base = "main~1"`) still resolve against the stale local `main`; carries the plat-24 nits N2-N4 | Minor | OPEN 2026-11-24 |
 | NC-71 | `remote-gate.py` status/logs/collect/cancel read the host table only from the default hosts file, so a gate launched through `scripts/controller/remote-gate.sh` cannot be cancelled without `--hosts-file` | Should-fix | OPEN 2026-11-24 |
+| NC-72 | A host reboot leaves the runner cockpit down until someone notices: its preflight refusal names no remedy, and nothing verifies the container's restart policy | Must-fix | OPEN 2026-12-10 (measured on v1001) |
 
 ---
 
@@ -2051,3 +2052,48 @@ which this estate forbids. Fix: these verbs resolve the host table the way launc
 grows `status`/`logs`/`collect`/`cancel` verbs that pass the table and the out-dir. Workaround: pass the global options before the verb,
 `remote-gate.py --hosts-file <table> --out-dir <dir> cancel <id>`, or export `REMOTE_GATE_HOSTS`. Close when a test launches with a non-default table
 and cancels the run without naming the table again.
+
+## NC-72 — A host reboot leaves the runner cockpit down, and the preflight refusal names no remedy
+
+**Status:** OPEN (filed 2026-12-10); Must-fix. Measured on v1001 the same day.
+
+`vbpub-reboot-check.timer` (installed by debian-install-v2, `OnCalendar=*-*-* 03:00:00`,
+`RandomizedDelaySec=300`, `Persistent=false`) reboots a host that has `/var/run/reboot-required`, which it did on
+v1001 at **2026-12-10 03:05Z** (uptime `up 2:48` at 05:53Z; the "back up after scheduled reboot" receipt
+`/etc/vbpub/rebooted-for-updates` had already been consumed by `vbpub-boot-notify.service`). That reboot is
+by design and is not the defect.
+
+The defect is what the reboot exposed:
+
+1. **`mdt-cockpit-runner` on v1001 came back in state `Exited (127)` with `RestartPolicy=no`.** Its container
+   predates the `--restart unless-stopped` that `runner/start-cockpit-runner.sh:33` now passes, so the container
+   stayed down for the whole maintenance window. Every `scripts/controller/remote-gate.sh v1001 …` then refused at
+   preflight (exit 4, nothing created) and every gate of an in-flight wave had to move to the other host.
+   Nothing checks the policy: a cockpit recreated from an older argv is silently reboot-fragile.
+2. **The refusal prescribes nothing.** `remote-gate.py:828` adds `cockpit container $COCKPIT is not running`; the
+   caller prints `bring-up steps: scripts/netcup/CONSUMERS.md, 'Remote gate' -> 'Per-repo prerequisites'`, a
+   multi-page guide. The one command that fixes it — `docker start "$COCKPIT"`, or
+   `~/runner-scripts/start-cockpit-runner.sh` when the container is gone — is not named. An error message that
+   prescribes a fix must prescribe a *correct and specific* one.
+3. **Related, measured, and the reason (2) needs care:** the image is present on v1001 only as an **untagged**
+   local image (`docker image ls -a` shows `ghcr.io/volkb79-2/mdt-cockpit-devcontainer:<none>`, id `98057de2`,
+   8.34 GB), while `~/runner-scripts/runner.env` pins the manifest-list digest
+   `sha256:be8d913f095f35ab…`. `start-cockpit-runner.sh` therefore pulls (or fails) rather than reusing the
+   present image, and `docker images` (tagged only) makes the image look absent. Verified 2026-12-10: that digest
+   is public in GHCR (manifest HTTP 200), so the recovery path works — it just needs a multi-GB pull that the
+   refusal does not announce.
+
+Fix: `check_prereqs` distinguishes "container exists, stopped" (prescribe `docker start <name>`) from "container
+absent" (prescribe `start-cockpit-runner.sh` and its pull) from "container up but cannot exec" (a third message);
+`ctl-doctor` / a host check verifies `RestartPolicy` is `unless-stopped` on every runner cockpit; and
+`CONSUMERS.md`'s recovery section states both facts (untagged-image reuse via `docker start`, and the pull for a
+recreate). Close when a test drives all three message shapes from a fake docker, and one live probe on a test host
+shows a stopped-but-present container recovered by the prescribed command alone.
+
+### 2026-12-10 v1001 recovery, recorded
+
+`mdt-cockpit-runner` was found `Exited (127)` at 03:57Z; by 05:52Z it was `Up 21 minutes`, recreated (new container
+id `f7de4592…`, `RestartPolicy=unless-stopped`, `StartedAt 04:47:18Z`) with the image digest `98057de2…` — i.e.
+recovered by someone (the operator or another agent) between 03:57Z and 04:47Z, not by a mechanism in this repo.
+`lint` on `3aecf9833` then **PASS**ed on v1001 at 05:52Z, so the host is usable again. The manual step is exactly
+the gap this entry describes.
