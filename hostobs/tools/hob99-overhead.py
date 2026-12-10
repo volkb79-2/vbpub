@@ -29,6 +29,7 @@ missing fact is a refusal that names it, never a zero and never a guess.
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import os
 import select
@@ -72,6 +73,8 @@ STATUS_TIMEOUT_S = 10
 STATUS_SECTION = "=== status ==="
 PROC_SECTION = "=== proc stat ==="
 IDENTITY_SECTION = "=== probe identity ==="
+#: The probe file and its SHA-256, the fact that says which build this block measured.
+BINARY_SECTION = "=== probe binary ==="
 
 
 def load_live_demo():
@@ -108,6 +111,8 @@ class Arguments:
 class Measurement:
     kernel: str
     cpu_model: str
+    probe_path: str
+    probe_sha256: str
     tick_ms: int
     ticks: int
     wall_s: float
@@ -202,6 +207,15 @@ def quiet_tree_refusal(proc_root: Path = DEFAULT_PROC_ROOT) -> str | None:
             "shared tree's row count changes mid-run"
         )
     return None
+
+
+def file_sha256(path: Path) -> str:
+    """The SHA-256 of a file's bytes, in lowercase hex; an unreadable file raises OSError."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def stream_observe(
@@ -735,6 +749,23 @@ def measure(
     if not model:
         return Refusal("the CPU model was not read: /proc/cpuinfo carries no model line")
 
+    binary = DEMO.section(transcript, BINARY_SECTION)
+    binary_path = next((line[len("path="):] for line in binary if line.startswith("path=")), None)
+    if not binary_path:
+        return Refusal(
+            "the probe binary path was not read: the probe binary section carries no path="
+        )
+    binary_sha = next(
+        (line[len("sha256="):] for line in binary if line.startswith("sha256=")), None
+    )
+    if binary_sha is None or len(binary_sha) != 64 or any(
+        character not in "0123456789abcdef" for character in binary_sha
+    ):
+        return Refusal(
+            f"the probe binary's SHA-256 was not read (got {binary_sha!r}), so the block cannot "
+            "say which build it measured"
+        )
+
     sampled_cgroup = self_cgroup(proc_root)
     scope = (
         f"entity={entity}"
@@ -753,6 +784,8 @@ def measure(
     return Measurement(
         kernel=kernel,
         cpu_model=model,
+        probe_path=binary_path,
+        probe_sha256=binary_sha,
         tick_ms=tick_ms,
         ticks=intervals,
         wall_s=wall_s,
@@ -773,6 +806,8 @@ def render(result: Measurement | Refusal) -> list[str]:
     return [
         f"HOB99_KERNEL={measurement.kernel}",
         f"HOB99_CPU_MODEL={measurement.cpu_model}",
+        f"HOB99_PROBE_PATH={measurement.probe_path}",
+        f"HOB99_PROBE_SHA256={measurement.probe_sha256}",
         f"HOB99_TICK_MS={measurement.tick_ms}",
         f"HOB99_TICKS={measurement.ticks}",
         f"HOB99_WALL_S={measurement.wall_s:.3f}",
@@ -797,6 +832,14 @@ def main(argv: list[str]) -> int:
     refusal = quiet_tree_refusal(parsed.proc_root)
     if refusal is not None:
         return usage_error(f"refusing: {refusal}")
+    try:
+        probe_digest = file_sha256(parsed.probe)
+    except OSError as error:
+        print(
+            f"hob99-overhead: cannot read the probe binary {parsed.probe}: {error}",
+            file=sys.stderr,
+        )
+        return 2
 
     transcript: list[str] = []
     first_sample: dict[str, object] | None = None
@@ -833,6 +876,9 @@ def main(argv: list[str]) -> int:
             pid = confirmed.pid
             transcript.extend(
                 [
+                    BINARY_SECTION,
+                    f"path={parsed.probe}",
+                    f"sha256={probe_digest}",
                     "=== probe argv ===",
                     f"{parsed.probe} --config {config}",
                     "=== probe env (LISTEN_*) ===",
