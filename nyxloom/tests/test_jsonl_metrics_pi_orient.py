@@ -123,7 +123,7 @@ def test_quoted_greater_than_in_read_commands_does_not_create_write_boundary(
         "echo x > '/dev/null'",
         "awk 'NR > 5 nyxloom/src/file.py",
     ):
-        assert metrics._bash_mutation_targets(command) == []
+        assert metrics._bash_mutation_targets(command) == [], command
     assert metrics._bash_mutation_targets("printf x > 'report file.txt'") == [
         "report file.txt"
     ]
