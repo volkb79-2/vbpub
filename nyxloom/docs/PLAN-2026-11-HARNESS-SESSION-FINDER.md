@@ -70,8 +70,15 @@ Backlog entries: NL-79, NL-80, NL-81, NL-82 (new, 2026-11-17); NL-46..50, NL-62 
   timezone selection; NL-48 retains date-scoped extraction; NL-49 retains real-store index
   size/build/query measurements; NL-50 retains alternate views/export; NL-82 retains intent
   presets; NL-86 retains validation against a live OpenCode invoking-call shape.
-- Codex2 GPT-6-Sol medium follow-up review, integration into local `main`, and safe Nyxloom
-  worktree cleanup remain before the series is complete.
+- Codex2 GPT-6-Sol medium follow-up review r4 returned PASS at code head
+  `837dbcd5d5b7049cb53b602124da1e305f5efb7c`; its report is
+  `/home/vscode/controller/reports/nyxloom-harness-session-finder-codex2-final-20261210-r4.md`.
+  It resolved B-5, confirmed the four Volker r9 follow-ups, and found no blockers. The final
+  registered gate at that exact code head (`rgw-tester-unified-20261210T121134-v1001`) passed
+  R0/R1 with 2,542/2,542 executable statements and 616/616 branches. This status-recording
+  commit changes only this plan; the final review binds to the docs-inclusive head while the
+  gate remains bound to the unchanged code head. Local fast-forward and CIU cleanup follow the
+  review and do not alter project files.
 
 The sections below preserve the original 2026-11-17 reasoning and sequencing. Their P0/P1
 boundaries and later-phase ordering have been superseded by this accepted series.
