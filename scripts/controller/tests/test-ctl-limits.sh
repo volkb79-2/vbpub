@@ -74,6 +74,13 @@ chmod 000 "$HOME_ROOT/.codex/auth.json" "$HOME_ROOT/.codex2/auth.json"
 cat > "$BIN/codex" <<'SH'
 #!/usr/bin/env bash
 set -uo pipefail
+# The wrapper proves the installed CLI knows the project-document key with one probe
+# (an invalid value the usize key must reject BY NAME); answer it as codex 0.174.0
+# does, before logging or counting this call: a probe is not a run.
+if [[ $* == *project_doc_max_bytes=__controller-probe-not-a-number__* ]]; then
+  printf 'Error loading config.toml: invalid type: string "__controller-probe-not-a-number__", expected usize\nin `project_doc_max_bytes`\n' >&2
+  exit 1
+fi
 last=''
 argv="$*"
 while (( $# > 0 )); do
