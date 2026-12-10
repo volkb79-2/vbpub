@@ -33,6 +33,7 @@ import json
 import os
 import select
 import signal
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -623,6 +624,12 @@ def measure(
             f"({first_value} -> {last_value}), so the window measured no CPU"
         )
 
+    #: Entities with an `ok cpu.usage_usec` at BOTH the first and the last tick block, which is
+    #: what the cgroup delta is taken over; an entity that only appeared mid-run does not count.
+    entities = sum(
+        1 for per_seq in cpu.values() if first_seq in per_seq and last_seq in per_seq
+    )
+
     skipped: list[int] = []
     for _, _, metric, value, quality in rows:
         if metric != "probe.ticks_skipped" or quality != "ok":
@@ -728,16 +735,18 @@ def measure(
     if not model:
         return Refusal("the CPU model was not read: /proc/cpuinfo carries no model line")
 
+    sampled_cgroup = self_cgroup(proc_root)
     scope = (
         f"entity={entity}"
-        f" block-cgroup=container(probe+clients+tool)"
-        f" process-cgroup=probe-only(pid={probe_pid})"
+        f" entities={entities}"
+        f" sampled-cgroup={shlex.quote(sampled_cgroup) if sampled_cgroup is not None else '<unreadable>'}"
+        f" block-contents=not-enumerated"
+        f" process=probe(pid={probe_pid})"
         f" pid-shape={shape} spawner={spawner}"
-        f" entities={len(cpu)}"
-        f" cgroup-root={self_cgroup(proc_root) or 'unknown'}"
         f" cpu.usage_usec={first_value}@seq{first_seq}->{last_value}@seq{last_seq}"
-        f" proc=utime+stime {first['utime']}+{first['stime']}"
-        f"->{last['utime']}+{last['stime']}@{hz}Hz"
+        f" proc_utime_stime={first['utime']}+{first['stime']}"
+        f"->{last['utime']}+{last['stime']}"
+        f" proc_hz={hz}"
         f" observe_blocks={len(sequence)} seq={first_seq}..{last_seq} intervals={intervals}"
         f" samples=cgroup@first-and-last-delivered-tick proc@first-and-last-delivered-tick"
     )
@@ -767,7 +776,7 @@ def render(result: Measurement | Refusal) -> list[str]:
         f"HOB99_TICK_MS={measurement.tick_ms}",
         f"HOB99_TICKS={measurement.ticks}",
         f"HOB99_WALL_S={measurement.wall_s:.3f}",
-        f"HOB99_PROBE_CGROUP_CPU_USEC={measurement.cgroup_cpu_usec}",
+        f"HOB99_ENTITY_CPU_USEC={measurement.cgroup_cpu_usec}",
         f"HOB99_PROBE_PROC_CPU_USEC={measurement.proc_cpu_usec}",
         f"HOB99_PROBE_CPU_PER_TICK_US={measurement.cpu_per_tick_us}",
         f"HOB99_SCAN_MS={measurement.scan_ms}",

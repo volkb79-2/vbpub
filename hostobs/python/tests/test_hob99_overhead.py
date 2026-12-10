@@ -54,10 +54,25 @@ def transcript(
     proc_last: str | None = None,
     identity: str | None = None,
     probe_exit: int = 0,
+    decoy: str | None = None,
 ) -> str:
     """A transcript that passes live-demo's assess() for `ticks + 1` observe blocks."""
     blocks = ticks + 1
     observe = [tick(seq, 100 + 100 * (seq - 2), skipped) for seq in range(2, 2 + blocks)]
+    if decoy is not None:
+        # One extra entity in every block, so the row count stays constant: `both` carries an ok
+        # value at both boundaries, `first-only` loses its ok value at the last one.
+        for seq in range(2, 2 + blocks):
+            if decoy == "first-only" and seq == 1 + blocks:
+                observe.append(
+                    f"tick\tseq={seq}\tentity=/other\tmetric=cpu.usage_usec"
+                    "\tvalue=<not-measured>\tquality=absent"
+                )
+            else:
+                observe.append(
+                    f"tick\tseq={seq}\tentity=/other\tmetric=cpu.usage_usec"
+                    "\tvalue=U64(7)\tquality=ok"
+                )
     if status is None:
         status = json.dumps({"uptime_ms": 60, "tick": {"seq": blocks + 1, "scan_ms": 7}})
     if proc_last is None:
@@ -107,7 +122,7 @@ class MeasurementBlock(unittest.TestCase):
             "HOB99_TICK_MS",
             "HOB99_TICKS",
             "HOB99_WALL_S",
-            "HOB99_PROBE_CGROUP_CPU_USEC",
+            "HOB99_ENTITY_CPU_USEC",
             "HOB99_PROBE_PROC_CPU_USEC",
             "HOB99_PROBE_CPU_PER_TICK_US",
             "HOB99_SCAN_MS",
@@ -127,10 +142,25 @@ class MeasurementBlock(unittest.TestCase):
         self.assertEqual(result.scan_ms, 7)
         self.assertEqual(result.skipped_values, [0])
         self.assertIn("entity=/", result.scope)
-        self.assertIn("block-cgroup=container(probe+clients+tool)", result.scope)
-        self.assertIn("process-cgroup=probe-only(pid=4321)", result.scope)
-        self.assertIn("pid-shape=exec-in-place spawner=4321", result.scope)
         self.assertIn("entities=1", result.scope)
+        self.assertIn("sampled-cgroup=", result.scope)
+        self.assertIn("block-contents=not-enumerated", result.scope)
+        self.assertIn("process=probe(pid=4321)", result.scope)
+        self.assertIn("pid-shape=exec-in-place spawner=4321", result.scope)
+        self.assertIn("proc_utime_stime=10+2->1010+2 proc_hz=100", result.scope)
+        # Every scope fact is one `key=value` token: `awk`/`cut`/shell loops split it
+        # unambiguously, so no value may carry a space and none may be unkeyed.
+        for token in result.scope.split(" "):
+            self.assertIn("=", token)
+
+    def test_entities_counts_only_entities_sampled_at_both_boundaries(self):
+        """`entities=` is the set the cgroup delta is taken over, not any entity seen once."""
+        both = TOOL.measure(transcript(decoy="both"), 2)
+        self.assertIsInstance(both, TOOL.Measurement)
+        self.assertIn("entities=2", both.scope)
+        first_only = TOOL.measure(transcript(decoy="first-only"), 2)
+        self.assertIsInstance(first_only, TOOL.Measurement)
+        self.assertIn("entities=1", first_only.scope)
 
 
 class Refusals(unittest.TestCase):
