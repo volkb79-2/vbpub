@@ -1290,6 +1290,9 @@ def _bash_mutation_targets(command: str) -> list[str]:
     try:
         # Preserve quote marks here so a quoted standalone ``'>'`` remains a
         # word token instead of becoming indistinguishable from an operator.
+        # Validate with the normal POSIX lexer first: non-POSIX shlex accepts
+        # an unmatched quote and would expose its contents as punctuation.
+        shlex.split(stripped, posix=True)
         lexer = shlex.shlex(stripped, posix=False, punctuation_chars="();<>|&")
         lexer.whitespace_split = True
         lexer.commenters = ""
