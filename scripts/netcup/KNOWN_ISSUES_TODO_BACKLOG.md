@@ -2067,7 +2067,7 @@ and cancels the run without naming the table again.
 itself (`:660`): that is one local `docker exec ... sh -c 'kill -TERM <pid>'`
 client call, run synchronously before the window is opened, so a wedged docker client (or a wedged cockpit) would hold the handler
 before the window starts. The job could then hang on a cancel, which the feature exists to prevent. The code comment says so
-(`remote-gate.py:694-695`, "the cockpit-side `kill` itself is one local docker client call and is not bounded (NC-72)"). Fix: open
+(`remote-gate.py:700-701`, "the cockpit-side `kill` itself is one local docker client call and is not bounded (NC-72)"). Fix: open
 the window before the stop and run the stop through a bounded call (`timeout` cannot run a shell function, so `cancel_lane` needs its
 own `store_run`-style body), then log one line when the window is what ended it. It cannot be proven at the fake seams: the hang
 needs a real docker client, so the acceptance is a live host probe (a stopped cockpit container).
