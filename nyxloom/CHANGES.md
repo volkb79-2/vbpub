@@ -25,6 +25,11 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   remain available, with a pi-only `tool split:` line. The tester-unified lane
   now instruments `tools/` and declares `tools/jsonl-metrics.py` as an
   exact-file Assay source root, so R1 judges the changed implementation.
+- The existing Claude `orient` engine now stops on recognized Bash-mediated
+  writes and counts every pre-boundary result in the run total, including calls
+  without a classified repository path. Shared `awk`/`wc`/glob path accounting
+  also changes `readset`, overlap, and pack inputs; historical comparisons can
+  therefore shift.
 - `nyxloom-harness extract --format pi` reads both pi session shapes with one
   adapter (`session_extract/adapters/pi.py`): the durable stored session under
   `~/.pi/agent/sessions/<encoded-cwd>/<time>_<uuid>.jsonl` (including a `resume`

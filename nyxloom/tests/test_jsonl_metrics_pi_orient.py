@@ -110,6 +110,32 @@ def test_boundary_is_the_first_edit_and_only_pre_edit_calls_count(metrics, monke
     assert "ends at call #" in out and "None" not in out
 
 
+def test_quoted_greater_than_in_read_commands_does_not_create_write_boundary(
+    metrics, monkeypatch, capsys, tmp_path
+):
+    for command in (
+        "awk 'NR > 5' nyxloom/src/file.py",
+        "grep -rn '-> str' nyxloom/src",
+        "grep -n 'a => b' nyxloom/src",
+        "echo '>' nyxloom/src/file.py",
+        "printf 'a->b'",
+    ):
+        assert metrics._bash_mutation_targets(command) == []
+
+    stream = _write(tmp_path, "quoted-redirect.jsonl", [
+        _session(),
+        _start("c1", "bash", {"command": "grep -rn '-> str' nyxloom/src"}),
+        _end("c1", "bash", "g" * 120),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["boundary_idx"] is None
+    assert d["measurement_complete"] is True
+
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
+    assert "orientation ends at call #" not in out
+    assert "Pi record measurement: complete" in out
+
+
 # ---------------------------------------------------------------------------
 # 2. tool_execution_update partials are NOT the cost; the END's size is
 # ---------------------------------------------------------------------------

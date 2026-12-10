@@ -4,7 +4,7 @@ Package: `orient` a `pi --mode json` run stream, so a pi implementer's orientati
 cost (calls, tokens, files read before the first file mutation) is measurable by
 the estate's own tool instead of derived by hand.
 
-## Acceptance: the real chain runs, new code vs hand
+## Revalidation: current code on the real chain runs
 
 Command that produces the left-hand columns (run from `nyxloom/`, offline,
 stdlib only):
@@ -14,42 +14,41 @@ R=/workspaces/vbpub/artifacts/release-program-20261027/codex/runs
 python3 tools/jsonl-metrics.py orient-pi $R/<run>.jsonl
 ```
 
-| run | hand: pre-edit calls | new: calls | hand: pre-edit tokens | new: tokens | agreement |
-|---|---|---|---|---|---|
-| `cmru-agewindow-20261204` | 60 | **60** | ~60k | **60,110** | +0.2 % |
-| `cmru-agewindow-20261204-y1` | 38 | **38** | ~47k | **47,483** | +1.0 % |
-| `cmru-agewindow-20261204-y2` | 33 | **32** | ~39k | **39,012** | −0.03 % on tokens |
+The following measurements were produced by the current tool after Bash-mediated
+write detection was added. `boundary` names the first recognized mutation; the
+hand-derived counts below predate that boundary rule and are not directly
+comparable.
 
-Hand numbers are from
+| run | boundary kind and target | calls | tokens | record measurement |
+|---|---|---:|---:|---|
+| `cmru-agewindow-20261204` | `edit` — `/workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/version_registry.py` | 60 | 60,110 | complete |
+| `cmru-agewindow-20261204-y1` | `bash_write` — `/tmp/msg1.txt` | 12 | 18,709 | incomplete: one unclassified path |
+| `cmru-agewindow-20261204-y2` | `edit` — `/workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/versions.py` | 32 | 39,012 | incomplete: one unclassified path |
+
+These are direct `orient-pi --json` measurements of the three archived run
+streams. All have schema version 3, zero malformed records, zero unknown record
+types, and no unpaired or orphan tool calls. The incomplete y1/y2 status comes
+from one transcript path outside the recognized repository roots in each run;
+it does not indicate missing records or tool results.
+
+The older hand counts are recorded in
 `.controller-state/PROGRAM-2026-11-24/DECISIONS-versions-age-window-2026-12-04.md`
-("Baseline measured today…", the same paragraph that says the estate has no
-pi-aware orientation metric). Calls and tokens agree within a few percent on all
-three, which is this tool's acceptance test.
-
-**The one difference is y2's call count: hand says 33, the tool says 32.** The
-hand paragraph pairs `tool_execution_end` results "up to the first edit/write" and
-folds the single `read` call into that count by counting records; the tool defines
-the boundary the same way `orient` always has — the first `edit`/`write` is call
-index 32 (0-based) and does not count as orientation, so 32 calls precede it. The
-tokens agree because both sides attribute the same result lengths to the same
-pre-boundary calls. y1 and run 1 agree exactly, which makes this an off-by-one in
-the hand-derived y2 figure (its first pre-edit call was the `read`, and the hand
-count appears to include the boundary edit itself for that run), not a defect.
+("Baseline measured today…"). Those counts were gathered before Bash-mediated
+write boundaries were part of the metric: y1's earlier 38-call figure includes
+calls after the first recognized write to `/tmp/msg1.txt`. The y2 33-versus-32
+difference remains the historical boundary-count convention: `orient-pi` uses
+the 0-based index of the first edit, so that edit is excluded.
 
 Per-tool split (the line only the pi engine can print — a pi implementer's
 orientation cost is essentially bash):
 
 | run | bash | read | files touched |
 |---|---|---|---|
-| run 1 | 60 calls, ~60,110 tok | — | 24 distinct |
-| y1 | 38 calls, ~47,483 tok | — | 9 distinct |
-| y2 | 31 calls, ~38,566 tok | 1 call, ~445 tok | 14 distinct |
+| run 1 | 60 calls, ~60,110 tok | — | 31 distinct |
+| y1 | 12 calls, ~18,709 tok | — | 5 distinct |
+| y2 | 31 calls, ~38,566 tok | 1 call, ~445 tok | 16 distinct |
 
-Top cost per run: run 1 `cmru/src/cmru/versions.py` 19 reads ~24.3k tok;
-y1 `src/cmru/versions.py` 7 slices ~13.7k tok; y2 `cmru/tests/test_versions.py`
-10 reads ~13.7k tok and `cmru/src/cmru/versions.py` 8 slices ~12.4k tok.
-
-## Gate
+## First-implementation gate history (superseded)
 
 ```
 cd /workspaces/vbpub && CONTROLLER_REMOTE_GATE_HOSTS="v1001 r1002" \
@@ -184,20 +183,22 @@ Consciously left alone:
 
 ## Docs
 
-- `nyxloom/CHANGES.md` `[Unreleased]` `### Added`: one entry (the pi engine, the
-  auto-detect, the alias, the partial-snapshot rule, `--handoff`/`--json` reuse,
-  and why `tools/` does not move R1).
+- `nyxloom/CHANGES.md` `[Unreleased]` `### Added`: one entry for the pi engine,
+  auto-detection, the alias, partial-snapshot rule, and `--handoff`/`--json`
+  reuse. The original implementation did not move R1; the current lane now
+  declares `tools/jsonl-metrics.py` as an exact-file source root.
 - `tools/jsonl-metrics.py`: module docstring gains the pi run-stream schema and
   the `orient` line. The `--help` text states the auto-detection and how to force
   the pi engine: `sub.add_parser(help=...)` only feeds the parent command's LIST,
   so the *subcommand's* `--help` needed a `description` (finding 10); it now has
   one, and a witness asserts it from `--help` itself.
 - **`docs/AGENT-INFRA-FACTS.md` §4 gained one bullet** (commit `e24c5c264`, a
-  repo-root file so a SEPARATE commit, and NOT lane-judged — the `tester-unified`
-  lane judges `nyxloom/` only): the orientation cost is measurable with
+  repo-root file and not lane-judged): the orientation cost is measurable with
   `python3 nyxloom/tools/jsonl-metrics.py orient <run.jsonl>`; the pi engine costs
   `tool_execution_end` results and ignores `tool_execution_update` partials;
-  `orient-pi` forces the engine.
+  `orient-pi` forces the engine. At that first implementation head, the lane
+  covered only `src/nyxloom`; the current lane also judges
+  `tools/jsonl-metrics.py` as an exact-file source root.
 - **The brief's quoted premise did not exist and nothing was "corrected".**
   `.controller-state/PROGRAM-2026-11-24/DECISIONS-versions-age-window-2026-12-04.md:336`
   carries the "no pi-aware orientation metric" sentence; `docs/AGENT-INFRA-FACTS.md`

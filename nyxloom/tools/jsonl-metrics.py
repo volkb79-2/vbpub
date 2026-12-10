@@ -1284,8 +1284,36 @@ def _bash_mutation_targets(command: str) -> list[str]:
     """
     targets = list(extract_bash_writes(command))
     stripped = strip_heredoc_bodies(command)
-    for _before, target in REDIRECT_RE.findall(stripped):
-        if target and not target.startswith(("/dev/", "&")):
+    # Tokenize shell punctuation before looking for redirects. A regex over the
+    # raw command mistakes operators inside quoted grep/awk patterns (for
+    # example ``awk 'NR > 5'``) for file writes and can fabricate a boundary.
+    try:
+        # Preserve quote marks here so a quoted standalone ``'>'`` remains a
+        # word token instead of becoming indistinguishable from an operator.
+        lexer = shlex.shlex(stripped, posix=False, punctuation_chars="();<>|&")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        shell_tokens = list(lexer)
+    except ValueError:
+        shell_tokens = []
+    redirect_ops = {">", ">>", ">|", "&>", "&>>"}
+    shell_operators = {
+        ";", "&&", "||", "|", "&", ")", "(", "<", "<<", ">", ">>",
+        ">|", "&>", "&>>", ">&", ">>&",
+    }
+    for index, operator in enumerate(shell_tokens[:-1]):
+        if operator not in redirect_ops:
+            continue
+        target = shell_tokens[index + 1]
+        if target in shell_operators or target.startswith(("/dev/", "&")):
+            continue
+        try:
+            parsed_target = shlex.split(target, posix=True)
+        except ValueError:
+            continue
+        if len(parsed_target) == 1:
+            target = parsed_target[0]
+        if target and not target.startswith("/dev/"):
             targets.append(_normalize_path(target))
     for tokens in _bash_segments(stripped):
         prog = Path(tokens[0]).name
