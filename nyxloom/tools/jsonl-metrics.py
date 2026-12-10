@@ -1738,7 +1738,6 @@ def _print_orientation(name: str, d: dict, handoff_scope: set[str] | None,
         print("  Bash boundary scan is heuristic; unrecognized commands may also write files")
     if "measurement_complete" in d:
         records_complete = d.get("records_complete", d["measurement_complete"])
-        paths_complete = d.get("paths_complete", not d.get("unclassified_paths"))
         print(f"  Pi record measurement: {'complete' if records_complete else 'incomplete'} "
               f"(schema version {d.get('schema_version')!r})")
         unclassified = len(d.get("unclassified_paths") or [])
@@ -1762,8 +1761,8 @@ def _print_orientation(name: str, d: dict, handoff_scope: set[str] | None,
         unclassified = len(d.get("unclassified_paths") or [])
         print(f"  Path report: {unclassified} unclassified file path(s) reported")
     if d.get("unclassified_paths"):
-        print(f"  unclassified file paths: {len(d['unclassified_paths'])} "
-              f"across {d.get('unclassified_calls', len(d['unclassified_paths']))} calls")
+        print(f"  unclassified file paths from "
+              f"{d.get('unclassified_calls', len(d['unclassified_paths']))} calls:")
         for fp in d["unclassified_paths"]:
             print(f"    {fp}")
     print(f"\n  IN ORDER FIRST-SEEN (kind, calls, ~tokens, path):")
@@ -2064,26 +2063,32 @@ def _find_exec_commands(tokens: list[str]) -> list[list[str]]:
     return commands
 
 
-def _bash_commands_from_tokens(tokens: list[str]) -> list[list[str]]:
+def _bash_commands_from_tokens(
+    tokens: list[str], *, depth: int = 0,
+) -> list[list[str]]:
+    if depth > MAX_SHELL_NESTING:
+        return []
     command = _unwrap_shell_prefix(tokens)
     if not command:
         return []
     script = _shell_c_script(command)
     if script is not None:
-        return _bash_commands(script)
+        return _bash_commands(script, depth=depth + 1)
     commands = [command]
     if Path(command[0]).name == "find":
         for nested in _find_exec_commands(command):
-            commands.extend(_bash_commands_from_tokens(nested))
+            commands.extend(_bash_commands_from_tokens(nested, depth=depth + 1))
     return commands
 
 
-def _bash_commands(command: str) -> list[list[str]]:
+def _bash_commands(command: str, *, depth: int = 0) -> list[list[str]]:
     """Return command segments after unwrapping common shell syntax."""
+    if depth > MAX_SHELL_NESTING:
+        return []
     return [
         effective
         for segment in _bash_segments(command)
-        for effective in _bash_commands_from_tokens(segment)
+        for effective in _bash_commands_from_tokens(segment, depth=depth)
     ]
 
 
@@ -2097,6 +2102,8 @@ def _strip_shell_closing_punctuation(token: str) -> str:
 def _nested_shell_script_targets_from_tokens(
     tokens: list[str], *, depth: int, find_exec: bool = False,
 ) -> list[tuple[str, bool]]:
+    # This is entered once per discovered nested script. Keep the final
+    # script at the configured depth; the caller will refuse to descend again.
     if depth > MAX_SHELL_NESTING:
         return []
     command = _unwrap_shell_prefix(tokens)
@@ -2128,6 +2135,7 @@ def _bash_nested_script_targets(
     heuristic, and this explicit ceiling prevents command text from exhausting
     the Python call stack.
     """
+    # A depth of MAX means MAX nested scripts have already been collected.
     if depth >= MAX_SHELL_NESTING:
         return []
     scripts: list[tuple[str, bool]] = []
