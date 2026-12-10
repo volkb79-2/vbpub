@@ -725,6 +725,7 @@ def test_bash_lexer_unwraps_control_words_and_wrapper_options(metrics):
     assert "src/f.py" in metrics._bash_mutation_targets(
         "sudo -u vscode -- perl -i -pe 's/x/y/' src/f.py"
     )
+    assert metrics._bash_commands("sudo -u") == []
     assert "src/g.py" in metrics._bash_mutation_targets(
         "env --unset TEMP MODE=x perl -i -pe 's/x/y/' src/g.py"
     )
