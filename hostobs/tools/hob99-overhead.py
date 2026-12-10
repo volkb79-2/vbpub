@@ -887,7 +887,8 @@ def measure(
         f" proc_hz={hz}"
         f" status_seq={status_seq}"
         f" observe_blocks={len(sequence)} seq={first_seq}..{last_seq} intervals={intervals}"
-        f" samples=cgroup@first-and-last-delivered-tick proc@first-and-last-delivered-tick"
+        f" cgroup_samples=first-and-last-delivered-tick"
+        f" proc_samples=first-and-last-delivered-tick"
     )
     return Measurement(
         kernel=kernel,
