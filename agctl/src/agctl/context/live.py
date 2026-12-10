@@ -181,7 +181,8 @@ class Observer:
             s.handoff_complete=True
         elif tag=='session_end':
             s.ended=True
-        elif tag=='in_place_compaction':
+        else:
+            # MARKERS validation above makes this the remaining tag.
             s.invalidated=True
         if tag in ('ready','semantic_boundary','subtask_start'):
             s.next_requests=nr; s.next_growth_tokens=ng
