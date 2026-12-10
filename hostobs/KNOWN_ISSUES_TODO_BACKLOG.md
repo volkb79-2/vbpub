@@ -1438,6 +1438,15 @@ over the same window: ~51× apart. The probe's own process `(utime+stime)` delta
 new recipe, [`docs/OBSERVED-OVERHEAD.md`](docs/OBSERVED-OVERHEAD.md), and the controller records
 the block its run printed beside this issue. The tool hard-codes none of these numbers.
 
+**The block the recipe prints (2026-12-10, `8bbdff477`, three runs, all `HOB99_VERDICT PASS`).**
+`HOB99_PROBE_PROC_CPU_USEC = 70000` over 60 intervals, i.e. **`HOB99_PROBE_CPU_PER_TICK_US = 1166`
+— about 1.17 ms of probe CPU per one-second tick, ~0.12 % of one core**, identical in all three
+runs; `HOB99_SCAN_MS = 0` (one entity) and `HOB99_TICKS_SKIPPED_VALUES = [0]`. The container-cgroup
+figure beside it was 85,449 / 89,252 / 86,122 µs, the extra being the two clients and the harness in
+the same cgroup. `HOB99_SCOPE` for each run: `entity=/ pid-shape=exec-in-place entities=1`.
+The controller's evidence (block, transcript, conditions) is
+`.controller-state/hostobs/evidence/hob99-native-container-20261210/REPORT.md`.
+
 The measured half is the **release build on native hardware in a container with one entity**,
 which bounds the probe's fixed per-tick cost. The exit criteria's "at least 30 cgroups" half is
 **still open and is a separate sub-item**: it needs the probe alone in its own cgroup on a host
