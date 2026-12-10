@@ -886,6 +886,7 @@ def test_active_on_honors_date_sort_for_equal_breadth(tmp_path, monkeypatch):
     day = "2026-12-02"
     older_high_score = _write_codex_session(
         tmp_path / "older.jsonl", "older", [
+            ("user", "context before the query", f"{day}T07:00:00Z", False),
             ("user", "needle operator question", f"{day}T08:00:00Z", False),
             ("assistant", "needle answer one", f"{day}T09:00:00Z", False),
             ("assistant", "needle answer two", f"{day}T10:00:00Z", False),
@@ -893,6 +894,7 @@ def test_active_on_honors_date_sort_for_equal_breadth(tmp_path, monkeypatch):
     )
     newer = _write_codex_session(
         tmp_path / "newer.jsonl", "newer", [
+            ("user", "context before the query", f"{day}T14:00:00Z", False),
             ("user", "needle operator question", f"{day}T15:00:00Z", False),
         ],
     )

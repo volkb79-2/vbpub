@@ -3000,9 +3000,9 @@ def test_pi_tool_result_paired_with_harness_search_is_excluded(tmp_path, monkeyp
     _write_jsonl(
         source,
         {"type": "session", "version": 3, "id": "pi-search-result", "cwd": "/project"},
-        {"type": "message", "message": {"role": "user", "content": [{
-            "type": "text", "text": "needle from the actual operator request",
-        }]}},
+        {"type": "message", "id": "entry001", "parentId": None,
+         "timestamp": "2026-12-10T10:00:00.000Z",
+         "message": {"role": "user", "content": "needle from the actual operator request"}},
         {"type": "message", "message": {"role": "assistant", "content": [{
             "type": "toolCall", "id": "search-call", "name": "bash",
             "arguments": {"command": "nyxloom-harness search needle"},
