@@ -501,30 +501,55 @@ fn graceful_stop<B: Turn + QueryBackend>(
     sockets.clear();
 }
 
-/// Serve the activated listeners until `stop` is set; return whether SIGTERM caused the stop.
-///
-/// `now_ns` is called once for every served turn and once for an internal stop turn. A stop
-/// observed at the top of a turn closes every connection with `shutting-down`, gives each held final
-/// frame one non-blocking write, and releases every socket.
-///
-/// # Errors
-///
-/// An error polling the wake or signal descriptor. Socket errors are local to the connection
-/// and finish it without stopping the process.
 pub(crate) struct PollDescriptors {
     pub(crate) wake: OwnedFd,
     pub(crate) signal: OwnedFd,
 }
 
+/// Why the loop stopped, recorded where the stop flag was set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StopCause {
+    /// The sampler's guard (a panic or a return) requested the stop.
+    Internal,
+    /// A `SIGTERM` was the transition that set the stop flag.
+    Signal,
+}
+
+impl StopCause {
+    /// The process exit status this cause maps to: a `SIGTERM` stop is the operator's requested
+    /// graceful stop (0), while an internal stop is a failure (`Restart=on-failure`).
+    pub(crate) fn exit_status(self) -> i32 {
+        match self {
+            StopCause::Internal => 1,
+            StopCause::Signal => 0,
+        }
+    }
+}
+
+/// Serve the activated listeners until a stop is requested; return the recorded cause.
+///
+/// `now_ns` is called once for every served turn and once for an internal stop turn. A stop
+/// observed at the top of a turn closes every connection with `shutting-down`, gives each held final
+/// frame one non-blocking write, and releases every socket.
+///
+/// The cause comes from the flag recorded where the stop was requested, never from the signal
+/// descriptor's readiness: a `SIGTERM` queued after an internal stop leaves the descriptor readable
+/// while the stop remains internal.
+///
+/// # Errors
+///
+/// An error polling the wake or signal descriptor. Socket errors are local to the connection
+/// and finish it without stopping the process.
 pub(crate) fn run<B: Turn + QueryBackend>(
     mut server: Server<B>,
     mut listeners: Vec<(Level, UnixListener)>,
     descriptors: PollDescriptors,
     stop: Arc<AtomicBool>,
+    signal_cause: Arc<AtomicBool>,
     proc_root: &Path,
     cgroup_root: &Path,
     now_ns: &mut dyn FnMut() -> u64,
-) -> io::Result<bool> {
+) -> io::Result<StopCause> {
     let timeout = Timespec {
         tv_sec: i64::try_from(TURN_MS / 1_000).unwrap_or(i64::MAX),
         tv_nsec: i64::try_from((TURN_MS % 1_000).saturating_mul(NS_PER_MS)).unwrap_or(i64::MAX),
@@ -622,14 +647,18 @@ pub(crate) fn run<B: Turn + QueryBackend>(
             }
         }
 
-        if ready.signal {
-            stop.store(true, Ordering::SeqCst);
+        if ready.signal && !stop.swap(true, Ordering::SeqCst) {
+            signal_cause.store(true, Ordering::SeqCst);
         }
         if stop.load(Ordering::SeqCst) {
             let stop_now_ns = now_ns();
             server.backend_mut().begin_turn(stop_now_ns);
             graceful_stop(&mut server, &mut sockets);
-            return Ok(ready.signal);
+            return Ok(if signal_cause.load(Ordering::SeqCst) {
+                StopCause::Signal
+            } else {
+                StopCause::Internal
+            });
         }
 
         if ready.wake {
@@ -680,6 +709,7 @@ mod tests {
     use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    use std::sync::mpsc::{Receiver, Sender};
     use std::sync::Arc;
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
@@ -692,7 +722,7 @@ mod tests {
 
     use super::{
         cgroup_path_identity, parse_comm, peer_from_ucred, read_bounded, read_cgroup_key,
-        read_cgroup_key_from, run, PollDescriptors, MAX_CGROUP_BYTES,
+        read_cgroup_key_from, run, PollDescriptors, StopCause, MAX_CGROUP_BYTES,
     };
     use hostobs_serve::backend::{
         AnnotateArgs, AnnotateRefusal, AnnotateReply, Backend, BackendError, FixedBackend,
@@ -736,6 +766,7 @@ mod tests {
         data: TickData,
         annotate_wake: OwnedFd,
         closed: Arc<AtomicU64>,
+        block: Option<(Sender<()>, Receiver<()>)>,
     }
 
     impl TestBackend {
@@ -753,7 +784,13 @@ mod tests {
                 data,
                 annotate_wake,
                 closed,
+                block: None,
             }
+        }
+
+        fn blocking_once(mut self, entered: Sender<()>, release: Receiver<()>) -> TestBackend {
+            self.block = Some((entered, release));
+            self
         }
     }
 
@@ -826,6 +863,12 @@ mod tests {
 
     impl Turn for TestBackend {
         fn begin_turn(&mut self, _now_ns: u64) -> bool {
+            if let Some((entered, release)) = self.block.take() {
+                entered.send(()).expect("test observes the blocked turn");
+                release
+                    .recv_timeout(CLIENT_WAIT)
+                    .expect("test releases the blocked turn");
+            }
             let seq = self.seq.load(Ordering::SeqCst);
             let fresh = seq != self.fixed.seen;
             self.fixed.seen = seq;
@@ -931,7 +974,9 @@ mod tests {
             let sampler_signal = signal.try_clone().expect("clone signal fd");
             let closed = Arc::new(AtomicU64::new(0));
             let stop = Arc::new(AtomicBool::new(false));
+            let signal_cause = Arc::new(AtomicBool::new(false));
             let sampler_stop = Arc::clone(&stop);
+            let sampler_signal_cause = Arc::clone(&signal_cause);
             let seq = Arc::new(AtomicU64::new(0));
             let now = Arc::new(AtomicU64::new(1));
             let thread_now = Arc::clone(&now);
@@ -970,6 +1015,7 @@ mod tests {
                         signal: sampler_signal,
                     },
                     sampler_stop,
+                    sampler_signal_cause,
                     &proc_root,
                     &cgroup_root,
                     &mut clock,
@@ -1035,9 +1081,10 @@ mod tests {
             if let Some(join) = self.join.take() {
                 self.stop.store(true, Ordering::SeqCst);
                 rustix::io::write(&self.descriptors.wake, &1u64.to_le_bytes()).expect("stop wake");
-                let stopped_by_signal = join.join().expect("driver thread does not panic")?;
-                assert!(
-                    !stopped_by_signal,
+                let cause = join.join().expect("driver thread does not panic")?;
+                assert_eq!(
+                    cause,
+                    StopCause::Internal,
                     "internal stop is reported as not signal-triggered"
                 );
                 Ok(())
@@ -1408,14 +1455,14 @@ mod tests {
 
         rustix::io::write(&rig.descriptors.signal, &1u64.to_le_bytes())
             .expect("write signal eventfd");
-        let stopped_by_signal = rig
+        let cause = rig
             .join
             .take()
             .expect("driver thread is running")
             .join()
             .expect("driver thread does not panic")
             .expect("signal shutdown succeeds");
-        assert!(stopped_by_signal, "signal descriptor caused the stop");
+        assert_eq!(cause, StopCause::Signal, "signal descriptor caused the stop");
         // The internal path closes every connection with the `closing` EVT (`shutting-down`), the
         // same shape `stop_closes_every_client_with_shutting_down_then_returns` asserts. An END
         // would be a different wire event and would claim the stream completed.
@@ -1431,6 +1478,43 @@ mod tests {
         );
         client.expect_clean_eof();
         assert_eq!(rig.closed.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_queued_signal_does_not_override_a_sampler_stop() {
+        // The sampler's guard sets the stop flag first, then a SIGTERM is queued. The signal
+        // descriptor is readable when the loop observes the stop, so returning its readiness
+        // would call this graceful and exit 0; the recorded cause is what decides.
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let mut rig = Rig::with_backend(
+            ServerLimits::new(),
+            &[Level::Observer],
+            move |annotate_wake, seq, closed| {
+                TestBackend::new(seq, small_data(), annotate_wake, closed)
+                    .blocking_once(entered_tx, release_rx)
+            },
+        );
+        rig.tick();
+        entered_rx
+            .recv_timeout(CLIENT_WAIT)
+            .expect("backend reaches the blocked turn after its stop check");
+        rig.stop.store(true, Ordering::SeqCst);
+        rustix::io::write(&rig.descriptors.signal, &1u64.to_le_bytes())
+            .expect("write signal eventfd");
+        release_tx.send(()).expect("release the blocked turn");
+        let cause = rig
+            .join
+            .take()
+            .expect("driver thread is running")
+            .join()
+            .expect("driver thread does not panic")
+            .expect("queued-signal shutdown succeeds");
+        assert_eq!(
+            cause,
+            StopCause::Internal,
+            "the queued signal is readable, but the sampler stop was recorded first"
+        );
     }
 
     #[test]
