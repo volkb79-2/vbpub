@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+- KI-202 second half FIXED (installer only): the generated installer used to read a single page of the GitHub releases listing, so in a monorepo that publishes many tags a tool's own newest release fell off page 1 and the installer either picked an older version or failed with "No ... releases found". `resolve_latest_tag` now walks the listing page by page and stops at the first page holding a prefix match (the listing is creation-date descending, so later pages cannot hold a higher SemVer; a short or empty page is GitHub's end marker). `ciu/get.py` and `tls-edge/get.py` are regenerated from the changed template. The badge half of KI-202 stays OPEN — see the correction below.
+
 - KI-202 CORRECTION (the 8.1.0 fix is measured NOT to work): 8.1.0's own release still took the repository-wide GitHub "Latest" badge minutes after publishing, although it sent `make_latest: "false"` exactly as the item asked. Direct API experiments on 2026-12-10 against cmru's own release objects established the rule: `true` (either JSON boolean or the string) moves the badge; `false` in either form is ignored. GitHub assigns the badge to the newest non-draft, non-prerelease release and it can only be MOVED, never cleared. The field is kept because it states the intent, but KI-202 stays OPEN; the real options are publishing as prerelease/draft, documenting that `releases/latest` is meaningless in a monorepo, or an operator PATCH per publish. See KI-202 in the backlog for the measured table.
 
 <!-- KI-30 originally refused a tagged release while this body was non-empty. KI-78 now

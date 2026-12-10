@@ -987,3 +987,66 @@ class TestWheels:
         ns = render_ns(tmp_path)
         with _exits(1):
             ns["_wheel_version"](Path("broken.whl"))
+
+
+# ─── KI-202 second half: the listing is no longer a single page ───────────────
+
+class TestReleaseListingPages:
+    """A monorepo pushes a tool's releases off page 1 of the shared listing."""
+
+    @staticmethod
+    def _pages(*pages):
+        """A ``_gh_json`` that serves the given pages and records the URLs asked."""
+        asked = []
+
+        def gh_json(url, token=None):
+            asked.append(url)
+            index = len(asked) - 1
+            return list(pages[index]) if index < len(pages) else []
+
+        return gh_json, asked
+
+    def test_the_matching_tag_is_found_on_page_two(self, tmp_path):
+        ns = render_ns(tmp_path)
+        crowd = [{"tag_name": f"other-v1.0.{n}"} for n in range(100)]
+        gh_json, asked = self._pages(crowd, [{"tag_name": V2, "draft": False}])
+        ns["_gh_json"] = gh_json
+        assert ns["resolve_latest_tag"]() == V2
+        # The second page is asked ONLY because the first held no match, and it is
+        # asked with an explicit page number rather than defaulting to page 1.
+        assert len(asked) == 2 and "page=2" in asked[1]
+        # The page size must match the constant the short-page test depends on:
+        # GitHub's "short page" end marker means `len(releases) < per_page`.
+        assert f"per_page={ns['_RELEASES_PER_PAGE']}" in asked[0]
+        assert ns["_RELEASES_PER_PAGE"] == 100
+
+    def test_the_search_stops_at_the_first_page_with_a_match(self, tmp_path):
+        """Pages are date-ordered, so a later page cannot hold a HIGHER version."""
+        ns = render_ns(tmp_path)
+        crowd = [{"tag_name": f"other-v9.9.{n}"} for n in range(100)]
+        gh_json, asked = self._pages([{"tag_name": V1}] + crowd, [{"tag_name": V2}])
+        ns["_gh_json"] = gh_json
+        assert ns["resolve_latest_tag"]() == V1
+        assert len(asked) == 1, "a page holding a match must end the walk"
+
+    def test_an_empty_or_short_page_ends_a_listing_with_no_match(self, tmp_path):
+        ns = render_ns(tmp_path)
+        gh_json, asked = self._pages([{"tag_name": "other-v1.0.0"}])
+        ns["_gh_json"] = gh_json
+        with _exits(1):
+            ns["resolve_latest_tag"]()
+        assert len(asked) == 1, "a short page is GitHub's end marker; no second page"
+
+    def test_drafts_and_prereleases_on_later_pages_are_still_skipped(self, tmp_path):
+        ns = render_ns(tmp_path)
+        crowd = [{"tag_name": f"other-v1.0.{n}"} for n in range(100)]
+        gh_json, _asked = self._pages(
+            crowd,
+            [
+                {"tag_name": V2, "draft": True},
+                {"tag_name": "demo-v3.0.0", "prerelease": True},
+                {"tag_name": V1, "draft": False, "prerelease": False},
+            ],
+        )
+        ns["_gh_json"] = gh_json
+        assert ns["resolve_latest_tag"]() == V1

@@ -35,7 +35,7 @@
 | KI-205 | OPEN (filed 2026-11-24, P-core-06 review follow-ups: watchdog escaped PIDs unprinted, SystemExit(143) swallowed by refusal handlers, test gaps, stale 0.3.0 prose) | — |
 | KI-204 | OPEN (filed 2026-11-24, tester-unified/build-image.sh by hand: undeclared env and builder assumptions) | — |
 | KI-203 | OPEN (filed 2026-11-24, operator challenge: promotion refuses a clean merge when main touched the project) | — |
-| KI-202 | OPEN — **the 8.1.0 `make_latest: "false"` did NOT fix it** (measured 2026-12-09/10: `false` is a no-op in every form; only `true` moves the badge, which is assigned to the newest non-draft/non-prerelease release and can never be cleared). Badge restored to `cmru-v8.0.0`. Real options are prerelease/draft publishing, documenting it, or an operator PATCH per publish; the installer single-page limit also remains | — |
+| KI-202 | OPEN — **the 8.1.0 `make_latest: "false"` did NOT fix it** (measured 2026-12-09/10: `false` is a no-op in every form; only `true` moves the badge, which is assigned to the newest non-draft/non-prerelease release and can never be cleared). Badge restored to `cmru-v8.0.0`. Real options are prerelease/draft publishing, documenting it, or an operator PATCH per publish. The installer single-page limit (its second half) is FIXED in this branch | — |
 | KI-201 | OPEN (filed 2026-11-24, test-policy-v0.1.0 push failure) | — |
 | KI-200 | OPEN (filed 2026-11-24, Opus design review) | — |
 | KI-199 | OPEN (filed 2026-11-24, Opus design review) | — |
@@ -4441,6 +4441,8 @@ cmru's own resolution is not affected: `resolve_latest` scans `<prefix>-v*` acro
 second half (the installer `resolve_latest_tag` single-page limit) remains unfixed.
 
 A second, related limit is in the generated installer `templates/get.py.tmpl` (rendered into `ciu/get.py`, `pwmcp/get.py` and `tls-edge/get.py`). `resolve_latest_tag` reads ONE page (`?per_page=100`) and filters by prefix. Once more than 100 newer releases of other tools exist, a tool's newest release falls off that page: the installer then picks an older version, or fails with "No ... releases found".
+
+**FIXED 2026-12-10 (installer half only).** `resolve_latest_tag` now walks the listing page by page and stops at the first page that yields a prefix match (pages are creation-date descending, so later pages cannot hold a higher SemVer; a short/empty page is GitHub's end marker and ends a no-match walk). Four tests in `cmru/tests/test_installer_w1.py::TestReleaseListingPages` cover page-2 resolution, stop-at-first-match, the short-page end, and drafts/prereleases on later pages; the single-page form fails the first two (negative control run). The page-size constant `_RELEASES_PER_PAGE` is asserted against the URL so the short-page end marker cannot silently drift. `ciu/get.py` and `tls-edge/get.py` were regenerated (`cmru installer` render produces byte-identical output; `TestRealProjects` pins both).
 
 **Wanted.**
 - `create_release` sends `"make_latest": "false"` for every release, or an explicit config names the single project that may hold "Latest" and only its versioned release sets it. The pointer releases never set it. Existing releases need one manual PATCH to clear the badge, given as a documented command.
