@@ -17,6 +17,7 @@ from . import FORMAT, apt, ids, metadata, retention
 from .boot import Boot, BootTarget, Selector
 from .boot.grub import GrubBoot
 from .boot.sdboot import SdbootBoot
+from .boot.zbm import ZbmBoot
 from .errors import (
     BootConfigError,
     BootError,
@@ -29,14 +30,33 @@ from .errors import (
     UsageError,
 )
 from .lock import FileLock, atomic_write
+from .mounts import Mounts, boundary_for
 from .paths import Paths
 from .storage import KernelPair, Storage, Stored
 from .storage.btrfs import BtrfsStorage
+from .storage.zfs import POOL as ZFS_POOL
+from .storage.zfs import ZfsStorage
 
 _PACKAGE_RE = re.compile(
     r"^(apt|base-files|dpkg|libc6|systemd|systemd-sysv|systemd-boot|"
     r"systemd-boot-efi|linux-image)"
 )
+# Restrict the token to blkid's exact vfat 4-4 form before interpolating it into
+# GRUB's search line; that shape contains no syntax that could inject a command.
+# The 8-4-4-4-12 shape is for other filesystems, not this /boot/efi vfat entry.
+_ESP_UUID_RE = re.compile(r"^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$")
+
+# The boot chain a target carries, recorded by ``install-btrfs.sh`` in
+# ``/etc/dr-boot-chain``. ``signed-shim`` is Debian's signed first stage (shim) plus
+# its signed GRUB; ``os`` is the unsigned ``grub-mkimage`` image this installer has
+# always written. Nothing else is a chain this runtime knows.
+BOOT_CHAIN_SIGNED = "signed-shim"
+BOOT_CHAIN_UNSIGNED = "os"
+BOOT_CHAINS = frozenset((BOOT_CHAIN_SIGNED, BOOT_CHAIN_UNSIGNED))
+
+# The two bytes Debian signs, as the packages install them on the target.
+SHIM_SOURCE = "/usr/lib/shim/shimx64.efi.signed"
+SIGNED_GRUB_SOURCE = "/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +102,7 @@ class Context:
     stderr: TextIO = sys.stderr
     boot: Boot | None = None
     writer_lock: FileLock | None = None
+    mounts: Mounts | None = None
 
     def out(self, text: str = "") -> None:
         print(text, file=self.stdout)
@@ -106,7 +127,7 @@ def detect_storage(paths: Paths, runner: Runner) -> Storage:
     if backend == "btrfs":
         return BtrfsStorage(paths, runner)
     if backend == "zfs":
-        raise Unsupported("ZFS storage is not installed in this runtime")
+        return ZfsStorage(paths, runner)
     raise StorageError(f"unsupported storage backend {backend!r}")
 
 
@@ -135,19 +156,28 @@ def make_context(
     boot: Boot | None = None,
     clock: Callable[[], datetime] | None = None,
     env: Mapping[str, str] | None = None,
+    mounts: Mounts | None = None,
     stdout: TextIO = sys.stdout,
     stderr: TextIO = sys.stderr,
 ) -> Context:
-    """Build the production or injected execution context."""
+    """Build the production or injected execution context.
+
+    The mount boundary is DERIVED from the resolved sysroot, never guessed: the
+    real root mounts ``/.top`` through its fstab entry, and ``--sysroot DIR`` is
+    the tree the operator assembled, where nothing is mounted (D28).
+    """
 
     process_runner = runner or Runner()
     backend = storage or detect_storage(paths, process_runner)
+    if backend.control_dir != paths.control_dir:
+        paths = paths.with_control_dir(backend.control_dir)
     return Context(
         paths=paths,
         storage=backend,
         runner=process_runner,
         clock=clock or (lambda: datetime.now(UTC)),
         env=os.environ if env is None else env,
+        mounts=mounts,
         stdout=stdout,
         stderr=stderr,
         boot=boot,
@@ -159,9 +189,10 @@ def _require_boot(context: Context) -> Boot:
         return context.boot
     marker = marker_value(context.paths)
     if marker is None:
+        install_verb = "install-zfsbootmenu" if context.storage.name == "zfs" else "install-grub"
         raise Refused(
             f"bootloader marker {context.paths.esp_marker} is missing; "
-            "run install-grub first"
+            f"check that the ESP {context.paths.esp} is mounted, and run {install_verb} only if it is"
         )
     if not marker:
         raise Refused(
@@ -176,6 +207,8 @@ def _require_boot(context: Context) -> Boot:
             context.runner,
             warn=lambda text: context.err(f"dr-state: {text}"),
         )
+    if marker == "zfsbootmenu":
+        return ZbmBoot(context.paths, context.storage, context.runner)
     raise Unsupported(f"boot backend {marker!r} is not installed in this runtime")
 
 
@@ -183,12 +216,53 @@ def _grub(context: Context) -> GrubBoot:
     return GrubBoot(context.paths, context.storage, context.runner)
 
 
+def mount_boundary(context: Context) -> Mounts:
+    """The mount boundary this context uses, derived from its resolved sysroot.
+
+    The real root mounts ``/.top`` from its fstab entry; ``--sysroot DIR`` is the
+    tree the operator assembled, so dr-state only checks it (D28). A context built
+    by an injection that names no boundary gets the derived one, never none.
+    """
+
+    if context.mounts is None:
+        context.mounts = boundary_for(context.paths, context.runner)
+    return context.mounts
+
+
 def _ensure_top(context: Context) -> None:
-    if not context.paths.top.is_dir():
-        raise StorageError(f"btrfs top level {context.paths.top} is missing")
+    """Make the btrfs top level readable before any verb reads a state from it."""
+
+    if context.storage.name == "zfs":
+        return
+    mount_boundary(context).ensure_top(context.paths)
+
+
+def _ensure_esp(context: Context) -> None:
+    """Refuse to publish a boot menu into an unmounted ESP."""
+
+    mount_boundary(context).ensure_esp(context.paths)
 
 
 def _ensure_control(context: Context) -> None:
+    if context.storage.name == "zfs":
+        completed = context.runner.run(
+            [
+                "findmnt",
+                "-n",
+                "-o",
+                "SOURCE",
+                "--target",
+                str(context.storage.control_dir),
+            ]
+        )
+        source = completed.stdout.strip().split("[", 1)[0].rstrip("/")
+        if completed.returncode != 0 or source != f"{ZFS_POOL}/DR-META":
+            detail = completed.stderr.strip() or completed.stdout.strip()
+            raise Refused(
+                f"control directory {context.storage.control_dir} must be mounted "
+                f"from {ZFS_POOL}/DR-META"
+                + (f": {detail}" if detail else "")
+            )
     for directory in (context.paths.control_dir, context.paths.metadata_dir):
         try:
             status = os.lstat(directory)
@@ -383,6 +457,8 @@ def _label_boot(context: Context) -> Boot | None:
             context.runner,
             warn=lambda text: context.err(f"dr-state: {text}"),
         )
+    if marker == "zfsbootmenu":
+        return ZbmBoot(context.paths, context.storage, context.runner)
     return None
 
 
@@ -434,6 +510,26 @@ def _publish(
     requested: ids.StateId | None = None,
     clear_default_variable: bool = False,
 ) -> None:
+    with context.storage.session():
+        _publish_in_session(
+            context,
+            exclude=exclude,
+            requested=requested,
+            clear_default_variable=clear_default_variable,
+        )
+
+
+def _publish_in_session(
+    context: Context,
+    *,
+    exclude: Iterable[str] = (),
+    requested: ids.StateId | None = None,
+    clear_default_variable: bool = False,
+) -> None:
+    # Every publication reads the states and writes the boot menu, so both
+    # preconditions belong here rather than in one caller.
+    _ensure_top(context)
+    _ensure_esp(context)
     boot = _require_boot(context)
     excluded = frozenset(exclude)
     managed = _managed(_stored(context))
@@ -498,7 +594,8 @@ def _list_line(
     default: str | None,
 ) -> str:
     managed = ids.parse(item.name)
-    kernel = context.storage.kernels(item.name)
+    with context.storage.session():
+        kernel = context.storage.kernels(item.name)
     kernel_name = kernel[0].version if kernel else "unknown"
     labels: list[str] = []
     if managed is None:
@@ -588,7 +685,8 @@ def _show(context: Context, name: str) -> None:
     else:
         context.out("sequence: unknown")
         context.out("origin-slug: unknown")
-    kernels = context.storage.kernels(name)
+    with context.storage.session():
+        kernels = context.storage.kernels(name)
     if kernels:
         context.out(f"boot-kernel-available: {kernels[0].version}")
     else:
@@ -666,6 +764,10 @@ def _snapshot(
     if not interval_text.isdecimal():
         raise UsageError("DR_SNAPSHOT_MIN_INTERVAL must be a number of seconds")
     interval = int(interval_text)
+    if source_kind == "apt" and context.storage.name == "zfs":
+        # A deduplicated apt window may update an existing sidecar before the
+        # new-snapshot path reaches its normal write precondition.
+        _ensure_control(context)
     now = context.clock()
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
@@ -801,6 +903,88 @@ def cmd_gen_menu(context: Context, command: Sequence[str]) -> int:
             )
         requested = _managed_target(command[1], _stored(context))
     _publish(context, requested=requested)
+    # install-btrfs writes this delegator before install-grub, so that command
+    # cannot distinguish a fresh installer stub from one left by a prior run.
+    # gen-menu creates the target, so validate the target only after publication.
+    if _require_boot(context).name != "grub":
+        return 0
+    delegator = context.paths.esp_delegator_cfg
+    try:
+        delegator_status = os.lstat(delegator)
+    except FileNotFoundError:
+        return 0
+    except OSError as error:
+        raise Refused(f"cannot inspect GRUB delegator {delegator}: {error}") from error
+    if stat.S_ISLNK(delegator_status.st_mode) or not stat.S_ISREG(
+        delegator_status.st_mode
+    ):
+        raise Refused(f"GRUB delegator {delegator} is not a regular file")
+    # A negative parser cannot enumerate GRUB's grammar, so accept only
+    # dr-state's own exact template.
+    try:
+        delegator_contents = delegator.read_bytes().decode("utf-8")
+    except (OSError, UnicodeError) as error:
+        raise Refused(
+            f"cannot read GRUB delegator {delegator}: {error}"
+        ) from error
+    expected_uuid = _esp_uuid(context.paths)
+    expected_template = (
+        f"search --no-floppy --fs-uuid --set=root {expected_uuid}\n"
+        "configfile /EFI/dr/grub.cfg\n"
+    )
+    if delegator_contents not in (expected_template, expected_template[:-1]):
+        expected_lines = expected_template.splitlines()
+        actual_lines = delegator_contents.splitlines()
+        if len(actual_lines) > len(expected_lines):
+            difference = (
+                f"has extra line(s); expected exactly {expected_lines!r}, "
+                f"got {actual_lines!r}"
+            )
+        elif len(actual_lines) < len(expected_lines):
+            difference = (
+                f"is missing line(s); expected exactly {expected_lines!r}, "
+                f"got {actual_lines!r}"
+            )
+        elif actual_lines[0] != expected_lines[0]:
+            search_prefix = "search --no-floppy --fs-uuid --set=root "
+            if actual_lines[0].startswith(search_prefix):
+                actual_uuid = actual_lines[0][len(search_prefix) :]
+                difference = (
+                    f"has wrong UUID {actual_uuid!r} in its search line; "
+                    f"expected {expected_uuid!r}"
+                )
+            else:
+                difference = (
+                    f"has a different search line; expected {expected_lines[0]!r}, "
+                    f"got {actual_lines[0]!r}"
+                )
+        elif actual_lines[1] != expected_lines[1]:
+            configfile_prefix = "configfile "
+            if actual_lines[1].startswith(configfile_prefix):
+                actual_target = actual_lines[1][len(configfile_prefix) :]
+                difference = (
+                    f"has wrong target {actual_target!r}; expected "
+                    "'/EFI/dr/grub.cfg'"
+                )
+            else:
+                difference = (
+                    f"has a different configfile line; expected {expected_lines[1]!r}, "
+                    f"got {actual_lines[1]!r}"
+                )
+        else:
+            difference = "uses noncanonical line endings or trailing bytes"
+        raise Refused(f"GRUB delegator {delegator} {difference}")
+    menu = context.paths.esp_grub_cfg
+    try:
+        menu_status = os.lstat(menu)
+    except FileNotFoundError as error:
+        raise Refused(
+            f"GRUB delegator {delegator} points to missing menu {menu} after gen-menu"
+        ) from error
+    except OSError as error:
+        raise Refused(f"cannot inspect GRUB menu {menu}: {error}") from error
+    if stat.S_ISLNK(menu_status.st_mode) or not stat.S_ISREG(menu_status.st_mode):
+        raise Refused(f"GRUB menu {menu} is not a regular file after gen-menu")
     return 0
 
 
@@ -808,8 +992,14 @@ def cmd_set_default(context: Context, command: Sequence[str]) -> int:
     if len(command) != 1:
         raise UsageError("usage: dr-state set-default STATE")
     target = _managed_target(command[0], _stored(context))
-    if not context.storage.kernels(target.name):
-        raise StorageError(f"state {target.name} has no bootable kernel")
+    with context.storage.session():
+        if not context.storage.kernels(target.name):
+            raise StorageError(f"state {target.name} has no bootable kernel")
+    _require_boot(context)
+    if isinstance(context.storage, ZfsStorage):
+        running = context.storage.running()
+        if running is not None and ids.parse(running) is None:
+            context.storage.rename_running_clone(target)
     context.storage.activate(target)
     _publish(
         context,
@@ -901,6 +1091,9 @@ def cmd_delete(context: Context, command: Sequence[str]) -> int:
         context.out(f"would delete {target.name}")
         return 0
 
+    if context.storage.name == "zfs":
+        _ensure_control(context)
+
     wanted_default = (
         ids.parse(default.state)
         if default is not None and default.state is not None
@@ -948,6 +1141,10 @@ def cmd_prune(context: Context, command: Sequence[str]) -> int:
         else:
             raise UsageError(f"prune: {option}")
     running = _running_for_required_verb(context, "prune")
+    # The boot selectors are read through the storage's own listing, so the top level must be readable
+    # first: otherwise an unmounted /.top answers every selector question with a refusal about the
+    # selector instead of about the mount. Every other verb already ensures it before reading states.
+    _ensure_top(context)
     boot = _require_boot(context)
     default = boot.default(strict=True)
     oneshot = boot.oneshot(strict=True)
@@ -980,12 +1177,19 @@ def cmd_prune(context: Context, command: Sequence[str]) -> int:
         else None
     )
     doomed_names = frozenset(state.name for state in doomed)
+    if doomed and context.storage.name == "zfs":
+        _ensure_control(context)
     if doomed:
         _publish(context, exclude=doomed_names, requested=wanted_default)
     failed = False
     for state in doomed:
         try:
             context.storage.delete(state)
+        except Refused as error:
+            prefix = "warning: " if context.storage.name == "zfs" else ""
+            context.err(f"dr-state: {prefix}could not delete {state.name}: {error}")
+            failed = failed or context.storage.name != "zfs"
+            continue
         except DrStateError as error:
             context.err(f"dr-state: could not delete {state.name}: {error}")
             failed = True
@@ -1020,9 +1224,20 @@ def cmd_initialize(context: Context, command: Sequence[str]) -> int:
         raise Refused(
             f"initialize-state requires a fresh filesystem containing only {name}"
         )
-    if not (context.paths.top / name).is_dir():
-        raise Refused(f"initial state {name} is not a real top-level directory")
-    kernels = context.storage.kernels(name)
+    if context.storage.name == "zfs":
+        if context.storage.running() != name:
+            raise Refused(f"initial state {name} is not the mounted ZFS root BE")
+    else:
+        try:
+            status = os.lstat(context.paths.top / name)
+        except FileNotFoundError as error:
+            raise Refused(f"initial state {name} is not a real top-level directory") from error
+        except OSError as error:
+            raise Refused(f"cannot inspect initial state {name}: {error}") from error
+        if stat.S_ISLNK(status.st_mode) or not stat.S_ISDIR(status.st_mode):
+            raise Refused(f"initial state {name} is not a real top-level directory")
+    with context.storage.session():
+        kernels = context.storage.kernels(name)
     if not kernels:
         raise Refused("initial state has no complete kernel/initrd pair")
     _ensure_control(context)
@@ -1052,7 +1267,12 @@ def cmd_initialize(context: Context, command: Sequence[str]) -> int:
     )
     sidecar = replace(
         sidecar,
-        kernel=_kernel_at_snapshot(context) or kernels[0].version,
+        # This verb runs inside the installer's chroot, where
+        # /proc/sys/kernel/osrelease is the Live system's kernel and not the
+        # one the installed state carries. The removed shell runtime therefore
+        # passed latest_kernel as an explicit override; record the state's own
+        # newest complete pair, never the installer's kernel.
+        kernel=kernels[0].version,
         kind="live",
         pinned=True,
     )
@@ -1100,45 +1320,254 @@ def cmd_apt_hook(context: Context, command: Sequence[str]) -> int:
     return _snapshot(context, reason="apt", note="", apt_actions=actions)
 
 
+def _boot_chain_value(paths: Paths) -> str:
+    """Which boot chain this target carries, as ``install-btrfs.sh`` recorded it.
+
+    The record is what decides the signed branch, never the presence of a package's
+    files: an operator who upgrades the signed pair onto an unsigned install must
+    still get the unsigned chain it was installed with. An absent record means
+    ``os`` only when none of the signed source files, ESP stages, or Debian
+    delegator exists. Any partial signed evidence is ambiguous, so it refuses by
+    name instead of guessing. A present record must be exactly one known token on
+    one line; malformed values are never cleaned up into a valid chain.
+    """
+
+    record = paths.boot_chain_record
+    try:
+        status = os.lstat(record)
+    except FileNotFoundError:
+        def exists(path: Path) -> bool:
+            try:
+                os.lstat(path)
+            except FileNotFoundError:
+                return False
+            except OSError as error:
+                raise Refused(
+                    f"cannot inspect boot chain evidence {path}: {error}"
+                ) from error
+            return True
+
+        evidence_paths = (
+            ("esp_shim", paths.esp_shim),
+            ("esp_boot_second_stage", paths.esp_boot_second_stage),
+            ("esp_debian_shim", paths.esp_debian_shim),
+            ("esp_debian_second_stage", paths.esp_debian_second_stage),
+            ("shim_efi_source", paths.shim_efi_source),
+            ("grub_signed_source", paths.grub_signed_source),
+            ("esp_delegator_cfg", paths.esp_delegator_cfg),
+        )
+        found = {name: exists(path) for name, path in evidence_paths}
+        signed_sources = found["shim_efi_source"] and found["grub_signed_source"]
+        signed_stages = found["esp_shim"] and found["esp_boot_second_stage"]
+        signed_esp_evidence = signed_stages or found["esp_delegator_cfg"]
+        if signed_sources and signed_esp_evidence:
+            raise Refused(
+                f"boot chain record {record} is missing while the signed source and "
+                "ESP paths are present; restore the record before "
+                "running dr-state install-grub again"
+            )
+        if not any(found.values()):
+            return BOOT_CHAIN_UNSIGNED
+        found_paths = ", ".join(
+            f"{name}={path}"
+            for name, path in evidence_paths
+            if found[name]
+        )
+        raise Refused(
+            f"boot chain record {record} is missing and signed-chain evidence is "
+            f"incomplete; found {found_paths}; refusing to guess which chain to "
+            "install"
+        )
+    except OSError as error:
+        raise Refused(f"cannot inspect boot chain record {record}: {error}") from error
+    if stat.S_ISLNK(status.st_mode) or not stat.S_ISREG(status.st_mode):
+        raise Refused(f"boot chain record {record} is not a regular file")
+    try:
+        raw = record.read_bytes()
+    except OSError as error:
+        raise Refused(f"cannot read boot chain record {record}: {error}") from error
+    try:
+        value = raw.decode("ascii")
+    except UnicodeError as error:
+        raise Refused(f"cannot read boot chain record {record}: {error}") from error
+    if value.endswith("\r\n"):
+        value = value[:-2]
+    elif value.endswith("\n"):
+        value = value[:-1]
+    if "\r" in value or "\n" in value or value not in BOOT_CHAINS:
+        raise Refused(
+            f"boot chain record {record} names {value!r}, not one of "
+            f"{BOOT_CHAIN_SIGNED} (Secure Boot) or {BOOT_CHAIN_UNSIGNED} (unsigned); "
+            "the record must contain exactly one token on one line; refusing to guess "
+            "which chain to install"
+        )
+    return value
+
+
+def _signed_chain_source(context: Context, source: str) -> bytes:
+    """Read one of Debian's signed stages, refusing by name when it is missing."""
+
+    path = context.paths.absolute(source)
+    try:
+        status = os.lstat(path)
+    except FileNotFoundError:
+        raise Refused(
+            f"the signed Secure Boot chain needs {source}, which this target does not "
+            "install; the package that provides it is missing (install Debian's "
+            "shim-signed and grub-efi-amd64-signed, or install without --secure-boot)"
+        ) from None
+    except OSError as error:
+        raise Refused(f"cannot inspect signed stage {source}: {error}") from error
+    if stat.S_ISLNK(status.st_mode) or not stat.S_ISREG(status.st_mode):
+        raise Refused(f"signed stage {source} is not a regular file")
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        raise Refused(f"cannot read signed stage {source}: {error}") from error
+
+
+def _install_signed_chain(context: Context) -> None:
+    """Write Debian's two signed stages to the four ESP paths and the delegator stub."""
+
+    shim = _signed_chain_source(context, SHIM_SOURCE)
+    grub = _signed_chain_source(context, SIGNED_GRUB_SOURCE)
+    # GRUB can read a config beside the launched image before its embedded prefix;
+    # the removable signed image starts in EFI/BOOT, so a stale config there shadows
+    # EFI/debian/grub.cfg. Remove a plain file, but do not follow or remove other objects.
+    boot_shadow = context.paths.esp_boot_second_stage.parent / "grub.cfg"
+    try:
+        shadow_status = os.lstat(boot_shadow)
+    except FileNotFoundError:
+        pass
+    except OSError as error:
+        raise Refused(
+            f"cannot inspect EFI/BOOT GRUB config shadow {boot_shadow}: {error}"
+        ) from error
+    else:
+        if not stat.S_ISREG(shadow_status.st_mode):
+            raise Refused(
+                f"EFI/BOOT GRUB config shadow {boot_shadow} is not a regular file; "
+                "refusing to alter it"
+            )
+        try:
+            boot_shadow.unlink()
+        except OSError as error:
+            raise Refused(
+                f"cannot remove EFI/BOOT GRUB config shadow {boot_shadow}: {error}"
+            ) from error
+    context.paths.esp_debian_dir.mkdir(parents=True, exist_ok=True)
+    context.paths.esp_delegator_cfg.parent.mkdir(parents=True, exist_ok=True)
+    # The same two bytes, in the location a firmware falls back to and in Debian's
+    # own layout; the second stage sits beside the first because that is where shim
+    # looks for it.
+    for destination, payload in (
+        (context.paths.esp_shim, shim),
+        (context.paths.esp_boot_second_stage, grub),
+        (context.paths.esp_debian_shim, shim),
+        (context.paths.esp_debian_second_stage, grub),
+    ):
+        atomic_write(destination, payload, mode=0o644)
+    # EFI/debian/grub.cfg is the file the signed GRUB reads (its embedded prefix is
+    # /EFI/debian), and it only hands over to the menu dr-state owns. The ESP is
+    # looked up by the UUID its fstab line records, so a second disk with the
+    # installer's ESP label but a different UUID cannot be chosen instead. The
+    # exact-match guard proves what dr-state wrote, not what GRUB resolves on a
+    # host with a duplicate ESP UUID.
+    esp_uuid = _esp_uuid(context.paths)
+    delegator = (
+        f"search --no-floppy --fs-uuid --set=root {esp_uuid}\n"
+        "configfile /EFI/dr/grub.cfg\n"
+    )
+    atomic_write(context.paths.esp_delegator_cfg, delegator, mode=0o644)
+
+
+def _esp_uuid(paths: Paths) -> str:
+    """Return the ESP's 4-4 vfat UUID recorded in fstab.
+
+    Refuse malformed or missing ESP entries.
+    """
+
+    try:
+        lines = paths.fstab.read_text(encoding="utf-8").splitlines()
+    except (FileNotFoundError, OSError, UnicodeError) as error:
+        raise Refused(f"cannot read {paths.fstab}: {error}") from error
+    for line_number, raw_line in enumerate(lines, start=1):
+        fields = raw_line.split()
+        # A UUID token containing whitespace shifts the mountpoint later in the
+        # six-field fstab record; catch that malformed line instead of skipping it.
+        esp_pair_at = next(
+            (
+                index
+                for index in range(1, min(len(fields) - 1, 6))
+                if fields[index] == "/boot/efi" and fields[index + 1] == "vfat"
+            ),
+            None,
+        )
+        if esp_pair_at is None:
+            continue
+        source = fields[0]
+        if esp_pair_at != 1:
+            if source.startswith("UUID="):
+                raise Refused(
+                    f"{paths.fstab}: line {line_number} has malformed ESP UUID; "
+                    "expected vfat UUID=<4-4 hex digits>"
+                )
+            continue
+        if source.startswith("UUID="):
+            uuid = source.removeprefix("UUID=")
+            if not _ESP_UUID_RE.fullmatch(uuid):
+                raise Refused(
+                    f"{paths.fstab}: line {line_number} has malformed ESP UUID; "
+                    "expected vfat UUID=<4-4 hex digits>"
+                )
+            return uuid
+    raise Refused(
+        f"{paths.fstab} has no ESP UUID line; the signed chain cannot address the "
+        "ESP it must hand over to, and guessing a device is not an option"
+    )
+
+
 def cmd_install_grub(context: Context, command: Sequence[str]) -> int:
     if command:
         raise UsageError("install-grub takes no arguments")
-    if not context.paths.esp.is_dir():
-        raise Refused(f"ESP {context.paths.esp} is missing or not mounted")
+    _ensure_esp(context)
     context.paths.esp_dir.mkdir(parents=True, exist_ok=True)
     (context.paths.esp / "EFI" / "BOOT").mkdir(parents=True, exist_ok=True)
-    completed = context.runner.run(
-        [
-            "grub-mkimage",
-            "-O",
-            "x86_64-efi",
-            "-o",
-            str(context.paths.esp / "EFI" / "BOOT" / "BOOTX64.EFI"),
-            "-p",
-            "(,gpt1)/EFI/dr",
-            "part_gpt",
-            "fat",
-            "btrfs",
-            "search",
-            "search_fs_uuid",
-            "normal",
-            "linux",
-            "configfile",
-            "echo",
-            "test",
-            "ls",
-            "loadenv",
-            "serial",
-            "terminal",
-            "efi_gop",
-            "gzio",
-        ]
-    )
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip()
-        raise BootError(
-            "grub-mkimage failed" + (f": {detail}" if detail else "")
+    if _boot_chain_value(context.paths) == BOOT_CHAIN_SIGNED:
+        _install_signed_chain(context)
+    else:
+        completed = context.runner.run(
+            [
+                "grub-mkimage",
+                "-O",
+                "x86_64-efi",
+                "-o",
+                str(context.paths.esp / "EFI" / "BOOT" / "BOOTX64.EFI"),
+                "-p",
+                "/EFI/dr",
+                "part_gpt",
+                "fat",
+                "btrfs",
+                "search",
+                "search_fs_uuid",
+                "normal",
+                "linux",
+                "configfile",
+                "echo",
+                "test",
+                "ls",
+                "loadenv",
+                "serial",
+                "terminal",
+                "efi_gop",
+                "gzio",
+            ]
         )
+        if completed.returncode != 0:
+            detail = completed.stderr.strip() or completed.stdout.strip()
+            raise BootError(
+                "grub-mkimage failed" + (f": {detail}" if detail else "")
+            )
     if not context.paths.esp_grubenv.exists():
         completed = context.runner.run(
             ["grub-editenv", str(context.paths.esp_grubenv), "create"]
@@ -1156,6 +1585,7 @@ def cmd_install_grub(context: Context, command: Sequence[str]) -> int:
 def cmd_install_systemd_boot(context: Context, command: Sequence[str]) -> int:
     if command:
         raise UsageError("install-systemd-boot takes no arguments")
+    _ensure_esp(context)
     SdbootBoot(
         context.paths,
         context.storage,
@@ -1165,12 +1595,23 @@ def cmd_install_systemd_boot(context: Context, command: Sequence[str]) -> int:
     return 0
 
 
+def cmd_install_zfsbootmenu(context: Context, command: Sequence[str]) -> int:
+    if command:
+        raise UsageError("install-zfsbootmenu takes no arguments")
+    if context.storage.name != "zfs":
+        raise Unsupported("install-zfsbootmenu requires ZFS storage")
+    _ensure_esp(context)
+    ZbmBoot(context.paths, context.storage, context.runner).install()
+    return 0
+
+
 Dispatch = Callable[[Context, Sequence[str]], int]
 
 
 COMMANDS: dict[str, Dispatch] = {
     "install-grub": cmd_install_grub,
     "install-systemd-boot": cmd_install_systemd_boot,
+    "install-zfsbootmenu": cmd_install_zfsbootmenu,
     "initialize-state": cmd_initialize,
     "gen-menu": cmd_gen_menu,
     "snapshot": cmd_snapshot,
@@ -1187,6 +1628,7 @@ WRITERS = frozenset(
     {
         "install-grub",
         "install-systemd-boot",
+        "install-zfsbootmenu",
         "initialize-state",
         "gen-menu",
         "snapshot",
@@ -1211,7 +1653,7 @@ def execute(
     handler = COMMANDS.get(name)
     if handler is None:
         raise UsageError(
-            "usage: dr-state install-grub|install-systemd-boot|"
+            "usage: dr-state install-grub|install-systemd-boot|install-zfsbootmenu|"
             "initialize-state STATE TIMESTAMP|"
             "gen-menu [--default STATE]|snapshot [--reason WORD] [--note TEXT]|"
             "apt-pre-install-pkgs|list [--long]|show STATE|set-default STATE|"

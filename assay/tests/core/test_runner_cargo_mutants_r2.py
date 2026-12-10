@@ -589,9 +589,13 @@ def test_a_manifest_edited_by_the_command_is_ignored(git_repo: GitRepo, tmp_path
 
 # --- the workspace root is resolved BEFORE the command runs (review finding 1) --
 #
-# A refusal found after R0 passed would leave a verdict `verify` rejects (an R2
-# ERROR/BAD_LANE_CONFIG beside a passing R0, whose mutation buckets re-derive to
-# PASS). So an unusable manifest is a lane-level refusal, like a tracked `<out>`.
+# An unusable manifest is a lane-configuration input error, so the whole-lane
+# refusal shape (the same pair at every declared level) deliberately discards
+# the earlier measurements, like a tracked `<out>` does.
+#
+# Since B525, `verify` DOES accept a truthful R2-only ERROR/BAD_LANE_CONFIG
+# beside a passing R0 -- the `strict_test_selection` refusal renders exactly
+# that -- so this choice is about scope, not about what the verifier admits.
 
 
 def _break_manifest(git_repo: GitRepo, how: str) -> None:

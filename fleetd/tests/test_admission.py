@@ -89,6 +89,7 @@ def _capacity(
             _fact(charges),
             _fact({"ops": ("merge-gate", "dev", "gate", "campaign")}),
             _fact({"checkout": 0, "docker": 0}),
+            Fact.unknown("not-configured: facts.toml.policy.max_upload_store_bytes"),
             _fact(3.0),
             _fact({"wait_s": 0.0, "settle_s": 0.0}),
             _fact(aging_s),
@@ -282,6 +283,57 @@ def _lease_request(*, lease_id="ops-lease-1", container_name="rg-lane-1", footpr
     )
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("a" * 12, True), ("f" * 63, True), ("a" * 11, False), ("a" * 64, False),
+     ("A" * 12, False), (None, False)],
+)
+def test_ambiguous_container_name_predicate(value, expected):
+    assert admission_module.is_ambiguous_container_name(value) is expected
+
+
+@pytest.mark.parametrize("length", [12, 63])
+def test_admission_refuses_ambiguous_hex_container_names(tmp_path, length):
+    book = _book(tmp_path / "state")
+    inspector_calls = []
+    with pytest.raises(
+        AdmissionError,
+        match=admission_module.AMBIGUOUS_CONTAINER_NAME_REASON,
+    ) as refused:
+        book.reserve_lease(
+            _lease_request(container_name="a" * length),
+            authenticated_group="ops",
+            capacity_provider=lambda: _capacity(),
+            legacy_jobs_provider=lambda: (),
+            inspector=lambda name: inspector_calls.append(name),
+            wait_s=0,
+        )
+    assert refused.value.exit_code == ExitCode.REFUSAL
+    assert inspector_calls == []
+    assert book.status("ops-lease-1", "ops") is None
+
+
+def test_existing_lease_state_with_ambiguous_hex_name_still_loads(tmp_path):
+    path = tmp_path / "ops-existing.json"
+    path.write_text(json.dumps({
+        "lease_id": "ops-existing",
+        "group": "ops",
+        "digest": "a" * 64,
+        "container_name": "b" * 12,
+        "priority": "gate",
+        "footprint": "small",
+        "state": "pending",
+        "released": False,
+        "container_id": None,
+        "charged_bytes": 1,
+        "current_warm_bytes": 0,
+        "planned_cores": 1,
+        "created_at": 1,
+    }), encoding="utf-8")
+    loaded = admission_module._read_lease_record(path, expected_id="ops-existing")
+    assert loaded["container_name"] == "b" * 12
+
+
 def _admit(book, capacity, *, job_id="ops-run-1", digest="a" * 64, group="ops", priority="gate",
            footprint="small", cores=1, legacy_jobs=(), provider=None):
     capacity_provider = provider if provider is not None else lambda: capacity
@@ -345,6 +397,85 @@ def test_admission_record_is_durable_idempotent_group_bound_and_flocked(tmp_path
     assert replay.existing is True
     assert replay.handle is None
     assert book.is_live("ops-run-1") is False
+
+
+def test_executor_terminal_details_survive_completion_and_restart(tmp_path):
+    book = _book(tmp_path / "state")
+    admitted = _admit(book, _capacity(), job_id="ops-result-details")
+    details = {
+        "verdict": "PASS",
+        "exit_code": 0,
+        "lane": "r0-r1",
+        "api": "fleet-host-agent/1",
+        "collected_at": "2026-11-27T00:00:00Z",
+        "result_sha256": "a" * 64,
+        "result_size": 1234,
+    }
+
+    admitted.handle.complete(terminal_details=details)
+
+    terminal = _book(tmp_path / "state").status("ops-result-details", "ops")
+    assert terminal is not None
+    assert {field: terminal[field] for field in details} == details
+    assert terminal["state"] == "completed"
+
+
+@pytest.mark.parametrize("field, value, message", [
+    ("partial", None, "incomplete executor result details"),
+    ("verdict", "MAYBE", "invalid executor verdict"),
+    ("exit_code", True, "invalid executor exit code"),
+    ("lane", "", "invalid executor identity details"),
+    ("api", "other", "invalid executor identity details"),
+    ("collected_at", "not-a-time", "invalid collected_at"),
+    ("result_sha256", "not-a-digest", "invalid result sha256"),
+    ("result_size", -1, "invalid result size"),
+])
+def test_terminal_record_executor_details_are_closed_and_typed(tmp_path, field, value, message):
+    record = _parser_record("terminal")
+    details = {
+        "verdict": "PASS", "exit_code": 0, "lane": "r0-r1", "api": "fleet-host-agent/1",
+        "collected_at": "2026-11-27T00:00:00Z", "result_sha256": "a" * 64, "result_size": 12,
+    }
+    record.update(details)
+    if field == "partial":
+        record.pop("result_size")
+    else:
+        record[field] = value
+    path = _parser_path(tmp_path, "terminal")
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    with pytest.raises(AdmissionError, match=message):
+        admission_module._read_terminal_record(path, expected_id="ops-record")
+
+
+@pytest.mark.parametrize("field, value, message", [
+    ("partial", None, "closed field set"),
+    ("verdict", "MAYBE", "terminal verdict is invalid"),
+    ("exit_code", True, "terminal exit code is invalid"),
+    ("lane", "", "identity details are invalid"),
+    ("api", "other", "identity details are invalid"),
+    ("collected_at", "bad", "collected_at is invalid"),
+    ("result_sha256", "bad", "result sha256 is invalid"),
+    ("result_size", -1, "result size is invalid"),
+])
+def test_admission_completion_rejects_invalid_executor_details_without_releasing_charge(
+    tmp_path, field, value, message,
+):
+    book = _book(tmp_path / "state")
+    admitted = _admit(book, _capacity(), job_id="ops-invalid-details")
+    details = {
+        "verdict": "PASS", "exit_code": 0, "lane": "r0-r1", "api": "fleet-host-agent/1",
+        "collected_at": "2026-11-27T00:00:00Z", "result_sha256": "a" * 64, "result_size": 12,
+    }
+    if field == "partial":
+        details.pop("result_size")
+    else:
+        details[field] = value
+
+    with pytest.raises(AdmissionError, match=message):
+        admitted.handle.complete(terminal_details=details)
+    assert admitted.handle.live is True
+    assert book.is_live("ops-invalid-details") is True
 
 
 def test_record_and_executor_flock_exist_before_queue_lock_is_released(tmp_path, monkeypatch):
@@ -581,6 +712,21 @@ def test_absent_guard_does_not_require_state_or_freeze_count(tmp_path):
     result = _admit(_book(tmp_path / "state"), capacity)
     assert result.handle is not None
     result.handle.complete()
+
+
+def test_unknown_guard_presence_refuses_admission(tmp_path):
+    base = _capacity()
+    capacity = replace(
+        base,
+        guard=GuardFacts(Fact.unknown("guard configuration stat failed: Permission denied"),
+                         Fact.unknown("guard absent"), Fact.unknown("guard absent"),
+                         Fact.unknown("guard absent")),
+    )
+    book = _book(tmp_path / "state")
+    with pytest.raises(AdmissionError, match="guard.guard_present unavailable") as raised:
+        _admit(book, capacity)
+    assert raised.value.exit_code == 75
+    assert book.status("ops-run-1", "ops") is None
 
 
 def test_enforce_guard_with_zero_frozen_units_allows_admission(tmp_path):
@@ -3065,6 +3211,34 @@ def test_exactly_one_of_two_fitting_waiters_is_admissible_so_neither_blocks_the_
     assert allowed == [admitted]
 
 
+def test_aged_nonfitting_reservation_does_not_allow_merge_gates_to_pass_out_of_queue_order(tmp_path):
+    book = _book(tmp_path / "state")
+    capacity = _capacity()
+    existing_charge = {
+        "job_id": "ops-existing", "charged_bytes": 2 * GIB,
+        "current_warm_bytes": 0, "planned_cores": 1.0,
+    }
+    holder = _waiting_row("ops-aged-holder", "campaign", 0.0)
+    holder["footprint"] = "large"
+    first = _waiting_row("ops-first-merge", "merge-gate", 50.0)
+    second = _waiting_row("ops-second-merge", "merge-gate", 51.0)
+    rows = [holder, first, second]
+
+    assert book._queue_allows(second, rows, capacity, {"job:ops-existing": existing_charge}, (), 100.0, 60.0) is False
+    assert book._queue_allows(first, rows, capacity, {"job:ops-existing": existing_charge}, (), 100.0, 60.0) is True
+
+    admitted_first = {
+        "job_id": first["job_id"], "charged_bytes": GIB // 2,
+        "current_warm_bytes": 0, "planned_cores": 1.0,
+    }
+    after_first_admission = [holder, second]
+    assert book._queue_allows(
+        second, after_first_admission,
+        capacity, {"job:ops-existing": existing_charge, "job:ops-first-merge": admitted_first}, (),
+        100.0, 60.0,
+    ) is True
+
+
 def test_expired_wait_names_the_last_refusal(tmp_path):
     clock = _FakeClock()
     capacity = replace(
@@ -3081,6 +3255,24 @@ def test_expired_wait_names_the_last_refusal(tmp_path):
     assert raised.value.exit_code == 75
     assert "policy.legacy_planned_cores unavailable: legacy core policy missing" in raised.value.reason
     assert book.status("ops-waits-for-policy", "ops") is None
+
+
+def test_custom_waiter_disconnect_withdraws_its_record_before_returning(tmp_path):
+    book = _book(tmp_path / "state")
+    with pytest.raises(AdmissionError, match="client disconnected") as raised:
+        book.submit(
+            _request(job_id="ops-disconnected-waiter", footprint="small"),
+            authenticated_group="ops",
+            capacity_provider=lambda: _capacity(),
+            legacy_jobs_provider=lambda: ("legacy-running",),
+            wait_s=10,
+            waiter=lambda _seconds: (_ for _ in ()).throw(
+                AdmissionError(ExitCode.IDENTITY_OR_TRANSPORT, "client disconnected")
+            ),
+        )
+
+    assert raised.value.exit_code == ExitCode.IDENTITY_OR_TRANSPORT
+    assert book.status("ops-disconnected-waiter", "ops") is None
 
 
 def test_unreadable_terminal_of_an_unrelated_finished_job_does_not_block_admission(tmp_path):
@@ -3140,3 +3332,206 @@ def test_wait_that_expires_before_any_decision_names_no_refusal(tmp_path):
     assert raised.value.exit_code == 75
     assert raised.value.reason == "wait expired; waiter withdrawn and the book confirms the job never started"
     assert book.status("ops-late-start", "ops") is None
+
+
+def test_failure_before_the_rename_keeps_an_existing_file_byte_identical(tmp_path, monkeypatch):
+    path = tmp_path / "existing.json"
+    path.write_bytes(b'{"owner": "another record"}')
+    before = path.read_bytes()
+    monkeypatch.setattr(
+        admission_module.os, "replace",
+        lambda *_args: (_ for _ in ()).throw(OSError("injected rename failure")),
+    )
+    with pytest.raises(AdmissionError, match="cannot atomically write admission record") as raised:
+        admission_module._atomic_json(path, {"job_id": "ops-rename-failure"})
+    assert raised.value.exit_code == 75
+    assert getattr(raised.value, "precedes_rename", False) is True
+    assert path.read_bytes() == before
+    assert list(path.parent.glob(".admission-*")) == []
+
+
+def test_unserialisable_value_precedes_the_rename_and_keeps_the_file(tmp_path):
+    path = tmp_path / "existing.json"
+    path.write_bytes(b"{\"owner\": \"another record\"}")
+    before = path.read_bytes()
+    with pytest.raises(AdmissionError, match="cannot atomically write admission record") as raised:
+        admission_module._atomic_new_json(path, {"unsupported": object()})
+    assert raised.value.exit_code == 75
+    assert getattr(raised.value, "precedes_rename", False) is True
+    assert path.read_bytes() == before
+
+
+def test_directory_fsync_failure_after_the_rename_still_rolls_the_new_record_back(tmp_path, monkeypatch):
+    book = _book(tmp_path / "post-rename")
+    real_fsync_dir = admission_module._fsync_dir
+    calls = 0
+
+    def fail_first_directory_fsync(path):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("injected directory fsync failure")
+        return real_fsync_dir(path)
+
+    monkeypatch.setattr(admission_module, "_fsync_dir", fail_first_directory_fsync)
+    with pytest.raises(AdmissionError, match="cannot atomically write admission record") as raised:
+        _admit(book, _capacity(), job_id="ops-post-rename-fsync")
+    assert raised.value.exit_code == 75
+    assert getattr(raised.value, "precedes_rename", False) is False
+    assert not book._record_path("ops-post-rename-fsync").exists()
+
+
+def _queued_record(request, *, digest=None, **overrides):
+    record = {
+        "schema": "fleet-admission/1",
+        "job_id": request.job_id,
+        "group": "ops",
+        "digest": request.digest() if digest is None else digest,
+        "priority": "gate",
+        "footprint": "small",
+        "planned_cores": 1.0,
+        "charged_bytes": GIB,
+        "current_warm_bytes": 0,
+        "state": "admitted",
+        "created_at": 1.0,
+    }
+    record.update(overrides)
+    return record
+
+
+def test_a_record_that_appears_while_a_job_waits_is_returned_as_existing(tmp_path):
+    clock = _FakeClock()
+    blocked = _capacity(warm=7 * GIB)
+    book = _book(tmp_path / "loop-state", clock=clock, waiter=clock.wait)
+    request = _request(job_id="ops-appears-in-loop")
+    written: dict[str, object] = {}
+
+    def write_record_then_advance(seconds):
+        if not written:
+            path = book._record_path(request.job_id)
+            path.write_text(json.dumps(_queued_record(request)), encoding="utf-8")
+            written["bytes"] = path.read_bytes()
+        clock.now += min(seconds, 0.1)
+
+    clock.on_wait = write_record_then_advance
+    result = book.submit(request, authenticated_group="ops", capacity_provider=lambda: blocked,
+                         legacy_jobs_provider=lambda: (), wait_s=10)
+    assert result.existing is True
+    assert result.handle is None
+    assert result.record["job_id"] == request.job_id
+    assert result.record["state"] == "admitted"
+    path = book._record_path(request.job_id)
+    assert path.read_bytes() == written["bytes"]
+    assert list(book.waiting_dir.glob("*.json")) == []
+    assert book.status(request.job_id, "ops") is not None
+
+
+def test_a_record_that_appears_at_expiry_is_returned_as_existing(tmp_path):
+    clock = _FakeClock()
+    blocked = _capacity(warm=7 * GIB)
+    book = _book(tmp_path / "expiry-state", clock=clock, waiter=clock.wait)
+    request = _request(job_id="ops-appears-at-expiry")
+    written: dict[str, object] = {}
+
+    def write_record_then_reach_the_deadline(seconds):
+        if not written:
+            path = book._record_path(request.job_id)
+            path.write_text(json.dumps(_queued_record(request)), encoding="utf-8")
+            written["bytes"] = path.read_bytes()
+        clock.now = 0.6
+
+    clock.on_wait = write_record_then_reach_the_deadline
+    result = book.submit(request, authenticated_group="ops", capacity_provider=lambda: blocked,
+                         legacy_jobs_provider=lambda: (), wait_s=0.5)
+    assert result.existing is True
+    assert result.handle is None
+    assert result.record["job_id"] == request.job_id
+    path = book._record_path(request.job_id)
+    assert path.read_bytes() == written["bytes"]
+    assert list(book.waiting_dir.glob("*.json")) == []
+
+
+def test_a_lease_record_that_appears_while_a_lease_waits_is_returned_as_existing(tmp_path):
+    clock = _FakeClock()
+    blocked = _capacity(warm=7 * GIB)
+    book = _book(tmp_path / "lease-state", clock=clock, waiter=clock.wait)
+    request = _lease_request(lease_id="ops-lease-waited", container_name="rg-lease-1")
+    written: dict[str, object] = {}
+
+    def write_lease_record_then_advance(seconds):
+        if not written:
+            path = book._lease_path(request.lease_id)
+            record = {
+                "schema": "fleet-admission-lease/1",
+                "lease_id": request.lease_id,
+                "group": "ops",
+                "digest": request.digest(),
+                "container_name": request.container_name,
+                "container_id": None,
+                "priority": "gate",
+                "footprint": "small",
+                "planned_cores": 1.0,
+                "charged_bytes": GIB,
+                "current_warm_bytes": 0,
+                "state": "pending",
+                "released": False,
+                "created_at": 1.0,
+            }
+            path.write_text(json.dumps(record), encoding="utf-8")
+            written["bytes"] = path.read_bytes()
+        clock.now += seconds
+
+    clock.on_wait = write_lease_record_then_advance
+    result = book.reserve_lease(
+        request, authenticated_group="ops", capacity_provider=lambda: blocked,
+        legacy_jobs_provider=lambda: (), inspector=lambda _name: InspectorAnswer.NO_SUCH_OBJECT, wait_s=10,
+    )
+    assert result.existing is True
+    assert result.handle is None
+    assert result.record["lease_id"] == request.lease_id
+    lease_path = book._lease_path(request.lease_id)
+    assert lease_path.read_bytes() == written["bytes"]
+    assert list(book.waiting_dir.glob("*.json")) == []
+
+
+def test_a_record_with_a_different_digest_refuses_and_withdraws_the_waiter(tmp_path):
+    clock = _FakeClock()
+    blocked = _capacity(warm=7 * GIB)
+    book = _book(tmp_path / "digest-state", clock=clock, waiter=clock.wait)
+    request = _request(job_id="ops-other-digest")
+
+    def write_a_conflicting_record_then_advance(seconds):
+        if not clock.now:
+            path = book._record_path(request.job_id)
+            path.write_text(json.dumps(_queued_record(request, digest="b" * 64)), encoding="utf-8")
+        clock.now += seconds
+
+    clock.on_wait = write_a_conflicting_record_then_advance
+    with pytest.raises(AdmissionError, match="different request digest") as raised:
+        book.submit(request, authenticated_group="ops", capacity_provider=lambda: blocked,
+                    legacy_jobs_provider=lambda: (), wait_s=10)
+    assert raised.value.exit_code == ExitCode.REFUSAL
+    assert list(book.waiting_dir.glob("*.json")) == []
+    assert book._record_path(request.job_id).exists()
+
+
+def test_a_waiter_admits_again_over_its_own_record_left_by_an_unconfirmed_rollback(tmp_path, monkeypatch):
+    clock = _FakeClock()
+    book = _book(tmp_path / "own-stray-state", clock=clock, waiter=clock.wait)
+    real_write = admission_module._atomic_new_json
+    writes: list[object] = []
+
+    def leave_the_first_record_behind(path, value):
+        real_write(path, value)
+        writes.append(path)
+        if len(writes) == 1:
+            raise AdmissionError(ExitCode.QUEUED_WITHDRAWN, "injected unconfirmed rollback")
+
+    monkeypatch.setattr(admission_module, "_atomic_new_json", leave_the_first_record_behind)
+    result = book.submit(_request(job_id="ops-own-stray"), authenticated_group="ops",
+                         capacity_provider=lambda: _capacity(), legacy_jobs_provider=lambda: (), wait_s=10)
+    assert result.existing is False
+    assert result.handle is not None
+    assert len(writes) == 2
+    assert list(book.waiting_dir.glob("*.json")) == []
+    result.handle.complete()

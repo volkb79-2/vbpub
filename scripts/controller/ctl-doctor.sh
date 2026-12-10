@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Read-only preflight of one controller machine: is everything the controller kit needs in place?
 #
 # usage: ctl-doctor.sh [--json] [--scan <dir>]...
@@ -108,7 +109,10 @@ if [[ -n $stray ]]; then
 fi
 record OK env-file 'controller.local.env parses (assignments only)'
 
-CONTROLLER_INIT_READONLY=1
+# Read by lib.sh's controller_init_resolve (a read-only caller keeps the
+# configured spelling of a missing directory instead of resolving it).
+# shellcheck disable=SC2034
+export CONTROLLER_INIT_READONLY=1
 controller_init
 if [[ ! -d $CONTROLLER_HOME ]]; then
   record FAIL home "CONTROLLER_HOME from controller.local.env does not exist: $CONTROLLER_HOME" "create that directory or correct CONTROLLER_HOME in '$env_file'"
@@ -288,7 +292,8 @@ else
 fi
 
 # ---- gate profile ----------------------------------------------------------------------------------------------------------
-record INFO run-gate-profile "effective RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-off} (gate-run.sh defaults to off when unset)"
+run_gate_profile=${RUN_GATE_PROFILE:-$(controller_run_gate_profile_default)}
+record INFO run-gate-profile "effective RUN_GATE_PROFILE=$run_gate_profile (gate-run.sh defaults to off when unset; the shipped value is controller_run_gate_profile_default in lib.sh)"
 
 # ---- runs / logs directories ---------------------------------------------------------------------------------------------
 dir_check() {
@@ -344,7 +349,7 @@ gate_lock_check() {
     else record FAIL "$name" "the directory for the lock file is missing or not writable: $(disp "$parent")" "mkdir -p '$parent' and make it writable, or $move"; fi
   fi
 }
-gate_slots=${CONTROLLER_GATE_SLOTS:-2}
+gate_slots=${CONTROLLER_GATE_SLOTS:-$(controller_gate_slots_default)}
 if [[ $gate_slots =~ ^[1-8]$ ]]; then
   if [[ -z ${CONTROLLER_GATE_SLOTS:-} ]]; then record INFO gate-slots "effective local gate slots: $gate_slots (CONTROLLER_GATE_SLOTS is not set: the default of 2 keeps the memory-capped controller devcontainer safe)"
   else record INFO gate-slots "effective local gate slots: $gate_slots (CONTROLLER_GATE_SLOTS)"; fi

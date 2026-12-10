@@ -16,6 +16,7 @@ use hostobs_probe::live::ProbeBackend;
 use hostobs_probe::sampler::{self, Published, SamplerConfig, SamplerError};
 use hostobs_serve::backend::Identity;
 use hostobs_serve::server::Server;
+use hostobs_store::annotate::{Annotator, AnnotatorConfigError};
 use hostobs_store::error::StoreError;
 use hostobs_store::store::Store;
 use rustix::event::{eventfd, EventfdFlags};
@@ -53,7 +54,7 @@ fn entry(arguments: &[String]) -> i32 {
             0
         }
         Ok(Action::Run { config }) => match serve(&config) {
-            Ok(()) => 1,
+            Ok(status) => status,
             Err(ProcessError::Startup(error)) => refuse(error),
             Err(ProcessError::Run(error)) => {
                 eprintln!("hostobs-probe: server loop: {error}");
@@ -64,7 +65,7 @@ fn entry(arguments: &[String]) -> i32 {
     }
 }
 
-fn serve(config_path: &Path) -> Result<(), ProcessError> {
+fn serve(config_path: &Path) -> Result<i32, ProcessError> {
     let listen_pid = listen_variable("LISTEN_PID").map_err(ProcessError::Startup)?;
     let listen_fds = listen_variable("LISTEN_FDS").map_err(ProcessError::Startup)?;
     let listen_fdnames = listen_variable("LISTEN_FDNAMES").map_err(ProcessError::Startup)?;
@@ -93,8 +94,9 @@ fn serve(config_path: &Path) -> Result<(), ProcessError> {
     let store_config = config
         .store_config(epoch)
         .map_err(|error| ProcessError::Startup(StartupError::Store(error)))?;
-    // The probe opens the store at startup and records nothing yet.
     let store = open_store(store_config).map_err(ProcessError::Startup)?;
+    let annotator = Annotator::new(config.annotate_rate_per_s, config.annotate_burst)
+        .map_err(|error| ProcessError::Startup(StartupError::AnnotatorConfig(error)))?;
 
     let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(|error| {
         ProcessError::Startup(StartupError::Eventfd(io::Error::from_raw_os_error(
@@ -104,6 +106,8 @@ fn serve(config_path: &Path) -> Result<(), ProcessError> {
     let sampler_wake = wake
         .try_clone()
         .map_err(|error| ProcessError::Startup(StartupError::WakeClone(error)))?;
+    let signal = driver::signal_fd()
+        .map_err(|error| ProcessError::Startup(StartupError::SignalFd(error)))?;
     let limits = config.server_limits();
     let published = Arc::new(Published::new(started_mono_ns, started_real_ns));
     let sampler_cfg = SamplerConfig {
@@ -114,6 +118,7 @@ fn serve(config_path: &Path) -> Result<(), ProcessError> {
         max_rows: config.max_rows,
     };
     let stop = Arc::new(AtomicBool::new(false));
+    let signal_cause = Arc::new(AtomicBool::new(false));
     let _sampler = sampler::spawn(
         sampler_cfg,
         Arc::clone(&published),
@@ -121,20 +126,29 @@ fn serve(config_path: &Path) -> Result<(), ProcessError> {
         Arc::clone(&stop),
     )
     .map_err(|error| ProcessError::Startup(StartupError::Sampler(error)))?;
-    let backend = ProbeBackend::new(identity, Arc::clone(&published));
+    let backend_clock = clock;
+    let backend = ProbeBackend::new(
+        identity,
+        Arc::clone(&published),
+        store,
+        annotator,
+        move || backend_clock.mono_ns(),
+    );
     let server = Server::new(limits, backend);
     let mut now_ns = || clock.mono_ns();
     let result = driver::run(
         server,
         listeners,
-        wake,
+        driver::PollDescriptors { wake, signal },
         stop,
+        signal_cause,
         Path::new(PROC_ROOT),
         &config.cgroup_root,
         &mut now_ns,
     );
-    drop(store);
-    result.map_err(ProcessError::Run)
+    result
+        .map(driver::StopCause::exit_status)
+        .map_err(ProcessError::Run)
 }
 
 fn open_store(config: hostobs_store::store::StoreConfig) -> Result<Store, StartupError> {
@@ -193,7 +207,9 @@ enum StartupError {
     BootId(IdentityError),
     Eventfd(io::Error),
     WakeClone(io::Error),
+    SignalFd(io::Error),
     Sampler(SamplerError),
+    AnnotatorConfig(AnnotatorConfigError),
     Store(StoreError),
     StoreTmpfsDir,
 }
@@ -209,7 +225,16 @@ impl fmt::Display for StartupError {
             StartupError::BootId(error) => write!(f, "cannot read {BOOT_ID_PATH}: {error}"),
             StartupError::Eventfd(error) => write!(f, "cannot create wake eventfd: {error}"),
             StartupError::WakeClone(error) => write!(f, "cannot clone wake eventfd: {error}"),
+            StartupError::SignalFd(error) => write!(f, "cannot prepare SIGTERM signalfd: {error}"),
             StartupError::Sampler(error) => error.fmt(f),
+            StartupError::AnnotatorConfig(error) => match error {
+                AnnotatorConfigError::Rate => {
+                    f.write_str("limits.annotate_rate_per_s must be in 1..=1000")
+                }
+                AnnotatorConfigError::Burst => {
+                    f.write_str("limits.annotate_burst must be in 1..=1024")
+                }
+            },
             StartupError::Store(error) => write!(f, "store: {error}"),
             StartupError::StoreTmpfsDir => {
                 f.write_str("store.tmpfs_dir must be on tmpfs; store.dir is durable storage")

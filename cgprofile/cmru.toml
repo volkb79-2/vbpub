@@ -45,6 +45,28 @@ git_tag = true
 build_step = "build"
 artifact_dirs = ["dist"]
 
+[versions.targets."oci.python.314"]
+mode = "single"
+constraint = "*"
+
+[versions.targets."oci.python.314".oci]
+image = "docker.io/library/python"
+tag = "3.14.9-slim"
+selection = "rolling"
+
+[versions.targets."oci.python.314".resolved]
+version = "3.14.9-slim"
+resolved_at = "2026-12-05T07:35:47Z"
+age_cutoff = "2026-11-21T07:35:47Z"
+age_window_days = 14
+
+[versions.targets."oci.python.314".resolved.sources.oci]
+version = "3.14.9-slim"
+released_at = "2026-10-24T06:04:16Z"
+age_source = "oci-image-created-fallback"
+tag = "3.14.9-slim"
+digest = "sha256:35caba83af2fe6da9a5d922f9b0156f21d1246a48278c58a08bd253303ba42e8"
+
 # SSOT pointer, dogfooding run-gate-project's own convention: the release
 # gate IS this project's own two run-gate lanes, not a duplicated pytest
 # line. r0-r1 (unit + coverage, 100% line+branch) then r3 (canary rejection)

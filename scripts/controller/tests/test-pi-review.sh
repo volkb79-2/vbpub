@@ -8,6 +8,10 @@ unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CO
 unset PI_ROUTE PI_MODEL PI_THINKING PI_SESSION_DIR PI_LIVE
 unset OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2 CONTROLLER_OD_STATE
 unset PI_EXTRA_ARGS PI_REVIEW_MAX_SECONDS PI_REVIEW_MAX_STREAM_BYTES PI_REVIEW_POLL_SECONDS PI_REVIEW_KILL_WAIT_SECONDS
+# The run mode is the wrapper's own switch (review vs implementer) and the
+# launcher always exports it for its own child: an ambient value must not decide
+# what the DIRECT pi-impl.sh launches below run under.
+unset PI_RUN_MODE
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 SRC=${PI_REVIEW_SCRIPT:-$SCRIPT_DIR/../pi-review.sh}
 # The three .done readers are judged here on the marker the launcher itself
@@ -148,7 +152,7 @@ launch() {
     FAKE_PI_REPORT="$report" \
     FAKE_PI_ACTION="$action" FAKE_PI_EDIT="$WORKTREE/tracked.txt" \
     FAKE_PI_SLOW_SECONDS="${FAKE_PI_SLOW_SECONDS_TEST:-${FAKE_PI_SLOW_SECONDS:-2}}" \
-    FAKE_PI_UNTRACKED="$WORKTREE/untracked.txt" FAKE_PI_WORKTREE="$WORKTREE" \
+    FAKE_PI_UNTRACKED="${FAKE_PI_UNTRACKED_TEST:-$WORKTREE/untracked.txt}" FAKE_PI_WORKTREE="$WORKTREE" \
     FAKE_PI_UNTRACKED_DIR="$WORKTREE/scratch" \
     FAKE_PI_EXCLUDE="$WORKTREE/.git/info/exclude" \
     PI_REVIEW_MAX_SECONDS="${PI_REVIEW_MAX_SECONDS_TEST:-7200}" \
@@ -243,7 +247,7 @@ check_other_account_for_volker() {
   [[ $(cat "$RUNS/rev-from-volker.route") == deepseek-pi-github2 ]] \
     || fail 'a Volker implementation was not reviewed on github2'
   argv_has '--model opendesign_github2/' 'the reviewer model comes from the other account provider'
-  argv_has '--thinking max' 'the reviewer runs at the catalog maximum thinking level'
+  argv_has '--thinking max' 'the reviewer keeps the thinking level its local environment file names'
   [[ $(done_line rev-from-volker) == 'EXIT=0 OUTCOME=SUCCESS' ]] \
     || fail 'a clean review with its report is not SUCCESS'
   contains "$REPORTS/rev-from-volker.md" 'Completed the fixture task.' \
@@ -263,6 +267,32 @@ check_other_account_for_github2() {
   [[ $(cat "$RUNS/rev-from-github2.route") == deepseek-pi-volker ]] \
     || fail 'a github2 implementation was not reviewed on volker'
   argv_has '--model opendesign_volker/' 'the reviewer model comes from the Volker provider'
+}
+
+# M2: pi-review.sh sets only PI_ROUTE and PI_REPORT -- it names NO thinking
+# level -- so a review whose controller.local.env names none runs at the
+# pi-impl.sh default `high`, the same as an implementer (rule of 2026-11-29,
+# P-plat-CTX item 2). The shared fixture pins PI_THINKING="max", which would
+# hide this, so this case swaps the file out and restores it afterwards.
+check_default_thinking_without_local_env() {
+  local env_file=$CONTROLLER_ROOT/controller.local.env saved=$ROOT/controller.local.env.saved rc=0
+  cp -- "$env_file" "$saved"
+  cat > "$env_file" <<'ENV'
+PI_ROUTE="deepseek-pi"
+PI_MODEL="deepseek-v4.1-flash-eco"
+PI_SESSION_DIR="$HOME/.pi/agent/sessions"
+ENV
+  launch rev-default-thinking none --implementer-run impl-volker || rc=$?
+  cp -- "$saved" "$env_file"
+  if (( rc != 0 )); then
+    cat "$ROOT/rev-default-thinking.launch.log" >&2
+    fail "a review without a local PI_THINKING exited $rc"
+  fi
+  argv_has '--thinking high' 'a review with no local PI_THINKING runs at the high default'
+  # argv_has() reports failure by calling fail, which exits the run, so it can
+  # never be negated with `!`: a matching argv must be checked directly here.
+  [[ $(last_argv) != *'--thinking max'* ]] \
+    || fail "a review with no local PI_THINKING does not run at max (argv: $(last_argv))"
 }
 
 # An automatic implementer route records the account only on its session
@@ -449,27 +479,29 @@ argv0_elements() {
   [[ -s $PI_ARGV_LOG0 ]] || fail "pi never ran (no argv log at $PI_ARGV_LOG0)"
   mapfile -d '' -t ARGV0 < "$PI_ARGV_LOG0"
 }
-argv0_has() {
+assert_review_argv0() {
+  local i model thinking session_dir prompt_arg
+  local -a permitted_review=(--tools 'read,grep,find,ls' --exclude-tools 'mcp__*' --no-extensions --no-mcp) expected=()
   argv0_elements
-  local element found=0
-  for element in "${ARGV0[@]}"; do [[ $element == "$1" ]] && found=1; done
-  (( found == 1 )) || fail "$2 (argv: ${ARGV0[*]})"
-}
-argv0_lacks() {
-  argv0_elements
-  local element
-  for element in "${ARGV0[@]}"; do
-    [[ $element == "$1" ]] && fail "$2 (argv: ${ARGV0[*]})"
+  if (( ${#ARGV0[@]} != 17 )); then
+    fail "review argv has ${#ARGV0[@]} elements, expected 17 (${ARGV0[*]})"
+  fi
+  [[ ${ARGV0[0]} == -p && ${ARGV0[1]} == --mode && ${ARGV0[2]} == json && ${ARGV0[3]} == --model \
+    && ${ARGV0[5]} == --thinking && ${ARGV0[7]} == --session-dir && ${ARGV0[15]} == -- ]] \
+    || fail "review argv base or prompt separator is not in the permitted position (${ARGV0[*]})"
+  model=${ARGV0[4]}
+  thinking=${ARGV0[6]}
+  session_dir=${ARGV0[8]}
+  prompt_arg=${ARGV0[16]}
+  expected=(-p --mode json --model "$model" --thinking "$thinking" --session-dir "$session_dir" \
+    "${permitted_review[@]}" -- "$prompt_arg")
+  if (( ${#ARGV0[@]} != ${#expected[@]} )); then
+    fail "review argv has an unexpected element (${ARGV0[*]})"
+  fi
+  for (( i = 0; i < ${#expected[@]}; i++ )); do
+    [[ ${ARGV0[i]} == "${expected[i]}" ]] \
+      || fail "review argv element $i is not permitted (${ARGV0[i]})"
   done
-  return 0
-}
-argv0_pair() {
-  argv0_elements
-  local i found=0
-  for (( i = 0; i + 1 < ${#ARGV0[@]}; i++ )); do
-    [[ ${ARGV0[i]} == "$1" && ${ARGV0[i + 1]} == "$2" ]] && found=1
-  done
-  (( found == 1 )) || fail "$3 (argv: ${ARGV0[*]})"
 }
 
 # pi's docs: the default tools are read, bash, edit and write, and `--tools` REPLACES
@@ -482,18 +514,14 @@ check_read_only_tool_set() {
     cat "$ROOT/rev-toolset.launch.log" >&2
     fail "a review with the read-only tool set exited $rc"
   fi
-  argv0_pair '--tools' 'read,grep,find,ls' '--tools names exactly the read-only set, as ONE argv element'
-  argv0_pair '--exclude-tools' 'mcp__*' 'MCP tools are excluded for the review'
-  argv0_has '--no-extensions' 'the review loads no extension'
-  argv0_has '--no-mcp' 'the review connects no MCP server'
-  argv0_lacks 'bash' 'the reviewer argv does not name bash'
-  argv0_lacks 'edit' 'the reviewer argv does not name edit'
-  argv0_lacks 'write' 'the reviewer argv does not name write'
-  argv0_lacks 'powershell' 'the reviewer argv does not name powershell'
+  assert_review_argv0
 }
 
-# A caller's own PI_EXTRA_ARGS must not widen a review back to a shell: the
-# launcher replaces the variable, it does not merge with it.
+# The launcher no longer exports the read-only list: it sets pi-impl.sh's REVIEW
+# mode and lets the wrapper own the argv. A caller's own PI_EXTRA_ARGS therefore
+# cannot widen the review, and it cannot narrow it either -- review mode refuses
+# a seam that adds anything, so the launcher clears it instead of replacing it
+# with a second copy of the list.
 check_caller_extra_args_replaced() {
   local rc=0
   local PI_EXTRA_ARGS_TEST=$'--tools\nbash,read'
@@ -502,8 +530,11 @@ check_caller_extra_args_replaced() {
     cat "$ROOT/rev-extrawide.launch.log" >&2
     fail "a review whose caller set PI_EXTRA_ARGS exited $rc"
   fi
-  argv0_pair '--tools' 'read,grep,find,ls' 'the launcher REPLACES a caller PI_EXTRA_ARGS instead of merging it'
-  argv0_lacks 'bash,read' 'a caller-provided tool list never reaches pi'
+  assert_review_argv0
+  contains "$ROOT/rev-extrawide.launch.log" 'run mode review' \
+    'the review is launched in pi-impl.sh review mode, which owns the tool set'
+  [[ $(cat "$RUNS/rev-extrawide.mode") == review ]] \
+    || fail 'a review launch did not record its mode beside the implementer records'
 }
 
 # pi-impl.sh refuses the launch contract it owns, before it claims the name.
@@ -526,11 +557,19 @@ check_extra_args_cannot_override_contract() {
 # controller.local.env, which lib.sh sources with `set -a`: an implementer that
 # silently lost `edit`/`write` would fail mid-task with no loud error.
 check_extra_args_announced() {
-  local rc=0
+  local rc=0 tree=$ROOT/announce-tree
+  # An implementer launch preflights the namespace wrapper beside the launcher,
+  # and the gate image has no bubblewrap: run a copy whose wrapper is a stub.
+  rm -rf -- "$tree"; mkdir -p "$tree"
+  ln -s "$(cd -- "$SCRIPT_DIR/.." && pwd -P)"/* "$tree"/
+  ln -s "$(cd -- "$SCRIPT_DIR/.." && pwd -P)/.env.controller" "$tree/.env.controller"
+  rm -f -- "$tree/pi-pidns-bash"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tree/pi-pidns-bash"
+  chmod 0755 "$tree/pi-pidns-bash"
   PI_EXTRA_ARGS=$'--tools\nread,grep,find,ls' env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" \
     CONTROLLER_OD_STATE="$STATE" PI_LIVE=0 PI_ROUTE=deepseek-pi-volker \
     FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
-    "$SCRIPT_DIR/../pi-impl.sh" "$WORKTREE" "$PROMPT" rev-announce \
+    "$tree/pi-impl.sh" "$WORKTREE" "$PROMPT" rev-announce \
     > "$ROOT/rev-announce.launch.log" 2>&1 < /dev/null || rc=$?
   (( rc == 0 )) || fail "a launch with a two-element PI_EXTRA_ARGS exited $rc"
   contains "$ROOT/rev-announce.launch.log" 'PI_EXTRA_ARGS adds 2 pi argument(s)' \
@@ -560,7 +599,7 @@ check_budget_stream_bytes() {
     FAKE_PI_SLOW_SECONDS_TEST=10 launch rev-budget-stream slow --implementer-run impl-volker || rc=$?
   (( rc == 5 )) || fail "a review over its stream budget exited $rc, expected 5"
   contains "$RUNS/rev-budget-stream.done" 'REVIEW-BUDGET' 'the run is marked REVIEW-BUDGET'
-  contains "$ROOT/rev-budget-stream.launch.log" 'stream' 'the message names the stream size'
+  contains "$ROOT/rev-budget-stream.launch.log" 'over budget (stream ' 'the message names the stream size'
 }
 
 # A malformed budget value is a refusal, not an invented default.
@@ -608,13 +647,29 @@ check_stale_report_refused() {
 
 # --- worktree-scoped state classes ------------------------------------------
 
+# The comparison legs the wrapper reports, read from its one flag line only. The
+# run name appears elsewhere in the launch log, so a substring search of the
+# whole log can match when the leg under test never fired.
+changed_legs() {
+  local line
+  line=$(grep '^REVIEW-MODIFIED-TREE: ' "$ROOT/$1.launch.log" || :)
+  [[ $line == 'REVIEW-MODIFIED-TREE: '*' (pi-impl exit '* ]] || return 0
+  line=${line#REVIEW-MODIFIED-TREE: }
+  printf '%s' "${line%% (pi-impl exit *}"
+}
+assert_changed_leg() {
+  local legs
+  legs=$(changed_legs "$1")
+  [[ ", $legs, " == *", $2, "* ]] || fail "$3 (reported legs: ${legs:-<none>})"
+}
+
 # A branch switch at the SAME commit moves no sha, no status and no diff.
 check_modified_head_branch() {
   local rc=0
   launch rev-switch switch --implementer-run impl-volker || rc=$?
   (( rc == 4 )) || fail "a reviewer that switched branch exited $rc, expected 4"
   contains "$RUNS/rev-switch.done" 'REVIEW-MODIFIED-TREE' 'a branch switch is flagged'
-  contains "$ROOT/rev-switch.launch.log" 'head-branch' 'the printed flag names the symbolic HEAD'
+  assert_changed_leg rev-switch head-branch 'the printed flag names the symbolic HEAD'
   git -C "$WORKTREE" switch -q "$ORIGINAL_BRANCH" || :
   git -C "$WORKTREE" branch -qD reviewer-scratch 2>/dev/null || :
 }
@@ -625,7 +680,7 @@ check_modified_index_flags() {
   launch rev-index assume-unchanged --implementer-run impl-github2 || rc=$?
   (( rc == 4 )) || fail "a reviewer that hid an edit behind an index flag exited $rc, expected 4"
   contains "$RUNS/rev-index.done" 'REVIEW-MODIFIED-TREE' 'an index flag is flagged'
-  contains "$ROOT/rev-index.launch.log" 'index-flags' 'the printed flag names the index entry flags'
+  assert_changed_leg rev-index index-flags 'the printed flag names the index entry flags'
   git -C "$WORKTREE" update-index --no-assume-unchanged -- tracked.txt 2>/dev/null || :
   git -C "$WORKTREE" update-index --really-refresh -q 2>/dev/null || :
   clean_worktree
@@ -637,18 +692,21 @@ check_modified_exclude() {
   launch rev-exclude exclude --implementer-run impl-volker || rc=$?
   (( rc == 4 )) || fail "a reviewer that edited info/exclude exited $rc, expected 4"
   contains "$RUNS/rev-exclude.done" 'REVIEW-MODIFIED-TREE' 'an exclude change is flagged'
-  contains "$ROOT/rev-exclude.launch.log" 'exclude' 'the printed flag names the exclude file'
+  assert_changed_leg rev-exclude exclude 'the printed flag names the exclude file'
   cp -- "$ROOT/exclude.orig" "$WORKTREE/.git/info/exclude"
 }
 
 # An edit to a file that was ALREADY untracked leaves the status line identical.
 check_modified_untracked_content() {
-  local rc=0
+  local rc=0 FAKE_PI_UNTRACKED_TEST=$WORKTREE/leftover.txt
   printf 'implementer leftover\n' > "$WORKTREE/leftover.txt"
   launch rev-untracked-content untracked-content --implementer-run impl-github2 || rc=$?
   (( rc == 4 )) || fail "a reviewer that edited a pre-existing untracked file exited $rc, expected 4"
   contains "$RUNS/rev-untracked-content.done" 'REVIEW-MODIFIED-TREE' 'an untracked content change is flagged'
-  contains "$ROOT/rev-untracked-content.launch.log" 'untracked-content' 'the printed flag names the untracked content'
+  [[ $(cat "$WORKTREE/leftover.txt") == 'changed after launch' ]] \
+    || fail 'the fake reviewer did not edit the pre-existing untracked file'
+  [[ $(changed_legs rev-untracked-content) == untracked-content ]] \
+    || fail "an edit to a pre-existing untracked file must be reported by the content leg alone (reported: $(changed_legs rev-untracked-content))"
   rm -f -- "$WORKTREE/leftover.txt"
   clean_worktree
 }
@@ -661,7 +719,7 @@ check_modified_diff_of_dirty_file() {
   launch rev-dirty-diff write --implementer-run impl-volker || rc=$?
   (( rc == 4 )) || fail "a reviewer that edited an already-dirty file exited $rc, expected 4"
   contains "$RUNS/rev-dirty-diff.done" 'REVIEW-MODIFIED-TREE' 'a further edit to a dirty file is flagged'
-  contains "$ROOT/rev-dirty-diff.launch.log" 'diff' 'the printed flag names the diff'
+  assert_changed_leg rev-dirty-diff diff 'the printed flag names the diff'
   clean_worktree
 }
 
@@ -677,7 +735,7 @@ check_untracked_in_untracked_dir() {
   launch rev-uall untracked-in-dir --implementer-run impl-github2 || rc=$?
   (( rc == 4 )) || fail "a file added inside an untracked directory exited $rc, expected 4"
   contains "$RUNS/rev-uall.done" 'REVIEW-MODIFIED-TREE' 'a deep untracked addition is flagged'
-  contains "$ROOT/rev-uall.launch.log" 'status' 'the printed flag names the status comparison (-uall)'
+  assert_changed_leg rev-uall status 'the printed flag names the status comparison (-uall)'
   rm -rf -- "$WORKTREE/scratch"
   clean_worktree
 }
@@ -1136,6 +1194,7 @@ check_docs() {
 
 check_other_account_for_volker
 check_other_account_for_github2
+check_default_thinking_without_local_env
 check_other_account_from_thread
 check_other_account_for_codex_volker
 check_other_account_for_codex_github2
@@ -1188,4 +1247,161 @@ check_docs
 
 [[ -z $(git -C "$WORKTREE" status --porcelain) ]] \
   || fail 'the reviewed worktree is not clean after the checks'
-echo 'PASS pi-review: other-account selection, thread lookup, refusals, read-only tool set, review budget, stale-report refusal, worktree state classes, report from the final message'
+# --- CTL-103: the review base is explicit, recorded, and never guessed -------------
+# A review that is handed the wrong range does not error; it reviews what it was
+# given and reports on it. The L4 series review (2026-12-05) received 46 commits
+# and 23 files -- an earlier, already-merged package included -- because the base
+# was the merge base with a stale origin/main, i.e. the branch's FORK POINT. These
+# checks pin the two halves of the fix: an explicit --base is used VERBATIM, and a
+# base that cannot be established REFUSES instead of reviewing everything.
+check_review_base() {
+  local wt=$ROOT/base-worktree
+  mkdir -p -- "$wt"
+  git -C "$wt" init -q
+  git -C "$wt" config user.name test
+  git -C "$wt" config user.email test@example.invalid
+  printf 'one\n' > "$wt/a.txt"
+  git -C "$wt" add a.txt
+  git -C "$wt" commit -qm 'first series commit'
+  local first second
+  first=$(git -C "$wt" rev-parse HEAD)
+  printf 'two\n' > "$wt/b.txt"
+  git -C "$wt" add b.txt
+  git -C "$wt" commit -qm 'second series commit'
+  second=$(git -C "$wt" rev-parse HEAD)
+  printf 'three\n' > "$wt/c.txt"
+  git -C "$wt" add c.txt
+  git -C "$wt" commit -qm 'third series commit'
+  printf 'brief\n' > "$ROOT/base-prompt.md"
+
+  # (a) An explicit base is used verbatim: the range starts at it, so commits.txt
+  # names exactly the two commits after it and never the first.
+  local run=base-explicit
+  if ! PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      CONTROLLER_OD_STATE="$STATE" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_SESSION_ID="base-explicit-session" \
+      FAKE_PI_RC=0 \
+      bash "$SRC" "$wt" "$ROOT/base-prompt.md" "$run" \
+      --report "$ROOT/base-explicit.report.md" --account volker --base "$first" \
+      > "$ROOT/$run.launch.log" 2>&1 < /dev/null; then
+    cat "$ROOT/$run.launch.log" >&2
+    fail 'an explicit --base review launch failed'
+  fi
+  local material=$CONTROLLER_ROOT/runs/$run.review
+  [[ -f $material/base.txt ]] || fail 'the review base was not recorded with the material'
+  grep -qxF "base=$first" "$material/base.txt" \
+    || fail 'the recorded base is not the --base the caller passed'
+  grep -qxF 'base_source=explicit' "$material/base.txt" \
+    || fail 'an explicit --base is not recorded as explicit'
+  ! grep -qF 'first series commit' "$material/commits.txt" \
+    || fail 'the review range includes the commit BEFORE the explicit base'
+  grep -qF 'second series commit' "$material/commits.txt" \
+    || fail 'the review range does not include a commit after the explicit base'
+  # The reviewer must be TOLD the range, not left to infer it from the diff.
+  grep -qF 'base.txt` -- the review base this range starts from' "$material/prompt.md" \
+    || fail 'the review prompt does not name the review base'
+
+  # (b) With no --base the branch's OWN upstream wins (that is "the branch's own
+  # base", CTL-103), and with NO upstream the fallback is `merge-base HEAD
+  # origin/main` -- the mechanism that mis-based the L4 review -- whose result is
+  # RECORDED (base_source=origin/main-fallback) and quoted, so a widened range is
+  # VISIBLE instead of silently implied by the diff.
+  local run3=base-default
+  git -C "$wt" update-ref refs/remotes/origin/main "$first"
+  # Give the branch a real upstream so the first half is exercised: the review
+  # must NOT use origin/main-fallback when the branch tracks something.
+  # A configured upstream needs a remote with a fetch refspec, or git refuses to
+  # treat the remote-tracking ref as a branch: measured in a scratch repo.
+  git -C "$wt" config remote.origin.url .
+  git -C "$wt" config --add remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+  git -C "$wt" update-ref refs/remotes/origin/series "$second"
+  git -C "$wt" config branch."$(git -C "$wt" rev-parse --abbrev-ref HEAD)".remote origin
+  git -C "$wt" config branch."$(git -C "$wt" rev-parse --abbrev-ref HEAD)".merge refs/heads/series
+  if ! PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      CONTROLLER_OD_STATE="$STATE" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_SESSION_ID="base-default-session" \
+      FAKE_PI_RC=0 \
+      bash "$SRC" "$wt" "$ROOT/base-prompt.md" "$run3" \
+      --report "$ROOT/base-default.report.md" --account volker \
+      > "$ROOT/$run3.launch.log" 2>&1 < /dev/null; then
+    cat "$ROOT/$run3.launch.log" >&2
+    fail 'a review with a derivable default base failed'
+  fi
+  local material3=$CONTROLLER_ROOT/runs/$run3.review
+  [[ -f $material3/base.txt ]] || fail 'the default review base was not recorded'
+  grep -qxF "base=$second" "$material3/base.txt" \
+    || fail "the default base is not the branch upstream merge base (got: $(cat "$material3/base.txt"))"
+  grep -qxF 'base_source=upstream' "$material3/base.txt" \
+    || fail 'a base taken from the branch upstream is not recorded as upstream'
+  # The upstream base is the branch's own base: it excludes everything before it.
+  ! grep -qF 'first series commit' "$material3/commits.txt" \
+    || fail 'the branch-upstream base still includes the commit before it'
+
+  # (b2) With NO upstream the merge base is the FALLBACK, and base.txt must say
+  # so: the three sources are labelled apart (explicit / upstream / fallback), so
+  # a later reader can tell an intended range from a possibly-widened one.
+  git -C "$wt" config --unset branch."$(git -C "$wt" rev-parse --abbrev-ref HEAD)".remote || true
+  git -C "$wt" config --unset branch."$(git -C "$wt" rev-parse --abbrev-ref HEAD)".merge || true
+  local run3b=base-fallback
+  if ! PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      CONTROLLER_OD_STATE="$STATE" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_SESSION_ID="base-fallback-session" \
+      FAKE_PI_RC=0 \
+      bash "$SRC" "$wt" "$ROOT/base-prompt.md" "$run3b" \
+      --report "$ROOT/base-fallback.report.md" --account volker \
+      > "$ROOT/$run3b.launch.log" 2>&1 < /dev/null; then
+    cat "$ROOT/$run3b.launch.log" >&2
+    fail 'the no-upstream fallback review launch failed'
+  fi
+  grep -qxF 'base_source=origin/main-fallback' "$CONTROLLER_ROOT/runs/$run3b.review/base.txt" \
+    || fail 'a merge-base fallback is not recorded as origin/main-fallback'
+
+  # (c) An --base that is not a commit refuses, and never falls back to the
+  # default: a caller who named a base gets that base or nothing.
+  local run4=base-invalid
+  if PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      CONTROLLER_OD_STATE="$STATE" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_SESSION_ID="base-invalid-session" \
+      FAKE_PI_RC=0 \
+      bash "$SRC" "$wt" "$ROOT/base-prompt.md" "$run4" \
+      --report "$ROOT/base-invalid.report.md" --account volker --base deadbeefdeadbeef \
+      > "$ROOT/$run4.launch.log" 2>&1 < /dev/null; then
+    cat "$ROOT/$run4.launch.log" >&2
+    fail 'an unreadable --base was accepted'
+  fi
+  grep -q 'is not a commit in' "$ROOT/$run4.launch.log" \
+    || fail 'an unreadable --base does not name its refusal'
+  [[ ! -e $CONTROLLER_ROOT/runs/$run4.review/base.txt ]] \
+    || fail 'an unreadable --base still recorded a base'
+
+  # (d) A repository with no origin/main and no HEAD^ refuses instead of
+  # reviewing an unknown range: a single root commit and no upstream is the one
+  # state in which no base can be established at all.
+  local rt=$ROOT/base-root
+  mkdir -p -- "$rt"
+  git -C "$rt" init -q
+  git -C "$rt" config user.name test
+  git -C "$rt" config user.email test@example.invalid
+  printf 'only\n' > "$rt/only.txt"
+  git -C "$rt" add only.txt
+  git -C "$rt" commit -qm 'root commit'
+  if PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      CONTROLLER_OD_STATE="$STATE" \
+      FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" FAKE_PI_SESSION_ID="base-root-session" \
+      FAKE_PI_RC=0 \
+      bash "$SRC" "$rt" "$ROOT/base-prompt.md" base-root \
+      --report "$ROOT/base-root.report.md" --account volker \
+      > "$ROOT/base-root.launch.log" 2>&1 < /dev/null; then
+    cat "$ROOT/base-root.launch.log" >&2
+    fail 'a review with no establishable base was accepted'
+  fi
+  grep -q 'no review base could be established' "$ROOT/base-root.launch.log" \
+    || fail 'the no-base refusal does not say a base could not be established'
+  return 0
+}
+
+
+
+check_review_base
+
+echo 'PASS pi-review: other-account selection, thread lookup, refusals, read-only tool set, review budget, stale-report refusal, worktree state classes, report from the final message, explicit review base'

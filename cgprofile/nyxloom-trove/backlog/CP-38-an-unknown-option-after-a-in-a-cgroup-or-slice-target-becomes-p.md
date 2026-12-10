@@ -13,6 +13,8 @@ filed_by: "vbpub maintenance"
 spec_owner: "cgroup-profiler targets"
 priority: 3
 filed_date: "2026-10-27"
+closed_date: "2026-11-04"
+closed_reason: "FIXED 2026-11-04 (84666766d). `parse_target` refuses `@` in a `slice:` name and, for `cgroup:`/bare targets naming a nonexistent cgroup, refuses an option-looking last `@` segment (`_refuse_misspelt_option`), naming it and the trailing-`@` …"
 ---
 
 ## Observed

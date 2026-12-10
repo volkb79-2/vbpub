@@ -12,9 +12,10 @@ loadable pair in [CONSUMERS.md](CONSUMERS.md#1-the-two-files).
 
 Version selection is an explicit data refresh. Builds and releases consume committed native
 artifacts, so an upstream publication cannot silently change the dependency graph during a
-release. `cmru versions check` performs a read-only registry query; `cmru versions resolve`
-records the decision and writes the language-native outputs. There is no build, release, gate,
-or scheduled refresh hook.
+release. `cmru versions preview` performs a read-only registry query and explains candidates
+declined by the age cutoff; `cmru versions resolve` records the decision and writes the language-native
+outputs. Builds, gates, and scheduling do not refresh versions implicitly; a release can refresh
+them only with the explicit `--resolve-versions` option.
 
 The 14-day default is a policy window, not a claim that age alone proves safety. A `single`
 target chooses the newest eligible release from one source. An `aligned` target chooses the
@@ -23,16 +24,97 @@ grammar is a SemVer-compatible subset so one target means the same version acros
 Go, and SemVer OCI tags. OCI `selection = "semver"` is the default; `selection = "rolling"`
 accepts a literal non-SemVer tag. Rolling selection is limited to one OCI source with
 `constraint = "*"`, cannot be aligned with package versions, and requires a registry manifest
-digest. The recorded digest makes a moved tag visible to `check` even when its name remains the
-same. A release timestamp exactly at the age cutoff is eligible for both SemVer and rolling OCI
+digest. `preview` makes a moved tag visible even when its name remains the same. A release timestamp
+exactly at the age cutoff is eligible for both SemVer and rolling OCI
 selection; only timestamps later than the cutoff are rejected. An exact override requires a
 reason; when its source timestamp is newer than the cutoff, it also requires a future expiry date.
-The reviewable config and artifact diff remains the control for deliberate holds and urgent fixes.
+An age-window refusal is one message that names the cutoff, when the rejected candidate becomes
+eligible, and the remedies CMRU will actually honour with the values to write; SemVer selection is
+recommended only after the registry's matching-tag count is measured against the tag ceiling, so
+the advice cannot dead-end on a repository CMRU would refuse. A too-new exact override without an
+`expires` date is one of those refusals rather than a separate message: it names the declared
+version's publication time and cutoff, when that version becomes eligible, and the same remedies,
+because SPEC states the rule once for *every* age-window refusal. Weakening the SPEC rule to
+"most refusals" was rejected — a refusal that omits the cutoff and the remedies is exactly the
+shape whose operator has to guess, and the override is the one path a deliberate hold goes
+through, so it is the one where a guess is most expensive. The reviewable config and artifact
+diff remains the control for deliberate holds and urgent fixes.
+
+An age-window refusal exits **4** (a refusal by policy, `REFUSED`), while an unsatisfiable
+declaration exits 2. The two are different facts and a CI consumer has to be able to tell them
+apart: exit 4 says a rerun after the window succeeds, exit 2 says a config has to change. CIU
+S10.3 has no `4`, and CMRU's taxonomy already reserved it for "refused by policy; nothing was
+changed", which an age-window refusal matches exactly — it was reported as a configuration error
+only because the refusal was one exception type that the CLI mapped wholesale to 2. Rejected
+alternative: keep exit 2 and document the semantics in prose. A consumer branching on a
+*message* would be the only way to distinguish "wait two weeks" from "your config is broken",
+which is exactly the shape that a reworded refusal silently breaks. Two shapes deliberately
+stay at exit 2 because waiting does not fix them: a source that publishes no candidate
+satisfying the constraint at all, and an aligned target whose sources share no version (which
+this run cannot distinguish from a shared version that is merely too young, so it must not
+promise that waiting helps).
+
+A refused `resolve` reports every blocker in one run rather than stopping at the first. This is
+the KI-176 shape applied to the age window: a sweep collects the targets it could not resolve,
+keeps resolving the rest, and prints one report naming each of them with its own reason. The
+reason it is worth the extra sweep is that the alternative measures the operator's time in
+round trips — 2026-12-04, with one too-young OCI target blocking, a second too-young target in
+the same declaration stayed invisible until a separate run. A prerequisite or registry failure
+is not collected: a 429 or an unreachable listing is an answer about the run, and folding it
+into a per-target report would displace the retry-after answer the operator needs.
+
+The exit code of a multi-blocker report is the single-target rule taken over the report: `4`
+only when every collected blocker is an age-window refusal, `2` as soon as one of them is a
+declaration problem. Reproducing the per-target code of the *first* blocker was rejected — the
+report is one run and its code has to be a true statement about the whole run, and `4` says
+exactly "a rerun after the window resolves this". Exit `5` (rate limit) still wins over `4`
+because a 429 is not collected at all. The sweep keeps the targets it did resolve in the
+interrupted-run resume cache (outside the repository, `$XDG_CACHE_HOME`) even when the run is
+rejected: that cache is a retry aid, never a configured file, so "refuse before writing" still
+holds for `cmru.toml` and the native outputs, and the next run skips the work it already paid
+for.
 
 Shared targets and their resolved records belong to `cmru.orchestration.toml`. A project may
 redeclare a target under its own `[versions.targets]`; that project's age window and resolved
 record then live in its `cmru.toml`, while the shared root result remains independent. A
 project-level age-window value alone does not change a root target.
+
+### The window covers external tools, not our own releases
+
+The age window exists to let an upstream publication settle before it enters our dependency
+graph; it is a hedge against somebody else's release, not against our own.
+
+**The structural answer is which regime a run is in, not which target is "ours".** A `build` takes
+whatever the tree contains — a dirty tree is legal, and the version of an internal thing comes
+from that tree, so no registry lookup is needed to choose it. A `release` branches off a commit,
+commits before building, and therefore has a commit for history; it consumes the **released**
+artifact of anything internal, so reproducibility comes from both sides being released rather than
+from an age delay. The full model is in `docs/SPEC.md` S-VER.7.
+
+| | `cmru build` | `cmru release` |
+|---|---|---|
+| Source tree | anything, including dirty; takes the contents as they are | branches off a commit, commits before building |
+| Internal target version | a dev build; latest local | the **released** artifact it consumes |
+| External target version | regime `dev-build` (no age hedge needed) | regime `released` — the age window applies |
+| Registry contact for version selection | none for internal targets | resolve against the released regime |
+| History artifact | none required | **a commit** — this is the point of release |
+| Dev version may ship? | n/a | only behind an explicit override |
+
+The self-consumption case that made this necessary: `nyxloom` consumes
+`ghcr.io/volkb79-2/pwmcp`, which we publish ourselves. Before the regime model the only lever was a
+hand-written `age_window_days = 0`, applied at one target (`oci.mdt-base`) and omitted at another
+(`oci.pwmcp`), so a pwmcp we had just published was invisible to nyxloom for the full 14 days. With
+the regime model nyxloom's **release** consumes nyxloom's **released** pwmcp and the window stops
+being a question for our own images at all.
+
+`age_window_days = 0` survives as the per-target escape for an own artifact that cannot wait for a
+regime run. It is a declared, reviewable line rather than an inference: CMRU never detects an
+origin and never exempts one, because "is this ours" is not derivable from an image name and a
+heuristic that guessed wrong would silently drop the hedge from an external target. The window
+resolves per target — the target's own value, else the owning project's, else the root
+default — and `0` is accepted only on a target, never on `[versions]` itself, so one own-artifact
+target cannot exempt the project's external targets. `0` records the digest and reports normally
+instead of comparing against a cutoff.
 
 Age evidence is source-specific. PyPI JSON upload timestamps and npm registry version times
 drive those sources. The Go proxy's `.info` time is the VCS commit time, not proxy publication
@@ -47,6 +129,20 @@ fallback. Multi-platform indexes may also contain build attestations; CMRU skips
 marked `vnd.docker.reference.type = "attestation-manifest"` and checks age evidence on every
 remaining runtime platform. Rolling selection queries the declared tag's manifest directly, so a
 large registry does not need to enumerate its full tag collection.
+
+A 2026-12-05 measurement found the mirror's manifest bytes byte-identical to Docker Hub's.
+CMRU does not treat that measurement as a lasting guarantee: it verifies each mirrored
+manifest's raw bytes against the mirror's `docker-content-digest` header before using it.
+
+The OCI output remains project-wide when `versions resolve --target` refreshes only part of it:
+selected entries replace their old values, unselected entries and old entries without a new result
+are retained, and the file-wide `resolved_at` advances for the refresh. Templates combine current
+results with unselected targets' existing `resolved` state or prior OCI record; when a requested
+target exists in neither, resolve refuses with its ID and the narrowed selection instead of a bare
+StrictUndefined error.
+Python constraints stay project-wide: if a narrowed resolve would feed only some of a project's
+applicable PyPI targets to the shared compiler, CMRU refuses before updating project files and
+names the omitted targets. The constraints artifact cannot be regenerated safely from a partial set.
 
 Discovery defaults to the shipped dependency surface: Python project dependencies, explicitly
 selected Python extras, runtime npm dependency tables, and declared Go requirements. Test and

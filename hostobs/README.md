@@ -40,13 +40,15 @@ functional:
   crash, a tail of other bytes is corrupt), atomic seal by temp-name + fsync + rename with a
   failed seal leaving neither a temp file nor a lost open handle, repair of the crash window
   where a sealed segment and its stale `.seg.open` twin coexist, bounded range reads that
-  never panic on a corrupt segment, and the events/spans store with its own cap, RAM ring and
-  open-span table. Files it creates are `0600` and directories `0700`; a file past the read
+  never panic on a corrupt segment, and the events store with its own cap and RAM ring; the
+  annotation engine owns connection-scoped open spans. Files it creates are `0600` and
+  directories `0700`; a file past the read
   bound is quarantined and counted rather than skipped, and an unreadable one is reported and
   left in place rather than bricking the tier.
   **Every write goes through one module**, `crates/store/src/fsio.rs`, and the `lint` lane
   refuses a write anywhere else (plan v4 §A.3). The byte layout is specified in
   [`docs/SEGMENT-FORMAT.md`](docs/SEGMENT-FORMAT.md).
+- **Observer host facts (planned, HOB-124):** `resource-limits/1` will answer slice and ancestor memory limits, `cpu.max` quota/period, PSI and authored-unit resolution via `HOSTOBS_OBSERVER_SOCKET`, with trusted roots from the required `[resource_limits].authored_fragment_roots`; refusals are `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`, `unsupported`, `not-implemented` or `unknown`. Do not add this table before M5: the shipped parser refuses unknown tables (exit 2). ([design rationale](docs/DESIGN-GUIDE.md#observer-host-facts-hob-124)).
 
 The three crates are pure in the sense that matters: facts in, typed answers out, and every
 refusal is a typed error rather than a panic or an invented zero. The codec's refusals cover
@@ -76,8 +78,12 @@ payload bound — before accepting a payload.
 The `probe` binary is now the activated process: `hostobs-probe --config <path>` adopts exactly
 the named `LISTEN_FDS` sockets configured in `[probe] levels`, starts the sampler, and serves the
 sans-IO `Server` from one bounded non-blocking poll loop. It never binds, spawns or installs a
-signal handler; `SIGTERM` keeps its default action. `hostobs-probe --version` prints the
-package name and version. The installed config path supplied explicitly by the unit is
+signal handler; `SIGTERM` is blocked before the sampler starts and watched through a signalfd in
+the poll loop. On `SIGTERM` the probe finishes every connection, writes inferred `abandoned`
+ends for open spans, seals the store so a consumer reads a sealed segment rather than the one the
+process was still writing, and exits 0; the `closing shutting-down` EVT is one best-effort
+non-blocking write a client must not depend on (WIRE §5.4). A crash or `SIGKILL` does none of that.
+`hostobs-probe --version` prints the package name and version. The installed config path supplied explicitly by the unit is
 `/etc/hostobs/hostobsd.toml`; a start-up refusal is one stderr line and exit 2.
 
 ### Crate layout
@@ -141,14 +147,33 @@ SP-2 calls `model::derive_rate`.
 ## Python client
 
 The `hostobs-client` distribution contains the standard-library `hostobs_client`
-package and the `hostobs-mark` command. No release exists yet, and this branch
-does not build a release wheel. See [packaging](docs/PACKAGING.md) and [consumer
+package and the `hostobs-mark` command. The CMRU release contract is present and
+parses, but no tag has been cut. After A3, the planned first release is
+`hostobs-v0.1.0` (M3 ruling A). Its artifacts are a wheel and a source tarball
+with a computed `_pins.json`; CMRU's `wheel-build` handler builds the wheel from
+`hostobs/python`, [`tools/build-tarball.py`](tools/build-tarball.py) takes a
+required `--outdir` and builds the tarball, and both land in `hostobs/python/dist`,
+the single declared release directory from which publishing selects
+`hostobs_client-*.whl` and the `hostobs-v*.tar.gz` pair. See
+[packaging](docs/PACKAGING.md) for the format rationale and [consumer
 instructions](docs/CONSUMERS.md).
 
-No hostobs probe currently serves `annotate`. `deploy/` installs the observer
-socket, and connecting to it needs membership in the `hostobs-observer` group.
-Until `annotate` is served, `hostobs-mark` prints a notice and exits 0;
-`--require` exits 1.
+An adopter needs three things, and all three are worked examples in
+[adopting the client: one run, one span, one event read](docs/CONSUMERS.md#adopting-the-client-one-run-one-span-one-event-read):
+`require_profiling("observer", required)` once at start, an `annotate` span written either through the
+`hostobs-mark` command or through `build_args`/`send_mark`, and an `events` read of the observer socket. The
+freeze-state reader in the same section is the shape fleetd, run-gate and assay are meant to take (none
+of the three implements it yet): the window must cover
+the guard's own `max_park_s`, and an incomplete or failed read answers `unknown`, never 0. The mechanism for
+the judges themselves is rule 2a in [`docs/CONSUMERS.md`](docs/CONSUMERS.md#boundaries) rule 2: assay and
+run-gate may make an optional, lazy `hostobs_client` import, and a span is still a raw annotate line.
+
+The probe serves `annotate` on the observer socket. `deploy/` installs the
+observer socket, and connecting to it needs membership in the `hostobs-observer`
+group. `hostobs-mark` takes the socket path from `HOSTOBS_OBSERVER_SOCKET` and
+exits 0 once the probe accepts the annotation. When the annotation cannot be
+written (variable unset, socket unreachable, error reply or bad reply),
+`hostobs-mark` prints a notice and exits 0; `--require` exits 1.
 
 ## Developing and debugging
 

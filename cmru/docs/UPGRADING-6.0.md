@@ -67,11 +67,12 @@ Verified against `cmru --help`, `cmru handler --help` and `cmru versions --help`
 - `--progress MODE`: global; `auto`, `tty`, `plain`, `quiet` or `rawjson` (`rawjson` uses stdout and is
   muted with `--json`).
 - `--json`: global machine-readable output for the verbs that offer it (for example `status`,
-  `worktrees`, `dependencies`, `standards`, `tool-deps`, `versions check`); it is the library-owned
+  `worktrees`, `dependencies`, `standards`, `tool-deps`, `versions preview`); it is the library-owned
   compact JSON, not the 5.5 sorted indented text.
 - `--dry-run`: now available on `cmru handler` (the mutating handler verbs: `wheel-build`,
   `wheel-publish`, `tarball-publish`, `bundle-manifest`, `oci-image-build`, `oci-image-push`) and on
-  `cmru versions` (`init`, `resolve`); it shows what would change without changing anything.
+  `cmru versions` (`adopt`, `resolve`; the 6.0 `init` verb was renamed); it shows what would change
+  without changing anything.
 
 ## Dependencies, packaging and new verbs
 

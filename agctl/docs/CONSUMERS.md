@@ -1,0 +1,271 @@
+# agctl — adopting context economics and the provider/route registries
+
+Paste these examples; they are the shapes the shipped loader accepts. The reasoning behind
+each rule is in [`DESIGN-GUIDE.md`](DESIGN-GUIDE.md); the context formulas are in
+[`CONTEXT-ECONOMICS.md`](CONTEXT-ECONOMICS.md), and the shipped command list is in
+[`README.md`](../README.md). The launch registry contract is
+`docs/design/agctl/DESIGN.md` §5.
+
+## 1. Create the two live files
+
+The live registries are **not** in the package: they live under `$CONTROLLER_HOME`
+(`~/controller` by default) and they are gitignored. The committed `*.sample.toml` files in
+`src/agctl/` are a starting point, never a default.
+
+```bash
+mkdir -p ~/controller
+install -m 0644 agctl/src/agctl/providers.sample.toml ~/controller/providers.toml
+install -m 0644 agctl/src/agctl/routes.sample.toml    ~/controller/routes.toml
+```
+
+Run both commands from the repository checkout: the committed samples live in the source
+tree (`agctl/src/agctl/`), and a built wheel does not yet ship them as package data
+(backlog AGC-7). This prints the directory to source them from:
+
+```bash
+python3 -c 'import agctl.providers as p, pathlib; print(pathlib.Path(p.__file__).parent)'
+```
+
+That path is the checkout's `src/agctl/` only when agctl is imported from the source tree
+(`PYTHONPATH=src`); from an installed wheel it names the installed package, whose sample
+files are absent today.
+
+## 2. `providers.toml` — the services
+
+`schema_version = 2` is an **array of tables**: one `[[provider]]` element per service, and one
+`[[provider.account]]` element per subscription or credential. Each entry names itself with
+`id = "..."`, and an id is a value — so no id needs quoting, whatever it contains. A dot in an
+id (`gpt-6.2-sol`) splits nothing.
+
+```toml
+schema_version = 2
+
+[[provider]]
+id = "openai-codex"
+kind = "openai-subscription"
+api_dialect = "openai-codex"
+default_effort = "xhigh"          # documentation only; never inherited by a route
+
+[[provider.account]]
+id = "volker"
+auth_home = "~/.pi-codex-volker"
+
+[[provider.account]]
+id = "github2"
+auth_home = "~/.pi-codex-github2"
+
+[[provider]]
+id = "opendesign"
+kind = "openai-compatible"
+api_dialect = "openai-compatible"
+base_url = "https://amr-link.open-design.ai/v1"
+
+[[provider.account]]
+id = "volker"
+key_var = "OPENDESIGN_API_KEY_VOLKER"
+env_file = "~/.env.ai"
+```
+
+`[[provider.account]]` attaches to the most recently declared `[[provider]]`, so write the
+provider element first: an account before any provider is refused by its own id. Within one
+provider an account id must be unique; the same id under a different provider is allowed
+(`volker` is an account of both services).
+
+## 3. `routes.toml` — the assignments
+
+Every route states `effort`. There is no inherited value to omit.
+
+```toml
+schema_version = 2
+
+[[route]]
+id = "impl-github2-luna"
+provider = "openai-codex"
+account = "github2"
+model = "gpt-6-luna"
+effort = "xhigh"
+harnesses = ["pi"]
+
+[[route]]
+id = "review-sol"
+provider = "openai-codex"
+account = "github2"
+model = "gpt-6.2-sol"
+effort = "medium"
+harnesses = ["pi"]
+
+[[route]]
+id = "od-eco"
+provider = "opendesign"
+account = "volker"
+model = "deepseek-v4.1-flash-eco"
+effort = "high"
+harnesses = ["pi"]
+```
+
+Each route is its own `[[route]]` element with a unique `id`; `model` is a value, so a
+`gpt-6.2-sol`-shaped name needs no quoting either.
+
+## 4. Inspect what loaded
+
+```bash
+agctl providers                    # human rows; credential readiness labelled, never a value
+agctl providers --json             # {"schema": "agctl-providers/1", ...}
+agctl providers --provider opendesign    # one provider, or exit 2 naming the id
+agctl routes                       # each route's resolved effort, marked as its own choice
+agctl routes --json                # {"schema": "agctl-routes/1", ...}
+agctl routes --registry ~/controller/routes.toml
+agctl routes --route impl-github2-luna   # one route, or exit 2 naming the id
+```
+
+`agctl providers` prints one block per provider and one row per account:
+
+```text
+provider openai-codex
+  kind=openai-subscription api_dialect=openai-codex
+  documented default (not inherited)=xhigh
+  account volker
+    credential=ready
+  account github2
+    credential=ready
+```
+
+`agctl routes` prints each route's own assignment, and its effort is marked as the route's
+stated choice rather than as a default it inherited:
+
+```text
+route review-sol
+  provider=openai-codex account=github2 model=gpt-6.2-sol
+  effort=medium (route's own stated choice)
+  harnesses=pi
+```
+
+Exit 0 renders a view; exit 2 is a refusal or an unknown subject, and the message names the
+file and field. Like every reader in this package, nothing is written and no network or
+subprocess is used.
+
+## 5. Two real credential cases
+
+**The subscription key is inherited** — the OpenAI-subscription route needs no credential
+entry at all; pi reads the account's agent directory.
+
+**The service key is in a file** — OpenDesign's keys live in `~/.env.ai`, which this
+development container does *not* export by default:
+
+```bash
+# inherited environment first; the file is consulted only when the name is absent
+agctl providers           # credential=not_ready: OPENDESIGN_API_KEY_GITHUB2: ...
+set -a; . ~/.env.ai; set +a
+agctl providers           # credential=ready
+```
+
+The reason names the variable and the file; it never prints a value. `credential=ready` means a
+credential resolves. It is **not** a claim that the account
+serves a particular model: `pi auth check` reports ready for a model a limited subscription
+refuses at generation. The two facts are deliberately reported separately (DESIGN §5.3).
+
+## 6. What a refusal looks like
+
+Each is exit 2, synchronous, and names the file and field:
+
+| you wrote | the refusal names |
+|---|---|
+| a route without `effort` | the route id and the missing `effort` field |
+| `api_dialect = "anthropic-messages"` | the provider id and the two valid dialects |
+| `harnesses = ["codex"]` | the refused `(harness, dialect)` pair and the enabled pairs |
+| `provider = "nope"` on a route | the route id and the unresolved provider |
+| a key absent from the environment and the file | the variable name and the file (never the value) |
+| two `[[provider]]` elements with `id = "a"` | the duplicated provider id and the file |
+| two `[[provider.account]]` elements with one id under one provider | the provider, the duplicated account id and the file |
+| two `[[route]]` elements with one `id` | the duplicated route id and the file |
+| `[[provider.account]]` before any `[[provider]]` | the orphaned account id, never an array index |
+| `schema_version = 1` | the file, the version found (`1`), and the arrays to write instead |
+
+## 7. What is intentionally not here yet
+
+This package ships the registries, the capability table and credential resolution. Live
+provider status, `agctl run`, `agctl limits` and cached/cold resume are later phases (backlog
+AGC-6); the design's Phase 1b adds the first supported provider usage reader.
+
+## 8. Configure and run context economics
+
+`agctl context` accepts caller-named JSON or normalized event inputs. It does not find a live
+session, read a checkout, contact a provider or write a sidecar. Add these tables to the
+operator-owned `$CONTROLLER_HOME/agctl.toml` (default `~/controller/agctl.toml`), or name a
+different file with `AGCTL_TOML`. The profile below is synthetic fixture data; replace the
+role/model/effort and prices with verified values before using a profile for advice.
+
+```text
+[context]
+min_growth_samples = 5
+recent_requests = 30
+min_reset_samples = 3
+
+[[role_profile]]
+id = "impl-example"
+role = "implementer"
+model = "illustrative-deepseek"
+effort = "high"
+context_window = 320000
+output_reserve = 8000
+fresh = 0.30
+cache_read = 0.006
+output = 1.20
+history_miss_fraction = 0
+```
+
+`[context]` keys are positive sample counts. If the table is absent, the loader uses exactly
+`min_growth_samples = 5`, `recent_requests = 30`, and `min_reset_samples = 3`; these are not
+token or yield limits. A `[[role_profile]]` requires `id`, `role`, `model`, `effort`,
+`context_window`, `output_reserve`, `fresh`, `cache_read`, `output`, and
+`history_miss_fraction`. Optional `cache_write` is its total per-million price and requires an
+explicit `write_fraction`; a positive `write_fraction` requires `cache_write`. The effort enum is
+`off|minimal|low|medium|high|xhigh|max`. Unknown keys or tables, duplicate profile ids,
+invalid numbers and invalid enums refuse at load with exit 2 and a message naming the file,
+table and key. If `[[role_profile]]` is absent, no model profile is assumed.
+
+Run the three verbs against the committed reference inputs:
+
+```bash
+agctl context analyze --scenario examples/context/scenarios.json --json
+agctl context advise --config examples/context/advice.json \
+  --events examples/context/events.jsonl --session impl-live --json
+AGCTL_TOML=examples/context/agctl-context.toml agctl context advise \
+  --config examples/context/advice-profile.json \
+  --events examples/context/events.jsonl --session impl-live --profile impl-example --json
+agctl context replay --config examples/context/replay.json --json
+```
+
+Without `--profile`, advice JSON must include `pricing`, `context_window` and `output_reserve`;
+`history_miss_fraction` must be supplied unless measured `new_tail_tokens` make it identifiable.
+With `--profile`, profile values fill only fields omitted by the advice JSON. JSON values take
+precedence. The event session's role and model must match the selected profile. Every command
+supports agctl's global `--json`: `analyze` emits `compaction-batch/1` with nested
+`compaction-simulation/1`, `advise` emits `compaction-advice/1`, and `replay` emits
+`compaction-boundary-replay/1`. An unknown observation is `null` with a reason; an infeasible
+forecast has `feasible: false`, `cost_usd: null` and a reason. Advice never changes hard harness
+policy.
+
+The advice JSON accepts the sample-count overrides `min_growth_samples`, `recent_requests`, and
+`min_reset_samples`. `pending_prompt_tokens` is optional and is reported unavailable when absent.
+`successor` may state direct `ready_context` and `orientation_cost_usd`, or a planned `orientation`
+array of `fresh_tokens`/`output_tokens` plus `orientation_miss_fraction`. It may also state
+`handoff_mode` (`embedded` or `separate`), `handoff_output_tokens`, `handoff_fresh_tokens`, and
+`extra_cost_usd`. An absent successor is estimated from complete paired handoff/orientation
+history; insufficient pairs report unavailable.
+
+An analyze scenario requires `name`, `pricing`, `orientation`, `workload`, `context_window`,
+`output_reserve`, `current_context`, `horizon`, and `orientation_miss_fraction`. Pricing requires
+`fresh`, `cache_read`, and `output` per-million rates; `cache_write` is its total rate and needs
+`write_fraction`. Workload requires `growth`, `output_tokens`, `miss_probability`, and
+`miss_fraction`; `extra_fresh_tokens` states any replaced fresh tail. Each orientation step names
+`fresh_tokens` and `output_tokens`.
+
+Replay JSON names `pricing`, `context_window`, `output_reserve`, `current_context`,
+`history_miss_fraction`, `initial_growth`, `fixed_threshold`, and `units`. Each unit names `steps`,
+`successor`, `estimated_requests`, and `estimated_growth_tokens`; each step names `growth` and
+`output` (plus optional `replaced_tail`). A replay may contain at most 500 units.
+
+Each normalized request event must state `fresh_input`, `cache_read`, `cache_write`, `output`,
+and `prompt_tokens`; use an explicit `cache_write = 0` when none were billed. An omitted count is
+unknown and the event file is refused rather than priced as zero.

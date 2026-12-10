@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Resume recently finished Codex runs stopped by a usage limit.
 # Usage: resume-usage-limited.sh [--dry-run] [--runs-dir DIR] [--skip RUN]...
 set -uo pipefail
@@ -27,7 +28,7 @@ while (($#)); do
     *) usage ;;
   esac
 done
-max_age=${RESUME_MAX_AGE_MINUTES:-180}
+max_age=${RESUME_MAX_AGE_MINUTES:?RESUME_MAX_AGE_MINUTES is not set: it comes from scripts/controller/.env.controller (minutes, 180 in the shipped default)}
 if [[ ! $max_age =~ ^[0-9]+$ ]] || (( max_age <= 0 )); then
   echo 'RESUME_MAX_AGE_MINUTES must be a positive integer' >&2
   exit 2

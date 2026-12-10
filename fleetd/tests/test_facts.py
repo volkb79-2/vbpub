@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -116,6 +117,16 @@ def test_facts_collector_reads_only_injected_root_and_emits_design_facts():
     assert _value(facts["policy"]["max_lane_containers"]) == 8
     assert _value(facts["policy"]["planning_cap"]) == 5
     assert _value(facts["policy"]["max_upload_bytes"]) == 1024**3
+    assert _value(facts["policy"]["max_upload_store_bytes"]) == 10 * 1024**3
+    assert _value(facts["policy"]["aging_s"]) == 60
+    assert facts["policy"]["aging_s"]["unit"] == "seconds"
+    assert facts["policy"]["aging_s"]["source"] == "/etc/fleetd/facts.toml"
+    assert _value(facts["policy"]["legacy_charge_bytes"]) == 536870912
+    assert facts["policy"]["legacy_charge_bytes"]["unit"] == "bytes"
+    assert facts["policy"]["legacy_charge_bytes"]["source"] == "/etc/fleetd/facts.toml"
+    assert _value(facts["policy"]["legacy_planned_cores"]) == 1.5
+    assert facts["policy"]["legacy_planned_cores"]["unit"] == "cores"
+    assert facts["policy"]["legacy_planned_cores"]["source"] == "/etc/fleetd/facts.toml"
     assert facts["queue"]["waiting"]["reason"] == "not-collected: admission book arrives with the host agent"
     assert facts["jobs"]["reason"] == "not-collected"
     assert facts["tools"]["v"] is None and facts["tools"]["reason"]
@@ -196,10 +207,15 @@ def test_facts_config_is_required_closed_and_versioned(tmp_path):
         ('planning_cap = 5', 'planning_cap = false', "finite number"),
         ('max_footprint = "large"', 'max_footprint = "huge"', "tiny, small, medium, or large"),
         ('max_planned_bytes = 7516192768', 'max_planned_bytes = 0', "positive integer bytes"),
+        ('aging_s = 60', 'aging_s = 0', "greater than zero"),
+        ('aging_s = 60', 'aging_s = true', "finite number"),
+        ('legacy_charge_bytes = 536870912', 'legacy_charge_bytes = true', "positive integer bytes"),
+        ('legacy_planned_cores = 1.5', 'legacy_planned_cores = 0', "greater than zero"),
         ('tiny = 67108864', 'tiny = true', "positive integer bytes"),
         ('worker = ["dev", "gate", "campaign"]', 'worker = ["unknown"]', "allowed priority classes"),
         ('checkout = 1073741824', 'checkout = 0', "positive integer bytes"),
         ('max_upload_bytes = 1073741824', 'max_upload_bytes = 0', "positive integer bytes"),
+        ('max_upload_store_bytes = 10737418240', 'max_upload_store_bytes = 0', "positive integer bytes"),
         ('queue_path = "/run/fleetd/queue"', 'queue_path = "relative"', "absolute path"),
         ('wait_s = 30', 'wait_s = 0', "greater than zero"),
     ],
@@ -222,6 +238,8 @@ def test_facts_config_optional_paths_and_policy_are_explicitly_absent(tmp_path):
     for line in (
         "host_reserve_bytes = 671088640\n", "planning_cap = 5\n", 'max_footprint = "large"\n',
         "max_planned_bytes = 7516192768\n", "max_upload_bytes = 1073741824\n",
+        "max_upload_store_bytes = 10737418240\n",
+        "aging_s = 60\n", "legacy_charge_bytes = 536870912\n", "legacy_planned_cores = 1.5\n",
     ):
         text = text.replace(line, "")
     for section in (
@@ -244,10 +262,16 @@ def test_facts_config_optional_paths_and_policy_are_explicitly_absent(tmp_path):
     assert facts["policy"]["max_lane_containers"]["reason"]
     for key in (
         "planning_cap", "max_footprint", "max_planned_bytes", "footprint_charges_bytes",
-        "priority_classes_by_principal", "disk_floors", "max_upload_bytes", "admission",
+        "priority_classes_by_principal", "disk_floors", "max_upload_bytes", "max_upload_store_bytes", "admission",
     ):
         assert _value(facts["policy"][key]) is None
         assert facts["policy"][key]["reason"]
+    for key, unit in (("aging_s", "seconds"), ("legacy_charge_bytes", "bytes"),
+                      ("legacy_planned_cores", "cores")):
+        assert _value(facts["policy"][key]) is None
+        assert facts["policy"][key]["reason"] == f"not-configured: facts.toml.policy.{key}"
+        assert facts["policy"][key]["unit"] == unit
+        assert facts["policy"][key]["source"] == "/etc/fleetd/facts.toml"
     assert _value(facts["memory"]["host_reserve_bytes"]) is None
     assert facts["memory"]["host_reserve_bytes"]["reason"]
 
@@ -948,6 +972,150 @@ def test_missing_guard_main_and_unconfigured_state_are_reasoned(tmp_path):
     assert guard["guard_state"]["reason"] == "guard runtime state source is not configured"
     assert guard["frozen_units"]["reason"] == "thrashguard-absent"
 
+
+def _fail_path_operations(monkeypatch, path, exc, *, stat_only=False):
+    """Make every stat-like call on one path raise ``exc``.
+
+    The fault is injected because a test may not rely on file permissions: the
+    lane runs as the container user, which may be root and may ignore them.
+    """
+    real_lstat, real_stat = os.lstat, os.stat
+
+    def dispatch(real):
+        def wrapped(target, *args, **kwargs):
+            if str(target) == str(path):
+                raise exc
+            return real(target, *args, **kwargs)
+        return wrapped
+
+    if not stat_only:
+        monkeypatch.setattr(os, "lstat", dispatch(real_lstat))
+    monkeypatch.setattr(os, "stat", dispatch(real_stat))
+
+
+def test_guard_stat_permission_denied_records_unknown_not_absent(tmp_path, monkeypatch):
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    _fail_path_operations(monkeypatch, path, PermissionError(13, "Permission denied"))
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert "Permission denied" in guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+    assert "Permission denied" in guard["frozen_units"]["reason"]
+
+
+def test_guard_stat_other_oserror_records_unknown_not_absent(tmp_path, monkeypatch):
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    _fail_path_operations(monkeypatch, path, OSError(5, "Input/output error"))
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert "Input/output error" in guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+
+
+def test_guard_path_below_a_non_directory_records_unknown_not_absent(tmp_path):
+    root = _root(tmp_path)
+    shutil.rmtree(root / "etc/cgprofile")
+    (root / "etc/cgprofile").write_text("not a directory", encoding="utf-8")
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert "Not a directory" in guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+
+
+def test_guard_path_that_is_a_directory_records_unknown_not_absent(tmp_path):
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    path.unlink()
+    path.mkdir()
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert "not a regular file" in guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+
+
+def test_guard_path_dangling_symlink_records_unknown_not_absent(tmp_path):
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    path.unlink()
+    os.symlink("/nonexistent/guard.toml", path)
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+
+
+def test_guard_symlink_whose_target_cannot_be_checked_records_unknown_not_absent(tmp_path, monkeypatch):
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    target = root / "etc/cgprofile/guard-target.toml"
+    path.rename(target)
+    os.symlink("guard-target.toml", path)
+    _fail_path_operations(monkeypatch, path, PermissionError(13, "Permission denied"), stat_only=True)
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert "Permission denied" in guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+
+
+def test_guard_path_below_a_dangling_parent_symlink_records_unknown_not_absent(tmp_path):
+    root = _root(tmp_path)
+    shutil.rmtree(root / "etc/cgprofile")
+    os.symlink("/nonexistent/cgprofile", root / "etc/cgprofile")
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is None
+    assert guard["guard_present"]["reason"]
+    assert _value(guard["frozen_units"]) is None
+    assert guard["frozen_units"]["reason"] != "thrashguard-absent"
+
+
+def test_guard_path_below_a_parent_symlink_to_existing_directory_stays_absent(tmp_path):
+    root = _root(tmp_path)
+    shutil.rmtree(root / "etc/cgprofile")
+    target = root / "alt/cgprofile"
+    target.mkdir(parents=True)
+    os.symlink(target, root / "etc/cgprofile")
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is False
+    assert "reason" not in guard["guard_present"]
+    assert guard["frozen_units"]["reason"] == "thrashguard-absent"
+
+
+def test_guard_symlink_to_regular_file_records_present(tmp_path):
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    target = root / "etc/cgprofile/guard-real.toml"
+    path.rename(target)
+    os.symlink("guard-real.toml", path)
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is True
+    assert "reason" not in guard["guard_present"]
+
+
+def test_guard_regular_file_with_unreadable_content_is_still_present(tmp_path, monkeypatch):
+    from fleetd import facts as facts_module
+
+    root = _root(tmp_path)
+    path = root / "etc/cgprofile/guard.toml"
+    real_read_bytes = facts_module._read_bytes
+
+    def unreadable(candidate, description):
+        if candidate == path:
+            return None, "simulated unreadable guard configuration"
+        return real_read_bytes(candidate, description)
+
+    monkeypatch.setattr(facts_module, "_read_bytes", unreadable)
+    guard = collect_host_facts(root)["guard"]
+    assert _value(guard["guard_present"]) is True
+    assert _value(guard["config_digest"]) is None
+    assert guard["config_digest"]["reason"] == "simulated unreadable guard configuration"
 
 def test_policy_map_helpers_validate_tables_and_preserve_configured_values():
     from fleetd import facts as facts_module

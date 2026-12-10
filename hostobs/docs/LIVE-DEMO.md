@@ -86,7 +86,7 @@ PASS requires all of the following:
   `<not-measured>` (never a numeric value or zero), and the operator stream carries full
   client rows (its compact empty-block form, `tick<TAB>seq=N<TAB>rows=0<TAB>columns=0`, is not
   a measurement and fails);
-- the probe exits by `SIGTERM`, not status 0/1/2 and not a panic.
+- the probe exits **0** after `SIGTERM` — not by signal death, status 1/2, or a panic.
 
 The transcript states `PASS` or `FAIL <reason>`; the launcher exits 0 only on
 PASS and 1 on FAIL. An argument refusal or an attempt outside a dev/lane
@@ -129,12 +129,12 @@ setup, not a committed sysusers file:
 
 Add only the intended human or service identities to the appropriate groups:
 
-- `hostobs-observe` grants reads; command-line details are not served at any level yet;
-- `hostobs-operator` is reserved for reads with command-line details (`procs`, not served yet);
-  today it returns the same data as `hostobs-observe`;
-- `hostobs-observer` is reserved for annotation writes attributed to the
-  caller's uid. Annotation is not served yet; today this socket answers only
-  `hello`.
+- `hostobs-observe` grants reads; the `procs` field `cmdline` is refused there as `forbidden`;
+- `hostobs-operator` is the level that serves `procs` with `cmdline`; the live probe has no `/proc`
+  reader yet (P5c, `HOB-62`), so `procs` answers `budget {"pool":"procs"}` on it today and the
+  socket returns the same data as `hostobs-observe`;
+- `hostobs-observer` grants annotation writes attributed to the caller's uid;
+  this socket serves `hello` and `annotate` only.
 
 The probe runs as `hostobs` and never binds the sockets itself: systemd passes
 the three root-owned listening fds by their `FileDescriptorName`.
@@ -182,7 +182,9 @@ must say `active (running)`, also when you run it again a few seconds later.
 
 The `stop` matters on an upgrade. A running probe keeps the sockets it was
 started with, and systemd refuses to start a socket unit while its service is
-active.
+active. A `systemctl stop` or `restart` now exits 0: the probe finishes every
+connection and writes inferred `abandoned` ends for open spans, so
+`Restart=on-failure` does not fire and the failure start-limit is not consumed.
 
 For a 60-second observe check, run the same example installed as
 `/usr/local/bin/hostobs-watch` from an identity in the `hostobs-observe` group.

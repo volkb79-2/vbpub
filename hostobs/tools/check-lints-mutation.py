@@ -188,7 +188,7 @@ def main() -> int:
         expect_refusal(
             case,
             "list unsafe allowance in kernel",
-            "allow(unsafe_code) must occur exactly once outside crates/act",
+            "allow(unsafe_code) overrides must be exactly the two audited boundaries",
         )
 
         case = fresh()
@@ -201,7 +201,7 @@ def main() -> int:
         expect_refusal(
             case,
             "expect(unsafe_code) in kernel",
-            "allow(unsafe_code) must occur exactly once outside crates/act",
+            "allow(unsafe_code) overrides must be exactly the two audited boundaries",
         )
 
         case = fresh()
@@ -214,7 +214,7 @@ def main() -> int:
         expect_refusal(
             case,
             "spaced unsafe allowance in kernel",
-            "allow(unsafe_code) must occur exactly once outside crates/act",
+            "allow(unsafe_code) overrides must be exactly the two audited boundaries",
         )
 
         case = fresh()
@@ -227,7 +227,7 @@ def main() -> int:
         expect_refusal(
             case,
             "warn(unsafe_code) in kernel",
-            "allow(unsafe_code) must occur exactly once outside crates/act",
+            "allow(unsafe_code) overrides must be exactly the two audited boundaries",
         )
 
         case = fresh()
@@ -241,7 +241,7 @@ def main() -> int:
         expect_refusal(
             case,
             "bare unsafe in kernel integration test",
-            "exactly the two audited unsafe expressions may occur",
+            "exactly the four audited unsafe expressions may occur",
         )
 
         case = fresh()
@@ -254,7 +254,7 @@ def main() -> int:
         expect_refusal(
             case,
             "unlisted third unsafe expression in activation",
-            "exactly the two audited unsafe expressions may occur",
+            "exactly the four audited unsafe expressions may occur",
         )
 
         case = fresh()
@@ -267,7 +267,7 @@ def main() -> int:
         expect_refusal(
             case,
             "two unsafe allowances in activation",
-            "allow(unsafe_code) must occur exactly once outside crates/act",
+            "allow(unsafe_code) overrides must be exactly the two audited boundaries",
         )
 
         case = fresh()

@@ -410,10 +410,28 @@ class Packaging(unittest.TestCase):
         readme = " ".join((project_root / "README.md").read_text(encoding="utf-8").split())
         changes = " ".join((project_root / "CHANGES.md").read_text(encoding="utf-8").split())
         run_gate = " ".join((project_root / "run-gate.toml").read_text(encoding="utf-8").split())
-        self.assertIn("`hostobs/cmru.toml` is not present yet", packaging)
-        self.assertIn("planned for package A1", packaging)
-        self.assertIn("`hostobs/cmru.toml` is not present yet", changes)
-        self.assertIn("`hostobs/cmru.toml` is not present yet", run_gate)
+        # The contract the documents name is present at the package root.
+        self.assertTrue((project_root / "cmru.toml").is_file())
+        self.assertIn("The A1 contract is present", packaging)
+        self.assertIn(
+            "`steps.build` builds the wheel with CMRU's `wheel-build` handler from "
+            "`hostobs/python`",
+            packaging,
+        )
+        self.assertIn("Added the CMRU release contract", changes)
+        self.assertIn(
+            "`steps.build` builds the release wheel with CMRU's `wheel-build` handler from "
+            "`python/`",
+            changes,
+        )
+        self.assertIn("`hostobs/cmru.toml` is present", run_gate)
+        self.assertIn("`steps.build` builds the release wheel", run_gate)
+        self.assertIn("CMRU's `wheel-build` handler from `hostobs/python`", run_gate)
+        self.assertIn(
+            "The CMRU release contract is present and parses, but no tag has been cut",
+            readme,
+        )
+        self.assertIn("No tag has been cut yet, so no release wheel has been built", packaging)
         self.assertIn(
             'python -m pip install --no-index --no-deps "$HOSTOBS_CLIENT_WHEEL"',
             consumers,
@@ -427,15 +445,24 @@ class Packaging(unittest.TestCase):
         # The claim about the observer socket follows the shipped unit.
         self.assertTrue((project_root / "deploy/systemd/hostobs-observer.socket").is_file())
         for document in (consumers, readme):
-            self.assertIn("No hostobs probe currently serves `annotate`", document)
+            self.assertIn("The probe serves `annotate` on the observer socket", document)
             self.assertIn("`deploy/` installs the observer socket", document)
             self.assertNotIn("does not install an observer socket", document)
             self.assertNotIn("Not available yet:** the observer socket", document)
-            self.assertIn("prints a notice and exits 0", document)
+            self.assertIn("exits 0 once the probe accepts the annotation", document)
+            self.assertIn("When the annotation cannot be written", document)
+            self.assertIn("`hostobs-mark` prints a notice and exits 0", document)
             self.assertIn("membership in the `hostobs-observer` group", document)
+            self.assertNotIn("No hostobs probe currently serves `annotate`", document)
+            self.assertNotIn("Once the probe serves `annotate`", document)
         self.assertIn("adding `--require` makes it exit 1", consumers)
-        self.assertIn("Once the probe serves `annotate`", consumers)
         # Earlier false claims must not come back.
+        self.assertNotIn("`hostobs/cmru.toml` is not present", packaging)
+        self.assertNotIn("`hostobs/cmru.toml` is not present", changes)
+        self.assertNotIn("`hostobs/cmru.toml` is not present", run_gate)
+        self.assertNotIn("wheel-build contract is planned", packaging)
+        self.assertNotIn("wheel-build contract is planned", changes)
+        self.assertNotIn("wheel-build contract is planned", run_gate)
         self.assertNotIn("wheel is built by `cmru handler wheel-build`", packaging)
         self.assertNotIn("A1's CMRU release contract uses", packaging)
         self.assertNotIn("A1's CMRU wheel handler builds the release wheel", changes)
@@ -443,7 +470,7 @@ class Packaging(unittest.TestCase):
         self.assertNotIn("python3 -m pip install", consumers)
         self.assertIn("`--require` exits 1", readme)
         self.assertIn("hostobs-mark point hostobs.consumer-check --require", consumers)
-        self.assertIn("No release exists yet", readme)
+        self.assertIn("No release exists yet", consumers)
 
     def test_package_layout_and_data_globs_do_not_hide_wheel_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
