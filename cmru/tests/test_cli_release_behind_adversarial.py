@@ -54,7 +54,10 @@ def test_release_uses_fetched_origin_and_moved_config_path_when_local_main_is_be
     monkeypatch.setattr(cli.transaction, "release_lock", lambda _: nullcontext())
     monkeypatch.setattr(cli, "_uncommitted_release_paths", lambda *args: {})
     monkeypatch.setattr(cli.transaction, "fetch_origin_main", lambda *_, **__: "b" * 40)
-    monkeypatch.setattr(cli.transaction, "assert_local_main_not_ahead", lambda *_, **__: 1)
+    monkeypatch.setattr(
+        cli.transaction, "local_main_divergence_report",
+        lambda *_, **__: transaction.MainDivergence(behind=1),
+    )
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
         lambda *_args: {"demo": Path("new/demo/cmru.toml")},
@@ -95,7 +98,7 @@ def test_release_uses_fetched_origin_and_moved_config_path_when_local_main_is_be
 
 
 def test_release_ref_flag_overrides_the_ahead_of_origin_comparison_ref(monkeypatch, tmp_path):
-    # KI-20: --ref reaches assert_local_main_not_ahead instead of the default
+    # KI-20: --ref reaches the divergence report instead of the default
     # local "main" -- proves the CLI flag actually threads through, not just
     # that the function itself accepts a ref kwarg (already unit-tested).
     project = cli.ProjectConfig("demo", {}, {}, project_root=tmp_path / "demo", prefix="demo-v", github_token="token")
@@ -113,8 +116,8 @@ def test_release_ref_flag_overrides_the_ahead_of_origin_comparison_ref(monkeypat
     monkeypatch.setattr(cli.transaction, "fetch_origin_main", lambda *_, **__: "b" * 40)
     seen_refs = []
     monkeypatch.setattr(
-        cli.transaction, "assert_local_main_not_ahead",
-        lambda _root, **kwargs: seen_refs.append(kwargs.get("ref")) or 0,
+        cli.transaction, "local_main_divergence_report",
+        lambda _root, **kwargs: seen_refs.append(kwargs.get("ref")) or transaction.MainDivergence(),
     )
     monkeypatch.setattr(cli.transaction, "create_workspace", lambda *args, **kwargs: workspace)
     monkeypatch.setattr(cli.transaction, "run_child", lambda *args, **kwargs: 0)
@@ -150,8 +153,8 @@ def test_release_ref_flag_defaults_to_main_when_omitted(monkeypatch, tmp_path):
     monkeypatch.setattr(cli.transaction, "fetch_origin_main", lambda *_, **__: "b" * 40)
     seen_refs = []
     monkeypatch.setattr(
-        cli.transaction, "assert_local_main_not_ahead",
-        lambda _root, **kwargs: seen_refs.append(kwargs.get("ref")) or 0,
+        cli.transaction, "local_main_divergence_report",
+        lambda _root, **kwargs: seen_refs.append(kwargs.get("ref")) or transaction.MainDivergence(),
     )
     monkeypatch.setattr(cli.transaction, "create_workspace", lambda *args, **kwargs: workspace)
     monkeypatch.setattr(cli.transaction, "run_child", lambda *args, **kwargs: 0)

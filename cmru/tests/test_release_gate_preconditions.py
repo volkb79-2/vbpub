@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cmru import cli, release_preconditions
+from cmru import cli, release_preconditions, transaction
 
 pytestmark = pytest.mark.real_dind_release_preflight
 
@@ -2310,7 +2310,8 @@ def _prepare_release_launcher_to_workspace(monkeypatch, tmp_path, *, feature=Fal
     monkeypatch.setattr(cli, "_child_release_args", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(cli.transaction, "release_lock", lambda *_args: nullcontext())
     monkeypatch.setattr(
-        cli.transaction, "assert_local_main_not_ahead", lambda *_args, **_kwargs: 0,
+        cli.transaction, "local_main_divergence_report",
+        lambda *_args, **_kwargs: transaction.MainDivergence(),
     )
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",

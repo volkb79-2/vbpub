@@ -824,7 +824,7 @@ def _launcher_case(
     monkeypatch.setattr(cli, "_require_local_tag_inspection_support", lambda *_args: None)
     monkeypatch.setattr(cli, "_read_origin_tag_refs", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(transaction, "write_release_tag_snapshot", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(transaction, "assert_local_main_not_ahead", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
     monkeypatch.setattr(
         transaction, "create_workspace",
         lambda *_args, **kwargs: captured.update(create=kwargs) or workspace,
