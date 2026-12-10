@@ -31,6 +31,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   remain available, with a pi-only `tool split:` line. The tester-unified lane
   now instruments `tools/` and declares `tools/jsonl-metrics.py` as an
   exact-file Assay source root, so R1 judges the changed implementation.
+- Claude `orient` prints the count of unclassified absolute file paths when
+  any were reported; the line describes the measured exceptions without
+  claiming every path in every command was discovered.
 - The existing Claude `orient` engine now stops on recognized Bash-mediated
   writes and counts every pre-boundary result in the run total, including calls
   without a classified repository path. Shared `awk`/`wc`/glob path accounting
@@ -41,8 +44,10 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - Bash boundary detection now splits punctuation-aware command chains and
   unwraps loop bodies, common wrappers, nested `bash -c`, and `find -exec`;
   redirect scanning includes nested `-c` script text and unspaced operators.
-  This can change the first recognized write, path counts, gate detection, and
-  edit-cluster boundaries. It remains a command-line heuristic.
+  Nested scanning stops at 32 levels, and a redirected `{}` inside `find
+  -exec` is rendered as `<find target>` consistently with writer-command
+  handling. This can change the first recognized write, path counts, gate
+  detection, and edit-cluster boundaries. It remains a command-line heuristic.
 - `nyxloom-harness extract --format pi` reads both pi session shapes with one
   adapter (`session_extract/adapters/pi.py`): the durable stored session under
   `~/.pi/agent/sessions/<encoded-cwd>/<time>_<uuid>.jsonl` (including a `resume`

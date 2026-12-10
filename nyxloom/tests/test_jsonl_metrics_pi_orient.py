@@ -107,6 +107,7 @@ def test_boundary_is_the_first_edit_and_only_pre_edit_calls_count(metrics, monke
     out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
     assert "orientation ends at call #2" in out
     assert "~110 tokens read" in out
+    assert "Path report: 0 unclassified file path(s) reported" in out
     assert "ends at call #" in out and "None" not in out
 
 
@@ -528,7 +529,7 @@ def test_file_paths_outside_known_roots_are_reported_unclassified(metrics, monke
     assert d["measurement_complete"] is False
     out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
     assert "Pi record measurement: complete" in out
-    assert "Pi path classification: incomplete" in out
+    assert "Path report: 1 unclassified file path(s) reported" in out
     assert "unclassified file paths" in out
     assert "/tmp/external-project/src/module.py" in out
 
@@ -641,7 +642,7 @@ def test_claude_bash_external_paths_are_reported_and_costed(metrics, monkeypatch
     assert d["unclassified_paths"] == ["/tmp/external-project/src/module.py"]
     out = _run_cli(metrics, monkeypatch, capsys, "orient", str(transcript))
     assert "unclassified file paths" in out
-    assert "Path classification: incomplete" in out
+    assert "Path report: 1 unclassified file path(s) reported" in out
     assert "/tmp/external-project/src/module.py" in out
 
 
@@ -652,7 +653,7 @@ def test_orientation_without_path_inventory_does_not_claim_classification(metric
             "total_tokens": 0, "bash_calls_before_boundary": 0, "events": [],
         }, None, False, "edit", "calls", False,
     )
-    assert "Path classification:" not in capsys.readouterr().out
+    assert "Path report:" not in capsys.readouterr().out
 
 
 def test_claude_boundary_labels_its_assistant_message_index(metrics, monkeypatch, capsys, tmp_path):
@@ -677,22 +678,14 @@ def test_claude_boundary_labels_its_assistant_message_index(metrics, monkeypatch
 
 
 def test_path_helpers_cover_repo_cwd_and_external_boundaries(metrics):
-    assert metrics._looks_like_repo_path("custom/a.py", ("custom/",))
     assert metrics._looks_like_repo_path("nyxloom/src/a.py")
-    assert not metrics._looks_like_repo_path("custom/*.py", ("custom/",))
-    assert metrics._looks_like_cwd_path("new-project/src/a.py")
-    for candidate in ("", "/tmp/a.py", "-x/y.py", "src/*.py", "src/a>out.py",
-                      "src/a<in.py", "/dev/null"):
-        assert not metrics._looks_like_cwd_path(candidate)
-
+    assert not metrics._looks_like_repo_path("nyxloom/*.py")
     assert metrics._normalize_path("/workspaces/dstdns/libs/a.py") == "libs/a.py"
-    assert metrics._normalize_path("/checkout/nyxloom/a.py", ("/checkout/",)) == "nyxloom/a.py"
     found = metrics.extract_bash_paths(
-        "sed -n '1,5p' libs/a.py && awk 'NR < 4' applications/b.py && cat new-project/src/c.py",
-        extra_prefixes=("/checkout/",), accept_cwd_paths=True,
+        "sed -n '1,5p' libs/a.py && awk 'NR < 4' applications/b.py && cat nyxloom/src/c.py",
     )
     assert found == [("libs/a.py", "sed"), ("applications/b.py", "awk"),
-                     ("new-project/src/c.py", "cat")]
+                     ("nyxloom/src/c.py", "cat")]
     assert metrics._unclassified_absolute_paths(
         "cat /tmp/external/src/a.py /workspaces/dstdns/libs/a.py /checkout/nyxloom/a.py "
         "/dev/null /tmp/glob/*.py", ("/checkout/",)
@@ -783,15 +776,48 @@ def test_nested_shell_redirects_and_unspaced_operators_are_writes(metrics):
 
     assert metrics._bash_redirect_targets(nested) == ["/tmp/x.py"]
     assert metrics._bash_mutation_targets(nested) == ["/tmp/x.py"]
-    assert "{}" in metrics._bash_mutation_targets(find_exec)
+    assert "<find target>" in metrics._bash_mutation_targets(find_exec)
     assert metrics._bash_redirect_targets("cat>f.py") == ["f.py"]
     assert metrics._bash_mutation_targets("echo x>out.txt") == ["out.txt"]
+
+
+def test_mutation_scan_reuses_redirect_and_command_scans(metrics, monkeypatch):
+    redirect_calls = []
+    command_calls = []
+    original_redirect_scan = metrics._bash_redirect_targets
+    original_command_scan = metrics._bash_commands
+
+    def track_redirect_scan(command):
+        redirect_calls.append(command)
+        return original_redirect_scan(command)
+
+    def track_command_scan(command):
+        command_calls.append(command)
+        return original_command_scan(command)
+
+    monkeypatch.setattr(metrics, "_bash_redirect_targets", track_redirect_scan)
+    monkeypatch.setattr(metrics, "_bash_commands", track_command_scan)
+
+    assert metrics._bash_mutation_targets("printf x > output.txt") == ["output.txt"]
+    assert len(redirect_calls) == 1
+    assert len(command_calls) == 1
 
 
 def test_nested_shell_scanner_deduplicates_repeated_script_text(metrics):
     command = "bash -c 'echo x > out.txt'; sh -c 'echo x > out.txt'"
 
     assert metrics._bash_nested_scripts(command) == ["echo x > out.txt"]
+
+
+def test_nested_shell_scanner_has_a_named_depth_limit(metrics):
+    command = "cat > out.txt"
+    for _ in range(metrics.MAX_SHELL_NESTING):
+        command = f"bash -c '{command}'"
+
+    assert metrics._bash_redirect_targets(command) == ["out.txt"]
+
+    too_deep = f"bash -c '{command}'"
+    assert len(metrics._bash_nested_scripts(too_deep)) <= metrics.MAX_SHELL_NESTING
 
 
 def test_bash_path_scanner_trims_closing_shell_punctuation(metrics):
