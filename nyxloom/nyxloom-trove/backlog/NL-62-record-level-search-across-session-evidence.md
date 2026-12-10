@@ -77,10 +77,15 @@ Extend the existing search surface rather than add another top-level tool:
    `--literal` for literal matching and `--case-sensitive` as an explicit opt-in.
    Compile and refuse an invalid regex before scanning any source.
 4. Normalize every supported JSONL, SQLite, reasonix, and text artifact through
-   its adapter. Emit timestamp, source kind, project, source path, parent session
-   id when applicable, subagent id when applicable, role, record type, and the
-   matching text. A `--context N` value adds up to N normalized neighbor records,
-   never raw multi-line JSON envelopes.
+   its adapter. Each conversation adapter exposes a shared projection with role,
+   searchable text, synthetic/kind classification, timestamp, and source
+   metadata; extraction and indexed search consume that projection instead of
+   inferring prose from arbitrary JSON keys. The projection explicitly settles
+   thinking/reasoning and tool-call/result handling for each client. Emit
+   timestamp, source kind, project, source path, parent session id when
+   applicable, subagent id when applicable, role, record type, and the matching
+   text. A `--context N` value adds up to N normalized neighbor records, never
+   raw multi-line JSON envelopes.
 5. Filter with closed role and record-type values. The record-type vocabulary
    must distinguish operator text, assistant prose, tool input, tool result,
    agent input/prompt, agent result/notification, system metadata, and persisted
@@ -163,3 +168,9 @@ extract communication modes, and source-family resolution respectively.
 ## Updates
 
 **2026-11-17** — 2026-11-17: intent presets (resume/decision/incident/touched/usage) are the user-facing shape of record-level search; see the session-finder entry.
+
+**2026-12-10** — Volker's session-finder review found search still combines generic
+recursive text extraction with per-client classification, leaving Claude thinking and
+Codex reasoning with different visibility rules. Include the shared adapter projection
+as an explicit design step in this source-aware search series; keep it outside the
+completed session-finder package.
