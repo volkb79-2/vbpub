@@ -15,10 +15,10 @@ mid-run and whose verdict is a correct `FAIL` ("tick seq=N has ... rows where th
 ..."): the recipe must obtain a quiet tree, not explain a busy one away.
 
 Why the block carries two CPU figures: on that root, the entity `/` is the *container cgroup*,
-which holds the probe **and** the two clients, so a probe-reported `cpu.usage_usec` delta is not
-the probe's cost. The probe's own cost is its process `(utime+stime)` delta, and that is the
-figure HOB-99 asks for. Both are printed with their scope, and `status.tick.scan_ms` (the status
-verb only; it is not in the tick stream) is printed beside them.
+which holds the probe, the two clients and this tool, so a probe-reported `cpu.usage_usec` delta
+is not the probe's cost. The probe's own cost is its process `(utime+stime)` delta, and that is
+the figure HOB-99 asks for. Both are printed with their scope, and `status.tick.scan_ms` (the
+status verb only; it is not in the tick stream) is printed beside them.
 
 This sends `SIGTERM` to a child it started, so it runs only in the `tools/dev` container or a
 lane container. The Rust gate/dev image marker is checked before any process starts, and the
@@ -45,7 +45,6 @@ TOOLS = Path(__file__).resolve().parent
 
 #: The Rust gate/dev image marker `tools/live-demo.py` checks; the same fact and message shape.
 CONTAINER_MARKER = Path("/usr/local/share/hostobs-Cargo.lock.registry-sha256")
-TICK_MS = 1000
 WATCH_TIMEOUT_FLOOR_S = 20
 PROBE_STOP_S = 10
 #: The observe stream has to carry the probe's own counter as well as the cgroup CPU counter.
@@ -562,7 +561,6 @@ def main(argv: list[str]) -> int:
     transcript: list[str] = []
     first_sample: dict[str, object] | None = None
     last_sample: dict[str, object] | None = None
-    status_text = ""
     with tempfile.TemporaryDirectory(prefix="hostobs-hob99-") as temporary:
         directory = Path(temporary)
         config = directory / "hostobsd.toml"
