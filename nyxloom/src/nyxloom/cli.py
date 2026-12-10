@@ -88,6 +88,35 @@ def _format_table(rows: list[dict], columns: list[str]) -> str:
     return "\n".join(lines)
 
 
+def _terminal_safe(value: object) -> str:
+    """Sanitize one-line text before terminal output.
+
+    Callers must collapse transcript whitespace first; this replaces C0/C1 and
+    format controls so untrusted text cannot alter terminal layout.
+    """
+    import unicodedata
+
+    text = str(value)
+    return "".join(
+        "�" if (
+            ord(char) < 0x20 or 0x7F <= ord(char) <= 0x9F
+            or (
+                unicodedata.category(char) == "Cf"
+                and char not in ("\u200c", "\u200d")
+            )
+    ) else char
+        for char in text
+    )
+
+
+def _terminal_one_line(value: object, *, limit: int | None = None) -> str:
+    """Collapse untrusted text to one line, then sanitize terminal controls."""
+    text = " ".join(str(value).split())
+    if limit is not None and len(text) > limit:
+        text = text[:max(0, limit - 1)] + "…"
+    return _terminal_safe(text)
+
+
 def cmd_project_add(args) -> int:
     """project add <id> <root>"""
     from . import config, paths, storage
@@ -1435,6 +1464,10 @@ def cmd_extract_debug(args) -> int:
             show_tool_calls=config.show_tool_calls,
             show_tool_call_intent=config.show_tool_call_intent,
         )
+    elif fmt == "pi":
+        lossless_text = lossless.dump_pi(
+            path, since_marker=since_marker, until_marker=args.until,
+        )
     elif fmt == "reasonix":
         lossless_text = lossless.dump_reasonix(path, since_marker=since_marker, until_marker=args.until)
     elif fmt == "opencode":
@@ -1989,48 +2022,105 @@ def cmd_extract_sessions(args) -> int:
 def cmd_search(args) -> int:
     """Search transcripts; return 3 when some stores had to be skipped."""
     from .harness_search import SEARCH_PARTIAL_EXIT, search_sessions
+    from .harness_errors import SearchUsageError
+    from .harness_index import HarnessSearchIndex, default_index_path
 
     query = " ".join(args.words)
     runtime = getattr(args, "runtime", None)
     fast = getattr(args, "fast", False)
+    no_index = getattr(args, "no_index", False)
     include_current = getattr(args, "include_current", False)
-    progress = runtime.progress() if runtime is not None else None
-    if progress is None:
-        results = search_sessions(
-            query,
-            client=args.client,
-            sort_by=args.sort_by,
-            source_roots=args.source_root,
-            word_match=args.word_match,
-            term_match=args.term_match,
-            fast=fast,
-            include_current=include_current,
+    index_path = default_index_path()
+    handle_warning = None
+
+    def save_empty_handle_state(mode: str) -> str | None:
+        """Clear stale #N handles and bind the attempted query when possible."""
+        try:
+            if not index_path.exists():
+                return None
+            HarnessSearchIndex(index_path).save_last_results(
+                [], query=query, mode=mode,
+            )
+        except RuntimeError as exc:
+            return str(exc)
+        return None
+
+    def warn_saved_handles_may_be_stale(error: str) -> None:
+        print(
+            "warning: could not invalidate saved search handles; #N may still "
+            f"refer to an earlier query: {error}",
+            file=sys.stderr,
         )
-    else:
-        with progress:
-            progress.update("Preparing local session search")
-            results = search_sessions(
-                query,
-                client=args.client,
-                sort_by=args.sort_by,
-                source_roots=args.source_root,
-                word_match=args.word_match,
-                term_match=args.term_match,
-                fast=fast,
-                include_current=include_current,
-                progress=lambda message, current, total: progress.update(
-                    message, current=current, total=total,
-                ),
-            )
-            progress.finish(
-                "Session search complete with skipped stores"
-                if results.skipped
-                else "Session search complete"
-            )
+
+    if fast or no_index:
+        # A non-indexed search has no session-card handles. When a cache exists,
+        # clear old handles and record why they are unavailable.
+        handle_warning = save_empty_handle_state("fast" if fast else "no-index")
+    options = {
+        "client": args.client,
+        "sort_by": args.sort_by,
+        "source_roots": args.source_root,
+        "word_match": args.word_match,
+        "term_match": args.term_match,
+        "fast": fast,
+        "include_current": include_current,
+        "index_path": None if fast or no_index else index_path,
+        "reindex": getattr(args, "reindex", False),
+        "role": (
+            getattr(args, "role", None)
+            if fast or no_index
+            else (getattr(args, "role", None) or "user")
+        ),
+        "phrase": getattr(args, "phrase", None),
+        "include_synthetic": getattr(args, "include_synthetic", False),
+        "include_subagents": getattr(args, "include_subagents", False),
+        "on_date": getattr(args, "on", None),
+        "from_date": getattr(args, "from_date", None),
+        "to_date": getattr(args, "to_date", None),
+        "date_order": getattr(args, "date_order", None),
+        "active_on": getattr(args, "active_on", None),
+        "explain": getattr(args, "explain", False),
+    }
+    progress = runtime.progress() if runtime is not None else None
+    try:
+        if progress is None:
+            results = search_sessions(query, **options)
+        else:
+            with progress:
+                progress.update("Preparing local session search")
+                results = search_sessions(
+                    query,
+                    **options,
+                    progress=lambda message, current, total: progress.update(
+                        message, current=current, total=total,
+                    ),
+                )
+                progress.finish(
+                    "Session search complete with skipped stores"
+                    if results.skipped
+                    else "Session search complete"
+                )
+    except Exception as exc:  # census: cleanup/containment (invalidate stale search handles)
+        # A failed attempt must not leave #N silently pointing at an older
+        # result. Keep the failed query and mode with an empty handle set.
+        mode = (
+            "failed-usage" if isinstance(exc, SearchUsageError)
+            else "failed-fast" if fast
+            else "failed-no-index" if no_index
+            else "failed-indexed"
+        )
+        handle_warning = save_empty_handle_state(mode)
+        if handle_warning:
+            warn_saved_handles_may_be_stale(handle_warning)
+        raise
     skipped_stores = results.skipped
     searched_clients = results.searched_clients
     for skipped in skipped_stores:
-        print(f"skipped {skipped.client}: {skipped.reason}", file=sys.stderr)
+        print(
+            f"skipped {_terminal_one_line(skipped.client)}: "
+            f"{_terminal_one_line(skipped.reason)}",
+            file=sys.stderr,
+        )
     searched = tuple(searched_clients or ())
     skipped_clients = tuple(skipped.client for skipped in skipped_stores)
     session_count = len(results)
@@ -2046,35 +2136,277 @@ def cmd_search(args) -> int:
             "; current-session exclusion was ambiguous across "
             f"{current_session_ambiguity} recent transcripts, so none were excluded"
         )
-    print(
-        summary
-    )
     if not searched_clients:
+        if not (fast or no_index):
+            handle_warning = save_empty_handle_state("no-stores")
+        if handle_warning:
+            summary += "; saved result handles may still refer to a previous search"
+            warn_saved_handles_may_be_stale(handle_warning)
+        print(summary)
         print("error: no session stores could be searched", file=sys.stderr)
         return 1
-    if not results:
+    if handle_warning:
+        summary += "; saved result handles may still refer to a previous search"
+        warn_saved_handles_may_be_stale(handle_warning)
+    if not results and not getattr(args, "json", False):
+        print(summary)
         return SEARCH_PARTIAL_EXIT if skipped_stores else 0
+    limit = 0 if getattr(args, "all", False) else (
+        getattr(args, "limit", None) if getattr(args, "limit", None) is not None else 10
+    )
+    display_results = list(results) if limit == 0 else list(results[:limit])
+    total_hits = results.total_hits
+    if len(display_results) < total_hits:
+        summary += f"; showing {len(display_results)} of {total_hits}"
+    if no_index:
+        summary += "; index bypassed (basic word search)"
+    if not fast and results.index_updated + results.index_reused:
+        summary += (
+            f"; index: {results.index_updated} updated, {results.index_reused} reused"
+        )
+    if getattr(args, "json", False):
+        import dataclasses
+        import json as jsonlib
 
-    rows = [
-        {
-            "CLIENT": result.client,
-            "SESSION ID": result.session_id,
-            "SCORE": f"{result.score:.3f}",
-            ("FILE MTIME (UTC)" if fast else "LAST ACTIVITY"): result.last_activity or "—",
-            "MATCHED WORDS": ", ".join(result.matched_terms),
-            "SOURCE": result.source,
-        }
-        for result in results
-    ]
-    print(_format_table(
-        rows,
-        [
-            "CLIENT", "SESSION ID", "SCORE",
-            "FILE MTIME (UTC)" if fast else "LAST ACTIVITY",
-            "MATCHED WORDS", "SOURCE",
-        ],
-    ))
+        print(jsonlib.dumps({
+            "query": query,
+            "total_hits": total_hits,
+            "showing": len(display_results),
+            "searched_clients": searched,
+            "skipped_stores": [dataclasses.asdict(item) for item in skipped_stores],
+            "results": [dataclasses.asdict(result) for result in display_results],
+        }, ensure_ascii=False, indent=2))
+    elif getattr(args, "table", False) or fast or no_index:
+        print(summary)
+        rows = [
+            {
+                "CLIENT": _terminal_safe(result.client),
+                "SESSION ID": _terminal_safe(result.session_id),
+                "SCORE": f"{result.score:.3f}",
+                ("FILE MTIME (UTC)" if fast else "LAST ACTIVITY"): _terminal_safe(result.last_activity or "—"),
+                "MATCHED WORDS": _terminal_safe(", ".join(result.matched_terms)),
+                "SOURCE": _terminal_safe(result.source),
+            }
+            for result in display_results
+        ]
+        print(_format_table(
+            rows,
+            [
+                "CLIENT", "SESSION ID", "SCORE",
+                "FILE MTIME (UTC)" if fast else "LAST ACTIVITY",
+                "MATCHED WORDS", "SOURCE",
+            ],
+        ))
+    else:
+        print(summary)
+        for position, result in enumerate(display_results, 1):
+            print(_render_search_card(position, result))
     return SEARCH_PARTIAL_EXIT if skipped_stores else 0
+
+
+def _render_search_card(position: int, result) -> str:
+    title = _terminal_one_line(result.title or "(untitled session)", limit=120)
+    when = _terminal_safe(result.last_activity or "unknown activity")
+    first = _terminal_safe(result.first_activity or "unknown start")
+    if result.matching_records == 0 and result.snippet_role in {"title", "prompt"}:
+        match_summary = f"metadata match in {result.snippet_role}"
+    else:
+        match_summary = f"{result.matching_records} matching records"
+    counts = (
+        f"{result.operator_turns} operator / {result.assistant_turns} assistant turns; "
+        f"{match_summary}"
+    )
+    lines = [
+        f"{position}. {_terminal_safe(result.client)} — {title}",
+        f"   {_terminal_safe(result.session_id)}  |  {first} → {when}  |  {counts}",
+    ]
+    if result.cwd:
+        lines.append(f"   Project: {_terminal_safe(result.cwd)}")
+    if result.active_on_date:
+        first_active = _terminal_safe(result.active_on_first or "unknown")
+        last_active = _terminal_safe(result.active_on_last or "unknown")
+        lines.append(
+            f"   Activity on {result.active_on_date}: {result.active_on_records} "
+            f"matching operator records ({first_active} → {last_active})"
+        )
+    if result.first_prompt:
+        lines.append(f"   Prompt: {_terminal_safe(' '.join(result.first_prompt.split())[:180])}")
+    if result.matched_snippet:
+        label = f"{result.snippet_role or 'match'} match"
+        if result.snippet_synthetic:
+            label = f"synthetic {label}"
+        if result.pasted_content:
+            label += " (pasted content)"
+        lines.append(f"   {_terminal_safe(label)}: {_terminal_safe(result.matched_snippet)}")
+    if result.subagent_count:
+        lines.append(f"   Subagents: {result.subagent_count}")
+    if result.parent_id:
+        lines.append(f"   Subagent of: {_terminal_safe(result.parent_id)}")
+    if len(result.matched_sessions) > 1:
+        members = result.matched_sessions
+        shown = members[:8]
+        rendered = ", ".join(_terminal_one_line(item, limit=80) for item in shown)
+        if len(members) > len(shown):
+            rendered += f", +{len(members) - len(shown)} more (use --json for all)"
+        lines.append(f"   Matched members ({len(members)}): {rendered}")
+    if result.current:
+        lines.append("   Current session")
+    if result.resume_command:
+        lines.append(f"   Resume: {_terminal_safe(result.resume_command)}")
+    if result.extract_command:
+        lines.append(f"   Extract: {_terminal_safe(result.extract_command)}")
+    if result.field_breakdown is not None:
+        lines.append(f"   Rank evidence: {result.field_breakdown}")
+    lines.append(f"   Score: {result.score:.3f}  |  Source: {_terminal_safe(result.source)}")
+    return "\n".join(lines)
+
+
+def cmd_show(args) -> int:
+    """Show an indexed session sheet by its last-search handle or session ID."""
+    import dataclasses
+    import json as jsonlib
+
+    from .harness_index import HarnessSearchIndex, default_index_path
+    from .harness_search import _extract_command, _resume_command
+
+    target = args.session.strip()
+    display_target = _terminal_one_line(target)
+    position = None
+    if target.startswith("#"):
+        try:
+            position = int(target[1:])
+        except ValueError:
+            print(
+                f"error: invalid result handle {display_target!r}; use #1, #2, ...",
+                file=sys.stderr,
+            )
+            return 2
+        if position < 1:
+            print("error: result handles start at #1", file=sys.stderr)
+            return 2
+    try:
+        index = HarnessSearchIndex(default_index_path(), read_only=True)
+    except RuntimeError as exc:
+        print(f"error: {_terminal_one_line(exc)}", file=sys.stderr)
+        return 1
+    last_search = None
+    if position is not None:
+        last = index.last_result(position)
+        if last is None:
+            info = index.last_search_info()
+            if info is None:
+                print(
+                    f"error: no saved search result {display_target}; run search first",
+                    file=sys.stderr,
+                )
+            else:
+                query, saved_at, mode = info
+                print(
+                    f"error: no saved search result {display_target}; last search "
+                    f"{_terminal_safe(query[:120])!r} at {_terminal_safe(saved_at)} "
+                    f"used {mode} mode",
+                    file=sys.stderr,
+                )
+            return 1
+        client, session_id, source, _score = last
+        sessions = index.get_sessions(keys=((client, session_id, source),))
+        last_search = index.last_search_info()
+    else:
+        path_target = str(Path(target).expanduser().resolve())
+        try:
+            indexed_sessions = index.get_sessions()
+        except RuntimeError as exc:
+            print(f"error: {_terminal_one_line(exc)}", file=sys.stderr)
+            return 1
+        path_matches = [
+            session for session in indexed_sessions if session.source == path_target
+        ]
+        if any(session.client == "opencode" for session in path_matches):
+            print(
+                f"error: OpenCode source {display_target!r} is a database containing sessions; "
+                "select one by session ID",
+                file=sys.stderr,
+            )
+            return 2
+        sessions = [
+            session for session in indexed_sessions
+            if session.session_id.casefold() == target.casefold()
+        ] or path_matches
+    if not sessions:
+        print(
+            f"error: no indexed session matches {display_target!r}; run search or --reindex first",
+            file=sys.stderr,
+        )
+        return 1
+    if len(sessions) > 1:
+        print(f"error: {display_target!r} matches multiple indexed sessions:", file=sys.stderr)
+        for session in sessions:
+            print(
+                "  " + " ".join(_terminal_one_line(item, limit=240) for item in (
+                    session.client, session.session_id, session.source,
+                )),
+                file=sys.stderr,
+            )
+        return 2
+
+    session = sessions[0]
+    try:
+        records = index.records_for_session(session.client, session.session_id, session.source)
+    except RuntimeError as exc:
+        print(f"error: {_terminal_one_line(exc)}", file=sys.stderr)
+        return 1
+    prompts = [record for record in records if record.role == "user" and not record.synthetic]
+    resume = _resume_command(session.client, session.session_id, session.cwd)
+    extract = _extract_command(session.client, session.session_id, session.source)
+    if getattr(args, "json", False):
+        print(jsonlib.dumps({
+            "session": dataclasses.asdict(session),
+            "resume_command": resume,
+            "extract_command": extract,
+            "search": (
+                {"query": last_search[0], "saved_at": last_search[1], "mode": last_search[2]}
+                if last_search else None
+            ),
+            "operator_prompts": [dataclasses.asdict(record) for record in prompts],
+            "last_assistant": session.last_assistant,
+        }, ensure_ascii=False, indent=2))
+        return 0
+
+    if last_search:
+        print(
+            f"Search result from {_terminal_safe(last_search[0][:120])!r} at "
+            f"{_terminal_safe(last_search[1])} ({_terminal_safe(last_search[2])})"
+        )
+    print(f"{_terminal_safe(session.client)} session {_terminal_safe(session.session_id)}")
+    title = session.title or session.first_prompt or "(untitled)"
+    print(f"Title: {_terminal_one_line(title, limit=120)}")
+    print(f"Project: {_terminal_safe(session.cwd or '(not recorded)')}")
+    print(f"Activity: {_terminal_safe(session.first_activity or 'unknown')} → {_terminal_safe(session.last_activity or 'unknown')}")
+    print(
+        f"Turns: {session.operator_turns} operator, {session.assistant_turns} assistant; "
+        f"{session.record_count} records; {session.size_bytes:,} source bytes"
+    )
+    print(f"Source: {_terminal_safe(session.source)}")
+    if session.parent_id:
+        print(f"Subagent of: {_terminal_safe(session.parent_id)}")
+    print(f"Resume: {_terminal_safe(resume)}")
+    print(f"Extract: {_terminal_safe(extract)}")
+    if prompts:
+        print("\nOperator prompts:")
+        for record in prompts[:50]:
+            text = " ".join(record.text.split())
+            if len(text) > 180:
+                text = text[:179] + "…"
+            print(f"  {_terminal_safe(record.timestamp or 'unknown time')}  {_terminal_safe(text)}")
+        remaining_prompts = max(0, session.operator_turns - min(len(prompts), 50))
+        if remaining_prompts:
+            print(f"  … {remaining_prompts} more prompts")
+    if session.last_assistant:
+        text = " ".join(session.last_assistant.split())
+        if len(text) > 500:
+            text = text[:499] + "…"
+        print(f"\nLast assistant reply: {_terminal_safe(text)}")
+    return 0
 
 
 def cmd_migrate_store(args) -> int:

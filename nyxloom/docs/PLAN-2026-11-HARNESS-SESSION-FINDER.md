@@ -1,4 +1,4 @@
-# Plan: make `nyxloom-harness search` a usable session finder (P0 + P1 in detail)
+# Historical plan: make `nyxloom-harness search` a usable session finder (P0 + P1 in detail)
 
 Written 2026-11-17. Self-contained: a fresh agent can execute P0 and P1 from this file plus the
 backlog entries it names. Backlog is the requirement record; this file is the intent, the
@@ -7,14 +7,31 @@ reasoning, the code map and the order of work.
 Backlog entries: NL-79, NL-80, NL-81, NL-82 (new, 2026-11-17); NL-46..50, NL-62 (older, with
 2026-11-17 notes). Read NL-79..82 first, then the notes on NL-50.
 
-## Progress — 2026-12-09
+## Current series status — 2026-12-10
 
 - P0-A (NL-79) and P0-B (NL-80) are implemented and recorded fixed in the managed backlog.
-- P0-C (NL-81) now counts distinct matching records and ranks with length-normalized BM25.
-  The measured real-store target ranked 22nd with subagent rows present and 3rd after those
-  rows were omitted from the captured ranking, so it misses the rank-1/2 acceptance oracle;
-  NL-81 remains open. See the dated backlog update and the harness follow-up work log.
-- P1 session cards and the later family/field ranking work remain open; this plan stays active.
+- The accepted session-finder series adds Pi search, verified harness ID names, field-aware
+  BM25 ranking with family rollup, phrase and date filters, active-day evidence, result cards,
+  `show`, and a private incremental FTS5 index. The optional TUI remains out of scope.
+- The real Claude-store acceptance query `debian rollback --word-match all --client claude`
+  ranked session `30cb3a5f-61a6-42f1-8f1c-07b095dc7506` first in the family-grouped results.
+  The measured result included 23 families after excluding the invoking session.
+- Volker's first series review at `610e4277d2001f798767c1e2a02b22b197cbc794` returned
+  REVISE. Its blocking Pi synthetic-evidence finding and non-blocking findings were addressed
+  through code head `c71fb083a4d53ffe1af6e331b320de34bc17e9f8`; the Volker recheck is pending.
+- Code head `c71fb083a4d53ffe1af6e331b320de34bc17e9f8`, based on refreshed local main
+  `a5790e8d917dbe19dd6cb2f9866843e60d46a905`, passed the registered `nyxloom` /
+  `tester-unified` gate (run `rgw-tester-unified-20261210T063003-r1002`): R0 and R1 PASS,
+  with 2,360/2,360 executable statements and 538/538 branches covered.
+- The managed backlog records NL-47, NL-81, NL-87, NL-88, and NL-89 as fixed. NL-46 retains
+  timezone selection; NL-48 retains date-scoped extraction; NL-49 retains real-store index
+  size/build/query measurements; NL-50 retains alternate views/export; NL-82 retains intent
+  presets; NL-86 retains validation against a live OpenCode invoking-call shape.
+- Volker recheck, final Codex2 GPT-6-Sol medium series review, integration into local `main`,
+  and safe Nyxloom worktree cleanup remain before the series is complete.
+
+The sections below preserve the original 2026-11-17 reasoning and sequencing. Their P0/P1
+boundaries and later-phase ordering have been superseded by this accepted series.
 
 ## 1. Intention
 
@@ -29,8 +46,9 @@ ranks the topical session first, never returns the invoking session, and never f
 unrelated store is broken. Success test: the debian-rollback lookup is answered by reading the
 first screen, without opening a transcript.
 
-Non-goals for P0/P1: SQLite index, `show` verb, intent presets, TUI, subagent family rollup,
-field-weighted ranking (all in NL-82/NL-81 later phases; see section 8).
+Historical P0/P1 non-goals were the SQLite index, `show` verb, intent presets, TUI, subagent
+family rollup, and field-weighted ranking. The current accepted series includes these session
+finder surfaces except the optional TUI and intent presets.
 
 ## 2. Evidence the plan rests on (reproduce before changing code)
 

@@ -67,26 +67,74 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   cwd; the output is flat because Pi stores no parent/child agent lineage.
 
 ### Fixed
+- Indexed search now closes each SQLite connection after its transaction,
+  including error and rollback paths, so repeated searches do not leave cache
+  handles open.
+- `oci.mdt-base` explicitly records its zero-day age window at target level,
+  matching the resolved state and the internal-image policy.
 - `nyxloom-harness search` probes stores before transcript scanning and isolates
   unusable clients. Default searches keep hits from usable stores, report each
   skipped store, and return status 3 for a partial search; an explicit
   `--client` selection still fails when its selected store is unusable (NL-79).
   When no store can be searched, it reports that fact and exits 1 instead of
   presenting an empty result as a successful search.
+- Harness search now discovers and searches Pi session JSONL files alongside
+  Claude Code, Codex, and OpenCode. `extract-debug --format pi` uses Pi's
+  lossless source renderer. Current-session IDs are scoped to their harness:
+  Claude Code, Codex, OpenCode, and Pi. Codex, OpenCode, and Pi ID variables are
+  scoped to documented shell-tool contexts. OpenCode tool-part fixtures cover
+  known call/result shapes; verifying the invoking search call in a live store
+  remains open under NL-86.
 - Search excludes its invocation and paired tool result from record counts,
   excludes the current session by default where its identity is available with
   `--include-current` as an opt-in,
-  and prints match/store totals even for zero hits (NL-80). Best ranking now
-  uses distinct matching records and length-normalized BM25, with a 2,000-record
-  per-term cap on ranking contribution. Selected stores are still scanned (NL-81 P0).
-- When no session ID is available, the five-minute modification-time fallback
-  applies to Claude Code and Codex JSONL transcripts. It excludes only a unique
-  recent transcript containing the search invocation; multiple candidates are
-  left in the results and reported as ambiguous. A unique historical invocation
-  can still be mistaken for the current session, so an exported ID is the
-  reliable choice. OpenCode rows have no per-session file mtime; without an ID
-  its other matching records may still appear. The fixture-backed OpenCode
-  self-call shape and ID variable remain unverified against a real store (NL-86).
+  and prints match/store totals even for zero hits (NL-80). A five-minute
+  modified-time fallback applies per client when that client has no ID; it
+  excludes only a unique recent source containing the matching search command.
+  Multiple candidates remain visible and are reported as ambiguous. A
+  historical command inside the window can still be mistaken for the current
+  session, so an exported ID is the reliable choice.
+- Default search now uses a private incremental SQLite FTS5 index, refreshes
+  changed sources, and prunes stale entries under explicit roots or, when none
+  are supplied, all cached sources for each selected client (NL-49,
+  NL-82). Cards expose titles, prompts, role-labelled snippets, family evidence,
+  resume/extract commands, and ranking breakdowns. `show '#N'` opens a bounded
+  session sheet from the last indexed search; IDs select every indexed client,
+  while source paths select file-backed sessions (NL-48, NL-50, NL-82).
+- Indexed ranking weights title, first-prompt, operator, assistant, tool, and
+  other evidence; groups subagent hits by parent by default and supports
+  `--include-subagents` for separate cards (NL-48, NL-81). Search adds
+  record-scoped `--phrase`, role, synthetic-record, date, and active-day
+  filters. The 2,000-record per-term contribution cap applies to the
+  non-indexed streaming modes (`--fast` and `--no-index`); indexed search does
+  not use that approximation.
+- Included synthetic records may match a query but do not inflate operator-turn
+  counts or the operator-breadth ranking bonus. Pi extension `custom_message`
+  and system records, Codex `compacted` records, and Claude records marked
+  `isCompactSummary` use this classification; schema v7 rebuilds older cache
+  rows so the change applies to existing users. Cards label a synthetic best
+  snippet, and JSON exposes that fact.
+- Pi search treats a configured root with no Pi session records as an empty
+  store, while a malformed Pi session identity remains an indeterminate store.
+  Nyxloom's own search invocation stays indexed for current-session detection
+  but no longer inflates the session's turn or record totals. Family cards show
+  the matched member IDs, and multi-match `show` diagnostics sanitize paths and
+  identifiers before printing.
+- Duplicate copies of a client session ID produce one result and do not inflate
+  family counts. `--active-on` keeps operator breadth primary and uses
+  `--sort-by` to order equal-breadth results. `show` opens the existing index
+  read-only and refuses an absent or stale schema with instructions to search
+  first. Session titles and search/show diagnostics collapse to one sanitized
+  terminal line.
+- Search role filters leave title and first-prompt metadata searchable, while
+  date filters remain conversation-record scoped; current-session exclusion
+  removes descendants without dropping siblings. Saved `#N`
+  handles carry query, UTC time, and mode, and failed or non-indexed searches
+  clear stale handles when the private index is writable. Terminal output
+  replaces bidi-format controls while preserving ordinary Unicode text. Title-
+  only cards identify the metadata match, usage errors record their own failed
+  mode, and OpenCode current-session fallback uses session activity rather than
+  database modification time.
 - Pi lossless output now handles string-form message content and includes the
   adapter's deliberate/unknown skip counts. Pi report output keeps only known,
   finite numeric ledger dimensions; it leaves generic `cost_usd` blank because

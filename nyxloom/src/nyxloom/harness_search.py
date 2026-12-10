@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import json
 import math
 import multiprocessing
 import os
 import re
 import select
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -25,21 +27,25 @@ from concurrent.futures import (
 )
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from functools import lru_cache
 from itertools import product
 from pathlib import Path
 from typing import Any
 
+from .harness_errors import SearchError, SearchUsageError
+from .harness_index import METADATA_KIND, IndexedSession
 from .session_extract.adapters import codex, opencode
 from .session_extract.locate import (
     LocateError,
     _claude_projects_root,
     _codex_sessions_roots,
     _opencode_db_candidates,
+    _pi_sessions_roots,
     _scan_directory,
 )
 
-CLIENTS = ("codex", "claude", "opencode")
+CLIENTS = ("codex", "claude", "opencode", "pi")
 SORT_ORDERS = ("best", "date")
 WORD_MATCHES = ("any", "all")
 TERM_MATCHES = ("exact", "prefix")
@@ -55,12 +61,14 @@ _TERM_FREQUENCY_CAP = 64
 _RECORD_FREQUENCY_CAP = 2_000
 _BM25_K1 = 1.2
 _BM25_B = 0.75
-_CURRENT_SESSION_ENV = (
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_SESSION_ID",
-    "CODEX_SESSION_ID",
-    "CODEX_THREAD_ID",
-    "OPENCODE_SESSION_ID",
+_CURRENT_SESSION_ENV_BY_CLIENT = {
+    "claude": ("CLAUDE_CODE_SESSION_ID",),
+    "codex": ("CODEX_THREAD_ID",),
+    "opencode": ("OPENCODE_SESSION_ID",),
+    "pi": ("PI_SESSION_ID",),
+}
+_CURRENT_SESSION_ENV = tuple(
+    name for names in _CURRENT_SESSION_ENV_BY_CLIENT.values() for name in names
 )
 _CURRENT_SESSION_HEURISTIC_SECONDS = 300
 _RIPGREP_PARALLEL_AFTER_CANDIDATES = 512
@@ -119,10 +127,6 @@ _METADATA_KEYS = {
 }
 
 
-class SearchError(ValueError):
-    """Search could not inspect a declared local session store completely."""
-
-
 @dataclass(frozen=True)
 class SearchResult:
     client: str
@@ -131,6 +135,30 @@ class SearchResult:
     last_activity: str | None
     matched_terms: tuple[str, ...]
     score: float
+    title: str | None = None
+    cwd: str | None = None
+    first_activity: str | None = None
+    first_prompt: str | None = None
+    last_assistant: str | None = None
+    operator_turns: int = 0
+    assistant_turns: int = 0
+    matching_records: int = 0
+    matching_operator_turns: int = 0
+    matched_snippet: str | None = None
+    snippet_role: str | None = None
+    parent_id: str | None = None
+    subagent_count: int = 0
+    current: bool = False
+    resume_command: str | None = None
+    extract_command: str | None = None
+    matched_sessions: tuple[str, ...] = ()
+    field_breakdown: dict[str, dict[str, int]] | None = None
+    snippet_synthetic: bool = False
+    pasted_content: bool = False
+    active_on_date: str | None = None
+    active_on_records: int = 0
+    active_on_first: str | None = None
+    active_on_last: str | None = None
 
 
 @dataclass(frozen=True)
@@ -149,11 +177,17 @@ class SearchResults(list[SearchResult]):
         skipped: Sequence[SkippedStore] = (),
         searched_clients: Sequence[str] = (),
         current_session_ambiguity: int = 0,
+        total_hits: int | None = None,
+        index_updated: int = 0,
+        index_reused: int = 0,
     ) -> None:
         super().__init__(results)
         self.skipped = tuple(skipped)
         self.searched_clients = tuple(searched_clients)
         self.current_session_ambiguity = current_session_ambiguity
+        self.total_hits = len(results) if total_hits is None else total_hits
+        self.index_updated = index_updated
+        self.index_reused = index_reused
 
 
 @dataclass(frozen=True)
@@ -177,27 +211,48 @@ class _SearchRecordFilter:
     current_invocation_seen: bool = False
 
 
+_SEARCH_RESULT_MARKERS = (
+    "tool_result", "function_call_output", "tool_output", "toolResult", "toolresult",
+)
+_SEARCH_COMMAND_MARKER = re.compile("nyxloom-harness", re.IGNORECASE)
+
+
 @dataclass(frozen=True)
 class _DiscoveredSession:
     client: str
     session_id: str
     source: str
     last_activity: str | None = None
+    parent_id: str | None = None
+    title: str | None = None
+    cwd: str | None = None
 
 
 def _terms(text: str) -> tuple[str, ...]:
     terms = tuple(dict.fromkeys(token.casefold() for token in _WORD.findall(text)))
     if not terms:
-        raise SearchError("search query must contain at least one word")
+        raise SearchUsageError("search query must contain at least one word")
     return terms
 
 
 def _current_session_ids() -> frozenset[str]:
     return frozenset(
-        value.casefold()
-        for name in _CURRENT_SESSION_ENV
-        if (value := os.environ.get(name, "").strip())
+        session_id
+        for values in _current_session_ids_by_client().values()
+        for session_id in values
     )
+
+
+def _current_session_ids_by_client() -> dict[str, frozenset[str]]:
+    """Return verified invoking-session IDs in their owning client namespace."""
+    return {
+        client: frozenset(
+            value.casefold()
+            for name in names
+            if (value := os.environ.get(name, "").strip())
+        )
+        for client, names in _CURRENT_SESSION_ENV_BY_CLIENT.items()
+    }
 
 
 def _walk_mappings(value: Any) -> Iterator[dict[str, Any]]:
@@ -238,6 +293,35 @@ def _command_values(value: Any) -> Iterator[str]:
                 yield from _command_values(child)
 
 
+def _search_tool_command(record: Any) -> str:
+    """Keep the command text that identifies a stored harness search call."""
+    if not isinstance(record, dict):
+        return ""
+    commands: list[str] = []
+    for item in _walk_mappings(record):
+        item_type = item.get("type")
+        if not isinstance(item_type, str) or item_type not in {
+            "tool_use", "function_call", "tool_call", "toolCall", "tool",
+        }:
+            continue
+        for value in _command_values(item):
+            candidates = [value]
+            if value.lstrip().startswith(("{", "[")):
+                try:
+                    nested = json.loads(value)
+                except json.JSONDecodeError:
+                    pass
+                else:
+                    parsed_commands = list(_command_values(nested))
+                    if parsed_commands:
+                        candidates = parsed_commands
+            commands.extend(
+                command for command in candidates
+                if re.search(r"nyxloom-harness\s+search\b", command, re.IGNORECASE)
+            )
+    return next(iter(dict.fromkeys(commands)), "")
+
+
 def _search_record_is_self(
     record: Any,
     state: _SearchRecordFilter,
@@ -251,7 +335,9 @@ def _search_record_is_self(
     current_invocation = False
     for item in _walk_mappings(record):
         item_type = item.get("type")
-        if item_type in {"tool_use", "function_call", "tool_call", "tool"}:
+        if not isinstance(item_type, str):
+            continue
+        if item_type in {"tool_use", "function_call", "tool_call", "toolCall", "tool"}:
             commands = tuple(_command_values(item))
             matching_commands = tuple(
                 command for command in commands
@@ -268,7 +354,7 @@ def _search_record_is_self(
                     }
                     if all(term in command_terms for term in state.query_terms):
                         current_invocation = True
-        elif item_type in {"tool_result", "function_call_output", "tool_output"}:
+        elif item_type in {"tool_result", "function_call_output", "tool_output", "toolResult"}:
             identifier = (
                 item.get("tool_use_id") or item.get("call_id")
                 or item.get("callID") or item.get("id")
@@ -280,7 +366,8 @@ def _search_record_is_self(
         state.tool_call_ids.update(call_ids)
     if current_invocation:
         state.current_invocation_seen = True
-    if is_search_call or (result_ids & state.tool_call_ids):
+    matched_results = result_ids & state.tool_call_ids
+    if is_search_call or matched_results:
         return True
     return False
 
@@ -499,6 +586,16 @@ def _probe_store(
             candidates = explicit_directories()
             if not candidates and require_compatible_roots:
                 raise SearchError("codex requires at least one directory --source-root")
+    elif client == "pi":
+        if source_roots is None:
+            try:
+                candidates = tuple(_pi_sessions_roots())
+            except LocateError as exc:
+                raise SearchError(str(exc)) from exc
+        else:
+            candidates = explicit_directories()
+            if not candidates and require_compatible_roots:
+                raise SearchError("pi requires at least one directory --source-root")
     else:
         candidates = _opencode_stores(source_roots)
         if source_roots is not None and not candidates and require_compatible_roots:
@@ -549,7 +646,10 @@ def _probe_store(
         except (OSError, sqlite3.Error, ValueError) as exc:
             raise SearchError(f"could not search OpenCode store {resolved}: {exc}") from exc
         discovered = [
-            _DiscoveredSession("opencode", node.id, node.path, node.last_ts)
+            _DiscoveredSession(
+                "opencode", node.id, node.path, node.last_ts,
+                parent_id=getattr(node, "parent_id", None),
+            )
             for node in nodes
         ]
         present = True
@@ -613,6 +713,25 @@ def _store_sessions(
             return []
         return _codex_sessions(roots, progress=progress)
 
+    if client == "pi":
+        from .session_extract.sessions import list_pi_session_headers_from_roots
+
+        roots = (
+            _pi_sessions_roots()
+            if source_roots is None
+            else list(_directory_roots(
+                source_roots, client, required=require_compatible_roots,
+            ))
+        )
+        try:
+            nodes = list_pi_session_headers_from_roots(roots)
+        except ValueError as exc:
+            raise SearchError(str(exc)) from exc
+        return [
+            _DiscoveredSession("pi", node.id, node.path, cwd=node.cwd)
+            for node in nodes
+        ]
+
     seen_stores: set[tuple[int, int] | Path] = set()
     found: list[_DiscoveredSession] = []
     stores = _opencode_stores(source_roots)
@@ -646,7 +765,10 @@ def _store_sessions(
         except (OSError, sqlite3.Error, ValueError) as exc:
             raise SearchError(f"could not search OpenCode store {resolved}: {exc}") from exc
         found.extend(
-            _DiscoveredSession("opencode", node.id, node.path, node.last_ts)
+            _DiscoveredSession(
+                "opencode", node.id, node.path, node.last_ts,
+                parent_id=getattr(node, "parent_id", None),
+            )
             for node in nodes
         )
     return found
@@ -859,7 +981,15 @@ def _codex_sessions(
             if metadata is None or not isinstance(metadata.get("session_id"), str):
                 continue
             session_id = metadata.get("id") or str(path)
-            found.append(_DiscoveredSession("codex", str(session_id), str(path)))
+            found.append(_DiscoveredSession(
+                "codex", str(session_id), str(path),
+                parent_id=(
+                    str(metadata["forked_from_id"])
+                    if isinstance(metadata.get("forked_from_id"), str)
+                    else None
+                ),
+                cwd=(str(metadata["cwd"]) if isinstance(metadata.get("cwd"), str) else None),
+            ))
     return found
 
 
@@ -2028,6 +2158,1158 @@ def _jsonl_last_activity(
     return None
 
 
+def _activity_epoch(timestamp: str | None) -> float | None:
+    """Convert a source activity timestamp to epoch seconds for the fallback."""
+    if not isinstance(timestamp, str) or not timestamp.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(timestamp.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _current_fallback_epoch(session: IndexedSession) -> float | None:
+    """Use transcript activity for OpenCode, whose store may be touched by other sessions."""
+    if session.client == "opencode":
+        return _activity_epoch(session.last_activity)
+    return session.modified_epoch
+
+
+def _index_timestamp(value: Any) -> str | None:
+    """Normalize a source timestamp to UTC ISO text without inventing one."""
+    if isinstance(value, bool):
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            seconds = value / 1000 if abs(value) >= 100_000_000_000 else value
+            parsed = datetime.fromtimestamp(seconds, tz=timezone.utc)
+        elif isinstance(value, str) and value.strip():
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            parsed = parsed.astimezone(timezone.utc)
+        else:
+            return None
+    except (OverflowError, OSError, TypeError, ValueError):
+        return None
+    return parsed.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _index_role(client: str, record: dict[str, Any]) -> str:
+    record_type = record.get("type")
+    if client == "claude":
+        if record_type in ("user", "assistant"):
+            if record_type == "user" and any(
+                item.get("type") == "tool_result" for item in _walk_mappings(record)
+            ):
+                return "tool"
+            return str(record_type)
+        if record_type in ("tool_result", "tool_output"):
+            return "tool"
+        return "other"
+    if client == "codex":
+        payload = record.get("payload")
+        if not isinstance(payload, dict):
+            return "other"
+        if record_type == "event_msg":
+            event_type = payload.get("type")
+            if not isinstance(event_type, str):
+                return "other"
+            return {
+                "user_message": "user", "agent_message": "assistant",
+                "tool_call": "tool", "tool_result": "tool",
+            }.get(event_type, "other")
+        if record_type == "response_item":
+            if payload.get("type") == "message":
+                return str(payload.get("role") or "other")
+            if payload.get("type") in ("function_call", "function_call_output"):
+                return "tool"
+        return "other"
+    if client == "pi":
+        message = record.get("message")
+        if record_type == "message" and isinstance(message, dict):
+            role = message.get("role")
+            if role in ("user", "assistant"):
+                return str(role)
+            if role in ("toolResult", "bashExecution"):
+                return "tool"
+            if role in ("branchSummary", "compactionSummary", "custom"):
+                return "user"
+        if record_type in ("branch_summary", "compaction", "compaction_end", "custom_message"):
+            return "user"
+        return "other"
+    role = record.get("role")
+    if role in ("user", "assistant"):
+        return str(role)
+    if role in ("tool", "toolResult"):
+        return "tool"
+    return "other"
+
+
+def _index_record(
+    client: str,
+    record: dict[str, Any],
+    *,
+    self_search: bool = False,
+    search_command: str = "",
+) -> dict[str, object]:
+    """Return the role, content and session metadata carried by one record."""
+    role = _index_role(client, record)
+    text = "\n".join(_text_values(record))
+    lower = " ".join(text.casefold().split())
+    subtype = record.get("subtype")
+    record_type = record.get("type")
+    synthetic = (
+        lower.startswith("this session is being continued from a previous conversation")
+        or "base directory for this skill:" in lower
+        or bool(re.match(r"^/compact(?:\s|$)", lower))
+        or (isinstance(subtype, str) and subtype in {"compact_summary", "compact_boundary"})
+        or (isinstance(record_type, str) and record_type in {
+            "branch_summary", "compaction", "compaction_end", "custom_message",
+            "compacted",
+        })
+        or record.get("isCompactSummary") is True
+    )
+    if client == "pi":
+        message = record.get("message")
+        message_role = message.get("role") if isinstance(message, dict) else None
+        if isinstance(message_role, str) and message_role in {
+            "branchSummary", "compactionSummary", "custom", "system",
+        }:
+            synthetic = True
+
+    payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+    time_value = record.get("timestamp")
+    if time_value is None:
+        time_value = record.get("time")
+    if isinstance(time_value, dict):
+        time_value = time_value.get("created") or time_value.get("updated")
+    timestamp = _index_timestamp(time_value)
+    if timestamp is None and isinstance(payload, dict):
+        timestamp = _index_timestamp(payload.get("timestamp"))
+
+    title_value: Any = None
+    title_priority = 0
+    if client == "claude":
+        if isinstance(record_type, str) and record_type in {"custom-title", "ai-title"}:
+            title_value = (
+                record.get("customTitle") or record.get("aiTitle")
+                or record.get("title") or record.get("content")
+            )
+            title_priority = 2 if record_type == "custom-title" else 1
+    elif client == "opencode":
+        title_value = record.get("title")
+        title_priority = 1
+    elif client == "codex" and isinstance(payload, dict):
+        title_value = payload.get("title")
+        title_priority = 1
+    cwd = record.get("cwd")
+    if not isinstance(cwd, str) and isinstance(payload, dict):
+        cwd = payload.get("cwd")
+    parent_id = record.get("forked_from_id") or record.get("parent_id")
+    if not isinstance(parent_id, str) and isinstance(payload, dict):
+        parent_id = payload.get("forked_from_id") or payload.get("parent_thread_id")
+
+    return {
+        "role": role,
+        "timestamp": timestamp,
+        "text": text,
+        "synthetic": synthetic,
+        "self_search": self_search,
+        "search_command": search_command,
+        "title": title_value if isinstance(title_value, str) else None,
+        "title_priority": title_priority,
+        "cwd": cwd if isinstance(cwd, str) else None,
+        "parent_id": parent_id if isinstance(parent_id, str) else None,
+    }
+
+
+def _date_value(value: str, date_order: str | None) -> datetime:
+    text = value.strip()
+    for fmt in ("%Y-%m-%d",):
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    if "." not in text:
+        raise SearchUsageError(f"invalid date {value!r}; use YYYY-MM-DD or DD.MM.YYYY")
+    formats = {"dmy": "%d.%m.%Y", "mdy": "%m.%d.%Y"}
+    if date_order is not None:
+        try:
+            return datetime.strptime(text, formats[date_order]).replace(tzinfo=timezone.utc)
+        except (KeyError, ValueError) as exc:
+            raise SearchUsageError(
+                f"invalid date {value!r} for --date-order {date_order}"
+            ) from exc
+    valid: dict[str, datetime] = {}
+    for order, fmt in formats.items():
+        try:
+            valid[order] = datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    if len(valid) == 1:
+        return next(iter(valid.values()))
+    if len(valid) == 2 and valid["dmy"] != valid["mdy"]:
+        raise SearchUsageError(
+            f"ambiguous date {value!r}; choose --date-order dmy or --date-order mdy"
+        )
+    if valid:
+        return next(iter(valid.values()))
+    raise SearchUsageError(f"invalid date {value!r}; use YYYY-MM-DD or DD.MM.YYYY")
+
+
+def _date_window(
+    *, on_date: str | None = None, from_date: str | None = None,
+    to_date: str | None = None, date_order: str | None = None,
+) -> tuple[str | None, str | None]:
+    if on_date and (from_date or to_date):
+        raise SearchUsageError("--on cannot be combined with --from or --to")
+    if date_order not in (None, "dmy", "mdy"):
+        raise SearchUsageError("--date-order must be dmy or mdy")
+    start = _date_value(on_date, date_order) if on_date else (
+        _date_value(from_date, date_order) if from_date else None
+    )
+    end = _date_value(to_date, date_order) if to_date else (
+        _date_value(on_date, date_order) if on_date else None
+    )
+    if start is not None and end is not None and start > end:
+        raise SearchUsageError("--from must be on or before --to")
+    lower = (
+        start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        if start else None
+    )
+    upper = (end.replace(hour=0, minute=0, second=0, microsecond=0)
+             .timestamp() + 86_400 if end else None)
+    until = (
+        datetime.fromtimestamp(upper, tz=timezone.utc)
+        .isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        if upper else None
+    )
+    return lower, until
+
+
+def _validate_search_options(
+    query: str,
+    terms: tuple[str, ...],
+    *,
+    clients: Sequence[str],
+    sort_by: str,
+    word_match: str,
+    term_match: str,
+    fast: bool,
+    index_path: str | Path | None,
+    reindex: bool,
+    role: str,
+    phrase: str | None,
+    include_synthetic: bool,
+    include_subagents: bool,
+    on_date: str | None,
+    from_date: str | None,
+    to_date: str | None,
+    date_order: str | None,
+    active_on: str | None,
+    explain: bool,
+) -> tuple[str | None, str | None]:
+    """Validate search semantics once, before discovery or index refresh."""
+    if not terms:
+        raise SearchUsageError("query must contain at least one searchable word")
+    unknown_clients = [name for name in clients if name not in CLIENTS]
+    if unknown_clients:
+        raise SearchUsageError(
+            f"unknown client {unknown_clients[0]!r}; expected one of: {', '.join(CLIENTS)}"
+        )
+    if sort_by not in SORT_ORDERS:
+        raise SearchUsageError(
+            f"unknown sort order {sort_by!r}; expected one of: {', '.join(SORT_ORDERS)}"
+        )
+    if word_match not in WORD_MATCHES:
+        raise SearchUsageError(
+            f"unknown word match mode {word_match!r}; expected one of: {', '.join(WORD_MATCHES)}"
+        )
+    if term_match not in TERM_MATCHES:
+        raise SearchUsageError(
+            f"unknown term match mode {term_match!r}; expected one of: {', '.join(TERM_MATCHES)}"
+        )
+    if role not in ("user", "assistant", "any"):
+        raise SearchUsageError("--role must be user, assistant, or any")
+    if phrase is not None and _WORD.search(phrase) is None:
+        raise SearchUsageError("--phrase must contain at least one searchable word")
+    if active_on and role == "assistant":
+        raise SearchUsageError("--active-on ranks operator discussion and cannot be combined with --role assistant")
+    if active_on and (on_date or from_date or to_date):
+        raise SearchUsageError("--active-on cannot be combined with --on, --from, or --to")
+    if fast and index_path is not None:
+        raise SearchUsageError("--fast cannot be combined with the indexed session-card search")
+    if fast and reindex:
+        raise SearchUsageError("--fast cannot be combined with --reindex")
+    if fast and not all(token.isascii() for token in _WORD.findall(query)):
+        raise SearchUsageError("--fast currently supports ASCII query words only")
+
+    non_indexed = fast or index_path is None
+    if non_indexed:
+        unsupported = [
+            flag for flag, requested in (
+                ("--phrase", phrase is not None),
+                ("--role", role != "any"),
+                ("--include-synthetic", include_synthetic),
+                ("--include-subagents", include_subagents),
+                ("--on", on_date is not None),
+                ("--from", from_date is not None),
+                ("--to", to_date is not None),
+                ("--active-on", active_on is not None),
+                ("--date-order", date_order is not None),
+                ("--explain", explain),
+            ) if requested
+        ]
+        if unsupported and fast:
+            raise SearchUsageError(
+                f"--fast cannot be combined with {', '.join(unsupported)}"
+            )
+        if reindex:
+            mode = "--fast" if fast else "--no-index"
+            raise SearchUsageError(f"{mode} cannot be combined with --reindex")
+        if unsupported:
+            raise SearchUsageError(
+                f"--no-index supports basic word search only; remove {', '.join(unsupported)}"
+            )
+        if fast and (
+            not clients or any(name not in ("codex", "claude") for name in clients)
+        ):
+            raise SearchUsageError(
+                "--fast supports Codex and Claude JSONL stores only; select only "
+                "--client codex and/or --client claude"
+            )
+        return None, None
+
+    return _date_window(
+        on_date=on_date or active_on,
+        from_date=from_date,
+        to_date=to_date,
+        date_order=date_order,
+    )
+
+
+def _fts_expression(
+    terms: tuple[str, ...], term_match: str, *, all_terms: bool = False,
+) -> str:
+    suffix = "*" if term_match == "prefix" else ""
+    joiner = " AND " if all_terms else " OR "
+    return joiner.join(
+        f'"{term.replace(chr(34), chr(34) * 2)}"{suffix}' for term in terms
+    )
+
+
+def _indexed_match_terms(
+    text: str, terms: tuple[str, ...], term_match: str,
+) -> tuple[str, ...]:
+    tokens = tuple(token.casefold() for token in _WORD.findall(text))
+    return tuple(
+        term for term in terms
+        if any(token == term or (term_match == "prefix" and token.startswith(term)) for token in tokens)
+    )
+
+
+def _iter_jsonl_index_records(
+    client: str,
+    sessions: Sequence[_DiscoveredSession],
+) -> Iterator[tuple[str, dict[str, object]]]:
+    by_path: dict[str, list[_DiscoveredSession]] = {}
+    for session in sessions:
+        by_path.setdefault(str(Path(session.source).resolve()), []).append(session)
+    search_filters: dict[str, _SearchRecordFilter] = {
+        path: _SearchRecordFilter((), set()) for path in by_path
+    }
+    for path_text, path_sessions in by_path.items():
+        session_id = path_sessions[0].session_id
+        source = Path(path_text)
+        try:
+            with source.open("r", encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    try:
+                        record = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(record, dict):
+                        continue
+                    if client == "pi" and record.get("type") == "session":
+                        # The Pi header contains identity and cwd fields, not
+                        # conversational evidence. Discovery already reads it.
+                        continue
+                    state = search_filters[path_text]
+                    contains_search_command = _SEARCH_COMMAND_MARKER.search(line) is not None
+                    may_contain_result = bool(state.tool_call_ids) and any(
+                        marker in line for marker in _SEARCH_RESULT_MARKERS
+                    )
+                    self_search = (
+                        _search_record_is_self(record, state)
+                        if contains_search_command or may_contain_result else False
+                    )
+                    search_command = (
+                        _search_tool_command(record)
+                        if self_search and contains_search_command else ""
+                    )
+                    item = _index_record(
+                        client, record, self_search=self_search,
+                        search_command=search_command,
+                    )
+                    if client == "claude":
+                        source_path = Path(path_text)
+                        if source_path.parent.name == "subagents":
+                            item["parent_id"] = source_path.parent.parent.name
+                    yield session_id, item
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise SearchError(f"could not read session transcript {source}: {exc}") from exc
+
+
+def _refresh_search_index(
+    selected: Sequence[str],
+    discovered: Mapping[str, Sequence[_DiscoveredSession]],
+    *,
+    source_roots: tuple[Path, ...] | None,
+    index_path: str | Path | None,
+    reindex: bool,
+    strict_clients: bool,
+    progress: Progress | None,
+):
+    from .harness_index import HarnessSearchIndex
+
+    try:
+        index = HarnessSearchIndex(index_path)
+    except RuntimeError as exc:
+        raise SearchError(str(exc)) from exc
+    active_sources: dict[str, set[str]] = {client: set() for client in selected}
+    failed_clients: set[str] = set()
+    skipped: list[SkippedStore] = []
+    updated = 0
+    reused = 0
+    for client in selected:
+        try:
+            sessions = list(discovered.get(client, ()))
+            by_source: dict[str, list[_DiscoveredSession]] = {}
+            for session in sessions:
+                source = str(Path(session.source).expanduser().resolve())
+                by_source.setdefault(source, []).append(session)
+            fingerprints = index.source_fingerprints(client)
+
+            for source_text, source_sessions in by_source.items():
+                source = Path(source_text)
+                try:
+                    source_stat = source.stat()
+                except FileNotFoundError:
+                    # Do not keep a cached hit for a source that vanished
+                    # between discovery and refresh.
+                    continue
+                except OSError as exc:
+                    raise SearchError(
+                        f"could not inspect indexed {client} source {source}: {exc}"
+                    ) from exc
+                source_size = source_stat.st_size
+                source_mtime_ns = source_stat.st_mtime_ns
+                source_modified_epoch = source_stat.st_mtime
+                if client == "opencode":
+                    # SQLite may keep recent writes in the WAL while the main
+                    # database timestamp and size remain unchanged.
+                    wal_path = source.with_name(source.name + "-wal")
+                    try:
+                        wal_stat = wal_path.stat()
+                    except FileNotFoundError:
+                        pass
+                    except OSError as exc:
+                        raise SearchError(
+                            f"could not inspect indexed OpenCode WAL {wal_path}: {exc}"
+                        ) from exc
+                    else:
+                        source_size += wal_stat.st_size
+                        source_mtime_ns = max(source_mtime_ns, wal_stat.st_mtime_ns)
+                        source_modified_epoch = max(source_modified_epoch, wal_stat.st_mtime)
+
+                active_sources[client].add(source_text)
+                if not reindex and fingerprints.get(source_text) == (
+                    source_size, source_mtime_ns,
+                ):
+                    reused += 1
+                    continue
+
+                defaults: dict[str, dict[str, object]]
+                if client == "opencode":
+                    defaults, records = _opencode_index_input(source)
+                    for session in source_sessions:
+                        values = defaults.setdefault(session.session_id, {})
+                        values["parent_id"] = values.get("parent_id") or session.parent_id
+                        values["title"] = values.get("title") or session.title
+                        values["cwd"] = values.get("cwd") or session.cwd
+                        values["last_activity"] = values.get("last_activity") or session.last_activity
+                        values["modified_epoch"] = source_modified_epoch
+                        values["title_priority"] = 1 if values.get("title") else 0
+                else:
+                    defaults = {}
+                    for session in source_sessions:
+                        parent_id = session.parent_id
+                        if client == "claude" and source.parent.name == "subagents":
+                            parent_id = source.parent.parent.name
+                        defaults[session.session_id] = {
+                            "parent_id": parent_id,
+                            "title": session.title,
+                            "cwd": session.cwd,
+                            "last_activity": session.last_activity,
+                            "modified_epoch": source_stat.st_mtime,
+                        }
+                    records = _iter_jsonl_index_records(client, source_sessions)
+
+                changed = index.refresh_source(
+                    client=client,
+                    source=source,
+                    size=source_size,
+                    mtime_ns=source_mtime_ns,
+                    sessions=defaults,
+                    records=records,
+                    force=reindex,
+                )
+                if changed:
+                    updated += 1
+                    _report(progress, f"Indexed {client} session source {source.name}")
+                else:
+                    reused += 1
+
+            index.prune_scope(
+                client=client,
+                active_sources=active_sources[client],
+                roots=source_roots,
+            )
+        except (RuntimeError, SearchError) as exc:
+            if strict_clients:
+                raise SearchError(str(exc)) from exc
+            failed_clients.add(client)
+            active_sources[client].clear()
+            skipped.append(SkippedStore(client, " ".join(str(exc).splitlines())))
+    active = {
+        (client, source)
+        for client, sources in active_sources.items()
+        for source in sources
+    }
+    return index, updated, reused, active, failed_clients, skipped
+
+
+def _opencode_index_input(
+    store: Path,
+) -> tuple[dict[str, dict[str, object]], Iterator[tuple[str, dict[str, object]]]]:
+    """Read OpenCode session metadata and stream its message/part records."""
+    database = opencode._db_path(store)
+    if database is None:
+        raise SearchError(f"not an OpenCode session store: {store}")
+    try:
+        connection = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error as exc:
+        raise SearchError(f"could not search OpenCode store {store}: {exc}") from exc
+    try:
+        connection.row_factory = sqlite3.Row
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(session)").fetchall()
+        }
+        if "id" not in columns:
+            raise SearchError(f"could not search OpenCode store {store}: session.id is missing")
+        optional = {
+            name: (name if name in columns else f"NULL AS {name}")
+            for name in ("parent_id", "title", "directory", "time_created", "time_updated")
+        }
+        session_query = (
+            "SELECT id," + ",".join(optional.values()) + " FROM session"
+        )
+        metadata: dict[str, dict[str, object]] = {}
+        for row in connection.execute(session_query):
+            session_id = str(row["id"])
+            created = _index_timestamp(row["time_created"])
+            updated = _index_timestamp(row["time_updated"])
+            metadata[session_id] = {
+                "parent_id": row["parent_id"],
+                "title": row["title"],
+                "cwd": row["directory"],
+                "last_activity": updated or created,
+            }
+        connection.close()
+
+        def records() -> Iterator[tuple[str, dict[str, object]]]:
+            record_connection = sqlite3.connect(
+                f"{database.as_uri()}?mode=ro", uri=True,
+            )
+            query = (
+                "SELECT m.id,m.session_id,m.data,p.data FROM message AS m "
+                "LEFT JOIN part AS p ON p.message_id=m.id "
+                "ORDER BY m.session_id,m.id,p.id"
+            )
+            current_key: tuple[str, str] | None = None
+            current_session = ""
+            raw_items: list[str] = []
+            search_filters: dict[str, _SearchRecordFilter] = {}
+
+            def convert() -> tuple[str, dict[str, object]] | None:
+                if current_key is None:
+                    return None
+                parsed: list[Any] = []
+                for raw in raw_items:
+                    try:
+                        parsed.append(json.loads(raw))
+                    except (TypeError, json.JSONDecodeError):
+                        continue
+                if not parsed:
+                    return None
+                message = parsed[0] if isinstance(parsed[0], dict) else {}
+                if current_session not in search_filters:
+                    search_filters[current_session] = _SearchRecordFilter((), set())
+                state = search_filters[current_session]
+                wrapper = {
+                    "role": message.get("role"),
+                    "message": message,
+                    "parts": parsed[1:],
+                    "timestamp": message.get("time", {}).get("created")
+                    if isinstance(message.get("time"), dict) else None,
+                }
+                self_search = _search_record_is_self(wrapper, state)
+                item = _index_record(
+                    "opencode", wrapper, self_search=self_search,
+                    search_command=_search_tool_command(wrapper) if self_search else "",
+                )
+                return current_session, item
+
+            try:
+                rows = record_connection.execute(query)
+                for _message_id, session_id, message_data, part_data in rows:
+                    key = (str(session_id), str(_message_id))
+                    if current_key is not None and key != current_key:
+                        converted = convert()
+                        if converted is not None:
+                            yield converted
+                    if key != current_key:
+                        current_key = key
+                        current_session = str(session_id)
+                        raw_items = [message_data]
+                    if part_data is not None:
+                        raw_items.append(part_data)
+                converted = convert()
+                if converted is not None:
+                    yield converted
+            finally:
+                record_connection.close()
+
+        return metadata, records()
+    except SearchError:
+        connection.close()
+        raise
+    except sqlite3.Error as exc:
+        connection.close()
+        raise SearchError(f"could not search OpenCode store {store}: {exc}") from exc
+
+
+def _resume_command(client: str, session_id: str, cwd: str | None) -> str:
+    executable, flag = {
+        "claude": ("claude", "--resume"),
+        "codex": ("codex", "resume"),
+        "opencode": ("opencode", "--session"),
+        "pi": ("pi", "--session"),
+    }[client]
+    invocation = f"{executable} {flag} {shlex.quote(session_id)}"
+    if cwd:
+        return f"cd -- {shlex.quote(cwd)} && {invocation}"
+    return invocation
+
+
+def _extract_command(client: str, session_id: str, source: str) -> str:
+    fmt = {"claude": "claude-code", "codex": "codex", "opencode": "opencode", "pi": "pi"}[client]
+    command = f"nyxloom-harness extract {shlex.quote(source)} --format {fmt}"
+    if client == "opencode":
+        command += f" --opencode-session {shlex.quote(session_id)}"
+    return command
+
+
+def _search_indexed_sessions(
+    query: str,
+    terms: tuple[str, ...],
+    *,
+    selected: Sequence[str],
+    discovered: Mapping[str, Sequence[_DiscoveredSession]],
+    searchable_clients: Sequence[str],
+    skipped: Sequence[SkippedStore],
+    source_roots: tuple[Path, ...] | None,
+    index_path: str | Path | None,
+    reindex: bool,
+    strict_clients: bool,
+    sort_by: str,
+    word_match: str,
+    term_match: str,
+    include_current: bool,
+    role: str,
+    phrase: str | None,
+    include_synthetic: bool,
+    include_subagents: bool,
+    date_lower: str | None,
+    date_upper: str | None,
+    active_on: str | None,
+    explain: bool,
+    progress: Progress | None,
+) -> SearchResults:
+    index, updated, reused, active_sources, failed_clients, index_skips = _refresh_search_index(
+        selected,
+        discovered,
+        source_roots=source_roots,
+        index_path=index_path,
+        reindex=reindex,
+        strict_clients=strict_clients,
+        progress=progress,
+    )
+    selected = tuple(client for client in selected if client not in failed_clients)
+    searchable_clients = tuple(client for client in searchable_clients if client not in failed_clients)
+    skipped = tuple(skipped) + tuple(index_skips)
+    phrase_terms = _terms(phrase) if phrase else ()
+    candidate_terms = tuple(dict.fromkeys((*terms, *phrase_terms)))
+    expression = _fts_expression(candidate_terms, term_match)
+
+    def candidate_stream() -> Iterator[Any]:
+        try:
+            yield from index.iter_search_records(
+                expression,
+                clients=selected,
+                sources=active_sources,
+                roles=None if role == "any" else (role,),
+                since=date_lower,
+                until=date_upper,
+                include_synthetic=include_synthetic,
+            )
+        except RuntimeError as exc:
+            raise SearchError(str(exc)) from exc
+
+    try:
+        candidate_records = candidate_stream()
+        all_sessions = index.get_sessions(clients=selected)
+    except RuntimeError as exc:
+        raise SearchError(str(exc)) from exc
+    all_sessions = [
+        session for session in all_sessions
+        if (session.client, session.source) in active_sources
+    ]
+    session_by_key = {
+        (session.client, session.session_id, session.source): session
+        for session in all_sessions
+    }
+    result_data: dict[tuple[str, str, str], dict[str, Any]] = {}
+    active_on_label = date_lower[:10] if active_on and date_lower else None
+    phrase_normalized = " ".join(phrase.casefold().split()) if phrase else None
+    for record in candidate_records:
+        key = (record.client, record.session_id, record.source)
+        session = session_by_key.get(key)
+        if session is None:
+            continue
+        is_metadata = record.kind == METADATA_KIND
+        if is_metadata:
+            fields = (("title", record.title_text), ("prompt", record.prompt_text))
+        else:
+            if role != "any" and record.role != role:
+                continue
+            field_name = {
+                "user": "operator", "assistant": "assistant", "tool": "tool",
+            }.get(record.role, "other")
+            fields = ((field_name, record.text),)
+
+        matching_fields: list[tuple[str, str, tuple[str, ...]]] = []
+        for field_name, text in fields:
+            if not text:
+                continue
+            if phrase_normalized is not None:
+                if not _phrase_occurs(text, phrase_normalized):
+                    continue
+            matched_terms = _indexed_match_terms(text, terms, term_match)
+            if matched_terms:
+                matching_fields.append((field_name, text, matched_terms))
+        if not matching_fields:
+            continue
+        bucket = result_data.setdefault(key, {
+            "term_fields": {term: Counter() for term in terms},
+            "matched_terms": set(),
+            "record_ids": set(),
+            "operator_ids": set(),
+            "matching_records": 0,
+            "snippet": None,
+            "snippet_role": None,
+            "snippet_synthetic": False,
+            "snippet_weight": -1,
+            "same_record": False,
+            "pasted": False,
+            "active_operator_timestamps": [],
+        })
+        all_record_terms: set[str] = set()
+        for field_name, text, matched_terms in matching_fields:
+            for term in matched_terms:
+                bucket["term_fields"][term][field_name] += 1
+                bucket["matched_terms"].add(term)
+                all_record_terms.add(term)
+        if is_metadata:
+            # Metadata is a search field, not a conversation turn.
+            snippet_role = matching_fields[0][0]
+            snippet_text = matching_fields[0][1]
+            snippet_weight = 2
+            snippet_synthetic = False
+        else:
+            bucket["record_ids"].add(record.ordinal)
+            if record.role == "user" and not record.synthetic:
+                bucket["operator_ids"].add(record.ordinal)
+                if active_on and record.timestamp:
+                    bucket["active_operator_timestamps"].append(record.timestamp)
+            bucket["matching_records"] = len(bucket["record_ids"])
+            snippet_role = record.role
+            snippet_text = record.text
+            snippet_weight = {"user": 5, "assistant": 3, "tool": 1}.get(record.role, 0)
+            snippet_synthetic = record.synthetic
+            bucket["pasted"] = bucket["pasted"] or "<pasted_content>" in record.text.casefold()
+        bucket["same_record"] = bucket["same_record"] or set(terms).issubset(all_record_terms)
+        if snippet_weight > bucket["snippet_weight"]:
+            bucket["snippet"] = _search_snippet(snippet_text, candidate_terms)
+            bucket["snippet_role"] = snippet_role
+            bucket["snippet_synthetic"] = snippet_synthetic
+            bucket["snippet_weight"] = snippet_weight
+
+    current_ids_by_client = _current_session_ids_by_client()
+    current_keys: set[tuple[str, str, str]] = {
+        (session.client, session.session_id, session.source)
+        for session in all_sessions
+        if session.session_id.casefold() in current_ids_by_client.get(session.client, ())
+    }
+    current_ambiguity = 0
+    fallback_clients = tuple(
+        client for client in selected if not current_ids_by_client.get(client)
+    )
+    if fallback_clients:
+        # Derive this per invocation. A query-specific bit stored in the
+        # session row becomes stale when the query changes but the source does not.
+        try:
+            self_terms = tuple(dict.fromkeys(("nyxloom", "harness", "search", *terms)))
+            search_calls = index.iter_search_records(
+                _fts_expression(self_terms, term_match, all_terms=True),
+                clients=fallback_clients,
+                sources=active_sources,
+                include_synthetic=True,
+                exclude_self=False,
+                only_self=True,
+            )
+        except RuntimeError as exc:
+            raise SearchError(str(exc)) from exc
+        recent_keys = set()
+        for record in search_calls:
+            key = (record.client, record.session_id, record.source)
+            if not record.self_search or not _is_current_search_call(
+                record.search_command, terms, term_match,
+            ):
+                continue
+            session = session_by_key.get(key)
+            if session is None:
+                continue
+            activity_epoch = _current_fallback_epoch(session)
+            if (
+                activity_epoch is not None
+                and 0 <= time.time() - activity_epoch <= _CURRENT_SESSION_HEURISTIC_SECONDS
+            ):
+                recent_keys.add(key)
+        if len(recent_keys) == 1:
+            current_keys.update(recent_keys)
+        elif len(recent_keys) > 1:
+            current_ambiguity = len(recent_keys)
+    excluded_family_ids = {
+        (session.client, session.session_id)
+        for session in all_sessions
+        if (session.client, session.session_id, session.source) in current_keys
+    }
+    if not include_current and excluded_family_ids:
+        # Exclude the current session and its descendants. Keep its parent and
+        # siblings searchable; excluding siblings was the old family-filter bug.
+        pending = set(excluded_family_ids)
+        while pending:
+            descendants = {
+                (session.client, session.session_id)
+                for session in all_sessions
+                if session.parent_id is not None
+                and (session.client, session.parent_id) in pending
+                and (session.client, session.session_id) not in excluded_family_ids
+            }
+            excluded_family_ids.update(descendants)
+            pending = descendants
+        result_data = {
+            key: value for key, value in result_data.items()
+            if (key[0], key[1]) not in excluded_family_ids
+        }
+
+    term_doc_frequency = Counter(
+        term
+        for data in result_data.values()
+        for term in terms
+        if sum(data["term_fields"][term].values()) > 0
+    )
+    average_length = (
+        sum(max(session.record_count, 1) for session in all_sessions) / len(all_sessions)
+        if all_sessions else 1.0
+    )
+    weights = {
+        "title": 8.0, "prompt": 6.0, "operator": 4.0,
+        "assistant": 1.5, "tool": 0.5, "other": 0.25,
+    }
+    scored: list[SearchResult] = []
+    for key, data in result_data.items():
+        session = session_by_key[key]
+        if active_on and not data["active_operator_timestamps"]:
+            continue
+        matched = tuple(term for term in terms if term in data["matched_terms"])
+        if word_match == "all" and len(matched) < len(terms):
+            continue
+        score = 0.0
+        breakdown: dict[str, dict[str, int]] = {}
+        for term in matched:
+            fields = data["term_fields"][term]
+            breakdown[term] = dict(fields)
+            frequency = sum(fields.get(field, 0) * weight for field, weight in weights.items())
+            df = term_doc_frequency[term]
+            idf = math.log(1.0 + (len(all_sessions) - df + 0.5) / (df + 0.5))
+            length_norm = _BM25_K1 * (
+                1.0 - _BM25_B
+                + _BM25_B * max(session.record_count, 1) / average_length
+            )
+            score += idf * frequency / (frequency + length_norm) if frequency else 0.0
+        operator_breadth = len(data["operator_ids"])
+        score += min(0.75, operator_breadth * 0.05)
+        if data["same_record"] and len(terms) > 1:
+            score += 0.35
+        if phrase and phrase_normalized:
+            score += 0.5
+        if active_on:
+            score += min(2.0, operator_breadth * 0.1)
+        title = session.title or (session.first_prompt or "")[:80] or None
+        resume = _resume_command(session.client, session.session_id, session.cwd)
+        result = SearchResult(
+            client=session.client,
+            session_id=session.session_id,
+            source=session.source,
+            last_activity=session.last_activity,
+            matched_terms=matched,
+            score=score,
+            title=title,
+            cwd=session.cwd,
+            first_activity=session.first_activity,
+            first_prompt=session.first_prompt,
+            last_assistant=session.last_assistant,
+            operator_turns=session.operator_turns,
+            assistant_turns=session.assistant_turns,
+            matching_records=int(data["matching_records"]),
+            matching_operator_turns=operator_breadth,
+            matched_snippet=data["snippet"],
+            snippet_role=data["snippet_role"],
+            parent_id=session.parent_id,
+            current=(key in current_keys),
+            resume_command=resume,
+            extract_command=_extract_command(session.client, session.session_id, session.source),
+            matched_sessions=(session.session_id,),
+            field_breakdown=breakdown if explain else None,
+            snippet_synthetic=bool(data["snippet_synthetic"]),
+            pasted_content=bool(data["pasted"]),
+            active_on_date=active_on_label,
+            active_on_records=len(data["active_operator_timestamps"]),
+            active_on_first=min(data["active_operator_timestamps"], default=None),
+            active_on_last=max(data["active_operator_timestamps"], default=None),
+        )
+        scored.append(result)
+
+    # Multiple stores or copied files may expose the same logical session id.
+    # Keep one deterministic representative so duplicate sources cannot create
+    # duplicate cards or inflate family counts.
+    unique_scored: dict[tuple[str, str], list[SearchResult]] = {}
+    for result in scored:
+        identity = (result.client, result.session_id)
+        unique_scored.setdefault(identity, []).append(result)
+    scored = [
+        max(
+            candidates,
+            key=lambda result: (result.score, result.last_activity or "", result.source),
+        )
+        for candidates in unique_scored.values()
+    ]
+
+    children: dict[tuple[str, str], dict[str, IndexedSession]] = {}
+    for session in all_sessions:
+        if session.parent_id:
+            children.setdefault((session.client, session.parent_id), {}).setdefault(
+                session.session_id, session,
+            )
+    if include_subagents:
+        scored = [
+            dataclasses.replace(
+                result,
+                subagent_count=len(children.get((result.client, result.session_id), ())),
+            )
+            for result in scored
+        ]
+    else:
+        by_session = {
+            (result.client, result.session_id, result.source): result for result in scored
+        }
+        grouped: dict[tuple[str, str], list[SearchResult]] = {}
+        for result in scored:
+            family_id = result.parent_id or result.session_id
+            grouped.setdefault((result.client, family_id), []).append(result)
+        family_results: list[SearchResult] = []
+        for (client_name, family_id), members in grouped.items():
+            parent_session = next(
+                (session for session in all_sessions
+                 if session.client == client_name and session.session_id == family_id
+                 and not session.parent_id),
+                None,
+            )
+            parent_result = next(
+                (item for item in members if item.session_id == family_id), None,
+            )
+            child_results = [item for item in members if item.session_id != family_id]
+            best_child = max(child_results, key=lambda item: item.score, default=None)
+            base = parent_result or (best_child if parent_session is None else None)
+            if base is None:
+                assert parent_session is not None
+                base = SearchResult(
+                    client=parent_session.client,
+                    session_id=parent_session.session_id,
+                    source=parent_session.source,
+                    last_activity=parent_session.last_activity,
+                    matched_terms=(),
+                    score=0.0,
+                    title=parent_session.title or (parent_session.first_prompt or "")[:80] or None,
+                    cwd=parent_session.cwd,
+                    first_activity=parent_session.first_activity,
+                    first_prompt=parent_session.first_prompt,
+                    last_assistant=parent_session.last_assistant,
+                    operator_turns=parent_session.operator_turns,
+                    assistant_turns=parent_session.assistant_turns,
+                    resume_command=_resume_command(
+                        parent_session.client, parent_session.session_id, parent_session.cwd,
+                    ),
+                    extract_command=_extract_command(
+                        parent_session.client, parent_session.session_id, parent_session.source,
+                    ),
+                )
+            score = (parent_result.score if parent_result else 0.0) + (
+                0.35 * best_child.score if best_child else 0.0
+            )
+            evidence = max(members, key=lambda item: item.score)
+            family_terms = tuple(dict.fromkeys(
+                term for item in members for term in item.matched_terms
+            ))
+            family_breakdown: dict[str, Counter[str]] = {}
+            for item in members:
+                for term, fields in (item.field_breakdown or {}).items():
+                    family_breakdown.setdefault(term, Counter()).update(fields)
+            activity_values = [item.last_activity for item in members if item.last_activity]
+            first_activity_values = [item.first_activity for item in members if item.first_activity]
+            family_results.append(dataclasses.replace(
+                base,
+                matched_terms=family_terms,
+                score=score,
+                last_activity=max(activity_values, default=base.last_activity),
+                first_activity=min(first_activity_values, default=base.first_activity),
+                matched_snippet=evidence.matched_snippet,
+                snippet_role=evidence.snippet_role,
+                snippet_synthetic=evidence.snippet_synthetic,
+                operator_turns=sum(item.operator_turns for item in members),
+                assistant_turns=sum(item.assistant_turns for item in members),
+                matching_records=sum(item.matching_records for item in members),
+                matching_operator_turns=sum(item.matching_operator_turns for item in members),
+                subagent_count=len(children.get((client_name, family_id), ())),
+                matched_sessions=tuple(item.session_id for item in members),
+                field_breakdown={term: dict(fields) for term, fields in family_breakdown.items()} or None,
+                current=any(item.current for item in members),
+                pasted_content=any(item.pasted_content for item in members),
+                active_on_date=active_on_label,
+                active_on_records=sum(item.active_on_records for item in members),
+                active_on_first=min(
+                    (item.active_on_first for item in members if item.active_on_first),
+                    default=None,
+                ),
+                active_on_last=max(
+                    (item.active_on_last for item in members if item.active_on_last),
+                    default=None,
+                ),
+            ))
+        scored = family_results
+
+    if active_on:
+        if sort_by == "date":
+            scored.sort(key=lambda result: (
+                result.matching_operator_turns, result.last_activity or "",
+                round(result.score, 3),
+            ), reverse=True)
+        else:
+            scored.sort(key=lambda result: (
+                result.matching_operator_turns, round(result.score, 3),
+                result.last_activity or "",
+            ), reverse=True)
+    elif sort_by == "date":
+        scored.sort(key=lambda result: (
+            result.last_activity or "", round(result.score, 3),
+        ), reverse=True)
+    else:
+        scored.sort(key=lambda result: (
+            round(result.score, 3), len(result.matched_terms),
+            result.matching_operator_turns, result.last_activity or "",
+        ), reverse=True)
+    try:
+        index.save_last_results([
+            (result.client, result.session_id, result.source, result.score)
+            for result in scored
+        ], query=query, mode="indexed")
+    except RuntimeError as exc:
+        raise SearchError(str(exc)) from exc
+    return SearchResults(
+        scored,
+        skipped=skipped,
+        searched_clients=searchable_clients,
+        current_session_ambiguity=current_ambiguity,
+        total_hits=len(scored),
+        index_updated=updated,
+        index_reused=reused,
+    )
+
+
+def _search_snippet(text: str, terms: Sequence[str], *, limit: int = 180) -> str:
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= limit:
+        return cleaned
+    starts = [cleaned.casefold().find(term.casefold()) for term in terms]
+    starts = [position for position in starts if position >= 0]
+    start = max(0, min(starts) - limit // 4) if starts else 0
+    end = min(len(cleaned), start + limit)
+    snippet = cleaned[start:end]
+    if start:
+        snippet = "…" + snippet
+    if end < len(cleaned):
+        snippet += "…"
+    return snippet
+
+
+def _phrase_occurs(text: str, phrase: str) -> bool:
+    normalized_text = " ".join(text.casefold().split())
+    normalized_phrase = " ".join(phrase.casefold().split())
+    pattern = r"(?<!\w)" + re.escape(normalized_phrase) + r"(?!\w)"
+    return re.search(pattern, normalized_text) is not None
+
+
+def _is_current_search_call(
+    text: str, terms: tuple[str, ...], term_match: str = "exact",
+) -> bool:
+    """Recognize the stored command for this query without caching query state."""
+    if not text or not re.search(r"\bnyxloom-harness\s+search\b", text, re.IGNORECASE):
+        return False
+    present = set(_terms(text))
+    if term_match == "prefix":
+        return all(any(token.startswith(term) for token in present) for term in terms)
+    return all(term in present for term in terms)
+
+
 def _opencode_term_counts(
     store: Path,
     terms: tuple[str, ...] | None = None,
@@ -2256,9 +3538,9 @@ def _documents(
     track_modified_epoch: bool = True,
     discovered_sessions: Sequence[_DiscoveredSession] | None = None,
 ) -> list[_Document]:
-    if fast and client == "opencode":
+    if fast and client not in ("codex", "claude"):
         raise SearchError(
-            "--fast supports Codex and Claude JSONL stores only; select them with "
+            "--fast supports Codex and Claude JSONL stores only; select only "
             "--client codex and/or --client claude"
         )
     found = (
@@ -2435,7 +3717,9 @@ def _documents(
             current_invocation = bool(
                 search_filter and search_filter.current_invocation_seen
             )
-            modified_epoch = None
+            modified_epoch = (
+                _activity_epoch(last_activity) if track_modified_epoch else None
+            )
         elif rg_counts is not None:
             counts = counts_by_identity.get(file_identity, Counter())
             if file_identity not in activity_by_identity:
@@ -2507,6 +3791,18 @@ def search_sessions(
     term_match: str = "exact",
     fast: bool = False,
     include_current: bool = False,
+    index_path: str | Path | None = None,
+    reindex: bool = False,
+    role: str | None = None,
+    phrase: str | None = None,
+    include_synthetic: bool = False,
+    include_subagents: bool = False,
+    on_date: str | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    date_order: str | None = None,
+    active_on: str | None = None,
+    explain: bool = False,
     progress: Progress | None = None,
 ) -> SearchResults:
     """Find sessions containing the requested query words and rank matches.
@@ -2524,46 +3820,47 @@ def search_sessions(
     explicit client selections still raise on an unusable store.
 
     The invoking session is excluded unless ``include_current`` is true. An
-    exported session ID is authoritative. When none is available, a five-minute
-    modification-time fallback looks for transcripts containing this search
-    command. It excludes a transcript only when exactly one qualifies; when
-    several qualify, none are excluded and
+    exported session ID is authoritative for its own client. When a selected
+    client has no ID, a five-minute modification-time fallback looks for
+    transcripts containing this search command. It excludes a source only
+    when exactly one qualifies; when several qualify, none are excluded and
     ``SearchResults.current_session_ambiguity`` reports the count.
     """
     terms = _terms(query)
-    if fast and not all(token.isascii() for token in _WORD.findall(query)):
-        raise SearchError("--fast currently supports ASCII query words only")
     if client is None:
         selected = CLIENTS
     elif isinstance(client, str):
         selected = (client,)
     else:
         selected = tuple(dict.fromkeys(client))
-    unknown_clients = [name for name in selected if name not in CLIENTS]
-    if unknown_clients:
-        raise SearchError(
-            f"unknown client {unknown_clients[0]!r}; expected one of: {', '.join(CLIENTS)}"
-        )
-    if fast and (
-        not selected or any(name == "opencode" for name in selected)
-    ):
-        raise SearchError(
-            "--fast supports Codex and Claude JSONL stores only; select them with "
-            "--client codex and/or --client claude"
-        )
-    if sort_by not in SORT_ORDERS:
-        raise SearchError(f"unknown sort order {sort_by!r}; expected one of: {', '.join(SORT_ORDERS)}")
-    if word_match not in WORD_MATCHES:
-        raise SearchError(
-            f"unknown word match mode {word_match!r}; expected one of: {', '.join(WORD_MATCHES)}"
-        )
-    if term_match not in TERM_MATCHES:
-        raise SearchError(
-            f"unknown term match mode {term_match!r}; expected one of: {', '.join(TERM_MATCHES)}"
-        )
+    if role is None:
+        role = "any" if fast or index_path is None else "user"
+    date_lower, date_upper = _validate_search_options(
+        query,
+        terms,
+        clients=selected,
+        sort_by=sort_by,
+        word_match=word_match,
+        term_match=term_match,
+        fast=fast,
+        index_path=index_path,
+        reindex=reindex,
+        role=role,
+        phrase=phrase,
+        include_synthetic=include_synthetic,
+        include_subagents=include_subagents,
+        on_date=on_date,
+        from_date=from_date,
+        to_date=to_date,
+        date_order=date_order,
+        active_on=active_on,
+        explain=explain,
+    )
     roots = _source_roots(source_roots)
-    current_ids = _current_session_ids()
-    track_modified_epoch = not include_current and not current_ids
+    current_ids_by_client = _current_session_ids_by_client()
+    track_modified_epoch = not include_current and any(
+        not current_ids_by_client.get(name) for name in selected
+    )
 
     # Probe every selected store before starting the longer transcript pass.
     # Default discovery is resilient: an unavailable client is retained as a
@@ -2629,8 +3926,42 @@ def search_sessions(
                 discovery_failed.add(name)
                 continue
 
-    documents: list[_Document] = []
     searchable_clients: list[str] = []
+    for name in probe_passed:
+        if name not in discovery_failed and name in present_clients:
+            searchable_clients.append(name)
+    if index_path is not None:
+        if not searchable_clients:
+            return SearchResults(
+                (), skipped=skipped, searched_clients=(), total_hits=0,
+            )
+        return _search_indexed_sessions(
+            query,
+            terms,
+            selected=searchable_clients,
+            discovered=discovered,
+            searchable_clients=searchable_clients,
+            skipped=skipped,
+            source_roots=roots,
+            index_path=index_path,
+            reindex=reindex,
+            strict_clients=client is not None,
+            sort_by=sort_by,
+            word_match=word_match,
+            term_match=term_match,
+            include_current=include_current,
+            role=role,
+            phrase=phrase,
+            include_synthetic=include_synthetic,
+            include_subagents=include_subagents,
+            date_lower=date_lower,
+            date_upper=date_upper,
+            active_on=active_on,
+            explain=explain,
+            progress=progress,
+        )
+
+    documents: list[_Document] = []
     for name in probe_passed:
         if name in discovery_failed:
             continue
@@ -2651,20 +3982,22 @@ def search_sessions(
                 raise
             skipped.append(SkippedStore(name, " ".join(str(exc).splitlines())))
             continue
-        if name in present_clients:
-            searchable_clients.append(name)
 
     current_session_ambiguity = 0
     if not include_current:
-        if current_ids:
-            documents = [
-                document for document in documents
-                if document.session_id.casefold() not in current_ids
-            ]
-        else:
+        documents = [
+            document for document in documents
+            if document.session_id.casefold()
+            not in current_ids_by_client.get(document.client, ())
+        ]
+        fallback_documents = [
+            document for document in documents
+            if not current_ids_by_client.get(document.client)
+        ]
+        if fallback_documents:
             now = time.time()
             recent_invocations = [
-                document for document in documents
+                document for document in fallback_documents
                 if document.current_search_invocation
                 and document.modified_epoch is not None
                 and 0 <= now - document.modified_epoch <= _CURRENT_SESSION_HEURISTIC_SECONDS

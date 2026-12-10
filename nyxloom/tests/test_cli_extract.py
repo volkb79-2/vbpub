@@ -64,6 +64,27 @@ def _write_codex_fixture(tmp_path: Path) -> Path:
     return fp
 
 
+def _write_pi_fixture(tmp_path: Path) -> Path:
+    records = [
+        {"type": "session", "version": 3, "id": "pi-session", "cwd": str(tmp_path)},
+        {
+            "type": "message", "id": "entry001", "parentId": None,
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "message": {"role": "user", "content": "Please find the Pi needle"},
+        },
+        {
+            "type": "message", "id": "entry002", "parentId": "entry001",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "I found the matching record."},
+            ]},
+        },
+    ]
+    fp = tmp_path / "pi-session.jsonl"
+    fp.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    return fp
+
+
 def _write_current_codex_fixture(tmp_path: Path) -> Path:
     """A small cli_version >= 0.147 rollout, matching real Codex records."""
     lines = [
@@ -520,6 +541,16 @@ def test_extract_debug_works_for_codex_too(tmp_path, capsys):
     assert "hi" in out
 
 
+def test_extract_debug_works_for_pi(tmp_path, capsys):
+    fp = _write_pi_fixture(tmp_path)
+    exit_code = harness_main(["extract-debug", str(fp), "--format", "pi", "--no-color"])
+    out = capsys.readouterr().out
+
+    assert exit_code == 0
+    assert "Please find the Pi needle" in out
+    assert "I found the matching record." in out
+
+
 def test_extract_debug_opencode_single_session_needs_no_session_flag(tmp_path, capsys):
     db = _write_opencode_fixture(tmp_path, n_sessions=1)
     exit_code = harness_main(["extract-debug", str(db)])
@@ -559,7 +590,7 @@ def test_extract_debug_opencode_no_sessions_errors(tmp_path, capsys):
 
 def test_extract_debug_rejects_a_format_unsupported_by_lossless(tmp_path, capsys, monkeypatch):
     # --format's own argparse choices already refuse anything outside
-    # claude-code/codex/opencode, so this branch (cmd_extract_debug's own
+    # claude-code/codex/pi/opencode, so this branch (cmd_extract_debug's own
     # "does not support {fmt!r}" fallback) is only reachable if adapter
     # auto-detection ever returns a name --format's choices haven't caught
     # up to -- a real registry/CLI drift scenario, exercised here by
