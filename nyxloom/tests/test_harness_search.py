@@ -3818,6 +3818,132 @@ def test_record_hit_search_literal_and_case_sensitive_policy(tmp_path):
     assert len(case_insensitive) == 1
 
 
+def test_record_hit_search_excludes_the_search_call_and_its_paired_result(tmp_path):
+    session_id = "12345678-1234-1234-1234-123456789abc"
+    source = _write_jsonl(
+        tmp_path / "claude.jsonl",
+        {"type": "assistant", "sessionId": session_id, "parentUuid": None,
+         "message": {"content": [{"type": "tool_use", "name": "Bash",
+                                   "id": "search-call", "input": {
+                                       "command": "nyxloom-harness search needle",
+                                   }}]}},
+        {"type": "user", "sessionId": session_id, "parentUuid": "call",
+         "message": {"content": [{"type": "tool_result",
+                                   "tool_use_id": "search-call",
+                                   "content": "needle from search output"}]}},
+        {"type": "user", "sessionId": session_id, "parentUuid": "result",
+         "message": {"content": "needle from the actual conversation"}},
+    )
+
+    results = search.search_record_hits(
+        "needle", scopes=("extra",), extra_paths=(source,),
+        index_path=tmp_path / "index.db",
+    )
+
+    assert [hit.text for hit in results] == ["needle from the actual conversation"]
+
+
+def test_record_hit_search_keeps_lifecycle_records_without_synthetic_opt_in(tmp_path):
+    source = _write_jsonl(
+        tmp_path / "pi-session.jsonl",
+        {"type": "session", "version": 3, "id": "pi-session", "cwd": str(tmp_path)},
+        {"type": "compaction", "timestamp": "2026-12-10T00:00:00Z"},
+    )
+
+    results = search.search_record_hits(
+        "compaction", scopes=("extra",), extra_paths=(source,),
+        index_path=tmp_path / "index.db",
+    )
+
+    assert len(results) == 1
+    assert results[0].record_type == "lifecycle_marker"
+    assert results[0].synthetic is True
+
+
+def test_project_hit_scope_reports_corrupt_opencode_store_as_indeterminate(
+    home, tmp_path, monkeypatch,
+):
+    from nyxloom.session_extract import locate
+
+    project = tmp_path / "project"
+    project.mkdir()
+    database = home / "opencode.db"
+    database.write_bytes(b"not a sqlite database")
+    monkeypatch.setattr(locate, "_opencode_db_candidates", lambda: [database])
+
+    results = search.search_record_hits(
+        "needle", scopes=("project",), project_dir=project, client="opencode",
+        index_path=tmp_path / "index.db",
+    )
+
+    assert results == []
+    assert len(results.skipped) == 1
+    assert results.skipped[0].client == "opencode"
+    assert "indeterminate unreadable_opencode_store" in results.skipped[0].reason
+
+
+def test_record_scope_rejects_extra_sources_outside_the_selected_client(
+    tmp_path,
+):
+    source = tmp_path / "notes.txt"
+    source.write_text("needle\n", encoding="utf-8")
+
+    with pytest.raises(search.SearchUsageError, match="outside the selected --client set"):
+        search.search_record_hits(
+            "needle", scopes=("extra",), extra_paths=(source,), client="codex",
+            index_path=tmp_path / "index.db",
+        )
+
+
+def test_record_scope_rejects_conflicting_ids_for_one_physical_source(
+    tmp_path, monkeypatch,
+):
+    source = tmp_path / "shared.jsonl"
+    source.write_text("fixture\n", encoding="utf-8")
+    discovered = {
+        "claude": [
+            search._DiscoveredSession("claude", "session-a", str(source)),
+            search._DiscoveredSession("claude", "session-b", str(source)),
+        ],
+    }
+    monkeypatch.setattr(search, "_extra_discovered_sessions", lambda _paths: discovered)
+
+    with pytest.raises(search.SearchError, match="conflicting session ids"):
+        search._record_scope_sources(
+            scopes=("extra",), project_dir=None, session_ref=None,
+            extra_paths=(source,), client=None, source_roots=None, progress=None,
+        )
+
+
+def test_project_scope_requires_an_explicit_directory_without_git_root(monkeypatch):
+    monkeypatch.setattr(search, "_git_project_root", lambda _path: None)
+
+    with pytest.raises(search.SearchUsageError, match="requires --project-dir"):
+        search._record_scope_sources(
+            scopes=("project",), project_dir=None, session_ref=None,
+            extra_paths=(), client=None, source_roots=None, progress=None,
+        )
+
+
+@pytest.mark.parametrize(
+    ("scopes", "project_dir", "session_ref", "message"),
+    [
+        (("current",), "/tmp/project", None,
+         "--project-dir requires --scope project"),
+        (("current",), None, "some-session",
+         "--session-ref requires --scope family"),
+    ],
+)
+def test_record_scope_rejects_ignored_scope_selectors(
+    scopes, project_dir, session_ref, message,
+):
+    with pytest.raises(search.SearchUsageError, match=message):
+        search._record_scope_sources(
+            scopes=scopes, project_dir=project_dir, session_ref=session_ref,
+            extra_paths=(), client=None, source_roots=None, progress=None,
+        )
+
+
 def test_record_hit_search_rejects_invalid_regex_before_source_discovery(monkeypatch):
     def unexpected_discovery(**_kwargs):
         raise AssertionError("source discovery ran before regex validation")

@@ -201,6 +201,18 @@ def test_read_only_index_reports_sqlite_open_errors(tmp_path, monkeypatch):
     assert "read-only open denied" in str(error.value)
 
 
+def test_read_only_index_reports_malformed_projection_version_cleanly(tmp_path):
+    index_path = tmp_path / "cache" / "harness.db"
+    HarnessSearchIndex(index_path)
+    with sqlite3.connect(index_path) as connection:
+        connection.execute(
+            "UPDATE index_meta SET value='not-a-version' WHERE key='projection_version'",
+        )
+
+    with pytest.raises(RuntimeError, match="has projection version not-a-version"):
+        HarnessSearchIndex(index_path, read_only=True)
+
+
 def test_pruning_removes_only_entries_inside_the_declared_source_scope(tmp_path):
     index = HarnessSearchIndex(tmp_path / "cache" / "index.db")
     scoped = tmp_path / "store" / "current.jsonl"
