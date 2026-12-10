@@ -90,7 +90,7 @@ holds the full bodies.
 | HOB-96 | The `conformance` lane never exercises the live demo | Minor | OPEN (P-hostobs-11(a) r1/r2) |
 | HOB-97 | `watch`'s hello-derived interval default loses its reason and can refuse a legal hello | Minor | OPEN (P-hostobs-11(a) r2) |
 | HOB-98 | P-hostobs-11/P-12 residual doc, lane-comment and coverage-header nits | Minor | PARTLY FIXED, rest OPEN ((e) closed by the P-11(b) follow-ups; (a)-(d) open) |
-| HOB-99 | The probe's self-overhead is unmeasured on native hardware with a release build | Major | OPEN (P-11(b) final review F1) |
+| HOB-99 | The probe's self-overhead was unmeasured on native hardware with a release build | Major | PARTLY MEASURED (native release figure in a container, 2026-12-10, 1 entity); host own-cgroup variant OPEN |
 | HOB-100 | The next VM run must check the tightened verdict rules, the full model table, a reboot, a non-root operator member and the cgroup controller files | Minor | OPEN (P-11(b) final review F2/F5/F7) |
 | HOB-101 | `watch` prints the client's own loop count in its `closed` line, not the server's END `blocks`/`dropped` | Minor | OPEN (P-11(b) final review F6) |
 | HOB-102 | Freeze state is not a sampled metric | Major | FIXED in tree (M3 B8); live frozen-scope evidence open |
@@ -1427,6 +1427,24 @@ median per 1 s tick is 43 % of one core, and a release build on native hardware 
 orders of magnitude cheaper or may be limited by the walk itself. The VM result must be read as
 functional, not as a performance result.
 
+**Measured (2026-12-10).** A release `hostobs-probe` ran natively (kernel `7.3.4+deb13-amd64`, no
+TCG) in `tester-unified-rust:rs-20261124b` on r1002 as uid 1003, inside the container's own
+cgroup-namespace root (`/proc/self/cgroup` = `0::/`), one entity `/`, 60 intervals at
+`tick_ms = 1000`. The controller's recorded baseline: `cpu.usage_usec` for entity `/` (the
+container cgroup, which holds the probe **and** both clients) rose 51,373,727 (seq 2) →
+51,470,160 (seq 62), a delta of **96,433 µs**. For scale the S1 TCG guest measured 4,940,500 µs
+over the same window: ~51× apart. The probe's own process `(utime+stime)` delta and
+`status.tick.scan_ms` — the figures this issue actually asks for — are printed beside it by the
+new recipe, [`docs/OBSERVED-OVERHEAD.md`](docs/OBSERVED-OVERHEAD.md), and the controller records
+the block its run printed beside this issue. The tool hard-codes none of these numbers.
+
+The measured half is the **release build on native hardware in a container with one entity**,
+which bounds the probe's fixed per-tick cost. The exit criteria's "at least 30 cgroups" half is
+**still open and is a separate sub-item**: it needs the probe alone in its own cgroup on a host
+(a systemd transient unit) so the per-cgroup walk cost and the probe-alone `cpu.usage_usec`
+delta exist. `tools/hob99-overhead.py` is that sub-item's harness but refuses a shared tree
+(exit 2), so the host variant must first provide the own-cgroup target; nothing here claims it.
+
 **Exit criteria.** A release `hostobs-probe` (`--release`, recorded as such) runs natively on
 r1002 or v1001 with at least 30 cgroups and `tick_ms = 1000` for 60 s:
 
@@ -1438,6 +1456,12 @@ r1002 or v1001 with at least 30 cgroups and `tick_ms = 1000` for 60 s:
   well-fed sampler reports (the VM run's own `probe.ticks_skipped` row is the counter, not this);
 - a new cost section in `docs/PROBE-PROCESS.md` states the measured budget (µs of CPU per tick
   and per cgroup at `tick_ms = 1000`), so a later regression has a number to fail against.
+
+Status (2026-12-10): the native release run satisfies the recorded-delta, `scan_ms` and
+`ticks_skipped` bullets in a **single-entity** container cgroup (`docs/OBSERVED-OVERHEAD.md`);
+the "at least 30 cgroups" tree and the per-cgroup budget line need the probe-alone own-cgroup
+sub-item and remain open. `docs/PROBE-PROCESS.md` does not yet carry a cost section, because the
+per-cgroup figure it should state does not exist until that sub-item runs.
 
 Source: `reviews/p11b-final-opus.md` F1 and P1 (the probe's own cost, 27.3 CPU-s in 59 s, debug
 build under TCG); `evidence/p11b-vm-20261124/transcript.txt:240,6258`;
