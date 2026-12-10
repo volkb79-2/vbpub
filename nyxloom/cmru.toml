@@ -211,6 +211,7 @@ tag = "26.13.0-slim"
 [versions.targets."oci.mdt-base"]
 mode = "single"
 constraint = "*"
+age_window_days = 0
 
 [versions.targets."oci.mdt-base".oci]
 image = "ghcr.io/volkb79-2/mdt-cockpit-devcontainer"
