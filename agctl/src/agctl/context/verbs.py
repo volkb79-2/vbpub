@@ -160,7 +160,7 @@ def advise_view(
             input_path = args.pi_session
             if args.session is not None and args.session != session_id:
                 raise ValueError(
-                    f"{args.pi_session}: session id is {session_id!r}, not {args.session!r}"
+                    f"{input_path}: session id is {session_id!r}, not {args.session!r}"
                 )
         else:
             if args.role is not None:
