@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -4779,6 +4780,8 @@ def test_preview_reports_a_record_older_than_the_limit_as_stale_with_its_refresh
     expected_command = (
         f"cmru versions resolve --config {project_root / 'cmru.toml'} --target pypi.requests"
     )
+    # No shell metacharacters in this path, so shlex quoting leaves it bare; the
+    # quoting itself is asserted below with a path that does need it.
     assert expected_command in captured.out
     # Exit 4 is "refresh, nothing is invalid", not 2 ("the declaration is wrong").
     assert "must be refreshed" in captured.err
@@ -4848,6 +4851,52 @@ def test_record_age_verdict_ignores_a_target_window_of_zero():
     )
     assert row["age_window_days"] == 0 and row["stale_record"] is True
     assert versions._render_report([row]).count("STALE") == 1
+
+
+def test_the_refresh_command_survives_a_config_path_a_shell_would_split(tmp_path, monkeypatch, capsys):
+    """8.1.0 review finding: the command is meant to be PASTED, so it must be shell-quoted."""
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    spaced = tmp_path / "repo copy"
+    spaced.mkdir()
+    project_root = spaced / "demo"
+    project_root.mkdir()
+    (project_root / "cmru.toml").write_text(_project_config("demo", _versions_table(14)), encoding="utf-8")
+    stale = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    with (project_root / "cmru.toml").open("a", encoding="utf-8") as handle:
+        handle.write(f'''
+[versions.targets."pypi.requests".resolved]
+version = "2.32.0"
+resolved_at = "{versions._timestamp(stale)}"
+age_cutoff = "{versions._timestamp(stale - timedelta(days=14))}"
+
+[versions.targets."pypi.requests".resolved.sources.pypi]
+version = "2.32.0"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+''')
+    root_path = spaced / "cmru.orchestration.toml"
+    root_path.write_text(_root_config("demo", ""), encoding="utf-8")
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "candidates", lambda *_args: {
+        "2.32.0": _candidate("2.32.0", now - timedelta(days=200), "pypi-upload-time"),
+    })
+    monkeypatch.chdir(spaced)
+
+    assert versions.main(["preview", "all", "--config", str(root_path), "--json"]) == 4
+    report = json.loads(capsys.readouterr().out)
+    record = next(item for item in report["targets"] if item["target"] == "pypi.requests")
+    # `shlex.split` is the shell's own answer: if it yields exactly these five
+    # arguments, the pasted command reaches the same target the record is in.
+    assert shlex.split(record["refresh_record"]) == [
+        "cmru", "versions", "resolve",
+        "--config", str(project_root / "cmru.toml"), "--target", "pypi.requests",
+    ]
 
 
 def test_record_age_verdict_is_absent_without_a_record_and_never_crashes_on_a_bad_stamp():
