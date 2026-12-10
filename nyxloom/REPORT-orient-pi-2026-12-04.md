@@ -53,23 +53,31 @@ orientation cost is essentially bash):
 Per-file and per-tool token figures floor each character count divided by four
 separately, so their displayed sums can differ by one token from the run total.
 
-Captured stdout summary from the same three `orient-pi` invocations (the
+Captured stdout excerpts from the same three `orient-pi` invocations (the
 per-file detail is omitted here; the table above reports its count):
 
 ```text
 cmru-agewindow-20261204: orientation ends at call #60 (first edit/write -> /workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/version_registry.py); 60 tool calls before it, 23 distinct files/paths, ~60,110 tokens read (chars/4 estimate)
+  mutating bash: 6 calls (first at #64)
+  Bash boundary scan is heuristic; unrecognized commands may also write files
   Pi record measurement: complete (schema version 3)
-  Pi path classification: complete
+  Path report: 0 unclassified file path(s) reported
   tool split: bash 60 calls ~60,110 tok
 cmru-agewindow-20261204-y1: orientation ends at call #9 (first recognized Bash-mediated write -> tests/test_versions.py); 9 tool calls before it, 2 distinct files/paths, ~17,746 tokens read (chars/4 estimate)
+  mutating bash: 30 calls (first at #9)
+  Bash boundary scan is heuristic; unrecognized commands may also write files
   Pi record measurement: complete (schema version 3)
-  Pi path classification: incomplete
-  unclassified file paths: 1 across 1 calls (/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/cmru-agewindow-20261204.prime.md)
+  Path report: 1 unclassified file path(s) reported
+  unclassified file paths: 1 across 1 calls
+    /workspaces/vbpub/artifacts/release-program-20261027/codex/runs/cmru-agewindow-20261204.prime.md
   tool split: bash 9 calls ~17,746 tok
 cmru-agewindow-20261204-y2: orientation ends at call #32 (first edit/write -> /workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/versions.py); 32 tool calls before it, 12 distinct files/paths, ~39,012 tokens read (chars/4 estimate)
+  mutating bash: 20 calls (first at #43)
+  Bash boundary scan is heuristic; unrecognized commands may also write files
   Pi record measurement: complete (schema version 3)
-  Pi path classification: incomplete
-  unclassified file paths: 1 across 1 calls (/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/cmru-agewindow-20261204-y1.prime.md)
+  Path report: 1 unclassified file path(s) reported
+  unclassified file paths: 1 across 1 calls
+    /workspaces/vbpub/artifacts/release-program-20261027/codex/runs/cmru-agewindow-20261204-y1.prime.md
   tool split: bash 31 calls ~38,566 tok | read 1 calls ~445 tok
 ```
 
@@ -148,9 +156,9 @@ Read `git diff 248be3e13..HEAD` whole. What it turned up:
 3. **cwd-relative paths outside `REPO_TOP_DIRS` classified as nothing** — `cmru/`
    is not in that estate list, so run 1 and y1 originally read 0 files and all
    three reported ~0 distinct paths. The current Pi engine resolves these via
-   `_pi_bash_paths` against the stream's `session.cwd`. The optional
-   `accept_cwd_paths` argument on `extract_bash_paths` is a legacy helper path
-   exercised by its own fixture, not the production Pi resolver.
+   `_pi_bash_paths` against the stream's `session.cwd`. An earlier generic
+   `extract_bash_paths` cwd-acceptance helper was removed as unused; Pi path
+   handling stays in its dedicated resolver.
 4. **Wording/consistency nits.** `range`→`slice` vocabulary aligned to `orient`;
    `grep|find|ls` contribute cost and a tool-split row but no `per_file` entry,
    matching `compute_orientation`'s Grep/Glob rule; bash events carry
@@ -265,9 +273,14 @@ and `find -exec` commands. Redirect scanning also descends into their nested
 `-c` script text, including unspaced operators; witnesses cover nested shell
 redirects, quoted and malformed operators, looped `perl -i`, `sed` chains,
 wrapper commands, and gate detection. The remeasured y1 stream now stops at its
-first recognized write to `tests/test_versions.py` at call #9. These
-measurements also reduce duplicate punctuation-tainted path entries in all
-three runs.
+first recognized write to `tests/test_versions.py` at call #9. Unmatched shell
+punctuation is trimmed from parsed paths; this fixes the known false suffix
+without claiming the archived runs' distinct-path counts changed. Redirect
+targets and tokenized command segments are each computed once per mutation scan
+and reused by the ordinary write extractor. Keeping those two purpose-specific
+scans avoids coupling quote-aware redirect parsing to command semantics; a
+single recursive walker would reduce the number of scanners, but would combine
+two distinct parsing rules that currently have separate behavioral witnesses.
 
 Previous registered gate on code head `26aba68f671b1335a2401700fc6d73d0d91a5eea`
 (before the second Volker review) passed:
@@ -304,6 +317,18 @@ follows.
 This run resolved base `591d94871790196649da1a29bb8a28a947ded09a` and judged
 10 files, including the exact-file source root `tools/jsonl-metrics.py`. No
 lines or branches were missing, excluded, or unclassified.
+
+The nested-script depth cap and `find -exec` target rendering were added after
+that gate. The first gate after those changes exposed two uncovered branches;
+the test-only follow-up covered both, and the final run judged this exact head:
+
+| sha | run id | result | coverage |
+|---|---|---|---|
+| `80d4c04a49f98376f0d049cee3ea0568a156be1d` | `rgw-tester-unified-20261210T160537-v1001` | R0 PASS; R1 FAIL `UNCOVERED_LINES` | 3,366/3,368 lines; 979/982 branches |
+| `676a0875075e8d9903e8a1509676380f45d3db34` | `rgw-tester-unified-20261210T161014-v1001` | R0 PASS; R1 PASS | 3,368/3,368 lines; 982/982 branches |
+
+Both runs resolved merge base `591d94871790196649da1a29bb8a28a947ded09a`.
+The final verdict has no missing, excluded, or unclassified lines or branches.
 ## What only a real host / VM can prove
 
 - That the gate image's Python reads a 90k-line stream in acceptable time on a

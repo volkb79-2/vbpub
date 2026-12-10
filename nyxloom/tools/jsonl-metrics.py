@@ -617,11 +617,9 @@ GATE_ARTIFACT_RE = re.compile(
 )
 
 
-def _looks_like_repo_path(tok: str, extra_prefixes: tuple[str, ...] = ()) -> bool:
+def _looks_like_repo_path(tok: str) -> bool:
     if PI_PATH_GLOB_RE.search(tok):
         return False
-    if tok.startswith(extra_prefixes) and extra_prefixes:
-        return True
     if tok.startswith(REPO_ROOT_PREFIXES):
         return True
     if tok.startswith(REPO_TOP_DIRS):
@@ -629,28 +627,12 @@ def _looks_like_repo_path(tok: str, extra_prefixes: tuple[str, ...] = ()) -> boo
     return False
 
 
-def _looks_like_cwd_path(tok: str) -> bool:
-    """A path relative to the transcript's own cwd (`cmru/src/cmru/versions.py`).
-
-    `REPO_TOP_DIRS` is an ESTATE list of the projects that existed when it was
-    written, so a project outside it (`cmru/`, `witness/`, a new tool's dir) reads
-    as "no file at all" and its whole orientation cost silently becomes zero.
-    Only the stream that KNOWS its cwd (a pi run, whose `session` record carries
-    one and whose commands run in it) may accept these."""
-    if not tok or tok.startswith(("/", "-")) or PI_PATH_GLOB_RE.search(tok):
-        return False
-    if ">" in tok or "<" in tok or tok.startswith("/dev/"):
-        return False
-    return "/" in tok and "." in Path(tok).name
-
-
 def _normalize_path(tok: str, extra_prefixes: tuple[str, ...] = ()) -> str:
     """Strip a repo-root prefix so paths are comparable across checkouts.
 
-    `extra_prefixes` carries prefixes that belong to the stream being read, not
-    to the estate -- a pi run's own `cwd` from its `session` header, which is
-    often a worktree (`.worktrees/<branch>/`), so a path under it must become
-    relative to THAT checkout before it can mean anything."""
+    `extra_prefixes` carries the Pi stream's own checkout prefix from its
+    session header; the Claude-side reader uses only the estate roots.
+    """
     for prefix in extra_prefixes:
         if prefix and tok.startswith(prefix):
             return tok[len(prefix):]
@@ -660,15 +642,12 @@ def _normalize_path(tok: str, extra_prefixes: tuple[str, ...] = ()) -> str:
     return tok
 
 
-def extract_bash_paths(command: str,
-                       extra_prefixes: tuple[str, ...] = (),
-                       accept_cwd_paths: bool = False) -> list[tuple[str, str]]:
+def extract_bash_paths(command: str) -> list[tuple[str, str]]:
     """Return list of (path, subtool) tuples found in a Bash command string.
 
-    `extra_prefixes` are absolute prefixes belonging to the stream being read
-    (its own `cwd`, usually a worktree); `accept_cwd_paths` accepts a
-    cwd-RELATIVE `dir/file.ext` token as a path even when the directory is not in
-    the estate's `REPO_TOP_DIRS` list."""
+    This Claude-side reader uses the estate's declared repository roots. Pi
+    has a separate reader that can use the stream's recorded cwd.
+    """
     found = []
     for sub in SPLIT_RE.split(command):
         sub = sub.strip()
@@ -695,11 +674,8 @@ def extract_bash_paths(command: str,
         if prog in {"awk", "sed"} and non_flags:
             non_flags = non_flags[1:]  # drop the program or range expression
         for t in non_flags:
-            known = _looks_like_repo_path(t, extra_prefixes)
-            if not known and accept_cwd_paths:
-                known = _looks_like_cwd_path(t)
-            if known and "." in Path(t).name:
-                found.append((_normalize_path(t, extra_prefixes), prog))
+            if _looks_like_repo_path(t) and "." in Path(t).name:
+                found.append((_normalize_path(t), prog))
     return found
 
 
@@ -1294,9 +1270,10 @@ def _bash_mutation_targets(command: str) -> list[str]:
     """
     stripped = strip_heredoc_bodies(command)
     redirect_targets = _bash_redirect_targets(stripped)
-    targets = list(extract_bash_writes(command))
+    commands = _bash_commands(stripped)
+    targets = _extract_bash_writes(command, redirect_targets, commands)
     targets.extend(_normalize_path(target) for target in redirect_targets)
-    for tokens in _bash_commands(stripped):
+    for tokens in commands:
         prog = Path(tokens[0]).name
         rest = tokens[1:]
         non_flags = [
@@ -1337,9 +1314,9 @@ def _bash_redirect_targets(command: str) -> list[str]:
     ``>`` inside a quoted grep/awk pattern cannot become a write boundary.
     """
     stripped = strip_heredoc_bodies(command)
-    scripts = [stripped, *_bash_nested_scripts(stripped)]
+    scripts = [(stripped, False), *_bash_nested_script_targets(stripped)]
     targets: list[str] = []
-    for script in scripts:
+    for script, is_find_exec in scripts:
         try:
             shlex.split(script, comments=True, posix=True)
             lexer = shlex.shlex(script, posix=False, punctuation_chars="();<>|&")
@@ -1363,6 +1340,8 @@ def _bash_redirect_targets(command: str) -> list[str]:
             # A quoted empty word is valid syntax but is not a file target.
             target = next(iter(shlex.split(raw_target, posix=True)), "")
             target = _strip_shell_closing_punctuation(target)
+            if is_find_exec and target in {"{}", r"\{}"}:
+                target = "<find target>"
             if target and not target.startswith(("/dev/", "&")):
                 targets.append(target)
     return list(dict.fromkeys(targets))
@@ -1762,7 +1741,8 @@ def _print_orientation(name: str, d: dict, handoff_scope: set[str] | None,
         paths_complete = d.get("paths_complete", not d.get("unclassified_paths"))
         print(f"  Pi record measurement: {'complete' if records_complete else 'incomplete'} "
               f"(schema version {d.get('schema_version')!r})")
-        print(f"  Pi path classification: {'complete' if paths_complete else 'incomplete'}")
+        unclassified = len(d.get("unclassified_paths") or [])
+        print(f"  Path report: {unclassified} unclassified file path(s) reported")
         unknown = d.get("unknown_record_types") or {}
         if unknown:
             print("  unrecognized pi record types: " + ", ".join(
@@ -1779,8 +1759,8 @@ def _print_orientation(name: str, d: dict, handoff_scope: set[str] | None,
         if d.get("unmeasured_results"):
             print(f"  tool results with unrecognized shape: {d['unmeasured_results']}")
     elif "unclassified_paths" in d:
-        paths_complete = not d.get("unclassified_paths")
-        print(f"  Path classification: {'complete' if paths_complete else 'incomplete'}")
+        unclassified = len(d.get("unclassified_paths") or [])
+        print(f"  Path report: {unclassified} unclassified file path(s) reported")
     if d.get("unclassified_paths"):
         print(f"  unclassified file paths: {len(d['unclassified_paths'])} "
               f"across {d.get('unclassified_calls', len(d['unclassified_paths']))} calls")
@@ -1928,16 +1908,14 @@ def _is_write_path(tok: str) -> bool:
     return "/" in tok and "." in Path(tok).name
 
 
-def extract_bash_writes(command: str) -> list[str]:
-    """Normalized paths this Bash command WRITES (heredoc/redirect, `sed -i`,
-    `tee`, `cp`/`mv` destination, or a python heredoc calling write_text/open-w).
-    Read-only commands return []."""
+def _extract_bash_writes(command: str, redirect_targets: list[str],
+                         commands: list[list[str]]) -> list[str]:
+    """Filter known redirect and writer-command scans to ordinary file paths."""
     targets: list[str] = []
-    stripped = strip_heredoc_bodies(command)
-    for tok in _bash_redirect_targets(stripped):
+    for tok in redirect_targets:
         if _is_write_path(tok):
             targets.append(_normalize_path(tok))
-    for tokens in _bash_commands(stripped):
+    for tokens in commands:
         prog = Path(tokens[0]).name
         rest = tokens[1:]
         non_flags = [t for t in rest if not t.startswith("-")]
@@ -1966,8 +1944,19 @@ def extract_bash_writes(command: str) -> list[str]:
     return uniq
 
 
+def extract_bash_writes(command: str) -> list[str]:
+    """Normalized paths this Bash command WRITES (heredoc/redirect, `sed -i`,
+    `tee`, `cp`/`mv` destination, or a python heredoc calling write_text/open-w).
+    Read-only commands return []."""
+    stripped = strip_heredoc_bodies(command)
+    redirect_targets = _bash_redirect_targets(stripped)
+    commands = _bash_commands(stripped)
+    return _extract_bash_writes(command, redirect_targets, commands)
+
+
 BASH_OPERATORS = {"&&", "||", ";", "|", "&"}
 BASH_OPERATOR_CHARS = frozenset(";&|")
+MAX_SHELL_NESTING = 32
 SHELL_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 WRAPPER_OPTIONS_WITH_VALUE = {
     "sudo": {"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
@@ -2105,32 +2094,57 @@ def _strip_shell_closing_punctuation(token: str) -> str:
     return token
 
 
-def _nested_shell_scripts_from_tokens(tokens: list[str]) -> list[str]:
+def _nested_shell_script_targets_from_tokens(
+    tokens: list[str], *, depth: int, find_exec: bool = False,
+) -> list[tuple[str, bool]]:
+    if depth > MAX_SHELL_NESTING:
+        return []
     command = _unwrap_shell_prefix(tokens)
     if not command:
         return []
     script = _shell_c_script(command)
     if script is not None:
-        return [script, *_bash_nested_scripts(script)]
+        return [
+            (script, find_exec),
+            *_bash_nested_script_targets(script, depth=depth, find_exec=find_exec),
+        ]
     if Path(command[0]).name == "find":
         return [
-            script_text
+            script_target
             for nested in _find_exec_commands(command)
-            for script_text in _nested_shell_scripts_from_tokens(nested)
+            for script_target in _nested_shell_script_targets_from_tokens(
+                nested, depth=depth + 1, find_exec=True,
+            )
         ]
     return []
 
 
-def _bash_nested_scripts(command: str) -> list[str]:
-    """Return nested ``-c`` script text, including scripts under ``find -exec``."""
-    scripts: list[str] = []
-    seen: set[str] = set()
+def _bash_nested_script_targets(
+    command: str, *, depth: int = 0, find_exec: bool = False,
+) -> list[tuple[str, bool]]:
+    """Return nested scripts and whether ``{}`` names a find target.
+
+    Nesting stops at ``MAX_SHELL_NESTING``. The Bash boundary remains a
+    heuristic, and this explicit ceiling prevents command text from exhausting
+    the Python call stack.
+    """
+    if depth >= MAX_SHELL_NESTING:
+        return []
+    scripts: list[tuple[str, bool]] = []
+    seen: set[tuple[str, bool]] = set()
     for segment in _bash_segments(command):
-        for script in _nested_shell_scripts_from_tokens(segment):
+        for script in _nested_shell_script_targets_from_tokens(
+            segment, depth=depth + 1, find_exec=find_exec,
+        ):
             if script not in seen:
                 seen.add(script)
                 scripts.append(script)
     return scripts
+
+
+def _bash_nested_scripts(command: str) -> list[str]:
+    """Return unique nested ``-c`` script text, including ``find -exec``."""
+    return list(dict.fromkeys(script for script, _ in _bash_nested_script_targets(command)))
 
 
 def is_gate_command(command: str) -> bool:
