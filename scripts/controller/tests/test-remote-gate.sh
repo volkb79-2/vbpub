@@ -217,6 +217,7 @@ assert all(re.match(r"^rgw-20261127T021124-p[0-9]+-", name) for name in names), 
 # are given is the one this wrapper published, so their own validator must accept it.
 spec = importlib.util.spec_from_file_location("rgw_reader", sys.argv[2])
 reader = importlib.util.module_from_spec(spec)
+sys.modules["rgw_reader"] = reader  # a dataclass in the module needs its own sys.modules entry
 spec.loader.exec_module(reader)
 assert all(reader.NAME_RE.match(name) for name in names), names
 PY
