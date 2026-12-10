@@ -81,6 +81,9 @@ vline = os.environ.get("FAKE_VERDICT_LINE", f"run-gate: lane '{lane}' verdict PA
 open(os.path.join(d, "lane.log"), "w").write(os.environ.get("FAKE_LANE_LOG", "lane ok\n") + vline + "\n")
 open(os.path.join(d, "meta.json"), "w").write("{}\n")
 open(os.path.join(d, "artifacts", "verdict-a.json"), "w").write("{}")
+# Observed WHILE the run is live: the wrapper removes its staging directory on exit,
+# so a later filesystem look cannot prove the runner ever had a private one.
+print(f"the runner worked in a private staging directory {out} (exists={os.path.isdir(out)})")
 print(f"lane {lane} verdict collected")
 sys.exit(int(os.environ.get("FAKE_RG_RC", "0")))
 PY
@@ -136,12 +139,13 @@ contains "$ROOT/ok.err" "slots [1] of 4 (weight 500 MiB, unit 1024), commit $SHA
 [[ $(git -C "$ROOT/repo" worktree list | wc -l) == 1 ]] || fail 'throwaway worktree was not removed'
 [[ ! -s $RG_LOG.leak ]] || fail 'the runner inherited a slot lock descriptor'
 contains "$RG_LOG" '"--hosts-file", "'"$ROOT"'/controller/hosts.local.json"' 'the host table is passed to remote-gate.py'
-python3 - "$RG_LOG" "$ROOT/controller/remote-gates" <<'PY' || fail 'the runner did not receive a private output staging directory'
+STAGE_DIR_FILE=$ROOT/stage.path python3 - "$RG_LOG" "$ROOT/controller/remote-gates" <<'PY' || fail 'the runner did not receive a private output staging directory'
 import json, os, sys
 args = json.loads(open(sys.argv[1], encoding="utf-8").readline())
 out = args[args.index("--out-dir") + 1]
 assert out != sys.argv[2] and os.path.dirname(out) == sys.argv[2], out
-assert os.path.basename(out).startswith(".rgw-") and os.path.isdir(out), out
+assert os.path.basename(out).startswith(".rgw-"), out
+open(os.environ["STAGE_DIR_FILE"], "w").write(out)
 PY
 contains "$RG_LOG" '"--project-dir", "proj"' 'project dir is forwarded'
 contains "$RG_LOG" '"--wait-psi", "120"' 'default PSI wait is forwarded'
@@ -150,6 +154,8 @@ not_contains "$ROOT/ok.err" 'WARNING' 'a clean environment prints no migration w
 not_contains "$RG_LOG" '"--base"' 'no base unless requested'
 final=$(sed -n 's/^log: *//p' "$ROOT/ok.out")
 [[ -f $final && $final == "$ROOT/controller/logs/"* ]] || fail 'final log must be written under CONTROLLER_LOGS_DIR'
+contains "$final" "the runner worked in a private staging directory $(cat "$ROOT/stage.path") (exists=True)" \
+  'the runner ran inside its own private staging directory'
 contains "$final" "run-gate.commit=$SHA" 'binding line names the full commit'
 contains "$ROOT/ok.out" "verdict:  run-gate: lane 'small' verdict PASS" 'verdict line is printed'
 contains "$ROOT/ok.out" 'verdicts: 1 JSON file(s)' 'verdict JSON files are counted'
