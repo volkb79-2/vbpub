@@ -2702,13 +2702,16 @@ def _iter_jsonl_index_records(
                     source_path = Path(path_text)
                     source_session = path_sessions[0]
                     subagent_id = None
+                    parent_session_id = source_session.parent_id
                     if client == "claude" and source_path.parent.name == "subagents":
                         subagent_id = source_path.stem.removeprefix("agent-")
+                        if not parent_session_id:
+                            parent_session_id = source_path.parent.parent.name
                     for projected in adapter.project_record(
                         record,
                         source_path=source_path,
                         session_id=session_id,
-                        parent_session_id=source_session.parent_id,
+                        parent_session_id=parent_session_id,
                         subagent_id=source_session.subagent_id or subagent_id,
                         cwd=source_session.cwd,
                     ):
@@ -2747,7 +2750,7 @@ def _iter_jsonl_index_records(
                             "title": title,
                             "title_priority": title_priority if title else 0,
                             "cwd": fields.get("cwd"),
-                            "parent_id": fields.get("parent_session_id") or source_session.parent_id,
+                            "parent_id": fields.get("parent_session_id") or parent_session_id,
                             "projection_kind": projection_kind,
                             "record_type": projected.record_type,
                             "source_kind": projected.source_kind,
