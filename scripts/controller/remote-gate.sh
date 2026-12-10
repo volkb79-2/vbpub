@@ -116,10 +116,21 @@ if [[ -n $base ]]; then
 fi
 
 api_check() {
+  # Provider control-panel identity check. THIS IS A PROVIDER-AVAILABILITY DEPENDENCY, not a
+  # transport one: when a provider's API is down (measured 2026-12-10: netcup answered HTTP 503 for
+  # every server-details call) this refused every remote gate although SSH, DNS and the hosts were
+  # fine. Operator decision 2026-12-10: normal operation does not call the provider. Identity is
+  # established (a) by DNS/address resolution of the alias and (b) by the on-host `guard`, which
+  # reads the provider-assigned /etc/vbpub/server-id and is repeated on EVERY remote command.
+  # CONTROLLER_REMOTE_API_CHECK, when set, still runs an explicit check (an operator's choice).
   local -a command=()
-  if [[ -n ${CONTROLLER_REMOTE_API_CHECK:-} ]]; then "$CONTROLLER_REMOTE_API_CHECK" "$host"; return $?; fi
-  controller_host_argv command "$host" api_check "$hosts_file" || return 2
-  (cd -- "$CONTROLLER_HOME" && "${command[@]}")
+  if [[ -n ${CONTROLLER_HOST_API_CHECK_REQUIRED:-} ]]; then
+    if [[ -n ${CONTROLLER_REMOTE_API_CHECK:-} ]]; then "$CONTROLLER_REMOTE_API_CHECK" "$host"; return $?; fi
+    controller_host_argv command "$host" api_check "$hosts_file" || return 2
+    (cd -- "$CONTROLLER_HOME" && "${command[@]}")
+    return $?
+  fi
+  return 0
 }
 remote_probe() {
   # One identity-guarded read-only command on the host: the same wrapping hx.sh uses, but against this script's host table.
