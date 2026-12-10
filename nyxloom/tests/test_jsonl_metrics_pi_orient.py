@@ -571,6 +571,149 @@ def test_claude_boundary_labels_its_assistant_message_index(metrics, monkeypatch
     assert "2 read-tool calls before it" in out
 
 
+def test_path_helpers_cover_repo_cwd_and_external_boundaries(metrics):
+    assert metrics._looks_like_repo_path("custom/a.py", ("custom/",))
+    assert metrics._looks_like_repo_path("nyxloom/src/a.py")
+    assert not metrics._looks_like_repo_path("custom/*.py", ("custom/",))
+    assert metrics._looks_like_cwd_path("new-project/src/a.py")
+    for candidate in ("", "/tmp/a.py", "-x/y.py", "src/*.py", "src/a>out.py",
+                      "src/a<in.py", "/dev/null"):
+        assert not metrics._looks_like_cwd_path(candidate)
+
+    assert metrics._normalize_path("/workspaces/dstdns/libs/a.py") == "libs/a.py"
+    assert metrics._normalize_path("/checkout/nyxloom/a.py", ("/checkout/",)) == "nyxloom/a.py"
+    found = metrics.extract_bash_paths(
+        "sed -n '1,5p' libs/a.py && awk 'NR < 4' applications/b.py && cat new-project/src/c.py",
+        extra_prefixes=("/checkout/",), accept_cwd_paths=True,
+    )
+    assert found == [("libs/a.py", "sed"), ("applications/b.py", "awk"),
+                     ("new-project/src/c.py", "cat")]
+    assert metrics._unclassified_absolute_paths(
+        "cat /tmp/external/src/a.py /workspaces/dstdns/libs/a.py /checkout/nyxloom/a.py "
+        "/dev/null /tmp/glob/*.py", ("/checkout/",)
+    ) == ["/tmp/external/src/a.py"]
+    assert metrics._unclassified_python_paths(
+        "python -c \"Path('/tmp/external/src/a.py').read_text()\""
+    ) == ["/tmp/external/src/a.py"]
+
+
+def test_bash_mutation_heuristic_covers_common_writers_and_filters(metrics):
+    command = (
+        "printf x > report.txt && "
+        "perl -i -pe 's/a/b/' src/a.py && sed -i 's/a/b/' src/b.py && "
+        "tee src/c.py && cp src/a.py src/d.py && mv src/a.py src/e.py && "
+        "install src/a.py src/f.py && git commit -m saved && "
+        "rm src/g.py && touch src/h.py && truncate -s 0 src/i.py && "
+        "mkdir build && rmdir old-build && chmod +x src/j.py && "
+        "echo ignored > /dev/null && tee /dev/null && "
+        "perl -i -pe 's/a/b/' src/*.py && cp src/a.py src/*.py"
+    )
+    targets = set(metrics._bash_mutation_targets(command))
+    assert {"report.txt", "src/a.py", "src/b.py", "src/c.py", "src/d.py",
+            "src/e.py", "src/f.py", "<git worktree>", "src/g.py", "src/h.py",
+            "src/i.py", "build", "old-build", "src/j.py"} <= targets
+    assert "/dev/null" not in targets
+    # A wildcard write target is kept conservatively as a possible mutation.
+    assert "src/*.py" in targets
+
+
+def test_pi_reader_helpers_reject_bad_shapes_without_losing_valid_records(metrics, tmp_path):
+    missing = tmp_path / "missing.jsonl"
+    assert metrics._pi_stream_header(missing) == {
+        "shape": "unreadable", "version": None, "cwd": ""}
+    assert metrics._pi_stream_prefixes(missing) == ()
+    assert metrics._pi_stream_header(_write(tmp_path, "empty.jsonl", []))["shape"] == "other"
+
+    header = tmp_path / "header.jsonl"
+    header.write_text("\nnot-json\n[]\n{\"type\": 7}\n"
+                      + json.dumps(_session()) + "\n"
+                      + json.dumps({"type": "turn_start"}) + "\n")
+    info = metrics._pi_stream_header(header)
+    assert info == {"shape": "run", "version": 3, "cwd": "/workspaces/vbpub"}
+    assert metrics._pi_stream_prefixes(header) == ("/workspaces/vbpub/",)
+
+    stored = _write(tmp_path, "stored-header.jsonl", [_session()])
+    assert metrics._pi_stream_header(stored)["shape"] == "stored"
+    no_cwd = _write(tmp_path, "no-cwd.jsonl", [
+        {"type": "session", "version": 3, "id": "x"}, {"type": "turn_start"},
+    ])
+    assert metrics._pi_stream_prefixes(no_cwd) == ()
+
+    assert metrics._pi_result_chars({}) == 0
+    assert metrics._pi_result_chars({"result": []}) == 0
+    assert metrics._pi_result_chars({"result": {"content": "plain"}}) == 5
+    assert metrics._pi_result_chars({"result": {"content": 7}}) == 0
+    assert metrics._pi_result_chars({"result": {"content": [
+        {"type": "text", "text": "abc"}, {"type": "image", "text": "ignored"},
+        {"type": "text", "text": 9}, "bad",
+    ]}}) == 3
+
+    import io
+    records = io.StringIO("not-json\n" + json.dumps({"type": "tool_execution_start"}) + "\n"
+                         + json.dumps({"type": "tool_execution_end"}) + "\n"
+                         + json.dumps({"quoted": "tool_execution_start"}) + "\n")
+    assert list(metrics._pi_relevant_lines(records, "tool_execution_start")) == [
+        {"type": "tool_execution_start"}]
+    assert metrics._pi_args_repr({"z": "last", "a": "x" * 45}) == (
+        "a=" + "x" * 40 + ", z=last")
+
+
+def test_pi_cli_reports_malformed_records_and_refuses_unsupported_shapes(
+        metrics, monkeypatch, capsys, tmp_path):
+    path = tmp_path / "malformed.jsonl"
+    path.write_text("\n".join([
+        json.dumps(_session()),
+        "not-json",
+        json.dumps("not-an-object"),
+        json.dumps({"type": 7}),
+        json.dumps({"type": "tool_execution_end", "result": {}}),
+        json.dumps({"type": "tool_execution_start", "toolName": "read",
+                    "args": {"path": "nyxloom/docs/no-id.py"}}),
+        json.dumps({"type": "tool_execution_start", "toolCallId": 7,
+                    "toolName": 9, "args": []}),
+        json.dumps({"type": "tool_execution_start", "toolCallId": "bad-bash",
+                    "toolName": "bash", "args": {"command": 3}}),
+        json.dumps({"type": "tool_execution_start", "toolCallId": "g1",
+                    "toolName": "grep", "args": {}}),
+        json.dumps({"type": "tool_execution_end", "toolCallId": "g1",
+                    "result": {"content": "grep result"}}),
+        json.dumps({"type": "tool_execution_start", "toolCallId": "f1",
+                    "toolName": "find", "args": {"path": "nyxloom/docs"}}),
+        json.dumps({"type": "tool_execution_end", "toolCallId": "f1",
+                    "result": {"content": [{"type": "text", "text": "find result"}]}}),
+        json.dumps({"type": "tool_execution_start", "toolCallId": "x1",
+                    "toolName": "custom", "args": {"foo": "bar"}}),
+        json.dumps({"type": "tool_execution_end", "toolCallId": "orphan",
+                    "result": {"content": "orphan"}}),
+        json.dumps({"type": "edit", "toolCallId": "edit", "toolName": "edit",
+                    "args": {"path": "nyxloom/docs/a.py"}}),
+        json.dumps({"type": "tool_execution_start", "toolCallId": "later",
+                    "toolName": "write", "args": {"path": "nyxloom/docs/a.py"}}),
+    ]) + "\n")
+
+    d = metrics.compute_orientation_pi(path)
+    assert d["measurement_complete"] is False
+    assert d["malformed_records"] > 0
+    assert d["orphan_ends"] == ["orphan"]
+    assert {"grep", "find", "custom"} <= set(d["tool_split"])
+    assert any(event["path"].startswith("foo=") for event in d["events"])
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(path))
+    assert "malformed pi records" in out
+    assert "results without tool calls: 1" in out
+
+    bad_version = _write(tmp_path, "version-2.jsonl", [
+        {"type": "session", "version": 2, "id": "x", "cwd": "/workspaces/vbpub"},
+        {"type": "turn_start"},
+    ])
+    with pytest.raises(SystemExit, match="unsupported pi run-stream schema version"):
+        _run_cli(metrics, monkeypatch, capsys, "orient", str(bad_version))
+    claude = _write(tmp_path, "not-pi.jsonl", [
+        {"type": "assistant", "message": {"usage": {}, "content": []}},
+    ])
+    with pytest.raises(SystemExit, match="orient-pi requires a recognized"):
+        _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(claude))
+
+
 # ---------------------------------------------------------------------------
 # 9. the --help text says what the code does, and is reachable as `--help`
 # ---------------------------------------------------------------------------
