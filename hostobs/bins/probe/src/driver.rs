@@ -1462,7 +1462,11 @@ mod tests {
             .join()
             .expect("driver thread does not panic")
             .expect("signal shutdown succeeds");
-        assert_eq!(cause, StopCause::Signal, "signal descriptor caused the stop");
+        assert_eq!(
+            cause,
+            StopCause::Signal,
+            "signal descriptor caused the stop"
+        );
         // The internal path closes every connection with the `closing` EVT (`shutting-down`), the
         // same shape `stop_closes_every_client_with_shutting_down_then_returns` asserts. An END
         // would be a different wire event and would claim the stream completed.
