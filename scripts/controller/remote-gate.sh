@@ -260,7 +260,7 @@ recover_staged_record
 if (( recovered_record )); then
   echo "remote-gate.sh: recovered an interrupted run's record into $run_dir; no verdict or artifact from it is reported here" >&2
 fi
-has_run_records && die "run name '$name' already has records; run record: NOT CREATED" 2
+has_run_records && die "run name '$name' already has records; run record: NOT CREATED"
 # The scratch worktree is created and removed per run. Keep it OUTSIDE every editor workspace folder (the default sits under
 # $CONTROLLER_HOME, which an IDE may have open): extensions that scan folders adopt it as a repository or index it.
 workroot=${CONTROLLER_REMOTE_GATE_WORKROOT:-$CONTROLLER_HOME/remote-gate-work}
