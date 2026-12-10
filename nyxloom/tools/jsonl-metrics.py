@@ -17,7 +17,7 @@ Transcript line schema (Claude Code subagent/session JSONL):
 
 pi run-stream line schema (`pi --mode json`, the shape the controller keeps
 under `artifacts/*/codex/runs/*.jsonl`):
-  - `session` header record, then `turn_start`/`message_*`/`tool_execution_*`
+  - version-3 `session` header record, then `turn_start`/`message_*`/`tool_execution_*`
     records; a tool CALL is `tool_execution_start` {toolCallId, toolName,
     args} (toolName is lowercase: bash|read|edit|write|grep|find|ls) and its
     OUTCOME is `tool_execution_end` {toolCallId, result.content[].text}
@@ -32,10 +32,9 @@ Subcommands:
             + optimal schedule via dynamic programming over placements
   readset   extract the deduplicated file read-set from Read/Bash tool calls
   orient    the self-directed orientation phase before the first file mutation
-            (auto-detects a Claude Code transcript vs a `pi --mode json` run
-            stream; `orient-pi` forces the pi engine). For pi it also prints the
-            per-tool split, because a pi implementer's orientation cost is almost
-            all bash
+            (auto-detects Claude vs supported pi run streams; stored pi sessions
+            and unknown record types are surfaced). It reports common Bash writes
+            as boundaries, with the shell scan's heuristic limits made explicit.
   overlap   compare a transcript's read-set against an orientation pack
             (read-list.txt + slice headers parsed from pack.md)
   boundaries        (E-008) detect COHERENT checkpoint boundaries from
@@ -606,8 +605,9 @@ REPO_TOP_DIRS = (
     "nyxloom-trove/", "scripts/", "common/", "ciu.", "assay.toml",
 )
 
-BASH_FILE_TOOLS = {"cat", "head", "tail", "sed", "grep"}
+BASH_FILE_TOOLS = {"cat", "head", "tail", "sed", "grep", "awk", "wc"}
 SPLIT_RE = re.compile(r"&&|\|\||;|\|(?!\|)")
+PI_PATH_GLOB_RE = re.compile(r"[*?\[\]{}]")
 
 GATE_ARTIFACT_RE = re.compile(
     r"(LOG\.md$|REPORT\.md$|\.log$|test-runner|pytest|/archive/handoff/|"
@@ -617,6 +617,8 @@ GATE_ARTIFACT_RE = re.compile(
 
 
 def _looks_like_repo_path(tok: str, extra_prefixes: tuple[str, ...] = ()) -> bool:
+    if PI_PATH_GLOB_RE.search(tok):
+        return False
     if tok.startswith(extra_prefixes) and extra_prefixes:
         return True
     if tok.startswith(REPO_ROOT_PREFIXES):
@@ -634,7 +636,7 @@ def _looks_like_cwd_path(tok: str) -> bool:
     as "no file at all" and its whole orientation cost silently becomes zero.
     Only the stream that KNOWS its cwd (a pi run, whose `session` record carries
     one and whose commands run in it) may accept these."""
-    if not tok or tok.startswith(("/", "-")):
+    if not tok or tok.startswith(("/", "-")) or PI_PATH_GLOB_RE.search(tok):
         return False
     if ">" in tok or "<" in tok or tok.startswith("/dev/"):
         return False
@@ -689,6 +691,8 @@ def extract_bash_paths(command: str,
         non_flags = [t for t in rest if not t.startswith("-")]
         if prog == "grep" and non_flags:
             non_flags = non_flags[1:]  # drop the search pattern
+        if prog in {"awk", "sed"} and non_flags:
+            non_flags = non_flags[1:]  # drop the program or range expression
         for t in non_flags:
             known = _looks_like_repo_path(t, extra_prefixes)
             if not known and accept_cwd_paths:
@@ -696,6 +700,36 @@ def extract_bash_paths(command: str,
             if known and "." in Path(t).name:
                 found.append((_normalize_path(t, extra_prefixes), prog))
     return found
+
+
+def _unclassified_absolute_paths(command: str,
+                                 extra_prefixes: tuple[str, ...] = ()) -> list[str]:
+    """Absolute file-looking Bash arguments outside every known repo prefix."""
+    found: list[str] = []
+    for tokens in _bash_segments(command):
+        for raw in tokens[1:]:
+            token = raw.rstrip(",;)")
+            if (not token.startswith("/") or token.startswith("/dev/")
+                    or PI_PATH_GLOB_RE.search(token)
+                    or "/" not in token or "." not in Path(token).name):
+                continue
+            if token.startswith(extra_prefixes) and extra_prefixes:
+                continue
+            if token.startswith(REPO_ROOT_PREFIXES):
+                continue
+            found.append(os.path.normpath(token))
+    return list(dict.fromkeys(found))
+
+
+def _unclassified_python_paths(command: str) -> list[str]:
+    """File-looking literals in Python snippets are visible, not guessed reads."""
+    found = []
+    for raw in re.findall(r"(?:Path|open)\s*\(\s*['\"]([^'\"]+)['\"]", command):
+        token = raw.strip()
+        if ("/" in token and "." in Path(token).name
+                and not PI_PATH_GLOB_RE.search(token)):
+            found.append(token)
+    return list(dict.fromkeys(found))
 
 
 def compute_readset(path: Path) -> tuple[Counter, dict]:
@@ -979,29 +1013,47 @@ _ORIENT_TOOLS = {"Read", "Grep", "Glob", "Bash"}
 
 
 def compute_orientation(path: Path) -> dict:
-    """Everything a session did BEFORE its first file mutation (Edit/Write/
-    NotebookEdit) — the self-directed orientation phase pack.py's derivation
-    rules exist to replace. Returns a dict ready for the CLI or for feeding
-    back into pack curation review; never retains file content, only sizes.
+    """Measure tool-result text before the first recognized file mutation.
 
-    Boundary choice: the first mutating call is unambiguous and mechanically
-    detectable, unlike trying to classify which Bash calls are read-only —
-    that heuristic is fragile enough to not be worth it for a calibration
-    tool. Everything (including Bash) before that first mutation counts as
-    orientation; nothing after it does, even a later exploratory Read."""
+    Native writes and recognized Bash-mediated writes end the measured
+    interval. Bash detection is heuristic; the returned metadata lets the
+    printer state that limitation instead of claiming an unbounded stream was
+    all orientation. Result bodies are measured and discarded."""
     lengths = _tool_result_lengths(path)
     reads: list[dict] = []      # ordered per-call orientation events
     per_file: dict[str, dict] = {}
     boundary_idx = None
     total_before_boundary = 0
+    total_chars = 0
+    boundary_kind = None
+    boundary_target = None
+    mutating_bash_indices: list[int] = []
+    bash_calls_before_boundary = 0
+    unclassified_paths: list[str] = []
+    unclassified_calls: set[int] = set()
     for idx, tid, name, tin in iter_tool_uses_full(path):
-        if name in _MUTATING_TOOLS:
-            boundary_idx = idx
-            break
         if name not in _ORIENT_TOOLS:
+            continue
+        if name == "Bash":
+            cmd = tin.get("command") or ""
+            targets = _bash_mutation_targets(cmd)
+            if targets:
+                mutating_bash_indices.append(idx)
+                if boundary_idx is None:
+                    boundary_idx = idx
+                    boundary_kind = "bash_write"
+                    boundary_target = targets[0]
+            elif boundary_idx is None:
+                bash_calls_before_boundary += 1
+        elif name in _MUTATING_TOOLS and boundary_idx is None:
+            boundary_idx = idx
+            boundary_kind = "native_write"
+            boundary_target = tin.get("file_path") or tin.get("notebook_path") or ""
+        if boundary_idx is not None and idx >= boundary_idx:
             continue
         total_before_boundary += 1
         chars = lengths.get(tid, 0)
+        total_chars += chars
         if name == "Read":
             fp = _normalize_path(tin.get("file_path") or "?")
             sliced = ("offset" in tin) or ("limit" in tin)
@@ -1025,22 +1077,37 @@ def compute_orientation(path: Path) -> dict:
         elif name == "Bash":
             cmd = tin.get("command") or ""
             bpaths = extract_bash_paths(cmd)
+            absolute_unknown = _unclassified_absolute_paths(cmd)
+            python_unknown = _unclassified_python_paths(cmd)
+            if absolute_unknown or python_unknown:
+                unclassified_paths.extend(absolute_unknown + python_unknown)
+                unclassified_calls.add(idx)
             if bpaths:
-                for p, subtool in bpaths:
+                for pos, (p, subtool) in enumerate(bpaths):
                     fp = _normalize_path(p)
                     reads.append(dict(idx=idx, tool=f"Bash:{subtool}", path=fp,
-                                       kind=None, chars=chars))
+                                       kind=None, chars=chars if pos == 0 else 0))
                     d = per_file.setdefault(fp, dict(count=0, chars=0, kind="cmd", first_idx=idx))
                     d["count"] += 1
-                    d["chars"] += chars
+                    d["chars"] += chars if pos == 0 else 0
             else:
                 reads.append(dict(idx=idx, tool="Bash", path=cmd[:80],
                                    kind=None, chars=chars))
     return dict(
         boundary_idx=boundary_idx,
+        boundary_kind=boundary_kind,
+        boundary_target=boundary_target,
         orientation_calls=total_before_boundary,
+        total_chars=total_chars,
+        total_tokens=total_chars // 4,
         events=reads,
         per_file=per_file,
+        mutating_bash_calls=len(mutating_bash_indices),
+        first_mutating_bash_call=(mutating_bash_indices[0]
+                                  if mutating_bash_indices else None),
+        bash_calls_before_boundary=bash_calls_before_boundary,
+        unclassified_paths=list(dict.fromkeys(unclassified_paths)),
+        unclassified_calls=len(unclassified_calls),
     )
 
 
@@ -1051,18 +1118,33 @@ def compute_orientation(path: Path) -> dict:
 PI_MUTATING_TOOLS = {"edit", "write"}
 PI_RESULT_TOOLS = {"read", "grep", "find", "ls"}
 PI_LINE_PEEK = 16
+PI_RUN_STREAM_VERSION = 3
+PI_RUN_ONLY_TYPES = frozenset({
+    "agent_start", "turn_start", "message_start", "message_update", "message_end",
+    "tool_execution_start", "tool_execution_update", "tool_execution_end",
+    "turn_end", "compaction_start", "compaction_end", "agent_end", "agent_settled",
+})
+# Keep this inventory in step with session_extract/adapters/pi.py. The metric
+# only needs the record type vocabulary, not that adapter's rendered events.
+PI_KNOWN_RECORD_TYPES = frozenset({
+    "session", "agent_start", "agent_before_settle", "agent_end", "agent_settled",
+    "auto_retry_end", "auto_retry_start", "branch_summary", "bash_execution_update",
+    "compaction", "compaction_end", "compaction_start", "context_edit", "custom",
+    "custom_message", "entry_appended", "label", "message", "message_end",
+    "message_start", "message_update", "model_change", "model_select",
+    "queue_update", "session_before_compact", "session_before_tree", "session_compact",
+    "session_compact_failed", "session_info", "session_info_changed", "session_shutdown",
+    "session_start", "session_tree", "summarization_retry_attempt_start",
+    "summarization_retry_finished", "summarization_retry_scheduled", "thinking_level_change",
+    "thinking_level_changed", "thinking_level_select", "tool_execution_end",
+    "tool_execution_start", "tool_execution_update", "turn_end", "turn_start", "usage",
+})
 
 
-def is_pi_stream(path: Path) -> bool:
-    """Does this file hold a `pi --mode json` RUN STREAM rather than a Claude
-    Code transcript? Decided from the head of the file only, so a 90k-line run
-    stream costs a handful of parsed lines, and decided from the TYPE of a parsed
-    record -- a `session` header or a `tool_execution_start` -- never from its
-    words: a Claude transcript that merely QUOTES `tool_execution_start` (a
-    controller session discussing this very tool) would be misrouted to the pi
-    engine, which finds no `tool_use` block there and would report 0 calls / 0
-    tokens -- a false zero rather than a refusal."""
-    pi_head_types = ("session", "tool_execution_start")
+def _pi_stream_header(path: Path) -> dict:
+    """Inspect only the head needed to distinguish a pi run from stored data."""
+    session = None
+    run_marker = False
     try:
         with open(path, "r", errors="replace") as f:
             for _ in range(PI_LINE_PEEK):
@@ -1076,58 +1158,167 @@ def is_pi_stream(path: Path) -> bool:
                     obj = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if isinstance(obj, dict) and obj.get("type") in pi_head_types:
-                    return True
+                if not isinstance(obj, dict):
+                    continue
+                typ = obj.get("type")
+                if not isinstance(typ, str):
+                    continue
+                if typ == "session" and session is None:
+                    session = obj
+                if typ in PI_RUN_ONLY_TYPES:
+                    run_marker = True
     except OSError:
-        return False
-    return False
+        return {"shape": "unreadable", "version": None, "cwd": ""}
+    if run_marker:
+        return {"shape": "run", "version": session.get("version") if session else None,
+                "cwd": str(session.get("cwd") or "") if session else ""}
+    if session is not None:
+        return {"shape": "stored", "version": session.get("version"),
+                "cwd": str(session.get("cwd") or "")}
+    return {"shape": "other", "version": None, "cwd": ""}
+
+
+def is_pi_stream(path: Path) -> bool:
+    """True only for a pi run stream, never a stored pi session or a quote."""
+    return _pi_stream_header(path)["shape"] == "run"
 
 
 def _pi_result_chars(obj: dict) -> int:
     """Character length of a `tool_execution_end` result's text, measured and
     discarded -- the result body is never retained."""
-    content = (obj.get("result") or {}).get("content")
+    result = obj.get("result")
+    if not isinstance(result, dict):
+        return 0
+    content = result.get("content")
     if isinstance(content, list):
-        return sum(len(b.get("text") or "") for b in content
-                   if isinstance(b, dict) and b.get("type") == "text")
+        return sum(len(b["text"]) for b in content
+                   if isinstance(b, dict) and b.get("type") == "text"
+                   and isinstance(b.get("text"), str))
     if isinstance(content, str):
         return len(content)
     return 0
 
 
 def _pi_bash_paths(command: str, extra_prefixes: tuple[str, ...] = (),
-                   ) -> tuple[list[tuple[str, str]], bool]:
-    """([(path, subtool)], is_range_read) for a pi bash command. The pair shape
-    matches `extract_bash_paths`, so an event reads `Bash:sed` / `Bash:cat` exactly
-    as the Claude engine prints it. `range` reuses the `slice` vocabulary `orient`
-    already prints: any `sed -n` segment is a partial extraction of a file
-    (`sed -n '500,720p' f.py`, `sed -n '/re/p' f.py`), while a bare `cat f.py` reads
-    the whole file. `extra_prefixes` is the stream's own `cwd`, so an absolute
-    path inside the run's worktree still classifies."""
-    paths = extract_bash_paths(command, extra_prefixes, accept_cwd_paths=True)
-    return paths, _pi_has_sed_range(command)
+                   ) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """Return classified ``(path, subtool, kind)`` and unclassified file paths.
 
+    This is pi-specific because a run stream supplies its cwd and Bash commands
+    commonly ``cd`` before reading relative paths. Each shell segment is parsed
+    separately, so a sed range on one file does not label a later ``cat`` as a
+    slice. Absolute paths outside the stream cwd and the known repository roots
+    remain visible in ``unclassified`` instead of disappearing from the report.
+    """
+    classified: list[tuple[str, str, str]] = []
+    unclassified: list[str] = []
+    root = next((p.rstrip("/") for p in extra_prefixes if p), "")
+    current_dir = root
 
-def _pi_has_sed_range(command: str) -> bool:
-    """True when the command runs `sed` with a `-n`-family flag somewhere.
+    def normalize_candidate(token: str) -> tuple[str | None, str | None]:
+        if not token or token.startswith("-") or PI_PATH_GLOB_RE.search(token):
+            return None, None
+        if "." not in Path(token).name or "/" not in token:
+            return None, None
+        if token.startswith("/"):
+            absolute = token
+        elif current_dir:
+            absolute = os.path.join(current_dir, token)
+        else:
+            return None, token
+        absolute = os.path.normpath(absolute)
+        if root and (absolute == root or absolute.startswith(root + "/")):
+            return _normalize_path(absolute, (root + "/",)), None
+        for prefix in REPO_ROOT_PREFIXES:
+            if absolute.startswith(prefix):
+                return _normalize_path(absolute), None
+        if not token.startswith("/") and not root:
+            if _looks_like_repo_path(token):
+                return _normalize_path(token), None
+            if _looks_like_cwd_path(token):
+                return _normalize_path(token), None
+        return None, absolute
 
-    Split per SPLIT_RE segment (the same split `extract_bash_paths` uses) and
-    shlex-split each segment, so an argument inside a quoted python heredoc or a
-    `grep` pattern cannot be read as a sed invocation."""
-    for sub in SPLIT_RE.split(command):
-        sub = sub.strip()
-        if not sub:
+    for tokens in _bash_segments(command):
+        if not tokens:
             continue
-        try:
-            tokens = shlex.split(sub)
-        except ValueError:
-            tokens = sub.split()
-        if not tokens or Path(tokens[0]).name != "sed":
+        prog = Path(tokens[0]).name
+        rest = tokens[1:]
+        if prog == "cd":
+            target = next((t for t in rest if not t.startswith("-")), "")
+            if not target or target in {"~", "-"} or "$" in target:
+                current_dir = ""
+            else:
+                current_dir = os.path.normpath(
+                    target if target.startswith("/") else os.path.join(current_dir, target)
+                )
             continue
-        if any(t == "--quiet" or t == "-n" or t.startswith("-n")
-               for t in tokens[1:]):
-            return True
-    return False
+        if prog not in BASH_FILE_TOOLS:
+            continue
+        non_flags = [t for t in rest if not t.startswith("-")]
+        if prog == "grep" and non_flags:
+            non_flags = non_flags[1:]
+        if prog in {"awk", "sed"} and non_flags:
+            # The first non-flag argument is the program/range expression.
+            non_flags = non_flags[1:]
+        kind = "full"
+        if prog == "sed" and any(t == "-n" or t.startswith("-n") or t == "--quiet"
+                                 for t in rest):
+            kind = "slice"
+        elif prog == "awk" and any("NR" in t or "FNR" in t for t in rest[:1]):
+            kind = "slice"
+        for token in non_flags:
+            path, outside = normalize_candidate(token)
+            if path:
+                classified.append((path, prog, kind))
+            elif outside:
+                unclassified.append(outside)
+    return classified, list(dict.fromkeys(unclassified))
+
+
+def _bash_mutation_targets(command: str) -> list[str]:
+    """Recognize common Bash-mediated file and repository mutations.
+
+    ``extract_bash_writes`` covers common redirects, tee, sed -i, cp/mv and
+    Python ``Path.write_text``/write-mode ``open``. This adds extensionless
+    redirection targets, ``perl -i`` and git worktree mutations. It remains a
+    heuristic; arbitrary programs can write in ways a command-line scan cannot
+    see, so callers are told when Bash calls are in the measured interval.
+    """
+    targets = list(extract_bash_writes(command))
+    stripped = strip_heredoc_bodies(command)
+    for _before, target in REDIRECT_RE.findall(stripped):
+        if target and not target.startswith(("/dev/", "&")):
+            targets.append(_normalize_path(target))
+    for tokens in _bash_segments(stripped):
+        if not tokens:
+            continue
+        prog = Path(tokens[0]).name
+        rest = tokens[1:]
+        non_flags = [t for t in rest if not t.startswith("-")]
+        if prog in {"perl", "sed"} and any(
+            t == "-i" or t.startswith("-i") or t == "--in-place" for t in rest
+        ):
+            for token in non_flags[1:] if len(non_flags) > 1 else []:
+                if token and not token.startswith("/dev/") and not PI_PATH_GLOB_RE.search(token):
+                    targets.append(_normalize_path(token))
+        elif prog == "tee":
+            for token in non_flags:
+                if token and not token.startswith("/dev/") and not PI_PATH_GLOB_RE.search(token):
+                    targets.append(_normalize_path(token))
+        elif prog in {"cp", "mv", "install"} and len(non_flags) >= 2:
+            target = non_flags[-1]
+            if not target.startswith("/dev/") and not PI_PATH_GLOB_RE.search(target):
+                targets.append(_normalize_path(target))
+        elif prog == "git" and non_flags and non_flags[0] in {
+            "apply", "checkout", "cherry-pick", "commit", "merge", "rebase",
+            "reset", "restore", "revert", "stash",
+        }:
+            targets.append("<git worktree>")
+        elif prog in {"rm", "touch", "truncate", "mkdir", "rmdir", "chmod"}:
+            for token in non_flags:
+                if token and not token.startswith("/dev/") and not PI_PATH_GLOB_RE.search(token):
+                    targets.append(_normalize_path(token))
+    return list(dict.fromkeys(targets))
 
 
 def _pi_relevant_lines(f, wanted: str):
@@ -1174,7 +1365,7 @@ def _pi_stream_prefixes(path: Path) -> tuple[str, ...]:
                 if isinstance(obj, dict) and obj.get("type") == "session":
                     cwd = str(obj.get("cwd") or "").rstrip("/")
                     if cwd:
-                        return (cwd + "/", cwd)
+                        return (cwd + "/",)
                     break
     except OSError:
         pass
@@ -1200,21 +1391,37 @@ def compute_orientation_pi(path: Path) -> dict:
     carrying partial tool-call arguments) is ignored; the finished call is
     already in `tool_execution_start.args`.
 
-    The boundary is the FIRST `edit`/`write` call, the same unambiguous rule
-    `compute_orientation` uses for Edit/Write/NotebookEdit: classifying which
-    bash calls are read-only is fragile enough not to be worth it for a
-    calibration tool. pi has no NotebookEdit-equivalent alias to exclude.
+    The boundary is the first native `edit`/`write` or recognized Bash-mediated
+    write. Bash detection is deliberately described as a heuristic: arbitrary
+    programs can mutate files without exposing that in their command line, so
+    the printer never claims the whole stream is orientation merely because no
+    recognized mutation was found.
 
     Returns a dict shaped like `compute_orientation`'s (boundary_idx /
     orientation_calls / events / per_file) plus `total_chars`, `total_tokens`,
     `tool_split` and `engine`, so one printer serves both.
     """
+    header = _pi_stream_header(path)
     end_chars: dict[str, int] = {}
+    end_positions: dict[str, int] = {}
+    duplicate_end_positions: list[tuple[str, int]] = []
+    end_ids: set[str] = set()
+    start_ids: set[str] = set()
+    malformed_call_positions: list[int] = []
+    start_rows: list[tuple[int, str]] = []
+    unknown_positions: list[tuple[int, str]] = []
+    malformed_positions: list[int] = []
+    seen_starts = 0
+    unclassified_paths: list[str] = []
+    unclassified_calls: set[int] = set()
+    bash_call_indices: list[int] = []
+    mutating_bash_indices: list[int] = []
     events: list[dict] = []
     per_file: dict[str, dict] = {}
     tool_split: dict[str, dict] = {}
     boundary_idx = None
-    call_no = 0
+    boundary_kind = None
+    boundary_target = None
     prefixes = _pi_stream_prefixes(path)
 
     def bump(path_key: str, kind: str, chars: int, idx: int) -> None:
@@ -1228,33 +1435,90 @@ def compute_orientation_pi(path: Path) -> dict:
         elif kind == "full":
             d["kind"] = "full"
 
-    # Pass 1 (the ENDs), measured and discarded. In a real stream a call's result
-    # always FOLLOWS its own start record, so one forward pass cannot cost a call
-    # whose result text it has not read yet: a single-pass engine reports every
-    # pre-edit call as 0 chars (measured on all three real chain runs).
+    # Pass 1 audits record types and measures END results. Results follow their
+    # starts, so this pass must precede the call-order pass. Each JSON object is
+    # decoded once and discarded immediately; result bodies are measured only.
     with open(path, "r", errors="replace") as f:
-        for obj in _pi_relevant_lines(f, "tool_execution_end"):
-            tid = obj.get("toolCallId")
-            if tid:
-                end_chars[tid] = end_chars.get(tid, 0) + _pi_result_chars(obj)
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                malformed_positions.append(seen_starts)
+                continue
+            if not isinstance(obj, dict) or not isinstance(obj.get("type"), str):
+                malformed_positions.append(seen_starts)
+                continue
+            record_type = obj["type"]
+            if record_type not in PI_KNOWN_RECORD_TYPES:
+                unknown_positions.append((seen_starts, record_type))
+            if record_type == "tool_execution_start":
+                seen_starts += 1
+                continue
+            if record_type != "tool_execution_end":
+                continue
+            raw_tid = obj.get("toolCallId")
+            tid = raw_tid if isinstance(raw_tid, str) else ""
+            if not tid:
+                malformed_positions.append(seen_starts)
+                continue
+            if tid in end_ids:
+                duplicate_end_positions.append((tid, seen_starts))
+                continue
+            end_ids.add(tid)
+            end_positions[tid] = seen_starts
+            end_chars[tid] = _pi_result_chars(obj)
 
-    # Pass 2 (the CALLs), in order, up to the first mutation.
+    # Pass 2 (the CALLs), in order. Continue after the boundary to count later
+    # Bash mutations for the audit line, but do not add them to orientation.
+    call_no = 0
     with open(path, "r", errors="replace") as f:
         for obj in _pi_relevant_lines(f, "tool_execution_start"):
-            name = (obj.get("toolName") or "").lower()
-            tin = obj.get("args") or {}
-            tid = obj.get("toolCallId") or ""
-            if name in PI_MUTATING_TOOLS:
-                boundary_idx = call_no
-                break
+            raw_name = obj.get("toolName")
+            name = raw_name.lower() if isinstance(raw_name, str) else ""
+            raw_args = obj.get("args")
+            tin = raw_args if isinstance(raw_args, dict) else {}
+            raw_tid = obj.get("toolCallId")
+            tid = raw_tid if isinstance(raw_tid, str) else ""
+            idx = call_no
             call_no += 1
+            if not isinstance(raw_name, str) or not isinstance(raw_args, dict):
+                malformed_call_positions.append(idx)
+            if raw_tid is not None and not isinstance(raw_tid, str):
+                malformed_call_positions.append(idx)
+            if tid:
+                start_ids.add(tid)
+            else:
+                malformed_call_positions.append(idx)
+            start_rows.append((idx, tid))
+            mutation_targets = []
+            if name == "bash":
+                bash_call_indices.append(idx)
+                raw_command = tin.get("command") or ""
+                cmd = raw_command if isinstance(raw_command, str) else ""
+                if raw_command and not isinstance(raw_command, str):
+                    malformed_call_positions.append(idx)
+                mutation_targets = _bash_mutation_targets(cmd)
+                if mutation_targets:
+                    mutating_bash_indices.append(idx)
+                    if boundary_idx is None:
+                        boundary_idx = idx
+                        boundary_kind = "bash_write"
+                        boundary_target = mutation_targets[0]
+            elif name in PI_MUTATING_TOOLS and boundary_idx is None:
+                boundary_idx = idx
+                boundary_kind = name
+                boundary_target = tin.get("path") or tin.get("filePath") or ""
+            if boundary_idx is not None and idx >= boundary_idx:
+                continue
             chars = end_chars.get(tid, 0)
             slot = tool_split.setdefault(name or "?", dict(calls=0, chars=0))
             slot["calls"] += 1
             slot["chars"] += chars
-            idx = call_no - 1
             if name == "read":
-                fp = _normalize_path(tin.get("path") or "?", prefixes)
+                raw_path = tin.get("path") or tin.get("filePath") or "?"
+                fp = _normalize_path(str(raw_path), prefixes)
                 kind = "slice" if ("offset" in tin or "limit" in tin) else "full"
                 events.append(dict(idx=idx, tool="Read", path=fp, kind=kind, chars=chars))
                 bump(fp, kind, chars, idx)
@@ -1266,9 +1530,15 @@ def compute_orientation_pi(path: Path) -> dict:
                 fp = _normalize_path(str(arg), prefixes) if arg else name
                 events.append(dict(idx=idx, tool=name, path=fp, kind=None, chars=chars))
             elif name == "bash":
-                cmd = tin.get("command") or ""
-                bpaths, is_range = _pi_bash_paths(cmd, prefixes)
-                kind = "slice" if is_range else "full"
+                raw_command = tin.get("command") or ""
+                cmd = raw_command if isinstance(raw_command, str) else ""
+                bpaths, outside_paths = _pi_bash_paths(cmd, prefixes)
+                outside_paths.extend(_unclassified_absolute_paths(cmd, prefixes))
+                outside_paths.extend(_unclassified_python_paths(cmd))
+                outside_paths = list(dict.fromkeys(outside_paths))
+                if outside_paths:
+                    unclassified_paths.extend(outside_paths)
+                    unclassified_calls.add(idx)
                 if bpaths:
                     # A bash call's single result covers every file the command
                     # named, and its length cannot be divided honestly. So the
@@ -1277,7 +1547,7 @@ def compute_orientation_pi(path: Path) -> dict:
                     # the segment's other files are listed with 0 chars. The
                     # run-wide `total_chars` is unaffected -- it comes from the
                     # per-call `tool_split`, not from this per-file table.
-                    for pos, (fp, subtool) in enumerate(bpaths):
+                    for pos, (fp, subtool, kind) in enumerate(bpaths):
                         share = chars if pos == 0 else 0
                         events.append(dict(idx=idx, tool=f"Bash:{subtool}", path=fp,
                                            kind=kind, chars=share))
@@ -1290,6 +1560,28 @@ def compute_orientation_pi(path: Path) -> dict:
                                    path=str(tin.get("path") or _pi_args_repr(tin))[:80],
                                    kind=None, chars=chars))
 
+    relevant_ids = {tid for idx, tid in start_rows
+                    if tid and (boundary_idx is None or idx < boundary_idx)}
+    unpaired_calls = sorted(relevant_ids - end_ids)
+    orphan_ends = sorted(tid for tid in end_ids - start_ids
+                         if boundary_idx is None or end_positions[tid] <= boundary_idx)
+    relevant_unknown = Counter(typ for idx, typ in unknown_positions
+                              if boundary_idx is None or idx <= boundary_idx)
+    relevant_malformed = sum(1 for idx in malformed_positions
+                             if boundary_idx is None or idx <= boundary_idx)
+    relevant_malformed += sum(1 for idx in malformed_call_positions
+                              if boundary_idx is None or idx <= boundary_idx)
+    relevant_duplicates = sorted(tid for tid, idx in duplicate_end_positions
+                                 if tid in relevant_ids
+                                 and (boundary_idx is None or idx <= boundary_idx))
+    unique_unclassified = list(dict.fromkeys(unclassified_paths))
+    record_complete = not (relevant_unknown or relevant_malformed or unpaired_calls
+                           or orphan_ends or relevant_duplicates
+                           or unique_unclassified
+                           or header.get("version") != PI_RUN_STREAM_VERSION)
+    bash_before_boundary = [idx for idx in bash_call_indices
+                            if boundary_idx is None or idx < boundary_idx]
+
     for row in tool_split.values():
         row["tokens"] = row["chars"] // 4
     total_chars = sum(row["chars"] for row in tool_split.values())
@@ -1297,12 +1589,27 @@ def compute_orientation_pi(path: Path) -> dict:
     return dict(
         engine="pi",
         boundary_idx=boundary_idx,
+        boundary_kind=boundary_kind,
+        boundary_target=boundary_target,
         orientation_calls=orientation_calls,
         total_chars=total_chars,
         total_tokens=total_chars // 4,
         events=events,
         per_file=per_file,
         tool_split=tool_split,
+        schema_version=header.get("version"),
+        measurement_complete=record_complete,
+        unknown_record_types=dict(sorted(relevant_unknown.items())),
+        malformed_records=relevant_malformed,
+        unpaired_calls=unpaired_calls,
+        orphan_ends=orphan_ends,
+        duplicate_end_ids=relevant_duplicates,
+        mutating_bash_calls=len(mutating_bash_indices),
+        first_mutating_bash_call=(mutating_bash_indices[0]
+                                  if mutating_bash_indices else None),
+        bash_calls_before_boundary=len(bash_before_boundary),
+        unclassified_paths=unique_unclassified,
+        unclassified_calls=len(unclassified_calls),
     )
 
 
@@ -1344,21 +1651,57 @@ def _handoff_touch_paths(text: str) -> set[str]:
 
 def _print_orientation(name: str, d: dict, handoff_scope: set[str] | None,
                        as_json: bool, boundary_phrase: str, calls_noun: str,
-                       tool_split: bool):
+                       tool_split: bool, boundary_unit: str = "call"):
     """The shared printer for both engines: the boundary line, the IN ORDER
     FIRST-SEEN table, the optional --handoff diff and --json, and (pi only)
     the per-tool split. Never prints a tool RESULT body, only its length."""
     per_file = d["per_file"]
     print(f"=== {name} ===")
     if d["boundary_idx"] is None:
-        print(f"  no file mutation in this stream; the whole stream is orientation: "
-              f"{d['orientation_calls']} {calls_noun}, {len(per_file)} distinct "
-              f"files/paths, ~{d['total_tokens']:,} tokens read (chars/4 estimate)")
+        if d.get("bash_calls_before_boundary"):
+            print(f"  no recognized file mutation found; {d['orientation_calls']} "
+                  f"{calls_noun}, {len(per_file)} distinct files/paths, "
+                  f"~{d['total_tokens']:,} tokens read; {d['bash_calls_before_boundary']} "
+                  "Bash calls were scanned heuristically, so a complete boundary "
+                  "is not established")
+        else:
+            print(f"  no recognized file mutation found; {d['orientation_calls']} "
+                  f"{calls_noun}, {len(per_file)} distinct files/paths, "
+                  f"~{d['total_tokens']:,} tokens read (chars/4 estimate)")
     else:
-        print(f"  orientation ends at call #{d['boundary_idx']} "
-              f"({boundary_phrase}); {d['orientation_calls']} {calls_noun} "
+        target = d.get("boundary_target")
+        target_text = f" -> {target}" if target else ""
+        print(f"  orientation ends at {boundary_unit} #{d['boundary_idx']} "
+              f"({boundary_phrase}{target_text}); {d['orientation_calls']} {calls_noun} "
               f"before it, {len(per_file)} distinct files/paths, "
               f"~{d['total_tokens']:,} tokens read (chars/4 estimate)")
+    if d.get("mutating_bash_calls"):
+        first = d.get("first_mutating_bash_call")
+        first_at = f"#{first}" if boundary_unit == "call" else f"{boundary_unit} #{first}"
+        print(f"  mutating bash: {d['mutating_bash_calls']} calls "
+              f"(first at {first_at})")
+    if d.get("bash_calls_before_boundary"):
+        print("  Bash boundary scan is heuristic; unrecognized commands may also write files")
+    if "measurement_complete" in d:
+        print(f"  Pi record measurement: {'complete' if d['measurement_complete'] else 'incomplete'} "
+              f"(schema version {d.get('schema_version')!r})")
+        unknown = d.get("unknown_record_types") or {}
+        if unknown:
+            print("  unrecognized pi record types: " + ", ".join(
+                f"{kind}={count}" for kind, count in sorted(unknown.items())))
+        if d.get("malformed_records"):
+            print(f"  malformed pi records: {d['malformed_records']}")
+        for key, label in (("unpaired_calls", "tool calls without results"),
+                           ("orphan_ends", "results without tool calls"),
+                           ("duplicate_end_ids", "duplicate tool results")):
+            values = d.get(key) or []
+            if values:
+                print(f"  {label}: {len(values)}")
+    if d.get("unclassified_paths"):
+        print(f"  unclassified file paths: {len(d['unclassified_paths'])} "
+              f"across {d.get('unclassified_calls', len(d['unclassified_paths']))} calls")
+        for fp in d["unclassified_paths"]:
+            print(f"    {fp}")
     print(f"\n  IN ORDER FIRST-SEEN (kind, calls, ~tokens, path):")
     seen = set()
     for ev in d["events"]:
@@ -1402,20 +1745,33 @@ def cmd_orient(args):
     force_pi = getattr(args, "force_pi", False)
     for path_str in args.files:
         path = Path(path_str)
-        if force_pi or is_pi_stream(path):
+        header = _pi_stream_header(path)
+        if header["shape"] == "stored":
+            raise SystemExit("orient measures pi --mode json run streams; this is a stored pi session")
+        if force_pi and header["shape"] != "run":
+            raise SystemExit("orient-pi requires a recognized pi --mode json run stream")
+        if header["shape"] == "run":
+            if header.get("version") != PI_RUN_STREAM_VERSION:
+                raise SystemExit(
+                    f"unsupported pi run-stream schema version {header.get('version')!r}; "
+                    f"supported version is {PI_RUN_STREAM_VERSION}"
+                )
             d = compute_orientation_pi(path)
+            phrase = ("first recognized Bash-mediated write" if d["boundary_kind"] == "bash_write"
+                      else "first edit/write")
             _print_orientation(path.name, d, handoff_scope, args.json,
-                               boundary_phrase="first edit/write",
-                               calls_noun="tool calls", tool_split=True)
+                               boundary_phrase=phrase,
+                               calls_noun="tool calls", tool_split=True,
+                               boundary_unit="call")
         else:
             d = compute_orientation(path)
-            per_file = d["per_file"]
-            d = dict(d, total_chars=sum(v["chars"] for v in per_file.values()),
-                     total_tokens=sum(v["chars"] for v in per_file.values()) // 4,
-                     engine="claude")
+            d = dict(d, engine="claude")
+            phrase = ("first recognized Bash-mediated write" if d["boundary_kind"] == "bash_write"
+                      else "first Edit/Write/NotebookEdit")
             _print_orientation(path.name, d, handoff_scope, args.json,
-                               boundary_phrase="first Edit/Write/NotebookEdit",
-                               calls_noun="read-tool calls", tool_split=False)
+                               boundary_phrase=phrase,
+                               calls_noun="read-tool calls", tool_split=False,
+                               boundary_unit="assistant message")
 
 
 def load_tool_results(path: Path) -> dict:
@@ -2070,31 +2426,29 @@ def main():
 
     orient_help = ("derive what a pack SHOULD contain from a vanilla (no pre-built "
                    "pack) agent's own self-directed orientation reads, up to its "
-                   "first file mutation. AUTO-DETECTS the stream shape from the type of "
-                   "a record in the file's head: a pi `{\"type\":\"session\"}` header or a "
-                   "`tool_execution_start` record is read as a `pi --mode json` run stream, "
-                   "anything else as a Claude Code transcript.")
+                   "first recognized file mutation. AUTO-DETECTS a pi run stream from "
+                   "run-only record types in the file's head; stored pi sessions are "
+                   "refused rather than routed as Claude transcripts. Other files use "
+                   "the Claude Code transcript reader.")
     p_or = sub.add_parser("orient", help=orient_help,
                           description=orient_help + " For a pi stream it prints one "
                           "extra `tool split:` line, because a pi run's orientation cost "
-                          "is almost all bash. Bash counts as orientation; the boundary "
-                          "is the first edit/write, as it is for a Claude transcript. "
-                          "`orient-pi` is the alias that forces the pi engine when "
-                          "detection cannot see the file's head.")
+                          "is almost all bash. Common Bash-mediated writes also end the "
+                          "boundary; the shell scan is heuristic and is reported as such. "
+                          "Unknown pi record types and unclassified paths remain visible. "
+                          "`orient-pi` selects the pi reader for a supported run stream.")
     p_or.add_argument("files", nargs="+")
     p_or.add_argument("--handoff", help="a handoff .md to diff the derived read-set "
                        "against its scope.touch (shows curation gaps both directions)")
     p_or.add_argument("--json", action="store_true")
     p_or.set_defaults(func=cmd_orient, force_pi=False)
 
-    p_opi = sub.add_parser("orient-pi", help="the pi-only alias of `orient`: read every "
-                            "given file as a `pi --mode json` run stream, never as a "
-                            "Claude Code transcript (force it when auto-detection cannot "
-                            "see the head of the file)",
-                            description="Force the pi engine on every given file, skipping "
-                            "the auto-detection `orient` performs. Use it when the run "
-                            "stream's head carries no pi record the detection can see. "
-                            "Output, --handoff and --json are identical to `orient`'s.")
+    p_opi = sub.add_parser("orient-pi", help="the pi-only alias of `orient`: read a "
+                            "supported pi --mode json run stream; stored sessions and "
+                            "unsupported schema versions are refused",
+                            description="Force the pi engine for each given supported pi run stream. "
+                            "Stored pi sessions and unsupported run-stream schema versions "
+                            "are refused. Output, --handoff and --json match `orient`.")
     p_opi.add_argument("files", nargs="+")
     p_opi.add_argument("--handoff", help="a handoff .md to diff the derived read-set "
                         "against its scope.touch (shows curation gaps both directions)")

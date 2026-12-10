@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from nyxloom.session_extract.adapters import pi as pi_adapter
 
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
@@ -201,7 +202,8 @@ def test_stream_without_mutation_reports_no_boundary(metrics, monkeypatch, capsy
     assert d["total_chars"] == 800
 
     out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
-    assert "no file mutation" in out
+    assert "no recognized file mutation found" in out
+    assert "whole stream is orientation" not in out
     assert "2 tool calls" in out or "2 calls" in out
     # the run-wide total is the same number the boundary branch prints
     assert "~200 tokens read" in out         # 800 chars // 4
@@ -430,6 +432,7 @@ def test_stored_pi_session_is_refused_instead_of_routed_as_a_run(metrics, monkey
 def test_unknown_pi_record_types_mark_the_measurement_incomplete(metrics, monkeypatch, capsys, tmp_path):
     stream = _write(tmp_path, "unknown-event.jsonl", [
         _session(),
+        {"type": "agent_start"},
         {"type": "tool_execution_begin", "toolCallId": "c1", "toolName": "read",
          "args": {"path": "nyxloom/src/nyxloom/cli.py"}},
     ])
@@ -490,6 +493,82 @@ def test_file_paths_outside_known_roots_are_reported_unclassified(metrics, monke
     assert "/tmp/external-project/src/module.py" in out
 
 
+def test_python_file_reads_are_reported_as_unclassified(metrics, tmp_path):
+    stream = _write(tmp_path, "python-read.jsonl", [
+        _session(),
+        _start("c1", "bash", {"command": "python3 - <<'PY'\nfrom pathlib import Path\nprint(Path('nyxloom/src/nyxloom/cli.py').read_text())\nPY"}),
+        _end("c1", "bash", "a" * 400),
+        _start("c2", "edit", {"path": "nyxloom/src/nyxloom/cli.py"}),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["unclassified_paths"] == ["nyxloom/src/nyxloom/cli.py"]
+
+
+def test_record_vocabulary_tracks_the_shared_pi_adapter(metrics):
+    assert pi_adapter.DELIBERATE_SKIP_RECORDS <= metrics.PI_KNOWN_RECORD_TYPES
+    assert set(pi_adapter.MESSAGE_RECORD_TYPES) <= metrics.PI_KNOWN_RECORD_TYPES
+    assert set(pi_adapter.COMPACTION_RECORD_TYPES) <= metrics.PI_KNOWN_RECORD_TYPES
+
+
+def test_duplicate_or_orphan_results_and_killed_calls_are_visible(metrics, tmp_path):
+    stream = _write(tmp_path, "result-anomalies.jsonl", [
+        _session(),
+        _start("c1", "bash", {"command": "cat nyxloom/docs/x.md"}),
+        _end("c1", "bash", "a" * 400),
+        _end("c1", "bash", "b" * 400),
+        _end("orphan", "bash", "c" * 400),
+        _start("c2", "bash", {"command": "cat nyxloom/docs/y.md"}),
+        _start("c3", "edit", {"path": "nyxloom/docs/z.md"}),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["total_chars"] == 400
+    assert d["duplicate_end_ids"] == ["c1"]
+    assert d["orphan_ends"] == ["orphan"]
+    assert d["unpaired_calls"] == ["c2"]
+    assert d["measurement_complete"] is False
+
+
+def test_claude_bash_external_paths_are_reported_and_costed(metrics, monkeypatch, capsys, tmp_path):
+    transcript = _write(tmp_path, "claude-external.jsonl", [
+        {"type": "assistant", "timestamp": "2026-12-04T00:00:00Z",
+         "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash",
+                                    "input": {"command": "cat /tmp/external-project/src/module.py"}}]}},
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "x" * 400},
+        ]}},
+        {"type": "assistant", "timestamp": "2026-12-04T00:00:01Z",
+         "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Edit",
+                                    "input": {"file_path": "/workspaces/vbpub/nyxloom/src/x.py"}}]}},
+    ])
+    d = metrics.compute_orientation(transcript)
+    assert d["total_chars"] == 400
+    assert d["unclassified_paths"] == ["/tmp/external-project/src/module.py"]
+    out = _run_cli(metrics, monkeypatch, capsys, "orient", str(transcript))
+    assert "unclassified file paths" in out
+    assert "/tmp/external-project/src/module.py" in out
+
+
+def test_claude_boundary_labels_its_assistant_message_index(metrics, monkeypatch, capsys, tmp_path):
+    transcript = _write(tmp_path, "claude-batched.jsonl", [
+        {"type": "assistant", "timestamp": "2026-12-04T00:00:00Z",
+         "message": {"content": [
+             {"type": "tool_use", "id": "t1", "name": "Read",
+              "input": {"file_path": "/workspaces/dstdns/libs/a.py"}},
+             {"type": "tool_use", "id": "t2", "name": "Read",
+              "input": {"file_path": "/workspaces/dstdns/libs/b.py"}},
+             {"type": "tool_use", "id": "t3", "name": "Edit",
+              "input": {"file_path": "/workspaces/dstdns/libs/a.py"}},
+         ]}},
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "a" * 80},
+            {"type": "tool_result", "tool_use_id": "t2", "content": "b" * 80},
+        ]}},
+    ])
+    out = _run_cli(metrics, monkeypatch, capsys, "orient", str(transcript))
+    assert "orientation ends at assistant message #0" in out
+    assert "2 read-tool calls before it" in out
+
+
 # ---------------------------------------------------------------------------
 # 9. the --help text says what the code does, and is reachable as `--help`
 # ---------------------------------------------------------------------------
@@ -523,4 +602,5 @@ def test_help_states_auto_detection_and_the_alias(metrics, monkeypatch, capsys):
 
     alias = _run_help(metrics, monkeypatch, capsys, "orient-pi", "--help")
     assert "Force the pi engine" in alias
-    assert "auto-detection" in alias                 # says what it skips, and why
+    assert "Stored pi sessions" in alias
+    assert "unsupported run-stream schema versions" in alias

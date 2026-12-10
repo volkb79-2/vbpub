@@ -22,8 +22,8 @@
 # toolkit.
 #
 # The main CLI lane measures and enforces whole-source line and branch
-# coverage. The narrower session-extract lane already had this contract; the
-# estate baseline now requires the broad CLI surface to carry it as well.
+# coverage. The exact-file `tools/jsonl-metrics.py` root brings this script
+# into the same R1 judgment without broadening the tools source tree.
 #
 # snapshot_selection = "repository-minus-unsafe-symlinks": this assay.toml
 # lives in the same vbpub monorepo as ciu/assay.toml, whose repository-wide
@@ -36,7 +36,7 @@ schema_version = 2
 scope = "S1"
 rigor = ["R0", "R1"]
 enforcement = "gate"
-argv = ["/opt/tester-venv/bin/python", "-m", "pytest", "tests", "-n", "auto", "-q", "-rs", "--cov=src/nyxloom", "--cov-branch", "--cov-report=json:coverage.json"]
+argv = ["/opt/tester-venv/bin/python", "-m", "pytest", "tests", "-n", "auto", "-q", "-rs", "--cov=src/nyxloom", "--cov=tools", "--cov-branch", "--cov-report=json:coverage.json"]
 env = { PYTHONPATH = "src", PYTHONDONTWRITEBYTECODE = "1" }  # cli_extended: the tester-unified image's released wheel (CX-D1), never a source root
 # PATH: xdist worker spawn (subprocess). HOME: config/cache dirs some tests
 # touch. TERM/LANG: parity with ciu's lane. No CGROUP_PARENT_DEV_BACKGROUND
@@ -80,7 +80,7 @@ unsafe_symlink_omissions = [
 # case, but is called out here in case that assumption ever changes.
 [lanes.tester-unified.judge]
 language = "python"
-source_roots = ["src"]
+source_roots = ["src", "tools/jsonl-metrics.py"]
 fail_under = 100.0
 allow_excluded = false
 require_branch = true

@@ -10,24 +10,21 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   every previously valid value remains valid.
 
 ### Added
-- `tools/jsonl-metrics.py orient` now measures a `pi --mode json` run stream, not
-  only a Claude Code transcript, and `orient-pi` is the explicit alias that forces
-  the pi engine (`--help` says so; `orient` auto-detects from the TYPE of a record
-  in the file's head — a `{"type":"session"}` header or a `tool_execution_start`
-  record selects the pi engine, anything else keeps the Claude path; a Claude
-  transcript that merely quotes those words is not misrouted). Tool calls are paired by
-  `toolCallId` and the ORIENTATION cost is the paired `tool_execution_end`
-  result's character length, so the cumulative
-  `tool_execution_update`/`message_update` partial snapshots (210 of them against 88 completed calls in one real run
-  stream) are never counted; the boundary is the first `edit`/`write`, bash counts
-  as orientation and its paths and `sed -n` ranges are classified with
-  `extract_bash_paths` into the existing `full`/`slice` vocabulary, and the
-  run's own `session` `cwd` is accepted as a path prefix so a worktree-relative
-  `cmru/src/...` is not read as no file at all. Output keeps `orient`'s shape
-  (`--json`, `--handoff` against a handoff's `scope.touch`) plus one `tool split:`
-  line only the pi engine can print. `tools/jsonl-metrics.py` is not under the
-  lane's `--cov=src/nyxloom` target, so the witnesses in
-  `tests/test_jsonl_metrics_pi_orient.py` judge behaviour without moving R1.
+- `tools/jsonl-metrics.py orient` measures version-3 `pi --mode json` run
+  streams as well as Claude Code transcripts. Auto-detection requires a
+  run-only pi record in the file head; stored pi sessions and unsupported
+  schema versions are refused. Calls pair by `toolCallId`; each result's text
+  length is measured and discarded, while cumulative `tool_execution_update`
+  and `message_update` snapshots are excluded (one measured stream had 210
+  `tool_execution_update` records against 88 completed calls). Native writes
+  and recognized Bash-mediated writes end the measured interval. The Bash
+  detector is explicitly heuristic, and the output reports that limitation,
+  unknown record types, incomplete result pairs and unclassified file paths.
+  Pi path accounting handles worktree-relative `cd`, `awk`, `wc`, and sed
+  slices; wildcard patterns are not counted as files. `--json` and `--handoff`
+  remain available, with a pi-only `tool split:` line. The tester-unified lane
+  now instruments `tools/` and declares `tools/jsonl-metrics.py` as an
+  exact-file Assay source root, so R1 judges the changed implementation.
 - `nyxloom-harness extract --format pi` reads both pi session shapes with one
   adapter (`session_extract/adapters/pi.py`): the durable stored session under
   `~/.pi/agent/sessions/<encoded-cwd>/<time>_<uuid>.jsonl` (including a `resume`
