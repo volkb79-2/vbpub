@@ -10,6 +10,19 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   every previously valid value remains valid.
 
 ### Added
+- `nyxloom-harness search --view hits` searches normalized source records with
+  regex/literal matching, role and record-type filters, normalized context,
+  counts, and JSON output across explicit session-family, project, store,
+  Codex-run-log, and extra-path scopes. Session and project identity is resolved
+  through the shared family resolver; `extract --include-subagents` opts into
+  family extraction while the default remains one transcript.
+- Search and extraction now share a versioned per-client record projection.
+  Metadata-only rows have a closed field vocabulary and do not become
+  conversation evidence. Pi `context_edit` exposes only its target and
+  remove/replace action, message timestamps take precedence over wrapper
+  timestamps, raw `/compact` is a lifecycle record, and stored sessions remain
+  distinct from `pi-run-stream` evidence. The index tracks the projection
+  version separately from its schema version.
 - `nyxloom-harness extract --format pi` reads both pi session shapes with one
   adapter (`session_extract/adapters/pi.py`): the durable stored session under
   `~/.pi/agent/sessions/<encoded-cwd>/<time>_<uuid>.jsonl` (including a `resume`
