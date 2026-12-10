@@ -1,0 +1,28 @@
+{
+  "scenarios": [
+    {
+      "name": "controller (illustrative)",
+      "pricing": {"fresh": 0.30, "cache_read": 0.006, "output": 1.20},
+      "orientation": [{"fresh_tokens": 20000, "output_tokens": 300}, {"fresh_tokens": 20000, "output_tokens": 300}, {"fresh_tokens": 15000, "output_tokens": 300}, {"fresh_tokens": 15000, "output_tokens": 300}],
+      "workload": {"growth": 600, "output_tokens": 1213, "miss_probability": 0, "miss_fraction": 1},
+      "context_window": 320000, "output_reserve": 8000, "current_context": 280000, "horizon": 1000,
+      "orientation_miss_fraction": 0
+    },
+    {
+      "name": "implementer (synthetic)",
+      "pricing": {"fresh": 0.30, "cache_read": 0.006, "output": 1.20},
+      "orientation": [{"fresh_tokens": 20000, "output_tokens": 300}, {"fresh_tokens": 20000, "output_tokens": 300}, {"fresh_tokens": 15000, "output_tokens": 300}, {"fresh_tokens": 15000, "output_tokens": 300}],
+      "workload": {"growth": 2500, "output_tokens": 1700, "miss_probability": 0, "miss_fraction": 1},
+      "context_window": 320000, "output_reserve": 8000, "current_context": 100000, "horizon": 1000,
+      "orientation_miss_fraction": 0
+    },
+    {
+      "name": "reviewer (synthetic)",
+      "pricing": {"fresh": 0.30, "cache_read": 0.006, "output": 1.20},
+      "orientation": [{"fresh_tokens": 20000, "output_tokens": 300}, {"fresh_tokens": 20000, "output_tokens": 300}, {"fresh_tokens": 15000, "output_tokens": 300}, {"fresh_tokens": 15000, "output_tokens": 300}],
+      "workload": {"growth": 6000, "output_tokens": 800, "miss_probability": 0, "miss_fraction": 1},
+      "context_window": 320000, "output_reserve": 8000, "current_context": 100000, "horizon": 1000,
+      "orientation_miss_fraction": 0
+    }
+  ]
+}

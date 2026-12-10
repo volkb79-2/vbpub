@@ -217,6 +217,10 @@ class DevCase(unittest.TestCase):
             shutil.copy2(REPO_ROOT / rel, root / rel)
         shutil.copy2(DEV, root / "scripts" / "controller" / "dev")
         shutil.copy2(DEV_PROFILE, root / "scripts" / "controller" / "dev_profile.py")
+        # `dev` imports its two AGENT_DEV_* defaults through lib.sh, which loads the committed
+        # set beside it: a fixture repo without those files refuses (they are the config).
+        shutil.copy2(REPO_ROOT / "scripts" / "controller" / "lib.sh", root / "scripts" / "controller" / "lib.sh")
+        shutil.copy2(REPO_ROOT / "scripts" / "controller" / ".env.controller", root / "scripts" / "controller" / ".env.controller")
         for proj in ("cmru", "hostobs"):
             (root / proj / "keep.txt").write_text("committed\n")
             (root / proj / "gone.txt").write_text("to be deleted\n")

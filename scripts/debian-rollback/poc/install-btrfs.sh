@@ -477,10 +477,117 @@ printf '127.0.0.1 localhost\n127.0.1.1 %s\n' "$HOSTNAME_" | write_file "$T/etc/h
 printf 'deb %s %s-updates main\ndeb %s %s-security main\n' "$MIRROR" "$SUITE" "$SECURITY_MIRROR" "$SUITE" \
   | write_file "$T/etc/apt/sources.list.d/dr-updates.list"
 # DHCP on the first NIC through ifupdown + isc-dhcp-client (dhclient writes resolv.conf). The menu passes
-# net.ifnames=0 so the NIC is always eth0. (systemd-resolved failed to configure inside the debootstrap chroot
-# in run 2a, see RESULTS; networkd/resolved is the better product answer and stays an open item.)
-run mkdir -p "$T/etc/network/interfaces.d"
-printf 'allow-hotplug eth0\niface eth0 inet dhcp\n' | write_file "$T/etc/network/interfaces.d/eth0"
+# net.ifnames=0 so the NIC is always eth0. `auto` makes networking.service own interface startup rather than launching
+# a second ifup from a hotplug unit. Cloud-init user-data remains enabled, but ifupdown owns network configuration.
+# (systemd-resolved failed to configure inside the debootstrap chroot in run 2a, see RESULTS; networkd/resolved is the
+# better product answer and stays an open item.)
+# BEGIN network boot policy
+DHCP_INTERFACES=etc/network/interfaces.d/eth0
+DHCP_CLIENT_CFG=etc/dhcp/dhclient.conf
+DHCP_WAIT_ONLINE_CFG=etc/default/networking
+NETWORKING_DROPIN=etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf
+WAIT_ONLINE_DROPIN=etc/systemd/system/ifupdown-wait-online.service.d/10-dr-after-networking.conf
+install_network_boot_policy() { # install_network_boot_policy TARGET
+  local target=$1
+  local dhcp_window=15 networking_margin=5 networking_timeout wait_online_timeout=5
+  networking_timeout=$((dhcp_window + networking_margin))
+  run mkdir -p "$target/$(dirname "$DHCP_INTERFACES")" "$target/$(dirname "$DHCP_CLIENT_CFG")" \
+    "$target/$(dirname "$DHCP_WAIT_ONLINE_CFG")" \
+    "$target/$(dirname "$NETWORKING_DROPIN")" \
+    "$target/$(dirname "$WAIT_ONLINE_DROPIN")"
+  printf 'auto eth0\niface eth0 inet dhcp\n' | write_file "$target/$DHCP_INTERFACES"
+  run chmod 644 "$target/$DHCP_INTERFACES"
+  run own_target "$target/$DHCP_INTERFACES"
+  # Trixie's isc-dhcp-client reads /etc/dhcp/dhclient.conf directly; it has no conf.d include. Preserve the package's
+  # hostname, request, route and other directives, replacing only active timeout/retry statements with this policy.
+  # The 15-second client values and 20-second networking.service TimeoutStartSec form a foreground boot budget, not a
+  # guarantee that DHCP will continue retrying if systemd hits the service timeout.
+  if [ "$DRY" = 1 ]; then
+    printf '%s\n' '# BEGIN install-btrfs.sh dhclient timers' "timeout ${dhcp_window};" "retry ${dhcp_window};" \
+      '# END install-btrfs.sh dhclient timers' | write_file "$target/$DHCP_CLIENT_CFG"
+  else
+    [ -f "$target/$DHCP_CLIENT_CFG" ] \
+      || die "Debian did not install /$DHCP_CLIENT_CFG with isc-dhcp-client; refusing to replace the package configuration"
+    local dhclient_cfg_tmp
+    dhclient_cfg_tmp=$(mktemp "$target/$(dirname "$DHCP_CLIENT_CFG")/.dr189-dhclient.conf.XXXXXX") \
+      || die "cannot prepare a preserved /$DHCP_CLIENT_CFG update"
+    if ! awk '
+      /^[[:space:]]*# BEGIN install-btrfs.sh dhclient timers[[:space:]]*$/ { managed = 1; next }
+      managed {
+        if ($0 ~ /^[[:space:]]*# END install-btrfs.sh dhclient timers[[:space:]]*$/) managed = 0
+        next
+      }
+      {
+        line = $0
+        sub(/^[[:space:]]*/, "", line)
+        if (line ~ /^(timeout|retry)[[:space:]]/) next
+        print
+      }
+      END { if (managed) exit 2 }
+    ' "$target/$DHCP_CLIENT_CFG" >"$dhclient_cfg_tmp"; then
+      rm -f -- "$dhclient_cfg_tmp"
+      die "cannot parse the existing /$DHCP_CLIENT_CFG while preserving its unrelated directives"
+    fi
+    if ! printf '%s\n%s\n%s\n%s\n' '# BEGIN install-btrfs.sh dhclient timers' \
+      "timeout ${dhcp_window};" "retry ${dhcp_window};" '# END install-btrfs.sh dhclient timers' >>"$dhclient_cfg_tmp"; then
+      rm -f -- "$dhclient_cfg_tmp"
+      die "cannot append the managed timers to /$DHCP_CLIENT_CFG"
+    fi
+    if ! mv -- "$dhclient_cfg_tmp" "$target/$DHCP_CLIENT_CFG"; then
+      rm -f -- "$dhclient_cfg_tmp"
+      die "cannot install the preserved /$DHCP_CLIENT_CFG update"
+    fi
+  fi
+  run chmod 644 "$target/$DHCP_CLIENT_CFG"
+  run own_target "$target/$DHCP_CLIENT_CFG"
+  # The provider polls ifquery --state, so it checks whether ifupdown configured the interface, not whether a route
+  # exists or how long DHCP may take. This is five poll iterations, not a wall-clock limit if ifquery itself blocks.
+  if [ "$DRY" = 1 ]; then
+    printf '%s\n' '# BEGIN install-btrfs.sh wait-online' "WAIT_ONLINE_TIMEOUT=${wait_online_timeout}" \
+      '# END install-btrfs.sh wait-online' | write_file "$target/$DHCP_WAIT_ONLINE_CFG"
+  else
+    [ -f "$target/$DHCP_WAIT_ONLINE_CFG" ] \
+      || die "Debian did not install /$DHCP_WAIT_ONLINE_CFG with ifupdown; refusing to replace the package configuration"
+    local wait_online_cfg_tmp
+    wait_online_cfg_tmp=$(mktemp "$target/$(dirname "$DHCP_WAIT_ONLINE_CFG")/.dr189-networking.XXXXXX") \
+      || die "cannot prepare a preserved /$DHCP_WAIT_ONLINE_CFG update"
+    if ! awk '
+      /^[[:space:]]*# BEGIN install-btrfs.sh wait-online[[:space:]]*$/ { managed = 1; next }
+      managed {
+        if ($0 ~ /^[[:space:]]*# END install-btrfs.sh wait-online[[:space:]]*$/) managed = 0
+        next
+      }
+      { print }
+      END { if (managed) exit 2 }
+    ' "$target/$DHCP_WAIT_ONLINE_CFG" >"$wait_online_cfg_tmp"; then
+      rm -f -- "$wait_online_cfg_tmp"
+      die "cannot parse the existing /$DHCP_WAIT_ONLINE_CFG while preserving its unrelated directives"
+    fi
+    if ! printf '%s\n%s\n%s\n' '# BEGIN install-btrfs.sh wait-online' \
+      "WAIT_ONLINE_TIMEOUT=${wait_online_timeout}" '# END install-btrfs.sh wait-online' >>"$wait_online_cfg_tmp"; then
+      rm -f -- "$wait_online_cfg_tmp"
+      die "cannot append the managed timeout to /$DHCP_WAIT_ONLINE_CFG"
+    fi
+    if ! mv -- "$wait_online_cfg_tmp" "$target/$DHCP_WAIT_ONLINE_CFG"; then
+      rm -f -- "$wait_online_cfg_tmp"
+      die "cannot install the preserved /$DHCP_WAIT_ONLINE_CFG update"
+    fi
+  fi
+  run chmod 644 "$target/$DHCP_WAIT_ONLINE_CFG"
+  run own_target "$target/$DHCP_WAIT_ONLINE_CFG"
+  printf '%s\n' '[Service]' "TimeoutStartSec=${networking_timeout}s" 'TimeoutStopSec=2s' \
+    | write_file "$target/$NETWORKING_DROPIN"
+  run chmod 644 "$target/$NETWORKING_DROPIN"
+  run own_target "$target/$NETWORKING_DROPIN"
+  # After= waits for networking.service to finish, including when it failed; it does not require success. The provider
+  # therefore checks ifquery state only after the foreground startup attempt completed.
+  printf '%s\n' '[Unit]' 'After=networking.service' | write_file "$target/$WAIT_ONLINE_DROPIN"
+  run chmod 644 "$target/$WAIT_ONLINE_DROPIN"
+  run own_target "$target/$WAIT_ONLINE_DROPIN"
+  run chroot "$target" systemctl enable ifupdown-wait-online.service
+}
+# END network boot policy
+install_network_boot_policy "$T"
 
 # Which boot chain this target carries, recorded once at install time so a reader (and a later operator) never has to
 # infer it from what happens to be in /usr/lib after an upgrade. `signed-shim` is the Secure Boot chain (shim +
@@ -738,12 +845,13 @@ DR_FIRSTBOOT_SCRIPT_HEREDOC
 # - including the first one, with no seed attached. So DR-154's four values are written here instead of being left at
 # cloud-init's defaults, and the datasources are narrowed to the one a USB stick can serve.
 CLOUD_CFG=etc/cloud/cloud.cfg.d/99-dr.cfg
+CLOUD_INIT_NETWORK_DROPIN=etc/systemd/system/cloud-init-network.service.d/10-dr-network-timeout.conf
 CLOUD_REPORT_SCRIPT=usr/local/sbin/dr-cloud-init-seed-report
 CLOUD_REPORT_UNIT=etc/systemd/system/dr-cloud-init-seed-report.service
 install_cloud_init_identity() { # install_cloud_init_identity TARGET
   local target=$1
   run mkdir -p "$target/etc/cloud/cloud.cfg.d" "$target/$(dirname "$CLOUD_REPORT_SCRIPT")" \
-    "$target/$(dirname "$CLOUD_REPORT_UNIT")"
+    "$target/$(dirname "$CLOUD_REPORT_UNIT")" "$target/$(dirname "$CLOUD_INIT_NETWORK_DROPIN")"
   # Why each value is what it is. A value left out here is cloud-init's default, and that default is the defect DR-154
   # exists to prevent:
   #   ssh_deletekeys: false  the host public keys were printed at the end of this install and pinned beside the image
@@ -775,12 +883,13 @@ install_cloud_init_identity() { # install_cloud_init_identity TARGET
   #                          Read the file there (and `sudo -l -U debian`) before changing either default.
   #   datasource_list        NoCloud is a LABEL on a local medium, so the datasource search never asks a metadata service
   #                          over the network; `None` last ends the search after it, so a seedless boot records "no
-  #                          datasource" instead of walking to EC2/OpenStack with their timeouts. The STAGE ORDER is the
-  #                          units' business, not this key's, and the two stages differ: `bootcmd` is the cloud-init-local
-  #                          stage (cloud-init-local.service runs Before=network-pre.target), so it runs before any
-  #                          network exists, while `runcmd` is the config stage (cloud-config.service is
-  #                          Wants=/After=network-online.target), so it DOES wait for network-online. The target's own
-  #                          DHCP client is a different thing and is unchanged.
+  #                          datasource" instead of walking to EC2/OpenStack with their timeouts. `bootcmd` is the
+  #                          cloud-init-local stage (`cloud-init-local.service`, before network-pre.target). The
+  #                          cloud-init's network configuration is disabled because this image configures eth0 through
+  #                          ifupdown; it does not disable datasource discovery or user-data. ifupdown's
+  #                          network-online provider is enabled, and cloud-init-network.service receives its own finite
+  #                          fallback timeout. Local NoCloud steps can run offline; a network-dependent seed step must
+  #                          implement its own readiness and retry contract rather than assuming an IPv4 lease.
   #   growpart/resize_rootfs  the root's size is this installer's and later debian-install-v2's decision. v2 writes its
   #                          own stricter 99-debian-install-v2-root-cap.cfg on a capped root; these two keys agree.
   #   manual_cache_clean     after v2's stage2 runs `cloud-init clean` the cache is gone; a medium still attached is a
@@ -809,10 +918,14 @@ system_info:
     lock_passwd: true
     shell: /bin/bash
 # NoCloud is a LABEL on a local medium: no metadata service is searched over the network, and None last stops the search
-# and records the miss. The stage order belongs to the units, not this key: bootcmd is cloud-init-local
-# (cloud-init-local.service, Before=network-pre.target) and runs before any network, while runcmd is the config stage
-# (cloud-config.service, Wants=/After=network-online.target) and does wait for network-online.
+# and records the miss. `bootcmd` is the cloud-init-local stage (`cloud-init-local.service`, before network-pre.target).
+# Cloud-init leaves interface configuration to ifupdown; datasource discovery and seed user-data remain enabled. The
+# enabled ifupdown network-online provider checks the configured interface after networking.service, and
+# cloud-init-network.service has a finite fallback
+# timeout. A seed's config stage and runcmd stay in the pipeline.
 datasource_list: [ NoCloud, None ]
+# Network configuration belongs to ifupdown (auto eth0 plus isc-dhcp-client), not cloud-init's fallback activator.
+network: {config: disabled}
 # The root partition is sized by this installer and later by debian-install-v2, never grown on a boot.
 growpart: {mode: off}
 resize_rootfs: false
@@ -821,9 +934,17 @@ manual_cache_clean: true
 DR_CLOUD_CFG_HEREDOC
   run chmod 644 "$target/$CLOUD_CFG"
   run own_target "$target/$CLOUD_CFG"
-  # The no-seed line is one sentence from one place: cloud-init's own journal lines differ per version and are not a
-  # console contract, a one-shot unit is. It reports three DIFFERENT states, because "no stick" and "still searching"
-  # must be distinguishable in that single line.
+  # network-online.target still gates cloud-config.service. The networking.service cap is 20 seconds; after it
+  # completes, the five-iteration ifupdown provider poll and the 12-second cloud-init-network.service start timer can
+  # overlap. The nominal foreground boot budget on these paths is about 20 + max(5,12) = 32 seconds, before other boot
+  # work. After= waits for completion, not success. The cloud-init-network timer starts only when that unit starts and
+  # can interrupt seed processing if it expires; it does not administratively disable cloud-init.
+  printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' \
+    | write_file "$target/$CLOUD_INIT_NETWORK_DROPIN"
+  run chmod 644 "$target/$CLOUD_INIT_NETWORK_DROPIN"
+  run own_target "$target/$CLOUD_INIT_NETWORK_DROPIN"
+  # This one-shot reports the datasource decision after cloud-init-local publishes it. A seedless boot may not run that
+  # producer at all; the report still starts and emits a truthful "no result published" line rather than staying silent.
   write_file "$target/$CLOUD_REPORT_SCRIPT" <<'DR_CLOUD_REPORT_HEREDOC'
 #!/bin/sh
 # dr-cloud-init-seed-report: print ONE line saying what cloud-init did with this boot's seed, or that it found none.
@@ -833,10 +954,12 @@ DR_CLOUD_CFG_HEREDOC
 # that here instead of waiting at a bare prompt, and a slow boot must not read as a missing stick. Three states:
 #   * cloud-id names a datasource: it was used, and the seed's own output is the interesting one;
 #   * cloud-id says none (or is empty): cloud-init searched and found no seed;
-#   * no result file at all: cloud-init has recorded nothing yet (still running, or did not start). That case must NOT
-#     read as "no seed found", and it exits 0 too, because a report must never fail a boot.
+#   * no result file at all: cloud-init-local did not publish a datasource decision. This can happen when the
+#     seedless-boot generator omits that producer; it is not reported as a successful datasource search.
 #
-# The unit is ordered After=cloud-final.service, so this reads cloud-init's own result and never races it.
+# The report is ordered after cloud-init-local.service, the stage that publishes cloud-id, and is wanted by
+# multi-user.target. It has no cloud-final dependency: cloud-final runs after multi-user.target and may contain a long
+# runcmd, so ordering on it would hold the prompt back and create a cycle.
 #
 # Offline test hook: DR_CLOUD_INIT_ROOT prefixes every path this script reads (the shape the first-boot generator's
 # DR_FIRSTBOOT_ROOT has), so a test runs it against a temporary tree. Unset (every installed system) means the running
@@ -857,7 +980,7 @@ if [ -f "$CLOUD_ID" ]; then
   exit 0
 fi
 
-echo "dr-cloud-init: cloud-init recorded no datasource (still searching, still running, or did not start), so a seed attached now is not seen by this boot: 'cloud-init status --long' follows it"
+echo "dr-cloud-init: cloud-init-local did not publish a datasource decision for this boot; no seed result is available, check 'cloud-init status --long'"
 exit 0
 DR_CLOUD_REPORT_HEREDOC
   run chmod 755 "$target/$CLOUD_REPORT_SCRIPT" \
@@ -866,8 +989,7 @@ DR_CLOUD_REPORT_HEREDOC
   printf '%s\n' \
     '[Unit]' \
     'Description=debian-rollback: report in one console line what cloud-init did with this boot' \
-    'After=cloud-final.service' \
-    'Wants=cloud-final.service' \
+    'After=cloud-init-local.service' \
     '' \
     '[Service]' \
     'Type=oneshot' \

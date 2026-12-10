@@ -252,6 +252,18 @@ caller_pi_transport=${PI_TRANSPORT-}
 . "$SCRIPT_DIR/lib.sh"
 controller_init
 
+# One switch decides every model-facing shell (CTL-109). `off` (the shipped
+# default) leaves pi's own bash tool in place and loads no wrapper extension;
+# `on` keeps the PID-namespace sandbox; anything else refuses the launch, so a
+# typo cannot move the boundary. The controller pane launcher validates the
+# same value, and the pi-ctl monitor path is still its own containment (open
+# operator question, CTL-109).
+pidns_mode=${PI_CTL_PIDNS:?PI_CTL_PIDNS is not configured (see .env.controller)}
+case $pidns_mode in
+  on|off) ;;
+  *) printf 'ERROR: PI_CTL_PIDNS=%s; use on or off\n' "$pidns_mode" >&2; exit 2 ;;
+esac
+
 # controller.local.env is sourced after this script's Bash startup, so it can
 # still set BASH_ENV/ENV and export functions. Remove the startup hooks before
 # any child Bash (the namespace preflight or Pi's bash tool) can inherit them.
@@ -817,7 +829,7 @@ if ! git -C "$worktree" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   exit 2
 fi
 
-retry_limit=${PI_EMPTY_RETRY_LIMIT:-2}
+retry_limit=${PI_EMPTY_RETRY_LIMIT:?PI_EMPTY_RETRY_LIMIT is not configured (see .env.controller)}
 [[ $retry_limit =~ ^[0-9]+$ ]] || {
   echo 'PI_EMPTY_RETRY_LIMIT must be a non-negative integer' >&2
   exit 2
@@ -943,7 +955,7 @@ if [[ $run_mode == implementer ]]; then
     exit 2
   fi
 fi
-live_interval=${PI_LIVE_INTERVAL_SECONDS:-30}
+live_interval=${PI_LIVE_INTERVAL_SECONDS:?PI_LIVE_INTERVAL_SECONDS is not configured (see .env.controller)}
 if [[ ! $live_interval =~ ^[0-9]+$ ]] || (( live_interval == 0 )); then
   echo 'PI_LIVE_INTERVAL_SECONDS must be a positive integer' >&2
   exit 2
@@ -1182,7 +1194,7 @@ done
 # and installs a custom createLocalBashOperations({shellPath}) backend.
 pidns_wrapper=$SCRIPT_DIR/pi-pidns-bash
 pidns_extension=$SCRIPT_DIR/pi-pidns-extension.js
-if [[ $run_mode == implementer ]]; then
+if [[ $run_mode == implementer && $pidns_mode == on ]]; then
   if [[ ! -x $pidns_wrapper ]]; then
     echo "pi PID namespace wrapper is missing or not executable: $pidns_wrapper" >&2
     exit 2
@@ -1215,7 +1227,7 @@ if [[ $mode == new ]]; then
     if [[ -e $out/$name.$extension ]]; then existing+=("$out/$name.$extension"); fi
   done < <(controller_run_record_extensions)
   if (( ${#existing[@]} > 0 )); then
-    if [[ ${CONTROLLER_RUN_FORCE:-0} != 1 ]]; then
+    if [[ ${CONTROLLER_RUN_FORCE:?CONTROLLER_RUN_FORCE is not configured (see .env.controller)} != 1 ]]; then
       echo "controller run name already has evidence: $name" >&2
       printf '  %s\n' "${existing[@]}" >&2
       echo 'set CONTROLLER_RUN_FORCE=1 only to replace an intentionally abandoned or failed run' >&2
@@ -1372,6 +1384,8 @@ if [[ -n $pi_subscription_subaccount ]]; then
       >/dev/null 2>&1; then
     printf 'pi subscription route: %s is not ready (run: PI_CODING_AGENT_DIR=%s pi auth check --provider openai-codex)\n' \
       "openai-codex" "$pi_agent_dir" >&2
+    printf '  a codex login refreshes ONLY the codex copy; reseed pi with: %s/pi-auth-reseed.py --from-codex-home <codex-home> --pi-account %s\n' \
+      "${BASH_SOURCE[0]%/*}" "$pi_subscription_subaccount" >&2
     exit 2
   fi
   # The agent dir owns this subscription's defaults (defaultProvider,
@@ -1396,7 +1410,7 @@ PY
   # only an explicit PI_COROUTE_MODEL overrides it.
   provider=${PI_CODEX_PROVIDER:-${pi_provider:-openai-codex}}
   model=${PI_COROUTE_MODEL:-${pi_model:-gpt-6-luna}}
-  thinking=${PI_COROUTE_THINKING:-xhigh}
+  thinking=${PI_COROUTE_THINKING:?PI_COROUTE_THINKING is not configured (see .env.controller)}
   session_dir=$pi_agent_dir/sessions
   export PI_CODING_AGENT_DIR=$pi_agent_dir
 fi
@@ -1468,7 +1482,10 @@ fi
 # the first launch, a resume and each automatic continuation. `--no-extensions`
 # excludes project/user extension discovery but keeps the explicit `-e` path.
 if [[ $run_mode == implementer ]]; then
-  base_pi_args+=(--no-extensions -e "$pidns_extension")
+  base_pi_args+=(--no-extensions)
+  if [[ $pidns_mode == on ]]; then
+    base_pi_args+=(-e "$pidns_extension")
+  fi
   # Context size and the forced yield reach the agent inside the harness (CTL-88).
   export PI_CTX_RUN=$name PI_CTX_PRIME=$out/$name.prime.md
   base_pi_args+=(-e "$ctx_extension")
@@ -1737,7 +1754,7 @@ live_stop() {
 # and SIGTERM (bash runs it for TERM), and a SIGKILL leaves it to the kernel,
 # which releases the flock when the last holder dies.
 trap 'live_stop; controller_run_release' EXIT
-if [[ ${PI_LIVE:-1} == 1 ]]; then
+if [[ ${PI_LIVE:?PI_LIVE is not configured (see .env.controller)} == 1 ]]; then
   # The sidecar must not inherit the name lock: it can outlive a killed wrapper
   # by one interval, and it holds no ownership of the run name.
   ( controller_close_ownership_fds

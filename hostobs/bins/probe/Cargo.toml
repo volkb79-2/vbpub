@@ -4,8 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-[lints]
-workspace = true
+# HOB-92's signalfd FFI boundary is audited in driver.rs and pinned by check-lints.py.
+# The package denies unsafe code crate-wide; driver.rs opts in with one module-level
+# `#![allow(unsafe_code)]`, so an `unsafe` added in main.rs, live.rs or sampler.rs fails to compile.
+[lints.rust]
+unsafe_code = "deny"
 
 [dependencies]
 hostobs-kernel = { path = "../../crates/kernel" }

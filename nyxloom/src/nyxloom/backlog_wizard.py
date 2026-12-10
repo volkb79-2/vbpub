@@ -22,7 +22,7 @@ _FORM_FIELDS = (
     "spec_owner",
 )
 _CHOICES = {
-    "type": ("feature", "bugfix"),
+    "type": ("feature", "bugfix", "docs", "cleanup", "decision", "enhancement"),
     "severity": ("low", "medium", "high"),
     "context_estimate": ("small", "medium", "large"),
 }

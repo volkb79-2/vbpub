@@ -652,7 +652,7 @@ def _local_backlog_group() -> VerbSpec:
     common_project = _options_project_id()
     new_options = (
         common_project,
-        _opt("--type", "Entry type", choices=("feature", "bugfix"), default=None),
+        _opt("--type", "Entry type", choices=("feature", "bugfix", "docs", "cleanup", "decision", "enhancement"), default=None),
         _opt("--severity", "Entry severity", choices=("low", "medium", "high"), default=None),
         _opt("--priority", "Entry priority", type=int, default=None),
         _opt("--component", "Owning component", default=None),
