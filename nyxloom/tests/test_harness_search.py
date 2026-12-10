@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from nyxloom.cli import _render_search_card
 from nyxloom.cli_registry import harness_cli
 from nyxloom.harness_index import HarnessSearchIndex
 from nyxloom.session_extract.locate import LocateError
@@ -2897,6 +2898,40 @@ def test_claude_harness_framing_is_synthetic_and_system_reminders_are_removed(
     assert api_error_hit.snippet_synthetic is True
 
 
+def test_claude_title_event_is_metadata_not_a_conversation_record(
+    tmp_path, monkeypatch, capsys,
+):
+    root = tmp_path / "claude-projects"
+    source = root / "project" / "claude-title.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "user", "uuid": "u1", "sessionId": "claude-title",
+         "parentUuid": None, "timestamp": "2026-12-01T10:00:00Z",
+         "message": {"content": "an unrelated operator request"}},
+        {"type": "custom-title", "customTitle": "Rollback deployment discussion",
+         "timestamp": "2026-12-01T10:01:00Z"},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    index_path = tmp_path / "cache" / "nyxloom" / "harness-index.db"
+
+    [hit] = search.search_sessions(
+        "rollback", client="claude", source_roots=(root,), role="any",
+        explain=True, index_path=index_path,
+    )
+
+    assert hit.title == "Rollback deployment discussion"
+    assert hit.matching_records == 0
+    assert hit.snippet_role == "title"
+    assert hit.field_breakdown == {"rollback": {"title": 1}}
+    assert "metadata match in title" in _render_search_card(1, hit)
+    [session] = HarnessSearchIndex(index_path).get_sessions(clients=("claude",))
+    assert session.record_count == 1
+    assert harness_cli().run(argv=["show", "claude-title"]) == 0
+    assert "1 records;" in capsys.readouterr().out
+
+
 def test_codex_new_event_msg_prose_is_indexed_once_and_reasoning_is_omitted(
     tmp_path, monkeypatch,
 ):
@@ -2942,6 +2977,8 @@ def test_codex_new_event_msg_prose_is_indexed_once_and_reasoning_is_omitted(
     assert hit.operator_turns == 1
     assert hit.assistant_turns == 1
     assert hit.matching_records == 1
+    [session] = HarnessSearchIndex(index_path).get_sessions(clients=("codex",))
+    assert session.record_count == 2
     assert search.search_sessions(
         "responseitemneedle", client="codex", source_roots=(root,), role="any",
         include_synthetic=True, index_path=index_path,
@@ -2963,6 +3000,9 @@ def test_pi_tool_result_paired_with_harness_search_is_excluded(tmp_path, monkeyp
     _write_jsonl(
         source,
         {"type": "session", "version": 3, "id": "pi-search-result", "cwd": "/project"},
+        {"type": "message", "message": {"role": "user", "content": [{
+            "type": "text", "text": "needle from the actual operator request",
+        }]}},
         {"type": "message", "message": {"role": "assistant", "content": [{
             "type": "toolCall", "id": "search-call", "name": "bash",
             "arguments": {"command": "nyxloom-harness search needle"},
@@ -2975,10 +3015,12 @@ def test_pi_tool_result_paired_with_harness_search_is_excluded(tmp_path, monkeyp
     for name in search._CURRENT_SESSION_ENV:
         monkeypatch.delenv(name, raising=False)
 
-    assert search.search_sessions(
+    [hit] = search.search_sessions(
         "needle", client="pi", source_roots=(root,), role="any",
         index_path=tmp_path / "index" / "harness.db",
-    ) == []
+    )
+    assert hit.matching_records == 1
+    assert hit.operator_turns == 1
 
 
 def test_claude_is_compact_summary_marker_is_synthetic_without_text_heuristic(

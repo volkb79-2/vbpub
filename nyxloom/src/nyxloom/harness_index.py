@@ -229,7 +229,9 @@ class HarnessSearchIndex:
 
         ``records`` yields ``(session_id, normalized_record)``. Each normalized
         record has role, timestamp, text, synthetic, and optional session
-        metadata fields. It is not consumed when the cached source is current.
+        metadata fields. Its optional kind may be metadata for a source row
+        whose fields update the session but are not conversation evidence. It
+        is not consumed when the cached source is current.
         """
         source_text = str(Path(source).expanduser().resolve())
         try:
@@ -274,6 +276,7 @@ class HarnessSearchIndex:
                         "record_count": 0,
                     })
                     role = str(item.get("role") or "other")
+                    kind = str(item.get("kind") or "record")
                     timestamp = _optional_text(item.get("timestamp"))
                     content = str(item.get("text") or "")
                     synthetic = bool(item.get("synthetic", False))
@@ -290,29 +293,31 @@ class HarnessSearchIndex:
                     if timestamp:
                         row["first_activity"] = row["first_activity"] or timestamp
                         row["last_activity"] = timestamp
-                    if role == "user" and not synthetic and not self_search:
-                        row["operator_turns"] = int(row["operator_turns"]) + 1
-                        if content.strip() and row["first_prompt"] is None:
-                            row["first_prompt"] = content
-                    elif role == "assistant" and not synthetic and not self_search:
-                        row["assistant_turns"] = int(row["assistant_turns"]) + 1
-                        if content.strip():
-                            row["last_assistant"] = content
-                    if not self_search:
-                        row["record_count"] = int(row["record_count"]) + 1
-                    self._insert_record(
-                        connection,
-                        client=client,
-                        session_id=session_id,
-                        source=source_text,
-                        ordinal=ordinal,
-                        role=role,
-                        timestamp=timestamp,
-                        text=content,
-                        synthetic=synthetic,
-                        self_search=self_search,
-                        search_command=str(item.get("search_command") or ""),
-                    )
+                    if kind == "record":
+                        if role == "user" and not synthetic and not self_search:
+                            row["operator_turns"] = int(row["operator_turns"]) + 1
+                            if content.strip() and row["first_prompt"] is None:
+                                row["first_prompt"] = content
+                        elif role == "assistant" and not synthetic and not self_search:
+                            row["assistant_turns"] = int(row["assistant_turns"]) + 1
+                            if content.strip():
+                                row["last_assistant"] = content
+                        if not self_search:
+                            row["record_count"] = int(row["record_count"]) + 1
+                        self._insert_record(
+                            connection,
+                            client=client,
+                            session_id=session_id,
+                            source=source_text,
+                            ordinal=ordinal,
+                            role=role,
+                            timestamp=timestamp,
+                            text=content,
+                            synthetic=synthetic,
+                            self_search=self_search,
+                            search_command=str(item.get("search_command") or ""),
+                            kind=kind,
+                        )
 
                 for session_id, row in current.items():
                     parent_id = _optional_text(row.get("parent_id"))

@@ -48,4 +48,6 @@ The harness store is owned by Nyxloom's search and extract layer. Per-session da
 
 **2026-12-10** — The private incremental FTS5 cache is implemented and its behavioral tests pass. Schema-v5 cold-build size/time and common-query latency at real-store scale remain unmeasured; keep this entry open.
 
-**2026-12-10** — The index schema is now v6; the bump invalidates v5 rows so Pi extension and system records are reclassified as synthetic. Real-store cold-build size/time and common-query latency remain unmeasured, so this entry stays open.
+**2026-12-10** — An intermediate v6 schema bump invalidated v5 rows so Pi extension and system records were reclassified as synthetic.
+
+**2026-12-10** — The current index schema is v8. It invalidates older cached projections so Codex's canonical `event_msg` prose layer, Claude's synthetic framing/API-error classes, and metadata-only records are rebuilt correctly; existing saved search handles are cleared by the rebuild. Real-store cold-build size/time and common-query latency remain unmeasured, so this entry stays open.
