@@ -65,6 +65,14 @@
 //!   `shutting-down` ([`Conn::close_for`] reads no time). The server keeps no stopping flag: the
 //!   driver stops calling [`Server::accept`] after `shutdown` (an `accept` after it would
 //!   register a connection that nothing closes).
+//! - **The stop path ends in [`Server::stopped`].** `shutdown` closes every connection and the
+//!   driver finishes the ones that held final bytes ([`Server::take_final`]); then the driver
+//!   calls [`Server::stopped`], which hands the backend its one stop notice
+//!   ([`Backend::stopped`]) after the last `connection_closed` of that stop path. It runs on
+//!   both stop causes (a `SIGTERM` and an internal sampler stop) and never on an ordinary turn,
+//!   so a backend with buffered state (the probe's store) publishes it exactly when serving has
+//!   ended. The server calls it nowhere else and does not guard a second call: the driver's one
+//!   call site is the contract.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
@@ -502,6 +510,16 @@ impl<B: Backend + QueryBackend> Server<B> {
             conn.close_for(Code::ShuttingDown, &mut self.hub);
         }
         self.sweep()
+    }
+
+    /// The stop path is over: every connection the stop path closed is finished. Hand the
+    /// backend its one stop notice ([`Backend::stopped`]), after the last
+    /// [`Server::finish`] of that path, so a backend with buffered state publishes it once.
+    ///
+    /// The driver calls it once per served process and the server calls it nowhere else; see the
+    /// module docs. The server keeps no flag, so a second call reaches the backend again.
+    pub fn stopped(&mut self) {
+        self.backend.stopped();
     }
 
     /// The connection of `id`, if known.
@@ -1695,6 +1713,9 @@ mod tests {
     struct CloseRecordingBackend {
         fixed: FixedBackend,
         closed: Arc<Mutex<Vec<(ConnId, u64)>>>,
+        /// Every call of `stopped`, carrying the number of closes recorded before it, so a test
+        /// can see that the notice comes once and only after the last `connection_closed`.
+        stopped: Arc<Mutex<Vec<usize>>>,
         now_ns: u64,
     }
 
@@ -1754,6 +1775,14 @@ mod tests {
                 .lock()
                 .expect("close-recording lock")
                 .push((conn, self.now_ns));
+        }
+
+        fn stopped(&mut self) {
+            let closed = self.closed.lock().expect("close-recording lock").len();
+            self.stopped
+                .lock()
+                .expect("stop-recording lock")
+                .push(closed);
         }
     }
 
@@ -2691,9 +2720,11 @@ mod tests {
     #[test]
     fn shutdown_finishes_each_removed_connection_through_the_close_hook_once() {
         let closed = Arc::new(Mutex::new(Vec::new()));
+        let stopped = Arc::new(Mutex::new(Vec::new()));
         let backend = CloseRecordingBackend {
             fixed: FixedBackend::new(),
             closed: Arc::clone(&closed),
+            stopped: Arc::clone(&stopped),
             now_ns: 0,
         };
         let mut server = Server::new(ServerLimits::new(), backend);
@@ -2717,11 +2748,71 @@ mod tests {
     }
 
     #[test]
-    fn conn_open_span_survives_idle_until_peer_eof_and_closes_at_that_turn() {
+    fn stopped_is_forwarded_once_and_after_the_last_connection_closed() {
         let closed = Arc::new(Mutex::new(Vec::new()));
+        let stopped = Arc::new(Mutex::new(Vec::new()));
         let backend = CloseRecordingBackend {
             fixed: FixedBackend::new(),
             closed: Arc::clone(&closed),
+            stopped: Arc::clone(&stopped),
+            now_ns: 0,
+        };
+        let mut server = Server::new(ServerLimits::new(), backend);
+        let peer = |uid| Peer {
+            uid,
+            pid: None,
+            comm: None,
+            cgroup: None,
+        };
+        // One connection the shutdown sweep finishes (it holds no final bytes) and one that holds
+        // final bytes, so the driver's own loop takes and finishes it: the two halves of the stop
+        // path, in the order the driver runs them.
+        let swept_one = server
+            .accept(Level::Observer, Some(peer(31)), 0)
+            .id()
+            .expect("the swept connection is accepted");
+        let held = server
+            .accept(Level::Observe, Some(peer(32)), 0)
+            .id()
+            .expect("the held connection is accepted");
+        server.on_bytes(held, &client_prefix(2), 0);
+        assert!(
+            stopped.lock().expect("stop-recording lock").is_empty(),
+            "an ordinary turn reaches no stop notice"
+        );
+
+        assert_eq!(server.shutdown(), vec![swept_one]);
+        assert!(
+            stopped.lock().expect("stop-recording lock").is_empty(),
+            "the notice waits for the connection that holds final bytes"
+        );
+        assert!(server.take_final(held).is_some());
+        server.finish(held);
+        assert_eq!(
+            *closed.lock().expect("close-recording lock"),
+            vec![(swept_one, 0), (held, 0)]
+        );
+        assert!(
+            stopped.lock().expect("stop-recording lock").is_empty(),
+            "the server never calls the notice itself"
+        );
+
+        server.stopped();
+        assert_eq!(
+            *stopped.lock().expect("stop-recording lock"),
+            vec![2],
+            "one notice, after both connection closes"
+        );
+    }
+
+    #[test]
+    fn conn_open_span_survives_idle_until_peer_eof_and_closes_at_that_turn() {
+        let closed = Arc::new(Mutex::new(Vec::new()));
+        let stopped = Arc::new(Mutex::new(Vec::new()));
+        let backend = CloseRecordingBackend {
+            fixed: FixedBackend::new(),
+            closed: Arc::clone(&closed),
+            stopped: Arc::clone(&stopped),
             now_ns: 0,
         };
         let mut server = Server::new(ServerLimits::new(), backend);
