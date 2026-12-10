@@ -2758,12 +2758,7 @@ mod tests {
             now_ns: 0,
         };
         let mut server = Server::new(ServerLimits::new(), backend);
-        let peer = |uid| Peer {
-            uid,
-            pid: None,
-            comm: None,
-            cgroup: None,
-        };
+        let peer = |uid| Peer { uid, pid: None, comm: None, cgroup: None };
         // One connection the shutdown sweep finishes (it holds no final bytes) and one that holds
         // final bytes, so the driver's own loop takes and finishes it: the two halves of the stop
         // path, in the order the driver runs them.
@@ -2788,10 +2783,7 @@ mod tests {
         );
         assert!(server.take_final(held).is_some());
         server.finish(held);
-        assert_eq!(
-            *closed.lock().expect("close-recording lock"),
-            vec![(swept_one, 0), (held, 0)]
-        );
+        assert_eq!(*closed.lock().expect("close-recording lock"), vec![(swept_one, 0), (held, 0)]);
         assert!(
             stopped.lock().expect("stop-recording lock").is_empty(),
             "the server never calls the notice itself"

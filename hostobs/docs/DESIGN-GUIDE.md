@@ -522,14 +522,12 @@ a run that never annotates again is still an open span rather than an error. Whe
 each span it left open gets one `end` with `outcome: "abandoned"` and `inferred: true`, stamped at the close.
 On `SIGTERM` the probe now runs that same close before it exits: it finishes every connection, writes
 each open span's inferred `abandoned` end, seals the store, and exits 0. `systemctl stop` and
-`systemctl restart` are
-the operator's normal upgrade path, so a stop must not look like a crash; a routine stop that left
-spans open would make every upgrade indistinguishable from a fault in the span record. The seal is
-part of that close because the stop turn's records otherwise stay in the segment the process was
-still writing: sealing gives them a footer and the sealed name, which is what the store's naming
-contract says a reader may rely on (docs/SEGMENT-FORMAT.md). `Backend::stopped` is the one hook
-that runs this, after the last connection, on both stop causes.
-The
+`systemctl restart` are the operator's normal upgrade path, so a stop must not look like a crash;
+a routine stop that left spans open would make every upgrade indistinguishable from a fault in
+the span record. The seal is part of that close because the stop turn's records otherwise stay in
+the segment the process was still writing: sealing gives them a footer and the sealed name the
+store's naming contract (docs/SEGMENT-FORMAT.md) lets a reader rely on, and `Backend::stopped` is
+the one hook that runs it, after the last connection, on both stop causes. The
 `closing shutting-down` EVT is one best-effort non-blocking write (WIRE §5.4), not part of the
 guarantee. A crash or `SIGKILL` still does none of that and leaves those spans open; HOB-92 is
 closed, not an open exception. The connection caps — 128 open connections total and 64 per peer uid — are what
