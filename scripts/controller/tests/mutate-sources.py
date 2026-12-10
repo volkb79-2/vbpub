@@ -719,8 +719,7 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-since-marker.py",
        '    if marker:\n        command += ["--since", marker]',
        '    if False:\n        command += ["--since", marker]')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-unknown-tail-option.py",
-       '        "--budget-tokens", str(budget),\n        "--no-color",',
-       '        "--budget-tokens", str(budget),\n        "--tail-prose-tokens", "10000",\n        "--no-color",')
+       '    if tail is not None:', '    if True:')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-error-uses-help-tail.py",
        'f"{diagnostic[:300] if diagnostic else \'no diagnostic output\'}"',
        'f"{detail[-1][:300] if detail else \'no output\'}"')
