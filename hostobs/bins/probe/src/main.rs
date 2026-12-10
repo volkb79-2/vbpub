@@ -118,6 +118,7 @@ fn serve(config_path: &Path) -> Result<i32, ProcessError> {
         max_rows: config.max_rows,
     };
     let stop = Arc::new(AtomicBool::new(false));
+    let signal_cause = Arc::new(AtomicBool::new(false));
     let _sampler = sampler::spawn(
         sampler_cfg,
         Arc::clone(&published),
@@ -140,12 +141,13 @@ fn serve(config_path: &Path) -> Result<i32, ProcessError> {
         listeners,
         driver::PollDescriptors { wake, signal },
         stop,
+        signal_cause,
         Path::new(PROC_ROOT),
         &config.cgroup_root,
         &mut now_ns,
     );
     result
-        .map(|from_sigterm| if from_sigterm { 0 } else { 1 })
+        .map(driver::StopCause::exit_status)
         .map_err(ProcessError::Run)
 }
 
