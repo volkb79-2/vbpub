@@ -1183,20 +1183,27 @@ def is_pi_stream(path: Path) -> bool:
     return _pi_stream_header(path)["shape"] == "run"
 
 
-def _pi_result_chars(obj: dict) -> int:
+def _pi_result_chars(obj: dict) -> int | None:
     """Character length of a `tool_execution_end` result's text, measured and
-    discarded -- the result body is never retained."""
+    discarded -- the result body is never retained. ``None`` means the result
+    shape is not one this reader can measure."""
     result = obj.get("result")
     if not isinstance(result, dict):
-        return 0
+        return None
     content = result.get("content")
     if isinstance(content, list):
-        return sum(len(b["text"]) for b in content
-                   if isinstance(b, dict) and b.get("type") == "text"
-                   and isinstance(b.get("text"), str))
+        chars = 0
+        for block in content:
+            if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+                return None
+            if block["type"] == "text":
+                if not isinstance(block.get("text"), str):
+                    return None
+                chars += len(block["text"])
+        return chars
     if isinstance(content, str):
         return len(content)
-    return 0
+    return None
 
 
 def _pi_bash_paths(command: str, extra_prefixes: tuple[str, ...] = (),
@@ -1217,8 +1224,11 @@ def _pi_bash_paths(command: str, extra_prefixes: tuple[str, ...] = (),
     def normalize_candidate(token: str) -> tuple[str | None, str | None]:
         if not token or token.startswith("-") or PI_PATH_GLOB_RE.search(token):
             return None, None
-        if "." not in Path(token).name or "/" not in token:
+        basename = Path(token).name
+        if "." not in basename or basename in {".", ".."}:
             return None, None
+        if "/" not in token and not current_dir:
+            return None, token
         if token.startswith("/"):
             absolute = token
         elif current_dir:
@@ -1436,6 +1446,8 @@ def compute_orientation_pi(path: Path) -> dict:
     end_chars: dict[str, int] = {}
     end_positions: dict[str, int] = {}
     duplicate_end_positions: list[tuple[str, int]] = []
+    duplicate_start_positions: list[tuple[str, int]] = []
+    unmeasured_result_positions: list[int] = []
     end_ids: set[str] = set()
     start_ids: set[str] = set()
     malformed_call_positions: list[int] = []
@@ -1499,7 +1511,11 @@ def compute_orientation_pi(path: Path) -> dict:
                 continue
             end_ids.add(tid)
             end_positions[tid] = seen_starts
-            end_chars[tid] = _pi_result_chars(obj)
+            result_chars = _pi_result_chars(obj)
+            if result_chars is None:
+                unmeasured_result_positions.append(seen_starts)
+                result_chars = 0
+            end_chars[tid] = result_chars
 
     # Pass 2 (the CALLs), in order. Continue after the boundary to count later
     # Bash mutations for the audit line, but do not add them to orientation.
@@ -1518,7 +1534,10 @@ def compute_orientation_pi(path: Path) -> dict:
                 malformed_call_positions.append(idx)
             if raw_tid is not None and not isinstance(raw_tid, str):
                 malformed_call_positions.append(idx)
-            if tid:
+            duplicate_start = bool(tid and tid in start_ids)
+            if duplicate_start:
+                duplicate_start_positions.append((tid, idx))
+            elif tid:
                 start_ids.add(tid)
             else:
                 malformed_call_positions.append(idx)
@@ -1541,6 +1560,10 @@ def compute_orientation_pi(path: Path) -> dict:
                 boundary_idx = idx
                 boundary_kind = name
                 boundary_target = tin.get("path") or tin.get("filePath") or ""
+            if duplicate_start:
+                # One result is paired to this ID. Counting it again would
+                # silently charge the same result twice.
+                continue
             if boundary_idx is not None and idx >= boundary_idx:
                 continue
             chars = end_chars.get(tid, 0)
@@ -1605,11 +1628,18 @@ def compute_orientation_pi(path: Path) -> dict:
     relevant_duplicates = sorted(tid for tid, idx in duplicate_end_positions
                                  if tid in relevant_ids
                                  and (boundary_idx is None or idx <= boundary_idx))
+    relevant_duplicate_starts = sorted(tid for tid, idx in duplicate_start_positions
+                                       if boundary_idx is None or idx <= boundary_idx)
+    relevant_unmeasured_results = sum(
+        1 for idx in unmeasured_result_positions
+        if boundary_idx is None or idx <= boundary_idx
+    )
     unique_unclassified = list(dict.fromkeys(unclassified_paths))
     record_complete = not (relevant_unknown or relevant_malformed or unpaired_calls
                            or orphan_ends or relevant_duplicates
-                           or unique_unclassified
+                           or relevant_duplicate_starts or relevant_unmeasured_results
                            or header.get("version") != PI_RUN_STREAM_VERSION)
+    path_complete = not unique_unclassified
     bash_before_boundary = [idx for idx in bash_call_indices
                             if boundary_idx is None or idx < boundary_idx]
 
@@ -1629,12 +1659,16 @@ def compute_orientation_pi(path: Path) -> dict:
         per_file=per_file,
         tool_split=tool_split,
         schema_version=header.get("version"),
-        measurement_complete=record_complete,
+        measurement_complete=record_complete and path_complete,
+        records_complete=record_complete,
+        paths_complete=path_complete,
         unknown_record_types=dict(sorted(relevant_unknown.items())),
         malformed_records=relevant_malformed,
         unpaired_calls=unpaired_calls,
         orphan_ends=orphan_ends,
         duplicate_end_ids=relevant_duplicates,
+        duplicate_start_ids=relevant_duplicate_starts,
+        unmeasured_results=relevant_unmeasured_results,
         mutating_bash_calls=len(mutating_bash_indices),
         first_mutating_bash_call=(mutating_bash_indices[0]
                                   if mutating_bash_indices else None),
@@ -1702,9 +1736,12 @@ def _print_orientation(name: str, d: dict, handoff_scope: set[str] | None,
     else:
         target = d.get("boundary_target")
         target_text = f" -> {target}" if target else ""
+        before_text = f"{d['orientation_calls']} {calls_noun} before it"
+        if boundary_unit == "assistant message":
+            before_text += " (including earlier calls in the boundary message)"
         print(f"  orientation ends at {boundary_unit} #{d['boundary_idx']} "
-              f"({boundary_phrase}{target_text}); {d['orientation_calls']} {calls_noun} "
-              f"before it, {len(per_file)} distinct files/paths, "
+              f"({boundary_phrase}{target_text}); {before_text}, "
+              f"{len(per_file)} distinct files/paths, "
               f"~{d['total_tokens']:,} tokens read (chars/4 estimate)")
     if d.get("mutating_bash_calls"):
         first = d.get("first_mutating_bash_call")
@@ -1714,8 +1751,11 @@ def _print_orientation(name: str, d: dict, handoff_scope: set[str] | None,
     if d.get("bash_calls_before_boundary"):
         print("  Bash boundary scan is heuristic; unrecognized commands may also write files")
     if "measurement_complete" in d:
-        print(f"  Pi record measurement: {'complete' if d['measurement_complete'] else 'incomplete'} "
+        records_complete = d.get("records_complete", d["measurement_complete"])
+        paths_complete = d.get("paths_complete", not d.get("unclassified_paths"))
+        print(f"  Pi record measurement: {'complete' if records_complete else 'incomplete'} "
               f"(schema version {d.get('schema_version')!r})")
+        print(f"  Pi path classification: {'complete' if paths_complete else 'incomplete'}")
         unknown = d.get("unknown_record_types") or {}
         if unknown:
             print("  unrecognized pi record types: " + ", ".join(
@@ -1724,10 +1764,13 @@ def _print_orientation(name: str, d: dict, handoff_scope: set[str] | None,
             print(f"  malformed pi records: {d['malformed_records']}")
         for key, label in (("unpaired_calls", "tool calls without results"),
                            ("orphan_ends", "results without tool calls"),
-                           ("duplicate_end_ids", "duplicate tool results")):
+                           ("duplicate_end_ids", "duplicate tool results"),
+                           ("duplicate_start_ids", "duplicate tool-call starts")):
             values = d.get(key) or []
             if values:
                 print(f"  {label}: {len(values)}")
+        if d.get("unmeasured_results"):
+            print(f"  tool results with unrecognized shape: {d['unmeasured_results']}")
     if d.get("unclassified_paths"):
         print(f"  unclassified file paths: {len(d['unclassified_paths'])} "
               f"across {d.get('unclassified_calls', len(d['unclassified_paths']))} calls")
@@ -1777,6 +1820,8 @@ def cmd_orient(args):
     for path_str in args.files:
         path = Path(path_str)
         header = _pi_stream_header(path)
+        if header["shape"] == "unreadable":
+            raise SystemExit(f"cannot read session file: {path}")
         if header["shape"] == "stored":
             raise SystemExit("orient measures pi --mode json run streams; this is a stored pi session")
         if force_pi and header["shape"] != "run":

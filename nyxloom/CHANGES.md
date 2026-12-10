@@ -19,9 +19,14 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   `tool_execution_update` records against 88 completed calls). Native writes
   and recognized Bash-mediated writes end the measured interval. The Bash
   detector is explicitly heuristic, and the output reports that limitation,
-  unknown record types, incomplete result pairs and unclassified file paths.
-  Pi path accounting handles worktree-relative `cd`, `awk`, `wc`, and sed
-  slices; wildcard patterns are not counted as files. `--json` and `--handoff`
+  unknown record types, duplicate starts, unmeasured result shapes, incomplete
+  result pairs and unclassified file paths. Duplicate starts do not charge the
+  same result twice. Record completeness and path classification have separate
+  status lines; cwd-relative bare filenames are classified when the stream gives
+  a cwd, and otherwise remain visible as unclassified. Pi path accounting
+  handles worktree-relative `cd`, `awk`, `wc`, and sed slices; wildcard patterns
+  are not counted as files. Claude Bash rows retain `kind=cmd`, while Pi Bash
+  rows report `full` or `slice` from its command-level reader. `--json` and `--handoff`
   remain available, with a pi-only `tool split:` line. The tester-unified lane
   now instruments `tools/` and declares `tools/jsonl-metrics.py` as an
   exact-file Assay source root, so R1 judges the changed implementation.
