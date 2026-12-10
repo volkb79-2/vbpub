@@ -680,6 +680,35 @@ def test_pi_session_listing_skips_non_pi_files_and_reports_incomplete_entry_read
         sessions._list_pi_directory(root, recurse=True)
 
 
+def test_pi_header_search_skips_incomplete_and_other_project_headers(tmp_path):
+    root = tmp_path / "sessions"
+    wanted_project = tmp_path / "wanted"
+    other_project = tmp_path / "other"
+    wanted_project.mkdir()
+    other_project.mkdir()
+    incomplete = _header()
+    incomplete.pop("cwd")
+    _write(root / "incomplete.jsonl", incomplete)
+    malformed_identity = _header()
+    malformed_identity["id"] = ""
+    malformed_identity["cwd"] = str(wanted_project)
+    _write(root / "malformed-identity.jsonl", malformed_identity)
+    other = _header()
+    other["id"] = "other-project-session"
+    other["cwd"] = str(other_project)
+    _write(root / "other.jsonl", other)
+    wanted = _header()
+    wanted["id"] = "wanted-project-session"
+    wanted["cwd"] = str(wanted_project)
+    _write(root / "wanted.jsonl", wanted)
+
+    headers = sessions._list_pi_directory(
+        root, recurse=True, project_identity=wanted_project.resolve(), header_only=True,
+    )
+
+    assert [header.id for header in headers] == ["wanted-project-session"]
+
+
 def test_pi_sessions_report_unreadable_session_files(tmp_path, monkeypatch):
     root = tmp_path / "pi-sessions"
     _write(root / "candidate.jsonl", _header())

@@ -358,6 +358,26 @@ def sniff(path: Path, *, strict: bool = False) -> bool:
     that shape (Codex's nearest is ``session_meta`` with a ``payload``), so
     the content check -- not a file suffix -- is the discriminator.
     """
+    return session_header(path, strict=strict) is not None
+
+
+def session_header(path: Path, *, strict: bool = False) -> dict[str, Any] | None:
+    """Read only Pi's bounded session header for fast store discovery."""
+    header, _session_record_seen = session_header_info(path, strict=strict)
+    return header
+
+
+def session_header_info(
+    path: Path, *, strict: bool = False,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Return the header candidate and whether any Pi ``session`` record was seen.
+
+    Search needs to distinguish an empty or unrelated directory from a Pi
+    session file whose identity header is malformed. The caller validates the
+    candidate's identity and decides whether a malformed file is skipped or
+    makes a store indeterminate.
+    """
+    session_record_seen = False
     try:
         with Path(path).open("r", errors="ignore") as handle:
             for index, line in enumerate(handle):
@@ -372,16 +392,17 @@ def sniff(path: Path, *, strict: bool = False) -> bool:
                     continue
                 if not isinstance(rec, dict) or record_type(rec) != "session":
                     continue
+                session_record_seen = True
                 version = rec.get("version")
                 if isinstance(version, bool) or not isinstance(version, int):
                     continue
                 if isinstance(rec.get("id"), str) and isinstance(rec.get("cwd"), str):
-                    return True
+                    return rec, True
     except OSError:
         if strict:
             raise
-        return False
-    return False
+        return None, session_record_seen
+    return None, session_record_seen
 
 
 def list_sessions(path: Path) -> list[str]:
