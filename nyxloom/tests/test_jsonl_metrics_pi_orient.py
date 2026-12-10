@@ -531,13 +531,15 @@ def test_duplicate_or_orphan_results_and_killed_calls_are_visible(metrics, tmp_p
 def test_claude_bash_external_paths_are_reported_and_costed(metrics, monkeypatch, capsys, tmp_path):
     transcript = _write(tmp_path, "claude-external.jsonl", [
         {"type": "assistant", "timestamp": "2026-12-04T00:00:00Z",
-         "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash",
+         "message": {"usage": {"input_tokens": 1, "output_tokens": 1},
+                     "content": [{"type": "tool_use", "id": "t1", "name": "Bash",
                                     "input": {"command": "cat /tmp/external-project/src/module.py"}}]}},
         {"type": "user", "message": {"content": [
             {"type": "tool_result", "tool_use_id": "t1", "content": "x" * 400},
         ]}},
         {"type": "assistant", "timestamp": "2026-12-04T00:00:01Z",
-         "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Edit",
+         "message": {"usage": {"input_tokens": 1, "output_tokens": 1},
+                     "content": [{"type": "tool_use", "id": "t2", "name": "Edit",
                                     "input": {"file_path": "/workspaces/vbpub/nyxloom/src/x.py"}}]}},
     ])
     d = metrics.compute_orientation(transcript)
@@ -551,7 +553,7 @@ def test_claude_bash_external_paths_are_reported_and_costed(metrics, monkeypatch
 def test_claude_boundary_labels_its_assistant_message_index(metrics, monkeypatch, capsys, tmp_path):
     transcript = _write(tmp_path, "claude-batched.jsonl", [
         {"type": "assistant", "timestamp": "2026-12-04T00:00:00Z",
-         "message": {"content": [
+         "message": {"usage": {"input_tokens": 1, "output_tokens": 1}, "content": [
              {"type": "tool_use", "id": "t1", "name": "Read",
               "input": {"file_path": "/workspaces/dstdns/libs/a.py"}},
              {"type": "tool_use", "id": "t2", "name": "Read",

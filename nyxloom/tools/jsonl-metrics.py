@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import sys
@@ -1032,7 +1033,7 @@ def compute_orientation(path: Path) -> dict:
     unclassified_paths: list[str] = []
     unclassified_calls: set[int] = set()
     for idx, tid, name, tin in iter_tool_uses_full(path):
-        if name not in _ORIENT_TOOLS:
+        if name not in _ORIENT_TOOLS and name not in _MUTATING_TOOLS:
             continue
         if name == "Bash":
             cmd = tin.get("command") or ""
