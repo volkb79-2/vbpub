@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -62,7 +63,10 @@ def transcript(
     if proc_last is None:
         proc_last = "last\tpid=4321\tutime=1010\tstime=2\thz=100\tmono_ns=60001000000"
     if identity is None:
-        identity = "identity\tpid=4321\tcmdline=/tmp/hostobs-probe --config /tmp/x.toml"
+        identity = (
+            "identity\tpid=4321\tspawner=4321\tshape=exec-in-place"
+            "\tcmdline=/tmp/hostobs-probe --config /tmp/x.toml"
+        )
     kind = "graceful SIGTERM" if probe_exit == 0 else "exit"
     return "\n".join(
         [
@@ -125,6 +129,7 @@ class MeasurementBlock(unittest.TestCase):
         self.assertIn("entity=/", result.scope)
         self.assertIn("block-cgroup=container(probe+clients+tool)", result.scope)
         self.assertIn("process-cgroup=probe-only(pid=4321)", result.scope)
+        self.assertIn("pid-shape=exec-in-place spawner=4321", result.scope)
         self.assertIn("entities=1", result.scope)
 
 
@@ -196,6 +201,95 @@ class Refusals(unittest.TestCase):
             ),
             "did not increase across the window",
         )
+
+
+def write_cmdline(root: Path, pid: int, argv: list[str]) -> None:
+    """One fake `<root>/<pid>/cmdline`, NUL-separated like the real file."""
+    directory = root / str(pid)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "cmdline").write_bytes(
+        b"\0".join(part.encode("utf-8") for part in argv) + b"\0"
+    )
+
+
+def write_children(root: Path, pid: int, children: list[int]) -> None:
+    """One fake `task/<tid>/children` file, the kernel's own children-of-a-task witness."""
+    task = root / str(pid) / "task" / str(pid)
+    task.mkdir(parents=True, exist_ok=True)
+    (task / "children").write_text("".join(f"{child}" + " " for child in children), encoding="utf-8")
+
+
+class ProbePidResolution(unittest.TestCase):
+    """A single instantaneous `/proc/<pid>/cmdline` read races the spawner; observation does not."""
+
+    def test_the_spawner_that_execs_in_place_is_confirmed_after_the_race(self):
+        """(a) The spawner names `sh` first, then the same pid names the probe."""
+        with tempfile.TemporaryDirectory(prefix="hob99-proc-") as temporary:
+            root = Path(temporary)
+            probe = (root / "hostobs-probe").resolve()
+            spawner = 4321
+            write_cmdline(root, spawner, ["sh", "-c", 'exec 3<&"$2" && exec "$0"'])
+            rewrites: list[bool] = []
+
+            def wait(_seconds: float) -> None:
+                if not rewrites:
+                    rewrites.append(True)
+                    write_cmdline(root, spawner, [str(probe), "--config", "/tmp/x.toml"])
+
+            result = TOOL.resolve_probe_pid(
+                spawner, probe, proc_root=root, confirm_ms=1000, wait=wait
+            )
+            self.assertIsInstance(result, TOOL.PidResolution)
+            self.assertEqual((result.pid, result.shape, result.spawner), (spawner, "exec-in-place", spawner))
+            # The fact read before the rewrite is kept: the race is named, not hidden.
+            self.assertEqual(result.observed_argv0, "sh")
+            self.assertEqual(result.attempts, 2)
+            self.assertEqual(result.cmdline, f"{probe} --config /tmp/x.toml")
+
+    def test_a_probe_that_is_a_child_of_the_spawner_is_confirmed(self):
+        """(b) `sh` stays the spawner's argv and a child carries the probe."""
+        with tempfile.TemporaryDirectory(prefix="hob99-proc-") as temporary:
+            root = Path(temporary)
+            probe = (root / "hostobs-probe").resolve()
+            spawner = 4321
+            child = 4322
+            write_cmdline(root, spawner, ["sh", "-c", 'exec "$0"'])
+            write_children(root, spawner, [child])
+            write_cmdline(root, child, [str(probe), "--config", "/tmp/x.toml"])
+            result = TOOL.resolve_probe_pid(spawner, probe, proc_root=root, confirm_ms=0)
+            self.assertIsInstance(result, TOOL.PidResolution)
+            self.assertEqual((result.pid, result.shape, result.spawner), (child, "child-of-spawner", spawner))
+
+    def test_the_scan_finds_a_probe_below_an_intermediate_child(self):
+        """The descendant walk is recursive to `PROBE_PID_SCAN_DEPTH`, not one level deep."""
+        with tempfile.TemporaryDirectory(prefix="hob99-proc-") as temporary:
+            root = Path(temporary)
+            probe = (root / "hostobs-probe").resolve()
+            spawner, middle, child = 4321, 4322, 4323
+            write_cmdline(root, spawner, ["sh", "-c", 'exec "$0"'])
+            write_children(root, spawner, [middle])
+            write_cmdline(root, middle, ["sh", "-c", 'exec "$0"'])
+            write_children(root, middle, [child])
+            write_cmdline(root, child, [str(probe), "--config", "/tmp/x.toml"])
+            result = TOOL.resolve_probe_pid(spawner, probe, proc_root=root, confirm_ms=0)
+            self.assertIsInstance(result, TOOL.PidResolution)
+            self.assertEqual(result.pid, child)
+
+    def test_neither_shape_refuses_naming_both_facts(self):
+        """(c) No pid names the probe: the refusal carries argv[0] and the scan's result."""
+        with tempfile.TemporaryDirectory(prefix="hob99-proc-") as temporary:
+            root = Path(temporary)
+            probe = (root / "hostobs-probe").resolve()
+            spawner = 4321
+            write_cmdline(root, spawner, ["sh", "-c", 'exec "$0"'])
+            write_children(root, spawner, [])
+            result = TOOL.resolve_probe_pid(spawner, probe, proc_root=root, confirm_ms=0)
+            self.assertIsInstance(result, TOOL.Refusal)
+            self.assertIn("cannot confirm the probe pid", result.reason)
+            self.assertIn("'sh'", result.reason)
+            self.assertIn("descendant scan examined 0 descendant(s)", result.reason)
+            self.assertIn(str(probe), result.reason)
+            self.assertEqual(TOOL.render(result), [f"HOB99_VERDICT FAIL {result.reason}"])
 
 
 if __name__ == "__main__":
