@@ -1,0 +1,3 @@
+{"type":"session","version":3,"id":"synthetic-provider-cost","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/tmp/synthetic"}
+{"type":"model_change","provider":"synthetic-provider","modelId":"synthetic-model"}
+{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Done."}],"usage":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0,"reasoning":2,"totalTokens":3,"cost":{"input":0.1,"output":0.2,"cacheRead":0,"cacheWrite":0,"total":0.3,"totalFromProvider":true}},"stopReason":"stop","timestamp":1760000001000}}

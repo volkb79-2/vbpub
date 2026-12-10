@@ -142,23 +142,44 @@ def advise_view(
     config: Config | None = None,
     env: Mapping[str, str] | None = None,
 ) -> int:
-    """Advise from named normalized events and an explicit advice configuration."""
+    """Advise from named normalized events or one Pi session transcript."""
 
-    from .live import advise, read_events
+    from .live import Observer, advise, read_events
+    from .pi_session import read_pi_session_events
 
     try:
         advice_config, resolved, profile = _advice_inputs(args, config=config, env=env)
-        observer = read_events(args.events)
+        if args.pi_session is not None:
+            if args.role is None:
+                raise ValueError(f"{args.pi_session}: --role is required with --pi-session")
+            events = read_pi_session_events(args.pi_session, args.role)
+            observer = Observer()
+            for event in events:
+                observer.ingest(event)
+            session_id = events[0]["session_id"]
+            input_path = args.pi_session
+            if args.session is not None and args.session != session_id:
+                raise ValueError(
+                    f"{args.pi_session}: session id is {session_id!r}, not {args.session!r}"
+                )
+        else:
+            if args.role is not None:
+                raise ValueError("--role requires --pi-session")
+            if args.session is None:
+                raise ValueError("--session is required with --events")
+            observer = read_events(args.events)
+            session_id = args.session
+            input_path = args.events
         if profile is not None:
-            session = observer.sessions.get(args.session)
+            session = observer.sessions.get(session_id)
             if session is None:
-                raise ValueError(f"unknown session {args.session!r} in {args.events}")
+                raise ValueError(f"unknown session {session_id!r} in {input_path}")
             if (session.role, session.model) != (profile.role, profile.model):
                 raise ConfigError(
                     f"{resolved.toml_path}: [[role_profile]] {profile.id!r} names "
-                    f"{profile.role}/{profile.model}, but events name {session.role}/{session.model}"
+                    f"{profile.role}/{profile.model}, but input names {session.role}/{session.model}"
                 )
-        report = advise(observer, args.session, advice_config)
+        report = advise(observer, session_id, advice_config)
     except (OSError, TypeError, ValueError) as error:
         raise CliFailure(str(error), exit_code=2) from error
     if profile is not None:
@@ -243,11 +264,13 @@ def build_context_cli(parent_identity: CliIdentity):
     registry.register(
         VerbSpec(
             "advise",
-            description="report advisory successor economics from named normalized events (read-only)",
+            description="report advisory successor economics from named events or a Pi session (read-only)",
             group="EXPLORATION",
             examples=(
                 "agctl context advise --config examples/context/advice.json "
                 "--events examples/context/events.jsonl --session impl-live --json",
+                "agctl context advise --config examples/context/advice.json "
+                "--pi-session /path/to/session.jsonl --role implementer --json",
             ),
             include_progress=False,
             options=(
@@ -263,14 +286,28 @@ def build_context_cli(parent_identity: CliIdentity):
                     "normalized session event JSONL",
                     group="INPUT",
                     metavar="FILE",
-                    parser_kwargs={"required": True},
+                    mutually_exclusive_group="session_input",
+                    mutually_exclusive_required=True,
+                ),
+                OptionSpec(
+                    ("--pi-session",),
+                    "Pi version 3 session JSONL (supply --role)",
+                    group="INPUT",
+                    metavar="FILE",
+                    mutually_exclusive_group="session_input",
+                    mutually_exclusive_required=True,
+                ),
+                OptionSpec(
+                    ("--role",),
+                    "required role for --pi-session; never inferred from prompts",
+                    group="INPUT",
+                    metavar="ROLE",
                 ),
                 OptionSpec(
                     ("--session",),
-                    "session id in the named event file",
+                    "session id in events; optional with --pi-session (must match its header)",
                     group="INPUT",
                     metavar="ID",
-                    parser_kwargs={"required": True},
                 ),
                 OptionSpec(
                     ("--profile",),
