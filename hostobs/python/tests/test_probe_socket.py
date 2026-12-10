@@ -203,7 +203,7 @@ class RealProbeSocket(unittest.TestCase):
         self.assertLessEqual(interval_ms, 60_000)
         return interval_ms
 
-    def test_hello_current_subscribe_then_default_sigterm(self) -> None:
+    def test_hello_current_subscribe_then_graceful_sigterm(self) -> None:
         child = self.spawn_probe()
         connection = None
         subscription = None
@@ -247,18 +247,24 @@ class RealProbeSocket(unittest.TestCase):
             self.assertGreater(first.header.seq, 0)
             self.assertGreater(second.header.seq, first.header.seq)
 
+            tick_ms = connection.limits["tick_ms"]
+            exit_bound_s = 2 * tick_ms / 1000
+            signalled_at = time.monotonic()
             child.send_signal(signal.SIGTERM)
-            _, stderr = self.reap(child)
-            self.assertEqual(child.returncode, -signal.SIGTERM)
-            self.assertEqual(stderr, "")
-            deadline = time.monotonic() + CHILD_WAIT_S
+            try:
+                child.wait(timeout=exit_bound_s)
+            except subprocess.TimeoutExpired:
+                self.fail(f"probe did not exit within 2 x tick_ms ({exit_bound_s}s) after SIGTERM")
+            self.assertLessEqual(time.monotonic() - signalled_at, exit_bound_s)
             while True:
                 try:
                     next(subscription)
                 except ConnectionLost:
                     break
-                if time.monotonic() >= deadline:
-                    self.fail("the client did not observe connection loss after SIGTERM")
+            self.assertEqual(connection.closing_reason, "shutting-down")
+            _, stderr = child.communicate()
+            self.assertEqual(child.returncode, 0)
+            self.assertEqual(stderr, "")
         finally:
             if subscription is not None:
                 subscription.close()

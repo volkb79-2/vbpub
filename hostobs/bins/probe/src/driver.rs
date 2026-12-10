@@ -2,12 +2,14 @@
 //!
 //! One poll turn has a fixed order: stop check, backend turn, accepts, reads, timers, then
 //! writes. Every socket is non-blocking, every operation has a per-turn bound, and one
-//! connection owns exactly one `UnixStream`. The driver never binds, spawns or installs a
-//! signal handler.
+//! connection owns exactly one `UnixStream`. The driver never binds or spawns; `SIGTERM`
+//! is received through `signalfd` in this loop.
+
+#![allow(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, IoSlice, Read, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
@@ -39,6 +41,65 @@ const UCRED_LEN: usize = 12;
 const MAX_COMM_BYTES: usize = 16;
 const MAX_CGROUP_BYTES: usize = 4 * 1024;
 const MAX_CGROUP_DEPTH: usize = 64;
+const SIGTERM: i32 = 15;
+const SIG_BLOCK: i32 = 0;
+const SFD_CLOEXEC: i32 = 0o2000000;
+const SFD_NONBLOCK: i32 = 0o4000;
+
+/// Linux libc's fixed-size signal set ABI.
+#[repr(C)]
+struct SignalSet {
+    words: [u64; 16],
+}
+
+extern "C" {
+    fn sigemptyset(set: *mut SignalSet) -> i32;
+    fn sigaddset(set: *mut SignalSet, signal: i32) -> i32;
+    fn pthread_sigmask(how: i32, set: *const SignalSet, old_set: *mut SignalSet) -> i32;
+    fn signalfd(fd: i32, set: *const SignalSet, flags: i32) -> i32;
+}
+
+/// Block `SIGTERM` and return a non-blocking descriptor for it.
+///
+/// Call this before spawning the sampler: POSIX threads inherit the creator's signal mask,
+/// so every probe thread keeps the signal blocked and process-directed `SIGTERM` is queued for
+/// this descriptor instead of taking the default action.
+pub(crate) fn signal_fd() -> io::Result<OwnedFd> {
+    let mut set = SignalSet { words: [0; 16] };
+    // SAFETY: SignalSet matches Linux libc's 128-byte, 8-byte-aligned sigset_t ABI. The
+    // functions receive valid pointers to this live object; pthread_sigmask returns its error
+    // number directly, and signalfd returns either a new fd or -1 with errno set.
+    let (empty_result, add_result, mask_result, fd) = unsafe {
+        let empty = sigemptyset(&mut set);
+        let add = if empty == 0 {
+            sigaddset(&mut set, SIGTERM)
+        } else {
+            -1
+        };
+        let mask = if empty == 0 && add == 0 {
+            pthread_sigmask(SIG_BLOCK, &set, std::ptr::null_mut())
+        } else {
+            -1
+        };
+        let fd = if empty == 0 && add == 0 && mask == 0 {
+            signalfd(-1, &set, SFD_CLOEXEC | SFD_NONBLOCK)
+        } else {
+            -1
+        };
+        (empty, add, mask, fd)
+    };
+    if empty_result != 0 || add_result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if mask_result != 0 {
+        return Err(io::Error::from_raw_os_error(mask_result));
+    }
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful signalfd returns a new descriptor owned by this call.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
 
 struct Open {
     stream: UnixStream,
@@ -48,6 +109,7 @@ struct Open {
 #[derive(Clone, Copy)]
 enum PollKey {
     Wake,
+    Signal,
     Listener(usize),
     Connection(ConnId),
 }
@@ -55,6 +117,7 @@ enum PollKey {
 #[derive(Default)]
 struct Ready {
     wake: bool,
+    signal: bool,
     listeners: BTreeSet<usize>,
     reads: BTreeSet<ConnId>,
     broken: BTreeSet<ConnId>,
@@ -438,25 +501,30 @@ fn graceful_stop<B: Turn + QueryBackend>(
     sockets.clear();
 }
 
-/// Serve the activated listeners until `stop` is set.
+/// Serve the activated listeners until `stop` is set; return whether SIGTERM caused the stop.
 ///
 /// `now_ns` is called once for every served turn and once for an internal stop turn. A stop
-/// observed at the top of a turn closes every connection with `shutting-down`, gives each held final frame one
-/// non-blocking write, releases every socket and returns `Ok(())`.
+/// observed at the top of a turn closes every connection with `shutting-down`, gives each held final
+/// frame one non-blocking write, and releases every socket.
 ///
 /// # Errors
 ///
-/// An error polling the wake descriptor. Socket errors are local to the connection and
-/// finish it without stopping the process.
+/// An error polling the wake or signal descriptor. Socket errors are local to the connection
+/// and finish it without stopping the process.
+pub(crate) struct PollDescriptors {
+    pub(crate) wake: OwnedFd,
+    pub(crate) signal: OwnedFd,
+}
+
 pub(crate) fn run<B: Turn + QueryBackend>(
     mut server: Server<B>,
     mut listeners: Vec<(Level, UnixListener)>,
-    wake: OwnedFd,
+    descriptors: PollDescriptors,
     stop: Arc<AtomicBool>,
     proc_root: &Path,
     cgroup_root: &Path,
     now_ns: &mut dyn FnMut() -> u64,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let timeout = Timespec {
         tv_sec: i64::try_from(TURN_MS / 1_000).unwrap_or(i64::MAX),
         tv_nsec: i64::try_from((TURN_MS % 1_000).saturating_mul(NS_PER_MS)).unwrap_or(i64::MAX),
@@ -471,13 +539,17 @@ pub(crate) fn run<B: Turn + QueryBackend>(
             let skipped = std::mem::take(&mut skip_next);
             let mut fds = Vec::with_capacity(
                 1usize
+                    .saturating_add(1)
                     .saturating_add(listeners.len())
                     .saturating_add(sockets.len()),
             );
             let mut keys = Vec::with_capacity(fds.capacity());
 
-            fds.push(PollFd::new(&wake, PollFlags::IN));
+            fds.push(PollFd::new(&descriptors.wake, PollFlags::IN));
             keys.push(PollKey::Wake);
+
+            fds.push(PollFd::new(&descriptors.signal, PollFlags::IN));
+            keys.push(PollKey::Signal);
 
             for (index, (_level, listener)) in listeners.iter().enumerate() {
                 if skipped.contains(&index) {
@@ -518,6 +590,13 @@ pub(crate) fn run<B: Turn + QueryBackend>(
                                     ready.wake = true;
                                 }
                             }
+                            PollKey::Signal => {
+                                if revents
+                                    .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
+                                {
+                                    ready.signal = true;
+                                }
+                            }
                             PollKey::Listener(index) => {
                                 if revents
                                     .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
@@ -543,15 +622,18 @@ pub(crate) fn run<B: Turn + QueryBackend>(
             }
         }
 
+        if ready.signal {
+            stop.store(true, Ordering::SeqCst);
+        }
         if stop.load(Ordering::SeqCst) {
             let stop_now_ns = now_ns();
             server.backend_mut().begin_turn(stop_now_ns);
             graceful_stop(&mut server, &mut sockets);
-            return Ok(());
+            return Ok(ready.signal);
         }
 
         if ready.wake {
-            drain_wake(&wake)?;
+            drain_wake(&descriptors.wake)?;
         }
 
         let now_ns = now_ns();
@@ -610,7 +692,7 @@ mod tests {
 
     use super::{
         cgroup_path_identity, parse_comm, peer_from_ucred, read_bounded, read_cgroup_key,
-        read_cgroup_key_from, run, MAX_CGROUP_BYTES,
+        read_cgroup_key_from, run, PollDescriptors, MAX_CGROUP_BYTES,
     };
     use hostobs_serve::backend::{
         AnnotateArgs, AnnotateRefusal, AnnotateReply, Backend, BackendError, FixedBackend,
@@ -817,12 +899,12 @@ mod tests {
 
     struct Rig {
         addresses: Vec<(Level, SocketAddr)>,
-        wake: OwnedFd,
+        descriptors: PollDescriptors,
         stop: Arc<AtomicBool>,
         seq: Arc<AtomicU64>,
         now: Arc<AtomicU64>,
         closed: Arc<AtomicU64>,
-        join: Option<JoinHandle<io::Result<()>>>,
+        join: Option<JoinHandle<io::Result<bool>>>,
     }
 
     impl Rig {
@@ -844,6 +926,9 @@ mod tests {
                 eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).expect("wake eventfd");
             let sampler_wake = wake.try_clone().expect("clone wake fd");
             let annotate_wake = wake.try_clone().expect("clone annotate wake fd");
+            let signal =
+                eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).expect("signal eventfd");
+            let sampler_signal = signal.try_clone().expect("clone signal fd");
             let closed = Arc::new(AtomicU64::new(0));
             let stop = Arc::new(AtomicBool::new(false));
             let sampler_stop = Arc::clone(&stop);
@@ -880,7 +965,10 @@ mod tests {
                 run(
                     server,
                     listeners,
-                    wake,
+                    PollDescriptors {
+                        wake,
+                        signal: sampler_signal,
+                    },
                     sampler_stop,
                     &proc_root,
                     &cgroup_root,
@@ -890,7 +978,10 @@ mod tests {
 
             Rig {
                 addresses,
-                wake: sampler_wake,
+                descriptors: PollDescriptors {
+                    wake: sampler_wake,
+                    signal,
+                },
                 stop,
                 seq,
                 now,
@@ -937,14 +1028,19 @@ mod tests {
             let next = self.seq.fetch_add(1, Ordering::SeqCst).saturating_add(1);
             assert_eq!(self.seq.load(Ordering::SeqCst), next);
             self.now.fetch_add(1_000, Ordering::SeqCst);
-            rustix::io::write(&self.wake, &1u64.to_le_bytes()).expect("wake eventfd");
+            rustix::io::write(&self.descriptors.wake, &1u64.to_le_bytes()).expect("wake eventfd");
         }
 
         fn stop_and_join(&mut self) -> io::Result<()> {
             if let Some(join) = self.join.take() {
                 self.stop.store(true, Ordering::SeqCst);
-                rustix::io::write(&self.wake, &1u64.to_le_bytes()).expect("stop wake");
-                join.join().expect("driver thread does not panic")
+                rustix::io::write(&self.descriptors.wake, &1u64.to_le_bytes()).expect("stop wake");
+                let stopped_by_signal = join.join().expect("driver thread does not panic")?;
+                assert!(
+                    !stopped_by_signal,
+                    "internal stop is reported as not signal-triggered"
+                );
+                Ok(())
             } else {
                 Ok(())
             }
@@ -955,7 +1051,7 @@ mod tests {
         fn drop(&mut self) {
             if let Some(join) = self.join.take() {
                 self.stop.store(true, Ordering::SeqCst);
-                let _ = rustix::io::write(&self.wake, &1u64.to_le_bytes());
+                let _ = rustix::io::write(&self.descriptors.wake, &1u64.to_le_bytes());
                 let _ = join.join();
             }
         }
@@ -1301,6 +1397,39 @@ mod tests {
         client.hello();
 
         rig.stop_and_join().expect("internal shutdown succeeds");
+        assert_eq!(rig.closed.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn signal_eventfd_triggers_internal_shutdown_and_reports_signal_stop() {
+        let mut rig = Rig::new(ServerLimits::new(), &[Level::Observer], small_data());
+        let mut client = rig.connect(Level::Observer);
+        client.hello();
+
+        rustix::io::write(&rig.descriptors.signal, &1u64.to_le_bytes())
+            .expect("write signal eventfd");
+        let stopped_by_signal = rig
+            .join
+            .take()
+            .expect("driver thread is running")
+            .join()
+            .expect("driver thread does not panic")
+            .expect("signal shutdown succeeds");
+        assert!(stopped_by_signal, "signal descriptor caused the stop");
+        // The internal path closes every connection with the `closing` EVT (`shutting-down`), the
+        // same shape `stop_closes_every_client_with_shutting_down_then_returns` asserts. An END
+        // would be a different wire event and would claim the stream completed.
+        let closing = client
+            .frame()
+            .expect("signal shutdown sends the closing EVT");
+        assert_frame(&closing, FrameType::Evt, 0);
+        let body = payload(&closing);
+        check_evt(body).expect("closing event");
+        assert_eq!(
+            String::from_utf8(body.to_vec()).expect("UTF-8 closing"),
+            r#"{"event":"closing","reason":"shutting-down"}"#
+        );
+        client.expect_clean_eof();
         assert_eq!(rig.closed.load(Ordering::SeqCst), 1);
     }
 
