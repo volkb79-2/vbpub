@@ -1222,6 +1222,7 @@ def _pi_bash_paths(command: str, extra_prefixes: tuple[str, ...] = (),
     current_dir = root
 
     def normalize_candidate(token: str) -> tuple[str | None, str | None]:
+        token = _strip_shell_closing_punctuation(token)
         if not token or token.startswith("-") or PI_PATH_GLOB_RE.search(token):
             return None, None
         basename = Path(token).name
@@ -1298,7 +1299,9 @@ def _bash_mutation_targets(command: str) -> list[str]:
     for tokens in _bash_commands(stripped):
         prog = Path(tokens[0]).name
         rest = tokens[1:]
-        non_flags = [t for t in rest if not t.startswith("-")]
+        non_flags = [
+            _strip_shell_closing_punctuation(t) for t in rest if not t.startswith("-")
+        ]
         if prog in {"perl", "sed"} and any(
             t == "-i" or t.startswith("-i") or t == "--in-place" for t in rest
         ):
@@ -1334,32 +1337,35 @@ def _bash_redirect_targets(command: str) -> list[str]:
     ``>`` inside a quoted grep/awk pattern cannot become a write boundary.
     """
     stripped = strip_heredoc_bodies(command)
-    try:
-        shlex.split(stripped, comments=True, posix=True)
-        lexer = shlex.shlex(stripped, posix=False, punctuation_chars="();<>|&")
-        lexer.whitespace_split = True
-        lexer.commenters = "#"
-        shell_tokens = list(lexer)
-    except ValueError:
-        return []
-
-    redirect_ops = {">", ">>", ">|", "&>", "&>>"}
-    shell_operators = {
-        ";", "&&", "||", "|", "&", ")", "(", "<", "<<", ">", ">>",
-        ">|", "&>", "&>>", ">&", ">>&",
-    }
+    scripts = [stripped, *_bash_nested_scripts(stripped)]
     targets: list[str] = []
-    for index, operator in enumerate(shell_tokens[:-1]):
-        if operator not in redirect_ops:
+    for script in scripts:
+        try:
+            shlex.split(script, comments=True, posix=True)
+            lexer = shlex.shlex(script, posix=False, punctuation_chars="();<>|&")
+            lexer.whitespace_split = True
+            lexer.commenters = "#"
+            shell_tokens = list(lexer)
+        except ValueError:
             continue
-        raw_target = shell_tokens[index + 1]
-        if raw_target in shell_operators or raw_target.startswith(("/dev/", "&")):
-            continue
-        # A quoted empty word is valid syntax but is not a file target.
-        target = next(iter(shlex.split(raw_target, posix=True)), "")
-        if target and not target.startswith(("/dev/", "&")):
-            targets.append(target)
-    return targets
+
+        redirect_ops = {">", ">>", ">|", "&>", "&>>"}
+        shell_operators = {
+            ";", "&&", "||", "|", "&", ")", "(", "<", "<<", ">", ">>",
+            ">|", "&>", "&>>", ">&", ">>&",
+        }
+        for index, operator in enumerate(shell_tokens[:-1]):
+            if operator not in redirect_ops:
+                continue
+            raw_target = shell_tokens[index + 1]
+            if raw_target in shell_operators or raw_target.startswith(("/dev/", "&")):
+                continue
+            # A quoted empty word is valid syntax but is not a file target.
+            target = next(iter(shlex.split(raw_target, posix=True)), "")
+            target = _strip_shell_closing_punctuation(target)
+            if target and not target.startswith(("/dev/", "&")):
+                targets.append(target)
+    return list(dict.fromkeys(targets))
 
 
 def _pi_relevant_lines(f, wanted: str):
@@ -1415,7 +1421,8 @@ def _pi_stream_prefixes(path: Path) -> tuple[str, ...]:
 
 def _pi_args_repr(tin: dict) -> str:
     """A short, single-line label for a call whose tool has no path semantics --
-    the arguments only, never a result body."""
+    the arguments only, never a result body. Unknown extension-tool arguments
+    can still contain sensitive values; this bounded summary is not a redactor."""
     return ", ".join(f"{k}={str(v)[:40]}" for k, v in sorted(tin.items()))
 
 
@@ -1771,6 +1778,9 @@ def _print_orientation(name: str, d: dict, handoff_scope: set[str] | None,
                 print(f"  {label}: {len(values)}")
         if d.get("unmeasured_results"):
             print(f"  tool results with unrecognized shape: {d['unmeasured_results']}")
+    elif "unclassified_paths" in d:
+        paths_complete = not d.get("unclassified_paths")
+        print(f"  Path classification: {'complete' if paths_complete else 'incomplete'}")
     if d.get("unclassified_paths"):
         print(f"  unclassified file paths: {len(d['unclassified_paths'])} "
               f"across {d.get('unclassified_calls', len(d['unclassified_paths']))} calls")
@@ -2003,6 +2013,12 @@ def _unwrap_shell_prefix(tokens: list[str]) -> list[str]:
     command = list(tokens)
     while command:
         word = command[0]
+        if word.startswith("("):
+            word = word.lstrip("(")
+            if not word:
+                command.pop(0)
+                continue
+            command[0] = word
         if word in {"fi", "done", "}"} or word == "for":
             return []
         if word in {"do", "then", "else", "elif", "if", "while", "until", "!", "{"}:
@@ -2080,6 +2096,41 @@ def _bash_commands(command: str) -> list[list[str]]:
         for segment in _bash_segments(command)
         for effective in _bash_commands_from_tokens(segment)
     ]
+
+
+def _strip_shell_closing_punctuation(token: str) -> str:
+    """Trim unmatched closing parens from a shell file token."""
+    while token.endswith(")") and token.count(")") > token.count("("):
+        token = token[:-1]
+    return token
+
+
+def _nested_shell_scripts_from_tokens(tokens: list[str]) -> list[str]:
+    command = _unwrap_shell_prefix(tokens)
+    if not command:
+        return []
+    script = _shell_c_script(command)
+    if script is not None:
+        return [script, *_bash_nested_scripts(script)]
+    if Path(command[0]).name == "find":
+        return [
+            script_text
+            for nested in _find_exec_commands(command)
+            for script_text in _nested_shell_scripts_from_tokens(nested)
+        ]
+    return []
+
+
+def _bash_nested_scripts(command: str) -> list[str]:
+    """Return nested ``-c`` script text, including scripts under ``find -exec``."""
+    scripts: list[str] = []
+    seen: set[str] = set()
+    for segment in _bash_segments(command):
+        for script in _nested_shell_scripts_from_tokens(segment):
+            if script not in seen:
+                seen.add(script)
+                scripts.append(script)
+    return scripts
 
 
 def is_gate_command(command: str) -> bool:

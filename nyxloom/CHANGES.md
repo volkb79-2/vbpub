@@ -20,10 +20,11 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   and recognized Bash-mediated writes end the measured interval. The Bash
   detector is explicitly heuristic, and the output reports that limitation,
   unknown record types, duplicate starts, unmeasured result shapes, incomplete
-  result pairs and unclassified file paths. Duplicate starts do not charge the
-  same result twice. Record completeness and path classification have separate
-  status lines; cwd-relative bare filenames are classified when the stream gives
-  a cwd, and otherwise remain visible as unclassified. Pi path accounting
+  result pairs and unclassified file paths. Duplicate starts do not count as
+  orientation calls or charge the same result twice. Record completeness and
+  path classification have separate status lines; cwd-relative bare filenames
+  are classified when the stream gives a cwd, and otherwise remain visible as
+  unclassified. Pi path accounting
   handles worktree-relative `cd`, `awk`, `wc`, and sed slices; wildcard patterns
   are not counted as files. Claude Bash rows retain `kind=cmd`, while Pi Bash
   rows report `full` or `slice` from its command-level reader. `--json` and `--handoff`
@@ -38,7 +39,8 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   Bash call reads several files, its result length is charged to the first file
   only and later file rows carry zero tokens.
 - Bash boundary detection now splits punctuation-aware command chains and
-  unwraps loop bodies, common wrappers, nested `bash -c`, and `find -exec`.
+  unwraps loop bodies, common wrappers, nested `bash -c`, and `find -exec`;
+  redirect scanning includes nested `-c` script text and unspaced operators.
   This can change the first recognized write, path counts, gate detection, and
   edit-cluster boundaries. It remains a command-line heuristic.
 - `nyxloom-harness extract --format pi` reads both pi session shapes with one
