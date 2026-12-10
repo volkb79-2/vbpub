@@ -17,23 +17,32 @@ Backlog entries: NL-79, NL-80, NL-81, NL-82 (new, 2026-11-17); NL-46..50, NL-62 
   ranked session `30cb3a5f-61a6-42f1-8f1c-07b095dc7506` first in the family-grouped results.
   The measured result included 23 families after excluding the invoking session.
 - Volker's first series review at `610e4277d2001f798767c1e2a02b22b197cbc794` returned
-  REVISE. Its Pi synthetic-evidence finding and the follow-up F1–F3 adapter findings were
-  addressed in the accepted session-finder series. Volker's r6 recheck at
-  `b5df1e6720e15538116bc7c30c41c59855b1139e` confirmed F1–F3 and the broader search surfaces,
-  then blocked on metadata rows being counted as conversation records and stale schema/adapter
-  documentation.
-- The r6 blockers are fixed: Claude title events and Codex `session_meta` now update session
-  metadata without becoming transcript rows; tests cover title-only matching, `show` counts,
-  Codex transcript totals, and Pi's paired-call hit/turn/record counts. Schema v8 and the
-  adapter projections are documented. Current code head `fe1f7f8f977377f669362d6a0de51d21653fc676`,
-  based on local main `9e757a6d9b985161c7fb573e8979aa071c115eef`, passed the registered
-  `nyxloom` / `tester-unified` gate (run `rgw-tester-unified-20261210T101706-v1001`): R0 and
-  R1 PASS, with 2,518/2,518 executable statements and 614/614 branches covered.
+  REVISE. Its Pi synthetic-evidence finding and follow-up F1–F3 adapter findings were
+  addressed. The r6 recheck at `b5df1e6720e15538116bc7c30c41c59855b1139e` confirmed F1–F3
+  and the broader search surfaces, then blocked on metadata rows counted as transcript
+  records and stale schema/adapter documentation. Those r6 blockers were fixed: Claude title
+  events and Codex `session_meta` update session metadata without becoming transcript rows;
+  tests cover title-only matching, `show` counts, Codex totals, and Pi paired-call counts.
+- Volker's r7 recheck at `dd6bf0efc060f7db3611482233707adf7b8f5757` confirmed the r6 blockers
+  and F1–F3, then found two more classification gaps: Pi records in its declared deliberate-skip
+  set were indexed as `other`, and Claude tag-only slash-command echoes were counted as ordinary
+  transcript evidence. Tests for both gaps were committed red-first at
+  `3dfaea206b7e6d85293a1f8fb638505eaa0b61aa`; gate run
+  `rgw-tester-unified-20261210T104154-v1001` failed only on those expected new behavior oracles.
+  The fix uses Pi's adapter skip set, marks Claude tag-only echoes synthetic, and bumps the
+  search schema to v9. Pi `context_edit` remains searchable lifecycle evidence: source inspection
+  confirmed it is not in the adapter's deliberate-skip set and is emitted as a lifecycle marker.
+- Code head `9c916ad66be8f4e6bdcb1cc2cb01fdd6386251a0`, based on local main
+  `9e757a6d9b985161c7fb573e8979aa071c115eef`, passed the registered `nyxloom` /
+  `tester-unified` gate (run `rgw-tester-unified-20261210T105102-v1001`): R0 and R1 PASS,
+  with 2,523/2,523 executable statements and 614/614 branches covered. The NL-62 design now
+  requires metadata-only `kind` values and a behavioral oracle before the next source-aware
+  search series.
 - The managed backlog records NL-47, NL-81, NL-87, NL-88, and NL-89 as fixed. NL-46 retains
   timezone selection; NL-48 retains date-scoped extraction; NL-49 retains real-store index
   size/build/query measurements; NL-50 retains alternate views/export; NL-82 retains intent
   presets; NL-86 retains validation against a live OpenCode invoking-call shape.
-- Volker r7 recheck, final Codex2 GPT-6-Sol medium series review, integration into local `main`,
+- Volker r8 recheck, final Codex2 GPT-6-Sol medium series review, integration into local `main`,
   and safe Nyxloom worktree cleanup remain before the series is complete.
 
 The sections below preserve the original 2026-11-17 reasoning and sequencing. Their P0/P1
