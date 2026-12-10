@@ -632,6 +632,26 @@ controller_config_error() {
   return 1
 }
 
+controller_flag_state() {
+  # ONE boolean vocabulary for the kit's on/off switches; the value is CLASSIFIED, never tested
+  # for mere non-emptiness (a bare `-n` test treats `0` as ON, which is how a caller who wrote
+  # `=0` to disable a check would silently enable it). `$1` is the KEY name (the variable must
+  # already be loaded by controller_load_config). Prints `on` or `off`; an unrecognised value
+  # prints why and fails with 2, so the caller refuses instead of guessing.
+  #
+  # Accepted: on 1 true yes | off 0 false no (and unset/empty, the documented default).
+  # Whitespace and case are ignored. Anything else is a configuration error.
+  local key=${1:?controller_flag_state needs a key name} value
+  value=${!key-}
+  value=${value//[[:space:]]/}
+  case ${value,,} in
+    ''|0|false|no|off) printf 'off\n'; return 0 ;;
+    1|true|yes|on) printf 'on\n'; return 0 ;;
+  esac
+  controller_config_error "$key=$value is not a boolean (use on/1/true/yes, or off/0/false/no; unset means off)"
+  return 2
+}
+
 controller_validate_host_alias() {
   local host=${1-}
   [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && return 0
@@ -729,7 +749,16 @@ PY
 }
 
 controller_host_api_check() {
-  local host=$1
+  # The provider control-panel identity check for ONE host, run through the OPTO-IN switch
+  # (CONTROLLER_HOST_API_CHECK_REQUIRED, classified by controller_flag_state). Every caller
+  # (`hx.sh`, `host-sat-queue.sh`, `remote-gate.sh`) reads the ONE switch here, so no entry point
+  # keeps a private opinion about when the provider API is consulted. Off is the default: the
+  # on-host `guard` in the host table proves the host's identity on every remote command, and an
+  # answered SSH proves DNS/address and liveness (operator decision 2026-12-10: a provider outage
+  # must not block host access).
+  local host=$1 state
+  state=$(controller_flag_state CONTROLLER_HOST_API_CHECK_REQUIRED) || return 2
+  [[ $state == on ]] || return 0
   local -a command=()
   controller_host_argv command "$host" api_check || return 2
   (cd -- "$CONTROLLER_HOME" && "${command[@]}")

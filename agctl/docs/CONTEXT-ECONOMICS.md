@@ -152,8 +152,9 @@ remain authoritative; the model cannot change a threshold or authorize an over-w
 
 ## Normalized event phases and costs
 
-The live observer consumes explicit normalized JSONL events, not Pi session files. A
-`session_start` names the role, model and optional parent. Each finalized `request` has exclusive
+The observer consumes explicit normalized JSONL events or, for `advise`, the read-only Pi
+session adapter. A `session_start` names the role, model and optional parent. Each finalized
+`request` has exclusive
 `fresh_input`, `cache_read`, `cache_write`, and `output` counts, `prompt_tokens`, and an optional
 reported `cost_usd`. All four token counts are required, and `cache_write` is explicitly `0`
 when there were no cache-write tokens; it is never inferred from an omitted field. A request's
@@ -184,10 +185,31 @@ AGCTL_STATE v1 preparing_handoff
 AGCTL_STATE v1 handoff_complete
 ```
 
-This package's `Observer` consumes normalized marker events (`type = "marker"`, `tag = ...`);
-it does not parse raw agent output, authenticate markers or adapt a live Pi process. Those
-responsibilities belong to the later session adapter. `session_end` and `in_place_compaction`
-are also accepted by the normalized reader for lifecycle and invalidation records.
+`Observer` consumes normalized marker events (`type = "marker"`, `tag = ...`). For a persisted
+Pi session, the adapter accepts only exact marker lines beginning with this `AGCTL_STATE v1`
+prefix in **user** messages. A line beginning `AGCTL_STATE` that does not match the vocabulary
+is refused with its transcript line number; assistant text is not scanned for markers. The
+adapter supports session version 3, refuses other versions and requires the role as caller
+input. It refuses a missing model change before the first finalized assistant message and uses
+the active model. It refuses a later switch because an observer session stores one model.
+`session_end` and `in_place_compaction` remain available
+to normalized event consumers, but are not inferred from Pi transcript entries.
+
+Use the synthetic fixture from the agctl project directory:
+
+```bash
+agctl context advise --config examples/context/advice-pi.json \
+  --pi-session tests/context/fixtures/pi-session-v3.jsonl --role implementer --json
+```
+
+Pi's `usage.output` maps directly to normalized output; the documented reasoning count is
+already included there and is not added a second time. The four exclusive counts map as
+`input` → `fresh_input`, `cacheRead` → `cache_read`, `cacheWrite` → `cache_write`, and
+`output` → `output`. A cost total with `totalFromProvider: false` is a local estimate and is
+absent from observed cost, never interpreted as free. A zero total is also absent. Only a
+positive provider-confirmed total becomes `cost_usd`; absent cost remains
+`observed_cost_usd: null` with the observer's unavailable reason, while the report's
+`cost_usd` is repriced from configured assumptions.
 
 ## JSON contracts and limits
 
@@ -196,8 +218,8 @@ and `compaction-boundary-replay/1` for `replay`; each nested analysis is
 `compaction-simulation/1`. Unavailable observations use `null` with a companion status/reason,
 or an overall `urgency = "unavailable"` with `reason`. Infeasible forecasts name their reason.
 
-The engine is deterministic for the same explicit files and configuration. It has no wall
-clock, network access, session discovery, or state writes. `read_events` ignores only an
-incomplete final JSONL line; a malformed complete line is refused with its line number. The
-observer is in-memory and accumulates the explicit file; a production cursor, retention policy,
-raw Pi parser and live sidecar are not part of this package.
+The engine and Pi adapter are deterministic for the same explicit files and configuration. They
+have no wall clock, network access, session discovery, or state writes. `read_events` ignores
+only an incomplete final JSONL line; a malformed complete line is refused with its line number.
+The observer is in-memory and accumulates the explicit file; a production cursor, retention
+policy and live sidecar are not part of this package.

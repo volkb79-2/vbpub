@@ -1,0 +1,4 @@
+{"type":"session","version":3,"id":"synthetic-unknown-entry"}
+{"type":"model_change","provider":"synthetic-provider","modelId":"synthetic-model"}
+{"type":"future_entry","payload":[1,2,3]}
+{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Not finalized."}],"stopReason":"pending"}}

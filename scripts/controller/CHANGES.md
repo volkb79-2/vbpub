@@ -6,6 +6,32 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### The provider identity check is opt-in, with one boolean vocabulary (operator decision 2026-12-10)
+- A remote gate refused with `provider identity check for v1001 FAILED; refusing to contact the
+  host` while SSH to v1001 and r1002 worked and both hosts passed their on-host `guard`. The cause
+  was the netcup server-details API answering HTTP 503: the check was an AVAILABILITY dependency on
+  a third party, and the identity it proves (server-id 804027 / 799611) is already proven on every
+  remote command by the host table's `guard`.
+- Operator decision 2026-12-10: normal operation relies on DNS, the alias-bound pinned `known_hosts`
+  and the on-host guard, not on the provider API. `CONTROLLER_HOST_API_CHECK_REQUIRED` now
+  enables the provider call: `on`/`1`/`true`/`yes` on, `off`/`0`/`false`/`no` (and unset) off,
+  anything else REFUSES (`controller_flag_state` in `lib.sh`, and the same vocabulary in
+  `remote-gate.py`). A bare non-empty test would have read `0` as ON.
+- ONE switch, every entry point: `controller_host_api_check` in `lib.sh` now owns the decision, so
+  `hx.sh`, `host-sat-queue.sh` and `remote-gate.sh` cannot drift. `CONTROLLER_REMOTE_API_CHECK`
+  selects WHICH provider command runs; it no longer enables one by itself.
+- The switch is in `.env.controller` (default `off`) and documented in `docs/CONFIGURATION.md`,
+  `docs/DESIGN-GUIDE.md`, `README.md`, `docs/CONSUMERS.md` and `controller.local.env.example`.
+- `remote-gate.sh` now refuses an alias missing from the host table EXPLICITLY (exit 3): the
+  old refusal only happened because the provider check happened to resolve `api_check` first.
+- The runner's `Ctx.verified` is `Ctx.provider_verified` and records a host ONLY after the
+  provider API answered 0, so a reader cannot mistake "the check was skipped" for "verified".
+- Tests: `test-remote-gate.sh` (every accepted and rejected switch spelling, refusal before any
+  contact, the switch-off path still carrying the guard), `test-wrappers.sh` (hx.sh both paths),
+  four new mutants (switch ignored, switch lax, and two lib variants that read OFF as ON or
+  read `0` as ON), and the python suite (`test_remote_gate.py`: off-by-default, the vocabularies,
+  the refusal).
+
 ### PI_CTL_PIDNS now decides the implementer shell too (CTL-109, operator 2026-12-05/09)
 - Before this, the committed default said `PI_CTL_PIDNS=off` while `pi-impl.sh` loaded
   `pi-pidns-extension.js` for every implementer run and refused a launch whose wrapper probe failed:
