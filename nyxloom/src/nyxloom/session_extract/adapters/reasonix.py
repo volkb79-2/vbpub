@@ -23,9 +23,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ..config import ExtractConfig
 from ..events import EventKind, NormalizedEvent
+
+if TYPE_CHECKING:
+    from ..record_projection import ProjectedRecord
 
 name = "reasonix"
 
@@ -43,6 +47,24 @@ def is_chat_record(rec: dict) -> bool:
     later ``line<N>`` marker.
     """
     return rec.get("role") in _CHAT_ROLES
+
+
+def project_record(
+    record: dict,
+    *,
+    source_path: str | Path | None = None,
+    session_id: str = "",
+    parent_session_id: str | None = None,
+    subagent_id: str | None = None,
+    cwd: str | None = None,
+) -> tuple[ProjectedRecord, ...]:
+    """Return the shared source-aware search projection for one chat record."""
+    from ..record_projection import project_jsonl_record
+
+    return project_jsonl_record(
+        "reasonix", record, source_path=source_path, session_id=session_id,
+        parent_session_id=parent_session_id, subagent_id=subagent_id, cwd=cwd,
+    )
 
 
 def _is_event_snapshot(rec: object) -> bool:
@@ -121,25 +143,24 @@ def _load_records(path: Path) -> list[dict]:
 def parse_record(
     rec: dict, seq: int, marker: str, config: ExtractConfig
 ) -> list[NormalizedEvent]:
-    """Convert one primary chat record into zero, one, or two events."""
-    role = rec.get("role")
-    content = rec.get("content")
+    """Convert the shared closed projection into extraction events."""
     events: list[NormalizedEvent] = []
-
-    if role == "user" and isinstance(content, str) and content:
-        events.append(
-            NormalizedEvent(seq, marker, "", EventKind.OPERATOR_TEXT, content)
-        )
-    elif role == "assistant":
-        if isinstance(content, str) and content:
-            events.append(
-                NormalizedEvent(seq, marker, "", EventKind.ASSISTANT_TEXT, content)
-            )
-        reasoning = rec.get("reasoning_content")
-        if config.include_thinking and isinstance(reasoning, str) and reasoning:
-            events.append(
-                NormalizedEvent(seq, marker, "", EventKind.THINKING, reasoning)
-            )
+    for projected in project_record(rec):
+        if projected.record_type == "operator_text":
+            events.append(NormalizedEvent(
+                seq, marker, projected.timestamp or "", EventKind.OPERATOR_TEXT,
+                projected.text,
+            ))
+        elif projected.record_type == "assistant_prose":
+            events.append(NormalizedEvent(
+                seq, marker, projected.timestamp or "", EventKind.ASSISTANT_TEXT,
+                projected.text,
+            ))
+        elif projected.record_type == "assistant_thinking" and config.include_thinking:
+            events.append(NormalizedEvent(
+                seq, marker, projected.timestamp or "", EventKind.THINKING,
+                projected.text,
+            ))
 
     return events
 

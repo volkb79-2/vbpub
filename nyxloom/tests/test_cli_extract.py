@@ -1054,6 +1054,49 @@ def test_extract_sessions_claude_code_same_family_from_a_child_file(tmp_path, ca
     assert "Grandchild task" in out
 
 
+def test_extract_include_subagents_keeps_single_target_default_and_labels_family(
+    tmp_path, capsys,
+):
+    root = _write_claude_code_family_fixture(tmp_path)
+    default_status = harness_main([
+        "extract", str(root), "--format", "claude-code", "--json", "--profile", "all",
+    ])
+    default_payload = json.loads(capsys.readouterr().out)
+
+    family_status = harness_main([
+        "extract", str(root), "--format", "claude-code", "--json", "--profile", "all",
+        "--include-subagents",
+    ])
+    family_payload = json.loads(capsys.readouterr().out)
+
+    assert default_status == 0
+    assert default_payload["source"].get("family_members") is None
+    assert all("Child one task" not in event["text"] for event in default_payload["events"])
+    assert family_status == 0
+    assert family_payload["source"]["family_status"] == "complete"
+    assert {member["subagent_id"] for member in family_payload["source"]["family_members"]} == {
+        "child1", "child2",
+    }
+    child_events = [
+        event for event in family_payload["events"] if event.get("subagent_id")
+    ]
+    assert {event["subagent_id"] for event in child_events} == {"child1", "child2"}
+    assert all(event["parent_session_id"] == "s1" for event in child_events)
+    assert all("[agent family:" in event["text"] for event in child_events)
+
+
+def test_extract_include_subagents_rejects_live_and_partial_modes(tmp_path, capsys):
+    root = _write_claude_code_family_fixture(tmp_path)
+
+    status = harness_main([
+        "extract", str(root), "--include-subagents", "--follow",
+    ])
+
+    error = capsys.readouterr().err
+    assert status == 2
+    assert "cannot be combined with follow" in error
+
+
 def _write_codex_family_fixture(tmp_path: Path) -> tuple[Path, Path]:
     parent = tmp_path / "rollout-parent.jsonl"
     parent.write_text("\n".join(json.dumps(r) for r in [

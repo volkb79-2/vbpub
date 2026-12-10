@@ -57,6 +57,15 @@ def _claude_subagent(home: Path, project: str, uuid: str, agent_id: str) -> Path
     return f
 
 
+def _claude_family_file(path: Path, session_id: str, *, cwd: str = "/workspaces/demo") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "type": "user", "sessionId": session_id, "parentUuid": None,
+        "cwd": cwd, "message": {"content": "fixture"},
+    }) + "\n", encoding="utf-8")
+    return path
+
+
 def _codex_rollout(home: Path, uuid: str, codex_home: str | Path = ".codex") -> Path:
     d = home / codex_home / "sessions" / "2026" / "09" / "12"
     d.mkdir(parents=True, exist_ok=True)
@@ -77,6 +86,29 @@ def _opencode_db(path: Path, session_ids: list[str]) -> Path:
     )
     for sid in session_ids:
         conn.execute("INSERT INTO session VALUES (?, 1)", (sid,))
+    conn.commit()
+    conn.close()
+    return path
+
+
+def _opencode_family_db(path: Path, parent_id: str, child_id: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        "CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, agent TEXT, "
+        "time_created INTEGER, time_updated INTEGER);"
+        "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, "
+        "time_updated INTEGER, data TEXT);"
+        "CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, "
+        "time_created INTEGER, time_updated INTEGER, data TEXT);"
+    )
+    conn.execute(
+        "INSERT INTO session VALUES (?, NULL, 'parent', 'build', 1, 2)", (parent_id,),
+    )
+    conn.execute(
+        "INSERT INTO session VALUES (?, ?, 'child', 'explore', 2, 3)",
+        (child_id, parent_id),
+    )
     conn.commit()
     conn.close()
     return path
@@ -302,6 +334,274 @@ def test_no_match_errors_and_names_where_it_looked(home):
     with pytest.raises(LocateError) as e:
         resolve_session_ref(_UUID, Path("/workspaces/vbpub"))
     assert ".claude/projects" in str(e.value) and ".codex/sessions" in str(e.value)
+
+
+def test_claude_family_resolves_parent_and_exact_metadata_sidecars(home):
+    project = home / ".claude" / "projects" / "-workspaces-demo"
+    parent_id = "12345678-1234-1234-1234-123456789abc"
+    parent = _claude_family_file(project / f"{parent_id}.jsonl", parent_id)
+    subagents = project / parent_id / "subagents"
+    ids = ("aaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbb", "ccccccccccccccccc")
+    for index, agent_id in enumerate(ids, 1):
+        _claude_family_file(
+            subagents / f"agent-{agent_id}.jsonl", agent_id, cwd="/workspaces/demo",
+        )
+        (subagents / f"agent-{agent_id}.meta.json").write_text(json.dumps({
+            "parentAgentId": parent_id, "spawnDepth": index,
+            "agentType": f"type-{index}", "description": f"description-{index}",
+        }), encoding="utf-8")
+
+    by_parent = locate.resolve_session_family(str(parent))
+    by_child = locate.resolve_session_family(ids[0], Path("/workspaces/demo"))
+
+    assert by_parent.status == "complete"
+    assert by_parent.root_session_id == parent_id
+    assert len(by_parent.members) == 4
+    child = next(member for member in by_parent.members if member.subagent_id == ids[0])
+    assert (child.parent_id, child.spawn_depth, child.agent_type, child.description) == (
+        parent_id, 1, "type-1", "description-1",
+    )
+    assert by_child.members == by_parent.members
+    assert by_child.sidecars == by_parent.sidecars
+
+
+def test_claude_family_collects_exact_controller_run_logs(home):
+    project_cwd = home / "project"
+    launcher = project_cwd / "scripts" / "controller" / "codex-impl.sh"
+    run_log = project_cwd / "scripts" / "controller" / "runs" / "run-123.jsonl"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+    run_log.parent.mkdir(parents=True)
+    run_log.write_text("{}\n", encoding="utf-8")
+    parent_id = "12345678-1234-1234-1234-123456789abc"
+    parent = home / ".claude" / "projects" / "-workspaces-demo" / f"{parent_id}.jsonl"
+    parent.parent.mkdir(parents=True)
+    parent.write_text(json.dumps({
+        "type": "assistant", "sessionId": parent_id, "parentUuid": None,
+        "cwd": str(project_cwd),
+        "message": {"content": [{
+            "type": "tool_use", "name": "Bash", "id": "call-1",
+            "input": {"command": "scripts/controller/codex-impl.sh brief.md run-123"},
+        }]},
+    }) + "\n", encoding="utf-8")
+
+    family = locate.resolve_session_family(str(parent))
+
+    assert family.status == "complete"
+    assert family.run_logs == (run_log,)
+
+
+def test_claude_family_names_missing_malformed_and_orphan_sidecars(home):
+    project = home / ".claude" / "projects" / "-workspaces-demo"
+    parent_id = "12345678-1234-1234-1234-123456789abc"
+    parent = _claude_family_file(project / f"{parent_id}.jsonl", parent_id)
+    subagents = project / parent_id / "subagents"
+    missing_id = "aaaaaaaaaaaaaaaaa"
+    malformed_id = "bbbbbbbbbbbbbbbbb"
+    orphan_id = "ccccccccccccccccc"
+    _claude_family_file(subagents / f"agent-{missing_id}.jsonl", missing_id)
+    _claude_family_file(subagents / f"agent-{malformed_id}.jsonl", malformed_id)
+    (subagents / f"agent-{malformed_id}.meta.json").write_text("{broken", encoding="utf-8")
+    (subagents / f"agent-{orphan_id}.meta.json").write_text("{}", encoding="utf-8")
+
+    family = locate.resolve_session_family(str(parent))
+
+    assert family.status == "partial"
+    assert {issue.code for issue in family.issues} >= {
+        "missing_sidecar", "malformed_sidecar", "orphan_sidecar",
+    }
+
+
+def test_claude_family_marks_unreadable_sidecar_indeterminate(home, monkeypatch):
+    project = home / ".claude" / "projects" / "-workspaces-demo"
+    parent_id = "12345678-1234-1234-1234-123456789abc"
+    parent = _claude_family_file(project / f"{parent_id}.jsonl", parent_id)
+    subagents = project / parent_id / "subagents"
+    agent_id = "aaaaaaaaaaaaaaaaa"
+    _claude_family_file(subagents / f"agent-{agent_id}.jsonl", agent_id)
+    sidecar = subagents / f"agent-{agent_id}.meta.json"
+    sidecar.write_text("{}", encoding="utf-8")
+    original_read_text = Path.read_text
+
+    def unreadable(path: Path, *args, **kwargs):
+        if path == sidecar:
+            raise PermissionError("forced sidecar read failure")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+    family = locate.resolve_session_family(str(parent))
+
+    assert family.status == "indeterminate"
+    assert any(issue.code == "unreadable_sidecar" for issue in family.issues)
+
+
+def test_claude_family_deduplicates_hard_linked_transcript_aliases(home):
+    project = home / ".claude" / "projects" / "-workspaces-demo"
+    parent_id = "12345678-1234-1234-1234-123456789abc"
+    parent = _claude_family_file(project / f"{parent_id}.jsonl", parent_id)
+    subagents = project / parent_id / "subagents"
+    agent_id = "aaaaaaaaaaaaaaaaa"
+    child = _claude_family_file(subagents / f"agent-{agent_id}.jsonl", agent_id)
+    (subagents / f"agent-{agent_id}.meta.json").write_text("{}", encoding="utf-8")
+    alias = subagents / "agent-bbbbbbbbbbbbbbbbb.jsonl"
+    alias.hardlink_to(child)
+
+    family = locate.resolve_session_family(str(parent))
+
+    assert len(family.members) == 2
+    assert any(issue.code == "duplicate_file_alias" for issue in family.issues)
+
+
+def test_opencode_family_keeps_distinct_sessions_in_one_store(home, monkeypatch):
+    parent_id = "ses_parentAbc123"
+    child_id = "ses_childXyz456"
+    db = _opencode_family_db(home / "opencode.db", parent_id, child_id)
+    monkeypatch.setenv("OPENCODE_DB", str(db))
+
+    family = locate.resolve_session_family(child_id)
+
+    assert family.status == "complete"
+    assert family.root_session_id == parent_id
+    assert family.primary is not None and family.primary.session_id == parent_id
+    assert {member.session_id for member in family.members} == {parent_id, child_id}
+    assert all(member.path == db for member in family.members)
+
+
+def test_opencode_store_path_alone_does_not_select_an_arbitrary_family(home, monkeypatch):
+    db = _opencode_family_db(
+        home / "opencode.db", "ses_parentAbc123", "ses_childXyz456",
+    )
+    with pytest.raises(LocateError, match="names a store, not one session"):
+        locate.resolve_session_family(str(db))
+
+
+def test_project_scope_matches_source_cwd_and_returns_the_whole_claude_family(home, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    store = home / ".claude" / "projects" / "different-escaped-name"
+    parent_id = "12345678-1234-1234-1234-123456789abc"
+    parent = _claude_family_file(store / f"{parent_id}.jsonl", parent_id, cwd="/other")
+    agent_id = "aaaaaaaaaaaaaaaaa"
+    child = _claude_family_file(
+        store / parent_id / "subagents" / f"agent-{agent_id}.jsonl",
+        agent_id,
+        cwd=str(project),
+    )
+    (child.parent / f"agent-{agent_id}.meta.json").write_text(json.dumps({
+        "parentAgentId": parent_id, "spawnDepth": 1,
+        "agentType": "explore", "description": "project-scoped child",
+    }), encoding="utf-8")
+
+    by_path = locate.resolve_session_family(str(parent))
+    by_project = locate.resolve_project_families(project, clients=("claude",))
+
+    assert by_project.status == "complete"
+    assert len(by_project.families) == 1
+    family = by_project.families[0]
+    assert family.root_session_id == by_path.root_session_id
+    assert family.members == by_path.members
+
+
+def test_project_scope_does_not_trust_claude_escaped_store_name_alone(home, tmp_path):
+    project = tmp_path / "work"
+    project.mkdir()
+    project_store = home / ".claude" / "projects" / escape_cwd(project)
+    session_id = "12345678-1234-1234-1234-123456789abc"
+    _claude_family_file(project_store / f"{session_id}.jsonl", session_id, cwd="/other")
+
+    scope = locate.resolve_project_families(project, clients=("claude",))
+
+    assert scope.families == ()
+    assert scope.status == "complete"
+
+
+def test_project_scope_uses_codex_recorded_cwd_and_parent_links(home, tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    sessions = home / ".codex" / "sessions" / "2026" / "12" / "10"
+    sessions.mkdir(parents=True)
+    parent_id = "thread-parent"
+    child_id = "thread-child"
+    parent = sessions / "rollout-2026-12-10T00-00-00-parent.jsonl"
+    child = sessions / "rollout-2026-12-10T00-00-01-child.jsonl"
+    parent.write_text(json.dumps({"type": "session_meta", "payload": {
+        "id": parent_id, "session_id": parent_id, "cwd": "/other",
+        "cli_version": "1",
+    }}) + "\n", encoding="utf-8")
+    child.write_text(json.dumps({"type": "session_meta", "payload": {
+        "id": child_id, "session_id": parent_id, "cwd": str(project),
+        "cli_version": "1", "thread_source": "subagent",
+        "forked_from_id": parent_id,
+        "source": {"subagent": {"thread_spawn": {
+            "parent_thread_id": parent_id, "depth": 1,
+        }}},
+    }}) + "\n", encoding="utf-8")
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+
+    scope = locate.resolve_project_families(project, clients=("codex",))
+
+    assert len(scope.families) == 1
+    assert {member.session_id for member in scope.families[0].members} == {
+        parent_id, child_id,
+    }
+    assert scope.families[0].primary is not None
+    assert scope.families[0].primary.session_id == parent_id
+
+
+def test_project_scope_uses_pi_header_cwd(home, tmp_path, monkeypatch):
+    project = tmp_path / "pi-project"
+    project.mkdir()
+    sessions = home / ".pi" / "agent" / "sessions" / "encoded"
+    sessions.mkdir(parents=True)
+    session_id = "01a1dcc0-b884-7689-9e1d-32f8a3e1e963"
+    path = sessions / f"2026-12-10T00-00-00-000Z_{session_id}.jsonl"
+    path.write_text(json.dumps({
+        "type": "session", "version": 3, "id": session_id, "cwd": str(project),
+    }) + "\n", encoding="utf-8")
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+
+    scope = locate.resolve_project_families(project, clients=("pi",))
+
+    assert len(scope.families) == 1
+    assert scope.families[0].primary is not None
+    assert scope.families[0].primary.path == path
+
+
+def test_project_scope_uses_opencode_directory_and_returns_parent_family(home, tmp_path, monkeypatch):
+    project = tmp_path / "opencode-project"
+    project.mkdir()
+    db = home / "opencode.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        "CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, agent TEXT, "
+        "time_created INTEGER, time_updated INTEGER, directory TEXT);"
+        "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, "
+        "time_updated INTEGER, data TEXT);"
+        "CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, "
+        "time_created INTEGER, time_updated INTEGER, data TEXT);"
+    )
+    parent_id, child_id = "ses_parentAbc123", "ses_childXyz456"
+    conn.execute(
+        "INSERT INTO session VALUES (?, NULL, 'parent', 'build', 1, 2, '/other')",
+        (parent_id,),
+    )
+    conn.execute(
+        "INSERT INTO session VALUES (?, ?, 'child', 'explore', 2, 3, ?)",
+        (child_id, parent_id, str(project)),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("OPENCODE_DB", str(db))
+
+    scope = locate.resolve_project_families(project, clients=("opencode",))
+
+    assert len(scope.families) == 1
+    assert {member.session_id for member in scope.families[0].members} == {
+        parent_id, child_id,
+    }
+    assert scope.families[0].primary is not None
+    assert scope.families[0].primary.session_id == parent_id
 
 
 def test_an_unrecognized_ref_shape_errors_without_searching(home):

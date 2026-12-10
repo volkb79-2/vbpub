@@ -1,0 +1,255 @@
+"""Behavioral contract for the source-aware harness record projection."""
+
+from __future__ import annotations
+
+from nyxloom.harness_index import HarnessSearchIndex
+from nyxloom.session_extract.adapters import claude_code, codex, opencode, pi, reasonix
+from nyxloom.session_extract.config import ExtractConfig
+from nyxloom.session_extract.events import EventKind
+from nyxloom.session_extract.record_projection import (
+    PROJECTION_VERSION,
+)
+
+
+def test_pi_context_edit_is_lifecycle_and_never_projects_replacement_payload(tmp_path):
+    source = tmp_path / "stored.jsonl"
+    replacement = pi.project_record({
+        "type": "context_edit", "targetId": "entry-7",
+        "replacement": {"text": "SECRET_REPLACEMENT_PAYLOAD"},
+    }, source_path=source, session_id="pi-1", cwd=str(tmp_path))
+    removal = pi.project_record({
+        "type": "context_edit", "targetId": "entry-8", "replacement": None,
+    }, source_path=source, session_id="pi-1", cwd=str(tmp_path))
+
+    assert replacement[0].kind == "lifecycle"
+    assert replacement[0].record_type == "lifecycle_marker"
+    assert "action=replace" in replacement[0].text
+    assert "SECRET_REPLACEMENT_PAYLOAD" not in replacement[0].text
+    assert "action=remove" in removal[0].text
+
+    events, _report = pi.parse_records_with_stats(
+        [(1, {"type": "context_edit", "targetId": "entry-7",
+              "replacement": {"text": "SECRET_REPLACEMENT_PAYLOAD"}})],
+        0, source, ExtractConfig(),
+    )
+    assert any(event.kind == EventKind.LIFECYCLE_MARKER for event in events)
+    assert any("action=replace" in event.text for event in events)
+    assert all("SECRET_REPLACEMENT_PAYLOAD" not in event.text for event in events)
+
+
+def test_pi_raw_compact_message_timestamp_and_stream_kind_are_explicit(tmp_path):
+    source = tmp_path / "pi.jsonl"
+    stored = pi.project_record({
+        "type": "message", "timestamp": "2026-12-01T00:00:00Z",
+        "message": {
+            "role": "user", "timestamp": 1796083200123,
+            "content": [{"type": "text", "text": "/compact now"}],
+        },
+    }, source_path=source, session_id="pi-stored")
+    streamed = pi.project_record({
+        "type": "message_end", "timestamp": "2026-12-01T00:00:01Z",
+        "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "stream answer"},
+        ]},
+    }, source_path=source, session_id="pi-run")
+
+    assert stored[0].record_type == "lifecycle_marker"
+    assert stored[0].kind == "lifecycle" and stored[0].synthetic
+    assert stored[0].text == "/compact now"
+    assert stored[0].timestamp == "2026-12-01T00:00:00.123Z"
+    assert stored[0].source_kind == "pi-stored-session"
+    assert streamed[0].source_kind == "pi-run-stream"
+    assert streamed[0].text == "stream answer"
+
+
+def test_pi_session_file_entry_metadata_is_not_conversation_text(tmp_path):
+    record = pi.project_record({
+        "type": "session", "version": 3, "id": "pi-id", "cwd": str(tmp_path),
+    }, source_path=tmp_path / "session.jsonl", session_id="pi-id")
+
+    assert record[0].kind == "metadata"
+    assert record[0].record_type == "client_metadata"
+    assert record[0].text == ""
+    assert "session_id: pi-id" in record[0].metadata_text
+    assert f"cwd: {tmp_path}" in record[0].metadata_text
+
+
+def test_claude_projection_reads_only_declared_message_and_title_fields(tmp_path):
+    message = claude_code.project_record({
+        "type": "user", "sessionId": "claude-1", "cwd": str(tmp_path),
+        "unrelated": "SECRET_ARBITRARY_JSON_VALUE",
+        "message": {"content": [{"type": "text", "text": "visible prompt"}]},
+    }, source_path=tmp_path / "claude.jsonl", session_id="claude-1")
+    title = claude_code.project_record({
+        "type": "custom-title", "customTitle": "declared title",
+        "secret": "SECRET_TITLE_SIDECAR_VALUE",
+    }, source_path=tmp_path / "claude.jsonl", session_id="claude-1")
+
+    assert [row.text for row in message] == ["visible prompt"]
+    assert all("SECRET_ARBITRARY_JSON_VALUE" not in row.text for row in message)
+    assert title[0].kind == "metadata" and title[0].text == ""
+    assert "title: declared title" in title[0].metadata_text
+    assert "SECRET_TITLE_SIDECAR_VALUE" not in title[0].metadata_text
+
+
+def test_codex_projection_uses_canonical_prose_and_declares_tool_and_thinking_types(tmp_path):
+    source = tmp_path / "rollout.jsonl"
+    user = codex.project_record({
+        "type": "event_msg", "timestamp": "2026-12-01T00:00:00Z",
+        "payload": {"type": "user_message", "message": "operator prompt"},
+    }, source_path=source, session_id="codex-1")
+    duplicate = codex.project_record({
+        "type": "response_item", "payload": {
+            "type": "message", "role": "user", "content": "duplicate copy",
+        },
+    }, source_path=source, session_id="codex-1")
+    tool = codex.project_record({
+        "type": "response_item", "payload": {
+            "type": "function_call", "name": "exec_command",
+            "arguments": "{\"command\":\"echo target\"}",
+        },
+    }, source_path=source, session_id="codex-1")
+    thinking = codex.project_record({
+        "type": "event_msg", "payload": {
+            "type": "reasoning", "raw_content": ["reasoning string"],
+        },
+    }, source_path=source, session_id="codex-1")
+
+    assert user[0].record_type == "operator_text" and user[0].text == "operator prompt"
+    assert duplicate == ()
+    assert tool[0].record_type == "tool_input" and "echo target" in tool[0].text
+    assert thinking[0].record_type == "assistant_thinking"
+    assert thinking[0].text == "reasoning string"
+
+
+def test_opencode_projection_uses_text_parts_only_and_project_metadata(tmp_path):
+    source = tmp_path / "opencode.db"
+    message = opencode.project_record({
+        "role": "user", "timestamp": 1796083200123,
+        "message": {"role": "user"},
+        "parts": [
+            {"type": "text", "text": "visible database text"},
+            {"type": "unknown", "secret": "SECRET_UNKNOWN_PART"},
+        ],
+    }, source_path=source, session_id="ses_1", cwd=str(tmp_path))
+    metadata = opencode.project_session_metadata(
+        source_path=source, session_id="ses_1",
+        fields={"title": "project title", "directory": str(tmp_path)},
+    )
+
+    assert [row.text for row in message] == ["visible database text"]
+    assert "SECRET_UNKNOWN_PART" not in message[0].text
+    assert message[0].timestamp == "2026-12-01T00:00:00.123Z"
+    assert metadata.kind == "metadata" and metadata.text == ""
+    assert "title: project title" in metadata.metadata_text
+
+
+def test_projection_and_index_schema_versions_are_linked_and_metadata_is_not_counted(tmp_path):
+    index = HarnessSearchIndex(tmp_path / "index.db")
+    source = tmp_path / "pi.jsonl"
+    source.write_text("fixture source\n", encoding="utf-8")
+    header = pi.project_record({
+        "type": "session", "version": 3, "id": "pi-1", "cwd": str(tmp_path),
+    }, source_path=source, session_id="pi-1")[0]
+    message = pi.project_record({
+        "type": "message", "message": {"role": "user", "content": [
+            {"type": "text", "text": "one conversation record"},
+        ]},
+    }, source_path=source, session_id="pi-1")[0]
+    items = []
+    for row in (header, message):
+        items.append((row.session_id, {
+            "role": {"operator": "user", "metadata": "meta"}.get(row.role, row.role),
+            "kind": "metadata" if row.kind == "metadata" else "record",
+            "timestamp": row.timestamp,
+            "text": row.text,
+            "synthetic": row.synthetic,
+            "projection_kind": row.kind,
+            "record_type": row.record_type,
+            "source_kind": row.source_kind,
+            "projection_role": row.role,
+            "metadata_fields": dict(row.metadata_fields or {}),
+        }))
+
+    index.refresh_source(
+        client="pi", source=source, size=source.stat().st_size,
+        mtime_ns=source.stat().st_mtime_ns,
+        sessions={"pi-1": {"metadata_fields": {
+            "session_id": "pi-1", "cwd": str(tmp_path),
+            "source_kind": "pi-stored-session",
+        }}},
+        records=items,
+        force=True,
+    )
+
+    session = index.get_sessions(keys=(("pi", "pi-1", str(source.resolve())),))[0]
+    projected = list(index.iter_projection_records((
+        ("pi", "pi-1", str(source.resolve())),
+    )))
+    assert session.record_count == 1
+    assert [row.projection_kind for row in projected] == ["metadata", "conversation"]
+    assert projected[0].metadata_fields["cwd"] == str(tmp_path)
+    assert PROJECTION_VERSION == 3
+    assert index.path.is_file()
+    HarnessSearchIndex(index.path, read_only=True)
+
+
+def test_extractors_consume_shared_lifecycle_and_text_projection(tmp_path):
+    codex_compact = codex.parse_record(
+        {"type": "event_msg", "payload": {
+            "type": "user_message", "message": "/compact retain this",
+        }},
+        0, "0", ExtractConfig(), codex.StreamState(),
+    )
+    assert len(codex_compact) == 1
+    assert codex_compact[0].kind is EventKind.LIFECYCLE_MARKER
+    assert codex_compact[0].text == "/compact retain this"
+
+    claude_compact = claude_code.parse_record(
+        {"type": "user", "uuid": "u1", "message": {
+            "content": [{"type": "text", "text": "/compact retain this"}],
+        }},
+        0, "line0", ExtractConfig(), claude_code.StreamState(),
+    )
+    assert len(claude_compact) == 1
+    assert claude_compact[0].kind is EventKind.LIFECYCLE_MARKER
+
+    opencode_compact = opencode.event_for_texts(
+        0, "m1", 1796083200123, '{"role":"user"}', ["/compact retain this"],
+    )
+    assert opencode_compact is not None
+    assert opencode_compact.kind is EventKind.LIFECYCLE_MARKER
+    assert opencode_compact.text == "/compact retain this"
+
+    reasonix_events = reasonix.parse_record(
+        {"role": "assistant", "content": "projected answer",
+         "reasoning_content": "projected reasoning"},
+        1, "line1", ExtractConfig(include_thinking=True),
+    )
+    assert [(event.kind, event.text) for event in reasonix_events] == [
+        (EventKind.ASSISTANT_TEXT, "projected answer"),
+        (EventKind.THINKING, "projected reasoning"),
+    ]
+
+
+def test_reasonix_and_controller_runs_use_source_declared_text(tmp_path):
+    from nyxloom.session_extract.record_projection import project_controller_run_record
+
+    reasonix_record = reasonix.project_record({
+        "role": "assistant", "content": "visible answer",
+        "reasoning_content": "visible reasoning",
+        "secret": "SECRET_ARBITRARY_FIELD",
+    }, source_path=tmp_path / "reasonix.jsonl", session_id="reasonix-1")
+    run_record = project_controller_run_record({
+        "type": "item.completed",
+        "item": {"type": "agent_message", "text": "controller answer"},
+    }, source_path=tmp_path / "run.jsonl", run_id="run-1", parent_session_id="parent-1")
+
+    assert [(row.record_type, row.text) for row in reasonix_record] == [
+        ("assistant_prose", "visible answer"),
+        ("assistant_thinking", "visible reasoning"),
+    ]
+    assert all("SECRET_ARBITRARY_FIELD" not in row.text for row in reasonix_record)
+    assert run_record[0].source_kind == "controller-run-log"
+    assert run_record[0].metadata_fields["parent_session_id"] == "parent-1"
+    assert run_record[0].text == "controller answer"

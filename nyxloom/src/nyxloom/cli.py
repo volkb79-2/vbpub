@@ -11,6 +11,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import argparse
 
@@ -549,6 +550,111 @@ def _source_metadata(path: Path, fmt: str | None = None) -> dict[str, str]:
         "bytes": str(stat.st_size),
         "created": created,
     }
+
+
+def _extract_resolved_family(path: Path, session_id: str | None, config, fmt: str | None):
+    """Extract every transcript in a resolved family and label child events."""
+    from dataclasses import replace
+
+    from .session_extract import extract
+    from .session_extract.locate import resolve_session_family
+
+    family = resolve_session_family(str(path), Path.cwd(), session_id=session_id)
+    if family.status == "indeterminate":
+        details = "; ".join(f"{issue.code}: {issue.detail}" for issue in family.issues)
+        raise ValueError(f"session family is indeterminate: {details}")
+    for issue in family.issues:
+        print(
+            f"nyxloom extract: family {issue.disposition} {issue.code} at "
+            f"{issue.path}: {issue.detail}",
+            file=sys.stderr,
+        )
+
+    format_by_client = {
+        "claude": "claude-code", "codex": "codex", "opencode": "opencode",
+        "pi": "pi", "reasonix": "reasonix",
+    }
+    extracted: list[tuple[Any, Any, int]] = []
+    for order, member in enumerate(family.members):
+        member_path = Path(member.path)
+        member_format = fmt or format_by_client.get(member.client)
+        member_session_id = member.session_id if member.client == "opencode" else None
+        member_result = extract(
+            member_path, config, fmt=member_format, session_id=member_session_id,
+        )
+        child_id = member.subagent_id if member.role == "subagent" else None
+        label = ""
+        if child_id:
+            label_parts = [
+                f"parent={family.root_session_id or member.parent_id or 'unknown'}",
+                f"subagent={child_id}",
+                f"type={member.agent_type or 'unknown'}",
+            ]
+            if member.spawn_depth is not None:
+                label_parts.append(f"depth={member.spawn_depth}")
+            if member.description:
+                description = " ".join(member.description.split())[:180]
+                label_parts.append(f"description={description}")
+            label = "[agent family: " + "; ".join(label_parts) + "]\n"
+
+        def annotate(events, *, member=member, child_id=child_id, label=label):
+            tagged = []
+            for event in events or ():
+                metadata = dict(event.meta)
+                metadata["family_role"] = member.role
+                metadata["family_parent_session_id"] = (
+                    member.parent_id or family.root_session_id or ""
+                )
+                if child_id:
+                    metadata["family_subagent_id"] = child_id
+                    metadata["family_agent_type"] = member.agent_type or "unknown"
+                    metadata["family_description"] = member.description or ""
+                    if member.spawn_depth is not None:
+                        metadata["family_spawn_depth"] = str(member.spawn_depth)
+                tagged.append(replace(event, text=label + event.text, meta=metadata))
+            return tagged
+
+        member_result.events = annotate(member_result.events)
+        member_result.all_events = annotate(member_result.all_events)
+        extracted.append((member, member_result, order))
+
+    if not extracted:
+        raise ValueError("resolved session family contains no readable transcripts")
+    primary = next(
+        (item for item in extracted if item[0].role == "primary"), extracted[0],
+    )
+    result = primary[1]
+    event_rows = [
+        (event.timestamp or "9999", order, event.seq, event.marker, event)
+        for _member, member_result, order in extracted
+        for event in member_result.events
+    ]
+    full_rows = [
+        (event.timestamp or "9999", order, event.seq, event.marker, event)
+        for _member, member_result, order in extracted
+        for event in (member_result.all_events or ())
+    ]
+    result.events = [item[-1] for item in sorted(event_rows)]
+    result.all_events = [item[-1] for item in sorted(full_rows)]
+    result.session_id = family.root_session_id or result.session_id
+    # One adapter cursor cannot identify the final event in several files.
+    result.last_marker = None
+    result._family_members = [
+        {
+            "client": member.client,
+            "session_id": member.session_id,
+            "role": member.role,
+            "parent_session_id": member.parent_id or family.root_session_id,
+            "subagent_id": member.subagent_id,
+            "spawn_depth": member.spawn_depth,
+            "agent_type": member.agent_type,
+            "description": member.description,
+            "source": str(member.path),
+        }
+        for member, _member_result, _order in extracted
+    ]
+    result._family_status = family.status
+    return result
 
 
 def _extract_config_from_args(
@@ -1122,7 +1228,14 @@ def cmd_extract(args) -> int:
         # Before phase 1 parses anything -- see _follow_anchor on why.
         anchor = _follow_anchor(path, follow_fmt, follow_session)
 
-    result = extract(path, config, fmt=args.format, session_id=session_id)
+    if getattr(args, "include_subagents", False):
+        try:
+            result = _extract_resolved_family(path, session_id, config, args.format)
+        except (ValueError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    else:
+        result = extract(path, config, fmt=args.format, session_id=session_id)
     result._since_note = since_note
     if config.show_tool_calls and result.format not in SHOW_TOOL_CALLS_FORMATS:
         print(f"error: --show-tool-calls is not supported for {result.format!r}; supported formats: "
@@ -1226,6 +1339,9 @@ def cmd_extract(args) -> int:
     block_render = _block_render_for(args)
     result._block_render = block_render
     result._source_metadata = _source_metadata(path, result.format)
+    if getattr(result, "_family_members", None):
+        result._source_metadata["family_status"] = result._family_status
+        result._source_metadata["family_members"] = result._family_members
 
     if result.stale_wakeups_stripped:
         print(f"nyxloom extract: stripped {result.stale_wakeups_stripped} stale-wakeup "
@@ -2045,7 +2161,7 @@ def _warn_saved_handles_may_be_stale(error: str, *, stderr=None) -> None:
 
 def cmd_search(args) -> int:
     """Search transcripts; return 3 when some stores had to be skipped."""
-    from .harness_search import SEARCH_PARTIAL_EXIT, search_sessions
+    from .harness_search import SEARCH_PARTIAL_EXIT, search_record_hits, search_sessions
     from .harness_errors import SearchUsageError
     from .harness_index import default_index_path
 
@@ -2054,10 +2170,15 @@ def cmd_search(args) -> int:
     fast = getattr(args, "fast", False)
     no_index = getattr(args, "no_index", False)
     include_current = getattr(args, "include_current", False)
+    hit_view = getattr(args, "view", "sessions") == "hits"
     index_path = default_index_path()
     handle_warning = None
 
-    if fast or no_index:
+    if hit_view:
+        handle_warning = _save_empty_search_handle_state(
+            query, "record-hits", index_path=index_path,
+        )
+    elif fast or no_index:
         # A non-indexed search has no session-card handles. When a cache exists,
         # clear old handles and record why they are unavailable.
         handle_warning = _save_empty_search_handle_state(
@@ -2089,21 +2210,48 @@ def cmd_search(args) -> int:
         "explain": getattr(args, "explain", False),
     }
     progress = runtime.progress() if runtime is not None else None
+
+    def run_search(progress_callback=None):
+        if hit_view:
+            return search_record_hits(
+                query,
+                scopes=getattr(args, "scope", None) or (),
+                project_dir=getattr(args, "project_dir", None),
+                session_ref=getattr(args, "session_ref", None),
+                extra_paths=getattr(args, "extra", None) or (),
+                client=args.client,
+                source_roots=args.source_root,
+                role=getattr(args, "role", None) or "any",
+                record_types=getattr(args, "record_type", None) or (),
+                context=getattr(args, "context", 0),
+                literal=getattr(args, "literal", False),
+                case_sensitive=getattr(args, "case_sensitive", False),
+                include_synthetic=getattr(args, "include_synthetic", False),
+                index_path=index_path,
+                reindex=getattr(args, "reindex", False),
+                progress=progress_callback,
+            )
+        return search_sessions(
+            query, **options, progress=progress_callback,
+        )
+
     try:
         if progress is None:
-            results = search_sessions(query, **options)
+            results = run_search()
         else:
             with progress:
                 progress.update("Preparing local session search")
-                results = search_sessions(
-                    query,
-                    **options,
-                    progress=lambda message, current, total: progress.update(
+                results = run_search(
+                    lambda message, current, total: progress.update(
                         message, current=current, total=total,
                     ),
                 )
                 progress.finish(
-                    "Session search complete with skipped stores"
+                    "Record search complete with skipped sources"
+                    if hit_view and results.skipped
+                    else "Record search complete"
+                    if hit_view
+                    else "Session search complete with skipped stores"
                     if results.skipped
                     else "Session search complete"
                 )
@@ -2133,13 +2281,18 @@ def cmd_search(args) -> int:
     searched = tuple(searched_clients or ())
     skipped_clients = tuple(skipped.client for skipped in skipped_stores)
     session_count = len(results)
-    session_label = "session" if session_count == 1 else "sessions"
+    session_label = (
+        "record hit" if hit_view and session_count == 1
+        else "record hits" if hit_view
+        else "session" if session_count == 1
+        else "sessions"
+    )
     summary = (
         f"{session_count} {session_label} matched; "
         f"searched stores: {', '.join(searched) if searched else 'none'}; "
         f"skipped stores: {', '.join(skipped_clients) if skipped_clients else 'none'}"
     )
-    current_session_ambiguity = results.current_session_ambiguity
+    current_session_ambiguity = getattr(results, "current_session_ambiguity", 0)
     if current_session_ambiguity:
         summary += (
             "; current-session exclusion was ambiguous across "
@@ -2159,7 +2312,7 @@ def cmd_search(args) -> int:
     if handle_warning:
         summary += "; saved result handles may still refer to a previous search"
         _warn_saved_handles_may_be_stale(handle_warning)
-    if not results and not getattr(args, "json", False):
+    if not results and not getattr(args, "json", False) and not hit_view:
         print(summary)
         return SEARCH_PARTIAL_EXIT if skipped_stores else 0
     limit = 0 if getattr(args, "all", False) else (
@@ -2179,14 +2332,50 @@ def cmd_search(args) -> int:
         import dataclasses
         import json as jsonlib
 
-        print(jsonlib.dumps({
+        payload = {
             "query": query,
+            "view": "hits" if hit_view else "sessions",
             "total_hits": total_hits,
             "showing": len(display_results),
             "searched_clients": searched,
             "skipped_stores": [dataclasses.asdict(item) for item in skipped_stores],
             "results": [dataclasses.asdict(result) for result in display_results],
-        }, ensure_ascii=False, indent=2))
+        }
+        if hit_view:
+            payload["counts"] = {
+                "source_kind": results.counts_by_source_kind,
+                "role": results.counts_by_role,
+                "record_type": results.counts_by_record_type,
+            }
+        print(jsonlib.dumps(payload, ensure_ascii=False, indent=2))
+    elif hit_view:
+        print(summary)
+        print("counts by source kind: " + ", ".join(
+            f"{_terminal_safe(name)}={count}"
+            for name, count in sorted(results.counts_by_source_kind.items())
+        ))
+        print("counts by role: " + ", ".join(
+            f"{_terminal_safe(name)}={count}"
+            for name, count in sorted(results.counts_by_role.items())
+        ))
+        print("counts by record type: " + ", ".join(
+            f"{_terminal_safe(name)}={count}"
+            for name, count in sorted(results.counts_by_record_type.items())
+        ))
+        clusters = {}
+        for result in results:
+            key = (result.source_kind, result.role, result.record_type)
+            clusters[key] = clusters.get(key, 0) + 1
+        displayed = {}
+        for result in display_results:
+            displayed.setdefault((result.source_kind, result.role, result.record_type), []).append(result)
+        for cluster in sorted(displayed):
+            print(
+                f"\n{_terminal_safe(cluster[0])} / {_terminal_safe(cluster[1])} / "
+                f"{_terminal_safe(cluster[2])} — {clusters[cluster]} hits"
+            )
+            for result in displayed[cluster]:
+                print(_render_record_hit(result))
     elif getattr(args, "table", False) or fast or no_index:
         print(summary)
         rows = [
@@ -2213,6 +2402,39 @@ def cmd_search(args) -> int:
         for position, result in enumerate(display_results, 1):
             print(_render_search_card(position, result))
     return SEARCH_PARTIAL_EXIT if skipped_stores else 0
+
+
+def _render_record_hit(result) -> str:
+    """Render one normalized record hit with bounded normalized neighbors."""
+    when = _terminal_safe(result.timestamp or "unknown time")
+    location = _terminal_safe(result.source)
+    identity = _terminal_safe(f"{result.client}:{result.session_id}")
+    matched = _terminal_safe(", ".join(result.matched_fields))
+    lines = [f"  {when} {identity} {location}"]
+    if result.parent_session_id or result.subagent_id or result.project:
+        lineage = []
+        if result.project:
+            lineage.append(f"project={result.project}")
+        if result.parent_session_id:
+            lineage.append(f"parent={result.parent_session_id}")
+        if result.subagent_id:
+            lineage.append(f"subagent={result.subagent_id}")
+        lines.append("    " + _terminal_safe(" ".join(lineage)))
+    for context in result.context_before:
+        lines.append(
+            f"    before {context.timestamp or '—'} {context.role}/{context.record_type}: "
+            f"{_terminal_one_line(context.text, limit=500)}"
+        )
+    lines.append(
+        f"    HIT {result.role}/{result.record_type} fields={matched}: "
+        f"{_terminal_one_line(result.text, limit=1000)}"
+    )
+    for context in result.context_after:
+        lines.append(
+            f"    after  {context.timestamp or '—'} {context.role}/{context.record_type}: "
+            f"{_terminal_one_line(context.text, limit=500)}"
+        )
+    return "\n".join(lines)
 
 
 def _render_search_card(position: int, result) -> str:

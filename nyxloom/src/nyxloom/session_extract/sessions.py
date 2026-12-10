@@ -61,6 +61,7 @@ class SessionNode:
     record_count: int | None = None
     first_ts: str | None = None
     last_ts: str | None = None
+    cwd: str | None = None
 
 
 @dataclass(frozen=True)
@@ -381,6 +382,7 @@ def _pi_session_file(
         record_count=len(records),
         first_ts=timestamps[0] if timestamps else None,
         last_ts=timestamps[-1] if timestamps else None,
+        cwd=cwd,
     )
 
 

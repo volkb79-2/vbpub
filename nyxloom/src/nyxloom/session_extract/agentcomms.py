@@ -257,6 +257,55 @@ def _launch_argv(
     return None
 
 
+def _launch_run_reference(
+    launcher: Path,
+    args: list[str],
+    cwd: Path | None,
+) -> tuple[str, Path] | None:
+    """Resolve the run id and adjacent JSONL path from a recognized launch."""
+    brief_index = next(
+        (index for index, token in enumerate(args) if token.endswith((".md", ".txt"))),
+        None,
+    )
+    if brief_index is None or brief_index + 1 >= len(args):
+        return None
+    run_id = args[brief_index + 1]
+    if run_id.startswith("-"):
+        return None
+    launcher_path = launcher
+    if not launcher_path.is_absolute() and cwd is not None:
+        launcher_path = cwd / launcher_path
+    return run_id, launcher_path.parent / "runs" / f"{run_id}.jsonl"
+
+
+def launch_run_reference(
+    command: str,
+    cwd_raw: str | None,
+    patterns: tuple[str, ...] = ("codex-impl.sh", "opencode-impl.sh"),
+) -> tuple[str, Path] | None:
+    """Return a controller launch's exact run id and sibling JSONL path.
+
+    Family discovery uses this source-level reference without rendering an
+    extraction or requiring the run log to be present already.
+    """
+    found = _launch_argv(command, patterns)
+    if found is None:
+        return None
+    launcher_index, launcher, args = found
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        tokens = command.split()
+    cwd = _effective_cwd(tokens[:launcher_index], _safe_cwd(cwd_raw))
+    reference = _launch_run_reference(launcher, args, cwd)
+    if reference is None:
+        return None
+    run_id, run_path = reference
+    if not run_path.is_absolute() and cwd is not None:
+        run_path = cwd / run_path
+    return run_id, run_path
+
+
 def _final_agent_message(path: Path, config: ExtractConfig) -> str:
     last_path = path.with_suffix(".last.txt")
     try:
@@ -351,20 +400,20 @@ def launch_events(
     events.append(out_event)
     if run_index is None:
         return events
-    launcher_path = launcher
-    if not launcher_path.is_absolute() and cwd is not None:
-        launcher_path = cwd / launcher_path
-    run_path = launcher_path.parent / "runs" / f"{args[run_index]}.jsonl"
+    reference = _launch_run_reference(launcher, args, cwd)
+    if reference is None:
+        return events
+    run_id, run_path = reference
     final = _final_agent_message(run_path, config)
     if final:
         in_text = _bounded_item(
-            f"AGENT-IN: run={args[run_index]}",
+            f"AGENT-IN: run={run_id}",
             f"result:\n{final}",
             config,
         )
         in_event = NormalizedEvent(seq, marker, timestamp, EventKind.AGENT_IN, in_text)
         in_event.meta["agent_result_kind"] = "run_log"
-        _dedupe_meta(in_event, "run", f"{args[run_index]}\0{final}")
+        _dedupe_meta(in_event, "run", f"{run_id}\0{final}")
         events.append(in_event)
     return events
 

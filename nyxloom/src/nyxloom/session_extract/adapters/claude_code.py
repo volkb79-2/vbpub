@@ -94,15 +94,34 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .. import agentcomms, shellcmd, toolresult
 from ..config import ExtractConfig
 from ..events import EventKind, NormalizedEvent
 
+if TYPE_CHECKING:
+    from ..record_projection import ProjectedRecord
+    from ..sessions import SessionNode
+
 name = "claude-code"
+
+
+def project_record(
+    record: dict[str, Any], *, source_path: Path | None = None, session_id: str = "",
+    parent_session_id: str | None = None, subagent_id: str | None = None,
+    cwd: str | None = None,
+) -> tuple[ProjectedRecord, ...]:
+    """Shared search/extract projection for one Claude transcript record."""
+    from ..record_projection import project_jsonl_record
+
+    return project_jsonl_record(
+        "claude", record, source_path=source_path, session_id=session_id,
+        parent_session_id=parent_session_id, subagent_id=subagent_id, cwd=cwd,
+    )
 
 # The only top-level record types that can carry conversation content --
 # everything else in this file's long tail (mode, bridge-session,
@@ -473,39 +492,82 @@ def _format_askuserquestion_prompt(question: Any) -> str | None:
 _SNIFF_SCAN_LINES = 50
 
 
-def sniff(path: Path) -> bool:
-    """The first line is often a housekeeping record (type "mode",
-    "bridge-session", ...) that carries sessionId but no parentUuid --
-    real user/assistant records normally appear within the first handful of
-    lines, so this scans forward rather than trusting line 1 alone.
+def session_metadata(path: Path) -> dict[str, Any] | None:
+    """Return source-declared session identity and cwd from the transcript.
 
-    Deliberately NOT gated on path.suffix == ".jsonl" (removed 2026-09-11,
-    operator-reported): a Claude Code Agent-tool subagent's own transcript
-    -- genuinely this exact format, `isSidechain: true` throughout -- is
-    reachable through the Agent tool's own `output_file` result, which is a
-    symlink ending in `.output`, not `.jsonl`; the extension gate rejected
-    it outright before this function's own content check (sessionId +
-    parentUuid, already adapter-specific enough on its own) ever ran. Since
-    that content check was already the REAL discriminator for every
-    .jsonl-suffixed file too, dropping the suffix gate only widens which
-    extensions are eligible for the same check -- it doesn't weaken it."""
+    The first line is often housekeeping (``mode``, ``bridge-session``)
+    without a parent UUID, so inspect the same bounded prefix as ``sniff``.
+    Filesystem errors propagate: project matching must not turn an unreadable
+    transcript into a false non-match.
+    """
+    with Path(path).open("r", encoding="utf-8", errors="replace") as f:
+        for i, line in enumerate(f):
+            if i >= _SNIFF_SCAN_LINES:
+                break
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict) and "sessionId" in obj and "parentUuid" in obj:
+                return {
+                    "session_id": obj.get("sessionId"),
+                    "cwd": obj.get("cwd"),
+                }
+    return None
+
+
+def launch_run_references(path: Path) -> tuple[tuple[str, Path], ...]:
+    """Return controller run logs explicitly named by Bash launch records.
+
+    This is a bounded-memory source scan used by family resolution. It reads
+    no tool results and does not render an extract; each path is reconstructed
+    by the same launcher parser that ``agent_comms`` uses for AGENT-IN events.
+    """
+    references: list[tuple[str, Path]] = []
+    seen: set[tuple[str, Path]] = set()
+    patterns = ExtractConfig().agent_launch_patterns
+    with Path(path).open("r", encoding="utf-8", errors="replace") as source:
+        for line in source:
+            if '"Bash"' not in line or '"tool_use"' not in line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict) or record.get("type") != "assistant":
+                continue
+            message = record.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if not isinstance(block, dict) or block.get("type") != "tool_use":
+                    continue
+                if block.get("name") != "Bash":
+                    continue
+                tool_input = block.get("input")
+                command = tool_input.get("command") if isinstance(tool_input, dict) else None
+                if not isinstance(command, str):
+                    continue
+                reference = agentcomms.launch_run_reference(
+                    command, record.get("cwd"), patterns,
+                )
+                if reference is None:
+                    continue
+                run_id, run_path = reference
+                identity = (run_id, run_path)
+                if identity not in seen:
+                    seen.add(identity)
+                    references.append(identity)
+    return tuple(references)
+
+
+def sniff(path: Path) -> bool:
+    """Recognize a Claude transcript by its source-declared session id."""
     try:
-        with path.open("r", errors="ignore") as f:
-            for i, line in enumerate(f):
-                if i >= _SNIFF_SCAN_LINES:
-                    break
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(obj, dict) and "sessionId" in obj and "parentUuid" in obj:
-                    return True
+        return session_metadata(path) is not None
     except OSError:
         return False
-    return False
 
 
 def list_sessions(path: Path) -> list[str]:
@@ -545,7 +607,7 @@ def _tool_use_ids(path: Path) -> set[str]:
     return ids
 
 
-def list_agents(path: Path) -> list["SessionNode"]:
+def list_agents(path: Path) -> list[SessionNode]:
     """Discovery for `nyxloom extract-sessions` -- the whole family rooted
     at path's top-level session, whether path itself is that top-level
     file or one specific sub-agent's own file (see module docstring's
@@ -570,9 +632,11 @@ def list_agents(path: Path) -> list["SessionNode"]:
     nodes = []
     if root_file.exists():
         count, first_ts, last_ts = _file_timestamps(root_file)
+        root_metadata = session_metadata(root_file) or {}
         nodes.append(SessionNode(
             id=root_id, parent_id=None, depth=0, label="(interactive session)",
             path=root_id, record_count=count, first_ts=first_ts, last_ts=last_ts,
+            cwd=(root_metadata.get("cwd") if isinstance(root_metadata.get("cwd"), str) else None),
         ))
 
     subagents_dir = session_dir / "subagents"
@@ -635,11 +699,14 @@ def list_agents(path: Path) -> list["SessionNode"]:
         if spawn_depth is not None:
             label = f"{label} (spawnDepth {spawn_depth})"
         count, first_ts, last_ts = _file_timestamps(jsonl_path) if jsonl_path.exists() else (0, None, None)
+        child_metadata = session_metadata(jsonl_path) if jsonl_path.exists() else None
+        child_cwd = child_metadata.get("cwd") if isinstance(child_metadata, dict) else None
         nodes.append(SessionNode(
             id=str(jsonl_path), parent_id=parent_id,
             depth=spawn_depth if isinstance(spawn_depth, int) else 1,
             label=label, path=str(jsonl_path),
             record_count=count, first_ts=first_ts, last_ts=last_ts,
+            cwd=child_cwd if isinstance(child_cwd, str) else None,
         ))
     return nodes
 
@@ -777,11 +844,11 @@ def prime_stream_state(path: Path, state: StreamState, upto_bytes: int) -> None:
     if upto_bytes <= 0:
         return
     consumed = 0
-    try:
-        handle = Path(path).open("rb")
-    except OSError:
-        return
-    with handle:
+    with ExitStack() as stack:
+        try:
+            handle = stack.enter_context(Path(path).open("rb"))
+        except OSError:
+            return
         for raw_line in handle:
             next_consumed = consumed + len(raw_line)
             if next_consumed > upto_bytes:
@@ -1008,9 +1075,12 @@ def parse_record(
     ts = rec.get("timestamp", "")
     rtype = rec.get("type")
     events: list[NormalizedEvent] = []
+    projected_records = project_record(rec)
 
     if rtype == "system":
         if rec.get("subtype") == "compact_boundary":
+            if not any(item.kind == "lifecycle" for item in projected_records):
+                return events
             # Unconditional, regardless of hide_compaction_content: the
             # record's own `content` field is always just the fixed literal
             # "Conversation compacted" (never the real retained-context
@@ -1027,6 +1097,10 @@ def parse_record(
 
     if rtype == "assistant":
         content = rec.get("message", {}).get("content", []) or []
+        projected_prose = [
+            item for item in projected_records
+            if item.record_type == "assistant_prose"
+        ]
         _remember_askuserquestion(rec, state)
 
         if is_api_error_record(rec):
@@ -1066,6 +1140,14 @@ def parse_record(
             if btype == "text":
                 text = block.get("text", "")
                 if text:
+                    match_index = next(
+                        (i for i, item in enumerate(projected_prose)
+                         if item.text == text),
+                        None,
+                    )
+                    if match_index is None:
+                        continue
+                    text = projected_prose.pop(match_index).text
                     intent_line, rest = toolresult.paired_intent(text)
                     state.pending_intent = intent_line
                     state.pending_intent_msg = msg_id
@@ -1076,6 +1158,11 @@ def parse_record(
                     state.pending_intent_event = text_event if intent_line else None
                     state.pending_intent_rest = rest
             elif btype == "tool_use":
+                if not any(
+                    item.record_type in {"tool_input", "agent_input"}
+                    for item in projected_records
+                ):
+                    continue
                 name = str(block.get("name") or "unknown")
                 tool_input = block.get("input")
                 if name == "AskUserQuestion" and isinstance(tool_input, dict):
@@ -1201,7 +1288,13 @@ def parse_record(
 
         cmd = _command_name(raw_text)
         cleaned = _strip_harness_tags(raw_text)
+        projected_lifecycle = next((
+            item for item in projected_records
+            if item.record_type == "lifecycle_marker" and item.role == "operator"
+        ), None)
         if cmd in _LIFECYCLE_COMMANDS:
+            if projected_lifecycle is None:
+                return events
             # An operator-issued `/compact <prompt>` dispatch's own argument
             # text is hint-only by default (2026-09-11, operator direction --
             # see _compaction_boundary_label's docstring): it almost always
@@ -1224,6 +1317,9 @@ def parse_record(
             return events
         if not cleaned:
             return events
+        projected_operator = next((
+            item for item in projected_records if item.record_type == "operator_text"
+        ), None)
         event = NormalizedEvent(seq, uuid, ts, EventKind.OPERATOR_TEXT, cleaned)
         if cmd is not None:
             # A slash-command invocation (e.g. a controller's
@@ -1231,7 +1327,8 @@ def parse_record(
             # but NOT the session's goal: the readback layout's goal anchor
             # (layout.py) skips records carrying this tag.
             event.meta["slash_command"] = cmd
-        events.append(event)
+        if projected_operator is not None:
+            events.append(event)
 
     return events
 
