@@ -678,6 +678,19 @@ def measure(
     spawner = DEMO.field(identity or "", "spawner") or ""
     if not spawner.isdigit():
         return Refusal("the spawner pid was not read: the probe identity line carries none")
+    observed_argv0 = DEMO.field(identity or "", "observed_argv0")
+    if observed_argv0 is None:
+        return Refusal(
+            "the identity line carries no observed_argv0, so the block cannot show whether the "
+            "first /proc read raced the spawner; the resolver recorded it"
+        )
+    raw_attempts = DEMO.field(identity or "", "attempts")
+    if raw_attempts is None or not raw_attempts.isdigit() or int(raw_attempts) < 1:
+        return Refusal(
+            f"the identity line carries no positive attempt count: {raw_attempts!r}; the "
+            "resolver's confirmation attempts are its evidence"
+        )
+    pid_attempts = int(raw_attempts)
 
     proc = DEMO.section(transcript, PROC_SECTION)
     samples: dict[str, dict[str, str]] = {}
@@ -785,6 +798,7 @@ def measure(
         f" block-contents=not-enumerated"
         f" process=probe(pid={probe_pid})"
         f" pid-shape={shape} spawner={spawner}"
+        f" observed_argv0={observed_argv0} attempts={pid_attempts}"
         f" cpu.usage_usec={first_value}@seq{first_seq}->{last_value}@seq{last_seq}"
         f" proc_utime_stime={first['utime']}+{first['stime']}"
         f"->{last['utime']}+{last['stime']}"
@@ -888,6 +902,11 @@ def main(argv: list[str]) -> int:
                 return 2
             confirmed = resolution
             pid = confirmed.pid
+            observed = (
+                shlex.quote(confirmed.observed_argv0)
+                if confirmed.observed_argv0 is not None
+                else "<unread>"
+            )
             transcript.extend(
                 [
                     BINARY_SECTION,
@@ -919,6 +938,7 @@ def main(argv: list[str]) -> int:
                 [
                     IDENTITY_SECTION,
                     f"identity\tpid={pid}\tspawner={spawner_pid}\tshape={confirmed.shape}"
+                    f"\tobserved_argv0={observed}\tattempts={confirmed.attempts}"
                     f"\tcmdline={confirmed.cmdline}",
                 ]
             )

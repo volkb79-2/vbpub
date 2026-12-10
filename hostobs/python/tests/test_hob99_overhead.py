@@ -82,6 +82,7 @@ def transcript(
     if identity is None:
         identity = (
             "identity\tpid=4321\tspawner=4321\tshape=exec-in-place"
+            "\tobserved_argv0=sh\tattempts=2"
             "\tcmdline=/tmp/hostobs-probe --config /tmp/x.toml"
         )
     kind = "graceful SIGTERM" if probe_exit == 0 else "exit"
@@ -158,6 +159,9 @@ class MeasurementBlock(unittest.TestCase):
         self.assertIn("block-contents=not-enumerated", result.scope)
         self.assertIn("process=probe(pid=4321)", result.scope)
         self.assertIn("pid-shape=exec-in-place spawner=4321", result.scope)
+        # The resolver's own evidence -- the first (raced) argv[0] and the attempt count -- is in
+        # the scope, one shell-quoted token, so a passing run shows the confirmation saw the race.
+        self.assertIn("observed_argv0=sh attempts=2", result.scope)
         self.assertIn("proc_utime_stime=10+2->1010+2 proc_hz=100", result.scope)
         # Every scope fact is one `key=value` token: `awk`/`cut`/shell loops split it
         # unambiguously, so no value may carry a space and none may be unkeyed.
@@ -229,6 +233,18 @@ class Refusals(unittest.TestCase):
         self.assertRefused(
             TOOL.measure(transcript(proc_last="last\terror=cannot read /proc/4321/stat: gone"), 2),
             "the last /proc/<pid>/stat sample was not read",
+        )
+
+    def test_an_identity_without_the_resolver_evidence_is_refused(self):
+        self.assertRefused(
+            TOOL.measure(
+                transcript(
+                    identity="identity\tpid=4321\tspawner=4321\tshape=exec-in-place"
+                    "\tcmdline=/tmp/hostobs-probe --config /tmp/x.toml"
+                ),
+                2,
+            ),
+            "no observed_argv0",
         )
 
     def test_a_missing_pid_is_refused(self):
