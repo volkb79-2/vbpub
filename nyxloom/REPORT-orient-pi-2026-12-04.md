@@ -53,6 +53,26 @@ orientation cost is essentially bash):
 Per-file and per-tool token figures floor each character count divided by four
 separately, so their displayed sums can differ by one token from the run total.
 
+Captured stdout summary from the same three `orient-pi` invocations (the
+per-file detail is omitted here; the table above reports its count):
+
+```text
+cmru-agewindow-20261204: orientation ends at call #60 (first edit/write -> /workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/version_registry.py); 60 tool calls before it, 23 distinct files/paths, ~60,110 tokens read (chars/4 estimate)
+  Pi record measurement: complete (schema version 3)
+  Pi path classification: complete
+  tool split: bash 60 calls ~60,110 tok
+cmru-agewindow-20261204-y1: orientation ends at call #9 (first recognized Bash-mediated write -> tests/test_versions.py); 9 tool calls before it, 2 distinct files/paths, ~17,746 tokens read (chars/4 estimate)
+  Pi record measurement: complete (schema version 3)
+  Pi path classification: incomplete
+  unclassified file paths: 1 across 1 calls (/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/cmru-agewindow-20261204.prime.md)
+  tool split: bash 9 calls ~17,746 tok
+cmru-agewindow-20261204-y2: orientation ends at call #32 (first edit/write -> /workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/versions.py); 32 tool calls before it, 12 distinct files/paths, ~39,012 tokens read (chars/4 estimate)
+  Pi record measurement: complete (schema version 3)
+  Pi path classification: incomplete
+  unclassified file paths: 1 across 1 calls (/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/cmru-agewindow-20261204-y1.prime.md)
+  tool split: bash 31 calls ~38,566 tok | read 1 calls ~445 tok
+```
+
 ## First-implementation gate history (superseded)
 
 ```
@@ -71,14 +91,12 @@ cd /workspaces/vbpub && CONTROLLER_REMOTE_GATE_HOSTS="v1001 r1002" \
 | report-only commit after it | `753950f28b88b5cb34a0417d9e8ef9d7e1a60802` | `rgw-tester-unified-20261204T083539-r1002` | **PASS** — `run-gate.commit=753950f28b88b5cb34a0417d9e8ef9d7e1a60802`, `exit_code 0` |
 | head B (`--help` fix, find. 10) | `09b3623c539a5e72ba2f9ac2fd4749ad592ec2ef` | `rgw-tester-unified-20261204T084401-r1002` | **PASS** — `run-gate.commit=09b3623c539a5e72ba2f9ac2fd4749ad592ec2ef`, `exit_code 0` |
 
-A report cannot name a sha that includes the commit naming it (the next commit
-moves HEAD again), so the assurance chain is stated instead of chased: from
-**code head B** `09b3623c5` forward, **every** `nyxloom/` code, test and CHANGES
-path is byte-identical — `git diff --stat 09b3623c5..HEAD` lists only
-`docs/AGENT-INFRA-FACTS.md` and this report — and each successive head that was
-judged PASSED with `run-gate.commit=` bound to itself. The judged facts therefore
-hold for any head from `09b3623c5` on; the newest one judged is in the last row
-above.
+At the time of this 2026-12-04 report update, the diff after **code head B**
+`09b3623c5` contained only `docs/AGENT-INFRA-FACTS.md` and this report. That
+statement described that historical chain only. The 2026-12-10 follow-up
+commits changed code and tests, so those earlier gate results do not establish
+the current tool's coverage; the revalidation rows below are the relevant
+evidence.
 
 Every run printed its binding line, e.g.
 
@@ -86,9 +104,11 @@ Every run printed its binding line, e.g.
 commit:   run-gate.commit=124dd396558834f4e15908db3e31d6d2f4c38ce4  (checkout verified on host: 1 line(s))
 ```
 
-The lane is `tester-unified`: `pytest tests -n auto -q -rs --cov=src/nyxloom
---cov-branch --cov-report=json:coverage.json`. `tools/` is not the coverage
-target, so these witnesses judge behaviour without moving R1.
+At the first implementation head, the lane ran
+`pytest tests -n auto -q -rs --cov=src/nyxloom --cov-branch
+--cov-report=json:coverage.json`; it did not judge `tools/jsonl-metrics.py`.
+The 2026-12-10 lane adds that exact-file source root, as recorded with the
+current gate evidence below.
 
 ### What the red run actually proves, honestly
 
@@ -241,11 +261,13 @@ mistaken for a redirect. The follow-up moved both public redirect consumers to
 one quote-aware scanner. The second review found the scanner was still missing
 looped writers and semicolon chains; the shared lexer now splits punctuation,
 unwraps common shell wrappers and control words, and follows nested `bash -c`
-and `find -exec` commands. Witnesses cover quoted and malformed operators,
-looped `perl -i`, `sed` chains, wrapper commands, nested shells, and gate
-detection. The remeasured y1 stream now stops at its first recognized write to
-`tests/test_versions.py` at call #9. These measurements also reduce duplicate
-punctuation-tainted path entries in all three runs.
+and `find -exec` commands. Redirect scanning also descends into their nested
+`-c` script text, including unspaced operators; witnesses cover nested shell
+redirects, quoted and malformed operators, looped `perl -i`, `sed` chains,
+wrapper commands, and gate detection. The remeasured y1 stream now stops at its
+first recognized write to `tests/test_versions.py` at call #9. These
+measurements also reduce duplicate punctuation-tainted path entries in all
+three runs.
 
 Previous registered gate on code head `26aba68f671b1335a2401700fc6d73d0d91a5eea`
 (before the second Volker review) passed:

@@ -548,6 +548,14 @@ def test_record_vocabulary_tracks_the_shared_pi_adapter(metrics):
     assert pi_adapter.DELIBERATE_SKIP_RECORDS <= metrics.PI_KNOWN_RECORD_TYPES
     assert set(pi_adapter.MESSAGE_RECORD_TYPES) <= metrics.PI_KNOWN_RECORD_TYPES
     assert set(pi_adapter.COMPACTION_RECORD_TYPES) <= metrics.PI_KNOWN_RECORD_TYPES
+    rendered = (
+        set(pi_adapter.MESSAGE_RECORD_TYPES)
+        | set(pi_adapter.COMPACTION_RECORD_TYPES)
+        | {"branch_summary", "custom_message", "context_edit"}
+    )
+    assert metrics.PI_KNOWN_RECORD_TYPES == (
+        pi_adapter.DELIBERATE_SKIP_RECORDS | rendered
+    )
 
 
 def test_duplicate_or_orphan_results_and_killed_calls_are_visible(metrics, tmp_path):
@@ -633,6 +641,7 @@ def test_claude_bash_external_paths_are_reported_and_costed(metrics, monkeypatch
     assert d["unclassified_paths"] == ["/tmp/external-project/src/module.py"]
     out = _run_cli(metrics, monkeypatch, capsys, "orient", str(transcript))
     assert "unclassified file paths" in out
+    assert "Path classification: incomplete" in out
     assert "/tmp/external-project/src/module.py" in out
 
 
@@ -756,6 +765,29 @@ def test_bash_lexer_finds_writes_in_loops_wrappers_and_chains(metrics):
     ]
     assert outside == []
     assert metrics.is_gate_command("sed -n '1,5p' a.py; pytest -q") is True
+
+
+def test_nested_shell_redirects_and_unspaced_operators_are_writes(metrics):
+    nested = "bash -c 'cat > /tmp/x.py'"
+    find_exec = r"find . -exec sh -c 'echo x > {}' \;"
+
+    assert metrics._bash_redirect_targets(nested) == ["/tmp/x.py"]
+    assert metrics._bash_mutation_targets(nested) == ["/tmp/x.py"]
+    assert "{}" in metrics._bash_mutation_targets(find_exec)
+    assert metrics._bash_redirect_targets("cat>f.py") == ["f.py"]
+    assert metrics._bash_mutation_targets("echo x>out.txt") == ["out.txt"]
+
+
+def test_bash_path_scanner_trims_closing_shell_punctuation(metrics):
+    assert metrics._pi_bash_paths(
+        "cat $(wc -l src/a.py)", ("/checkout/",),
+    ) == ([("src/a.py", "cat", "full")], [])
+    assert metrics._pi_bash_paths(
+        "(cd src && cat a.py)", ("/checkout/",),
+    ) == ([("src/a.py", "cat", "full")], [])
+    assert metrics._pi_bash_paths(
+        "cat 'src/a.py,'", ("/checkout/",),
+    ) == ([("src/a.py,", "cat", "full")], [])
 
 
 def test_bash_lexer_unwraps_control_words_and_wrapper_options(metrics):
