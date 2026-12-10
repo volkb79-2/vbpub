@@ -50,6 +50,17 @@ sys.dont_write_bytecode = True
 
 #: The Rust gate/dev image marker `tools/live-demo.py` checks; the same fact and message shape.
 CONTAINER_MARKER = Path("/usr/local/share/hostobs-Cargo.lock.registry-sha256")
+#: The proc filesystem the pid and stat readings come from; `--proc-root` overrides it (tests
+#: pass a fixture tree).
+DEFAULT_PROC_ROOT = Path("/proc")
+#: Confirming the probe's pid is BOUNDED OBSERVATION, never one instantaneous read: live-demo's
+#: spawner is `sh` and the `exec` that becomes the probe happens after `Popen` returns, so the
+#: spawner pid may name `sh` for a moment and the probe may not be the spawner at all.
+PROBE_PID_CONFIRM_MS = 2000
+PROBE_PID_STEP_MS = 50
+#: How deep the descendant scan goes when the spawner does not become the probe itself.
+PROBE_PID_SCAN_DEPTH = 4
+PROBE_PID_SHAPES = ("exec-in-place", "child-of-spawner")
 WATCH_TIMEOUT_FLOOR_S = 20
 PROBE_STOP_S = 10
 #: The observe stream has to carry the probe's own counter as well as the cgroup CPU counter.
@@ -76,12 +87,19 @@ DEMO = load_live_demo()
 
 class Arguments:
     def __init__(
-        self, probe: Path, watch: Path, ticks: int, cgroup_root: Path, out: Path | None
+        self,
+        probe: Path,
+        watch: Path,
+        ticks: int,
+        cgroup_root: Path,
+        proc_root: Path,
+        out: Path | None,
     ):
         self.probe = probe
         self.watch = watch
         self.ticks = ticks
         self.cgroup_root = cgroup_root
+        self.proc_root = proc_root
         self.out = out
 
 
@@ -112,7 +130,7 @@ def usage_error(message: str) -> int:
 
 def parse_args(argv: list[str]) -> Arguments | int:
     values: dict[str, str] = {}
-    known = {"--probe", "--watch", "--ticks", "--cgroup-root", "--out"}
+    known = {"--probe", "--watch", "--ticks", "--cgroup-root", "--proc-root", "--out"}
     index = 0
     while index < len(argv):
         option = argv[index]
@@ -143,8 +161,11 @@ def parse_args(argv: list[str]) -> Arguments | int:
     cgroup_root = Path(values.get("--cgroup-root", "/sys/fs/cgroup"))
     if not cgroup_root.is_absolute() or not cgroup_root.is_dir():
         return usage_error(f"--cgroup-root must name an existing absolute directory: {cgroup_root}")
+    proc_root = Path(values.get("--proc-root", str(DEFAULT_PROC_ROOT)))
+    if not proc_root.is_absolute() or not proc_root.is_dir():
+        return usage_error(f"--proc-root must name an existing absolute directory: {proc_root}")
     out = Path(values["--out"]) if "--out" in values else None
-    return Arguments(probe, watch, ticks, cgroup_root, out)
+    return Arguments(probe, watch, ticks, cgroup_root, proc_root, out)
 
 
 def self_cgroup() -> str | None:
@@ -270,23 +291,24 @@ def stream_observe(
     return lines, stderr, child.returncode, timed_out
 
 
-def sample_proc(pid: int) -> dict[str, object]:
-    """`/proc/<pid>/stat` field 14 (`utime`) and 15 (`stime`), in clock ticks."""
+def sample_proc(pid: int, proc_root: Path = DEFAULT_PROC_ROOT) -> dict[str, object]:
+    """`<proc_root>/<pid>/stat` field 14 (`utime`) and 15 (`stime`), in clock ticks."""
+    stat = proc_root / str(pid) / "stat"
     try:
-        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        text = stat.read_text(encoding="utf-8", errors="replace")
     except OSError as error:
-        return {"error": f"cannot read /proc/{pid}/stat: {error}"}
+        return {"error": f"cannot read {stat}: {error}"}
     close = text.rfind(")")
     if close < 0:
-        return {"error": f"/proc/{pid}/stat has no comm field: {text[:80]!r}"}
+        return {"error": f"{stat} has no comm field: {text[:80]!r}"}
     rest = text[close + 2 :].split()
     if len(rest) < 13:
-        return {"error": f"/proc/{pid}/stat has {len(rest)} fields after comm, expected 13+"}
+        return {"error": f"{stat} has {len(rest)} fields after comm, expected 13+"}
     try:
         utime = int(rest[11])
         stime = int(rest[12])
     except ValueError:
-        return {"error": f"/proc/{pid}/stat carries non-integer utime/stime: {rest[11:13]!r}"}
+        return {"error": f"{stat} carries non-integer utime/stime: {rest[11:13]!r}"}
     try:
         hz = int(os.sysconf("SC_CLK_TCK"))
     except (ValueError, OSError) as error:
@@ -311,14 +333,197 @@ def proc_line(label: str, sample: dict[str, object]) -> str:
     )
 
 
-def probe_argv(pid: int) -> list[str] | None:
-    """The started pid's argv, so the proc sample is known to be the probe and not a wrapper."""
+@dataclass(frozen=True)
+class PidResolution:
+    """The confirmed probe pid, the shape that produced it, and the facts that proved it."""
+
+    pid: int
+    shape: str
+    spawner: int
+    observed_argv0: str | None
+    cmdline: str
+    attempts: int
+
+
+def read_argv(pid: int, proc_root: Path = DEFAULT_PROC_ROOT) -> list[str] | None:
+    """One pid's argv from `<proc_root>/<pid>/cmdline`, or None when it cannot be read."""
     try:
-        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+        raw = (proc_root / str(pid) / "cmdline").read_bytes()
     except OSError:
         return None
     argv = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
     return argv or None
+
+
+def names_probe(argv: list[str] | None, probe: Path) -> bool:
+    """Whether an argv is this probe: its argv[0] resolves to the `--probe` path."""
+    return bool(argv) and Path(argv[0]).resolve() == probe
+
+
+def descendants(proc_root: Path, pid: int) -> tuple[list[int], bool]:
+    """The pids in this pid's `task/<tid>/children` files, and whether any file was readable."""
+    task = proc_root / str(pid) / "task"
+    try:
+        tids = sorted(os.listdir(task))
+    except OSError:
+        return [], False
+    out: list[int] = []
+    readable = False
+    for tid in tids:
+        if not str(tid).isdigit():
+            continue
+        try:
+            text = (task / tid / "children").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        readable = True
+        for word in text.split():
+            if word.isdigit():
+                out.append(int(word))
+    return out, readable
+
+
+def resolve_probe_pid(
+    spawner_pid: int,
+    probe: Path,
+    *,
+    proc_root: Path = DEFAULT_PROC_ROOT,
+    confirm_ms: int = PROBE_PID_CONFIRM_MS,
+    wait=time.sleep,
+) -> PidResolution | Refusal:
+    """Confirm which pid is the probe, by bounded observation and then a descendant scan.
+
+    `live-demo.py`'s spawner is `sh`, and its `exec` happens after `Popen` returns, so a single
+    read of `<proc_root>/<spawner>/cmdline` races: it may name `sh` for a moment, or the shell
+    may never replace itself and the probe is a child instead. This polls the spawner for
+    `confirm_ms` in `PROBE_PID_STEP_MS` steps (`exec-in-place`), and only then walks the
+    spawner's `task/<tid>/children` to `PROBE_PID_SCAN_DEPTH` levels (`child-of-spawner`). A
+    shape is believed only when a cmdline names the probe; when neither does, the refusal names
+    both facts the observation produced. `wait` is the polling wait (tests inject a rewrite of the
+    fixture cmdline); `proc_root` defaults to the real `/proc`.
+    """
+    observed: str | None = None
+    attempts = 0
+    deadline = time.monotonic() + confirm_ms / 1000
+    while True:
+        argv = read_argv(spawner_pid, proc_root)
+        observed = argv[0] if argv else None
+        attempts += 1
+        if names_probe(argv, probe):
+            return PidResolution(
+                pid=spawner_pid,
+                shape="exec-in-place",
+                spawner=spawner_pid,
+                observed_argv0=observed,
+                cmdline=" ".join(argv or []),
+                attempts=attempts,
+            )
+        if time.monotonic() >= deadline:
+            break
+        wait(PROBE_PID_STEP_MS / 1000)
+
+    queue = [(spawner_pid, 0)]
+    seen = {spawner_pid}
+    examined = 0
+    unreadable: list[int] = []
+    while queue:
+        pid, depth = queue.pop(0)
+        children, readable = descendants(proc_root, pid)
+        if not readable:
+            unreadable.append(pid)
+        for child in children:
+            if child in seen:
+                continue
+            seen.add(child)
+            examined += 1
+            argv = read_argv(child, proc_root)
+            if names_probe(argv, probe):
+                return PidResolution(
+                    pid=child,
+                    shape="child-of-spawner",
+                    spawner=spawner_pid,
+                    observed_argv0=observed,
+                    cmdline=" ".join(argv or []),
+                    attempts=attempts,
+                )
+            if depth + 1 < PROBE_PID_SCAN_DEPTH:
+                queue.append((child, depth + 1))
+    scan = (
+        f"descendant scan examined {examined} descendant(s) to depth {PROBE_PID_SCAN_DEPTH}, "
+        f"none names {probe}"
+    )
+    if unreadable:
+        scan += f"; no readable task/<tid>/children under {', '.join(map(str, unreadable))}"
+    return Refusal(
+        f"cannot confirm the probe pid for spawner {spawner_pid}: argv[0] read as {observed!r} "
+        f"after {attempts} attempt(s) in {confirm_ms} ms; {scan}"
+    )
+
+
+def probe_still_resolves(pid: int, probe: Path, proc_root: Path) -> bool:
+    """Whether this pid still exists and its cmdline still names the probe."""
+    return (proc_root / str(pid)).exists() and names_probe(read_argv(pid, proc_root), probe)
+
+
+def stop_probe(
+    spawner, probe_pid: int, probe: Path, proc_root: Path, shape: str
+) -> tuple[int | None, bool, list[str]]:
+    """SIGTERM the confirmed probe, reap the spawner, and report what the stop could prove.
+
+    Both shapes are stopped by the pid the run confirmed, never by pattern: `exec-in-place`
+    signals the `Popen` handle itself (which only signals a still-running child), and
+    `child-of-spawner` signals the descendant after re-reading its cmdline, so a recycled pid is
+    never signalled. The spawner is then reaped within `PROBE_STOP_S`; the probe pid gets
+    `PROBE_STOP_S` to disappear and is SIGKILLed only if it does not (a refusal fact, never a
+    silent leftover).
+    """
+    notes: list[str] = [f"probe shape={shape}"]
+    sent_sigterm = False
+    if probe_pid == spawner.pid:
+        if spawner.poll() is None:
+            spawner.send_signal(signal.SIGTERM)
+            sent_sigterm = True
+    elif probe_still_resolves(probe_pid, probe, proc_root):
+        os.kill(probe_pid, signal.SIGTERM)
+        sent_sigterm = True
+    else:
+        notes.append(f"probe pid {probe_pid} no longer names the probe; nothing was signalled")
+    try:
+        spawner.wait(timeout=PROBE_STOP_S)
+    except subprocess.TimeoutExpired:
+        spawner.kill()
+        spawner.wait()
+        notes.append(f"the spawner did not exit within {PROBE_STOP_S}s and was killed")
+    if shape == "child-of-spawner":
+        deadline = time.monotonic() + PROBE_STOP_S
+        while probe_still_resolves(probe_pid, probe, proc_root):
+            if time.monotonic() >= deadline:
+                notes.append(
+                    f"probe pid {probe_pid} still present {PROBE_STOP_S}s after SIGTERM; SIGKILLed"
+                )
+                try:
+                    os.kill(probe_pid, signal.SIGKILL)
+                except OSError as error:
+                    notes.append(f"cannot SIGKILL probe pid {probe_pid}: {error}")
+                break
+            time.sleep(PROBE_PID_STEP_MS / 1000)
+        notes.append("exit status is the spawner's report of its foreground child")
+    return spawner.returncode, sent_sigterm, notes
+
+
+def stop_unconfirmed(spawner) -> None:
+    """Stop a spawner whose pid shape was not confirmed: nothing it started may linger.
+
+    The refusal already says no descendant's cmdline named the probe, so there is no probe
+    descendant to leave behind; the spawner itself is still a process this run started.
+    """
+    if spawner.poll() is None:
+        spawner.send_signal(signal.SIGTERM)
+    try:
+        spawner.wait(timeout=PROBE_STOP_S)
+    except subprocess.TimeoutExpired:
+        spawner.kill()
+        spawner.wait()
 
 
 def cpu_model() -> str:
@@ -431,6 +636,15 @@ def measure(transcript: str, requested_ticks: int) -> Measurement | Refusal:
     if raw_pid is None or not raw_pid.isdigit():
         return Refusal("the probe pid was not read: the probe identity line carries no pid")
     probe_pid = int(raw_pid)
+    shape = DEMO.field(identity or "", "shape")
+    if shape not in PROBE_PID_SHAPES:
+        return Refusal(
+            f"the probe identity does not name a confirmed pid shape: {shape!r}; the run proves "
+            "either exec-in-place or child-of-spawner from the cmdlines it read"
+        )
+    spawner = DEMO.field(identity or "", "spawner") or ""
+    if not spawner.isdigit():
+        return Refusal("the spawner pid was not read: the probe identity line carries none")
 
     proc = DEMO.section(transcript, PROC_SECTION)
     samples: dict[str, dict[str, str]] = {}
@@ -507,6 +721,7 @@ def measure(transcript: str, requested_ticks: int) -> Measurement | Refusal:
         f"entity={entity}"
         f" block-cgroup=container(probe+clients+tool)"
         f" process-cgroup=probe-only(pid={probe_pid})"
+        f" pid-shape={shape} spawner={spawner}"
         f" entities={len(cpu)}"
         f" cgroup-root={self_cgroup() or 'unknown'}"
         f" cpu.usage_usec={first_value}@seq{first_seq}->{last_value}@seq{last_seq}"
@@ -566,6 +781,7 @@ def main(argv: list[str]) -> int:
     transcript: list[str] = []
     first_sample: dict[str, object] | None = None
     last_sample: dict[str, object] | None = None
+    confirmed: PidResolution | None = None
     with tempfile.TemporaryDirectory(prefix="hostobs-hob99-") as temporary:
         directory = Path(temporary)
         config = directory / "hostobsd.toml"
@@ -585,16 +801,16 @@ def main(argv: list[str]) -> int:
             observe, observe_path = DEMO.listener(directory, "observe")
             operator, operator_path = DEMO.listener(directory, "operator")
             child = DEMO.spawn_probe(parsed.probe, config, observe, operator, probe_stderr)
-            pid = child.pid
-            argv = probe_argv(pid)
-            argv0 = argv[0] if argv else None
-            if argv0 is None or Path(argv0).resolve() != parsed.probe:
-                print(
-                    f"hob99-overhead: the started pid {pid} is not the probe "
-                    f"(argv[0]={argv0!r})",
-                    file=sys.stderr,
-                )
+            spawner_pid = child.pid
+            resolution = resolve_probe_pid(
+                spawner_pid, parsed.probe, proc_root=parsed.proc_root
+            )
+            if isinstance(resolution, Refusal):
+                stop_unconfirmed(child)
+                print(f"hob99-overhead: {resolution.reason}", file=sys.stderr)
                 return 2
+            confirmed = resolution
+            pid = confirmed.pid
             transcript.extend(
                 [
                     "=== probe argv ===",
@@ -602,7 +818,8 @@ def main(argv: list[str]) -> int:
                     "=== probe env (LISTEN_*) ===",
                     "LISTEN_FDS=2",
                     "LISTEN_FDNAMES=observe:operator",
-                    f"LISTEN_PID={pid}",
+                    # LISTEN_PID is the spawner's `$$`, which the probe inherits.
+                    f"LISTEN_PID={spawner_pid}",
                     "=== /proc/self/cgroup ===",
                 ]
             )
@@ -616,7 +833,8 @@ def main(argv: list[str]) -> int:
             transcript.extend(
                 [
                     IDENTITY_SECTION,
-                    f"identity\tpid={pid}\tcmdline={' '.join(argv or [])}",
+                    f"identity\tpid={pid}\tspawner={spawner_pid}\tshape={confirmed.shape}"
+                    f"\tcmdline={confirmed.cmdline}",
                 ]
             )
             blocks = parsed.ticks + 1
@@ -625,9 +843,9 @@ def main(argv: list[str]) -> int:
             def on_block(index: int, seq: str) -> None:
                 nonlocal first_sample, last_sample
                 if index == 1:
-                    first_sample = sample_proc(pid)
+                    first_sample = sample_proc(pid, parsed.proc_root)
                 elif index == blocks:
-                    last_sample = sample_proc(pid)
+                    last_sample = sample_proc(pid, parsed.proc_root)
 
             observe_lines, observe_stderr, observe_status, _ = stream_observe(
                 parsed.watch, observe_path, blocks, timeout_s, on_block
@@ -665,8 +883,10 @@ def main(argv: list[str]) -> int:
                 observe.close()
             if operator is not None:
                 operator.close()
-            if child is not None:
-                status, sent_sigterm = DEMO.stop_probe(child)
+            if child is not None and confirmed is not None:
+                status, sent_sigterm, notes = stop_probe(
+                    child, confirmed.pid, parsed.probe, parsed.proc_root, confirmed.shape
+                )
                 try:
                     stderr = probe_stderr.read_text(encoding="utf-8").rstrip("\n")
                 except OSError as error:
@@ -678,7 +898,10 @@ def main(argv: list[str]) -> int:
                     label = "SIGTERM"
                 else:
                     label = "exit"
-                transcript.extend(["=== probe exit ===", f"probe exit: {status} ({label})"])
+                transcript.extend(
+                    ["=== probe exit ===", f"probe exit: {status} ({label})"]
+                    + [f"probe stop: {note}" for note in notes]
+                )
             if tmpfs_tiers is not None:
                 tmpfs_tiers.cleanup()
 
