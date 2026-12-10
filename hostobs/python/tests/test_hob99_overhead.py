@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""The HOB-99 block's parser and verdict layer: every fact is read, or the block is refused.
+
+No process is started here. The transcripts are assembled by hand so each case can remove or
+corrupt exactly one field and show that the refusal names it — the live run is the gate's
+one-command recipe, not this test.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import unittest
+from pathlib import Path
+
+HOSTOBS = Path(__file__).resolve().parents[2]
+SCRIPT = HOSTOBS / "tools" / "hob99-overhead.py"
+
+
+def load_tool():
+    spec = importlib.util.spec_from_file_location("hostobs_hob99_overhead", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+TOOL = load_tool()
+DEMO = TOOL.DEMO
+
+
+def tick(seq: int, cpu_usec: int, skipped: int = 0) -> str:
+    return "\n".join(
+        (
+            f"tick\tseq={seq}\tentity=/\tmetric=cpu.usage_usec"
+            f"\tvalue=U64({cpu_usec})\tquality=ok",
+            f"tick\tseq={seq}\tentity=/\tmetric=probe.ticks_skipped"
+            f"\tvalue=U64({skipped})\tquality=ok",
+        )
+    )
+
+
+def transcript(
+    *,
+    ticks: int = 2,
+    skipped: int = 0,
+    status: str | None = None,
+    proc_last: str | None = None,
+    identity: str | None = None,
+    probe_exit: int = 0,
+) -> str:
+    """A transcript that passes live-demo's assess() for `ticks + 1` observe blocks."""
+    blocks = ticks + 1
+    observe = [tick(seq, 100 + 100 * (seq - 2), skipped) for seq in range(2, 2 + blocks)]
+    if status is None:
+        status = json.dumps({"uptime_ms": 60, "tick": {"seq": blocks + 1, "scan_ms": 7}})
+    if proc_last is None:
+        proc_last = "last\tpid=4321\tutime=1010\tstime=2\thz=100\tmono_ns=60001000000"
+    if identity is None:
+        identity = "identity\tpid=4321\tcmdline=/tmp/hostobs-probe --config /tmp/x.toml"
+    kind = "graceful SIGTERM" if probe_exit == 0 else "exit"
+    return "\n".join(
+        [
+            DEMO.WATCH_OBSERVE,
+            "hello\tlevel=observe\ttick_ms=1000\tmin_interval_ms=1000\tmax_rows=1024"
+            "\tmax_block_bytes=1048576\tinterval_ms=1000",
+            "\n".join(observe),
+            f"closed\tblocks={blocks}\treason=unsubscribed",
+            "watch exit: 0",
+            DEMO.WATCH_OPERATOR,
+            tick(blocks + 2, 900),
+            "closed\tblocks=1\treason=unsubscribed",
+            "watch exit: 0",
+            TOOL.IDENTITY_SECTION,
+            identity,
+            TOOL.PROC_SECTION,
+            "first\tpid=4321\tutime=10\tstime=2\thz=100\tmono_ns=1000000",
+            proc_last,
+            TOOL.STATUS_SECTION,
+            status,
+            "=== probe stderr ===",
+            "",
+            "=== probe exit ===",
+            f"probe exit: {probe_exit} ({kind})",
+            "",
+        ]
+    )
+
+
+class MeasurementBlock(unittest.TestCase):
+    def test_a_complete_transcript_prints_every_line_in_order(self):
+        result = TOOL.measure(transcript(), 2)
+        self.assertIsInstance(result, TOOL.Measurement)
+        lines = TOOL.render(result)
+        self.assertEqual([line.split("=")[0] for line in lines[:11]], [
+            "HOB99_KERNEL",
+            "HOB99_CPU_MODEL",
+            "HOB99_TICK_MS",
+            "HOB99_TICKS",
+            "HOB99_WALL_S",
+            "HOB99_PROBE_CGROUP_CPU_USEC",
+            "HOB99_PROBE_PROC_CPU_USEC",
+            "HOB99_PROBE_CPU_PER_TICK_US",
+            "HOB99_SCAN_MS",
+            "HOB99_TICKS_SKIPPED_VALUES",
+            "HOB99_SCOPE",
+        ])
+        self.assertEqual(lines[-1], "HOB99_VERDICT PASS")
+        self.assertTrue(result.kernel)
+        self.assertEqual(result.tick_ms, 1000)
+        self.assertEqual(result.ticks, 2)
+        self.assertEqual(result.wall_s, 60.0)
+        # cpu.usage_usec delta from the first block (100) to the last (300).
+        self.assertEqual(result.cgroup_cpu_usec, 200)
+        # (1010-10 + 2-2) = 1000 ticks at 100 Hz = 10,000 usec; 10,000 // 2 intervals.
+        self.assertEqual(result.proc_cpu_usec, 10000)
+        self.assertEqual(result.cpu_per_tick_us, 5000)
+        self.assertEqual(result.scan_ms, 7)
+        self.assertEqual(result.skipped_values, [0])
+        self.assertIn("entity=/", result.scope)
+        self.assertIn("block-cgroup=container(probe+clients+tool)", result.scope)
+        self.assertIn("process-cgroup=probe-only(pid=4321)", result.scope)
+        self.assertIn("entities=1", result.scope)
+
+
+class Refusals(unittest.TestCase):
+    def assertRefused(self, result, message: str):
+        self.assertIsInstance(result, TOOL.Refusal)
+        self.assertIn(message, result.reason)
+        lines = TOOL.render(result)
+        self.assertEqual(lines, [f"HOB99_VERDICT FAIL {result.reason}"])
+        self.assertFalse(any(line.startswith("HOB99_KERNEL") for line in lines))
+
+    def test_a_missing_scan_ms_is_refused_by_name(self):
+        status = json.dumps({"uptime_ms": 60, "tick": {"seq": 4}})
+        self.assertRefused(
+            TOOL.measure(transcript(status=status), 2), "no status.tick.scan_ms"
+        )
+
+    def test_a_non_json_status_reply_is_refused(self):
+        self.assertRefused(
+            TOOL.measure(transcript(status="error: ConnectionLost: gone"), 2),
+            "status reply was not read",
+        )
+
+    def test_a_non_zero_ticks_skipped_is_refused(self):
+        self.assertRefused(
+            TOOL.measure(transcript(skipped=1), 2), "probe.ticks_skipped is not a well-fed 0"
+        )
+
+    def test_a_missing_proc_sample_is_refused_by_name(self):
+        self.assertRefused(
+            TOOL.measure(transcript(proc_last="last\terror=cannot read /proc/4321/stat: gone"), 2),
+            "the last /proc/<pid>/stat sample was not read",
+        )
+
+    def test_a_missing_pid_is_refused(self):
+        self.assertRefused(
+            TOOL.measure(
+                transcript(identity="identity\tcmdline=/tmp/hostobs-probe --config /tmp/x.toml"),
+                2,
+            ),
+            "the probe pid was not read",
+        )
+
+    def test_a_proc_sample_from_another_pid_is_refused(self):
+        self.assertRefused(
+            TOOL.measure(
+                transcript(
+                    proc_last="last\tpid=999\tutime=1010\tstime=2\thz=100"
+                    "\tmono_ns=60001000000"
+                ),
+                2,
+            ),
+            "not the probe pid 4321",
+        )
+
+    def test_a_probe_that_did_not_exit_zero_on_sigterm_is_refused(self):
+        self.assertRefused(
+            TOOL.measure(transcript(probe_exit=1), 2), "did not exit gracefully after SIGTERM"
+        )
+
+    def test_a_window_that_saw_no_process_cpu_is_refused(self):
+        self.assertRefused(
+            TOOL.measure(
+                transcript(
+                    proc_last="last\tpid=4321\tutime=10\tstime=2\thz=100"
+                    "\tmono_ns=60001000000"
+                ),
+                2,
+            ),
+            "did not increase across the window",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
