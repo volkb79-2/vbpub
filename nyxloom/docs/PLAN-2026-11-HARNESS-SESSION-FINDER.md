@@ -38,12 +38,20 @@ Backlog entries: NL-79, NL-80, NL-81, NL-82 (new, 2026-11-17); NL-46..50, NL-62 
   with 2,523/2,523 executable statements and 614/614 branches covered. The NL-62 design now
   requires metadata-only `kind` values and a behavioral oracle before the next source-aware
   search series.
+- Volker's r8 review at `c7c3cf6b9caaa23a81b61886e78b71746e39b216` returned PASS with no
+  blockers. It confirmed B-1 through B-4 and F1–F3 with revert-sensitive oracles. The report
+  recommends tightening the next series contract before implementation: define the metadata
+  field vocabulary and closed `kind`/lifecycle policy; add a Pi `context_edit` oracle that
+  distinguishes removal from replacement without indexing the replacement payload; align Pi
+  message-level timestamps; and document raw `/compact` plus streaming-mode classification.
+  Carry these into the NL-63-then-NL-62 source-aware search goal rather than expanding the
+  completed session-finder implementation.
 - The managed backlog records NL-47, NL-81, NL-87, NL-88, and NL-89 as fixed. NL-46 retains
   timezone selection; NL-48 retains date-scoped extraction; NL-49 retains real-store index
   size/build/query measurements; NL-50 retains alternate views/export; NL-82 retains intent
   presets; NL-86 retains validation against a live OpenCode invoking-call shape.
-- Volker r8 recheck, final Codex2 GPT-6-Sol medium series review, integration into local `main`,
-  and safe Nyxloom worktree cleanup remain before the series is complete.
+- Final Codex2 GPT-6-Sol medium series review, integration into local `main`, and safe Nyxloom
+  worktree cleanup remain before the series is complete.
 
 The sections below preserve the original 2026-11-17 reasoning and sequencing. Their P0/P1
 boundaries and later-phase ordering have been superseded by this accepted series.
