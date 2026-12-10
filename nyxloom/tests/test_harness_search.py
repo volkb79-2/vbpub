@@ -2341,7 +2341,9 @@ def test_search_probes_broken_opencode_before_scanning_valid_clients(tmp_path, m
         {"type": "session_meta", "payload": {
             "id": "codex-hit", "session_id": "codex-hit", "cli_version": "1.0",
         }},
-        {"type": "response_item", "payload": {"content": "needle"}},
+        {"type": "event_msg", "payload": {
+            "type": "user_message", "message": "needle",
+        }},
     )
     broken_opencode = tmp_path / "broken.db"
     broken_opencode.touch()
@@ -2812,6 +2814,167 @@ def test_codex_compaction_records_are_synthetic_search_evidence_only_with_opt_in
     assert status == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["results"][0]["snippet_synthetic"] is True
+
+
+def test_claude_harness_framing_is_synthetic_and_system_reminders_are_removed(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "claude-projects"
+    source = root / "project" / "claude.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "user", "sessionId": "claude-framing", "parentUuid": None,
+         "isMeta": True,
+         "message": {"content": "Context left until auto-compact: framingneedle"}},
+        {"type": "user", "uuid": "u0", "isVisibleInTranscriptOnly": True,
+         "message": {"content": "visibleonlyneedle"}},
+        {"type": "user", "uuid": "u0b", "interruptedMessageId": "message-1",
+         "message": {"content": "interruptedneedle"}},
+        {"type": "user", "uuid": "u1",
+         "message": {"content": [
+             {"type": "text", "text": (
+                 "real operator request <system-reminder>reminderneedle</system-reminder> "
+                 "with useful context"
+             )},
+         ]}},
+        {"type": "assistant", "uuid": "a1",
+         "message": {"content": [{"type": "text", "text": "normal assistant reply"}]}},
+        {"type": "assistant", "uuid": "a2", "isApiErrorMessage": True,
+         "error": "rate_limit", "apiErrorStatus": 429,
+         "message": {"content": [{"type": "text", "text": "apierrorneedle request blocked"}]}},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    index_path = tmp_path / "index" / "harness.db"
+
+    assert search.search_sessions(
+        "framingneedle", client="claude", source_roots=(root,), role="any",
+        index_path=index_path,
+    ) == []
+    assert search.search_sessions(
+        "reminderneedle", client="claude", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    ) == []
+    for synthetic_term in ("visibleonlyneedle", "interruptedneedle"):
+        assert search.search_sessions(
+            synthetic_term, client="claude", source_roots=(root,), role="any",
+            index_path=index_path,
+        ) == []
+        [synthetic_hit] = search.search_sessions(
+            synthetic_term, client="claude", source_roots=(root,), role="any",
+            include_synthetic=True, index_path=index_path,
+        )
+        assert synthetic_hit.operator_turns == 1
+        assert synthetic_hit.matching_operator_turns == 0
+    [framing_hit] = search.search_sessions(
+        "framingneedle", client="claude", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    )
+    assert framing_hit.first_prompt is not None
+    assert "real operator request" in framing_hit.first_prompt
+    assert "with useful context" in framing_hit.first_prompt
+    assert "reminderneedle" not in framing_hit.first_prompt
+    assert framing_hit.operator_turns == 1
+    assert framing_hit.assistant_turns == 1
+    assert framing_hit.matching_operator_turns == 0
+    assert framing_hit.snippet_synthetic is True
+
+    assert search.search_sessions(
+        "apierrorneedle", client="claude", source_roots=(root,), role="any",
+        index_path=index_path,
+    ) == []
+    [api_error_hit] = search.search_sessions(
+        "apierrorneedle", client="claude", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    )
+    assert api_error_hit.last_assistant == "normal assistant reply"
+    assert api_error_hit.assistant_turns == 1
+    assert api_error_hit.matching_operator_turns == 0
+    assert api_error_hit.snippet_synthetic is True
+
+
+def test_codex_new_event_msg_prose_is_indexed_once_and_reasoning_is_omitted(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "codex-sessions"
+    source = root / "rollout-2026-12-10T00-00-00-codex-modern.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "session_meta", "payload": {
+            "id": "codex-modern", "session_id": "codex-modern", "cli_version": "0.149.0",
+            "instructions": "metainstructionneedle", "title": "Codex modern session",
+        }},
+        {"type": "turn_context", "payload": {
+            "instructions": "turncontextneedle",
+        }},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "UserMessage", "content": [
+                {"type": "text", "text": "operatorneedle"},
+            ],
+        }}},
+        {"type": "response_item", "payload": {"type": "message", "role": "user",
+         "content": [{"type": "input_text", "text": "operatorneedle responseitemneedle"}]}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "Reasoning", "raw_content": ["reasoningneedle"],
+        }}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "AgentMessage", "content": [
+                {"type": "Text", "text": "assistant answer"},
+            ],
+        }}},
+        {"type": "response_item", "payload": {"type": "message", "role": "assistant",
+         "content": [{"type": "output_text", "text": "assistant answer"}]}},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    index_path = tmp_path / "index" / "harness.db"
+
+    [hit] = search.search_sessions(
+        "operatorneedle", client="codex", source_roots=(root,), role="user",
+        index_path=index_path,
+    )
+    assert hit.first_prompt == "operatorneedle"
+    assert hit.title == "Codex modern session"
+    assert hit.operator_turns == 1
+    assert hit.assistant_turns == 1
+    assert hit.matching_records == 1
+    assert search.search_sessions(
+        "responseitemneedle", client="codex", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    ) == []
+    assert search.search_sessions(
+        "reasoningneedle", client="codex", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    ) == []
+    for metadata_term in ("metainstructionneedle", "turncontextneedle"):
+        assert search.search_sessions(
+            metadata_term, client="codex", source_roots=(root,), role="any",
+            include_synthetic=True, index_path=index_path,
+        ) == []
+
+
+def test_pi_tool_result_paired_with_harness_search_is_excluded(tmp_path, monkeypatch):
+    root = tmp_path / "pi-sessions"
+    source = root / "--project--" / "session.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "session", "version": 3, "id": "pi-search-result", "cwd": "/project"},
+        {"type": "message", "message": {"role": "assistant", "content": [{
+            "type": "toolCall", "id": "search-call", "name": "bash",
+            "arguments": {"command": "nyxloom-harness search needle"},
+        }]}},
+        {"type": "message", "message": {
+            "role": "toolResult", "toolCallId": "search-call",
+            "content": "needle from the harness search result",
+        }},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    assert search.search_sessions(
+        "needle", client="pi", source_roots=(root,), role="any",
+        index_path=tmp_path / "index" / "harness.db",
+    ) == []
 
 
 def test_claude_is_compact_summary_marker_is_synthetic_without_text_heuristic(
@@ -4461,9 +4624,9 @@ def test_index_time_normalizers_preserve_utc_and_reject_unusable_values():
         ("claude", {"type": "custom-title"}, "other"),
         ("codex", {"type": "event_msg", "payload": {"type": "user_message"}}, "user"),
         ("codex", {"type": "event_msg", "payload": {"type": "agent_message"}}, "assistant"),
-        ("codex", {"type": "event_msg", "payload": {"type": "tool_call"}}, "tool"),
+        ("codex", {"type": "event_msg", "payload": {"type": "tool_call"}}, "other"),
         ("codex", {"type": "event_msg", "payload": {"type": "other"}}, "other"),
-        ("codex", {"type": "response_item", "payload": {"type": "message", "role": "assistant"}}, "assistant"),
+        ("codex", {"type": "response_item", "payload": {"type": "message", "role": "assistant"}}, "other"),
         ("codex", {"type": "response_item", "payload": {"type": "function_call"}}, "tool"),
         ("codex", {"type": "response_item", "payload": {"type": "function_call_output"}}, "tool"),
         ("codex", {"type": "response_item", "payload": {"type": "reasoning"}}, "other"),
