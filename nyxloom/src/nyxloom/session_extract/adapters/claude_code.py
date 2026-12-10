@@ -516,6 +516,27 @@ def session_metadata(path: Path) -> dict[str, Any] | None:
     return None
 
 
+def has_conversation_records(path: Path) -> bool:
+    """Whether a bounded transcript prefix contains conversation-shaped rows.
+
+    Project discovery uses this to report a malformed or metadata-less Claude
+    transcript without treating the escaped project-directory name as proof of
+    membership. Read errors propagate so the caller can mark the scope
+    indeterminate.
+    """
+    with Path(path).open("r", encoding="utf-8", errors="replace") as source:
+        for index, line in enumerate(source):
+            if index >= _SNIFF_SCAN_LINES:
+                break
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict) and record.get("type") in _CONVERSATION_TYPES:
+                return True
+    return False
+
+
 def launch_run_references(path: Path) -> tuple[tuple[str, Path], ...]:
     """Return controller run logs explicitly named by Bash launch records.
 

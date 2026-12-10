@@ -3156,7 +3156,10 @@ def _record_scope_sources(
     source_roots: Sequence[str | Path] | None,
     progress: Progress | None,
 ) -> tuple[tuple[str, ...], dict[str, list[_DiscoveredSession]], list[SkippedStore]]:
-    from .session_extract.locate import resolve_project_families, resolve_session_family
+    from .session_extract.locate import (
+        _family_issue_client, resolve_project_families, resolve_session_family,
+    )
+    explicit_scopes = tuple(scopes)
 
     allowed_scopes = {
         "current", "project", "family", "default-stores", "codex-run-logs", "extra",
@@ -3213,6 +3216,20 @@ def _record_scope_sources(
                     "cannot be identified; pass --scope with --project-dir, "
                     "--session-ref, --source-root, or --extra"
                 )
+
+    explicit_scope_set = set(explicit_scopes)
+    if project_dir is not None and explicit_scope_set and not (
+        explicit_scope_set & {"project", "codex-run-logs"}
+    ):
+        raise SearchUsageError(
+            "--project-dir requires --scope project or --scope codex-run-logs"
+        )
+    if session_ref and explicit_scope_set and not (
+        explicit_scope_set & {"family", "codex-run-logs"}
+    ):
+        raise SearchUsageError(
+            "--session-ref requires --scope family or --scope codex-run-logs"
+        )
 
     if extra_paths and "extra" not in selected_scopes:
         selected_scopes.append("extra")
@@ -3288,9 +3305,15 @@ def _record_scope_sources(
                 )
             _append_family_sources(family, discovered, skipped)
         elif scope_name == "project":
-            requested_project = Path(project_dir).expanduser() if project_dir else (
-                _git_project_root(Path.cwd()) or Path.cwd()
-            )
+            if project_dir is not None:
+                requested_project = Path(project_dir).expanduser()
+            else:
+                requested_project = _git_project_root(Path.cwd())
+                if requested_project is None:
+                    raise SearchUsageError(
+                        "--scope project requires --project-dir when the current Git "
+                        "project cannot be identified"
+                    )
             try:
                 project = resolve_project_families(
                     requested_project,
@@ -3300,7 +3323,7 @@ def _record_scope_sources(
                 raise SearchError(str(exc)) from exc
             for issue in project.issues:
                 skipped.append(SkippedStore(
-                    issue.code.split("_", 1)[0],
+                    _family_issue_client(issue),
                     f"{issue.disposition} {issue.code} at {issue.path}: {issue.detail}",
                 ))
             for family in project.families:
@@ -3322,7 +3345,7 @@ def _record_scope_sources(
                 family_values = list(project.families)
                 for issue in project.issues:
                     skipped.append(SkippedStore(
-                        issue.code.split("_", 1)[0],
+                        _family_issue_client(issue),
                         f"{issue.disposition} {issue.code} at {issue.path}: {issue.detail}",
                     ))
             else:
@@ -3357,6 +3380,12 @@ def _record_scope_sources(
                     add_member(session)
         elif scope_name == "extra":
             for name, sessions in _extra_discovered_sessions(extra_paths).items():
+                if clients is not None and name not in clients:
+                    source = sessions[0].source if sessions else "<unknown>"
+                    raise SearchUsageError(
+                        f"extra source {source} resolved to {name}, outside the selected "
+                        f"--client set ({', '.join(clients)})"
+                    )
                 for session in sessions:
                     add_member(session)
 
@@ -3370,10 +3399,20 @@ def _record_scope_sources(
         raise SearchUsageError("the selected scopes contain no searchable sources")
     deduplicated: dict[str, list[_DiscoveredSession]] = {}
     seen_sources: set[tuple[str, str, tuple[int, int] | Path]] = set()
+    physical_session_ids: dict[tuple[str, tuple[int, int] | Path], str] = {}
     for name in selected:
         for session in discovered.get(name, ()):
             path = Path(session.source).resolve(strict=False)
             identity = _path_identity(path) or path
+            if name != "opencode":
+                physical_key = (name, identity)
+                prior_id = physical_session_ids.get(physical_key)
+                if prior_id is not None and prior_id != session.session_id:
+                    raise SearchError(
+                        f"{name} source {path} is associated with conflicting session "
+                        f"ids {prior_id!r} and {session.session_id!r}"
+                    )
+                physical_session_ids[physical_key] = session.session_id
             key = (name, session.session_id, identity)
             if key not in seen_sources:
                 seen_sources.add(key)
@@ -4958,6 +4997,8 @@ def search_record_hits(
             finish_pending()
             previous.clear()
         current_key = key
+        if record.self_search:
+            continue
         if record.text:
             context_row = _projection_context(record)
             for item in pending:
@@ -4980,7 +5021,7 @@ def search_record_hits(
             if record.text and context:
                 previous = (previous + [_projection_context(record)])[-context:]
             continue
-        if record.synthetic and not include_synthetic:
+        if record.projection_kind == "synthetic" and not include_synthetic:
             if record.text and context:
                 previous = (previous + [_projection_context(record)])[-context:]
             continue

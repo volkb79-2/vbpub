@@ -4100,9 +4100,10 @@ def test_cmd_search_without_a_progress_renderer_keeps_search_options(
             "word_match": "all", "term_match": "prefix", "fast": False,
             "include_current": False, "index_path": default_index_path(),
             "reindex": False, "role": "user", "phrase": None,
-            "include_synthetic": False, "include_subagents": False,
-            "on_date": None, "from_date": None, "to_date": None,
-            "date_order": None, "active_on": None, "explain": False,
+                "include_synthetic": False, "include_subagents": False,
+                "on_date": None, "from_date": None, "to_date": None,
+                "date_order": None, "active_on": None, "explain": False,
+                "progress": None,
         },
     )]
     assert "id" in capsys.readouterr().out
@@ -5341,7 +5342,11 @@ def test_index_record_stream_skips_bad_lines_headers_and_vanished_files(tmp_path
         encoding="utf-8",
     )
     pi_session = search._DiscoveredSession("pi", "pi-session", str(pi_path))
-    [(_session_id, item)] = list(search._iter_jsonl_index_records("pi", [pi_session]))
+    projected = list(search._iter_jsonl_index_records("pi", [pi_session]))
+    assert [item[1]["projection_kind"] for item in projected] == [
+        "metadata", "conversation",
+    ]
+    item = next(item for _session_id, item in projected if item["text"])
     assert item["text"] == "hello"
 
     absent = tmp_path / "missing.jsonl"
@@ -5466,6 +5471,10 @@ def test_opencode_index_input_reads_optional_session_metadata_and_skips_bad_mess
     metadata, stream = search._opencode_index_input(database)
     assert metadata == {"session-one": {
         "parent_id": None, "title": None, "cwd": None, "last_activity": None,
+        "metadata_fields": {
+            "session_id": "session-one", "parent_session_id": None,
+            "title": None, "cwd": None, "project": None,
+        },
     }}
     records = list(stream)
     assert [session_id for session_id, _record in records] == ["session-one", "session-one"]

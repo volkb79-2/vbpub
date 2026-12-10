@@ -108,7 +108,7 @@ class HarnessSearchIndex:
                     f"could not inspect projection version in harness search index "
                     f"{self.path}: {exc}"
                 ) from exc
-            if row is None or int(row["value"]) != PROJECTION_VERSION:
+            if row is None or str(row["value"]) != str(PROJECTION_VERSION):
                 actual = row["value"] if row is not None else "missing"
                 raise RuntimeError(
                     f"local harness search index {self.path} has projection version "
