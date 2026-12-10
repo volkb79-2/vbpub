@@ -171,3 +171,31 @@ def test_release_ref_flag_defaults_to_main_when_omitted(monkeypatch, tmp_path):
         ])
     assert exc == 0
     assert seen_refs == ["main"]
+
+
+def test_a_relative_project_root_is_scoped_against_the_git_root(tmp_path, monkeypatch):
+    # KI-238: a relative project_root must be joined to the Git root, exactly
+    # as _uncommitted_release_paths does; resolving it against the process cwd
+    # would silently drop every released path and turn a "touches the released
+    # project" warning into a misleading "touches no released project" one.
+    project = cli.ProjectConfig("demo", {}, {}, project_root=Path("demo"), prefix="demo-v")
+    seen = {}
+    monkeypatch.setattr(
+        cli.transaction, "local_main_divergence_report",
+        lambda _root, **kwargs: seen.update(kwargs) or transaction.MainDivergence(),
+    )
+    assert cli._project_relative_roots(tmp_path, {"demo": project}, ["demo"]) == ["demo"]
+    assert seen == {}
+    # Positive control: the absolute spelling of the same root agrees.
+    absolute = cli.ProjectConfig(
+        "demo", {}, {}, project_root=tmp_path / "demo", prefix="demo-v",
+    )
+    assert cli._project_relative_roots(tmp_path, {"demo": absolute}, ["demo"]) == ["demo"]
+
+
+def test_a_project_root_outside_the_git_root_contributes_no_path(tmp_path):
+    outside = cli.ProjectConfig(
+        "demo", {}, {}, project_root=tmp_path.parent / "elsewhere", prefix="demo-v",
+    )
+    assert cli._project_relative_roots(tmp_path, {"demo": outside}, ["demo"]) == []
+    assert cli._project_relative_roots(tmp_path, {}, ["ghost"]) == []
