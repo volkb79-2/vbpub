@@ -1443,8 +1443,9 @@ the block its run printed beside this issue. The tool hard-codes none of these n
 — about 1.17 ms of probe CPU per one-second tick, ~0.12 % of one core**. The counter's quantum
 bounds that: `SC_CLK_TCK = 100`, so the delta is 7 clock ticks and the per-tick figure is
 1000–1333 µs; three runs printing the same integers is the 10 ms counter's granularity, not a
-stability result. `HOB99_SCAN_MS = 0` (one entity), `HOB99_STATUS_SEQ` fell inside the measured
-window, and `HOB99_TICKS_SKIPPED_VALUES = [0]`. The container-cgroup figure beside it
+stability result. `HOB99_SCAN_MS = 0` (one entity) and `HOB99_TICKS_SKIPPED_VALUES = [0]`; the
+recorded run predates `HOB99_STATUS_SEQ`, and the tool now sends the status request inside the
+measured window so a re-run can print it there. The container-cgroup figure beside it
 (`HOB99_ENTITY_CPU_USEC`) was 85,449 / 89,252 / 86,122 µs, the extra being the two clients and the
 harness in the same cgroup. `HOB99_SCOPE` for each run:
 `entity=/ entities=1 sampled-cgroup=/ pid-shape=exec-in-place`.
@@ -1452,7 +1453,7 @@ The controller's evidence (block, transcript, conditions) is
 `.controller-state/hostobs/evidence/hob99-native-container-20261210/REPORT.md`.
 
 The measured half is the **release build on native hardware in a container with one entity**,
-which bounds the probe's fixed per-tick cost. The exit criteria's "at least 30 cgroups" half is
+which bounds the probe's per-tick cost over that one entity. The exit criteria's "at least 30 cgroups" half is
 **still open and is a separate sub-item**: it needs the probe alone in its own cgroup on a host
 (a systemd transient unit) so the per-cgroup walk cost and the probe-alone `cpu.usage_usec`
 delta exist. `tools/hob99-overhead.py` is that sub-item's harness but refuses a shared tree

@@ -9,8 +9,8 @@ one-command recipe, not this test.
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import hashlib
+import importlib.util
 import io
 import json
 import signal

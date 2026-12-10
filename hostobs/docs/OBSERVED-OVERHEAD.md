@@ -105,7 +105,7 @@ Exit codes: `0` the block is a measurement and the verdict is `PASS`; `1` the ve
 and the stdout is the single refusal line (or the block passed but `--out` could not be written,
 which is also announced on stderr); `2` nothing was measured (not a dev/lane container, not the
 container's own cgroup root, bad arguments, a probe binary that cannot be read, a spawner whose
-pid shape was never confirmed as the probe, or any exception before a stream exists -- that setup
+pid shape was never confirmed as the probe, or any exception before a block is printed -- that
 path prints one line naming the exception and never a traceback).
 
 ## Reading the block
@@ -153,26 +153,29 @@ could not prove about a descendant.
 The controller's final-head run on **r1002, 2026-12-10** (head `8bbdff477`, three runs, all
 `HOB99_VERDICT PASS`), kernel `7.3.4+deb13-amd64` (native, no TCG), CPU
 `AMD EPYC 9645 96-Core Processor`, release build, `tick_ms=1000`, 60 intervals, one entity
-(`/`, the container cgroup). The final-head block, abridged to the facts that carry the number
-(the scope line is one physical line, wrapped here):
+(`/`, the container cgroup). The final-head block, verbatim:
 
 ```
-HOB99_PROBE_PROC_CPU_USEC=70000
-HOB99_PROBE_CPU_PER_TICK_US=1166
-HOB99_ENTITY_CPU_USEC=86122
+HOB99_KERNEL=7.3.4+deb13-amd64
+HOB99_CPU_MODEL=AMD EPYC 9645 96-Core Processor
 HOB99_TICK_MS=1000
 HOB99_TICKS=60
 HOB99_WALL_S=59.993
+HOB99_PROBE_CGROUP_CPU_USEC=86122
+HOB99_PROBE_PROC_CPU_USEC=70000
+HOB99_PROBE_CPU_PER_TICK_US=1166
 HOB99_SCAN_MS=0
-HOB99_STATUS_SEQ=62
 HOB99_TICKS_SKIPPED_VALUES=[0]
-HOB99_SCOPE=entity=/ entities=1 sampled-cgroup=/ block-contents=not-enumerated
- process=probe(pid=356) pid-shape=exec-in-place spawner=356 observed_argv0=sh attempts=1
- cpu.usage_usec=69843030@seq2->69929152@seq62 proc_utime_stime=0+0->3+4 proc_hz=100
- status_seq=62 observe_blocks=61 seq=2..62 intervals=60
- samples=cgroup@first-and-last-delivered-tick proc@first-and-last-delivered-tick
+HOB99_SCOPE=entity=/ block-cgroup=container(probe+clients+tool) process-cgroup=probe-only(pid=356) pid-shape=exec-in-place spawner=356 entities=1 cgroup-root=/ cpu.usage_usec=69843030@seq2->69929152@seq62 proc=utime+stime 0+0->3+4@100Hz observe_blocks=61 seq=2..62 intervals=60 samples=cgroup@first-and-last-delivered-tick proc@first-and-last-delivered-tick
 HOB99_VERDICT PASS
 ```
+
+That is the run's own stdout, verbatim, so it predates this round's additions. The current tool prints
+the same figures with `HOB99_ENTITY_CPU_USEC` in place of `HOB99_PROBE_CGROUP_CPU_USEC`, adds
+`HOB99_PROBE_PATH`, `HOB99_PROBE_SHA256` and `HOB99_STATUS_SEQ`, and its scope carries
+`sampled-cgroup=`, `block-contents=not-enumerated`, `process=probe(pid=)`, `observed_argv0=` and
+`attempts=` instead of `block-cgroup=`/`process-cgroup=`. A re-run on the current head prints the
+current form; these numbers are the recorded run's.
 
 **The HOB-99 figure is the process one: 70,000 µs of probe CPU over 60 one-second ticks,
 `70000 / 60 = 1166` µs per tick — about 1.17 ms, ~0.12 % of one core.** The
