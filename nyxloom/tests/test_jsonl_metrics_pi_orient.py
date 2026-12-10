@@ -523,7 +523,12 @@ def test_file_paths_outside_known_roots_are_reported_unclassified(metrics, monke
     ])
     d = metrics.compute_orientation_pi(stream)
     assert d["unclassified_paths"] == ["/tmp/external-project/src/module.py"]
+    assert d["records_complete"] is True
+    assert d["paths_complete"] is False
+    assert d["measurement_complete"] is False
     out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
+    assert "Pi record measurement: complete" in out
+    assert "Pi path classification: incomplete" in out
     assert "unclassified file paths" in out
     assert "/tmp/external-project/src/module.py" in out
 
@@ -561,6 +566,52 @@ def test_duplicate_or_orphan_results_and_killed_calls_are_visible(metrics, tmp_p
     assert d["orphan_ends"] == ["orphan"]
     assert d["unpaired_calls"] == ["c2"]
     assert d["measurement_complete"] is False
+
+
+def test_duplicate_tool_call_start_is_reported_without_double_charging(
+    metrics, monkeypatch, capsys, tmp_path
+):
+    stream = _write(tmp_path, "duplicate-start.jsonl", [
+        _session(),
+        _start("c1", "read", {"path": "nyxloom/docs/a.md"}),
+        _start("c1", "read", {"path": "nyxloom/docs/a.md"}),
+        _end("c1", "read", "x" * 400),
+        _start("c2", "edit", {"path": "nyxloom/docs/b.md"}),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["tool_split"]["read"]["calls"] == 1
+    assert d["total_chars"] == 400
+    assert d["duplicate_start_ids"] == ["c1"]
+    assert d["records_complete"] is False
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
+    assert "duplicate tool-call starts: 1" in out
+
+
+def test_unrecognized_result_shape_is_an_incomplete_record_measurement(
+    metrics, monkeypatch, capsys, tmp_path
+):
+    stream = _write(tmp_path, "unknown-result.jsonl", [
+        _session(),
+        _start("c1", "read", {"path": "nyxloom/docs/a.md"}),
+        {"type": "tool_execution_end", "toolCallId": "c1",
+         "result": {"unrecognized": "opaque"}},
+        _start("c2", "edit", {"path": "nyxloom/docs/b.md"}),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["total_chars"] == 0
+    assert d["unmeasured_results"] == 1
+    assert d["records_complete"] is False
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
+    assert "Pi record measurement: incomplete" in out
+    assert "tool results with unrecognized shape: 1" in out
+
+
+def test_orient_refuses_unreadable_input_with_a_direct_error(
+    metrics, monkeypatch, capsys, tmp_path
+):
+    missing = tmp_path / "missing.jsonl"
+    with pytest.raises(SystemExit, match="cannot read session file"):
+        _run_cli(metrics, monkeypatch, capsys, "orient", str(missing))
 
 
 def test_claude_bash_external_paths_are_reported_and_costed(metrics, monkeypatch, capsys, tmp_path):
@@ -603,7 +654,7 @@ def test_claude_boundary_labels_its_assistant_message_index(metrics, monkeypatch
     ])
     out = _run_cli(metrics, monkeypatch, capsys, "orient", str(transcript))
     assert "orientation ends at assistant message #0" in out
-    assert "2 read-tool calls before it" in out
+    assert "2 read-tool calls before it (including earlier calls in the boundary message)" in out
 
 
 def test_path_helpers_cover_repo_cwd_and_external_boundaries(metrics):
@@ -645,6 +696,10 @@ def test_pi_bash_path_resolution_uses_cwd_then_known_roots(metrics):
         "libs/a.py", "libs/b.py", "new-project/src/c.py", "nyxloom/d.py"]
     assert outside == []
     assert metrics._pi_bash_paths("cat unknown/a.py", ()) == ([], ["unknown/a.py"])
+    assert metrics._pi_bash_paths("cat cli.py", ()) == ([], ["cli.py"])
+    assert metrics._pi_bash_paths("cat cli.py", ("/checkout/",)) == (
+        [("cli.py", "cat", "full")], [])
+    assert metrics._pi_bash_paths("cat . ..", ("/checkout/",)) == ([], [])
     assert metrics._pi_bash_paths("cat libs/a.py", ()) == (
         [("libs/a.py", "cat", "full")], [])
     assert metrics._pi_bash_paths("cat new-project/src/b.py", ()) == (
@@ -832,14 +887,20 @@ def test_pi_reader_helpers_reject_bad_shapes_without_losing_valid_records(metric
     ])
     assert metrics._pi_stream_prefixes(no_cwd) == ()
 
-    assert metrics._pi_result_chars({}) == 0
-    assert metrics._pi_result_chars({"result": []}) == 0
+    assert metrics._pi_result_chars({}) is None
+    assert metrics._pi_result_chars({"result": []}) is None
     assert metrics._pi_result_chars({"result": {"content": "plain"}}) == 5
-    assert metrics._pi_result_chars({"result": {"content": 7}}) == 0
+    assert metrics._pi_result_chars({"result": {"content": 7}}) is None
     assert metrics._pi_result_chars({"result": {"content": [
         {"type": "text", "text": "abc"}, {"type": "image", "text": "ignored"},
-        {"type": "text", "text": 9}, "bad",
     ]}}) == 3
+    assert metrics._pi_result_chars({"result": {"content": [
+        {"type": "text", "text": 9},
+    ]}}) is None
+    assert metrics._pi_result_chars({"result": {"content": [
+        {"type": 7},
+    ]}}) is None
+    assert metrics._pi_result_chars({"result": {"content": ["bad"]}}) is None
 
     import io
     records = io.StringIO("not-json\n{bad, \"tool_execution_start\"}\n"

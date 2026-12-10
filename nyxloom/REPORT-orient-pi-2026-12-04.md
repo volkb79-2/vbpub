@@ -19,17 +19,17 @@ and punctuation-aware Bash command splitting were added. `boundary` names the
 first recognized mutation; the hand-derived counts below predate that boundary
 rule and are not directly comparable.
 
-| run | boundary kind and target | calls | tokens | record measurement |
+| run | boundary kind and target | calls | tokens | record/path status |
 |---|---|---:|---:|---|
-| `cmru-agewindow-20261204` | `edit` — `/workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/version_registry.py` | 60 | 60,110 | complete |
-| `cmru-agewindow-20261204-y1` | `bash_write` — `tests/test_versions.py` | 9 | 17,746 | incomplete: one unclassified path |
-| `cmru-agewindow-20261204-y2` | `edit` — `/workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/versions.py` | 32 | 39,012 | incomplete: one unclassified path |
+| `cmru-agewindow-20261204` | `edit` — `/workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/version_registry.py` | 60 | 60,110 | records and paths complete |
+| `cmru-agewindow-20261204-y1` | `bash_write` — `tests/test_versions.py` | 9 | 17,746 | records complete; one unclassified path |
+| `cmru-agewindow-20261204-y2` | `edit` — `/workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/versions.py` | 32 | 39,012 | records complete; one unclassified path |
 
 These are direct `orient-pi --json` measurements of the three archived run
 streams. All have schema version 3, zero malformed records, zero unknown record
 types, and no unpaired or orphan tool calls. The incomplete y1/y2 status comes
 from one transcript path outside the recognized repository roots in each run;
-it does not indicate missing records or tool results.
+the record measurement itself is complete.
 
 The older hand counts are recorded in
 `.controller-state/PROGRAM-2026-11-24/DECISIONS-versions-age-window-2026-12-04.md`
@@ -49,6 +49,9 @@ orientation cost is essentially bash):
 | run 1 | 60 calls, ~60,110 tok | — | 23 distinct |
 | y1 | 9 calls, ~17,746 tok | — | 2 distinct |
 | y2 | 31 calls, ~38,566 tok | 1 call, ~445 tok | 12 distinct |
+
+Per-file and per-tool token figures floor each character count divided by four
+separately, so their displayed sums can differ by one token from the run total.
 
 ## First-implementation gate history (superseded)
 
@@ -255,8 +258,8 @@ The gate resolved its merge base to `591d94871790196649da1a29bb8a28a947ded09a`
 on `v1001` and judged `src` plus the exact-file source root
 `tools/jsonl-metrics.py`. That result is superseded by the re-review below.
 
-Final tester-unified gate for the quote-aware redirect scanner, command lexer,
-and wrapper handling:
+Prior tester-unified gate for the quote-aware redirect scanner, command lexer,
+and wrapper handling (superseded by the status and anomaly follow-ups below):
 
 | sha | run id | result | coverage |
 |---|---|---|---|
@@ -267,10 +270,10 @@ and wrapper handling:
 Each run was bound to its listed commit on `v1001` and resolved the same
 `591d94871790196649da1a29bb8a28a947ded09a` merge base. The last run judged 10
 files, including the exact-file source root `tools/jsonl-metrics.py`; no lines
-or branches were missing, excluded, or unclassified. The code and changelog in
-the passing tree are unchanged from `5e862509a553`; the two follow-up commits
-only add behavioral coverage for the parser's uncommon shell forms. The final
-report update is documentation-only.
+or branches were missing, excluded, or unclassified. Later follow-ups split
+record completeness from path classification, flag unmeasured result shapes and
+duplicate starts, and classify cwd-relative bare filenames. Their gate evidence
+is recorded after it runs.
 ## What only a real host / VM can prove
 
 - That the gate image's Python reads a 90k-line stream in acceptable time on a
