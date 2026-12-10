@@ -4,8 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-[lints]
-workspace = true
+# HOB-92's signalfd FFI boundary is audited in driver.rs and pinned by check-lints.py.
+[lints.rust]
+unsafe_code = "allow"
 
 [dependencies]
 hostobs-kernel = { path = "../../crates/kernel" }

@@ -40,8 +40,9 @@ functional:
   crash, a tail of other bytes is corrupt), atomic seal by temp-name + fsync + rename with a
   failed seal leaving neither a temp file nor a lost open handle, repair of the crash window
   where a sealed segment and its stale `.seg.open` twin coexist, bounded range reads that
-  never panic on a corrupt segment, and the events/spans store with its own cap, RAM ring and
-  open-span table. Files it creates are `0600` and directories `0700`; a file past the read
+  never panic on a corrupt segment, and the events store with its own cap and RAM ring; the
+  annotation engine owns connection-scoped open spans. Files it creates are `0600` and
+  directories `0700`; a file past the read
   bound is quarantined and counted rather than skipped, and an unreadable one is reported and
   left in place rather than bricking the tier.
   **Every write goes through one module**, `crates/store/src/fsio.rs`, and the `lint` lane
