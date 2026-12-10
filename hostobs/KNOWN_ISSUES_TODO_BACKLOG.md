@@ -90,7 +90,7 @@ holds the full bodies.
 | HOB-96 | The `conformance` lane never exercises the live demo | Minor | OPEN (P-hostobs-11(a) r1/r2) |
 | HOB-97 | `watch`'s hello-derived interval default loses its reason and can refuse a legal hello | Minor | OPEN (P-hostobs-11(a) r2) |
 | HOB-98 | P-hostobs-11/P-12 residual doc, lane-comment and coverage-header nits | Minor | PARTLY FIXED, rest OPEN ((e) closed by the P-11(b) follow-ups; (a)-(d) open) |
-| HOB-99 | The probe's self-overhead is unmeasured on native hardware with a release build | Major | OPEN (P-11(b) final review F1) |
+| HOB-99 | The probe's self-overhead was unmeasured on native hardware with a release build | Major | PARTLY MEASURED (native release figure in a container, 2026-12-10, 1 entity); host own-cgroup variant OPEN |
 | HOB-100 | The next VM run must check the tightened verdict rules, the full model table, a reboot, a non-root operator member and the cgroup controller files | Minor | OPEN (P-11(b) final review F2/F5/F7) |
 | HOB-101 | `watch` prints the client's own loop count in its `closed` line, not the server's END `blocks`/`dropped` | Minor | OPEN (P-11(b) final review F6) |
 | HOB-102 | Freeze state is not a sampled metric | Major | FIXED in tree (M3 B8); live frozen-scope evidence open |
@@ -1427,6 +1427,43 @@ median per 1 s tick is 43 % of one core, and a release build on native hardware 
 orders of magnitude cheaper or may be limited by the walk itself. The VM result must be read as
 functional, not as a performance result.
 
+**Measured (2026-12-10).** A release `hostobs-probe` ran natively (kernel `7.3.4+deb13-amd64`, no
+TCG) in `tester-unified-rust:rs-20261124b` on r1002 as uid 1003, inside the container's own
+cgroup-namespace root (`/proc/self/cgroup` = `0::/`), one entity `/`, 60 intervals at
+`tick_ms = 1000`. The controller's recorded baseline: `cpu.usage_usec` for entity `/` (the
+container cgroup, which holds the probe **and** both clients) rose 51,373,727 (seq 2) →
+51,470,160 (seq 62), a delta of **96,433 µs**. For scale the S1 TCG guest measured 4,940,500 µs
+over the same window: ~62× the scope-matched process figure below (the cgroup delta and the
+process figure are different scopes and not interchangeable). The probe's own process
+`(utime+stime)` delta and
+`status.tick.scan_ms` — the figures this issue actually asks for — are printed beside it by the
+new recipe, [`docs/OBSERVED-OVERHEAD.md`](docs/OBSERVED-OVERHEAD.md), and the controller records
+the block its run printed beside this issue. The tool hard-codes none of these numbers.
+
+**The block the recipe prints (2026-12-10, head `08f0de54f`, `HOB99_VERDICT PASS`).**
+`HOB99_PROBE_PROC_CPU_USEC = 80000` over 60 intervals, i.e. **`HOB99_PROBE_CPU_PER_TICK_US = 1333`
+— about 1.3 ms of probe CPU per one-second tick, ~0.13 % of one core**. The counter's quantum
+bounds that: `SC_CLK_TCK = 100`, so the delta is 8 clock ticks and the per-tick figure is
+1250–1417 µs. Four runs have printed 7, 8, 8 and 9 clock ticks (70,000 / 80,000 / 80,000 /
+90,000 µs, per-tick 1166 / 1333 / 1333 / 1500 µs): they agree on the order of magnitude and
+disagree on the digit, which is what a 10 ms counter gives, not a stability result.
+`HOB99_SCAN_MS = 0` (one entity), `HOB99_TICKS_SKIPPED_VALUES = [0]`, `HOB99_STATUS_SEQ = 62`
+(the last delivered tick, so inside the measured window). The container-cgroup figure beside it
+(`HOB99_ENTITY_CPU_USEC`) was 92,135 µs, the extra being the two clients and the harness in the
+same cgroup. `HOB99_SCOPE` for the recorded run:
+`entity=/ entities=1 sampled-cgroup=/ block-contents=not-enumerated process=probe(pid=363)
+pid-shape=exec-in-place spawner=363 attempts=1`. The resolver's first read named the probe here
+(no race to catch); another run on the same recipe printed `observed_argv0=sh attempts=2`. The
+controller's evidence (block, transcript, conditions) is
+`.controller-state/hostobs/evidence/hob99-native-container-20261210/REPORT.md`.
+
+The measured half is the **release build on native hardware in a container with one entity**,
+which bounds the probe's per-tick cost over that one entity. The exit criteria's "at least 30 cgroups" half is
+**still open and is a separate sub-item**: it needs the probe alone in its own cgroup on a host
+(a systemd transient unit) so the per-cgroup walk cost and the probe-alone `cpu.usage_usec`
+delta exist. `tools/hob99-overhead.py` is that sub-item's harness but refuses a shared tree
+(exit 2), so the host variant must first provide the own-cgroup target; nothing here claims it.
+
 **Exit criteria.** A release `hostobs-probe` (`--release`, recorded as such) runs natively on
 r1002 or v1001 with at least 30 cgroups and `tick_ms = 1000` for 60 s:
 
@@ -1438,6 +1475,12 @@ r1002 or v1001 with at least 30 cgroups and `tick_ms = 1000` for 60 s:
   well-fed sampler reports (the VM run's own `probe.ticks_skipped` row is the counter, not this);
 - a new cost section in `docs/PROBE-PROCESS.md` states the measured budget (µs of CPU per tick
   and per cgroup at `tick_ms = 1000`), so a later regression has a number to fail against.
+
+Status (2026-12-10): the native release run satisfies the recorded-delta, `scan_ms` and
+`ticks_skipped` bullets in a **single-entity** container cgroup (`docs/OBSERVED-OVERHEAD.md`);
+the "at least 30 cgroups" tree and the per-cgroup budget line need the probe-alone own-cgroup
+sub-item and remain open. `docs/PROBE-PROCESS.md` does not yet carry a cost section, because the
+per-cgroup figure it should state does not exist until that sub-item runs.
 
 Source: `reviews/p11b-final-opus.md` F1 and P1 (the probe's own cost, 27.3 CPU-s in 59 s, debug
 build under TCG); `evidence/p11b-vm-20261124/transcript.txt:240,6258`;
@@ -1951,3 +1994,38 @@ cross-links the rationale, per the estate docs rule.
 
 Source: operator directive 2026-12-09 (hostctx-bridge position and measurements,
 `.controller-state/hostobs/hostctx-bridge-position-20261209.md` and its Rev 2; WIRE §4.3; HOB-62).
+
+## HOB-125 — Make `live-demo.py`'s `spawn_probe` race-free instead of resolving the pid afterwards
+
+**Where:** `tools/live-demo.py:332-365` (`spawn_probe`, the `sh -c '… LISTEN_PID=$$ exec "$0" …'`
+spawner), `tools/hob99-overhead.py` (`resolve_probe_pid`, `PidResolution`, the two pid shapes and
+the descendant scan) and `python/tests/test_hob99_overhead.py`'s fake-/proc cases.
+
+`spawn_probe` starts the real probe through
+`sh -c 'exec 3<&"$2" && exec 4<&"$3" && LISTEN_PID=$$ exec "$0" --config "$1"'`, so `Popen.pid` names
+the shell for a moment. Every consumer that needs to attribute a `/proc` fact to the probe must
+resolve the pid afterwards: HOB-99 pays for this with bounded observation, a depth-4 descendant
+scan, two shapes, a `--proc-root` resolver seam and a fake-/proc test suite. `live-demo.py`'s own
+stop path has the same latent race — `stop_probe(child)` SIGTERMs the spawner pid.
+
+**Proposal.** Make the spawn race-free in the harness, where every caller benefits:
+`subprocess.Popen([str(probe), "--config", str(config)], pass_fds=(observe_fd, operator_fd),
+preexec_fn=…)`, with the `preexec_fn` duplicating the sockets to fds 3 and 4 and setting
+`LISTEN_PID=os.getpid()` (the child pid is known inside the preexec). The tool then deletes
+`resolve_probe_pid`, its shapes, the descendant scan and `PidResolution.observed_argv0`/`attempts`,
+and samples `/proc/<Popen.pid>/stat` directly.
+
+**Benefit.** One place pays for the race instead of every consumer, and `live-demo.py`'s own
+`stop_probe(child)` race goes with it: the spawner pid is the probe pid from the first instant.
+**Caveat:** `preexec_fn` is unsafe in a multi-threaded parent (it runs between fork and exec);
+live-demo has no threads and the tool spawns before it starts its stderr-drain thread, so it is
+safe today — if that changes, a small C shim must set `LISTEN_PID` instead.
+
+**Not in this round.** This touches a shared harness every tool imports, so the round-2 fixes keep
+the resolver and only add a re-read after the descendant scan (closing the
+exec-between-poll-and-scan window). The resolver stays until this item lands; then it and its
+tests are deleted, not kept as a fallback.
+
+Source: the HOB-99 round-2 independent review's design critique
+(`artifacts/release-program-20261027/logs/hob99-recipe-review-20261210.md`, "Design critique"),
+and `tools/live-demo.py:332-365`.
