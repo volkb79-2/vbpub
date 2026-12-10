@@ -5427,6 +5427,52 @@ def _dirty_tracked_outside_projects(
     ]
 
 
+def _report_main_divergence(
+    divergence: "transaction.MainDivergence", *, label: str, verb: str, base: str,
+) -> None:
+    """Warn about a caller ref's divergence from origin/main; NEVER refuse (KI-238).
+
+    One wording for `release` and `build` so the two cannot drift apart:
+      - uncomparable ref      -> says so, and says the operation proceeds anyway
+      - ahead, paths touched  -> names up to 10 files and says they are OMITTED
+      - ahead, none touched   -> says so only when the path question was ANSWERED
+      - ahead, undetermined   -> says the impact could not be determined
+      - behind                -> says so (harmless; the snapshot is origin/main)
+    """
+    snapshot = f"fetched origin/main {base[:12]}"
+    if divergence.error:
+        log_warn(
+            f"Could not compare {label} with origin/main ({divergence.error}); "
+            f"{verb} uses {snapshot} regardless."
+        )
+    elif divergence.ahead:
+        count = f"{label} is {divergence.ahead} commit(s) ahead of origin/main"
+        if divergence.touched:
+            touched = list(divergence.touched)
+            shown = ", ".join(touched[:10]) + (
+                f" (+{len(touched) - 10} more)" if len(touched) > 10 else ""
+            )
+            log_warn(
+                f"{count} and those commits touch {shown}; {verb} uses {snapshot} and "
+                "therefore OMITS them. Push them first if they belong in this release."
+            )
+        elif divergence.touched is None:
+            log_warn(
+                f"{count}; whether those commits touch a released project could not be "
+                f"determined, and {verb} uses {snapshot} regardless."
+            )
+        else:
+            log_warn(
+                f"{count}; those commits touch no released project, and {verb} uses "
+                f"{snapshot}."
+            )
+    if divergence.behind:
+        log_warn(
+            f"{label} is {divergence.behind} commit(s) behind origin/main; {verb} uses "
+            f"{snapshot}."
+        )
+
+
 def _project_relative_roots(
     repo_root: Path, ordered: Mapping[str, "ProjectConfig"], names: Iterable[str],
 ) -> List[str]:
@@ -5449,7 +5495,10 @@ def _project_relative_roots(
             project_root = repo_root / project_root
         try:
             relative = project_root.resolve().relative_to(repo_root.resolve())
-        except ValueError:
+        except (ValueError, OSError):
+            # OSError covers a symlink loop or an inaccessible directory. This
+            # is an advisory helper running before the report: it must never
+            # abort a release, so an unresolvable root simply contributes none.
             continue
         roots.append(relative.as_posix() if relative.parts else ".")
     return roots
@@ -6405,27 +6454,13 @@ def _dispatch(args, runtime):
                     if from_origin_main:
                         base = transaction.fetch_origin_main(transaction_root, git_auth=git_auth)
                         # KI-238: advisory only; the build snapshots origin/main regardless.
-                        divergence = transaction.local_main_divergence_report(
-                            transaction_root,
-                            paths=_project_relative_roots(transaction_root, configs, names),
+                        _report_main_divergence(
+                            transaction.local_main_divergence_report(
+                                transaction_root, against=base,
+                                paths=_project_relative_roots(transaction_root, configs, names),
+                            ),
+                            label="Local main", verb="build", base=base,
                         )
-                        if divergence.error:
-                            log_warn(
-                                f"Could not compare local main with origin/main "
-                                f"({divergence.error}); build uses fetched origin/main "
-                                f"{base[:12]} regardless."
-                            )
-                        elif divergence.ahead:
-                            log_warn(
-                                f"Local main is {divergence.ahead} commit(s) ahead of "
-                                f"origin/main; build uses fetched origin/main {base[:12]} "
-                                "regardless."
-                            )
-                        if divergence.behind:
-                            log_warn(
-                                f"Local main is {divergence.behind} commit(s) behind origin/main; "
-                                f"build uses fetched origin/main {base[:12]}."
-                            )
                     else:
                         # Default: the commit this checkout (or worktree) is on, pushed or not.
                         # This lets a feature branch or release-candidate worktree be built
@@ -7799,43 +7834,14 @@ def _release_launcher(
                 if feature_source_branch is None:
                     check_ref = vargs.ahead_check_ref or "main"
                     divergence = transaction.local_main_divergence_report(
-                        transaction_root, ref=check_ref,
+                        transaction_root, ref=check_ref, against=base,
                         paths=_project_relative_roots(transaction_root, configs, release_scope),
                     )
-                    label = "Local main" if check_ref == "main" else repr(check_ref)
-                    if divergence.error:
-                        log_warn(
-                            f"Could not compare {label} with origin/main "
-                            f"({divergence.error}); release uses fetched origin/main "
-                            f"{base[:12]} regardless."
-                        )
-                    elif divergence.ahead:
-                        # KI-238: ahead is no longer a refusal. The release snapshots
-                        # origin/main regardless, and `refs/heads/main` is shared with
-                        # every concurrent session, so ahead commits are only
-                        # suspicious when they touch the released projects.
-                        if divergence.touched:
-                            touched = list(divergence.touched)
-                            shown = ", ".join(touched[:10]) + (
-                                f" (+{len(touched) - 10} more)" if len(touched) > 10 else ""
-                            )
-                            log_warn(
-                                f"{label} is {divergence.ahead} commit(s) ahead of origin/main "
-                                f"and those commits touch {shown}; release uses fetched "
-                                f"origin/main {base[:12]} and therefore OMITS them. Push them "
-                                "first if they belong in this release."
-                            )
-                        else:
-                            log_warn(
-                                f"{label} is {divergence.ahead} commit(s) ahead of origin/main; "
-                                "those commits touch no released project, and release uses "
-                                f"fetched origin/main {base[:12]}."
-                            )
-                    if divergence.behind:
-                        log_warn(
-                            f"Local main is {divergence.behind} commit(s) behind origin/main; "
-                            f"release uses fetched origin/main {base[:12]}."
-                        )
+                    _report_main_divergence(
+                        divergence,
+                        label="Local main" if check_ref == "main" else repr(check_ref),
+                        verb="release", base=base,
+                    )
                 workspace = transaction.create_workspace(
                     repo_root, base=base, scope=','.join(release_scope),
                     source_git_root=transaction_root,
