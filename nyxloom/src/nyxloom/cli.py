@@ -2019,11 +2019,35 @@ def cmd_extract_sessions(args) -> int:
     return 0
 
 
+def _save_empty_search_handle_state(
+    query: str, mode: str, *, index_path: Path | None = None,
+) -> str | None:
+    """Clear saved ``#N`` handles without creating a cache for failed searches."""
+    from .harness_index import HarnessSearchIndex, default_index_path
+
+    try:
+        index_path = index_path or default_index_path()
+        if not index_path.exists():
+            return None
+        HarnessSearchIndex(index_path).save_last_results([], query=query, mode=mode)
+    except RuntimeError as exc:
+        return str(exc)
+    return None
+
+
+def _warn_saved_handles_may_be_stale(error: str, *, stderr=None) -> None:
+    print(
+        "warning: could not invalidate saved search handles; #N may still "
+        f"refer to an earlier query: {error}",
+        file=stderr or sys.stderr,
+    )
+
+
 def cmd_search(args) -> int:
     """Search transcripts; return 3 when some stores had to be skipped."""
     from .harness_search import SEARCH_PARTIAL_EXIT, search_sessions
     from .harness_errors import SearchUsageError
-    from .harness_index import HarnessSearchIndex, default_index_path
+    from .harness_index import default_index_path
 
     query = " ".join(args.words)
     runtime = getattr(args, "runtime", None)
@@ -2033,29 +2057,12 @@ def cmd_search(args) -> int:
     index_path = default_index_path()
     handle_warning = None
 
-    def save_empty_handle_state(mode: str) -> str | None:
-        """Clear stale #N handles and bind the attempted query when possible."""
-        try:
-            if not index_path.exists():
-                return None
-            HarnessSearchIndex(index_path).save_last_results(
-                [], query=query, mode=mode,
-            )
-        except RuntimeError as exc:
-            return str(exc)
-        return None
-
-    def warn_saved_handles_may_be_stale(error: str) -> None:
-        print(
-            "warning: could not invalidate saved search handles; #N may still "
-            f"refer to an earlier query: {error}",
-            file=sys.stderr,
-        )
-
     if fast or no_index:
         # A non-indexed search has no session-card handles. When a cache exists,
         # clear old handles and record why they are unavailable.
-        handle_warning = save_empty_handle_state("fast" if fast else "no-index")
+        handle_warning = _save_empty_search_handle_state(
+            query, "fast" if fast else "no-index", index_path=index_path,
+        )
     options = {
         "client": args.client,
         "sort_by": args.sort_by,
@@ -2109,9 +2116,11 @@ def cmd_search(args) -> int:
             else "failed-no-index" if no_index
             else "failed-indexed"
         )
-        handle_warning = save_empty_handle_state(mode)
+        handle_warning = _save_empty_search_handle_state(
+            query, mode, index_path=index_path,
+        )
         if handle_warning:
-            warn_saved_handles_may_be_stale(handle_warning)
+            _warn_saved_handles_may_be_stale(handle_warning)
         raise
     skipped_stores = results.skipped
     searched_clients = results.searched_clients
@@ -2138,16 +2147,18 @@ def cmd_search(args) -> int:
         )
     if not searched_clients:
         if not (fast or no_index):
-            handle_warning = save_empty_handle_state("no-stores")
+            handle_warning = _save_empty_search_handle_state(
+                query, "no-stores", index_path=index_path,
+            )
         if handle_warning:
             summary += "; saved result handles may still refer to a previous search"
-            warn_saved_handles_may_be_stale(handle_warning)
+            _warn_saved_handles_may_be_stale(handle_warning)
         print(summary)
         print("error: no session stores could be searched", file=sys.stderr)
         return 1
     if handle_warning:
         summary += "; saved result handles may still refer to a previous search"
-        warn_saved_handles_may_be_stale(handle_warning)
+        _warn_saved_handles_may_be_stale(handle_warning)
     if not results and not getattr(args, "json", False):
         print(summary)
         return SEARCH_PARTIAL_EXIT if skipped_stores else 0
