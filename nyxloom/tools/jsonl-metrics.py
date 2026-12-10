@@ -1310,11 +1310,10 @@ def _bash_mutation_targets(command: str) -> list[str]:
         target = shell_tokens[index + 1]
         if target in shell_operators or target.startswith(("/dev/", "&")):
             continue
-        parsed_target = shlex.split(target, posix=True)
-        if len(parsed_target) != 1:
-            continue
-        target = parsed_target[0]
-        if target.startswith("/dev/"):
+        # The punctuation lexer yields one shell word here. An empty quoted
+        # word is legal shell syntax but is not a useful file target.
+        target = next(iter(shlex.split(target, posix=True)), "")
+        if not target or target.startswith("/dev/"):
             continue
         targets.append(_normalize_path(target))
     for tokens in _bash_segments(stripped):
