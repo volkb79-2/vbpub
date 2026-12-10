@@ -5442,8 +5442,13 @@ def _project_relative_roots(
         project_root = getattr(project, "project_root", None) if project is not None else None
         if project_root is None:
             continue
+        project_root = Path(project_root)
+        if not project_root.is_absolute():
+            # Mirrors _uncommitted_release_paths: a relative project_root is
+            # relative to the Git root, not to whatever cwd this process has.
+            project_root = repo_root / project_root
         try:
-            relative = Path(project_root).resolve().relative_to(repo_root.resolve())
+            relative = project_root.resolve().relative_to(repo_root.resolve())
         except ValueError:
             continue
         roots.append(relative.as_posix() if relative.parts else ".")
