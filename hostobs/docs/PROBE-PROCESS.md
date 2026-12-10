@@ -18,7 +18,8 @@ and why it lost.
 `ProbeBackend` owns the `Store` and `Annotator`; annotate requests and connection-close ends append
 to the events ring on the server thread during that request or close turn. There is no writer
 thread. The probe opens the store before the sampler starts and keeps it alive until `driver::run`
-returns. Record appends do not fsync; an append that seals a segment (and may evict one) does fsync
+returns, sealing it (`Store::seal_all`, through `Backend::stopped`) on the stop path before it
+does. Record appends do not fsync; an append that seals a segment (and may evict one) does fsync
 inside the server turn. The probe measures each append with an injected monotonic clock, logs one
 line when a segment is sealed, and logs only the transition into and out of append failures.
 
@@ -276,10 +277,16 @@ reverse, silently.
   non-blocking write of each connection's final bytes (`closing shutting-down`; a short write is
   abandoned), `finish`es every connection and returns; `finish` calls `connection_closed` and
   writes inferred `abandoned` ends for spans that connection left open. Both stop paths share
-  this close. The exit status follows the cause recorded where the stop flag was set, never the
-  signal fd's readiness: an internal sampler stop exits 1 (`Restart=on-failure`), a `SIGTERM`
-  stop exits 0. A `SIGTERM` queued behind an internal stop does not turn that stop into exit 0.
-  Tests stop the loop the same way.
+  this close, and both end in the one `Server::stopped()` call, which reaches
+  `ProbeBackend::stopped` after the last `connection_closed`: the store is sealed
+  (`Store::seal_all`), so the records this process wrote — the inferred ends of the stop turn
+  included — carry the footer and sealed name a reader may rely on, instead of staying in the
+  segment the process was still writing. A refused seal is one stderr line naming what stays
+  unsealed and does
+  not change the exit status. The exit status follows the cause recorded where the stop flag was
+  set, never the signal fd's readiness: an internal sampler stop exits 1
+  (`Restart=on-failure`), a `SIGTERM` stop exits 0. A `SIGTERM` queued behind an internal stop
+  does not turn that stop into exit 0. Tests stop the loop the same way.
 - A sampler that is stuck (say, in a D-state read) is not a stop: the published tick stops
   advancing, which `status.tick.seq`/`last_mono_ns` show.
 
