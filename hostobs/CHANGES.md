@@ -2,6 +2,39 @@
 
 ## [Unreleased]
 
+- **Declared (HOB-124):** `resource-limits/1` now has an observer-level consumer contract in WIRE; the verb remains reserved and unserved in this build.
+- **Changed (HOB-92):** `hostobs-probe` blocks `SIGTERM` before starting the sampler, watches it
+  through a signalfd in the existing poll loop, and runs the same graceful close path as an
+  internal stop. Every connection is finished and every open span gets its inferred `abandoned`
+  end; the `closing` EVT is one best-effort write, dropped or truncated if the socket is full.
+  Both stop paths then seal the store (`Backend::stopped` → `Store::seal_all`), so those ends
+  are in a sealed segment and not in the segment the process was still writing. The probe exits
+  0 after the turn that observed the signal completes.
+- **Removed (HOB-109):** the unused issuer-keyed `SpanTable`, its empty `EventsStore` compatibility
+  storage and counters, and its API tests. Connection-owned annotation spans and their tests are
+  unchanged.
+
+- **Fixed (S2/S3 review):** the `resource-limits/1` consumer example in `docs/CONSUMERS.md` and the
+  request line in `docs/WIRE.md` §4.13 now carry the non-zero `corr` the classifier requires; a JSON
+  REQ without one is `bad-request`. `docs/PROBE-PROCESS.md` §(f) no longer promises that every client
+  receives `closing shutting-down` (WIRE §5.4 makes that final write best-effort and says a client
+  must not depend on it) and no longer states a wall-clock exit bound. The socket test asserts the
+  shutdown behaviour with a hang guard instead of a `2 × tick_ms` wall-clock assertion, which a
+  loaded host could fail without a signal-path defect.
+
+- **Changed (review round 2):** the adopter trio (README, `docs/CONSUMERS.md`,
+  `docs/DESIGN-GUIDE.md`) now state what `SIGTERM` does — finish every connection, write inferred
+  `abandoned` span ends, exit 0, with the `closing shutting-down` EVT as one best-effort write
+  (WIRE §5.4) — and `docs/LIVE-DEMO.md` says the probe exits 0 rather than "by `SIGTERM`". The probe
+  records *why* the loop stopped (`StopCause`, set where the flag is set, so a queued signal cannot
+  turn an internal stop into a clean exit), the signalfd is created immediately before
+  `sampler::spawn`, `unsafe_code` is `deny` crate-wide with one audited module `allow`,
+  `docs/PROBE-PROCESS.md` §(f) records the measured seccomp fact (`@system-service` includes
+  `@signal`), the declared `resource-limits/1` vocabulary and `[resource_limits]` key are pinned in
+  `test_docs_contract.py`, `unavailable` becomes `not-implemented` with a quality-code mapping table,
+  `load_state` is dropped from the result, and a conformance case asserts the inferred span end the
+  signal path exists for.
+
 ### Added (P5b-3 bounded history and process query serving; `HOB-54` stays open)
 
 - **`crates/serve/src/query.rs`**: the independent `QueryBackend` source seam and the normative

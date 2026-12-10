@@ -45,7 +45,10 @@ defaults are in `scripts/controller/.env.controller` (committed, versioned) and 
 read first, so a key you do not set there is already configured. Precedence is
 caller environment > `controller.local.env` > `.env.controller`; the full table,
 including the keys that deliberately live elsewhere (per-route Codex values, the
-gate profile, the gate host pool), is in `docs/CONFIGURATION.md`.
+gate profile, the gate slots, the gate host pool, the context-policy thresholds),
+is in `docs/CONFIGURATION.md`. `tests/test-config-centralized.sh` fails the suite
+when a script invents an inline default again, and when a key in
+`.env.controller` is named by no script and marked `# @external` by nobody.
 remote guard, and queue lane assignments. These local files are ignored by
 Git. Never put a credential value in a command line, report, or tracked file.
 Set `CONTROLLER_REPO` in the local environment file before installing the
@@ -127,9 +130,11 @@ copying it into the shared programme directory. The derivation requires the
 exit 2, so a typo cannot become a silent empty read. A role whose `PI_CTL_NAME`
 does not match it is not consulted.
 
-## Successor restart (`compact-resume.sh`, `clear-resume.sh`)
+## Successor restart (`compact-resume.sh`, `clear-resume.sh`, `pi-compact-resume.sh`, `pi-new-resume.sh`)
 
-`compact-resume.sh <tmux-pane-id> <guidance-file> <prompt-file> <log-file>` (default: `/compact`, background work survives) and `clear-resume.sh <tmux-pane-id> <prompt-file> <log-file>` (clean slate: `/clear`) restart an interactive Claude Code session in a tmux pane and type the prompt file; both share `resume-lib.sh`; launch detached with `setsid nohup`; procedure, exit codes and limits: AGENTS.md "Successor restart of an interactive session".
+`compact-resume.sh <tmux-pane-id> <guidance-file> <prompt-file> <log-file>` (default: `/compact`, background work survives) and `clear-resume.sh <tmux-pane-id> <prompt-file> <log-file>` (clean slate: `/clear`) restart an interactive Claude Code session in a tmux pane and type the prompt file; both share `resume-lib.sh`.
+
+The pi parity is `pi-compact-resume.sh <tmux-pane-id> <guidance-file> <prompt-file> <log-file>` and `pi-new-resume.sh <tmux-pane-id> <prompt-file> <log-file>`: same arguments, exit codes and detached launch, and the same per-pane lock as the Claude helpers and `ctl-keepalive.sh`. pi has no `/clear`, so the clean-slate verb is `/new` (a fresh session; the previous one stays resumable by id). A bare pi session has no `SessionStart` hook, so the compaction receipt is the footer percentage drop (`NN.N%/NNNk (auto)`) instead of a receipt file. Both share `pi-resume-lib.sh`; the markers were measured on pi 1.8.0.
 
 `ctl-keepalive.sh [--once]` is the prompt-cache keep-alive watcher: one detached process (`setsid nohup`, singleton lock, log `~/controller/logs/keepalive.log`) that types a short ping into the idle, empty prompt box of the named controller panes 55-59 min after their last API request, at most `KEEPALIVE_MAX` (3) in a row; spec `docs/design/agctl/CONTEXT-ECONOMY.md` section 2. It takes the same per-pane lock as the two resume helpers.
 
@@ -328,6 +333,8 @@ Use this order for each implementation task.
    review report at an absolute path outside the worktree; an existing report
    file is refused, so a retried review uses a fresh path or deletes the old
    file.
+   The review wrapper records the `sol` route; `ctl-limits.sh --route sol` shows
+   its remaining limits.
 5. **Update the work branch.** Commit only the task's paths, with exactly one
    route trailer on each commit. After implementation and review fixes, fetch
    fresh `origin/main` and merge it into the task branch as the final content
@@ -383,6 +390,55 @@ scripts/controller/start-after.sh 1430 /path/to/worktree /absolute/path/to/brief
 See the [recovery and scheduling design](docs/DESIGN-GUIDE.md#recover-and-schedule-codex-work)
 for the safety checks.
 
+## Codex routes and remaining limits
+
+`scripts/controller/ctl-limits.sh` reports the current Luna, Sol/review, and
+Open Design Codex routes from recorded controller runs. It is read-only and
+does not use the network or start Codex. It prints the route's Codex home, newest
+matching run and end time, 5h and weekly usage with UTC resets, credits, plan,
+and for the DeepSeek routes the Open Design `blocked_until` fact.
+
+```bash
+scripts/controller/ctl-limits.sh
+scripts/controller/ctl-limits.sh --json --route luna
+scripts/controller/ctl-limits.sh --max-age-hours 12
+scripts/controller/ctl-limits.sh --runs-dir /absolute/controller/runs
+```
+
+The two Codex profiles have separate accounts but share a session store, so a
+rollout file does not identify the account that produced it. The reader uses a
+run's own `<run>.route` and `<run>.thread` records to select the newest matching
+run, then follows that thread's rollout through the configured home. It never
+attributes limits by the directory where a rollout happened to be found.
+`luna` uses `CODEX_HOME_LUNA` (default `$HOME/.codex2`); `codex-review.sh` keeps
+its Sol default and uses `CODEX_HOME_REVIEW` (default `$HOME/.codex`). A reset
+in the past is reported as `window renewed: usage since then unknown`.
+
+Luna and Sol launches start this reader as a best-effort, detached background
+job and immediately launch Codex without waiting for it. If the job finishes in
+time, it may print one informational line to the wrapper's original stderr when
+the newest recorded weekly usage is at least 90% or its reset is past; losing
+that line is fine. The job's own stdin, stdout, stderr, and reader output are
+detached from the wrapper's capture; it retains only a duplicate of original
+stderr for that optional line. It never changes the launch or exit status, and
+it is not reaped or counted by the wrapper. The job has a five-second timeout
+with a one-second SIGKILL fallback after SIGTERM. The run proceeds until the
+provider's limit actually hits; the controller uses the recorded facts to choose
+the route. DeepSeek routes keep their existing Open Design blocked-account
+behavior.
+
+A documented informational limitation: if the same thread is resumed under
+different routes, both run records identify the same rollout and the reader has
+no launch offsets. The newest recorded limit facts can therefore be inherited
+by the earlier route too. This affects reporting only; the controller chooses
+the route, and a run proceeds until the provider's limit actually hits.
+
+`--probe ROUTE` is the only mode that starts Codex: it asks the selected wrapper
+for one tiny response, `ok`, with a prompt that instructs the model not to call
+tools. Exit 0 means the route answered; exit 2 means the wrapper refused or the
+route failed, and the available refusal/error text is printed. It is never run
+by default.
+
 ## Open Design account selection
 
 | Route | Launcher | Account behavior |
@@ -432,6 +488,20 @@ under that dir also runs luna — pass the flags explicitly when it matters. Che
 `PI_CODING_AGENT_DIR` at `~/.codex2/agent`: sharing one token file with the codex CLI invites silent
 refresh-token clobbering (pi refreshes and rewrites its own file; the codex copy is a safe re-seed
 source, not a shared live file).
+
+**Readiness is per agent dir, not per `HOME`.** pi selects the credential file with
+`PI_CODING_AGENT_DIR`, so `HOME=~/.pi-codex-github2 pi auth check` answers
+`credentials_not_configured` even for a healthy account — indistinguishable from a dead route.
+Always probe as `PI_CODING_AGENT_DIR=~/.pi-codex-<account> pi auth check --provider openai-codex`.
+Measured 2026-12-09: github2 ready (oauth), volker invalid, and `CODEX_ROUTE=sol` a 401 `token_expired`
+(a codex-route fact, not evidence about the pi accounts).
+
+**A `codex login` refreshes only the codex copy.** pi keeps its own `auth.json` and rewrites it on
+refresh, so after a login in one codex profile pi's copy can stay stale and `pi auth check` answers
+`invalid`. Re-seed it from the codex home with
+`scripts/controller/pi-auth-reseed.py --from-codex-home ~/.codex2 --pi-account github2`
+(`--dry-run` first): it refuses an API-key source and an already-expired token, and prints presence and
+expiry only, never a token. `pi-impl.sh` points at this tool when a subscription route is not ready.
 
 The existing `luna` route remains available for side-by-side implementation
 runs while the favored Pi route gathers operating experience.
@@ -1147,10 +1217,14 @@ not, and ssh is the transport.
 **The sandbox around a controller's tool shells is OFF by default.** The
 namespace extension is optional, and its committed default is `PI_CTL_PIDNS=off`
 in `.env.controller` (operator decision 2026-12-05: *"bwrap should be off by
-default"*). Both launch paths honour the value (`pi-ctl-pane.sh` and the launcher's
-own `pi_args`), it is forwarded across the pane boundary like the other
+default"*). The same value decides the controller pane (`pi-ctl-pane.sh` and the
+launcher's own `pi_args`) AND the implementer path (`pi-impl.sh`: off loads no
+wrapper extension and runs no probe; on keeps the sandbox and refuses when the
+probe fails). It is forwarded across the pane boundary like the other
 `PI_CTL_*` settings, and an unrecognised value is a launch refusal — so a typo
-can move the boundary in neither direction silently.
+can move the boundary in neither direction silently. The pi-ctl **monitor** path
+is still its own containment (`pi-ctl/core.mjs`); whether it joins this switch is
+an open operator question (CTL-109).
 
 Why the default is off: with the sandbox on, `bwrap` puts an ephemeral tmpfs over
 the container's tmux socket directory, so no tmux client can reach the server;

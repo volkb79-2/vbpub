@@ -33,14 +33,14 @@ def transcript(
     operator: str = (
         "tick\tseq=3\tentity=/\tmetric=cpu.usage_usec\tvalue=U64(300)\tquality=ok"
     ),
-    status: int = -15,
+    status: int = 0,
     probe_stderr: str = "",
     observe_status: int = 0,
     operator_status: int = 0,
     closed_observe: str | None = None,
     closed_operator: str | None = None,
 ) -> str:
-    kind = "SIGTERM" if status == -15 else "exit"
+    kind = "graceful SIGTERM" if status == 0 else "SIGTERM" if status == -15 else "exit"
     if closed_observe is None:
         closed_observe = closed(distinct_ticks(ticks))
     if closed_operator is None:
@@ -305,14 +305,14 @@ class Verdict(unittest.TestCase):
                 self.assertFalse(passed)
                 self.assertIn(f"{quality} quality shows a value", reason)
 
-    def test_probe_must_exit_by_sigterm(self):
-        for status in (0, 1, 2):
+    def test_probe_must_exit_gracefully_after_sigterm(self):
+        for status in (-15, 1, 2):
             with self.subTest(status=status):
                 passed, reason = DEMO.assess(
                     transcript(f"{cpu(1, 100)}\n{cpu(2, 200)}", status=status), 2
                 )
                 self.assertFalse(passed)
-                self.assertIn("did not exit by SIGTERM", reason)
+                self.assertIn("did not exit gracefully after SIGTERM", reason)
 
     def test_a_panic_fails_even_if_the_probe_was_signalled(self):
         passed, reason = DEMO.assess(

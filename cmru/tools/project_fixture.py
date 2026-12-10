@@ -41,8 +41,6 @@ SHARED_LIBRARIES = (
 # full set of registered project configs. The suite still reads:
 # - tester-unified/Dockerfile: test_tester_image_cli_extended_identity module
 #   constants, and test_bootstrap_from_zero_sequence's real-pin check;
-# - nyxloom/pyproject.toml plus its setuptools search root nyxloom/src:
-#   test_tester_unified_image's _nyxloom_wheel_inputs() parametrize list;
 # - .gitignore: test_release_gate's clean-source check uses the estate rules;
 # - run-gate-project/cmru.toml: test_release_gate's provider-prefix check;
 # - assay/src: run_release_gate's isolated component loader imports Assay there;
@@ -55,8 +53,6 @@ SHARED_LIBRARIES = (
 #   it at module import, before its module-level skip marker is applied.
 SUITE_COLLECTION_INPUTS = (
     Path("tester-unified/Dockerfile"),
-    Path("nyxloom/pyproject.toml"),
-    Path("nyxloom/src"),
     Path(".gitignore"),
     Path("run-gate-project/cmru.toml"),
     Path("assay/src"),

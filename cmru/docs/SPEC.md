@@ -38,7 +38,7 @@ cmru tool-deps [--allow-stale-tool-deps] [--refresh PROJECT]
                              # (network; also runs inside `release`'s preflight — never during tests)
 cmru versions adopt [all|P[,P...]] [--dry-run]   # derive source targets from package manifests
 cmru versions resolve [all|P[,P...]] [--dry-run] # explicitly resolve and write native artifacts
-cmru versions preview [all|P[,P...]] [--json]    # compare fresh state and explain age-cutoff declines
+cmru versions preview [all|P[,P...]] [--json]    # compare fresh state; decline and stale-record verdicts
 cmru changelog P --backfill-tag TAG  # migration: catalog an already-published tagged release
 cmru cleanup --remove-assets 30d --dry-run
                                   # preview the configured age-based remote cleanup
@@ -110,6 +110,16 @@ cutoff, and MUST NOT write files. Its decline list names every candidate the res
 refused on age; it is not a claim about candidates the scan never reached. A single-source OCI
 target stops reading tags once it reaches an age-eligible one, in descending version order, so
 lower-versioned tags below that point are never fetched and MUST NOT be reported as declined.
+
+`cmru versions preview` also gives a **record-age verdict** (KI-233). A committed record whose own
+`resolved_at` is older than `RECORD_MAX_AGE_DAYS` (28 days — twice the 14-day default window) is
+reported `STALE` together with the exact `cmru versions resolve --config FILE --target ID` that
+refreshes it, and `preview` then exits 4 (`REFUSED`) because nothing is invalid and one refresh
+clears it. A fresh record reports `fresh`. The verdict judges the record's `resolved_at`, never the
+`age_window_days` of the target: a target with `age_window_days = 0` still gets the signal, because
+the record is what a consumer reads. `preview --json` carries the same facts as `recorded_at`,
+`stale_record` and `refresh_record` on each target, deliberately as their own keys rather than as
+`status` values, whose four spellings are already a published contract.
 
 **S-CLI.7 — The installed CLI grammar has one source.** The `cmru` entrypoint
 MUST declare its public verbs, arguments, aliases, option
@@ -1396,7 +1406,7 @@ Module-adapter rows share the registered implementation named beside them.
 | cmru init | `--root PATH` selects the adoption directory; `--layout` is exactly `single` or `monorepo`; `--owner`, `--repo`, and `--owner-type user or org` supply facts otherwise read from the Git origin. For `--layout single`, `--folder`, `--id`, `--description`, `--kind python or generic`, `--artifacts`, `--release-tags yes or no`, `--build-command` and `--publish-command` supply the project facts. `init` is non-interactive exactly when no required fact is open (a monorepo always asks per project); an open fact is asked through the library prompt driver, which refuses a non-terminal with exit 2. Contracts are validated with the real loaders before anything is written. `--dry-run` renders and validates without writing; the library `--yes` accepts the write confirmation, and a declined confirmation exits 0. | ACCEPTED; numeric `1`/`2` layout spellings were removed rather than carried as compatibility aliases. The per-project options deliberately avoid the removed `--project` spelling. |
 | cmru versions adopt | Optional target and `--config` select manifests from which version targets are derived. `--dry-run` reports the prospective target changes without writing. | ACCEPTED; adopt remains the explicit target-creation operation. |
 | cmru versions resolve | Optional target and `--config` select version resolution; normal execution writes the declared version record/native artifacts. `--dry-run` performs the read/derivation path and suppresses every declared file write. | ACCEPTED; no implicit resolution was added to build or release. |
-| cmru versions preview | Optional target and `--config` select the recorded target set; `--json` changes output format and includes age-cutoff declines. Registry reads are fresh and read-only; no `--dry-run` is offered. | ACCEPTED; JSON is a real read mode, not a dry-run substitute. |
+| cmru versions preview | Optional target and `--config` select the recorded target set; `--json` changes output format and includes age-cutoff declines. Registry reads are fresh and read-only; no `--dry-run` is offered. A record older than 28 days exits 4 with the refresh command. | ACCEPTED; JSON is a real read mode, not a dry-run substitute. |
 | cmru handler wheel-build; python -m cmru.handlers wheel-build | Required `--cwd` identifies the project tree. `--dry-run` validates and displays inputs without running the build. Before any builder `docker run`, and before any stale-wheel deletion, the build slice is proved a real host systemd unit (`LoadState=loaded`, non-empty `FragmentPath`) with the `tester-gate` host probe, using `CMRU_TESTER_CGROUP_PROBE_IMAGE` (digest-pinned) placed in `CMRU_TESTER_CGROUP_PARENT`, which is itself proved first with `tester-gate`'s self-check; a missing probe input, an unverified or typo'd slice (build or gates tier), or an unavailable probe exits 3 with no workload started. A declaration that names `${CGROUP_PARENT_DEV_GATES}` while that variable is unset is a configuration error (exit 2) raised by the config load before any docker call; no slice name is ever substituted. | ACCEPTED; project contracts use this explicit adapter, and the fresh-checkout bootstrap needs it before the CMRU console script exists. It is not a second parser. |
 | cmru handler wheel-publish; python -m cmru.handlers wheel-publish | Required `--prefix` and `--cwd` select the release namespace and source tree; `--glob` overrides the prefix-derived asset selector; `--notes-env` names an environment variable whose text replaces only the body's opening line (the body always ends with the project's exact changelog section for the released version, read from the protected `CMRU_RELEASE_NOTES_SOURCE` declaration; a missing or malformed section, or no declaration, refuses before any upload; KI-75); repeatable `--extra-asset PATH` adds uploads. `--dry-run` shows the full accepted inputs and performs no publication. | ACCEPTED; it remains a low-level declared handler; future glob/asset overlap must retain a fail-closed oracle. |
 | cmru handler wheel-validate; python -m cmru.handlers wheel-validate | Required `--prefix` selects the latest release to validate. It is read-only, so no `--dry-run` is offered. | ACCEPTED; validation does not accept a meaningless mutation flag. |

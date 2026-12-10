@@ -53,15 +53,15 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 . "$SCRIPT_DIR/lib.sh"
 controller_init
 
-stall_seconds=${JOB_STATUS_STALL_SECONDS:-600}
-hung_tool_seconds=${JOB_STATUS_HUNG_TOOL_SECONDS:-1800}
+stall_seconds=${JOB_STATUS_STALL_SECONDS:?JOB_STATUS_STALL_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 600 in the shipped default)}
+hung_tool_seconds=${JOB_STATUS_HUNG_TOOL_SECONDS:?JOB_STATUS_HUNG_TOOL_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 1800 in the shipped default)}
 for threshold in "$stall_seconds" "$hung_tool_seconds"; do
   [[ $threshold =~ ^[0-9]+$ ]] || {
     echo 'JOB_STATUS_STALL_SECONDS and JOB_STATUS_HUNG_TOOL_SECONDS must be integer seconds' >&2
     exit 2
   }
 done
-base_ref=${CONTROLLER_BASE_REF:-origin/main}
+base_ref=${CONTROLLER_BASE_REF:?CONTROLLER_BASE_REF is not set: it comes from scripts/controller/.env.controller (origin/main in the shipped default)}
 
 runs=("$@")
 if (( ${#runs[@]} == 0 )); then

@@ -37,6 +37,46 @@ HOSTOBS_OBSERVER_SOCKET=/run/hostobs/observer/hostobs.sock \
 
 Usage errors exit 2 (WIRE §8.5 and `hostobs/python/hostobs_client/mark.py`).
 
+## Observer host facts: `resource-limits/1` (declared, unserved)
+
+The future observer-level `resource-limits/1` request asks for one systemd unit and returns its
+resolved cgroup plus per-slice facts for its containing slice and slice ancestors; if the requested unit is itself a slice, that slice is included. Connect through the public socket
+config key `HOSTOBS_OBSERVER_SOCKET`. The host config also requires a nonempty
+`[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml` when the verb ships;
+the daemon will not invent a root when this list is absent. Do not add this table before M5:
+the shipped parser refuses unknown tables (exit 2). The request is one JSON line in JSON mode:
+
+```sh
+python3 -c 'import os,socket; s=socket.socket(socket.AF_UNIX); s.connect(os.environ["HOSTOBS_OBSERVER_SOCKET"]); s.sendall(b"{\"verb\":\"resource-limits\",\"args\":{\"unit\":\"dev.slice\"}}\n"); print(s.makefile("r").readline(), end="")'
+```
+
+The request line sent by that example is:
+
+```json
+{"verb":"resource-limits","corr":1,"args":{"unit":"dev.slice"}}
+```
+
+A representative successful reply has these exact WIRE field names (ellipses stand for values):
+
+```json
+{"ok":true,"corr":1,"result":{"unit":"dev.slice","control_group":"/dev.slice","slices":[{"unit":"dev.slice","control_group":"/dev.slice","memory":{"current":{"value":123456,"state":"value"},"max":{"value":"max","state":"value"},"high":{"value":262144,"state":"value"}},"cpu":{"max":{"quota":{"value":"max","state":"value"},"period":{"value":100000,"state":"value"}}},"psi":{"cpu":{"some":{"avg10":{"value":0.01,"state":"value"},"avg60":{"value":0.02,"state":"value"},"avg300":{"value":0.03,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}},"memory":{"some":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}}}}]}}
+||||||| de7919732
+{"ok":true,"corr":1,"result":{"unit":"dev.slice","load_state":"loaded","control_group":"/dev.slice","slices":[{"unit":"dev.slice","control_group":"/dev.slice","memory":{"current":{"value":123456,"state":"value"},"max":{"value":"max","state":"value"},"high":{"value":262144,"state":"value"}},"cpu":{"max":{"quota":{"value":"max","state":"value"},"period":{"value":100000,"state":"value"}}},"psi":{"cpu":{"some":{"avg10":{"value":0.01,"state":"value"},"avg60":{"value":0.02,"state":"value"},"avg300":{"value":0.03,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}},"memory":{"some":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}}}}]}}
+
+```
+
+Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, and
+`cgroup-path-not-absolute` identify distinct unit-resolution failures. A fact state of `unsupported`
+means the kernel does not provide it; `not-implemented` means this build does not read it; `unknown`
+means it could not be determined. `budget` is not used for any of these. Once served, requests at
+`observe`, `operator` and `control` are `forbidden` (a known verb at the wrong level, WIRE §4.3); in
+the current build the reserved verb answers `unknown-verb` at every level.
+
+**Retargeting.** Until `resource-limits` ships, the interim is cgpd extended: add `cpu.max` and one
+generic unit/pid fact verb. When this verb ships, vm-lab drops the bridge's D-Bus mount and `/hostproc`.
+The design keeps one privileged path, never both. See [the rationale](DESIGN-GUIDE.md#observer-host-facts-hob-124)
+and [HOB-124](../KNOWN_ISSUES_TODO_BACKLOG.md#hob-124-host-facts-for-containerised-consumers-the-requirement-is-hostobss-resource-limits-is-the-delivery-vm-lab-is-the-first-consumer).
+
 # Using the hostobs Rust lanes
 
 `model`, `proto`, `serve`, `kernel`, `store`, `client` and `bins/probe` are functional;
@@ -774,9 +814,13 @@ follow them.
    connection closes; until then it holds one connection slot. The observer caps remain 128 open
    connections total and 64 per peer uid. A one-shot `hostobs-mark begin` connection closes when
    the command exits, so its open span is recorded as `abandoned`. A normal connection close also
-   writes inferred abandoned ends. `SIGTERM` keeps its default action under HOB-92: a stopped probe
-   writes no inferred ends, and open spans remain open just as they do after a crash. Only the
-   internal `Server::shutdown` stop path closes connections and records their inferred ends.
+   writes inferred abandoned ends. On `SIGTERM` the probe runs that same close path: it finishes
+   every connection, writes the inferred `abandoned` ends for open spans, seals the store
+   (`Store::seal_all`) so those records are in a sealed segment a consumer reads, and exits 0, so
+   `systemctl stop` and `systemctl restart` are the normal upgrade path, not a crash. The
+   `closing shutting-down` EVT is one best-effort non-blocking write a client must not depend on
+   (WIRE §5.4); a full socket drops or truncates it. A crash or `SIGKILL` does none of this and
+   leaves those spans open.
 
    Appends run synchronously on the server thread and do not fsync for an ordinary record. Sealing
    a segment (and any eviction during that append) can fsync and stall the turn. All clients' replies

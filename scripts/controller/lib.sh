@@ -135,6 +135,71 @@ controller_load_config() {
   fi
 }
 
+# ---- owner-derived defaults ------------------------------------------------
+# Three settings are NOT in `.env.controller`, and this is their ONE statement
+# of why (the file's own header repeats it for a reader who is looking there).
+# They are DERIVATIONS, not literal fallbacks, so nothing invents a policy
+# value in the middle of a script either way:
+#
+#   RUN_GATE_PROFILE -- owned by `gate-run.sh`. A committed value would be exported
+#     into every child of every controller command, and `chain-run.sh` must pass
+#     the environment through UNTOUCHED (test-chain-run.sh fails if a lane is told
+#     `profile=off` when nobody set it), so the shipped value is an accessor and
+#     the key stays unset.
+#   CONTROLLER_GATE_SLOTS -- a HOST-owned resource limit (`lib.sh` already owns the
+#     slot-lock rule below). 2 is right for the controller devcontainer's 8 GiB
+#     slice and wrong for a bigger host; a host sets it in `controller.local.env`,
+#     and `ctl-doctor.sh` must still be able to report that nobody configured it.
+#     Both readers take the shipped value from here, so they cannot drift.
+#   E021_SOFT / E021_HARD -- the implementer yield thresholds. Their default is
+#     `context-policy.json`, because TWO readers must agree: the bash launchers
+#     (`codex-impl.sh` and `pi-impl.sh`) render the thresholds the agent is TOLD,
+#     and `pi-ctx-extension.js` ENFORCES them. A number in this file or in a
+#     script would recreate exactly the second source of truth this kit exists
+#     to remove.
+controller_run_gate_profile_default() {
+  printf 'off\n'
+}
+
+controller_gate_slots_default() {
+  printf '2\n'
+}
+
+controller_policy_threshold() {
+  # $1 = the key in `context-policy.json` beside this file (soft_tokens, hard_tokens).
+  # Prints the value, or fails with a reason on stderr. `python3 -I` keeps the
+  # caller's PYTHONPATH and user site out of the read, like the other reads in
+  # the kit. A missing, unparsable or unusable policy is a REFUSAL, not a silent
+  # zero: the caller turns the failure into a launch refusal.
+  local key=${1:?controller_policy_threshold needs a key} policy_file value
+  policy_file=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/context-policy.json
+  value=$(python3 -I - "$policy_file" "$key" <<'PY'
+import json
+import sys
+
+path, key = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8") as source:
+        policy = json.load(source)
+except OSError as error:
+    raise SystemExit(f"cannot read {path}: {error}")
+except json.JSONDecodeError as error:
+    raise SystemExit(f"{path} is not valid JSON: {error}")
+value = policy.get(key) if isinstance(policy, dict) else None
+if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+    raise SystemExit(f"{path}: {key} must be a positive integer (got {value!r})")
+if value > 999999999:
+    raise SystemExit(f"{path}: {key} must be at most 9 digits (got {value})")
+print(value)
+PY
+) || return 1
+  [[ $value =~ ^[0-9]{1,9}$ ]] || {
+    printf '%s: %s is not a 1-9 digit positive integer (got %s)\n' "$policy_file" "$key" "$value" >&2
+    return 1
+  }
+  printf '%s\n' "$value"
+}
+
 controller_init() {
   : "${HOME:?HOME must be set}"
   CONTROLLER_HOME=${CONTROLLER_HOME:-"$HOME/controller"}

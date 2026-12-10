@@ -4,6 +4,10 @@ levels = ["observe", "operator", "observer"]
 tick_ms = 1000
 cgroup_root = "/sys/fs/cgroup"
 
+# Do not add [resource_limits] here before M5: the shipped parser is deny_unknown_fields
+# over these three tables and exits 2 on an unknown table. The table (with its required
+# authored_fragment_roots key) lands with the resource-limits verb.
+
 [limits]
 max_rows = 1024
 annotate_rate_per_s = 50

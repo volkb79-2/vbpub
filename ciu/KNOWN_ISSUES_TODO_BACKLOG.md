@@ -13,6 +13,11 @@ shipped capability.
 
 Last updated: 2026-11-26 — CIU-231 part (b) amended with the `down --dir` refusals; CIU-162 still reproduces on 7.28.0. Previous update 2026-11-25 — **CIU-235 FIXED IN THIS BRANCH (P-core-11 r2fix)** (the R2 per-candidate bound is now derived from the lane's own baseline instead of a fixed 5m guess, so a survivor can be reported; liveness keeps ending idle stalls only; the `ciu-gate` canary bound rises to 45m, and the three unjudged candidates are killed). Previous update 2026-11-24 — **CIU-227, CIU-230 and CIU-231 FIXED IN THIS BRANCH (P-core-11)** (hostdirs only after the S6.5 preconditions and none under `--dry-run`, the helper's refusal remedy, an empty selection from inside a stack dir refusing with the `--dir .` remedy). Before that on 2026-11-24 — **CIU-230 and CIU-231 FILED; CIU-227 and CIU-229 AMENDED** (T2 core controller, P-core-10 branch: no default cgroup parent for the S6.5 root helper; plain `ciu up` in a stack dir is an rc-0 no-op; a second dry-run hostdir specimen; `worktree rm` on a git-created worktree refuses once per nested root). Previous update 2026-11-24 — **CIU-220 and CIU-224 FIXED IN THIS BRANCH (P-core-10)** (bounded process I/O and the shared renderer; CIU-224..229 had been filed together on P-core-10). Previous update 2026-11-24 — **CIU-224..229 FILED** (T2 core, P-core-10 branch): the renderer adoption, the tester-gate retirement, an override that drops required hooks, hostdirs created before S6.5 preconditions, relative `--dir` with `--root-folder`, and three `ciu worktree rm` defects; CIU-220 design amended (cli-extended 0.8 procio); CIU-162 amended (consumer-stack networks). Previous update 2026-11-18 — **CIU-223 FIXED** (the four CIU-215 test files disable git's automatic gc and maintenance, and an autouse guard reports leftover direct children without signalling them; tests only, no release or consumer action). Previous update 2026-11-18 — **CIU-221 FILED** (`ciu up --dir` applies no profile `topology_overrides`; split from CIU-208, whose profile-mode fix is merged to main as `66db19734`, unreleased). Previous update 2026-11-13 — **CIU-214, CIU-215 and CIU-216 FILED** from the netcup-api-filter migration (`ciu down --dir` parser rejects flags the help lists; CIU 7 linked-worktree exec runners lack the git common-dir mount; `ciu worktree create` renders no `ciu.global.toml` without `DOCKER_HOST`). Previous update 2026-11-11 — **CIU-193 FIXED** on `ciu-193-down-owner-20261111` (`ciu down` ownership-filtered like `clean`; unlabelled candidates fail closed in worktrees). **CIU-205 and CIU-206 FILED and FIXED** (on `ciu-205-dir-selection-20261111` and `ciu-206-host-secret-20261111`, unreleased) from an independent review of the naf deployment plan: `ciu up --dir` omits the S3.12 selection facts from its render context and does not record or guard the resolved selection across invocations, while no host-wide cross-checkout operator-secret scope exists; an uncached stack can prompt or fail in another checkout only when neither an environment value nor a cached value is available, and an environment value can silently replace a cached value. **CIU-208 and CIU-209 FILED** from side findings in the CIU-205 implementation report: profile-mode `ciu up` does not carry a profile's `topology_overrides` into the per-stack engine render even though preflight renders and `ciu resolve` apply them; `ciu dev` bypasses `[ciu.instance] service_profiles` and the CIU-205 selection-record check by calling the profile-package resolver directly. CIU-204 remains OPEN (Docker network-cleanup evidence is UNVERIFIED and must be reconciled without inventing names). CIU-203 is FIXED on `ciu-fix-20261109`; CIU-141 is implemented on `ciu-run-20261105` (unreleased); CIU-202/134/153/154/155/156/157/158 are FIXED; CIU-151 remains OPEN pending live physical-path verification. Historical 7.18 wave update, 2026-10-27: CIU-135 FIXED (its tests and coverage repaired, record schema 6 added for Run-Gate); CIU-107 stays FIXED; CIU-134's retry implementation was parked with unresolved review findings now closed below; CIU-154 (branch pruning discards ignored resumable state; was CIU-143 on an unmerged branch, CIU-152 on the wave branch before integration) and CIU-153 (`rm` deletes unmerged branches) were FILED; CIU-151 has a second reproduction. Previous update 2026-10-15 — **CIU-144 and CIU-143 FILED**: linked-worktree JSON output can be polluted by the CIU-117 image-tag notice, and a conflicting Compose-managed network escapes `ciu check` and fails late during deployment. **CIU-140 remains IN PROGRESS; CIU-142 and CIU-139 remain OPEN (CIU-141 was OPEN then; it is implemented on `ciu-run-20261105` as of 2026-11-06). CIU-135 remains OPEN** pending its registered gate and final review; its candidate also includes direct `ciu up` network verification, truthful collision vs indeterminate status, unreadable CIU-root sibling records, exact legacy-network claims, and explicit root selection (P53 review 04). **CIU-129 is FIXED by Assay B146** for the hidden-failure diagnostic (first failing test retained in the R0 summary/claim; fail-fast coverage warning emitted). **CIU-136** tracks the open CIU-118 service-discovery follow-up (attached networks, aliases, URLs, exit status; the shipped `ciu resolve`/`ciu exec` stay FIXED). **CIU-131 FIXED**: the exact registered CMRU sequence passed on `fcffeee8c`; a controlled break of `get.py` failed on the intended key-duplication assertions. **CIU-128 FIXED** with its registered gate pass. The release flow runs the registered `enroll` lane inside tester-unified through CMRU's isolated DinD path, checks the installed Run-Gate wheel against both checkout modules, and uses a digest-pinned fixture. Previous update 2026-10-05: **CIU-103, CIU-107, CIU-109, CIU-112, CIU-115, CIU-118, CIU-119, CIU-124, CIU-125, CIU-126, and CIU-127 FIXED** in the CIU v7 worktree/identity wave; dstdns caller migration ships with CIU-118, and RG-70's direct service command path is folded into `ciu exec`, while run-gate remains the owner of declared test invocations and their budgets.
 
+Later update, 2026-12-09 — **CIU-241 filed and CIU-240 amended** (`ciu
+worktree refork` refuses a branch that is BEHIND the trunk, not diverged, and
+reports it as "diverged"; CIU-240's mismatch is `source_git_root` alone and
+affects 20 of this repository's 147 shared workspace records).
+
 Later update, 2026-11-29 — **CIU-240 filed** (`ciu worktree rm` refuses an
 instance created from inside a linked worktree that is gone).
 
@@ -715,6 +720,7 @@ entries.
 | CIU-237 | CIU's authorized_keys lock cannot serialize changes made by target-side writers that do not take the lock | Medium | OPEN 2026-11-28 |
 | CIU-239 | `ciu worktree create` fails at env generation with `DOCKER_GID not found` where the Docker socket is hidden (pi controller sandbox) | Minor | OPEN 2026-11-28 |
 | CIU-240 | `ciu worktree rm` refuses an instance created from inside a linked worktree that is gone | Minor | OPEN 2026-11-29 |
+| CIU-241 | `ciu worktree refork` refuses a branch that is BEHIND the trunk (fully merged, trunk advanced) and reports it as diverged | Minor | OPEN 2026-12-09 |
 
 
 The approved milestone decisions and serial package order are in
@@ -7674,3 +7680,71 @@ the record.
 
 **Close when.** A temporary Git fixture creates an instance from inside a linked
 worktree, removes that worktree, and `rm` shows the chosen behaviour.
+
+**Amended 2026-12-09 (assay controller).** *Prevalence and the exact field.*
+The mismatch is `source_git_root` ONLY: `worktree_path`, `git_common_dir` and
+`branch` all match the live checkout, while the recorded source root names a
+linked worktree that was removed. In this repository 20 of the 147 files in
+`.git/.workspace-instances/` name a `source_git_root` that no longer exists
+(measured 2026-12-09; the instance `g4l4h4.json` / `b571` above is one of them),
+so any instance created from inside another worktree inherits a tombstone field.
+`ciu worktree refork` cannot repair it either: see CIU-241.
+
+*Remedy actually used (no verb exists).* With the branch merged and the checkout
+clean, the removal CIU refuses at phase `target_resolution` was done by plain
+`git worktree remove` + `git branch -d`, followed by deleting BOTH records
+(`<checkout>/ciu.worktree-instance.json` and
+`.git/.workspace-instances/<id>.json`) after copying them into the controller's
+archive. That removes the lying state instead of forging a match; it is a
+workaround, not the wanted behaviour (which stays "never by hand-editing the
+record").
+
+## CIU-241 — `ciu worktree refork` refuses a branch that is BEHIND the trunk, not diverged
+
+**Status:** OPEN (filed 2026-12-09). Related: CIU-142 (the verb it breaks),
+CIU-240 (the removal it cannot unblock). Severity: Minor.
+
+**Observed** (assay controller, ciu 7.28.0, instance `b571` /
+`assay-20261129_161050-b571`, checked out at `6512699a5`, merged into the trunk
+by merge commit `0e4443429`, trunk `main` since advanced to `94e33c28b`).
+
+```
+$ ciu worktree inspect b571
+  fork point: stale
+  recorded c69679dc164f31afb27955e8498c38c733f12565 != merge-base 6512699a5...
+  ; run `ciu worktree refork b571`
+$ ciu worktree refork b571
+[CIU-142] trunk 'main' is not an ancestor of HEAD in
+/workspaces/vbpub/.worktrees/assay-20261129_161050-b571: the branch diverged and
+was not rebased onto it. Rebase onto the trunk first, then re-run refork
+```
+
+**Cause (source read).** `ciu/src/ciu/worktree.py` `refork` (~:2719) requires
+`git merge-base --is-ancestor <trunk> HEAD`, i.e. TRUNK must be contained in the
+BRANCH. `_refork_trunk` (~:2626) resolves that trunk from `--onto`, else
+`record.base_branch_ref`, else the repo default, else `main`. A branch that was
+LANDED (merged) and then left behind by a moving trunk has the opposite
+containment: HEAD is contained in the trunk. Its correct fork point is
+`merge-base(trunk, HEAD)` = the branch tip, which is exactly what `inspect`
+already computes and prints as the "stale" comparison — but `refork` refuses to
+write it. The refusal text then misdescribes the state: "diverged and was not
+rebased" is false for a merged branch, and the prescribed remedy (rebase) is
+wrong for one.
+
+**Effect.** CIU-142's own premise ("a managed worktree that is rebased keeps its
+spent fork_point_sha ... and no verb re-records it") therefore still holds for
+the ordinary end-of-life state of every merged instance: `inspect` reports the
+record stale, `refork` refuses, and the only supported verb left (`rm`) is the
+one CIU-240 blocks. Long-lived checkouts accumulate such records.
+
+**Wanted.** `refork` measures the fork point against the trunk and accepts the
+case where the branch is fully contained in the trunk (`merge-base(trunk,
+HEAD) == HEAD`, or the branch tip is an ancestor of the trunk), writing
+`merge-base(trunk, HEAD)`. Keep refusing a genuinely diverged branch (neither
+contains the other), and say which condition failed and what the two containment
+facts are. Idempotence is unchanged: a current record stays byte-identical.
+
+**Close when.** A fixture covers both directions: (a) create, commit, merge into
+trunk, advance trunk, `refork` re-records the tip and the second run is a no-op;
+(b) a branch with a commit the trunk does not contain is still refused, naming
+the divergence.

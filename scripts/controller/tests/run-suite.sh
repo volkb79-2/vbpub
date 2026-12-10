@@ -18,6 +18,7 @@ command -v flock >/dev/null 2>&1 || {
 queue_test=$REPO_ROOT/scripts/netcup/runner/tests/test-queue.sh
 files=(
   "$SCRIPT_DIR/../ctl-status.sh"
+  "$SCRIPT_DIR/../ctl-limits.sh"
   "$SCRIPT_DIR/../job-check.sh"
   "$SCRIPT_DIR/../lib.sh"
   "$SCRIPT_DIR/../hx.sh"
@@ -46,7 +47,10 @@ files=(
   "$SCRIPT_DIR/../skills-sync.sh"
   "$SCRIPT_DIR/../clear-resume.sh"
   "$SCRIPT_DIR/../compact-resume.sh"
+  "$SCRIPT_DIR/../pi-compact-resume.sh"
+  "$SCRIPT_DIR/../pi-new-resume.sh"
   "$SCRIPT_DIR/../resume-lib.sh"
+  "$SCRIPT_DIR/../pi-resume-lib.sh"
   "$SCRIPT_DIR/../resume-read.sh"
   "$SCRIPT_DIR/../ctl-keepalive.sh"
   "$SCRIPT_DIR/pane-frame-lib.sh"
@@ -56,6 +60,7 @@ files=(
   "$REPO_ROOT/scripts/netcup/runner/remote-gate-cache.sh"
   "$REPO_ROOT/scripts/netcup/runner/tests/test_remote_gate_cache.sh"
   "$SCRIPT_DIR/test-ctl-status.sh"
+  "$SCRIPT_DIR/test-ctl-limits.sh"
   "$SCRIPT_DIR/test-job-check.sh"
   "$SCRIPT_DIR/test-wrappers.sh"
   "$SCRIPT_DIR/test-pi-impl.sh"
@@ -77,13 +82,15 @@ files=(
   "$SCRIPT_DIR/test-ctl-state-backup.sh"
   "$SCRIPT_DIR/test-clear-resume.sh"
   "$SCRIPT_DIR/test-compact-resume.sh"
+  "$SCRIPT_DIR/test-pi-resume-helpers.sh"
   "$SCRIPT_DIR/test-resume-read.sh"
   "$SCRIPT_DIR/test-ctl-keepalive.sh"
+  "$SCRIPT_DIR/test-config-centralized.sh"
   "$SCRIPT_DIR/run-suite.sh"
   "$queue_test"
 )
 for file in "${files[@]}"; do bash -n "$file" || exit $?; done
-for file in "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/mutate-sources.py"; do
+for file in "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/../pi-auth-reseed.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/mutate-sources.py"; do
   python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$file" || exit $?
 done
 for file in "$SCRIPT_DIR/../pi-ctl/core.mjs" "$SCRIPT_DIR/../pi-ctl/extension.mjs" "$SCRIPT_DIR/../pi-ctl/bridge.mjs" "$SCRIPT_DIR/../pi-ctl/test-core.mjs" "$SCRIPT_DIR/../pi-ctx-extension.js" "$SCRIPT_DIR/test-pi-ctx.mjs"; do
@@ -102,6 +109,7 @@ fi
 # suites of the other tools have already run.
 bash "$SCRIPT_DIR/test-pi-rpc.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-status.sh" || exit $?
+bash "$SCRIPT_DIR/test-ctl-limits.sh" || exit $?
 bash "$SCRIPT_DIR/test-job-check.sh" || exit $?
 bash "$SCRIPT_DIR/test-codex-parity.sh" || exit $?
 bash "$SCRIPT_DIR/test-wrappers.sh" || exit $?
@@ -123,8 +131,12 @@ bash "$SCRIPT_DIR/test-entrypoints.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-state-backup.sh" || exit $?
 bash "$SCRIPT_DIR/test-clear-resume.sh" || exit $?
 bash "$SCRIPT_DIR/test-compact-resume.sh" || exit $?
+bash "$SCRIPT_DIR/test-pi-resume-helpers.sh" || exit $?
 bash "$SCRIPT_DIR/test-resume-read.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-keepalive.sh" || exit $?
+# last, because it scans every file above: a config default this change swept out
+# cannot be reported by a check that ran before the sweep.
+bash "$SCRIPT_DIR/test-config-centralized.sh" || exit $?
 bash "$SCRIPT_DIR/test-mutation-runner.sh" || exit $?
 bash "$queue_test" || exit $?
 bash "$REPO_ROOT/scripts/netcup/runner/tests/test_remote_gate_cache.sh" || exit $?

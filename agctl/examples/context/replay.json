@@ -1,0 +1,935 @@
+{
+  "pricing": {
+    "fresh": 0.3,
+    "cache_read": 0.006,
+    "output": 1.2
+  },
+  "context_window": 320000,
+  "output_reserve": 8000,
+  "current_context": 53000,
+  "history_miss_fraction": 0,
+  "initial_growth": 2500,
+  "fixed_threshold": 220000,
+  "units": [
+    {
+      "name": "subtask-1",
+      "steps": [
+        {
+          "growth": 1500,
+          "output": 900
+        },
+        {
+          "growth": 2500,
+          "output": 1100
+        },
+        {
+          "growth": 5500,
+          "output": 1300
+        },
+        {
+          "growth": 700,
+          "output": 900
+        },
+        {
+          "growth": 4000,
+          "output": 1100
+        }
+      ],
+      "estimated_requests": 5,
+      "estimated_growth_tokens": 12500,
+      "successor": {
+        "ready_context": 34000,
+        "orientation_cost_usd": 0.0117,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 1800
+      }
+    },
+    {
+      "name": "subtask-2",
+      "steps": [
+        {
+          "growth": 2500,
+          "output": 900
+        },
+        {
+          "growth": 5500,
+          "output": 1100
+        },
+        {
+          "growth": 700,
+          "output": 1300
+        },
+        {
+          "growth": 4000,
+          "output": 900
+        },
+        {
+          "growth": 1500,
+          "output": 1100
+        },
+        {
+          "growth": 2500,
+          "output": 1300
+        },
+        {
+          "growth": 5500,
+          "output": 900
+        },
+        {
+          "growth": 700,
+          "output": 1100
+        },
+        {
+          "growth": 4000,
+          "output": 1300
+        }
+      ],
+      "estimated_requests": 9,
+      "estimated_growth_tokens": 22500,
+      "successor": {
+        "ready_context": 58000,
+        "orientation_cost_usd": 0.0189,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 2200
+      }
+    },
+    {
+      "name": "subtask-3",
+      "steps": [
+        {
+          "growth": 5500,
+          "output": 900
+        },
+        {
+          "growth": 700,
+          "output": 1100
+        },
+        {
+          "growth": 4000,
+          "output": 1300
+        },
+        {
+          "growth": 1500,
+          "output": 900
+        },
+        {
+          "growth": 2500,
+          "output": 1100
+        },
+        {
+          "growth": 5500,
+          "output": 1300
+        },
+        {
+          "growth": 700,
+          "output": 900
+        },
+        {
+          "growth": 4000,
+          "output": 1100
+        },
+        {
+          "growth": 1500,
+          "output": 1300
+        },
+        {
+          "growth": 2500,
+          "output": 900
+        },
+        {
+          "growth": 5500,
+          "output": 1100
+        },
+        {
+          "growth": 700,
+          "output": 1300
+        },
+        {
+          "growth": 4000,
+          "output": 900
+        },
+        {
+          "growth": 1500,
+          "output": 1100
+        }
+      ],
+      "estimated_requests": 14,
+      "estimated_growth_tokens": 35000,
+      "successor": {
+        "ready_context": 47000,
+        "orientation_cost_usd": 0.0156,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 2600
+      }
+    },
+    {
+      "name": "subtask-4",
+      "steps": [
+        {
+          "growth": 700,
+          "output": 900
+        },
+        {
+          "growth": 4000,
+          "output": 1100
+        },
+        {
+          "growth": 1500,
+          "output": 1300
+        },
+        {
+          "growth": 2500,
+          "output": 900
+        }
+      ],
+      "estimated_requests": 4,
+      "estimated_growth_tokens": 10000,
+      "successor": {
+        "ready_context": 76000,
+        "orientation_cost_usd": 0.024300000000000002,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 3000
+      }
+    },
+    {
+      "name": "subtask-5",
+      "steps": [
+        {
+          "growth": 4000,
+          "output": 900
+        },
+        {
+          "growth": 1500,
+          "output": 1100
+        },
+        {
+          "growth": 2500,
+          "output": 1300
+        },
+        {
+          "growth": 5500,
+          "output": 900
+        },
+        {
+          "growth": 700,
+          "output": 1100
+        },
+        {
+          "growth": 4000,
+          "output": 1300
+        },
+        {
+          "growth": 1500,
+          "output": 900
+        },
+        {
+          "growth": 2500,
+          "output": 1100
+        }
+      ],
+      "estimated_requests": 8,
+      "estimated_growth_tokens": 20000,
+      "successor": {
+        "ready_context": 32000,
+        "orientation_cost_usd": 0.011099999999999999,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 1800
+      }
+    },
+    {
+      "name": "subtask-6",
+      "steps": [
+        {
+          "growth": 1500,
+          "output": 900
+        },
+        {
+          "growth": 2500,
+          "output": 1100
+        },
+        {
+          "growth": 5500,
+          "output": 1300
+        },
+        {
+          "growth": 700,
+          "output": 900
+        },
+        {
+          "growth": 4000,
+          "output": 1100
+        },
+        {
+          "growth": 1500,
+          "output": 1300
+        },
+        {
+          "growth": 2500,
+          "output": 900
+        },
+        {
+          "growth": 5500,
+          "output": 1100
+        },
+        {
+          "growth": 700,
+          "output": 1300
+        },
+        {
+          "growth": 4000,
+          "output": 900
+        },
+        {
+          "growth": 1500,
+          "output": 1100
+        }
+      ],
+      "estimated_requests": 11,
+      "estimated_growth_tokens": 27500,
+      "successor": {
+        "ready_context": 34000,
+        "orientation_cost_usd": 0.0117,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 2200
+      }
+    },
+    {
+      "name": "subtask-7",
+      "steps": [
+        {
+          "growth": 2500,
+          "output": 900
+        },
+        {
+          "growth": 5500,
+          "output": 1100
+        },
+        {
+          "growth": 700,
+          "output": 1300
+        },
+        {
+          "growth": 4000,
+          "output": 900
+        },
+        {
+          "growth": 1500,
+          "output": 1100
+        },
+        {
+          "growth": 2500,
+          "output": 1300
+        }
+      ],
+      "estimated_requests": 6,
+      "estimated_growth_tokens": 15000,
+      "successor": {
+        "ready_context": 58000,
+        "orientation_cost_usd": 0.0189,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 2600
+      }
+    },
+    {
+      "name": "subtask-8",
+      "steps": [
+        {
+          "growth": 5500,
+          "output": 900
+        },
+        {
+          "growth": 700,
+          "output": 1100
+        },
+        {
+          "growth": 4000,
+          "output": 1300
+        },
+        {
+          "growth": 1500,
+          "output": 900
+        },
+        {
+          "growth": 2500,
+          "output": 1100
+        }
+      ],
+      "estimated_requests": 5,
+      "estimated_growth_tokens": 12500,
+      "successor": {
+        "ready_context": 47000,
+        "orientation_cost_usd": 0.0156,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 3000
+      }
+    },
+    {
+      "name": "subtask-9",
+      "steps": [
+        {
+          "growth": 700,
+          "output": 900
+        },
+        {
+          "growth": 4000,
+          "output": 1100
+        },
+        {
+          "growth": 1500,
+          "output": 1300
+        },
+        {
+          "growth": 2500,
+          "output": 900
+        },
+        {
+          "growth": 5500,
+          "output": 1100
+        },
+        {
+          "growth": 700,
+          "output": 1300
+        },
+        {
+          "growth": 4000,
+          "output": 900
+        },
+        {
+          "growth": 1500,
+          "output": 1100
+        },
+        {
+          "growth": 2500,
+          "output": 1300
+        }
+      ],
+      "estimated_requests": 9,
+      "estimated_growth_tokens": 22500,
+      "successor": {
+        "ready_context": 76000,
+        "orientation_cost_usd": 0.024300000000000002,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 1800
+      }
+    },
+    {
+      "name": "subtask-10",
+      "steps": [
+        {
+          "growth": 4000,
+          "output": 900
+        },
+        {
+          "growth": 1500,
+          "output": 1100
+        },
+        {
+          "growth": 2500,
+          "output": 1300
+        },
+        {
+          "growth": 5500,
+          "output": 900
+        },
+        {
+          "growth": 700,
+          "output": 1100
+        },
+        {
+          "growth": 4000,
+          "output": 1300
+        },
+        {
+          "growth": 1500,
+          "output": 900
+        },
+        {
+          "growth": 2500,
+          "output": 1100
+        },
+        {
+          "growth": 5500,
+          "output": 1300
+        },
+        {
+          "growth": 700,
+          "output": 900
+        },
+        {
+          "growth": 4000,
+          "output": 1100
+        },
+        {
+          "growth": 1500,
+          "output": 1300
+        },
+        {
+          "growth": 2500,
+          "output": 900
+        },
+        {
+          "growth": 5500,
+          "output": 1100
+        }
+      ],
+      "estimated_requests": 14,
+      "estimated_growth_tokens": 35000,
+      "successor": {
+        "ready_context": 32000,
+        "orientation_cost_usd": 0.011099999999999999,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 2200
+      }
+    },
+    {
+      "name": "subtask-11",
+      "steps": [
+        {
+          "growth": 1500,
+          "output": 900
+        },
+        {
+          "growth": 2500,
+          "output": 1100
+        },
+        {
+          "growth": 5500,
+          "output": 1300
+        },
+        {
+          "growth": 700,
+          "output": 900
+        }
+      ],
+      "estimated_requests": 4,
+      "estimated_growth_tokens": 10000,
+      "successor": {
+        "ready_context": 34000,
+        "orientation_cost_usd": 0.0117,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 2600
+      }
+    },
+    {
+      "name": "subtask-12",
+      "steps": [
+        {
+          "growth": 2500,
+          "output": 900
+        },
+        {
+          "growth": 5500,
+          "output": 1100
+        },
+        {
+          "growth": 700,
+          "output": 1300
+        },
+        {
+          "growth": 4000,
+          "output": 900
+        },
+        {
+          "growth": 1500,
+          "output": 1100
+        },
+        {
+          "growth": 2500,
+          "output": 1300
+        },
+        {
+          "growth": 5500,
+          "output": 900
+        },
+        {
+          "growth": 700,
+          "output": 1100
+        }
+      ],
+      "estimated_requests": 8,
+      "estimated_growth_tokens": 20000,
+      "successor": {
+        "ready_context": 58000,
+        "orientation_cost_usd": 0.0189,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 3000
+      }
+    },
+    {
+      "name": "subtask-13",
+      "steps": [
+        {
+          "growth": 5500,
+          "output": 900
+        },
+        {
+          "growth": 700,
+          "output": 1100
+        },
+        {
+          "growth": 4000,
+          "output": 1300
+        },
+        {
+          "growth": 1500,
+          "output": 900
+        },
+        {
+          "growth": 2500,
+          "output": 1100
+        },
+        {
+          "growth": 5500,
+          "output": 1300
+        },
+        {
+          "growth": 700,
+          "output": 900
+        },
+        {
+          "growth": 4000,
+          "output": 1100
+        },
+        {
+          "growth": 1500,
+          "output": 1300
+        },
+        {
+          "growth": 2500,
+          "output": 900
+        },
+        {
+          "growth": 5500,
+          "output": 1100
+        }
+      ],
+      "estimated_requests": 11,
+      "estimated_growth_tokens": 27500,
+      "successor": {
+        "ready_context": 47000,
+        "orientation_cost_usd": 0.0156,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 1800
+      }
+    },
+    {
+      "name": "subtask-14",
+      "steps": [
+        {
+          "growth": 700,
+          "output": 900
+        },
+        {
+          "growth": 4000,
+          "output": 1100
+        },
+        {
+          "growth": 1500,
+          "output": 1300
+        },
+        {
+          "growth": 2500,
+          "output": 900
+        },
+        {
+          "growth": 5500,
+          "output": 1100
+        },
+        {
+          "growth": 700,
+          "output": 1300
+        }
+      ],
+      "estimated_requests": 6,
+      "estimated_growth_tokens": 15000,
+      "successor": {
+        "ready_context": 76000,
+        "orientation_cost_usd": 0.024300000000000002,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 2200
+      }
+    },
+    {
+      "name": "subtask-15",
+      "steps": [
+        {
+          "growth": 4000,
+          "output": 900
+        },
+        {
+          "growth": 1500,
+          "output": 1100
+        },
+        {
+          "growth": 2500,
+          "output": 1300
+        },
+        {
+          "growth": 5500,
+          "output": 900
+        },
+        {
+          "growth": 700,
+          "output": 1100
+        }
+      ],
+      "estimated_requests": 5,
+      "estimated_growth_tokens": 12500,
+      "successor": {
+        "ready_context": 32000,
+        "orientation_cost_usd": 0.011099999999999999,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 2600
+      }
+    },
+    {
+      "name": "subtask-16",
+      "steps": [
+        {
+          "growth": 1500,
+          "output": 900
+        },
+        {
+          "growth": 2500,
+          "output": 1100
+        },
+        {
+          "growth": 5500,
+          "output": 1300
+        },
+        {
+          "growth": 700,
+          "output": 900
+        },
+        {
+          "growth": 4000,
+          "output": 1100
+        },
+        {
+          "growth": 1500,
+          "output": 1300
+        },
+        {
+          "growth": 2500,
+          "output": 900
+        },
+        {
+          "growth": 5500,
+          "output": 1100
+        },
+        {
+          "growth": 700,
+          "output": 1300
+        }
+      ],
+      "estimated_requests": 9,
+      "estimated_growth_tokens": 22500,
+      "successor": {
+        "ready_context": 34000,
+        "orientation_cost_usd": 0.0117,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 3000
+      }
+    },
+    {
+      "name": "subtask-17",
+      "steps": [
+        {
+          "growth": 2500,
+          "output": 900
+        },
+        {
+          "growth": 5500,
+          "output": 1100
+        },
+        {
+          "growth": 700,
+          "output": 1300
+        },
+        {
+          "growth": 4000,
+          "output": 900
+        },
+        {
+          "growth": 1500,
+          "output": 1100
+        },
+        {
+          "growth": 2500,
+          "output": 1300
+        },
+        {
+          "growth": 5500,
+          "output": 900
+        },
+        {
+          "growth": 700,
+          "output": 1100
+        },
+        {
+          "growth": 4000,
+          "output": 1300
+        },
+        {
+          "growth": 1500,
+          "output": 900
+        },
+        {
+          "growth": 2500,
+          "output": 1100
+        },
+        {
+          "growth": 5500,
+          "output": 1300
+        },
+        {
+          "growth": 700,
+          "output": 900
+        },
+        {
+          "growth": 4000,
+          "output": 1100
+        }
+      ],
+      "estimated_requests": 14,
+      "estimated_growth_tokens": 35000,
+      "successor": {
+        "ready_context": 58000,
+        "orientation_cost_usd": 0.0189,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 1800
+      }
+    },
+    {
+      "name": "subtask-18",
+      "steps": [
+        {
+          "growth": 5500,
+          "output": 900
+        },
+        {
+          "growth": 700,
+          "output": 1100
+        },
+        {
+          "growth": 4000,
+          "output": 1300
+        },
+        {
+          "growth": 1500,
+          "output": 900
+        }
+      ],
+      "estimated_requests": 4,
+      "estimated_growth_tokens": 10000,
+      "successor": {
+        "ready_context": 47000,
+        "orientation_cost_usd": 0.0156,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 2200
+      }
+    },
+    {
+      "name": "subtask-19",
+      "steps": [
+        {
+          "growth": 700,
+          "output": 900
+        },
+        {
+          "growth": 4000,
+          "output": 1100
+        },
+        {
+          "growth": 1500,
+          "output": 1300
+        },
+        {
+          "growth": 2500,
+          "output": 900
+        },
+        {
+          "growth": 5500,
+          "output": 1100
+        },
+        {
+          "growth": 700,
+          "output": 1300
+        },
+        {
+          "growth": 4000,
+          "output": 900
+        },
+        {
+          "growth": 1500,
+          "output": 1100
+        }
+      ],
+      "estimated_requests": 8,
+      "estimated_growth_tokens": 20000,
+      "successor": {
+        "ready_context": 76000,
+        "orientation_cost_usd": 0.024300000000000002,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 2600
+      }
+    },
+    {
+      "name": "subtask-20",
+      "steps": [
+        {
+          "growth": 4000,
+          "output": 900
+        },
+        {
+          "growth": 1500,
+          "output": 1100
+        },
+        {
+          "growth": 2500,
+          "output": 1300
+        },
+        {
+          "growth": 5500,
+          "output": 900
+        },
+        {
+          "growth": 700,
+          "output": 1100
+        },
+        {
+          "growth": 4000,
+          "output": 1300
+        },
+        {
+          "growth": 1500,
+          "output": 900
+        },
+        {
+          "growth": 2500,
+          "output": 1100
+        },
+        {
+          "growth": 5500,
+          "output": 1300
+        },
+        {
+          "growth": 700,
+          "output": 900
+        },
+        {
+          "growth": 4000,
+          "output": 1100
+        }
+      ],
+      "estimated_requests": 11,
+      "estimated_growth_tokens": 27500,
+      "successor": {
+        "ready_context": 32000,
+        "orientation_cost_usd": 0.011099999999999999,
+        "handoff_mode": "embedded",
+        "handoff_output_tokens": 3000
+      }
+    }
+  ]
+}

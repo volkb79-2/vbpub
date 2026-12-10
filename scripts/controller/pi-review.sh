@@ -358,10 +358,10 @@ before_diff=$TREE_DIFF
 # review of a ~1200-line diff did not finish inside 3600 s, so a 30-minute
 # default stopped real reviews and reported them as budget stops. The budget
 # bounds a runaway; it must not pace an expected review.
-review_max_seconds=${PI_REVIEW_MAX_SECONDS:-7200}
-review_max_bytes=${PI_REVIEW_MAX_STREAM_BYTES:-268435456}
-review_poll=${PI_REVIEW_POLL_SECONDS:-15}
-review_kill_wait=${PI_REVIEW_KILL_WAIT_SECONDS:-10}
+review_max_seconds=${PI_REVIEW_MAX_SECONDS:?PI_REVIEW_MAX_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 7200 in the shipped default)}
+review_max_bytes=${PI_REVIEW_MAX_STREAM_BYTES:?PI_REVIEW_MAX_STREAM_BYTES is not set: it comes from scripts/controller/.env.controller (bytes, 268435456 in the shipped default)}
+review_poll=${PI_REVIEW_POLL_SECONDS:?PI_REVIEW_POLL_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 15 in the shipped default)}
+review_kill_wait=${PI_REVIEW_KILL_WAIT_SECONDS:?PI_REVIEW_KILL_WAIT_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 10 in the shipped default)}
 for pair in "PI_REVIEW_MAX_SECONDS=$review_max_seconds" "PI_REVIEW_MAX_STREAM_BYTES=$review_max_bytes" \
   "PI_REVIEW_POLL_SECONDS=$review_poll" "PI_REVIEW_KILL_WAIT_SECONDS=$review_kill_wait"; do
   value=${pair#*=}

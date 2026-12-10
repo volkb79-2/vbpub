@@ -89,6 +89,16 @@ shared-session details. Do not export a Codex home by hand. Ordinary tasks use
 GPT-6-Luna at xhigh when that is the operator's route; programmatic reviews and
 plans use GPT-6-Sol at xhigh when directed.
 
+| Route | Launch | Model / effort | Remaining limits |
+|---|---|---|---|
+| `luna` | `CODEX_ROUTE=luna scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `gpt-6-luna` / `xhigh` | `scripts/controller/ctl-limits.sh --route luna` |
+| `deepseek-volker` | `CODEX_ROUTE=deepseek-volker scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `deepseek-v4.1-flash-eco` / `high` | `scripts/controller/ctl-limits.sh --route deepseek-volker` |
+| `deepseek-github2` | `CODEX_ROUTE=deepseek-github2 scripts/controller/codex-impl.sh <worktree> <brief> <run>` | `deepseek-v4.1-flash-eco` / `high` | `scripts/controller/ctl-limits.sh --route deepseek-github2` |
+| `sol/review` | `scripts/controller/codex-review.sh <worktree> <brief> <run>` | `gpt-6-sol` / `xhigh` | `scripts/controller/ctl-limits.sh --route sol` |
+
+`ctl-limits.sh` is read-only and informational: a run proceeds until the
+provider's limit actually hits, and the controller chooses the route.
+
 ```bash
 printf '%s' "$PROMPT" |
   codex exec -m gpt-6-sol \
@@ -98,7 +108,6 @@ printf '%s' "$PROMPT" |
 
 The direct form above is only for ad-hoc Codex work outside repository work,
 using the operator's active profile settings.
-
 ### Claude sessions
 
 For Claude CLI work, do not pass `--permission-mode plan`: it enters a
@@ -291,9 +300,11 @@ Rules that follow, each of which was a real defect:
   effort defaulted to `max` in `pi-ctl-launch.sh` and `high` in `pi-impl.sh`, and
   nobody noticed until a test disagreed with the code. One key, one source.
 - **A hardened boundary is a config value, not a code decision.** `PI_CTL_PIDNS`
-  (the bwrap sandbox around a controller's tool shells) defaults to **`off`** and
-  is switchable; a typo in its value refuses the launch rather than silently
-  choosing a boundary.
+  (the bwrap sandbox around a model-facing shell: the controller pane and, since
+  CTL-109, the implementer path) defaults to **`off`** and is switchable; a typo
+  in its value refuses the launch rather than silently choosing a boundary. The
+  pi-ctl monitor path keeps its own wrapper until the operator decides whether it
+  joins the switch.
 
 Incident behind this: the operator's directive *"this is a config setting — never
 hard code in code ... ALL config needs to be externalized and centralized"*, after
@@ -787,6 +798,15 @@ Before it ends a turn it keeps one monitor armed over every running job, so a jo
 finish or fail unnoticed while the session sits idle.
 
 ### Successor restart of an interactive session (`compact-resume.sh`, `clear-resume.sh`)
+
+**pi parity (2026-12-09).** A pi session in a tmux pane is restarted by `pi-compact-resume.sh`
+`<pane-id> <guidance-file> <prompt-file> <log>` and `pi-new-resume.sh` `<pane-id> <prompt-file>
+<log>`, the pi counterparts of the two helpers: same arguments, same exit codes, same detached
+launch, same per-pane lock. pi has no `/clear`, so its clean-slate verb is `/new` (a fresh session;
+the previous one stays resumable by id), and a bare pi session has no `SessionStart` hook, so the
+compaction receipt is the footer percentage drop (`NN.N%/NNNk (auto)`, measured 94.6% -> 19.7%)
+rather than a changed receipt file. Pane logic and test seams: `pi-resume-lib.sh`; the markers were
+measured on pi 1.8.0.
 
 An interactive Claude Code session in a tmux pane can be restarted without the operator's
 click. Both helpers wait until the pane is idle (no busy marker for 3 checks, max 30 min), act,
