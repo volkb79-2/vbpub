@@ -282,9 +282,8 @@ reverse, silently.
   (`Store::seal_all`), so the records this process wrote — the inferred ends of the stop turn
   included — carry the footer and sealed name a reader may rely on, instead of staying in the
   segment the process was still writing. A refused seal is one stderr line naming what stays
-  unsealed and does
-  not change the exit status. The exit status follows the cause recorded where the stop flag was
-  set, never the signal fd's readiness: an internal sampler stop exits 1
+  unsealed and does not change the exit status. The exit status follows the cause recorded where
+  the stop flag was set, never the signal fd's readiness: an internal sampler stop exits 1
   (`Restart=on-failure`), a `SIGTERM` stop exits 0. A `SIGTERM` queued behind an internal stop
   does not turn that stop into exit 0. Tests stop the loop the same way.
 - A sampler that is stuck (say, in a D-state read) is not a stop: the published tick stops

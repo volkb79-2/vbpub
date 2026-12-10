@@ -169,8 +169,7 @@ fn inferred_end_failure_line(failed: usize) -> Option<String> {
 fn seal_failure_line(error: Option<StoreError>) -> Option<String> {
     error.map(|error| {
         format!(
-            "hostobs-probe: could not seal the store on stop: {error}; the records written since \
-             the last seal stay in an unsealed segment"
+            "hostobs-probe: could not seal the store on stop: {error}; the records written since the last seal stay in an unsealed segment"
         )
     })
 }
@@ -913,10 +912,7 @@ mod tests {
             message: String::from("injected failure"),
         };
         let line = seal_failure_line(Some(error)).expect("a refused seal is a line");
-        assert!(
-            line.starts_with("hostobs-probe: could not seal the store on stop: "),
-            "{line}"
-        );
+        assert!(line.starts_with("hostobs-probe: could not seal the store on stop: "), "{line}");
         assert!(
             line.contains("the records written since the last seal stay in an unsealed segment"),
             "{line}"
