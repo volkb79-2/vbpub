@@ -14,15 +14,15 @@ R=/workspaces/vbpub/artifacts/release-program-20261027/codex/runs
 python3 tools/jsonl-metrics.py orient-pi $R/<run>.jsonl
 ```
 
-The following measurements were produced by the current tool after Bash-mediated
-write detection was added. `boundary` names the first recognized mutation; the
-hand-derived counts below predate that boundary rule and are not directly
-comparable.
+The following measurements were produced after quote-aware redirect parsing
+and punctuation-aware Bash command splitting were added. `boundary` names the
+first recognized mutation; the hand-derived counts below predate that boundary
+rule and are not directly comparable.
 
 | run | boundary kind and target | calls | tokens | record measurement |
 |---|---|---:|---:|---|
 | `cmru-agewindow-20261204` | `edit` — `/workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/version_registry.py` | 60 | 60,110 | complete |
-| `cmru-agewindow-20261204-y1` | `bash_write` — `/tmp/msg1.txt` | 12 | 18,709 | incomplete: one unclassified path |
+| `cmru-agewindow-20261204-y1` | `bash_write` — `tests/test_versions.py` | 9 | 17,746 | incomplete: one unclassified path |
 | `cmru-agewindow-20261204-y2` | `edit` — `/workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/versions.py` | 32 | 39,012 | incomplete: one unclassified path |
 
 These are direct `orient-pi --json` measurements of the three archived run
@@ -34,19 +34,21 @@ it does not indicate missing records or tool results.
 The older hand counts are recorded in
 `.controller-state/PROGRAM-2026-11-24/DECISIONS-versions-age-window-2026-12-04.md`
 ("Baseline measured today…"). Those counts were gathered before Bash-mediated
-write boundaries were part of the metric: y1's earlier 38-call figure includes
-calls after the first recognized write to `/tmp/msg1.txt`. The y2 33-versus-32
-difference remains the historical boundary-count convention: `orient-pi` uses
-the 0-based index of the first edit, so that edit is excluded.
+  write boundaries were part of the metric. The earlier y1 row was itself wrong:
+  it missed a `perl -i` inside a `for …; do` loop and treated a later redirect to
+  `/tmp/msg1.txt` as the first write. The punctuation-aware parser moves the
+  boundary to call #9 and supersedes that 12-call row. The y2 33-versus-32
+  difference remains the historical boundary-count convention: `orient-pi` uses
+  the 0-based index of the first edit, so that edit is excluded.
 
 Per-tool split (the line only the pi engine can print — a pi implementer's
 orientation cost is essentially bash):
 
 | run | bash | read | files touched |
 |---|---|---|---|
-| run 1 | 60 calls, ~60,110 tok | — | 31 distinct |
-| y1 | 12 calls, ~18,709 tok | — | 5 distinct |
-| y2 | 31 calls, ~38,566 tok | 1 call, ~445 tok | 16 distinct |
+| run 1 | 60 calls, ~60,110 tok | — | 23 distinct |
+| y1 | 9 calls, ~17,746 tok | — | 2 distinct |
+| y2 | 31 calls, ~38,566 tok | 1 call, ~445 tok | 12 distinct |
 
 ## First-implementation gate history (superseded)
 
@@ -121,9 +123,11 @@ Read `git diff 248be3e13..HEAD` whole. What it turned up:
    by taking the stream's own `session.cwd` as a path prefix
    (`_pi_stream_prefixes`).
 3. **cwd-relative paths outside `REPO_TOP_DIRS` classified as nothing** — `cmru/`
-   is not in that estate list, so run 1 and y1 still read 0 files and all three
-   read ~0 distinct paths. Fixed with `accept_cwd_paths`, enabled ONLY by the pi
-   engine (the Claude path's semantics are untouched).
+   is not in that estate list, so run 1 and y1 originally read 0 files and all
+   three reported ~0 distinct paths. The current Pi engine resolves these via
+   `_pi_bash_paths` against the stream's `session.cwd`. The optional
+   `accept_cwd_paths` argument on `extract_bash_paths` is a legacy helper path
+   exercised by its own fixture, not the production Pi resolver.
 4. **Wording/consistency nits.** `range`→`slice` vocabulary aligned to `orient`;
    `grep|find|ls` contribute cost and a tool-split row but no `per_file` entry,
    matching `compute_orientation`'s Grep/Glob rule; bash events carry
@@ -228,16 +232,17 @@ history and are not acceptance evidence for the current tool.
 
 ## Revalidation status — 2026-12-10
 
-The Volker review of `405832775493fde354d3deaf68580f0ad8631e8a` returned
-FIX-FIRST. It found that a quoted `>` in an `awk` or `grep` read pattern could
-be mistaken for a Bash redirect, producing a false mutation boundary. The
-follow-up recognizes redirects only after quote-aware shell tokenization and
-has behavioral witnesses for quoted operators, actual redirects, empty and
-quoted targets, malformed quoting, and the resulting orientation boundary.
-
-The three archived runs above were remeasured after this correction. The
-resulting calls, tokens, and boundary targets are recorded in the table above;
-the y1 measurement now stops at its first Bash-mediated write to `/tmp/msg1.txt`.
+The Volker reviews of the Bash boundary detector returned FIX-FIRST twice. The
+first found that quoted `>` text in an `awk` or `grep` read pattern could be
+mistaken for a redirect. The follow-up moved both public redirect consumers to
+one quote-aware scanner. The second review found the scanner was still missing
+looped writers and semicolon chains; the shared lexer now splits punctuation,
+unwraps common shell wrappers and control words, and follows nested `bash -c`
+and `find -exec` commands. Witnesses cover quoted and malformed operators,
+looped `perl -i`, `sed` chains, wrapper commands, nested shells, and gate
+detection. The remeasured y1 stream now stops at its first recognized write to
+`tests/test_versions.py` at call #9. These measurements also reduce duplicate
+punctuation-tainted path entries in all three runs.
 
 Registered gate on code head `26aba68f671b1335a2401700fc6d73d0d91a5eea`:
 
