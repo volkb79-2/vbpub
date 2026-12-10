@@ -64,8 +64,8 @@ if [[ $archive_mode == auto && $branch == rel-* ]] || [[ $archive_mode == on ]];
 fi
 
 psi_file=${RELEASE_PSI_FILE:-/proc/pressure/memory}
-psi_limit=${RELEASE_PSI_LIMIT:-25}
-poll_seconds=${RELEASE_PSI_POLL_SECONDS:-20}
+psi_limit=${RELEASE_PSI_LIMIT:?RELEASE_PSI_LIMIT is not set: it comes from scripts/controller/.env.controller (memory PSI avg60 threshold, 25 in the shipped default)}
+poll_seconds=${RELEASE_PSI_POLL_SECONDS:?RELEASE_PSI_POLL_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 20 in the shipped default)}
 [[ $psi_limit =~ ^[0-9]+([.][0-9]+)?$ && $poll_seconds =~ ^[0-9]+$ ]] || {
   echo 'RELEASE_PSI_LIMIT must be numeric and RELEASE_PSI_POLL_SECONDS must be integer seconds' >&2; exit 2;
 }
@@ -81,7 +81,7 @@ export PATH="$venv/bin:$PATH"
 if [[ -n ${DOCKER_CONFIG_OVERRIDE:-} ]]; then export DOCKER_CONFIG=$DOCKER_CONFIG_OVERRIDE
 elif [[ -n ${DOCKER_CONFIG:-} ]]; then export DOCKER_CONFIG
 else unset DOCKER_CONFIG; fi
-export BUILDX_BUILDER=${BUILDX_BUILDER:-default}
+export BUILDX_BUILDER=${BUILDX_BUILDER:?BUILDX_BUILDER is not set: it comes from scripts/controller/.env.controller (default is docker own name for the built-in builder)}
 export BUILDKIT_HOST=${BUILDKIT_HOST:-}
 [[ -z ${RUN_GATE_PROFILE:-} ]] || export RUN_GATE_PROFILE
 printf 'start %s mem_psi_avg10=%s\n' "$(date -u +%T)" "$pressure" > "$log"

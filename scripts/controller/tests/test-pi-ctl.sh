@@ -61,6 +61,7 @@ set -uo pipefail
 : "${PI_CTL_TEST_TMUX_ARGV:?}"
 : "${PI_CTL_TEST_TMUX_KEYS:?}"
 : "${PI_CTL_TEST_TMUX_STATE:?}"
+: "${PI_CTL_TEST_TMUX_LAUNCH:?}"
 printf '%s\0' "$@" >> "$PI_CTL_TEST_TMUX_ARGV"
 {
   if [[ -v OPENDESIGN_API_KEY_VOLKER ]]; then printf 'VOLKER=present\n'; else printf 'VOLKER=unset\n'; fi
@@ -71,6 +72,10 @@ case ${1-} in
   new-session|new-window)
     : > "$PI_CTL_TEST_TMUX_STATE"
     pane_command=${!#}
+    # The launch call's command goes to its own record: after a launch the
+    # launcher still calls `list-panes`, so "the last argument of all tmux calls"
+    # is the window id, not the pane command (the lane caught that).
+    printf '%s\0' "$pane_command" >> "$PI_CTL_TEST_TMUX_LAUNCH"
     if [[ ${PI_CTL_TEST_READY_MODE:-ready} == ready ]]; then
       [[ $pane_command =~ PI_CTL_READY_FILE=([^[:space:]]+) ]] || exit 3
       ready_file=${BASH_REMATCH[1]}
@@ -112,6 +117,13 @@ TMUX_ARGV=$ROOT/tmux.argv
 PI_ARGV=$ROOT/pi.argv
 PI_KEYS=$ROOT/pi.keys
 TMUX_STATE=$ROOT/tmux.state
+TMUX_LAUNCH=$ROOT/tmux.launch
+last_pane_command() {
+  local -a launches=()
+  mapfile -d '' -t launches < "$TMUX_LAUNCH"
+  ((${#launches[@]} > 0)) || fail 'the fake tmux recorded no launch call'
+  printf '%s' "${launches[-1]}"
+}
 
 run_launcher() {
   local env_name
@@ -128,6 +140,7 @@ run_launcher() {
     PI_CTL_CWD="$WORK_DIR" PI_CTL_PRIME="$PRIME" PI_CTL_BIN="$BIN/pi" \
     PI_CTL_SESSION_DIR="$ROOT/sessions" PI_CTL_TEST_TMUX_ARGV="$TMUX_ARGV" \
     PI_CTL_TEST_TMUX_KEYS="$ROOT/tmux.keys" PI_CTL_TEST_TMUX_STATE="$TMUX_STATE" \
+    PI_CTL_TEST_TMUX_LAUNCH="$TMUX_LAUNCH" \
     PI_CTL_TEST_READY_MODE="${PI_CTL_TEST_READY_MODE:-ready}" \
     PI_CTL_TEST_HAS_SESSION_RC="${PI_CTL_TEST_HAS_SESSION_RC:-1}" \
     PI_CTL_TEST_PANE_DIES="${PI_CTL_TEST_PANE_DIES:-0}" \
@@ -151,6 +164,7 @@ root_link=$ROOT/state-link
 mkdir -m 0755 "$symlink_target"
 ln -s "$symlink_target" "$root_link"
 : > "$TMUX_ARGV"
+: > "$TMUX_LAUNCH"
 if PI_CTL_TEST_ROOT="$root_link/" run_launcher --print-command hostobs > "$ROOT/root-link.out" 2>&1; then
   fail 'launcher accepted a symlinked root with a trailing slash'
 fi
@@ -166,6 +180,7 @@ alias_path=$ROOT/state-alias
 ln -s "$alias_target/child" "$alias_path"
 normalized_root=$alias_path/../normalized-root
 : > "$TMUX_ARGV"
+: > "$TMUX_LAUNCH"
 if PI_CTL_TEST_ROOT="$normalized_root" run_launcher --print-command hostobs > "$ROOT/normalized-link.out" 2>&1; then
   fail 'launcher accepted a symlink component removed by path normalization'
 fi
@@ -187,7 +202,7 @@ mapfile -d '' -t tmux_args < "$TMUX_ARGV"
 contains_arg 'has-session' "${tmux_args[@]}"
 contains_arg 'new-session' "${tmux_args[@]}"
 contains_arg 'vbpub-hostobs' "${tmux_args[@]}"
-pane_command=${tmux_args[-1]}
+pane_command=$(last_pane_command)
 command_contains_word 'opendesign_volker' "$pane_command" \
   || fail 'default provider was not an exact pane-command argument'
 command_contains_word 'deepseek-v4.1-flash-eco' "$pane_command" \
@@ -204,29 +219,34 @@ if grep -aFq 'ambient-volker-secret-marker' "$TMUX_ARGV" "$ROOT/launch.out"; the
 if grep -aFq 'ambient-github2-secret-marker' "$TMUX_ARGV" "$ROOT/launch.out"; then fail 'ambient github2 key appeared in tmux argv or launcher output'; fi
 
 : > "$TMUX_ARGV"
+: > "$TMUX_LAUNCH"
 PI_CTL_SEND_LIMIT=3 run_launcher hostobs > "$ROOT/limit.out"
 mapfile -d '' -t tmux_args < "$TMUX_ARGV"
 [[ ${tmux_args[*]} == *'PI_CTL_SEND_LIMIT=3'* ]] || fail 'launcher did not pass a safe loop-limit override into the pane'
 
 : > "$TMUX_ARGV"
+: > "$TMUX_LAUNCH"
 PI_CTL_PROVIDER=opendesign_github2 run_launcher hostobs > "$ROOT/github2.out"
 mapfile -d '' -t tmux_args < "$TMUX_ARGV"
-pane_command=${tmux_args[-1]}
+pane_command=$(last_pane_command)
 command_contains_word 'opendesign_github2' "$pane_command" \
   || fail 'github2 provider was not an exact pane-command argument'
 if grep -aFq 'test-volker-secret-marker' "$TMUX_ARGV" "$ROOT/github2.out"; then fail 'volker key appeared in tmux argv or output'; fi
 if grep -aFq 'test-github2-secret-marker' "$TMUX_ARGV" "$ROOT/github2.out"; then fail 'github2 key appeared in tmux argv or output'; fi
 
 : > "$TMUX_ARGV"
+: > "$TMUX_LAUNCH"
 run_launcher --fresh hostobs > "$ROOT/fresh.out"
 fresh_id=$(<"$STATE_ROOT/sessions/hostobs.session")
 [[ $fresh_id =~ ^vbpub-hostobs-[A-Za-z0-9._-]+$ ]] || fail '--fresh did not select a new pi session id'
 : > "$TMUX_ARGV"
+: > "$TMUX_LAUNCH"
 run_launcher hostobs > "$ROOT/resume.out"
 mapfile -d '' -t tmux_args < "$TMUX_ARGV"
 [[ ${tmux_args[*]} == *"$fresh_id"* ]] || fail 'normal launch did not resume the selected fresh session id'
 
 : > "$TMUX_ARGV"
+: > "$TMUX_LAUNCH"
 if PI_CTL_TEST_READY_MODE=fail PI_CTL_STARTUP_TIMEOUT_SECONDS=1 run_launcher --fresh hostobs > "$ROOT/startup-failed.out" 2>&1; then
   fail 'launcher reported success before extension session_start readiness'
 fi
@@ -234,6 +254,7 @@ fi
   || fail 'failed pane startup replaced the last resumable session id'
 
 : > "$TMUX_ARGV"
+: > "$TMUX_LAUNCH"
 # Operator 2026-12-09: a tmux session that already exists — the operator's own
 # windows, or a window whose pane ran and exited — must not make a restart
 # impossible. The role flock, not the session, says whether a pi is live, so the
@@ -246,7 +267,7 @@ if has_arg 'new-session' "${tmux_args[@]}"; then
   fail 'launcher created a second tmux session instead of reusing the existing one'
 fi
 contains_arg 'vbpub-hostobs' "${tmux_args[@]}"
-pane_command=${tmux_args[-1]}
+pane_command=$(last_pane_command)
 command_contains_word 'opendesign_volker' "$pane_command" \
   || fail 'reused-session pane command was not the resolved provider'
 [[ $(<"$STATE_ROOT/sessions/hostobs.session") == "$fresh_id" ]] \
@@ -258,16 +279,50 @@ if grep -aFq 'test-volker-secret-marker' "$ROOT/existing.out"; then fail 'key ap
   || fail 'reused-session launch forwarded an ambient API key to tmux'
 
 : > "$TMUX_ARGV"
-if PI_CTL_TEST_PANE_DIES=1 PI_CTL_STARTUP_TIMEOUT_SECONDS=1 run_launcher hostobs > "$ROOT/pane-died.out" 2>&1; then
-  fail 'launcher reported success when the pane window died before readiness'
+: > "$TMUX_LAUNCH"
+# Two distinct deaths, two distinct reports: a pane that never signalled is an exit
+# before readiness; a pane that DID write its token and then vanished must not be
+# announced as `Started` (readiness is a signal, not a life).
+# `VAR=x func` keeps VAR in THIS shell after the call (a bash rule for functions,
+# not for external commands), so a prefix used earlier would silently steer this
+# case. State the two facts this case is about and nothing else.
+unset PI_CTL_TEST_HAS_SESSION_RC PI_CTL_TEST_PANE_DIES PI_CTL_TEST_READY_MODE
+if PI_CTL_TEST_PANE_DIES=1 PI_CTL_TEST_READY_MODE=fail PI_CTL_STARTUP_TIMEOUT_SECONDS=1 run_launcher hostobs > "$ROOT/pane-died.out" 2>&1; then
+  fail "launcher reported success when the pane window died before readiness; it said: $(tr '\n' '|' < "$ROOT/pane-died.out")"
 fi
 grep -Fq 'exited before signalling extension session_start' "$ROOT/pane-died.out" \
-  || fail 'a pane that died was reported as a slow start instead of an exit'
+  || fail 'a pane that died without signalling was reported as a slow start instead of an exit'
 [[ $(<"$STATE_ROOT/sessions/hostobs.session") == "$fresh_id" ]] \
   || fail 'a pane that died before readiness replaced the saved session id'
 
+: > "$TMUX_ARGV"
+: > "$TMUX_LAUNCH"
+unset PI_CTL_TEST_HAS_SESSION_RC PI_CTL_TEST_READY_MODE
+if PI_CTL_TEST_PANE_DIES=1 PI_CTL_STARTUP_TIMEOUT_SECONDS=1 run_launcher hostobs > "$ROOT/pane-gone-after-ready.out" 2>&1; then
+  fail "launcher reported success for a pane that signalled readiness and then exited; it said: $(tr '\n' '|' < "$ROOT/pane-gone-after-ready.out")"
+fi
+grep -Fq 'signalled extension session_start but its pane is no longer running' "$ROOT/pane-gone-after-ready.out" \
+  || fail 'a pane that signalled and then exited did not report its own message'
+[[ $(<"$STATE_ROOT/sessions/hostobs.session") == "$fresh_id" ]] \
+  || fail 'a pane that exited after signalling replaced the saved session id'
+
+# A missing role rules file must say what to do, naming the knob and the mistake the operator made:
+: > "$TMUX_ARGV"
+if env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_ROOT="$STATE_ROOT" PI_CTL_CWD="$WORK_DIR" \
+  PI_CTL_PRIME="$ROOT/no-such-dir/PRIME-vbpub-assay.md" PI_CTL_BIN="$BIN/pi" \
+  PI_CTL_SESSION_DIR="$ROOT/sessions" PI_CTL_TEST_TMUX_ARGV="$TMUX_ARGV" \
+  PI_CTL_TEST_TMUX_KEYS="$ROOT/tmux.keys" PI_CTL_TEST_TMUX_STATE="$TMUX_STATE" \
+  "$CONTROLLER_DIR/pi-ctl-launch.sh" --fresh vbpub-assay > "$ROOT/missing-prime.out" 2>&1; then
+  fail 'launcher accepted a missing role rules file'
+fi
+grep -Fq 'is the tmux session name' "$ROOT/missing-prime.out" || fail 'missing rules refusal did not name the session-name mistake'
+grep -Fq "the ROLE is 'assay'" "$ROOT/missing-prime.out" || fail 'missing rules refusal did not give the bare role'
+grep -Fq 'PI_CTL_PRIME=' "$ROOT/missing-prime.out" || fail 'missing rules refusal did not name PI_CTL_PRIME'
+[[ ! -s $TMUX_ARGV && ! -e $STATE_ROOT/locks/vbpub-assay.lock ]] || fail 'missing rules refusal created state or called tmux'
+
 mkdir -p "$STATE_ROOT/locks"
 : > "$TMUX_ARGV"
+: > "$TMUX_LAUNCH"
 
 run_pane() {
   local provider=$1
@@ -356,6 +411,7 @@ mkfifo "$ready_fifo" "$release_fifo"
 holder_pid=$!
 IFS= read -r holder_result < "$ready_fifo"
 : > "$TMUX_ARGV"
+: > "$TMUX_LAUNCH"
 if run_launcher hostobs > "$ROOT/lock.out" 2>&1; then fail 'launcher accepted a live kernel session lock'; fi
 grep -Fq 'already has a live session lock' "$ROOT/lock.out" || fail 'launcher did not explain the live lock refusal'
 [[ ! -s $TMUX_ARGV ]] || fail 'launcher reached tmux despite a live flock'

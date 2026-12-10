@@ -63,12 +63,18 @@ here_top=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null) && here_top=$(cd
 
 stage=$(mktemp -d); tmpdirs+=("$stage"); ctl_env_file=$stage/ctl.env
 load_controller_env() {
-  # the host list remote-gate.sh reads (controller.local.env)
+  # The controller configuration `dev` needs: the host list remote-gate.sh reads, and
+  # the two AGENT_DEV_* defaults that live in `.env.controller` beside it
+  # (controller.local.env overrides them, caller environment wins over both).
+  # Imported rather than sourced wholesale: this is the one place `dev` decides what
+  # of the controller configuration reaches the container it builds.
   local lib=$script_dir/lib.sh
-  [[ -f $lib && -z ${AGENT_DEV_HX:-} ]] || return 0
+  # The seam only replaces hx; it must not suppress the AGENT_DEV_* defaults, which
+  # are configuration and come from the committed set like every other default.
+  [[ -f $lib ]] || return 0
   set +e
   # shellcheck disable=SC1090
-  ( export CONTROLLER_INIT_READONLY=1; . "$lib"; controller_init; declare -p CONTROLLER_REMOTE_GATE_HOSTS 2>/dev/null ) >"$ctl_env_file" 2>/dev/null
+  ( export CONTROLLER_INIT_READONLY=1; . "$lib"; controller_init; declare -p CONTROLLER_REMOTE_GATE_HOSTS AGENT_DEV_HOST AGENT_DEV_WAIT_S 2>/dev/null ) >"$ctl_env_file" 2>/dev/null
   set -e
   return 0
 }
@@ -79,7 +85,7 @@ load_controller_env
 # ---- identity of this worktree and the host -----------------------------------------------------------
 worktree_hex=$(printf '%s' "$worktree" | sha256sum | cut -c1-12)
 [[ $worktree_hex =~ ^[0-9a-f]{12}$ ]] || die 2 'cannot derive the worktree identity'
-host=${AGENT_DEV_HOST:-v1001}
+host=${AGENT_DEV_HOST:?AGENT_DEV_HOST is not set: it comes from scripts/controller/.env.controller (v1001 or r1002), overridden per host in controller.local.env}
 [[ $host == v1001 || $host == r1002 ]] || die 2 "dev runs on v1001 (default) or r1002 only, not '$host'"
 if [[ $host == r1002 ]]; then
   case " ${CONTROLLER_REMOTE_GATE_HOSTS:-} " in *" r1002 "*) ;; *) die 2 'r1002 needs r1002 in CONTROLLER_REMOTE_GATE_HOSTS (set per lease)' ;; esac
@@ -116,7 +122,7 @@ else
 fi
 
 # limits cannot be lifted: profile values and AGENT_DEV_* overrides are both parsed and bounded
-wait_s=${AGENT_DEV_WAIT_S-900}
+wait_s=${AGENT_DEV_WAIT_S:?AGENT_DEV_WAIT_S is not set: it comes from scripts/controller/.env.controller (seconds, 0..86400)}
 [[ $wait_s =~ ^[0-9]{1,6}$ ]] && (( 10#$wait_s <= 86400 )) || die 2 "AGENT_DEV_WAIT_S must be 0..86400, got '$wait_s'"
 wait_s=$((10#$wait_s))
 mem_mib() { local m; [[ $1 =~ ^([0-9]{1,6})([mg])$ ]] || return 1; m=$((10#${BASH_REMATCH[1]})); if [[ ${BASH_REMATCH[2]} == g ]]; then m=$((m * 1024)); fi; echo "$m"; }

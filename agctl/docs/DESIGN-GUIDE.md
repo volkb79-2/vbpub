@@ -158,3 +158,33 @@ launch turns an advisory observation into a gate, and the service's generation e
 remains the only authority on whether an actual launch succeeds. Readiness, model facts and
 stated resets are reported with source and observation time; a figure without a reader is
 `unknown`, never inferred from an old local record.
+
+## Context economics uses explicit cold starts and finite boundaries
+
+`agctl context analyze|advise|replay` reads scenario JSON or normalized event JSONL named by the
+caller. The guide for what ships is [`README.md`](../README.md), copy-ready configuration and
+commands are in [`CONSUMERS.md`](CONSUMERS.md), and the full equations and examples are in
+[`CONTEXT-ECONOMICS.md`](CONTEXT-ECONOMICS.md).
+
+The earlier context sketch treated compaction as one fixed handoff charge and used one
+break-even count for both long-running and nearly complete work. That hides two different
+facts: each productive request rereads a retained prefix at the cache-read or miss price, and
+each request also bills new growth plus any replaced fresh tail. A new logical successor starts
+cold, so orientation has a multi-request ledger; `B` and reset cost `K` can change with each
+successor. The continuous renewal optimum is only a local comparison under a fixed profile.
+Finite assignments compare finite forecast totals and do not pay for an unnecessary terminal
+successor.
+
+The strict `[context]` table contains only the sample-count defaults
+`min_growth_samples = 5`, `recent_requests = 30`, and `min_reset_samples = 3`. They choose how
+much evidence advice waits for; they do not declare a token threshold. Each `[[role_profile]]`
+names `id`, `role`, `model`, `effort`, `context_window`, `output_reserve`, `fresh`, `cache_read`,
+`output`, and `history_miss_fraction`; optional `cache_write` and `write_fraction` describe the
+cache-write tariff. A profile stores operator-supplied facts and is selected explicitly with
+`--profile`. It does not discover the current model or alter harness enforcement. JSON values
+explicitly supplied on `--config` take precedence over profile values.
+
+Advice can report an urgent headroom condition without a calibrated economic model, but its
+economic recommendation remains advisory. Existing harness policy is the only hard limit.
+Unknown pending input, growth samples, successor cost or cache miss rate carries an explicit
+unavailable reason. No model result writes state, reads a live session, or contacts a provider.

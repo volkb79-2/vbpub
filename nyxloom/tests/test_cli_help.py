@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -56,6 +58,21 @@ def test_nested_help_comes_from_delegated_registries(capsys):
     output = capsys.readouterr().out
     assert "usage: nyxloom-harness extract" in output
     assert "--gap-marker" in output
+
+
+def test_backlog_type_choices_appear_in_generated_help(capsys):
+    schema_path = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "nyxloom"
+        / "schemas"
+        / "backlog-entry.schema.json"
+    )
+    choices = json.loads(schema_path.read_text(encoding="utf-8"))["properties"]["type"]["enum"]
+    assert nyxloom_main(["backlog", "new", "--help"]) == 0
+    output = capsys.readouterr().out
+    assert "--type" in output
+    assert all(choice in output for choice in choices)
 
 
 def test_moved_paths_have_one_owner_and_no_forwarding_aliases(capsys):

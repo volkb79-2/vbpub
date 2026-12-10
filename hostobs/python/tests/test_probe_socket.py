@@ -30,6 +30,22 @@ SELECTION = {"entities": [{"all": True}], "metrics": ["cpu.usage_usec"]}
 CHILD_WAIT_S = 30
 
 
+def import_reference():
+    """The `python/reference/` decoders, with that directory on `sys.path`.
+
+    They are deliberately not a package, so every caller that decodes persisted bytes reaches
+    them here instead of repeating the path insert; `hostobs_wire_ref` is the one that names
+    the event/1 kind and outcome codes.
+    """
+    reference = HOSTOBS_ROOT / "python" / "reference"
+    if str(reference) not in sys.path:
+        sys.path.insert(0, str(reference))
+    import hostobs_segment_ref
+    import hostobs_wire_ref
+
+    return hostobs_segment_ref, hostobs_wire_ref
+
+
 class RealProbeSocket(unittest.TestCase):
     def setUp(self) -> None:
         binary = os.environ.get("HOSTOBS_PROBE_BIN")
@@ -203,7 +219,7 @@ class RealProbeSocket(unittest.TestCase):
         self.assertLessEqual(interval_ms, 60_000)
         return interval_ms
 
-    def test_hello_current_subscribe_then_default_sigterm(self) -> None:
+    def test_hello_current_subscribe_then_graceful_sigterm(self) -> None:
         child = self.spawn_probe()
         connection = None
         subscription = None
@@ -247,18 +263,27 @@ class RealProbeSocket(unittest.TestCase):
             self.assertGreater(first.header.seq, 0)
             self.assertGreater(second.header.seq, first.header.seq)
 
+            # The shutdown contract is behavioural, not a wall-clock bound: a turn already
+            # sealing a segment runs to its end before the loop sees the signal, so a load-bound
+            # assertion would fail on a busy host without naming a signal-path defect. The
+            # timeout here is only a hang guard.
             child.send_signal(signal.SIGTERM)
-            _, stderr = self.reap(child)
-            self.assertEqual(child.returncode, -signal.SIGTERM)
-            self.assertEqual(stderr, "")
-            deadline = time.monotonic() + CHILD_WAIT_S
+            try:
+                child.wait(timeout=CHILD_WAIT_S)
+            except subprocess.TimeoutExpired:
+                self.fail(
+                    f"probe did not exit at all after SIGTERM (hang guard {CHILD_WAIT_S}s); "
+                    "this is a hang, not a load effect"
+                )
             while True:
                 try:
                     next(subscription)
                 except ConnectionLost:
                     break
-                if time.monotonic() >= deadline:
-                    self.fail("the client did not observe connection loss after SIGTERM")
+            self.assertEqual(connection.closing_reason, "shutting-down")
+            _, stderr = child.communicate()
+            self.assertEqual(child.returncode, 0)
+            self.assertEqual(stderr, "")
         finally:
             if subscription is not None:
                 subscription.close()
@@ -595,6 +620,134 @@ class RealProbeSocket(unittest.TestCase):
         finally:
             if observe is not None:
                 observe.close()
+            if observer is not None:
+                observer.close()
+            child.send_signal(signal.SIGTERM)
+            self.reap(child)
+
+    def persisted_events(self) -> list[dict]:
+        """Decode every event/1 record the probe wrote below its events tier.
+
+        The `spans` verb reads the process-local ring, so a restarted probe cannot see a
+        span the previous process closed; the segment is the persisted record. This helper
+        is the store side of the signal-path assertion.
+
+        Each record decodes to the event/1 **code** integers for `kind` and `outcome`
+        (`hostobs_wire_ref.EVENT_KIND_NAMES`/`EVENT_OUTCOME_NAMES` name them), never to the
+        vocabulary strings a request types; a filter that compares them to `"end"` or
+        `"abandoned"` matches nothing. `describe_stored_events` prints the names beside the
+        codes so a refused assertion shows what the store actually holds.
+        """
+        hostobs_segment_ref, hostobs_wire_ref = import_reference()
+
+        events_dir = self.store_dir / "events"
+        paths = sorted(
+            path
+            for path in events_dir.iterdir()
+            if path.name.endswith(".seg") or path.name.endswith(".seg.open")
+        )
+        self.assertTrue(paths, f"the probe wrote no event segment below {events_dir}")
+        events: list[dict] = []
+        for path in paths:
+            decoded = hostobs_segment_ref.decode_segment(path.read_bytes())
+            self.assertEqual(
+                decoded["tail"]["state"], "complete", f"{path.name}: {decoded['tail']}"
+            )
+            for record in decoded["records"]:
+                frame = bytes.fromhex(record["payload_hex"])
+                body = hostobs_wire_ref.event_body_from_frame(frame)
+                events.append(hostobs_wire_ref.decode_event_payload(body))
+        return events
+
+    def describe_stored_events(self, events: list[dict]) -> str:
+        """Every decoded event as `kind`/`name`/`key`/`span`/`outcome`/`inferred`, one per line.
+
+        A failing assertion carries the store's real content instead of a count. `kind` and
+        `outcome` arrive as code integers, so the name each code maps to is printed beside it
+        (`hostobs_wire_ref.event_kind_name`/`event_outcome_name`).
+        """
+        _, hostobs_wire_ref = import_reference()
+
+        if not events:
+            return "  (the store holds no event/1 record)"
+        lines = []
+        for event in events:
+            outcome = event["outcome"]
+            outcome_label = (
+                "none"
+                if outcome == 0
+                else f"{outcome}({hostobs_wire_ref.event_outcome_name(outcome)})"
+            )
+            kind = f"{event['kind']}({hostobs_wire_ref.event_kind_name(event['kind'])})"
+            lines.append(
+                f"  kind={kind} name={event['name']!r} key={event['key']!r}"
+                f" span={event['span']} outcome={outcome_label} inferred={event['inferred']}"
+            )
+        return "\n".join(lines)
+
+    def test_sigterm_writes_the_inferred_abandoned_end_to_the_store(self) -> None:
+        """The signal path must finish the connection with `connection_closed`, not just exit 0."""
+        self.use_filesystem_socket()
+        observer_listener, observer_address = self.listener_address()
+        self.addCleanup(observer_listener.close)
+        self.write_config(self.tmpfs_dir, self.store_dir, level="observe")
+        self.config.write_text(
+            self.config.read_text(encoding="utf-8").replace(
+                'levels = ["observe"]', 'levels = ["observe", "observer"]'
+            ),
+            encoding="utf-8",
+        )
+        child = self.spawn_probe(
+            fdnames="observe:observer", extra_listeners=(observer_listener,)
+        )
+        observer = None
+        try:
+            observer = Connection.open(
+                observer_address, "observer", client="sigterm-span", timeout_s=CHILD_WAIT_S
+            )
+            key = f"sigterm-{os.getpid()}-{time.monotonic_ns()}"
+            name = "probe.sigterm.begin"
+            begin = observer.request(
+                "annotate",
+                {
+                    "kind": "begin",
+                    "name": name,
+                    "key": key,
+                    "ctx": {},
+                    "outcome": None,
+                    "code": None,
+                    "attrs": {},
+                },
+            )
+            self.assertIsInstance(begin["span"], int)
+            child.send_signal(signal.SIGTERM)
+            _, stderr = self.reap(child)
+            self.assertEqual(child.returncode, 0, stderr)
+            observer.close()
+            observer = None
+            events = self.persisted_events()
+            _, hostobs_wire_ref = import_reference()
+            ends = [
+                event
+                for event in events
+                if hostobs_wire_ref.event_kind_name(event["kind"]) == "end"
+                and event["name"] == name
+                and event["key"] == key
+            ]
+            self.assertEqual(
+                len(ends),
+                1,
+                f"no inferred end for {key!r} below {self.store_dir}\n"
+                f"stored events ({len(events)}):\n{self.describe_stored_events(events)}\n"
+                f"child stderr: {stderr!r}",
+            )
+            end = ends[0]
+            self.assertEqual(end["span"], begin["span"])
+            self.assertEqual(
+                hostobs_wire_ref.event_outcome_name(end["outcome"]), "abandoned"
+            )
+            self.assertTrue(end["inferred"])
+        finally:
             if observer is not None:
                 observer.close()
             child.send_signal(signal.SIGTERM)

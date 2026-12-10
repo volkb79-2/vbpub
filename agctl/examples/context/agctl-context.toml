@@ -1,0 +1,17 @@
+# Synthetic profile for the committed event fixture; replace with verified provider facts.
+[context]
+min_growth_samples = 5
+recent_requests = 30
+min_reset_samples = 3
+
+[[role_profile]]
+id = "impl-example"
+role = "implementer"
+model = "illustrative-deepseek"
+effort = "high"
+context_window = 320000
+output_reserve = 8000
+fresh = 0.30
+cache_read = 0.006
+output = 1.20
+history_miss_fraction = 0

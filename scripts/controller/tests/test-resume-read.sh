@@ -5,6 +5,7 @@ set -uo pipefail
 # exit 2 for an unknown role, and that nothing is written. No real controller state is read.
 while IFS= read -r name; do unset "$name"; done < <(compgen -v | grep -E '^RESUME_READ_' | grep -vx RESUME_READ_SCRIPT)
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
 SCRIPT=${RESUME_READ_SCRIPT:-$SCRIPT_DIR/../resume-read.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-resume-read-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
@@ -242,6 +243,14 @@ contains "$O" "RESUME HERE #2 block" 'a capped block keeps its header'
 contains "$O" 'TRUNCATED' 'a capped block is marked'
 rr main RESUME_READ_CAP_PRIME=100000
 [[ $(grep -c 'TAILPART' "$O") == 1 ]] || fail 'a slice under its cap is not printed whole'
+# The caps are CONFIGURATION, so a host sets them in controller.local.env instead
+# of exporting them: this read loads the layered config (it used to read literals
+# inline). Without the load the cap stayed 3000 and the slice was not cut at 50.
+mkdir -p "$ROOT/host"
+printf 'RESUME_READ_CAP_PRIME=50\n' > "$ROOT/host/controller.local.env"
+rr main CONTROLLER_HOME="$ROOT/host"
+contains "$O" "[PRIME] ($size B, cap 50 B) ==" 'a cap from controller.local.env is applied'
+not_contains "$O" 'TAILPART' 'the host-configured cap cuts the slice'
 
 # --- 5. programme directory override, exit 2, read-only ----------------------------------------------
 mkdir -p "$STATE/PROGRAM-OTHER"
@@ -264,12 +273,12 @@ done
 
 # --- 6. the output budget (M3): the Bash tool persists anything above about 30,000 characters, so the
 # default caps of every role must sum within RESUME_READ_TOTAL (26500 B) and a real read must stay
-# under it. The numbers are read from the script's own defaults, not from a copy here.
-defaults() { # defaults <SLICE>...: the DEFAULT of each cap, parsed from the script's own text
-  # (sourcing the script would run a read, and a copy of the numbers here would drift silently)
+# under it. The numbers are read from the committed default set (`.env.controller`), which is the
+# one place a default may live since the config sweep; a copy here would drift silently.
+defaults() { # defaults <SLICE>...: the committed default of each cap
   local name
   for name in "$@"; do
-    awk -v n="$name" 'index($0, n "=${RESUME_READ_" n ":-") == 1 { sub(/^.*:-/, ""); sub(/\}.*/, ""); print; exit }' "$SCRIPT"
+    awk -F= -v n="RESUME_READ_$name" '$1 == n { print $2; exit }' "$CONTROLLER_DIR/.env.controller"
   done
 }
 caps_main="$(defaults CAP_PRIME CAP_BLOCK CAP_UPDATES CAP_SECTION8 CAP_DECISIONS CAP_GIT)"

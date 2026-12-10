@@ -3,7 +3,9 @@ kind: backlog-entry
 schema_version: 1
 id: NL-90
 title: "backlog `type` is a two-value closed enum while troves write five values, so the validator rejects valid records"
-status: open
+status: fixed
+closed_date: "2026-12-09"
+closed_reason: "Widened the closed vocabulary to the six values the estate writes (feature, bugfix, docs, cleanup, decision, enhancement) in the schema, the wizard and the CLI registry, with tests that compare the three declarations by reading them and a docs test that every value appears in a user-facing document; merged 2026-12-09 (branch nl90-type-vocabulary, lane tester-unified PASS on v1001). cgprofile then lints clean with no relabelled entry."
 type: bugfix
 severity: medium
 component: nyxloom-lint

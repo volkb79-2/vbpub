@@ -5,6 +5,16 @@
 # (main's shell, a controller script, an operator). Both produce one envelope
 # file, so the receiving extension cannot tell them apart.
 set -uo pipefail
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=lib.sh
+. "$SCRIPT_DIR/lib.sh"
+# Configuration only: this is a one-shot CLI, so it must not create the state
+# directories controller_init would. Every key it reads comes from
+# `.env.controller` (a host may override it in controller.local.env, and the
+# caller's own environment always wins) -- the same layered source the pi
+# controller and the extension read, so a sender name or a size limit cannot
+# differ between the shell path and the extension path.
+controller_load_config
 
 usage() {
   cat >&2 <<'EOF'
@@ -30,7 +40,7 @@ refuse() {
   exit 2
 }
 
-sender=${PI_CTL_SEND_FROM:-main}
+sender=${PI_CTL_SEND_FROM:?PI_CTL_SEND_FROM is not set: it comes from scripts/controller/.env.controller (main in the shipped default)}
 role=
 body_arg=
 positional=0
@@ -90,7 +100,7 @@ name_is_valid "$sender" || refuse "invalid sender name: $sender"
 root=${PI_CTL_ROOT:-$HOME/controller/pi-ctl}
 [[ $root == /* ]] || refuse "PI_CTL_ROOT must be an absolute path: $root"
 
-max_send_bytes=${PI_CTL_MAX_SEND_BYTES:-65536}
+max_send_bytes=${PI_CTL_MAX_SEND_BYTES:?PI_CTL_MAX_SEND_BYTES is not set: it comes from scripts/controller/.env.controller (65536 in the shipped default); the extension enforces the same cap}
 [[ $max_send_bytes =~ ^[0-9]+$ ]] || refuse 'PI_CTL_MAX_SEND_BYTES must be an integer from 256 to 1048576'
 ((max_send_bytes >= 256 && max_send_bytes <= 1048576)) \
   || refuse 'PI_CTL_MAX_SEND_BYTES must be an integer from 256 to 1048576'

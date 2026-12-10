@@ -42,8 +42,8 @@ holds the full bodies.
 | HOB-33 | The single writer is a design property (one `Store` owns the queue), not something a test can observe: no lane starts two writers on one directory | Minor | OPEN (daemon package) |
 | HOB-34 | Retirement only knows the incarnations this store's own segments name, so a consumer holding an incarnation outside the store (a spool, a reply in flight) cannot prevent `retire` from freeing it | Minor | OPEN (documented limit) |
 | HOB-35 | The events ring is RAM-only: its displacement is counted but not persisted, so a consumer that restarts knows how many events it lost, not which | Minor | OPEN |
-| HOB-36 | Events are keyed by `(issuer, key)` strings rather than dictionary incarnations, so an event's cgroup identity is a label a caller supplies, not an identity the store can validate | Minor | OPEN (probe package) |
-| HOB-37 | Span abandonment is a caller call (`abandon_issuer`); nothing in the store ties it to an incarnation disappearing, so `inferred: true` closes only happen when the caller loops over them | Minor | OPEN (probe package) |
+| HOB-36 | Event issuer labels are caller-supplied, not validated incarnations | Minor | OPEN (probe package) |
+| HOB-37 | Connection-owned spans remain open after their issuer's cgroup incarnation disappears | Minor | OPEN (probe package) |
 | HOB-38 | A full writer queue always drops the oldest job; there is no blocking or sample-shedding policy, which is a product choice to revisit with the probe's own loop | Minor | OPEN (probe package) |
 | HOB-39 | A range answer is the stored payload bytes (a whole `proto` BLOCK) plus the record's time and incarnations, not decoded `model` values with quality codes: the join needs `proto`/`model`, which `HOB-27` forbids | Major | OPEN (folded into the HOB-62 history read-view design) |
 | HOB-40 | No focus tier is configured by `plan_v4`; the tier machinery accepts one, but the plan does not yet say what a focus tier keeps | Minor | OPEN (plan decision) |
@@ -83,7 +83,7 @@ holds the full bodies.
 | HOB-89 | The conformance lane's 10-minute budget was never measured on a complete cold run | Minor | OPEN (P-hostobs-09 r1/r2) |
 | HOB-90 | rustix 1.1.6 `socket_peercred` has undefined behavior when the peer pid is invisible | Major | RESOLVED (M3 B1 raw `SO_PEERCRED` guard) |
 | HOB-91 | `max_rows` up to 4,096 is accepted but the default `max_block_bytes` fits only about 1,200 rows | Minor | OPEN (P-hostobs-09 report) |
-| HOB-92 | `SIGTERM` keeps its default action; only the internal stop path writes inferred span ends | Major | OPEN (P-hostobs-09 decision) |
+| HOB-92 | `SIGTERM` took its default action; a stopped probe wrote no inferred span ends | Major | CLOSED (S3 signalfd path finishes connections, writes inferred `abandoned` ends and exits 0) |
 | HOB-93 | P-hostobs-09 residual doc and test nits | Minor | OPEN (P-hostobs-09 r2) |
 | HOB-94 | `current` before the first tick answers `internal`, but WIRE §4.7's live-block rule names `unavailable` | Major | OPEN (P-hostobs-11(a) r1 candidate 3) |
 | HOB-95 | The `selftest` lane never builds or runs the example tests | Minor | OPEN (P-hostobs-11(a) r1/r2) |
@@ -100,7 +100,7 @@ holds the full bodies.
 | HOB-106 | Event issuer cgroup attribution is not verified against a sampled cgroup | Major | OPEN (consumer policy and verified peer binding) |
 | HOB-107 | Inferred span ends lose the initiating event's event/1 fields | Minor | RESOLVED (M3 B5) |
 | HOB-108 | Build the writer thread when measured seal stalls exceed one tick interval in practice | Major | OPEN (M3 B5 decision) |
-| HOB-109 | `SpanTable` has no production caller after M3 B5 | Minor | OPEN (M3 B5) |
+| HOB-109 | `SpanTable` has no production caller after M3 B5 | Minor | CLOSED (S3 removal) |
 
 ---
 
@@ -550,34 +550,32 @@ in-process.
 consumer contract that states the count is per-process, plus a test that pins whichever is
 decided for a restart.
 
-## HOB-36 — Events are keyed by strings, not by validated incarnations
+## HOB-36 — Event issuer labels are not validated incarnations
 
-**Where:** `crates/store/src/events.rs` (`Event::new`, `SpanTable`).
+**Where:** `crates/store/src/events.rs` (`Event::new`).
 
-An event's `issuer` is a caller-supplied string bounded to 128 bytes, and spans are keyed by
-`(issuer, key)`. §C.4's issuer is a cgroup incarnation, and the store cannot validate one
-(it must not depend on `model`'s registry, `HOB-27`), so an issuer string that names a
-different incarnation than the caller meant — or that two issuers happen to share — merges
-their spans. A consumer that derives the issuer string from the identity (`<boot>-<pid>-
-<starttime>`, say) gets the right behaviour; the store cannot check that it did.
+An event's `issuer` is a caller-supplied string bounded to 128 bytes. §C.4's issuer is a cgroup
+incarnation, and the store cannot validate one (it must not depend on `model`'s registry,
+`HOB-27`), so an event can carry a label for a different incarnation than its caller intended.
+Open spans are owned by connection and effective event key; issuer strings do not merge their
+ownership.
 
-**Exit criteria.** An issuer identity the store can validate (a dictionary id, once the probe
-owns the join between `model`'s incarnations and the store's dictionary), with a test that two
-incarnations reusing one path never merge their spans.
+**Exit criteria.** Carry a validated incarnation identity into stored event records, or define
+the consumer contract for the issuer label, with a test that distinguishes two incarnations
+reusing one path.
 
-## HOB-37 — Span abandonment is a caller's loop
+## HOB-37 — Span abandonment is tied to connection close, not issuer disappearance
 
-**Where:** `crates/store/src/events.rs` (`SpanTable::abandon_issuer`), `crates/store/src/store.rs`.
+**Where:** `crates/store/src/events.rs` (`ConnectionSpanTable`), `crates/store/src/annotate.rs`.
 
-`abandon_issuer` produces the inferred `abandoned` end events for one issuer's open spans, and
-`Store` exposes the table, but nothing ties abandonment to an incarnation disappearing: the
-probe's scan round has to notice the disappearance and call it. If it does not, spans stay open
-until the per-issuer bound refuses new ones, which is a visible refusal rather than silent loss
-— but the `inferred: true` record the plan requires then never exists.
+The annotation engine writes inferred `abandoned` end events when a connection closes. It does
+not close that connection's spans when the issuer's cgroup incarnation disappears while the
+connection remains open, so those spans can remain open until connection close or the per-uid
+bound refuses another begin.
 
-**Exit criteria.** A round-taking entry point (`Store::end_round(disappeared: &[issuer])`) that
-abandons automatically, with a test that a vanished issuer's spans are closed as inferred and
-that a *live* issuer's are not (`HOB-7`'s one-absent-scan rule).
+**Exit criteria.** Connect sampled incarnation disappearance to connection-owned spans through
+an explicit lifecycle boundary, with a test that a vanished issuer's spans are closed as
+inferred while a live issuer's spans remain open (`HOB-7`'s one-absent-scan rule).
 
 ## HOB-38 — A full writer queue drops the oldest job, always
 
@@ -1185,16 +1183,6 @@ Source: `runs/p09-driver.report.md` Backlog candidates 1; `reviews/p09-r1-26c204
 
 Source: `runs/p09-driver.report.md` Backlog candidates 2.
 
-## HOB-92 — `SIGTERM` keeps its default action; only the internal stop path writes inferred span ends
-
-**Where:** `bins/probe/src/main.rs` and `bins/probe/src/driver.rs` (the stop flag and `Server::shutdown`), `docs/PROBE-PROCESS.md` §(f).
-
-By decision the probe installs no signal handler. `SIGTERM` keeps its default action, kills the process, closes every socket, and makes clients see EOF or `ECONNRESET`. A stopped probe writes no inferred span ends; its open spans stay open, as after a crash. The internal stop path (a drop guard sets the stop flag, the loop calls `Server::shutdown()`, and each client gets `closing shutting-down`) closes each connection through `finish`, which writes inferred abandoned ends for spans it left open. That internal path is the only shutdown path that writes those ends. Nothing connects `SIGTERM` to it. HOB-92 remains outside M3 B5. A future graceful signal path needs an audited signal-mask call or another crate; rustix 1.1.6 has no safe `sigprocmask` or `signalfd`.
-
-**Exit criteria.** `SIGTERM` is wired to the internal stop path through a signalfd (or equivalent) in the existing poll loop. A real-process Python test sends `SIGTERM` to an activated probe with a connected client. The client reads `closing shutting-down`, and the process exits 0 within 2 × `tick_ms` of the signal. The conformance case that asserts the default `SIGTERM` action is replaced by it. The new `unsafe` sites are audited in `check-lints.py` (`expected_uses`) and in PROBE-PROCESS §(e). This lands before any P-16 writer thread.
-
-Source: `runs/p09-driver.report.md` Backlog candidates 3; `docs/PROBE-PROCESS.md` §(f); `STATE.md` accepted design decisions.
-
 ## HOB-93 — P-hostobs-09 residual doc and test nits
 
 **Where:** `bins/probe/src/config.rs` (`parse_refusal`), `docs/PROBE-PROCESS.md` §(d), `hostobs/README.md`
@@ -1305,10 +1293,10 @@ tests (`Verdict`, `:65-134`) run.
 
 What that leaves uncovered is `tools/live-demo.py`'s own path over a real two-level run: its argv
 handling, the harness it builds, the transcript it writes and the verdict it reaches. It is **not**
-activation or signal handling in general: `python/tests/test_probe_socket.py:32-180` already runs a
-real socket-activated probe (`LISTEN_FDS` at `:89`), sends `SIGTERM` (`:166`), asserts the probe dies
-by that signal (`:168`) and that the client observes the loss (`:170-177`), and it hard-fails rather
-than skips when the binary is absent (`:34-39`) — in this same lane.
+activation or signal handling in general: `python/tests/test_probe_socket.py` already runs a real
+socket-activated probe, sends `SIGTERM`, asserts a clean exit 0 and the `closing shutting-down` EVT,
+and (since the S2/S3 review) decodes the persisted events segment to assert the inferred `abandoned`
+end; it hard-fails rather than skips when the binary is absent — in this same lane.
 
 **Exit criteria.** `tools/live-demo.py` refuses with exit 2 when its container marker
 `/usr/local/share/hostobs-Cargo.lock.registry-sha256` (`tools/live-demo.py:20`, check at `:301-302`)
@@ -1686,19 +1674,6 @@ introduced.
 
 Source: M3 B5 operator decision, 2026-11-26.
 
-## HOB-109 — `SpanTable` has no production caller after M3 B5
-
-**Where:** `crates/store/src/events.rs` (`SpanTable`) and `crates/store/src/annotate.rs`.
-
-The legacy issuer-keyed `SpanTable` remains for its existing API and tests, but M3 B5 production
-annotation uses the new connection-keyed span table. No production caller uses `SpanTable` after
-this package.
-
-**Exit criteria.** Remove `SpanTable` in a separately scoped cleanup once no compatibility caller
-depends on it; keep its tests until the API is removed.
-
-Source: M3 B5.
-
 ## HOB-110 — Accepted point has no idle-arm test
 
 **Where:** `crates/serve/src/conn.rs:939`.
@@ -1924,7 +1899,7 @@ where it does, not as an available exit path.
 Source: M3 B560 closure review finding L1 (`.controller-state/hostobs/reviews/m3b560-pirev-r2.md`);
 `assay/docs/CONSUMERS.md:3336-3341` for the `10 x baseline, at least 25 s` rule.
 
-## HOB-124 — Host facts for containerised consumers: the requirement is hostobs's, `resource-limits` is the delivery, vm-lab is the first consumer
+## HOB-124: Host facts for containerised consumers: the requirement is hostobs's, `resource-limits` is the delivery, vm-lab is the first consumer
 
 **Where:** `docs/WIRE.md` §4.3 (verb table: `resource-limits` is *reserved for M5* at the observer
 level); `deploy/systemd/hostobs-observe.socket` (`0660 root:hostobs-observe`); consumers: `vm-lab`

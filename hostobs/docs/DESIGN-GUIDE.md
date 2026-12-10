@@ -8,6 +8,64 @@ adoption steps live in [`CONSUMERS.md`](CONSUMERS.md); open items live in
 
 The probe's process and thread model (threads, the non-blocking backend rule, activation, shutdown, config, test harness) is decided in [`PROBE-PROCESS.md`](PROBE-PROCESS.md).
 
+## Observer host facts (HOB-124)
+
+`resource-limits/1` is one privileged host-fact reader owned by hostobs. The same slice memory,
+`cpu.max`, PSI and systemd facts are currently read through two privileged paths: cgpd and vm-lab's
+`hostctx-bridge` (a system-bus socket plus read-only `/hostproc` mounted into a container). Keeping
+both means two permission models and two interfaces for one answer. The accepted direction is one
+hostobs observer socket contract. The interim remains cgpd extended with `cpu.max` and one generic
+unit/pid fact verb; when `resource-limits` ships, vm-lab drops its D-Bus mount and `/hostproc`. The
+paths are not retained together. HOB-124 records the evidence and delivery criteria.
+
+The observer-level request uses `HOSTOBS_OBSERVER_SOCKET`. Trusted systemd fragment roots come
+from the required, nonempty `[resource_limits].authored_fragment_roots` list in
+`/etc/hostobs/hostobsd.toml` when this verb ships; the reader will have no inline fallback.
+Do not add this table before M5: the shipped parser refuses unknown tables (exit 2). It is an annotation-grade host fact: a
+caller reads a current answer and writes its own annotation. The result carries facts directly, not
+as a metric column, a sample or a time window. Sampling would attach an age and tick boundary to
+host policy that the caller needs at the time it acts; a window would attribute facts over an
+interval when these values describe the current limits and pressure only. Effective CPU-time
+attribution belongs to HOB-103's separate `window/1` work.
+
+Unit resolution fails closed. A systemd unit name and a cgroup directory alone do not prove an
+authored unit: inside a container, a transient slice can look the same and may be unlimited. The
+estate's documented typo'd-slice hazard is why the reader requires `LoadState = loaded`, a
+`FragmentPath` under an authored fragment root, and an absolute `ControlGroup`. It refuses the
+request if any part of that chain cannot be established.
+
+`cpu.max` stays as quota and period. Dividing them into one derived number would lose the kernel's
+inputs, make `max` look numeric, and hide how callers should compare a child with its ancestors. A
+quota of `max` is no quota, not a very large quota; period remains its own value. PSI `avg10`,
+`avg60` and `avg300` remain their kernel-provided windows at the slice and each ancestor.
+
+The public refusal vocabulary is closed: `unit-unresolvable` (systemd cannot resolve the unit),
+`unit-not-loaded` (not loaded from an authored fragment root, including transient or typo-created
+slices), `cgroup-path-not-absolute` (resolved `ControlGroup` is not absolute), `unsupported` (the
+kernel does not provide a fact), `not-implemented` (this build does not read a fact), and `unknown`
+(the fact could not be determined). The last three are fact states; they are not interchangeable,
+and `budget` is never used for them. The current build still reserves and does not serve the verb.
+
+**One vocabulary for fact states.** A leaf `state` is not a second quality language: it maps the
+`model` quality vocabulary to the four `resource-limits/1` states once, here. `value` is the
+readable case (`Quality::Ok`). `absent` maps to `unsupported`: the kernel does not provide the fact
+on this host — the S1 guest recorded `memory.current` and `pids.current` `absent` on the root cgroup
+(`LIVE-DEMO.md` §"`absent` cells"), and M5 reports that as `unsupported` rather than inventing a
+sixth state. `unreadable` maps to `unknown`; `unsupported` maps to itself; `unknown-topology` maps
+to `unknown`. `stale`, `reset` and `not-sampled` cannot arise: `resource-limits` reads current
+files, with no stored sample, interval or counter. `not-implemented` is the one state with no model
+code: it describes this build, not the host.
+
+| model quality | `resource-limits/1` state | why |
+|---|---|---|
+| `ok` | `value` | the fact was read |
+| `absent` | `unsupported` | the kernel does not provide it here; the S1 root-cgroup cells |
+| `unreadable` | `unknown` | the read failed, so the fact could not be determined |
+| `unsupported` | `unsupported` | the kernel does not provide the fact |
+| `unknown-topology` | `unknown` | the fact's meaning is not established |
+| `stale`, `reset`, `not-sampled` | — | cannot arise: current-file reads have no stored sample, interval or counter |
+| (no model code) | `not-implemented` | this build does not read the fact; a build capability, not a host fact |
+
 ## Package boundaries
 
 `proto`, `serve` and `model` are pure libraries: no I/O, no clock reads, no threads and no
@@ -15,18 +73,20 @@ The probe's process and thread model (threads, the non-blocking backend rule, ac
 they produce; the client decodes bytes they describe. Purity is what makes the property
 tests deterministic and what keeps a wire bug from hiding inside a filesystem call.
 
-The workspace denies unsafe Rust by default. Only `kernel` and `act` declare the planned
-unsafe-code allowance. Cargo rejects combining a workspace-lint inheritance stanza with a
-package-level override, so those two manifests declare their allowance directly while the
+The workspace denies unsafe Rust by default. `act` and `kernel` declare a package-level
+`allow`, while `bins/probe` declares a package-level `deny` and opts in only in
+`driver.rs`. Cargo rejects combining a workspace-lint inheritance stanza with a
+package-level override, so those three manifests declare their setting directly while the
 other eight inherit the workspace lint. Kernel uses its allowance in exactly one audited
 module, the private `activation::raw`, which holds two `unsafe` expressions: `adopt_raw`
 claims a systemd-owned `LISTEN_FDS` descriptor after checking that it is an open listening
 `AF_UNIX` stream socket, and `peer_credentials_raw` reads the raw `SO_PEERCRED` bytes so a
-pid of 0 is rejected before any non-zero pid type exists (`HOB-90`). The crate carries
-`#![deny(unsafe_code)]` and `tools/check-lints.py` permits exactly that one
-`allow(unsafe_code)` occurrence and those two expressions outside `crates/act`. Held-fd
-adoption is the only raw-fd transfer; every ordinary host read remains `File::open`,
-`read_dir` and `symlink_metadata`.
+pid of 0 is rejected before any non-zero pid type exists (`HOB-90`). The kernel crate carries
+`#![deny(unsafe_code)]`; outside `crates/act`, `tools/check-lints.py` pins exactly two
+`allow(unsafe_code)` module overrides (`crates/kernel/src/activation.rs` and
+`bins/probe/src/driver.rs`) and exactly four audited `unsafe` expressions, two in each
+boundary. Held-fd adoption is the only raw-fd transfer; every ordinary host read remains
+`File::open`, `read_dir` and `symlink_metadata`.
 
 ## Wire: cgroup identity selectors
 
@@ -459,9 +519,18 @@ reader that needs authority reads `issuer` and compares it with the uid it expec
 `end` closes the innermost open span with that `key` on the same connection (WIRE §4.12). A span therefore
 survives a long quiet period: the `idle_ms` deadline is not armed while a connection owns an open span, so
 a run that never annotates again is still an open span rather than an error. When the connection closes,
-each span it left open gets one `end` with `outcome: "abandoned"` and `inferred: true`, stamped at the close; a
-probe that exits without that close (`SIGTERM` keeps its default action, `HOB-92`) leaves those spans open,
-exactly as a crash does. The connection caps — 128 open connections total and 64 per peer uid — are what
+each span it left open gets one `end` with `outcome: "abandoned"` and `inferred: true`, stamped at the close.
+On `SIGTERM` the probe now runs that same close before it exits: it finishes every connection, writes
+each open span's inferred `abandoned` end, seals the store, and exits 0. `systemctl stop` and
+`systemctl restart` are the operator's normal upgrade path, so a stop must not look like a crash;
+a routine stop that left spans open would make every upgrade indistinguishable from a fault in
+the span record. The seal is part of that close because the stop turn's records otherwise stay in
+the segment the process was still writing: sealing gives them a footer and the sealed name the
+store's naming contract (docs/SEGMENT-FORMAT.md) lets a reader rely on, and `Backend::stopped` is
+the one hook that runs it, after the last connection, on both stop causes. The
+`closing shutting-down` EVT is one best-effort non-blocking write (WIRE §5.4), not part of the
+guarantee. A crash or `SIGKILL` still does none of that and leaves those spans open; HOB-92 is
+closed, not an open exception. The connection caps — 128 open connections total and 64 per peer uid — are what
 bounds the span bookkeeping: a span that outlives its emitter costs a slot, not memory that grows forever.
 
 **Rejected: a span table keyed by name or by ctx.** Keeping open spans in a server-side map keyed by

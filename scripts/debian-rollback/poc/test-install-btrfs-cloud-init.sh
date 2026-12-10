@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Offline test of install-btrfs.sh's cloud-init identity contract (DR-154): the installed system carries cloud-init, its
-# baked /etc/cloud/cloud.cfg.d/99-dr.cfg states every value DR-154 lists instead of inheriting cloud-init's default, the
-# root's size stays the installer's decision, the no-seed line is printed exactly once per boot, and nothing here touches
-# the first-boot password flag.
+# Offline test of install-btrfs.sh's cloud-init identity and boot contract (DR-154, DR-189, DR-195): cloud-init stays
+# installed and can reach its config stage, no DHCP server can hold the boot open for minutes, the DHCP path remains
+# enabled, the no-seed line is printed exactly once per boot, and nothing here touches the first-boot password flag.
 #
 # Nothing in this file needs a disk, a mount, a chroot or this machine's /etc: the installer's own helpers are extracted
 # and driven against a temporary target, and the installed seed-report script is run against a temporary root through its
@@ -11,7 +10,7 @@
 # What only a booted system can prove is named in the report, not asserted here: that cloud-init's four units are
 # enabled, that NoCloud is really searched first, and that the line appears on a real serial console.
 set -uo pipefail
-umask 022
+umask 077
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL=$HERE/install-btrfs.sh
 WORK=$(mktemp -d)
@@ -53,29 +52,158 @@ has_pkg() { case ",$include_list," in *",$1,"*) return 0 ;; *) return 1 ;; esac;
 ok_case
 has_pkg cloud-init || bad "cloud-init is not in the debootstrap include list ($include_list)"
 ok_case
+has_pkg isc-dhcp-client || bad "isc-dhcp-client is not in the debootstrap include list ($include_list)"
+ok_case
 has_pkg cloud-initramfs-growroot \
   && bad "cloud-initramfs-growroot is in the debootstrap include list: growth is debian-install-v2's decision, not a boot hook's"
 
 # --- the two extracted sections ------------------------------------------------------------------------------------
 sed -n '/^# BEGIN cloud-init identity$/,/^# END cloud-init identity$/p' "$INSTALL" >"$WORK/cloud.sh"
+sed -n '/^# BEGIN network boot policy$/,/^# END network boot policy$/p' "$INSTALL" >"$WORK/network.sh"
 sed -n '/^# BEGIN first-boot password helpers$/,/^# END first-boot password helpers$/p' "$INSTALL" >"$WORK/firstboot.sh"
 ok_case
 grep -Fq 'install_cloud_init_identity() {' "$WORK/cloud.sh" \
   || bad "the installer carries no cloud-init identity section"
 ok_case
+grep -Fq 'install_network_boot_policy() {' "$WORK/network.sh" \
+  || bad "the installer carries no network boot policy section"
+ok_case
 # shellcheck disable=SC2016  # '$T' is the installer's literal text, not an expansion here
 grep -Fqx 'install_cloud_init_identity "$T"' "$INSTALL" \
   || bad "the cloud-init identity is never installed (no 'install_cloud_init_identity \"\$T\"' line in the installer)"
+ok_case
+# shellcheck disable=SC2016  # '$T' is the installer's literal text, not an expansion here
+grep -Fqx 'install_network_boot_policy "$T"' "$INSTALL" \
+  || bad "the network boot policy is never installed (no 'install_network_boot_policy \"\$T\"' line in the installer)"
 # shellcheck disable=SC1090,SC1091  # extracted from the installer under test
 source "$WORK/cloud.sh"
+# shellcheck disable=SC1091
+source "$WORK/network.sh"
 # shellcheck disable=SC1091
 source "$WORK/firstboot.sh"
 
 TARGET=$WORK/target
 mkdir -p "$TARGET"
+mkdir -p "$TARGET/etc/dhcp"
+mkdir -p "$TARGET/etc/default"
+cat >"$TARGET/etc/default/networking" <<'NETWORKING_PACKAGE_CONFIG'
+# Debian ifupdown package configuration fixture.
+CONFIGURE_INTERFACES=yes
+WAIT_ONLINE_METHOD=ifup
+NETWORKING_PACKAGE_CONFIG
+cat >"$TARGET/etc/dhcp/dhclient.conf" <<'DHCLIENT_PACKAGE_CONFIG'
+# Debian isc-dhcp-client package configuration fixture.
+option rfc3442-classless-static-routes code 121 = array of unsigned integer 8;
+send host-name = gethostname();
+request subnet-mask, broadcast-address, time-offset, routers,
+        domain-name, domain-name-servers, domain-search, host-name,
+        rfc3442-classless-static-routes, ntp-servers;
+timeout 300;
+retry 300;
+DHCLIENT_PACKAGE_CONFIG
+: >"$OWN_LOG"
+if declare -F install_network_boot_policy >/dev/null; then
+  network_rc=0
+  install_network_boot_policy "$TARGET" >"$WORK/network.out" 2>"$WORK/network.err" || network_rc=$?
+else
+  network_rc=127
+fi
+assert_rc network-boot-policy-installed 0 "$network_rc"
+
+# No-DHCP boot policy: assert the emitted DHCP acquisition timers, networking.service cap, provider ordering, and
+# post-configuration interface check. The generated timer is the behavior contract; real-image evidence separately
+# checks the installed client, service timeout, and late-DHCP recovery.
+NETWORK_IFACES_PATH=$TARGET/etc/network/interfaces.d/eth0
+DHCLIENT_CFG_PATH=$TARGET/etc/dhcp/dhclient.conf
+WAIT_ONLINE_CFG_PATH=$TARGET/etc/default/networking
+NETWORKING_DROPIN_PATH=$TARGET/etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf
+WAIT_ONLINE_DROPIN_PATH=$TARGET/etc/systemd/system/ifupdown-wait-online.service.d/10-dr-after-networking.conf
+CLOUD_INIT_NETWORK_DROPIN_PATH=$TARGET/etc/systemd/system/cloud-init-network.service.d/10-dr-network-timeout.conf
+printf 'auto eth0\niface eth0 inet dhcp\n' >"$WORK/want-interfaces"
+ok_case
+cmp -s "$WORK/want-interfaces" "$NETWORK_IFACES_PATH" \
+  || bad "/etc/network/interfaces.d/eth0 does not retain the eth0 DHCP interface exactly"
+awk '$1 == "timeout" || $1 == "retry" { print }' "$DHCLIENT_CFG_PATH" >"$WORK/got-dhclient"
+printf '%s\n' 'timeout 15;' 'retry 15;' >"$WORK/want-dhclient"
+ok_case
+cmp -s "$WORK/want-dhclient" "$WORK/got-dhclient" \
+  || bad "/etc/dhcp/dhclient.conf does not set only the 15-second ISC DHCP acquisition timeout and retry"
+for directive in 'send host-name = gethostname();' 'rfc3442-classless-static-routes' 'domain-name-servers'; do
+  ok_case
+  grep -Fq -- "$directive" "$DHCLIENT_CFG_PATH" \
+    || bad "/etc/dhcp/dhclient.conf lost packaged directive '$directive'"
+done
+[ "$(grep -Fc '# BEGIN install-btrfs.sh dhclient timers' "$DHCLIENT_CFG_PATH")" = 1 ] \
+  || bad "/etc/dhcp/dhclient.conf does not carry exactly one managed timer block"
+for path in etc/network/interfaces.d/eth0 etc/dhcp/dhclient.conf etc/default/networking \
+    etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf \
+    etc/systemd/system/ifupdown-wait-online.service.d/10-dr-after-networking.conf; do
+  cp "$TARGET/$path" "$WORK/first-${path//\//_}"
+done
+install_network_boot_policy "$TARGET" >"$WORK/network-repeat.out" 2>"$WORK/network-repeat.err"
+for path in etc/network/interfaces.d/eth0 etc/dhcp/dhclient.conf etc/default/networking \
+    etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf \
+    etc/systemd/system/ifupdown-wait-online.service.d/10-dr-after-networking.conf; do
+  ok_case
+  cmp -s "$WORK/first-${path//\//_}" "$TARGET/$path" \
+    || bad "reapplying network boot policy changes /$path"
+done
+for directive in 'CONFIGURE_INTERFACES=yes' 'WAIT_ONLINE_METHOD=ifup'; do
+  ok_case
+  grep -Fqx -- "$directive" "$WAIT_ONLINE_CFG_PATH" \
+    || bad "/etc/default/networking lost packaged directive '$directive'"
+done
+ok_case
+[ "$(grep -Fc '# BEGIN install-btrfs.sh wait-online' "$WAIT_ONLINE_CFG_PATH")" = 1 ] \
+  || bad "/etc/default/networking does not carry exactly one managed wait-online block"
+ok_case
+[ "$(grep -Fc '# END install-btrfs.sh wait-online' "$WAIT_ONLINE_CFG_PATH")" = 1 ] \
+  || bad "/etc/default/networking does not close exactly one managed wait-online block"
+awk '
+  /^# BEGIN install-btrfs.sh wait-online$/ { managed = 1; next }
+  managed && /^# END install-btrfs.sh wait-online$/ { managed = 0; next }
+  managed { print }
+' "$WAIT_ONLINE_CFG_PATH" >"$WORK/got-managed-wait-online"
+printf '%s\n' 'WAIT_ONLINE_TIMEOUT=5' >"$WORK/want-managed-wait-online"
+ok_case
+cmp -s "$WORK/want-managed-wait-online" "$WORK/got-managed-wait-online" \
+  || bad "/etc/default/networking managed block does not set only the five-second configured-interface wait-online bound"
+printf '%s\n' '[Service]' 'TimeoutStartSec=20s' 'TimeoutStopSec=2s' >"$WORK/want-networking-dropin"
+ok_case
+cmp -s "$WORK/want-networking-dropin" "$NETWORKING_DROPIN_PATH" \
+  || bad "/etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf does not allow the full 15-second DHCP window plus a five-second margin"
+printf '%s\n' '[Unit]' 'After=networking.service' >"$WORK/want-wait-online-dropin"
+ok_case
+cmp -s "$WORK/want-wait-online-dropin" "$WAIT_ONLINE_DROPIN_PATH" \
+  || bad "/etc/systemd/system/ifupdown-wait-online.service.d/10-dr-after-networking.conf does not order the interface-state check after networking.service"
+ok_case
+grep -Fqx "chroot $TARGET systemctl enable ifupdown-wait-online.service" "$WORK/network.err" \
+  || bad "the installer does not enable Trixie's ifupdown-wait-online.service provider"
+for path in etc/network/interfaces.d/eth0 etc/dhcp/dhclient.conf etc/default/networking \
+    etc/systemd/system/networking.service.d/10-dr-dhcp-timeout.conf \
+    etc/systemd/system/ifupdown-wait-online.service.d/10-dr-after-networking.conf; do
+  ok_case
+  grep -Fqx "$TARGET/$path" "$OWN_LOG" || bad "the installer does not assert root ownership of /$path"
+  ok_case
+  [ "$(stat -c %a "$TARGET/$path" 2>/dev/null)" = 644 ] \
+    || bad "/$path mode is $(stat -c %a "$TARGET/$path" 2>/dev/null), want 644"
+done
+
 : >"$OWN_LOG"
 install_cloud_init_identity "$TARGET" >"$WORK/cloud.out" 2>"$WORK/cloud.err"
 assert_rc cloud-init-identity-installed 0 $?
+for path in "$TARGET/$CLOUD_CFG" "$TARGET/$CLOUD_INIT_NETWORK_DROPIN" \
+    "$TARGET/$CLOUD_REPORT_SCRIPT" "$TARGET/$CLOUD_REPORT_UNIT"; do
+  cp "$path" "$WORK/first-$(basename "$path")"
+done
+install_cloud_init_identity "$TARGET" >"$WORK/cloud-repeat.out" 2>"$WORK/cloud-repeat.err"
+assert_rc cloud-init-identity-reinstalled 0 $?
+for path in "$TARGET/$CLOUD_CFG" "$TARGET/$CLOUD_INIT_NETWORK_DROPIN" \
+    "$TARGET/$CLOUD_REPORT_SCRIPT" "$TARGET/$CLOUD_REPORT_UNIT"; do
+  ok_case
+  cmp -s "$WORK/first-$(basename "$path")" "$path" \
+    || bad "reapplying cloud-init identity changes $path"
+done
 
 CFG=$TARGET/$CLOUD_CFG
 REPORT=$TARGET/$CLOUD_REPORT_SCRIPT
@@ -84,6 +212,11 @@ ok_case
 [ -f "$CFG" ] || bad "the installer wrote no /$CLOUD_CFG"
 ok_case
 [ "$(stat -c %a "$CFG")" = 644 ] || bad "/$CLOUD_CFG mode is $(stat -c %a "$CFG" 2>/dev/null), want 644"
+for path in "$TARGET/$CLOUD_INIT_NETWORK_DROPIN" "$TARGET/$CLOUD_REPORT_UNIT"; do
+  ok_case
+  [ "$(stat -c %a "$path" 2>/dev/null)" = 644 ] \
+    || bad "$path mode is $(stat -c %a "$path" 2>/dev/null), want 644"
+done
 # DR-154's four values, each asserted as the exact line the file must carry: a value left out (or left at cloud-init's
 # default, which is what DR-154 exists to prevent) has to fail here.
 for line in 'ssh_deletekeys: false' 'ssh_pwauth: false' 'disable_root: true' \
@@ -92,6 +225,25 @@ for line in 'ssh_deletekeys: false' 'ssh_pwauth: false' 'disable_root: true' \
   ok_case
   grep -Fqx -- "$line" "$CFG" || bad "/$CLOUD_CFG does not carry '$line'"
 done
+# Cloud-init keeps reading NoCloud user-data, including runcmd, while network configuration stays with ifupdown. The
+# packaged cloud-config.service ordering is retained; its real ifupdown provider is enabled and bounded above.
+ok_case
+[ ! -e "$TARGET/etc/systemd/system/cloud-config.service.d/10-dr-no-network-online.conf" ] \
+  || bad "the installer writes a cloud-config drop-in that cannot remove vendor After= or Wants= dependencies"
+printf '%s\n' '[Service]' 'TimeoutStartSec=12s' 'TimeoutStopSec=2s' >"$WORK/want-cloud-init-network-dropin"
+ok_case
+cmp -s "$WORK/want-cloud-init-network-dropin" "$CLOUD_INIT_NETWORK_DROPIN_PATH" \
+  || bad "/etc/systemd/system/cloud-init-network.service.d/10-dr-network-timeout.conf does not cap startup and shutdown at 12 and 2 seconds"
+ok_case
+grep -Fqx 'network: {config: disabled}' "$CFG" \
+  || bad "/$CLOUD_CFG does not leave interface configuration to ifupdown while keeping cloud-init user-data enabled"
+ok_case
+[ ! -e "$TARGET/etc/cloud/cloud-init.disabled" ] \
+  || bad "the installer disables cloud-init, so a NoCloud seed runcmd cannot run"
+ok_case
+if grep -Eq '^cloud_config_modules:' "$CFG"; then
+  bad "/$CLOUD_CFG overrides cloud-init's cloud_config_modules list, so the packaged runcmd module may no longer run"
+fi
 # The values cloud-init would use instead must not appear: ssh_deletekeys true would regenerate the host keys every pin
 # recorded beside the image (DR-147) names, and ssh_pwauth true / disable_root false would reopen password login.
 for wrong in 'ssh_deletekeys: true' 'ssh_pwauth: true' 'disable_root: false'; do
@@ -148,6 +300,8 @@ owned() { # owned PATH -> the installer asserted root:root on it (through its ru
 ok_case
 owned "$CLOUD_CFG" || bad "the installer did not own /$CLOUD_CFG"
 ok_case
+owned "$CLOUD_INIT_NETWORK_DROPIN" || bad "the installer did not own /$CLOUD_INIT_NETWORK_DROPIN"
+ok_case
 owned "$CLOUD_REPORT_SCRIPT" || bad "the installer did not own /$CLOUD_REPORT_SCRIPT"
 ok_case
 owned "$CLOUD_REPORT_UNIT" || bad "the installer did not own /$CLOUD_REPORT_UNIT"
@@ -155,6 +309,14 @@ owned "$CLOUD_REPORT_UNIT" || bad "the installer did not own /$CLOUD_REPORT_UNIT
 # --- the first-boot unit: installed by its own function, and still ordered before the getty ------------------------
 install_first_boot_password "$TARGET" >/dev/null 2>&1
 assert_rc first-boot-installed-again 0 $?
+for path_mode in "$TARGET/$FIRSTBOOT_FLAG:600" "$TARGET/$FIRSTBOOT_SCRIPT:755" \
+    "$TARGET/$FIRSTBOOT_UNIT:644" "$TARGET/$FIRSTBOOT_PROFILE:644"; do
+  path=${path_mode%:*}
+  want_mode=${path_mode##*:}
+  ok_case
+  [ "$(stat -c %a "$path" 2>/dev/null)" = "$want_mode" ] \
+    || bad "$path mode is $(stat -c %a "$path" 2>/dev/null), want $want_mode"
+done
 
 # --- the no-seed report: a script, a unit, and ONE line per boot ----------------------------------------------------
 ok_case
@@ -162,17 +324,23 @@ ok_case
 ok_case
 [ -x "$REPORT" ] || bad "/$CLOUD_REPORT_SCRIPT is not executable; systemd cannot run it"
 ok_case
+[ "$(stat -c %a "$REPORT")" = 755 ] || bad "/$CLOUD_REPORT_SCRIPT mode is $(stat -c %a "$REPORT" 2>/dev/null), want 755"
+ok_case
 [ "$(head -n 1 "$REPORT")" = '#!/bin/sh' ] || bad "the report script does not start with a POSIX sh shebang"
 ok_case
 sh -n "$REPORT" || bad "the written report script does not parse as a POSIX sh script"
 ok_case
 [ -f "$UNIT" ] || bad "the installer wrote no /$CLOUD_REPORT_UNIT"
+for line in '[Unit]' '[Service]' 'Type=oneshot' 'StandardOutput=journal+console' \
+            'StandardError=journal+console' "ExecStart=/$CLOUD_REPORT_SCRIPT" '[Install]' \
+            'WantedBy=multi-user.target' 'After=cloud-init-local.service'; do
+  ok_case
+  grep -Fqx -- "$line" "$UNIT" || bad "/$CLOUD_REPORT_UNIT does not carry the required unit directive '$line'"
+done
 ok_case
-grep -Fqx 'After=cloud-final.service' "$UNIT" \
-  || bad "the report unit is not ordered after cloud-final.service, so it could read cloud-init's state too early"
-ok_case
-grep -Fxq 'StandardOutput=journal+console' "$UNIT" \
-  || bad "the report unit does not send its line to the console (StandardOutput=journal+console)"
+if grep -Eq '^(After|Wants|Requires)=.*cloud-final\.service([[:space:]]|$)' "$UNIT"; then
+  bad "/$CLOUD_REPORT_UNIT depends on cloud-final.service and can recreate its ordering cycle"
+fi
 ok_case
 grep -Fq 'systemctl enable dr-cloud-init-seed-report.service' "$WORK/cloud.err" \
   || bad "the installer does not enable the no-seed report unit"
@@ -187,9 +355,8 @@ grep -Fqx 'Before=getty-pre.target' "$TARGET/$FIRSTBOOT_UNIT" \
   || bad "the first-boot password unit no longer runs before getty-pre.target"
 
 # --- the no-seed line's behaviour, run against a temporary root ---------------------------------------------------
-# Three states, each with exactly ONE line and exit 0: a seed was used, cloud-init recorded no datasource, and the state
-# file cannot be read at all. The third must not claim "no seed": a boot that is still searching and a boot with no stick
-# have to stay distinguishable.
+# Three states, each with exactly ONE line and exit 0: a seed was used, cloud-init recorded no datasource, and
+# cloud-init-local did not publish a result (as on a seedless boot where the generator does not run that producer).
 report_root_with_cloud_id() { # report_root_with_cloud_id NAME CLOUD_ID -> a temporary root whose cloud-id says that
   local root=$WORK/root-$1
   mkdir -p "$root/run/cloud-init"
@@ -227,9 +394,9 @@ REPORT_RC=0
 DR_CLOUD_INIT_ROOT=$none_root "$REPORT" >"$WORK/none.out" 2>"$WORK/none.err" || REPORT_RC=$?
 report_case none 'no seed found'
 
-report_run unreadable
-DR_CLOUD_INIT_ROOT=$REPORT_ROOT "$REPORT" >"$WORK/unreadable.out" 2>"$WORK/unreadable.err"; REPORT_RC=$?
-report_case unreadable 'cloud-init recorded no datasource' 'no seed found'
+report_run missing_result
+DR_CLOUD_INIT_ROOT=$REPORT_ROOT "$REPORT" >"$WORK/missing_result.out" 2>"$WORK/missing_result.err"; REPORT_RC=$?
+report_case missing_result 'cloud-init-local did not publish a datasource decision' 'still searching'
 
 # The report must not touch the first-boot flag: while it exists every boot regenerates root's password, and a second
 # producer (a seed, a unit, this script) is exactly what DR-154's warning forbids.
