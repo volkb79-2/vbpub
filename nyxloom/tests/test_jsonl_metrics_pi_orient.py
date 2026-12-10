@@ -16,6 +16,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -812,16 +813,20 @@ def test_nested_shell_scanner_deduplicates_repeated_script_text(metrics):
 def test_nested_shell_scanner_has_a_named_depth_limit(metrics):
     command = "cat > out.txt"
     for _ in range(metrics.MAX_SHELL_NESTING):
-        command = f"bash -c '{command}'"
+        command = f"bash -c {shlex.quote(command)}"
 
     assert metrics._bash_redirect_targets(command) == ["out.txt"]
     assert metrics._bash_commands(command) == [["cat", ">", "out.txt"]]
 
-    too_deep = f"bash -c '{command}'"
+    too_deep = f"bash -c {shlex.quote(command)}"
     assert len(metrics._bash_nested_scripts(too_deep)) <= metrics.MAX_SHELL_NESTING
     assert metrics._bash_redirect_targets(too_deep) == []
     assert metrics._bash_commands(too_deep) == []
     assert metrics._bash_mutation_targets(too_deep) == []
+    assert metrics._bash_commands("echo x", depth=metrics.MAX_SHELL_NESTING + 1) == []
+    assert metrics._bash_commands_from_tokens(
+        ["echo", "x"], depth=metrics.MAX_SHELL_NESTING + 1,
+    ) == []
     assert metrics._bash_nested_script_targets(
         "bash -c 'echo x'", depth=metrics.MAX_SHELL_NESTING,
     ) == []
