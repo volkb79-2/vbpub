@@ -340,6 +340,9 @@ class PidResolution:
     pid: int
     shape: str
     spawner: int
+    #: The **first** `argv[0]` read from the spawner, which is the raced value (`sh` when the
+    #: shell has not exec'd yet). It is the evidence that the confirmation saw a race at all; the
+    #: confirmed pid's own cmdline is the fact that proves the shape.
     observed_argv0: str | None
     cmdline: str
     attempts: int
@@ -403,18 +406,22 @@ def resolve_probe_pid(
     fixture cmdline); `proc_root` defaults to the real `/proc`.
     """
     observed: str | None = None
+    #: The first read is the fact that shows the race; the last read is what a refusal reports.
+    first_observed: str | None = None
     attempts = 0
     deadline = time.monotonic() + confirm_ms / 1000
     while True:
         argv = read_argv(spawner_pid, proc_root)
         observed = argv[0] if argv else None
+        if attempts == 0:
+            first_observed = observed
         attempts += 1
         if names_probe(argv, probe):
             return PidResolution(
                 pid=spawner_pid,
                 shape="exec-in-place",
                 spawner=spawner_pid,
-                observed_argv0=observed,
+                observed_argv0=first_observed,
                 cmdline=" ".join(argv or []),
                 attempts=attempts,
             )
@@ -442,7 +449,7 @@ def resolve_probe_pid(
                     pid=child,
                     shape="child-of-spawner",
                     spawner=spawner_pid,
-                    observed_argv0=observed,
+                    observed_argv0=first_observed,
                     cmdline=" ".join(argv or []),
                     attempts=attempts,
                 )
