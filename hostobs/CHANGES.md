@@ -7,7 +7,9 @@
   through a signalfd in the existing poll loop, and runs the same graceful close path as an
   internal stop. Every connection is finished and every open span gets its inferred `abandoned`
   end; the `closing` EVT is one best-effort write, dropped or truncated if the socket is full.
-  The probe exits 0 after the turn that observed the signal completes.
+  Both stop paths then seal the store (`Backend::stopped` → `Store::seal_all`), so those ends
+  are in a sealed segment and not in the segment the process was still writing. The probe exits
+  0 after the turn that observed the signal completes.
 - **Removed (HOB-109):** the unused issuer-keyed `SpanTable`, its empty `EventsStore` compatibility
   storage and counters, and its API tests. Connection-owned annotation spans and their tests are
   unchanged.

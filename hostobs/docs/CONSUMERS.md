@@ -815,7 +815,8 @@ follow them.
    connections total and 64 per peer uid. A one-shot `hostobs-mark begin` connection closes when
    the command exits, so its open span is recorded as `abandoned`. A normal connection close also
    writes inferred abandoned ends. On `SIGTERM` the probe runs that same close path: it finishes
-   every connection, writes the inferred `abandoned` ends for open spans, and exits 0, so
+   every connection, writes the inferred `abandoned` ends for open spans, seals the store
+   (`Store::seal_all`) so those records are in a sealed segment a consumer reads, and exits 0, so
    `systemctl stop` and `systemctl restart` are the normal upgrade path, not a crash. The
    `closing shutting-down` EVT is one best-effort non-blocking write a client must not depend on
    (WIRE §5.4); a full socket drops or truncates it. A crash or `SIGKILL` does none of this and

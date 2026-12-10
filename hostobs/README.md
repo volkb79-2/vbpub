@@ -80,8 +80,9 @@ the named `LISTEN_FDS` sockets configured in `[probe] levels`, starts the sample
 sans-IO `Server` from one bounded non-blocking poll loop. It never binds, spawns or installs a
 signal handler; `SIGTERM` is blocked before the sampler starts and watched through a signalfd in
 the poll loop. On `SIGTERM` the probe finishes every connection, writes inferred `abandoned`
-ends for open spans and exits 0; the `closing shutting-down` EVT is one best-effort non-blocking
-write a client must not depend on (WIRE §5.4). A crash or `SIGKILL` does none of that.
+ends for open spans, seals the store so a consumer reads a sealed segment rather than the one the
+process was still writing, and exits 0; the `closing shutting-down` EVT is one best-effort
+non-blocking write a client must not depend on (WIRE §5.4). A crash or `SIGKILL` does none of that.
 `hostobs-probe --version` prints the package name and version. The installed config path supplied explicitly by the unit is
 `/etc/hostobs/hostobsd.toml`; a start-up refusal is one stderr line and exit 2.
 

@@ -499,6 +499,9 @@ fn graceful_stop<B: Turn + QueryBackend>(
         server.finish(id);
     }
     sockets.clear();
+    // Every connection is finished, so the backend may publish what it buffered (the probe seals
+    // its store) after the last `connection_closed`, once per process and on both stop causes.
+    server.stopped();
 }
 
 pub(crate) struct PollDescriptors {
@@ -535,7 +538,8 @@ impl StopCause {
 ///
 /// `now_ns` is called once for every served turn and once for an internal stop turn. A stop
 /// observed at the top of a turn closes every connection with `shutting-down`, gives each held final
-/// frame one non-blocking write, and releases every socket.
+/// frame one non-blocking write, releases every socket, and then makes the one `Backend::stopped`
+/// call that lets the backend publish buffered state (the probe seals its store there).
 ///
 /// The cause comes from the flag recorded where the stop was requested, never from the signal
 /// descriptor's readiness: a `SIGTERM` queued after an internal stop leaves the descriptor readable
@@ -771,6 +775,7 @@ mod tests {
         data: TickData,
         annotate_wake: OwnedFd,
         closed: Arc<AtomicU64>,
+        stopped: Arc<AtomicU64>,
         block: Option<(Sender<()>, Receiver<()>)>,
     }
 
@@ -780,6 +785,7 @@ mod tests {
             data: TickData,
             annotate_wake: OwnedFd,
             closed: Arc<AtomicU64>,
+            stopped: Arc<AtomicU64>,
         ) -> TestBackend {
             let mut fixed = FixedBackend::new();
             fixed.identity.boot_id = String::from("00000000-0000-4000-8000-000000000009");
@@ -789,6 +795,7 @@ mod tests {
                 data,
                 annotate_wake,
                 closed,
+                stopped,
                 block: None,
             }
         }
@@ -864,6 +871,12 @@ mod tests {
             self.closed.fetch_add(1, Ordering::SeqCst);
             self.fixed.connection_closed(conn);
         }
+
+        fn stopped(&mut self) {
+            // Recorded after every `connection_closed` of the stop path, so a test can tell the
+            // one stop notice from a call somewhere in an ordinary turn.
+            self.stopped.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     impl Turn for TestBackend {
@@ -937,6 +950,10 @@ mod tests {
             rustix::io::write(&self.closed, &1_u64.to_le_bytes())
                 .expect("connection close signals the test");
         }
+
+        fn stopped(&mut self) {
+            self.inner.stopped();
+        }
     }
 
     impl Turn for ProbeCloseBackend {
@@ -952,20 +969,26 @@ mod tests {
         seq: Arc<AtomicU64>,
         now: Arc<AtomicU64>,
         closed: Arc<AtomicU64>,
+        stopped: Arc<AtomicU64>,
         join: Option<JoinHandle<io::Result<StopCause>>>,
     }
 
     impl Rig {
         fn new(limits: ServerLimits, levels: &[Level], data: TickData) -> Rig {
-            Self::with_backend(limits, levels, move |annotate_wake, seq, closed| {
-                TestBackend::new(seq, data, annotate_wake, closed)
+            Self::with_backend(limits, levels, move |annotate_wake, seq, closed, stopped| {
+                TestBackend::new(seq, data, annotate_wake, closed, stopped)
             })
         }
 
         fn with_backend<B>(
             limits: ServerLimits,
             levels: &[Level],
-            build_backend: impl FnOnce(OwnedFd, Arc<AtomicU64>, Arc<AtomicU64>) -> B,
+            build_backend: impl FnOnce(
+                OwnedFd,
+                Arc<AtomicU64>,
+                Arc<AtomicU64>,
+                Arc<AtomicU64>,
+            ) -> B,
         ) -> Rig
         where
             B: Backend + Turn + QueryBackend + Send + 'static,
@@ -978,6 +1001,7 @@ mod tests {
                 eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).expect("signal eventfd");
             let sampler_signal = signal.try_clone().expect("clone signal fd");
             let closed = Arc::new(AtomicU64::new(0));
+            let stopped = Arc::new(AtomicU64::new(0));
             let stop = Arc::new(AtomicBool::new(false));
             let signal_cause = Arc::new(AtomicBool::new(false));
             let sampler_stop = Arc::clone(&stop);
@@ -1005,7 +1029,12 @@ mod tests {
                 listeners.push((*level, listener));
             }
 
-            let backend = build_backend(annotate_wake, Arc::clone(&seq), Arc::clone(&closed));
+            let backend = build_backend(
+                annotate_wake,
+                Arc::clone(&seq),
+                Arc::clone(&closed),
+                Arc::clone(&stopped),
+            );
             let server = Server::new(limits, backend);
             let proc_root = peer_fixture_root().join("proc");
             let cgroup_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1037,6 +1066,7 @@ mod tests {
                 seq,
                 now,
                 closed,
+                stopped,
                 join: Some(join),
             }
         }
@@ -1386,7 +1416,7 @@ mod tests {
         let mut rig = Rig::with_backend(
             ServerLimits::new(),
             &[Level::Observer],
-            move |_annotate_wake, _seq, _closed| ProbeCloseBackend {
+            move |_annotate_wake, _seq, _closed, _stopped| ProbeCloseBackend {
                 inner: probe,
                 closed: backend_signal,
             },
@@ -1450,6 +1480,11 @@ mod tests {
 
         rig.stop_and_join().expect("internal shutdown succeeds");
         assert_eq!(rig.closed.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            rig.stopped.load(Ordering::SeqCst),
+            1,
+            "the internal stop path hands the backend one stop notice"
+        );
     }
 
     #[test]
@@ -1487,6 +1522,11 @@ mod tests {
         );
         client.expect_clean_eof();
         assert_eq!(rig.closed.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            rig.stopped.load(Ordering::SeqCst),
+            1,
+            "the signal stop path hands the backend one stop notice"
+        );
     }
 
     #[test]
@@ -1499,8 +1539,8 @@ mod tests {
         let mut rig = Rig::with_backend(
             ServerLimits::new(),
             &[Level::Observer],
-            move |annotate_wake, seq, closed| {
-                TestBackend::new(seq, small_data(), annotate_wake, closed)
+            move |annotate_wake, seq, closed, stopped| {
+                TestBackend::new(seq, small_data(), annotate_wake, closed, stopped)
                     .blocking_once(entered_tx, release_rx)
             },
         );
