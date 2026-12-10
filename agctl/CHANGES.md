@@ -5,6 +5,17 @@ All notable changes to `agctl` are recorded here.
 ## [Unreleased]
 
 ### Added
+- First-party context economics in `src/agctl/context/` and the read-only
+  `agctl context analyze|advise|replay` verbs. Inputs are explicit scenario JSON,
+  normalized event JSONL and advice/replay JSON; outputs use
+  `compaction-batch/1`, `compaction-advice/1` and
+  `compaction-boundary-replay/1` (with nested `compaction-simulation/1`). Missing
+  assumptions and observations stay unavailable with reasons, infeasible forecasts
+  name their reason, and advice never changes harness limits. `[context]` sample
+  counts and `[[role_profile]]` pricing/headroom facts load strictly from
+  `agctl.toml`; `AGCTL_TOML` selects an alternate file. Committed fixtures under
+  `examples/context/`, context tests, README and adoption/design/equation docs
+  carry the reference cases and consumer contract.
 - The two launch registries of DESIGN §5 and their read-only views:
   - `agctl/src/agctl/providers.py` loads `$CONTROLLER_HOME/providers.toml` strictly: services
     and their accounts (`kind`, `api_dialect`, `base_url`, the documentation-only
