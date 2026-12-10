@@ -607,17 +607,19 @@ def test_a_run_started_without_collect_store_asks_the_host_for_no_store(tmp_path
 def test_the_collect_store_help_names_both_new_lines_and_the_cancelled_rc(capsys):
     with pytest.raises(SystemExit):
         rg.parser().parse_args(["run", "--help"])
-    h = capsys.readouterr().out
-    assert "STORE-COLLECT-CUT-SHORT" in h and "STORE-COLLECT-SKIPPED" in h, h
-    assert "exits 143 (CANCELLED)" in h and "never STORE_RC 77" in h, h
-    assert "STORE_CANCEL_STOP_CAP_S" in h and "STORE_CANCEL_PACK_CAP_S" in h, h
+    # argparse wraps the help text (at a hyphen too), so compare with the whitespace removed: the WORDS carry the contract, not
+    # the line breaks a terminal width happens to produce
+    squash = "".join(capsys.readouterr().out.split())
+    assert "STORE-COLLECT-CUT-SHORT" in squash and "STORE-COLLECT-SKIPPED" in squash, squash
+    assert "exits143(CANCELLED)" in squash and "neverSTORE_RC77" in squash, squash
+    assert "STORE_CANCEL_STOP_CAP_S" in squash and "STORE_CANCEL_PACK_CAP_S" in squash, squash
 
 
 def test_the_cancel_verb_has_a_one_line_help_of_its_own(capsys):
     with pytest.raises(SystemExit):
         rg.parser().parse_args(["--help"])
-    h = capsys.readouterr().out
-    assert "cancel" in h and "stop a run, keeping its --collect-store store" in h, h
+    h = "".join(capsys.readouterr().out.split())
+    assert "cancel" in h and "stoparun,keepingits--collect-storestore" in h, h
 
 
 def test_the_cancel_sentence_depends_on_whether_the_run_has_a_store(tmp_path):
