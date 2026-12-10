@@ -343,6 +343,65 @@ class ProbePidResolution(unittest.TestCase):
             self.assertEqual(result.attempts, 2)
             self.assertEqual(result.cmdline, f"{probe} --config /tmp/x.toml")
 
+    def test_the_first_read_is_named_read_when_it_carried_the_raced_argv(self):
+        """The state says which read produced the value, not only what the value was."""
+        with tempfile.TemporaryDirectory(prefix="hob99-proc-") as temporary:
+            root = Path(temporary)
+            probe = (root / "hostobs-probe").resolve()
+            spawner = 4321
+            write_cmdline(root, spawner, ["sh", "-c", 'exec "$0"'])
+            rewrites: list[bool] = []
+
+            def wait(_seconds: float) -> None:
+                if not rewrites:
+                    rewrites.append(True)
+                    write_cmdline(root, spawner, [str(probe), "--config", "/tmp/x.toml"])
+
+            result = TOOL.resolve_probe_pid(spawner, probe, proc_root=root, confirm_ms=1000, wait=wait)
+            self.assertIsInstance(result, TOOL.PidResolution)
+            self.assertEqual(result.observed_state, "read")
+            self.assertEqual(TOOL.observed_token(result), "sh")
+
+    def test_a_first_read_of_an_empty_cmdline_is_empty_not_unread(self):
+        """The kernel's in-exec window leaves the cmdline empty; that is a read, not a failure."""
+        with tempfile.TemporaryDirectory(prefix="hob99-proc-") as temporary:
+            root = Path(temporary)
+            probe = (root / "hostobs-probe").resolve()
+            spawner = 4321
+            (root / str(spawner)).mkdir()
+            (root / str(spawner) / "cmdline").write_bytes(b"")
+            rewrites: list[bool] = []
+
+            def wait(_seconds: float) -> None:
+                if not rewrites:
+                    rewrites.append(True)
+                    write_cmdline(root, spawner, [str(probe), "--config", "/tmp/x.toml"])
+
+            result = TOOL.resolve_probe_pid(spawner, probe, proc_root=root, confirm_ms=1000, wait=wait)
+            self.assertIsInstance(result, TOOL.PidResolution)
+            self.assertIsNone(result.observed_argv0)
+            self.assertEqual(result.observed_state, "empty")
+            self.assertEqual(TOOL.observed_token(result), "<empty>")
+
+    def test_a_first_read_of_a_missing_cmdline_is_unread(self):
+        """No `cmdline` at all is the only case that may be reported as unread."""
+        with tempfile.TemporaryDirectory(prefix="hob99-proc-") as temporary:
+            root = Path(temporary)
+            probe = (root / "hostobs-probe").resolve()
+            spawner = 4321
+            rewrites: list[bool] = []
+
+            def wait(_seconds: float) -> None:
+                if not rewrites:
+                    rewrites.append(True)
+                    write_cmdline(root, spawner, [str(probe), "--config", "/tmp/x.toml"])
+
+            result = TOOL.resolve_probe_pid(spawner, probe, proc_root=root, confirm_ms=1000, wait=wait)
+            self.assertIsInstance(result, TOOL.PidResolution)
+            self.assertIsNone(result.observed_argv0)
+            self.assertEqual(result.observed_state, "unread")
+            self.assertEqual(TOOL.observed_token(result), "<unread>")
+
     def test_a_probe_that_is_a_child_of_the_spawner_is_confirmed(self):
         """(b) `sh` stays the spawner's argv and a child carries the probe."""
         with tempfile.TemporaryDirectory(prefix="hob99-proc-") as temporary:
