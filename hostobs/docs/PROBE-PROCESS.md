@@ -251,12 +251,16 @@ reverse, silently.
 - **`SIGTERM` is blocked and watched through `signalfd` in the existing poll loop.** `main`
   creates the signal fd before starting the sampler, so the sampler inherits the blocked mask.
   A readable signal fd sets the existing stop flag and records that the signal caused the stop
-  (a readable descriptor alone does not; see the internal path below). The loop then follows the
-  same `Server::shutdown()` path as an internal stop: every connection is finished and every
-  open span gets its inferred `abandoned` end. The `closing shutting-down` EVT is one
-  best-effort non-blocking write, and a full socket drops or truncates it; a client must not
-  depend on receiving it. The probe exits 0 within 2 × `tick_ms` of the signal. Connections
-  arriving during a restart wait in the systemd socket backlog for the next probe.
+  (a readable descriptor alone does not: a signal queued behind an internal stop leaves it
+  readable; see the internal path below). The loop then follows the same `Server::shutdown()`
+  path as an internal stop: it makes the one non-blocking final write of `closing shutting-down`
+  per connection, finishes every connection, and every open span gets its inferred `abandoned`
+  end. That final write is the best-effort one WIRE §5.4 describes: a connection whose head is
+  partially written, or whose write is short or `WouldBlock`, sees the close without the closing
+  frame, and a client must not depend on receiving it. The probe exits 0 after the turn that
+  observed the signal completes — a turn already sealing a segment runs to its end first, so the
+  signal is not a wall-clock bound on a loaded host. Connections arriving during a restart wait
+  in the systemd socket backlog for the next probe.
 - **The shipped unit permits `signalfd`.** `deploy/systemd/hostobs-probe.service:28` sets
   `SystemCallFilter=@system-service`, whose expansion includes `@signal` (so `signalfd4` is
   permitted). Measured 2026-12-10 on v1001 (systemd 257.13-1~deb13u1):

@@ -755,10 +755,9 @@ returns `unknown-verb` before the level check at every level.
 
 **`resource-limits/1` — declared consumer contract, unserved in this build.** It is an annotation-grade
 host-fact surface, not a metric column: one request reads a fact set and is neither sampled nor a window.
-The request is `{"verb":"resource-limits","args":{"unit":<systemd-unit-name>}}` on the observer
+The request is `{"verb":"resource-limits","corr":<non-zero>,"args":{"unit":<systemd-unit-name>}}` on the observer
 socket selected by `HOSTOBS_OBSERVER_SOCKET`. The exact result keys are `unit`, `control_group`
-and `slices`. `unit` is the requested systemd unit; `control_group` is its absolute `ControlGroup`; `slices` contains the nearest slice containing the requested
-unit's cgroup (or the requested unit itself when it is a slice), followed by each ancestor, nearest first. Each `slices` item has `unit`, `control_group`, `memory` (`current`, `max`, `high`), `cpu`
+and `slices`. `unit` is the requested systemd unit; `control_group` is its absolute `ControlGroup`; `slices` contains the nearest slice containing the requested unit's cgroup (or the requested unit itself when it is a slice), followed by each ancestor, nearest first. Each `slices` item has `unit`, `control_group`, `memory` (`current`, `max`, `high`), `cpu`
 (`max.quota`, `max.period`) and `psi` (`cpu` and `memory`, each with `some` and `full`, each with
 `avg10`, `avg60`, `avg300`). Each leaf fact is `{"value":<u64|f64|"max"|null>,"state":<state>}`;
 `state` is `"value"` for a readable value, or one of `unsupported`, `not-implemented`, `unknown`
