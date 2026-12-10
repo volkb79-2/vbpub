@@ -912,7 +912,10 @@ mod tests {
             message: String::from("injected failure"),
         };
         let line = seal_failure_line(Some(error)).expect("a refused seal is a line");
-        assert!(line.starts_with("hostobs-probe: could not seal the store on stop: "), "{line}");
+        assert!(
+            line.starts_with("hostobs-probe: could not seal the store on stop: "),
+            "{line}"
+        );
         assert!(
             line.contains("the records written since the last seal stay in an unsealed segment"),
             "{line}"
