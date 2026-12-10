@@ -7,7 +7,9 @@
 #
 # In order:
 #   1. Resolve <commit-or-branch> to a full commit in the controller repo (a branch may be given as `x` or `origin/x`).
-#   2. Provider identity check for the host (the host table's `api_check`, or CONTROLLER_REMOTE_API_CHECK); fail closed.
+#   2. Provider identity check -- OPT-IN (CONTROLLER_HOST_API_CHECK_REQUIRED=1). Normal operation
+#      relies on the explicit ssh address + pinned known-hosts + the on-host `guard`, so a provider
+#      control-panel outage cannot block a gate (operator decision 2026-12-10).
 #   3. Admission: lane weight (declared resources.memory at that commit / measured peak table / one slot) -> k of N flock
 #      slots. Slots are flock files, so the kernel frees them when this process dies; a ticket lock serialises acquisition so
 #      a heavy lane cannot be starved and two callers cannot split the free slots between them.
@@ -143,7 +145,7 @@ remote_probe() {
   "${ssh_argv[@]}" "bash -c $quoted"
 }
 
-# 2. identity (fail closed)
+# 2. identity: the on-host guard below is the fail-closed check; the provider API is opt-in.
 api_check >/dev/null 2>&1 || die "provider identity check for $host FAILED; refusing to contact the host" 3
 
 # 3. admission: weight (MiB) -> k of N flock slots
