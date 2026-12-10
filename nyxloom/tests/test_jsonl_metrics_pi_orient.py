@@ -391,6 +391,106 @@ def test_multi_file_bash_result_is_not_attributed_to_every_file(metrics, tmp_pat
 
 
 # ---------------------------------------------------------------------------
+# 9. boundaries and classification stay honest around shell commands
+# ---------------------------------------------------------------------------
+
+def test_bash_file_writes_end_orientation_and_are_reported(metrics, monkeypatch, capsys, tmp_path):
+    stream = _write(tmp_path, "bash-writes.jsonl", [
+        _session(),
+        _start("c1", "bash", {"command": "python3 - <<'PY'\nfrom pathlib import Path\nPath('nyxloom/src/nyxloom/cli.py').write_text('changed')\nPY"}),
+        _end("c1", "bash", "written"),
+        _start("c2", "bash", {"command": "perl -i -pe 's/old/new/' nyxloom/src/nyxloom/cli.py"}),
+        _end("c2", "bash", "changed"),
+        _start("c3", "edit", {"path": "nyxloom/src/nyxloom/cli.py"}),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["boundary_idx"] == 0
+    assert d["boundary_kind"] == "bash_write"
+    assert d["orientation_calls"] == 0
+    assert d["mutating_bash_calls"] == 2
+    assert d["first_mutating_bash_call"] == 0
+
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
+    assert "mutating bash: 2 calls (first at #0)" in out
+
+
+def test_stored_pi_session_is_refused_instead_of_routed_as_a_run(metrics, monkeypatch, capsys, tmp_path):
+    stored = _write(tmp_path, "stored.jsonl", [
+        _session(),
+        {"type": "message", "message": {"role": "assistant", "content": [
+            {"type": "toolCall", "id": "call-1", "name": "read",
+             "arguments": {"path": "nyxloom/src/nyxloom/cli.py"}},
+        ]}},
+    ])
+    assert not metrics.is_pi_stream(stored)
+    with pytest.raises(SystemExit, match="stored pi session"):
+        _run_cli(metrics, monkeypatch, capsys, "orient", str(stored))
+
+
+def test_unknown_pi_record_types_mark_the_measurement_incomplete(metrics, monkeypatch, capsys, tmp_path):
+    stream = _write(tmp_path, "unknown-event.jsonl", [
+        _session(),
+        {"type": "tool_execution_begin", "toolCallId": "c1", "toolName": "read",
+         "args": {"path": "nyxloom/src/nyxloom/cli.py"}},
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["measurement_complete"] is False
+    assert d["unknown_record_types"] == {"tool_execution_begin": 1}
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
+    assert "unrecognized pi record types" in out
+    assert "whole stream is orientation" not in out
+
+
+def test_glob_patterns_are_not_counted_as_files(metrics):
+    for pattern in ("nyxloom/tests/*.py", "nyxloom/tests/test_?.py",
+                    "nyxloom/{src,tests}/x.py"):
+        assert metrics.extract_bash_paths(f"cat {pattern}") == []
+
+
+def test_cd_and_relative_paths_normalize_to_the_stream_cwd(metrics, tmp_path):
+    cwd = "/workspaces/vbpub"
+    stream = _write(tmp_path, "cd-relative.jsonl", [
+        {"type": "session", "version": 3, "id": "01a2-cd", "cwd": cwd},
+        _start("c1", "bash", {"command": "cd nyxloom && cat src/nyxloom/cli.py && cat /workspaces/vbpub/nyxloom/src/nyxloom/cli.py"}),
+        _end("c1", "bash", "a" * 400),
+        _start("c2", "edit", {"path": "nyxloom/src/nyxloom/cli.py"}),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert set(d["per_file"]) == {"nyxloom/src/nyxloom/cli.py"}
+    assert d["per_file"]["nyxloom/src/nyxloom/cli.py"]["count"] == 2
+
+
+def test_awk_wc_and_mixed_read_kinds_are_classified_per_file(metrics, tmp_path):
+    stream = _write(tmp_path, "awk-wc.jsonl", [
+        _session(),
+        _start("c1", "bash", {"command": "awk 'NR <= 5' nyxloom/src/nyxloom/cli.py && wc -l nyxloom/src/nyxloom/config.py"}),
+        _end("c1", "bash", "a" * 400),
+        _start("c2", "bash", {"command": "sed -n '1,5p' nyxloom/src/nyxloom/cli.py && cat nyxloom/src/nyxloom/events.py"}),
+        _end("c2", "bash", "b" * 400),
+        _start("c3", "edit", {"path": "nyxloom/src/nyxloom/events.py"}),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["per_file"]["nyxloom/src/nyxloom/cli.py"]["count"] == 2
+    assert d["per_file"]["nyxloom/src/nyxloom/config.py"]["count"] == 1
+    assert d["per_file"]["nyxloom/src/nyxloom/cli.py"]["kind"] == "slice"
+    assert d["per_file"]["nyxloom/src/nyxloom/events.py"]["kind"] == "full"
+
+
+def test_file_paths_outside_known_roots_are_reported_unclassified(metrics, monkeypatch, capsys, tmp_path):
+    stream = _write(tmp_path, "external-path.jsonl", [
+        _session(),
+        _start("c1", "bash", {"command": "cat /tmp/external-project/src/module.py"}),
+        _end("c1", "bash", "a" * 400),
+        _start("c2", "edit", {"path": "nyxloom/src/nyxloom/cli.py"}),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["unclassified_paths"] == ["/tmp/external-project/src/module.py"]
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
+    assert "unclassified file paths" in out
+    assert "/tmp/external-project/src/module.py" in out
+
+
+# ---------------------------------------------------------------------------
 # 9. the --help text says what the code does, and is reachable as `--help`
 # ---------------------------------------------------------------------------
 
