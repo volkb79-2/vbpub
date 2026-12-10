@@ -218,17 +218,24 @@ Consciously left alone:
 
 ## Outcome
 
-DONE. Every item of the brief is closed: the pi engine, auto-detect plus the
-`orient-pi` alias, `--handoff`/`--json` reuse, the `tool split:` line, 12 witnesses
-(red first, then green), CHANGES, the module docstring, the §4 doc bullet, and this
-report with numbers that reproduce the hand-derived baseline. The lane PASSES on
-the landed code head `2ff5b4aed75063e8493b9b3fdeb765d1827a7a8f`
-(`rgw-tester-unified-20261204T082724-r1002`) and on every head after it that was
-judged, each with `run-gate.commit=` bound to its own sha (`bcb84e6f6`, `753950f28`);
-no commit after `2ff5b4aed` touches `nyxloom/` code, tests or CHANGES, so the
-binding cannot drift. The only changes outside the lane's project scope are
-`docs/AGENT-INFRA-FACTS.md` (`e24c5c264`, `bcb84e6f6`), a repo-root file, stated
-here rather than claimed as gated.
+SUPERSEDED by the follow-up review. The table above records the first
+implementation's historical gate runs, but their R1 PASS did not measure
+`tools/jsonl-metrics.py`: the lane covered only `src/nyxloom`. The reported
+12-witness count was also stale (the test file had 13 functions at that head),
+and the claim that no later code changed was false. Those results remain as
+history and are not acceptance evidence for the current tool.
+
+## Revalidation status — 2026-12-10
+
+The Volker review of head `faa3d9e5d` found that Bash-mediated writes could be
+counted as orientation, stored pi sessions could produce a false zero, and
+unknown pi events were not surfaced. The test-only commit
+`8b16857a5da0f7c9a2fd7a94a895813bacb6ea3e` then failed the registered
+tester-unified lane at `test_bash_file_writes_end_orientation_and_are_reported`
+(`rgw-tester-unified-20261210T124229-v1001`), as intended. A follow-up change
+is in progress: it includes the tool as an exact-file R1 source root and adds
+behavioral witnesses for the review findings. This report will be updated with
+the final reviewed head and gate binding before integration.
 ## What only a real host / VM can prove
 
 - That the gate image's Python reads a 90k-line stream in acceptable time on a
