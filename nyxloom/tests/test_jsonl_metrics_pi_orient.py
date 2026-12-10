@@ -703,6 +703,63 @@ def test_bash_lexer_finds_writes_in_loops_wrappers_and_chains(metrics):
     assert metrics.is_gate_command("sed -n '1,5p' a.py; pytest -q") is True
 
 
+def test_bash_lexer_unwraps_control_words_and_wrapper_options(metrics):
+    assert metrics._bash_commands("") == []
+    assert metrics._unwrap_shell_prefix([]) == []
+    assert metrics._bash_commands_from_tokens([]) == []
+    assert metrics._shell_c_script([]) is None
+    assert metrics._bash_mutation_targets("MODE=x perl -i -pe 's/x/y/' src/a.py") == [
+        "src/a.py"
+    ]
+    control = (
+        "if true; then while true; do sed -i 's/x/y/' src/b.py; done; "
+        "else until false; do perl -i -pe 's/x/y/' src/c.py; done; fi"
+    )
+    assert {"src/b.py", "src/c.py"} <= set(metrics._bash_mutation_targets(control))
+    assert "src/d.py" in metrics._bash_mutation_targets(
+        "! perl -i -pe 's/x/y/' src/d.py"
+    )
+    assert "src/e.py" in metrics._bash_mutation_targets(
+        "{ perl -i -pe 's/x/y/' src/e.py; }"
+    )
+    assert "src/f.py" in metrics._bash_mutation_targets(
+        "sudo -u vscode -- perl -i -pe 's/x/y/' src/f.py"
+    )
+    assert "src/g.py" in metrics._bash_mutation_targets(
+        "env --unset TEMP MODE=x perl -i -pe 's/x/y/' src/g.py"
+    )
+    assert "src/h.py" in metrics._bash_mutation_targets(
+        "time -o /tmp/time.log perl -i -pe 's/x/y/' src/h.py"
+    )
+    assert "src/i.py" in metrics._bash_mutation_targets(
+        "xargs -n 1 perl -i -pe 's/x/y/' src/i.py"
+    )
+    assert "src/j.py" in metrics._bash_mutation_targets(
+        "nohup -- perl -i -pe 's/x/y/' src/j.py"
+    )
+    assert "src/k.py" in metrics._bash_mutation_targets(
+        "bash -- -c 'sed -i s/x/y/ src/k.py'"
+    )
+    assert "src/l.py" in metrics._bash_mutation_targets(
+        "sh -lc 'sed -i s/x/y/ src/l.py'"
+    )
+    assert metrics._bash_commands("bash -c") == []
+    assert metrics._bash_commands("bash -x script.sh") == [["bash", "-x", "script.sh"]]
+    assert metrics._bash_commands("pytest '") == []
+
+    assert metrics._find_exec_commands(["find", ".", "-exec", ";"]) == []
+    assert metrics._find_exec_commands(["find", ".", "-exec", "perl", ";"]) == [
+        ["perl"]
+    ]
+    assert metrics._find_exec_commands(
+        ["find", ".", "-exec", "perl", "{}", "+"]
+    ) == [["perl", "<find target>"]]
+
+    assert metrics.is_gate_command("grep pytest README.md") is False
+    assert metrics.is_gate_command("sudo env PATH=/usr/bin pytest -q") is True
+    assert metrics.is_gate_command("pytest '") is False
+
+
 def test_claude_orientation_counts_paths_before_bash_and_native_writes(metrics, tmp_path):
     transcript = _write(tmp_path, "claude-mutations.jsonl", [
         {"type": "assistant", "timestamp": "2026-12-04T00:00:00Z",
