@@ -16,7 +16,8 @@ class LintError(ValueError):
 _EXPECTED_UNSAFE_OVERRIDES = {
     "crates/act": "allow",
     "crates/kernel": "allow",
-    "bins/probe": "allow",
+    # The probe denies unsafe code crate-wide and opts in only in driver.rs, one module.
+    "bins/probe": "deny",
 }
 # The **only** places a Rust source may open a file for writing, create a directory, or
 # start a child process. The store's rule (plan v4 §A.4, milestone M1 part 3) is stronger than
@@ -142,7 +143,7 @@ def check(root: Path) -> list[str]:
                     "Cargo rejects this combination"
                 )
             if rust_override != expected:
-                raise LintError(f"{relative} must retain the plan's unsafe_code = \"{expected}\" allowance")
+                raise LintError(f"{relative} must retain the declared unsafe_code = \"{expected}\"")
 
     unsafe_overrides: list[tuple[str, str, int]] = []
     unsafe_uses: list[tuple[str, int]] = []
@@ -176,8 +177,8 @@ def check(root: Path) -> list[str]:
     ]
     if unsafe_overrides != expected_overrides:
         raise LintError(
-            "allow(unsafe_code) must occur exactly once outside crates/act, in the audited "
-            f"signal/kernel boundaries; found {unsafe_overrides}"
+            "allow(unsafe_code) overrides must be exactly the two audited boundaries outside "
+            f"crates/act (driver.rs and kernel activation.rs); found {unsafe_overrides}"
         )
     expected_uses = [
         ("bins/probe/src/driver.rs", 2),
@@ -185,8 +186,8 @@ def check(root: Path) -> list[str]:
     ]
     if unsafe_uses != expected_uses:
         raise LintError(
-            "exactly the two audited unsafe expressions may occur outside crates/act, in the "
-            f"signal/kernel boundaries; found {unsafe_uses}"
+            "exactly the four audited unsafe expressions may occur outside crates/act, two in "
+            f"each boundary; found {unsafe_uses}"
         )
     kernel_lib = root / "crates/kernel/src/lib.rs"
     try:

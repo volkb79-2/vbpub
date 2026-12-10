@@ -86,7 +86,7 @@ PASS requires all of the following:
   `<not-measured>` (never a numeric value or zero), and the operator stream carries full
   client rows (its compact empty-block form, `tick<TAB>seq=N<TAB>rows=0<TAB>columns=0`, is not
   a measurement and fails);
-- the probe exits by `SIGTERM`, not status 0/1/2 and not a panic.
+- the probe exits **0** after `SIGTERM` — not by signal death, status 1/2, or a panic.
 
 The transcript states `PASS` or `FAIL <reason>`; the launcher exits 0 only on
 PASS and 1 on FAIL. An argument refusal or an attempt outside a dev/lane
@@ -182,7 +182,9 @@ must say `active (running)`, also when you run it again a few seconds later.
 
 The `stop` matters on an upgrade. A running probe keeps the sockets it was
 started with, and systemd refuses to start a socket unit while its service is
-active.
+active. A `systemctl stop` or `restart` now exits 0: the probe finishes every
+connection and writes inferred `abandoned` ends for open spans, so
+`Restart=on-failure` does not fire and the failure start-limit is not consumed.
 
 For a 60-second observe check, run the same example installed as
 `/usr/local/bin/hostobs-watch` from an identity in the `hostobs-observe` group.

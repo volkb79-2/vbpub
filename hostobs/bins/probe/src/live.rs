@@ -166,6 +166,14 @@ fn inferred_end_failure_line(failed: usize) -> Option<String> {
     })
 }
 
+fn seal_failure_line(error: Option<StoreError>) -> Option<String> {
+    error.map(|error| {
+        format!(
+            "hostobs-probe: could not seal the store on stop: {error}; the records written since the last seal stay in an unsealed segment"
+        )
+    })
+}
+
 fn event_peer(peer: &Peer) -> EventPeer {
     let comm = peer.comm.as_ref().and_then(|comm| {
         (!comm.is_empty()
@@ -455,6 +463,14 @@ impl Backend for ProbeBackend {
             eprintln!("{line}");
         }
     }
+
+    /// The stop path finished every connection: seal the store, so the records this process
+    /// wrote (the inferred ends of the last turn included) reach a sealed segment.
+    fn stopped(&mut self) {
+        if let Some(line) = seal_failure_line(self.store.seal_all().err()) {
+            eprintln!("{line}");
+        }
+    }
 }
 
 struct SpanSelection {
@@ -738,7 +754,8 @@ impl hostobs_serve::backend::Turn for ProbeBackend {
 mod tests {
     use super::{
         append_failure_line, eviction_failure_line, failed_eviction_note,
-        inferred_end_failure_line, real_at, seal_stall_line, span_duration_ns, spans_from_events,
+        inferred_end_failure_line, real_at, seal_failure_line, seal_stall_line, span_duration_ns,
+        spans_from_events,
     };
     use crate::sampler::Published;
     use hostobs_store::error::StoreError;
@@ -883,6 +900,25 @@ mod tests {
             Some(String::from(
                 "hostobs-probe: could not store 2 inferred event end(s) on connection close"
             ))
+        );
+    }
+
+    #[test]
+    fn a_failed_seal_on_stop_logs_one_line_naming_what_stays_unsealed() {
+        assert_eq!(seal_failure_line(None), None);
+        let error = StoreError::Io {
+            op: "seal",
+            os_code: None,
+            message: String::from("injected failure"),
+        };
+        let line = seal_failure_line(Some(error)).expect("a refused seal is a line");
+        assert!(
+            line.starts_with("hostobs-probe: could not seal the store on stop: "),
+            "{line}"
+        );
+        assert!(
+            line.contains("the records written since the last seal stay in an unsealed segment"),
+            "{line}"
         );
     }
 }

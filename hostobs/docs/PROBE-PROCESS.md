@@ -18,7 +18,8 @@ and why it lost.
 `ProbeBackend` owns the `Store` and `Annotator`; annotate requests and connection-close ends append
 to the events ring on the server thread during that request or close turn. There is no writer
 thread. The probe opens the store before the sampler starts and keeps it alive until `driver::run`
-returns. Record appends do not fsync; an append that seals a segment (and may evict one) does fsync
+returns, sealing it (`Store::seal_all`, through `Backend::stopped`) on the stop path before it
+does. Record appends do not fsync; an append that seals a segment (and may evict one) does fsync
 inside the server turn. The probe measures each append with an injected monotonic clock, logs one
 line when a segment is sealed, and logs only the transition into and out of append failures.
 
@@ -85,8 +86,9 @@ pub trait Turn: Backend {
 }
 ```
 
-- `driver::run<B: Turn>(server: Server<B>, listeners, wake, stop, now_ns)`; the driver and its
-  tests need only `Turn`, and call `now_ns()` once per served turn. `FixedBackend` implements it
+- `driver::run<B: Turn + QueryBackend>(server, listeners, descriptors, stop, signal_cause, …)`;
+  the driver and its tests need only `Turn` and `QueryBackend`, and call `now_ns()` once per
+  served turn. `FixedBackend` implements it
   with two new fields, `seq` (the test bumps it) and `seen` (both 0 in `new()`):
   `let fresh = self.seq != self.seen; self.seen = self.seq; fresh`.
 - P-09 alone owns the `Turn` trait and the `FixedBackend` `seq`/`seen` implementation. P-10
@@ -185,8 +187,9 @@ std has no `poll`, no eventfd and no absolute `CLOCK_MONOTONIC`/`CLOCK_BOOTTIME`
     `signalfd`; the returned descriptor is new and uniquely owned, so `OwnedFd::from_raw_fd`
     takes ownership exactly once. A signal-set ABI mismatch would make the libc calls access
     an invalid layout; a false descriptor-ownership assumption could double-close or leak an
-    fd. `check-lints.py` pins these two expressions and this one `allow(unsafe_code)` alongside
-    the existing kernel boundary. No safe signal-mask or signalfd API exists in the locked
+    fd. `check-lints.py` pins these two expressions and this one module-level
+    `allow(unsafe_code)` (the package itself denies `unsafe_code` crate-wide) alongside the
+    existing kernel boundary. No safe signal-mask or signalfd API exists in the locked
     rustix 1.1.6 dependency set, and adding a crate is outside this offline locked change.
 
 **Alternatives.** `libc` plus an unsafe module (the strongest): every call becomes an audited
@@ -248,26 +251,41 @@ reverse, silently.
 
 - **`SIGTERM` is blocked and watched through `signalfd` in the existing poll loop.** `main`
   creates the signal fd before starting the sampler, so the sampler inherits the blocked mask.
-  A readable signal fd sets the existing stop flag. The loop then follows the same
-  `Server::shutdown()` path as an internal stop: it makes the one non-blocking final write of
-  `closing shutting-down` per connection, finishes every connection, and open spans get the same
-  inferred abandoned ends as on the internal path. That final write is the best-effort one WIRE
-  §5.4 describes: a connection whose head is partially written, or whose write is short or
-  `WouldBlock`, sees the close without the closing frame, and a client must not depend on
-  receiving it. The probe exits 0 after the turn that observed the signal completes — a turn
-  already sealing a segment runs to its end first, so the signal is not a wall-clock bound on
-  a loaded host. Connections arriving during a restart wait in the systemd socket backlog for
-  the next probe.
+  A readable signal fd sets the existing stop flag and records that the signal caused the stop
+  (a readable descriptor alone does not: a signal queued behind an internal stop leaves it
+  readable; see the internal path below). The loop then follows the same `Server::shutdown()`
+  path as an internal stop: it makes the one non-blocking final write of `closing shutting-down`
+  per connection, finishes every connection, and every open span gets its inferred `abandoned`
+  end. That final write is the best-effort one WIRE §5.4 describes: a connection whose head is
+  partially written, or whose write is short or `WouldBlock`, sees the close without the closing
+  frame, and a client must not depend on receiving it. The probe exits 0 after the turn that
+  observed the signal completes — a turn already sealing a segment runs to its end first, so the
+  signal is not a wall-clock bound on a loaded host. Connections arriving during a restart wait
+  in the systemd socket backlog for the next probe.
+- **The shipped unit permits `signalfd`.** `deploy/systemd/hostobs-probe.service:28` sets
+  `SystemCallFilter=@system-service`, whose expansion includes `@signal` (so `signalfd4` is
+  permitted). Measured 2026-12-10 on v1001 (systemd 257.13-1~deb13u1):
+  `systemd-analyze syscall-filter @system-service | grep -c @signal` printed `1`, and a
+  `systemd-run --user --scope -p SystemCallFilter=@system-service -p SystemCallArchitectures=native`
+  run of a program that calls `signalfd()` printed `SF_OK` and exited 0. A future narrowing of
+  `SystemCallFilter` must re-run both checks before it lands.
 - **`SIGKILL` and a crash are not handled.** They do not let the poll loop run, so clients can
   observe EOF or `ECONNRESET` and open spans do not receive inferred ends.
 - **The internal stop path:** the sampler thread holds a drop guard that sets the shared stop
   flag and signals the wake fd, so a sampler panic (`panic = "unwind"`) or return reaches the
   loop. At the top of a turn with the flag set, the loop calls `Server::shutdown()`, makes one
-  non-blocking write of each connection's final bytes (`closing shutting-down`), `finish`es every
-  connection and returns; `finish` calls `connection_closed` and writes inferred abandoned ends
-  for spans that connection left open. This is the only shutdown path that writes those ends;
-  an internal sampler stop exits 1 (`Restart=on-failure`), while a stop caused by `SIGTERM`
-  exits 0. Tests stop the loop the same way.
+  non-blocking write of each connection's final bytes (`closing shutting-down`; a short write is
+  abandoned), `finish`es every connection and returns; `finish` calls `connection_closed` and
+  writes inferred `abandoned` ends for spans that connection left open. Both stop paths share
+  this close, and both end in the one `Server::stopped()` call, which reaches
+  `ProbeBackend::stopped` after the last `connection_closed`: the store is sealed
+  (`Store::seal_all`), so the records this process wrote — the inferred ends of the stop turn
+  included — carry the footer and sealed name a reader may rely on, instead of staying in the
+  segment the process was still writing. A refused seal is one stderr line naming what stays
+  unsealed and does not change the exit status. The exit status follows the cause recorded where
+  the stop flag was set, never the signal fd's readiness: an internal sampler stop exits 1
+  (`Restart=on-failure`), a `SIGTERM` stop exits 0. A `SIGTERM` queued behind an internal stop
+  does not turn that stop into exit 0. Tests stop the loop the same way.
 - A sampler that is stuck (say, in a D-state read) is not a stop: the published tick stops
   advancing, which `status.tick.seq`/`last_mono_ns` show.
 
@@ -341,8 +359,8 @@ keys, so the shape would change twice.
 `Command::new` stays banned outside `crates/act` and `crates/store/src/fsio.rs`.
 
 - **Rust tests run the driver in-process.**
-  `driver::run<B: Turn>(server, listeners, wake, stop, now_ns)` is a binary-crate function,
-  driven in tests by `FixedBackend` (§(b) seam). A test binds a `UnixListener` on a Linux
+  `driver::run` is a binary-crate function, driven in tests by `FixedBackend` (§(b) seam). A test
+  binds a `UnixListener` on a Linux
   **abstract** address
   (`SocketAddrExt::from_abstract_name`, `UnixListener::bind_addr`, a name unique per test and pid):
   no file is created, and the lane's private network namespace scopes the name. The test runs the
@@ -367,13 +385,15 @@ keys, so the shape would change twice.
   `HOSTOBS_PROBE_BIN`, and refuses loudly if that executable is absent before the existing
   Python suite. The test sends
   signals, so it runs only inside `tools/dev` or a lane container with a private PID namespace.
-- **The check-lints contract (P-09, extended by M3 B1)** audits the `unsafe` sites instead of permitting a spawn:
-  exactly one lint override naming `unsafe_code` may occur in the workspace outside
-  `crates/act`, in `crates/kernel/src/activation.rs`; exactly two unsafe expressions may occur
-  there too; `crates/kernel/src/lib.rs` must contain `#![deny(unsafe_code)]`; and
-  `tools/check-lints-mutation.py` pins list-form `allow`, `expect`, whitespace variants,
-  crate-level `warn`, a bare unsafe expression in a kernel integration test, and a second
-  allowance in `activation.rs`, plus an unlisted third unsafe expression in `activation.rs`.
+- **The check-lints contract (P-09, extended by M3 B1 and HOB-92)** audits the `unsafe` sites instead of permitting a spawn:
+  exactly two lint overrides naming `unsafe_code` may occur in the workspace outside
+  `crates/act` — one in `crates/kernel/src/activation.rs`, one in
+  `bins/probe/src/driver.rs`; each boundary holds exactly two unsafe expressions; the probe
+  package denies `unsafe_code` crate-wide; `crates/kernel/src/lib.rs` must contain
+  `#![deny(unsafe_code)]`; and `tools/check-lints-mutation.py` pins list-form `allow`,
+  `expect`, whitespace variants, crate-level `warn`, a bare unsafe expression in a kernel
+  integration test, a second allowance in `activation.rs`, and an unlisted third unsafe
+  expression in `activation.rs`.
 
 **Alternative: allow `Command::new` in `bins/probe/tests/` and spawn the binary with `LISTEN_FDS`.**
 Lost: it widens the spawn lint to a directory. Setting `LISTEN_PID` after the fork also needs
@@ -432,9 +452,11 @@ R27); only the hub.rs module doc was stale, and this package fixes it.
    short write is abandoned), then `finish`. Any other read or write error is `finish` (Rust
    ignores `SIGPIPE`, so a gone peer is `EPIPE`). A connection still open after a turn whose poll
    reported `POLLHUP` or `POLLERR` is `finish`ed.
-7. Never bind, install a signal handler, use `SO_PEERPIDFD` or spawn a process. The P-11 systemd
-   units set `RestartPreventExitStatus=2`, so `Restart=` does not retry a start-up refusal;
-   socket activation can start it again until the start limit.
+7. Never bind, install a signal *handler*, use `SO_PEERPIDFD` or spawn a process. The loop's own
+   `signalfd` is the sanctioned alternative to a handler (§(f)): it delivers the signal into the
+   poll loop instead of running code in signal context. The P-11 systemd units set
+   `RestartPreventExitStatus=2`, so `Restart=` does not retry a start-up refusal; socket
+   activation can start it again until the start limit.
 8. Tests (§(h)): hello, `current`, `subscribe` over a real socket on `FixedBackend` (`Turn` via its
    `seq` field);
    a slow reader (the hub sheds, others are served); EOF; refused unknown and missing fd names;
