@@ -69,7 +69,9 @@ load_controller_env() {
   # Imported rather than sourced wholesale: this is the one place `dev` decides what
   # of the controller configuration reaches the container it builds.
   local lib=$script_dir/lib.sh
-  [[ -f $lib && -z ${AGENT_DEV_HX:-} ]] || return 0
+  # The seam only replaces hx; it must not suppress the AGENT_DEV_* defaults, which
+  # are configuration and come from the committed set like every other default.
+  [[ -f $lib ]] || return 0
   set +e
   # shellcheck disable=SC1090
   ( export CONTROLLER_INIT_READONLY=1; . "$lib"; controller_init; declare -p CONTROLLER_REMOTE_GATE_HOSTS AGENT_DEV_HOST AGENT_DEV_WAIT_S 2>/dev/null ) >"$ctl_env_file" 2>/dev/null
