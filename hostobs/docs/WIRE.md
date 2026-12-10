@@ -755,7 +755,7 @@ returns `unknown-verb` before the level check at every level.
 
 **`resource-limits/1` — declared consumer contract, unserved in this build.** It is an annotation-grade
 host-fact surface, not a metric column: one request reads a fact set and is neither sampled nor a window.
-The request is `{"verb":"resource-limits","args":{"unit":<systemd-unit-name>}}` on the observer
+The request is `{"verb":"resource-limits","corr":<non-zero>,"args":{"unit":<systemd-unit-name>}}` on the observer
 socket selected by `HOSTOBS_OBSERVER_SOCKET`. The exact result keys are `unit`, `load_state`,
 `control_group` and `slices`. `unit` is the requested systemd unit; `load_state` is `"loaded"`;
 `control_group` is its absolute `ControlGroup`; `slices` contains the nearest slice containing the requested

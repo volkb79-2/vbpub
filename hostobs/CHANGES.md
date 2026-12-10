@@ -11,6 +11,14 @@
   storage and counters, and its API tests. Connection-owned annotation spans and their tests are
   unchanged.
 
+- **Fixed (S2/S3 review):** the `resource-limits/1` consumer example in `docs/CONSUMERS.md` and the
+  request line in `docs/WIRE.md` §4.13 now carry the non-zero `corr` the classifier requires; a JSON
+  REQ without one is `bad-request`. `docs/PROBE-PROCESS.md` §(f) no longer promises that every client
+  receives `closing shutting-down` (WIRE §5.4 makes that final write best-effort and says a client
+  must not depend on it) and no longer states a wall-clock exit bound. The socket test asserts the
+  shutdown behaviour with a hang guard instead of a `2 × tick_ms` wall-clock assertion, which a
+  loaded host could fail without a signal-path defect.
+
 ### Added (P5b-3 bounded history and process query serving; `HOB-54` stays open)
 
 - **`crates/serve/src/query.rs`**: the independent `QueryBackend` source seam and the normative

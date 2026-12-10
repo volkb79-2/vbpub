@@ -249,10 +249,15 @@ reverse, silently.
 - **`SIGTERM` is blocked and watched through `signalfd` in the existing poll loop.** `main`
   creates the signal fd before starting the sampler, so the sampler inherits the blocked mask.
   A readable signal fd sets the existing stop flag. The loop then follows the same
-  `Server::shutdown()` path as an internal stop: each connected client receives
-  `closing shutting-down`, every connection is finished, and open spans get the same inferred
-  abandoned ends as on the internal path. The probe exits 0 within 2 × `tick_ms` of the signal.
-  Connections arriving during a restart wait in the systemd socket backlog for the next probe.
+  `Server::shutdown()` path as an internal stop: it makes the one non-blocking final write of
+  `closing shutting-down` per connection, finishes every connection, and open spans get the same
+  inferred abandoned ends as on the internal path. That final write is the best-effort one WIRE
+  §5.4 describes: a connection whose head is partially written, or whose write is short or
+  `WouldBlock`, sees the close without the closing frame, and a client must not depend on
+  receiving it. The probe exits 0 after the turn that observed the signal completes — a turn
+  already sealing a segment runs to its end first, so the signal is not a wall-clock bound on
+  a loaded host. Connections arriving during a restart wait in the systemd socket backlog for
+  the next probe.
 - **`SIGKILL` and a crash are not handled.** They do not let the poll loop run, so clients can
   observe EOF or `ECONNRESET` and open spans do not receive inferred ends.
 - **The internal stop path:** the sampler thread holds a drop guard that sets the shared stop
