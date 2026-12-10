@@ -3017,13 +3017,16 @@ def test_pi_tool_result_paired_with_harness_search_does_not_inflate_hits(
     for name in search._CURRENT_SESSION_ENV:
         monkeypatch.delenv(name, raising=False)
 
+    index_path = tmp_path / "index" / "harness.db"
     [hit] = search.search_sessions(
         "needle", client="pi", source_roots=(root,), role="any",
         include_current=True,
-        index_path=tmp_path / "index" / "harness.db",
+        index_path=index_path,
     )
     assert hit.matching_records == 1
     assert hit.operator_turns == 1
+    [session] = HarnessSearchIndex(index_path).get_sessions(clients=("pi",))
+    assert session.record_count == 1
 
 
 def test_claude_is_compact_summary_marker_is_synthetic_without_text_heuristic(
