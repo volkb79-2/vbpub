@@ -118,6 +118,12 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   cwd; the output is flat because Pi stores no parent/child agent lineage.
 
 ### Fixed
+- Shared record search now retains Codex compaction summaries as synthetic
+  evidence, keeps Pi extension messages searchable through the operator role
+  without counting them as turns, and indexes OpenCode tool inputs/results.
+  Claude extraction preserves source prose when a narrower search projection
+  cannot classify it. Readback tail budgeting now reserves space for protected
+  operator/interview material before assigning recent prose to the tail.
 - Indexed search now closes each SQLite connection after its transaction,
   including error and rollback paths, so repeated searches do not leave cache
   handles open.

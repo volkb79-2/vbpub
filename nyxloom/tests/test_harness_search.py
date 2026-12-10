@@ -5357,7 +5357,10 @@ def test_index_record_stream_skips_bad_lines_headers_and_vanished_files(tmp_path
     )) == []
 
     subagent = tmp_path / "project" / "parent" / "subagents" / "agent-id.jsonl"
-    _write_jsonl(subagent, {"type": "user", "content": "hello"})
+    _write_jsonl(subagent, {
+        "type": "user", "uuid": "user-1", "parentUuid": None,
+        "sessionId": "parent", "message": {"role": "user", "content": "hello"},
+    })
     [(_session_id, item)] = list(search._iter_jsonl_index_records(
         "claude", [search._DiscoveredSession("claude", "agent-id", str(subagent))],
     ))

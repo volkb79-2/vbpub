@@ -989,9 +989,9 @@ def _write_claude_code_family_fixture(tmp_path: Path) -> Path:
     resolved via toolUseId cross-reference, not isSidechain."""
     root = tmp_path / "root.jsonl"
     root.write_text("\n".join(json.dumps(r) for r in [
-        _rec(type="user", uuid="u1", timestamp="2026-01-01T00:00:00Z",
+        _rec(type="user", uuid="u1", sessionId="root", timestamp="2026-01-01T00:00:00Z",
              message={"role": "user", "content": "please look into this"}),
-        _rec(type="assistant", uuid="a1", timestamp="2026-01-01T00:00:01Z",
+        _rec(type="assistant", uuid="a1", sessionId="root", timestamp="2026-01-01T00:00:01Z",
              message={"role": "assistant", "content": [
                  {"type": "tool_use", "id": "tu-child1", "name": "Agent", "input": {}},
              ]}),

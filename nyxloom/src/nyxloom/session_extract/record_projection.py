@@ -370,6 +370,10 @@ def _project_codex(
             role, text = projection
             if not text:
                 return ()
+            synthetic = (
+                record.get("subtype") in ("compact_summary", "compact_boundary")
+                or record.get("isCompactSummary") is True
+            )
             if role == "user" and _lifecycle_command(text):
                 return (_record(
                     client="codex", session_id=session_id, source_path=source_path,
@@ -382,7 +386,8 @@ def _project_codex(
                 source_kind="codex-rollout", timestamp=timestamp,
                 role="operator" if role == "user" else "assistant",
                 record_type="operator_text" if role == "user" else "assistant_prose",
-                kind="conversation", text=text, metadata_fields=_clean_fields(fields),
+                kind="synthetic" if synthetic else "conversation", text=text,
+                synthetic=synthetic, metadata_fields=_clean_fields(fields),
             ),)
         if payload.get("type") == "context_compacted":
             return (_record(
@@ -507,7 +512,7 @@ def _project_pi(
         if text:
             return (_record(
                 client="pi", session_id=session_id, source_path=source_path,
-                source_kind=source_kind, timestamp=timestamp, role="assistant",
+                source_kind=source_kind, timestamp=timestamp, role="operator",
                 record_type="assistant_prose", kind="synthetic", text=text,
                 synthetic=True, metadata_fields=fields,
             ),)
@@ -637,19 +642,52 @@ def _project_opencode(
         return ()
     fields = dict(inherited)
     parts = record.get("parts")
-    text_parts = []
+    text_parts: list[str] = []
+    tool_records: list[ProjectedRecord] = []
     for part in parts if isinstance(parts, list) else []:
-        if not isinstance(part, dict) or part.get("type") != "text":
+        if not isinstance(part, dict):
             continue
-        text = part.get("text")
-        if not isinstance(text, str) or not text:
+        if part.get("type") == "text":
+            text = part.get("text")
+            if isinstance(text, str) and text:
+                text_parts.append(text)
             continue
-        text_parts.append(text)
-    if not text_parts:
-        return ()
+        if part.get("type") != "tool":
+            continue
+        state = part.get("state")
+        state = state if isinstance(state, dict) else {}
+        tool_name = part.get("tool") or part.get("name") or "unknown"
+        call_id = part.get("callID") or part.get("call_id")
+        call_fields = dict(fields)
+        if isinstance(call_id, str) and call_id:
+            call_fields["tool_call_id"] = call_id
+        tool_input = state.get("input", part.get("input"))
+        if tool_input is not None:
+            tool_records.append(_record(
+                client="opencode", session_id=session_id, source_path=source_path,
+                source_kind="opencode-session", timestamp=timestamp, role="tool",
+                record_type="tool_input", kind="conversation",
+                text=json.dumps(
+                    {"name": tool_name, "input": tool_input},
+                    ensure_ascii=False, sort_keys=True,
+                ), metadata_fields=_clean_fields(call_fields),
+            ))
+        tool_output = state.get("output", part.get("output"))
+        if tool_output is not None:
+            output_text = (
+                tool_output if isinstance(tool_output, str)
+                else json.dumps(tool_output, ensure_ascii=False, sort_keys=True)
+            )
+            if output_text:
+                tool_records.append(_record(
+                    client="opencode", session_id=session_id, source_path=source_path,
+                    source_kind="opencode-session", timestamp=timestamp, role="tool",
+                    record_type="tool_result", kind="conversation", text=output_text,
+                    metadata_fields=_clean_fields(call_fields),
+                ))
     lifecycle = [text for text in text_parts if role == "user" and _lifecycle_command(text)]
     prose = [text for text in text_parts if text not in lifecycle]
-    out = []
+    out = list(tool_records)
     if lifecycle:
         out.append(_record(
             client="opencode", session_id=session_id, source_path=source_path,

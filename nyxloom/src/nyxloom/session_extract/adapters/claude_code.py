@@ -1176,9 +1176,11 @@ def parse_record(
                          if item.text == text),
                         None,
                     )
-                    if match_index is None:
-                        continue
-                    text = projected_prose.pop(match_index).text
+                    if match_index is not None:
+                        text = projected_prose.pop(match_index).text
+                    # The shared search projection is intentionally narrower
+                    # than extraction. A projection mismatch must never erase
+                    # valid source prose from a read-back.
                     intent_line, rest = toolresult.paired_intent(text)
                     state.pending_intent = intent_line
                     state.pending_intent_msg = msg_id
