@@ -645,6 +645,16 @@ def test_claude_bash_external_paths_are_reported_and_costed(metrics, monkeypatch
     assert "/tmp/external-project/src/module.py" in out
 
 
+def test_orientation_without_path_inventory_does_not_claim_classification(metrics, capsys):
+    metrics._print_orientation(
+        "legacy", {
+            "per_file": {}, "boundary_idx": None, "orientation_calls": 0,
+            "total_tokens": 0, "bash_calls_before_boundary": 0, "events": [],
+        }, None, False, "edit", "calls", False,
+    )
+    assert "Path classification:" not in capsys.readouterr().out
+
+
 def test_claude_boundary_labels_its_assistant_message_index(metrics, monkeypatch, capsys, tmp_path):
     transcript = _write(tmp_path, "claude-batched.jsonl", [
         {"type": "assistant", "timestamp": "2026-12-04T00:00:00Z",
@@ -778,6 +788,12 @@ def test_nested_shell_redirects_and_unspaced_operators_are_writes(metrics):
     assert metrics._bash_mutation_targets("echo x>out.txt") == ["out.txt"]
 
 
+def test_nested_shell_scanner_deduplicates_repeated_script_text(metrics):
+    command = "bash -c 'echo x > out.txt'; sh -c 'echo x > out.txt'"
+
+    assert metrics._bash_nested_scripts(command) == ["echo x > out.txt"]
+
+
 def test_bash_path_scanner_trims_closing_shell_punctuation(metrics):
     assert metrics._pi_bash_paths(
         "cat $(wc -l src/a.py)", ("/checkout/",),
@@ -793,6 +809,7 @@ def test_bash_path_scanner_trims_closing_shell_punctuation(metrics):
 def test_bash_lexer_unwraps_control_words_and_wrapper_options(metrics):
     assert metrics._bash_commands("") == []
     assert metrics._unwrap_shell_prefix([]) == []
+    assert metrics._unwrap_shell_prefix(["(", "cd", "src"]) == ["cd", "src"]
     assert metrics._bash_commands_from_tokens([]) == []
     assert metrics._shell_c_script([]) is None
     assert metrics._bash_mutation_targets("MODE=x perl -i -pe 's/x/y/' src/a.py") == [
