@@ -1433,23 +1433,27 @@ cgroup-namespace root (`/proc/self/cgroup` = `0::/`), one entity `/`, 60 interva
 `tick_ms = 1000`. The controller's recorded baseline: `cpu.usage_usec` for entity `/` (the
 container cgroup, which holds the probe **and** both clients) rose 51,373,727 (seq 2) →
 51,470,160 (seq 62), a delta of **96,433 µs**. For scale the S1 TCG guest measured 4,940,500 µs
-over the same window: ~51× the cgroup delta, and ≈70× the scope-matched process figure. The probe's own process `(utime+stime)` delta and
+over the same window: ~62× the scope-matched process figure below (the cgroup delta and the
+process figure are different scopes and not interchangeable). The probe's own process
+`(utime+stime)` delta and
 `status.tick.scan_ms` — the figures this issue actually asks for — are printed beside it by the
 new recipe, [`docs/OBSERVED-OVERHEAD.md`](docs/OBSERVED-OVERHEAD.md), and the controller records
 the block its run printed beside this issue. The tool hard-codes none of these numbers.
 
-**The block the recipe prints (2026-12-10, `8bbdff477`, three runs, all `HOB99_VERDICT PASS`).**
-`HOB99_PROBE_PROC_CPU_USEC = 70000` over 60 intervals, i.e. **`HOB99_PROBE_CPU_PER_TICK_US = 1166`
-— about 1.17 ms of probe CPU per one-second tick, ~0.12 % of one core**. The counter's quantum
-bounds that: `SC_CLK_TCK = 100`, so the delta is 7 clock ticks and the per-tick figure is
-1000–1333 µs; three runs printing the same integers is the 10 ms counter's granularity, not a
-stability result. `HOB99_SCAN_MS = 0` (one entity) and `HOB99_TICKS_SKIPPED_VALUES = [0]`; the
-recorded run predates `HOB99_STATUS_SEQ`, and the tool now sends the status request inside the
-measured window so a re-run can print it there. The container-cgroup figure beside it
-(`HOB99_ENTITY_CPU_USEC`) was 85,449 / 89,252 / 86,122 µs, the extra being the two clients and the
-harness in the same cgroup. `HOB99_SCOPE` for each run:
-`entity=/ entities=1 sampled-cgroup=/ pid-shape=exec-in-place`.
-The controller's evidence (block, transcript, conditions) is
+**The block the recipe prints (2026-12-10, head `850e1a5d7`, `HOB99_VERDICT PASS`).**
+`HOB99_PROBE_PROC_CPU_USEC = 80000` over 60 intervals, i.e. **`HOB99_PROBE_CPU_PER_TICK_US = 1333`
+— about 1.3 ms of probe CPU per one-second tick, ~0.13 % of one core**. The counter's quantum
+bounds that: `SC_CLK_TCK = 100`, so the delta is 8 clock ticks and the per-tick figure is
+1250–1417 µs. Three runs of this recipe have printed 7, 8 and 9 clock ticks (70,000 / 80,000 /
+90,000 µs, per-tick 1166 / 1333 / 1500 µs): they agree on the order of magnitude and disagree on
+the digit, which is what a 10 ms counter gives, not a stability result. `HOB99_SCAN_MS = 0` (one
+entity), `HOB99_TICKS_SKIPPED_VALUES = [0]`, `HOB99_STATUS_SEQ = 62` (the last delivered tick, so
+inside the measured window). The container-cgroup figure beside it (`HOB99_ENTITY_CPU_USEC`) was
+91,384 µs, the extra being the two clients and the harness in the same cgroup.
+`HOB99_SCOPE` for the recorded run:
+`entity=/ entities=1 sampled-cgroup=/ block-contents=not-enumerated process=probe(pid=363)
+pid-shape=exec-in-place spawner=363 observed_argv0=sh attempts=2`. The controller's evidence
+(block, transcript, conditions) is
 `.controller-state/hostobs/evidence/hob99-native-container-20261210/REPORT.md`.
 
 The measured half is the **release build on native hardware in a container with one entity**,
