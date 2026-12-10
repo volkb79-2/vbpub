@@ -571,7 +571,7 @@ def _advance_stream_state(
         return
     if role == "user":
         state.clear_pending_prose_copies()
-    elif role == "assistant":
+    else:
         state.consume_question_prose_copy(text)
 
 
