@@ -87,6 +87,19 @@ check_sender_override() {
     || fail 'PI_CTL_SEND_FROM was not honoured'
   id=$(<"$out")
   [[ -f $STATE/inbox/hostobs/$id-from-edge.msg ]] || fail 'PI_CTL_SEND_FROM did not change the file name'
+  # The default sender is CONFIGURATION, not a literal in the script: this CLI
+  # loads the layered config (`.env.controller`, then the host's
+  # controller.local.env, then the caller), so a host can set its own sender
+  # without an export. Without the load this case wrote `main` instead of `host`.
+  mkdir -p "$ROOT/home/controller"
+  printf 'PI_CTL_SEND_FROM=host\n' > "$ROOT/home/controller/controller.local.env"
+  run_send "$WORK" -- hostobs 'from the host config' > "$out" 2>&1 \
+    || fail 'a sender from controller.local.env was not honoured'
+  id=$(<"$out")
+  [[ -f $STATE/inbox/hostobs/$id-from-host.msg ]] || fail 'controller.local.env did not supply the sender'
+  # Later checks expect the shipped default sender again: this host file is one
+  # case's fixture, not a persistent override.
+  rm -f -- "$ROOT/home/controller/controller.local.env"
 }
 
 check_name_and_body_refusals() {
@@ -114,9 +127,10 @@ check_name_and_body_refusals() {
   contains "$out" 'unknown option' 'an unknown option is refused'
   # A refusal must leave no message behind: a half-valid write would be a
   # message the receiving session could act on.
-  # Four messages exist by now: the plain send, the stdin send and the two
-  # sender-override sends above. A refusal must not add a fifth.
-  [[ $(find "$STATE/inbox" -name '*.msg' | wc -l) == 4 ]] || fail 'a refused send still wrote a message file'
+  # Five messages exist by now: the plain send, the stdin send, the two
+  # sender-override sends and the host-config sender send above. A refusal must
+  # not add a sixth.
+  [[ $(find "$STATE/inbox" -name '*.msg' | wc -l) == 5 ]] || fail 'a refused send still wrote a message file'
 }
 
 check_size_limit() {
@@ -135,7 +149,7 @@ check_size_limit() {
     fail 'a size limit below the extension minimum was accepted'
   fi
   contains "$out" 'PI_CTL_MAX_SEND_BYTES must be an integer' 'a size limit below the minimum is refused'
-  [[ $(find "$STATE/inbox" -name '*.msg' | wc -l) == 4 ]] || fail 'a refused size still wrote a message file'
+  [[ $(find "$STATE/inbox" -name '*.msg' | wc -l) == 5 ]] || fail 'a refused size still wrote a message file'
   # The limit is honoured, not just parsed: a body exactly at the limit passes and
   # the message after it is counted.
   local exact
@@ -143,7 +157,7 @@ check_size_limit() {
   if ! run_send "$WORK" PI_CTL_MAX_SEND_BYTES=256 -- hostobs "$exact" > "$out" 2>&1; then
     fail 'a body exactly at the configured limit was refused'
   fi
-  [[ $(find "$STATE/inbox" -name '*.msg' | wc -l) == 5 ]] || fail 'an accepted body did not produce exactly one message file'
+  [[ $(find "$STATE/inbox" -name '*.msg' | wc -l) == 6 ]] || fail 'an accepted body did not produce exactly one message file'
 }
 
 check_path_refusals() {

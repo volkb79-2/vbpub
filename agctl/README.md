@@ -5,31 +5,51 @@ which state, which branch and head a worktree holds, whether that head is merged
 `origin/main`, which runs are live, which gate slots are held and which recorded gate result
 belongs to which head — each field naming the source it came from and that source's age.
 
-**Status: slice 1 is being built.** `agctl estate` reads git, the legacy flat run records, the
-remote-gate results and gate lock files, each peer's `STATE.md` package lines, the handover's
-merge-queue line and the handover ages; `agctl providers` and `agctl routes` print the two
-launch registries (the provider/route split of DESIGN §5, below). `run`, `status`/`check`/`limits`,
-the live provider availability view, `plan.yaml` and the handover verbs are later packages
-(backlog AGC-4 and AGC-6). `agctl estate --header` prints the compact block DESIGN section 8
-item 1d describes. Design: [`docs/design/agctl/DESIGN.md`](../docs/design/agctl/DESIGN.md)
+**Status:** the read-only estate and launch-registry views are shipped, as are the
+first-party context economics library and `agctl context` verbs. `run`,
+`status`/`check`/`limits`, live provider availability, `plan.yaml` and handover verbs remain
+later packages (backlog AGC-4 and AGC-6). `agctl estate --header` prints the compact block
+DESIGN section 8 item 1d describes. Design: [`docs/design/agctl/DESIGN.md`](../docs/design/agctl/DESIGN.md)
 sections 2, 4a, 5 and 8 item 1d.
 
-## Context size and what compaction costs
+## Context economics
 
-A controller cannot see what its own context costs or whether compacting now is the cheaper
-move. [`docs/CONTEXT-ECONOMICS.md`](docs/CONTEXT-ECONOMICS.md) records the machinery that
-already exists for this (the `[context]` notes appended to an implementer's tool results, the
-`context-policy.json` thresholds, the `.live` gauge, the interactive hooks), the token economics
-measured from a real controller session, and the compaction break-even formula with its verdict.
-It is a mapping and a model, **not a shipped capability**: `agctl context` — fill, model, effort,
-creep rate and calls-of-headroom, queryable instead of read from a footer — does not exist yet.
+`agctl context` is a deterministic, read-only model over files the caller names. It does not
+discover a live session or checkout, contact a provider, or change the harness's hard limits.
+Advice can say `continue`, `plan_yield`, `seek_boundary`, `yield_at_boundary`, `urgent` or
+`unavailable`; it never blocks or triggers a handoff.
 
-Read it before building that verb: the measured numbers matter. 99.00 % of all read volume in a
-typical DeepSeek controller session is **cache-read**, output is 0.79 % of tokens, and cache-read
-is 50× cheaper than fresh input, so the handoff-and-reread cost of a compaction is repaid after
-roughly 16 calls at a high fill. A tool that priced compaction without separating cache-read from
-fresh input would be wrong by two orders of magnitude, and one that assumed compaction is
-expensive would advise against the cheaper option.
+```bash
+agctl context analyze --scenario examples/context/scenarios.json --json
+agctl context advise --config examples/context/advice.json \
+  --events examples/context/events.jsonl --session impl-live --json
+agctl context replay --config examples/context/replay.json --json
+```
+
+`analyze` accepts one scenario or a `{"scenarios": [...]}` batch and emits
+`compaction-batch/1` with nested `compaction-simulation/1` results. `advise` reads normalized
+event JSONL and explicit economic assumptions; each request row states its fresh, cache-read,
+cache-write (including an explicit zero) and output counts. It emits `compaction-advice/1`.
+`replay` compares finite boundary policies and emits `compaction-boundary-replay/1`. An
+infeasible forecast has `feasible: false`, `cost_usd: null` and a reason; an unavailable input
+has `null` plus a status reason or an `urgency: "unavailable"` explanation. Missing price,
+growth or headroom is never silently priced as zero.
+
+`agctl.toml` may carry `[context]` sampling settings. When that table is absent, the defaults
+are `min_growth_samples = 5`, `recent_requests = 30`, and `min_reset_samples = 3`. These are
+sample counts, not token thresholds. `[[role_profile]]` entries provide explicit role, model,
+effort, context window, output reserve, prices and `history_miss_fraction`; select one with
+`advise --profile ID`. Advice JSON names `pricing`, `context_window`, `output_reserve`, optional
+`pending_prompt_tokens` and `successor`; missing pending input remains unknown with a reason.
+`AGCTL_TOML` selects the file as it does for the other agctl settings.
+See the paste-ready [`CONSUMERS.md`](docs/CONSUMERS.md) example, the formulas and assumptions in
+[`CONTEXT-ECONOMICS.md`](docs/CONTEXT-ECONOMICS.md), and the reasons for these boundaries in
+[`DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md).
+
+Harness adapters may emit the documented `AGCTL_STATE v1` markers `orientation_read`, `ready`,
+`subtask_start id=...`, `semantic_boundary id=... next=...`, `preparing_handoff`, and
+`handoff_complete`. This package documents the vocabulary and reads normalized event JSONL; it
+does not parse live sessions or raw marker lines.
 
 ## Install
 

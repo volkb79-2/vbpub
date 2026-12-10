@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -2808,7 +2809,8 @@ def test_versions_main_reports_text_and_maps_domain_failures(monkeypatch, capsys
     assert "preview" in overview and "resolve" in overview
     assert versions.main(["preview"]) == 0
     assert "No version targets" in capsys.readouterr().out
-    monkeypatch.setattr(versions, "_recorded_versions", lambda *_args: [{"z": 1, "a": 2}])
+    # KI-233 adds `now` and `report_config` to the call, so the stub must take them.
+    monkeypatch.setattr(versions, "_recorded_versions", lambda *_args, **_kwargs: [{"z": 1, "a": 2}])
     assert versions.main(["preview", "--json"]) == 0
     json_report = json.loads(capsys.readouterr().out)
     assert json_report["schema_version"] == 1
@@ -4679,6 +4681,8 @@ def test_semver_oci_digest_policy_is_written_to_config_and_output(
     monkeypatch.setattr(versions, "candidates", lambda *_args: {"1.2.3": candidate})
     monkeypatch.chdir(tmp_path)
 
+    # KI-233: `preview` in this test runs at the SAME frozen instant as the
+    # resolve, so the record is 0 days old and the record-age verdict is fresh.
     assert versions.main(["resolve", "all", "--config", str(root_config)]) == 0
     capsys.readouterr()
     document = tomllib.loads((project_root / "cmru.toml").read_text(encoding="utf-8"))
@@ -4723,6 +4727,183 @@ def test_semver_oci_digest_policy_is_written_to_config_and_output(
         assert record["digest_reason"] == digest_reason
     else:
         assert "digest_reason" not in record
+
+
+def _stale_record_estate(tmp_path: Path, record_age_days: int) -> tuple[Path, Path]:
+    """A project whose committed record is `record_age_days` old at the frozen clock."""
+    recorded_at = datetime(2026, 12, 9, 12, tzinfo=timezone.utc) - timedelta(days=record_age_days)
+    project_versions = _versions_table(14) + f'''
+[versions.targets."pypi.requests".resolved]
+version = "2.32.0"
+resolved_at = "{versions._timestamp(recorded_at)}"
+age_cutoff = "{versions._timestamp(recorded_at - timedelta(days=14))}"
+
+[versions.targets."pypi.requests".resolved.sources.pypi]
+version = "2.32.0"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+'''
+    return _estate(tmp_path, project_versions=project_versions)
+
+
+def test_preview_reports_a_record_older_than_the_limit_as_stale_with_its_refresh_command(
+    tmp_path, monkeypatch, capsys,
+):
+    """KI-233: a record has no expiry, so preview must give the age verdict itself.
+
+    The record below is internally consistent -- its version, cutoff and source
+    all agree -- so every check the tool had before this one passed it, exactly
+    as `tester-base/tests/test_pins.py` passed a 2026-10-19 record forever.
+    """
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    root_config, project_root = _stale_record_estate(
+        tmp_path, versions.RECORD_MAX_AGE_DAYS + 1,
+    )
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "candidates", lambda *_args: {
+        "2.32.0": _candidate("2.32.0", now - timedelta(days=100), "pypi-upload-time"),
+    })
+    monkeypatch.chdir(tmp_path)
+
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == (
+        versions.exit_codes.REFUSED
+    ) == 4
+    captured = capsys.readouterr()
+    assert "STALE" in captured.out
+    assert "Records older than 28 days are stale" in captured.out
+    expected_command = (
+        f"cmru versions resolve --config {project_root / 'cmru.toml'} --target pypi.requests"
+    )
+    # No shell metacharacters in this path, so shlex quoting leaves it bare; the
+    # quoting itself is asserted below with a path that does need it.
+    assert expected_command in captured.out
+    # Exit 4 is "refresh, nothing is invalid", not 2 ("the declaration is wrong").
+    assert "must be refreshed" in captured.err
+
+    assert versions.main(["preview", "all", "--config", str(root_config), "--json"]) == 4
+    report = json.loads(capsys.readouterr().out)
+    record = next(item for item in report["targets"] if item["target"] == "pypi.requests")
+    assert record["stale_record"] is True
+    assert record["refresh_record"] == expected_command
+    assert record["recorded_at"] == versions._timestamp(
+        now - timedelta(days=versions.RECORD_MAX_AGE_DAYS + 1)
+    )
+    # The version still matches: staleness is a verdict about the RECORD, and it
+    # must not be smuggled into the published `status` spellings.
+    assert record["status"] == "matches"
+
+
+def test_preview_leaves_a_record_inside_the_limit_fresh(tmp_path, monkeypatch, capsys):
+    """The negative control: one day younger than the limit exits 0 and says `fresh`."""
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    root_config, _project_root = _stale_record_estate(
+        tmp_path, versions.RECORD_MAX_AGE_DAYS - 1,
+    )
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "candidates", lambda *_args: {
+        "2.32.0": _candidate("2.32.0", now - timedelta(days=100), "pypi-upload-time"),
+    })
+    monkeypatch.chdir(tmp_path)
+
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == 0
+    captured = capsys.readouterr()
+    assert "fresh" in captured.out and "STALE" not in captured.out
+    assert "Records older than" not in captured.out
+    assert versions.main(["preview", "all", "--config", str(root_config), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    record = next(item for item in report["targets"] if item["target"] == "pypi.requests")
+    assert "stale_record" not in record and "refresh_record" not in record
+    assert record["recorded_at"] == versions._timestamp(
+        now - timedelta(days=versions.RECORD_MAX_AGE_DAYS - 1)
+    )
+
+
+def test_record_age_verdict_ignores_a_target_window_of_zero():
+    """KI-233's explicit requirement: `age_window_days = 0` still gets the signal.
+
+    The window decides which VERSIONS are eligible; the record's age decides
+    whether anyone verified the pin lately. Those are different questions, so a
+    zero window must not suppress the second one.
+    """
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+    record = {"version": "1.2.3", "resolved_at": versions._timestamp(now - timedelta(days=90))}
+    assert versions._record_age(record, now) == (now - timedelta(days=90), True)
+    result = versions.TargetResult(
+        target_id="oci.own", version="1.2.3",
+        resolved_at=now, age_cutoff=now, sources={}, override=False,
+        reason=None, expires=None, owner="demo", age_window_days=0,
+    )
+    row = versions._report_record(
+        result, {"mode": "single", "constraint": "*"}, record,
+        now=now, refresh_command="cmru versions resolve --config demo/cmru.toml --target oci.own",
+    )
+    assert row["age_window_days"] == 0 and row["stale_record"] is True
+    assert versions._render_report([row]).count("STALE") == 1
+
+
+def test_the_refresh_command_survives_a_config_path_a_shell_would_split(tmp_path, monkeypatch, capsys):
+    """8.1.0 review finding: the command is meant to be PASTED, so it must be shell-quoted."""
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    spaced = tmp_path / "repo copy"
+    spaced.mkdir()
+    project_root = spaced / "demo"
+    project_root.mkdir()
+    (project_root / "cmru.toml").write_text(_project_config("demo", _versions_table(14)), encoding="utf-8")
+    stale = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    with (project_root / "cmru.toml").open("a", encoding="utf-8") as handle:
+        handle.write(f'''
+[versions.targets."pypi.requests".resolved]
+version = "2.32.0"
+resolved_at = "{versions._timestamp(stale)}"
+age_cutoff = "{versions._timestamp(stale - timedelta(days=14))}"
+
+[versions.targets."pypi.requests".resolved.sources.pypi]
+version = "2.32.0"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+''')
+    root_path = spaced / "cmru.orchestration.toml"
+    root_path.write_text(_root_config("demo", ""), encoding="utf-8")
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "candidates", lambda *_args: {
+        "2.32.0": _candidate("2.32.0", now - timedelta(days=200), "pypi-upload-time"),
+    })
+    monkeypatch.chdir(spaced)
+
+    assert versions.main(["preview", "all", "--config", str(root_path), "--json"]) == 4
+    report = json.loads(capsys.readouterr().out)
+    record = next(item for item in report["targets"] if item["target"] == "pypi.requests")
+    # `shlex.split` is the shell's own answer: if it yields exactly these five
+    # arguments, the pasted command reaches the same target the record is in.
+    assert shlex.split(record["refresh_record"]) == [
+        "cmru", "versions", "resolve",
+        "--config", str(project_root / "cmru.toml"), "--target", "pypi.requests",
+    ]
+
+
+def test_record_age_verdict_is_absent_without_a_record_and_never_crashes_on_a_bad_stamp():
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+    for value in (None, "2.32.0", {}, {"version": "2.32.0"}, {"resolved_at": 7},
+                  {"resolved_at": "not-a-timestamp"}):
+        assert versions._record_age(value, now) is None
 
 
 def test_semver_oci_digest_true_matches_the_undeclared_default(monkeypatch):

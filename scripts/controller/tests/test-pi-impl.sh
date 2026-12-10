@@ -19,6 +19,9 @@ unset BASH_ENV ENV
 # agent's PATH), so the caller's ambient value must not decide these checks:
 # every check that cares names it explicitly.
 unset PI_CODING_AGENT_DIR FAKE_PIDNS_WRAPPER_RC FAKE_PI_AUTH_CHECK_RC
+# The committed default is PI_CTL_PIDNS=off; the checks below pin the sandbox contract, so they run
+# with the switch explicitly on. check_pidns_switch is the one that measures the off path.
+export PI_CTL_PIDNS=on
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 PI_IMPL_SOURCE=${PI_IMPL_SCRIPT:-$SCRIPT_DIR/../pi-impl.sh}
 JOB_STATUS=${JOB_STATUS_SCRIPT:-$SCRIPT_DIR/../job-status.sh}
@@ -921,6 +924,7 @@ check_live_snapshot() {
   local ctl=$ROOT/live-ctl
   rm -rf "$ctl"; mkdir "$ctl"
   ln -s "$(dirname -- "$SRC")"/* "$ctl"/
+  ln -s "$(dirname -- "$SRC")/.env.controller" "$ctl/.env.controller"
   ln -sf "$PILIVE" "$ctl/pi-live.py"
   PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
     CONTROLLER_OD_STATE="$ROOT/live-state.json" \
@@ -2201,6 +2205,7 @@ guard_refuses_when_shim_absent() {
   local kind=$1 shim=$2 mutilated=$ROOT/mutilated-$1
   rm -rf "$mutilated"; mkdir -p "$mutilated"
   ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+  ln -s "$(dirname -- "$SRC")/.env.controller" "$mutilated/.env.controller"
   # `rm -f` and not `rm -rf`: the glob above made pi-shims a SYMLINK to the real
   # directory, and -f removes the link without ever following it.
   rm -f "$mutilated/pi-shims"
@@ -2335,7 +2340,9 @@ check_implementer_mode_unchanged() {
   local argv
   clean_worktree
   argv_reset
-  PI_LIVE=0 wait_launch_sequence implementer-mode deepseek-pi-volker pi-success
+  # The off default carries no wrapper; this case pins the wrapper's argv shape under `on`
+  # (the default-off shape is check_pidns_switch's job below).
+  PI_LIVE=0 PI_CTL_PIDNS=on wait_launch_sequence implementer-mode deepseek-pi-volker pi-success
   argv_has --no-extensions 'an implementer launch disables extension discovery for the fixed backend'
   argv_has_pair -e "$TEST_CONTROLLER/pi-pidns-extension.js" 'an implementer launch loads the fixed namespace extension'
   argv_has_pair -e "$TEST_CONTROLLER/pi-ctx-extension.js" 'an implementer launch loads the context signal extension'
@@ -2971,6 +2978,7 @@ check_rule_file_missing_refused() {
     mutilated=$ROOT/rules-missing-$mode
     rm -rf "$mutilated"; mkdir -p "$mutilated"
     ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+    ln -s "$(dirname -- "$SRC")/.env.controller" "$mutilated/.env.controller"
     rm -f "$mutilated/implementer-prompt-rules.md" "$mutilated/review-prompt-rules.md" \
       "$mutilated/implementer-yield-block.md"
     rm -f "$mutilated/pi-shims"
@@ -3078,7 +3086,7 @@ check_yield_block_threshold_override() {
   # renders those numbers into the prompt and announces them.
   local policy_dir=$ROOT/policy-thresholds soft=88000 hard=99000
   rm -rf "$policy_dir"; mkdir -p "$policy_dir"
-  cp -a -- "$(dirname -- "$SRC")"/* "$policy_dir/"
+  cp -a -- "$(dirname -- "$SRC")"/. "$policy_dir/"
   sed -e "s/\"soft_tokens\": [0-9]*/\"soft_tokens\": $soft/" \
     -e "s/\"hard_tokens\": [0-9]*/\"hard_tokens\": $hard/" \
     "$policy_dir/context-policy.json" > "$policy_dir/context-policy.json.new"
@@ -3113,7 +3121,7 @@ check_yield_block_threshold_override() {
   for name in yield-block-policy-zero yield-block-policy-text yield-block-huge yield-block-wrap; do
     policy_dir=$ROOT/policy-$name
     rm -rf "$policy_dir"; mkdir -p "$policy_dir"
-    cp -a -- "$(dirname -- "$SRC")"/* "$policy_dir/"
+    cp -a -- "$(dirname -- "$SRC")"/. "$policy_dir/"
     case $name in
       yield-block-policy-zero)
         sed -e 's/"soft_tokens": [0-9]*/"soft_tokens": 0/' \
@@ -3229,6 +3237,7 @@ check_yield_block_refused() {
   mutilated=$ROOT/yield-block-missing
   rm -rf "$mutilated"; mkdir -p "$mutilated"
   ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+  ln -s "$(dirname -- "$SRC")/.env.controller" "$mutilated/.env.controller"
   rm -f "$mutilated/implementer-yield-block.md" "$mutilated/pi-shims"
   cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
   before=$(pi_invocations)
@@ -3501,6 +3510,37 @@ JSON
   argv_absent -e 'review argv never loads an extension with -e'
   argv_absent "$extension" 'review does not load the implementer PID namespace extension'
   [[ $(pidns_probe_count) == 0 ]] || fail 'review mode ran an implementer shell preflight'
+}
+
+# CTL-109: one PI_CTL_PIDNS value decides the implementer's model-facing shell too. off launches
+# pi's own bash with no wrapper probe and no wrapper extension; on keeps the old contract; a typo
+# refuses before the run name is claimed.
+check_pidns_switch() {
+  local extension=$TEST_CONTROLLER/pi-pidns-extension.js ctx=$TEST_CONTROLLER/pi-ctx-extension.js
+
+  clean_worktree
+  argv_reset
+  : > "$PI_PIDNS_PROBE_LOG"
+  PI_CTL_PIDNS=off wait_launch pidns-off deepseek-pi-volker pi-success /dev/null
+  argv_has --no-extensions 'off keeps extension discovery disabled'
+  argv_has_pair -e "$ctx" 'off still loads the context extension'
+  argv_absent "$extension" 'off loads no PID namespace extension'
+  [[ $(pidns_probe_count) == 0 ]] || fail 'off ran the wrapper probe'
+
+  clean_worktree
+  argv_reset
+  : > "$PI_PIDNS_PROBE_LOG"
+  PI_CTL_PIDNS=on wait_launch pidns-on deepseek-pi-volker pi-success /dev/null
+  argv_has_pair -e "$extension" 'on loads the fixed PID namespace extension'
+  [[ $(pidns_probe_count) == 1 ]] || fail 'on did not probe the shell wrapper exactly once'
+
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker PI_CTL_PIDNS=maybe \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=pidns-typo-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" pidns-typo < /dev/null
+  contains "$ROOT/focused-command.out" 'PI_CTL_PIDNS=maybe; use on or off' 'a typo is refused, naming its value'
+  [[ ! -e $CONTROLLER_ROOT/runs/pidns-typo ]] || fail 'a refused PI_CTL_PIDNS claimed the run name'
+  [[ $(pidns_probe_count) == 1 ]] || fail 'the typo refusal ran a wrapper probe'
 }
 
 check_pidns_python_stdin_isolated() {
@@ -4138,6 +4178,7 @@ if [[ -n ${PI_TEST_FOCUS:-} ]]; then
     pidns-startup-env) check_pidns_startup_environment_is_sanitized ;;
     pidns-preflight) check_pidns_preflight_refused ;;
     pidns-extra-args) check_pidns_extension_args_refused ;;
+    pidns-switch) check_pidns_switch ;;
     xtrace-key) check_xtrace_key ;;
     outcome-error) check_outcome_error ;;
     outcome-length) clean_worktree; check_outcome_length ;;
@@ -4470,6 +4511,7 @@ PY
       mutilated=$ROOT/mode-no-argv-tree
       rm -rf "$mutilated"; mkdir -p "$mutilated"
       ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+      ln -s "$(dirname -- "$SRC")/.env.controller" "$mutilated/.env.controller"
       rm -f "$mutilated/pi-review-argv"
       rm -f "$mutilated/pi-shims"
       cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
@@ -4490,6 +4532,7 @@ PY
       mutilated=$ROOT/mode-empty-argv-tree
       rm -rf "$mutilated"; mkdir -p "$mutilated"
       ln -s "$(dirname -- "$SRC")"/* "$mutilated"/
+      ln -s "$(dirname -- "$SRC")/.env.controller" "$mutilated/.env.controller"
       rm -f "$mutilated/pi-review-argv"; : > "$mutilated/pi-review-argv"
       rm -f "$mutilated/pi-shims"
       cp -a -- "$SHIM_DIR" "$mutilated/pi-shims"
@@ -5108,6 +5151,7 @@ check_pidns_python_stdin_isolated
 check_pidns_startup_environment_is_sanitized
 check_pidns_preflight_refused
 check_pidns_extension_args_refused
+check_pidns_switch
 
 not_contains test-key 'run evidence contains no key material' "$CONTROLLER_ROOT/runs"
 not_contains test-key 'account state contains no key material' "$STATE"

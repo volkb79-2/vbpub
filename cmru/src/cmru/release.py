@@ -218,7 +218,16 @@ class GitHubReleases:
 
     def create_release(self, tag: str, title: str, notes: str,
                        target_commitish: Optional[str] = None) -> Dict[str, Any]:
-        obj: Dict[str, Any] = {"tag_name": tag, "name": title, "body": notes}
+        # KI-202: a monorepo publishes many tools under one repository, so the
+        # repository-wide "Latest" badge (releases/latest) can only mislead: it
+        # follows whichever tool released last, and the thin `<prefix>-latest`
+        # pointer releases are the worst candidates for it. GitHub defaults
+        # make_latest to true for a non-draft, non-prerelease release, so it must
+        # be sent explicitly as the string "false" (the API accepts "true"/"false"
+        # as strings; a JSON boolean true would keep the old behaviour).
+        obj: Dict[str, Any] = {
+            "tag_name": tag, "name": title, "body": notes, "make_latest": "false",
+        }
         if target_commitish:
             obj["target_commitish"] = target_commitish
         payload = json.dumps(obj).encode()

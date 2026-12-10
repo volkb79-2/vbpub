@@ -15,6 +15,8 @@ import tempfile
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+import pytest
+
 WORKING_VERSION = "0.1.0"
 
 
@@ -37,3 +39,21 @@ def _publish_metadata() -> None:
 
 
 _publish_metadata()
+
+
+@pytest.fixture
+def context_examples() -> Path:
+    """The committed reference inputs used by the context model and CLI tests."""
+
+    return Path(__file__).resolve().parents[1] / "examples" / "context"
+
+
+@pytest.fixture
+def isolated_controller_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keep context CLI config reads inside the test's temporary tree."""
+
+    home = tmp_path / "controller"
+    home.mkdir()
+    monkeypatch.setenv("CONTROLLER_HOME", str(home))
+    monkeypatch.delenv("AGCTL_TOML", raising=False)
+    return home

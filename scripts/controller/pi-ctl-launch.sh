@@ -110,10 +110,10 @@ for checked_path in "$root/locks" "$root/locks/$role.lock" "$root/sessions" "$ro
 done
 prime=${PI_CTL_PRIME:-$MAIN_ROOT/.controller-state/PROGRAM-2026-11-24/PRIME-$role.md}
 [[ $prime == /* ]] || { echo 'ERROR: PI_CTL_PRIME must be an absolute path' >&2; exit 2; }
-pi_bin=${PI_CTL_BIN:-pi}
+pi_bin=${PI_CTL_BIN:?PI_CTL_BIN is not set: it comes from scripts/controller/.env.controller (pi in the shipped default)}
 session_dir=${PI_CTL_SESSION_DIR:-$HOME/.pi/agent/sessions}
 [[ $session_dir == /* ]] || { echo 'ERROR: PI_CTL_SESSION_DIR must be an absolute path' >&2; exit 2; }
-ready_timeout=${PI_CTL_STARTUP_TIMEOUT_SECONDS:-30}
+ready_timeout=${PI_CTL_STARTUP_TIMEOUT_SECONDS:?PI_CTL_STARTUP_TIMEOUT_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 30 in the shipped default)}
 [[ $ready_timeout =~ ^[0-9]+$ && $ready_timeout -ge 1 && $ready_timeout -le 120 ]] || {
   echo 'ERROR: PI_CTL_STARTUP_TIMEOUT_SECONDS must be from 1 to 120' >&2
   exit 2
@@ -191,6 +191,20 @@ unset OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
 
 [[ -r $prime && -f $prime && ! -L $prime ]] || {
   printf 'ERROR: role rules file is missing or not a regular file: %s\n' "$prime" >&2
+  case $role in
+    vbpub-*) printf "ERROR: '%s' is the tmux session name; the launcher prefixes it, so the ROLE is '%s'\n" "$role" "${role#vbpub-}" >&2 ;;
+  esac
+  prime_dir=${prime%/*}
+  roles=()
+  for f in "$prime_dir"/PRIME-*.md; do
+    [[ -f $f ]] || continue
+    name=${f##*/}
+    roles+=("${name#PRIME-}")
+  done
+  if (( ${#roles[@]} )); then
+    printf 'ERROR: roles with a default rules file in %s: %s\n' "$prime_dir" "${roles[*]}" >&2
+  fi
+  printf 'ERROR: to start a new role, name its rules file explicitly: PI_CTL_PRIME=/abs/path/PRIME-<role>.md %s --fresh <role>\n' "${0##*/}" >&2
   exit 2
 }
 command -v tmux >/dev/null 2>&1 || { echo 'ERROR: tmux is not available on PATH' >&2; exit 2; }
@@ -256,6 +270,14 @@ if (( ! ready )); then
     printf 'ERROR: pi pane for role %s (window %s of tmux session %s) did not signal extension session_start within %s seconds; saved session id was not changed\n' \
       "$role" "$pane_window" "$session_name" "$ready_timeout" >&2
   fi
+  exit 2
+fi
+# Readiness is a signal, not a life: a pane that wrote its token and then exited
+# would otherwise be announced as `Started` for a controller that is not running,
+# and a conclusion ("Started") may never claim more than the comparison behind it.
+if ! tmux list-panes -t "$pane_window" >/dev/null 2>&1; then
+  printf 'ERROR: pi for role %s (window %s of tmux session %s) signalled extension session_start but its pane is no longer running; saved session id was not changed\n' \
+    "$role" "$pane_window" "$session_name" >&2
   exit 2
 fi
 

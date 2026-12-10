@@ -423,7 +423,7 @@ else
   worktree_exists=1
   head_full=$(git -C "$worktree" rev-parse HEAD 2>/dev/null || true)
   head_short=$(git -C "$worktree" rev-parse --short HEAD 2>/dev/null || true)
-  base=${CONTROLLER_BASE_REF:-origin/main}
+  base=${CONTROLLER_BASE_REF:?CONTROLLER_BASE_REF is not set: it comes from scripts/controller/.env.controller (origin/main in the shipped default)}
   if [[ -z $head_full ]] || ! git -C "$worktree" rev-parse --verify "$base^{commit}" >/dev/null 2>&1; then
     ahead=unknown
     echo "BASE REF MISSING OR HEAD UNREADABLE: $base"

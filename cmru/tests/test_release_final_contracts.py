@@ -9,6 +9,38 @@ from cmru import release as release_module
 from cmru.release import GitHubReleases
 
 
+def test_release_create_never_claims_the_repository_wide_latest_badge():
+    """KI-202: every release posts make_latest="false".
+
+    GitHub defaults make_latest to true for a non-draft, non-prerelease release, so omitting
+    the field hands the repository-wide "Latest" badge to whichever tool released last (measured
+    2026-12-09: `releases/latest` returned `cmru-latest`, a thin pointer release). The API takes
+    make_latest as the STRING "false"; a JSON boolean would be a different payload.
+    """
+    client = GitHubReleases("owner", "repo", "token")
+    seen = {}
+    def request(method, url, data=None, content_type=None):
+        seen.update(method=method, url=url, data=data, content_type=content_type)
+        return 201, '{"id":7}'
+    client._request = request
+    assert client.create_release("demo-v1", "Demo 1", "notes") == {"id": 7}
+    payload = json.loads(seen["data"])
+    assert payload["make_latest"] == "false"
+    assert payload["make_latest"] is not True and payload["make_latest"] is not False
+
+
+def test_release_create_keeps_make_latest_false_beside_target_commitish():
+    client = GitHubReleases("owner", "repo", "token")
+    seen = {}
+    def request(method, url, data=None, content_type=None):
+        seen.update(method=method, url=url, data=data, content_type=content_type)
+        return 201, '{"id":8}'
+    client._request = request
+    client.create_release("demo-v1", "Demo 1", "notes", "abc123")
+    payload = json.loads(seen["data"])
+    assert payload["make_latest"] == "false" and payload["target_commitish"] == "abc123"
+
+
 def test_release_create_includes_explicit_target_commitish_in_json_payload():
     client = GitHubReleases("owner", "repo", "token")
     seen = {}

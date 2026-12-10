@@ -6,12 +6,56 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### PI_CTL_PIDNS now decides the implementer shell too (CTL-109, operator 2026-12-05/09)
+- Before this, the committed default said `PI_CTL_PIDNS=off` while `pi-impl.sh` loaded
+  `pi-pidns-extension.js` for every implementer run and refused a launch whose wrapper probe failed:
+  the switch was honoured by the pane and ignored by the implementer, so an implementer always ran
+  sandboxed (and every implementer bash lost the tmux socket, the Docker socket and any detached
+  `setsid nohup`). That is the masked-default shape AGENTS.md forbids.
+- Now one value decides both: `off` adds no wrapper extension and runs no probe; `on` keeps the
+  sandbox and refuses when the probe fails; anything else refuses every launch, naming the value.
+  The context extension is still loaded on both paths. The pi-ctl **monitor** path keeps its own
+  containment (`pi-ctl/core.mjs`); joining it to the switch is an open operator question, filed
+  rather than guessed.
+- Tests: the pidns contract runs with `PI_CTL_PIDNS=on`; a new `check_pidns_switch` pins off (no
+  probe, no wrapper extension, context extension intact), on (one probe), and a typo (refused before
+  the run name is claimed). Four mutants follow the new anchors (args dropped, discovery enabled,
+  off-still-wraps, typo accepted).
+- Docs: README's sandbox paragraph and `docs/CONFIGURATION.md` state the one default and the monitor
+  gap; AGENTS.md's boundary rule names the implementer path.
+
+### A missing pi role rules file explains itself; a stale subscription token can be reseeded (2026-12-09)
+- The operator ran `pi-ctl-launch.sh vbpub-assay` (the tmux session name) and got `role rules file
+  is missing: .../PRIME-vbpub-assay.md`: true, but it did not say that the role is the bare topic,
+  which roles exist, or how a new role is started. The refusal now prints all three, including
+  `PI_CTL_PRIME=<abs path>` for a new role; the launch still refuses rather than starting a role with
+  no rules (a role's rules are the contract its context is built from).
+- `pi-impl.sh`'s subscription-route refusal now names `pi-auth-reseed.py`: a `codex login` refreshes
+  only the codex copy, so pi's per-account `auth.json` can stay stale (`invalid`) while the codex
+  route is live. The tool (committed here, previously untracked in the main checkout) re-seeds it, refuses
+  an API-key or already-expired source, and never prints a token.
+- Readiness is measured per agent dir: `PI_CODING_AGENT_DIR=... pi auth check`, not `HOME=...`, whose
+  `credentials_not_configured` is indistinguishable from a dead route (measured 2026-12-09: github2
+  ready/oauth, volker invalid, and a codex `sol` 401 `token_expired` is a codex-route fact only).
+- `tests/test-pi-ctl.sh`: the pane-dies fixture no longer writes the ready file it is meant to die
+  without (the launcher reported success and the lane went red), and the new refusal wording is pinned
+  (session name -> bare role, `PI_CTL_PRIME`). `run-suite.sh` syntax-checks `pi-auth-reseed.py`.
+
 ### A tmux session that already exists no longer blocks a pi restart (operator 2026-12-09)
 - The operator held three windows in `vbpub-hostobs` and found the restart refused: `pi-ctl-launch.sh` treated tmux `has-session` as "a pi is running", so quitting pi left no supported way back into the role.
 - The role's liveness fact is its kernel flock (`locks/<role>.lock`, taken by the pane and inherited by pi), which is also what the pane's extension verifies in `/proc/self/fdinfo`. Now: a live lock still refuses (same message, naming the lock); with no session the launcher creates one as before; with a session it adds a DETACHED new window (`tmux new-window -d -P -F '#{window_id}'`), leaving the operator's windows and their current window untouched. It prints `added-window-to-existing-session` or `created-session` on stderr.
-- The readiness loop follows the window id from `-P -F` (`list-panes -t @N`) instead of `has-session`, which with a reused session never goes false: a pane that died would otherwise be reported as a slow start after the full timeout. The two failures now have distinct wording (`exited before signalling extension session_start` vs `did not signal ... within N seconds`), and the saved session id is unchanged in both, so the next launch resumes the same conversation.
-- `tests/test-pi-ctl.sh`: the old "existing tmux session was not refused" assertion is inverted — the fake tmux gains `new-window`, `list-panes` and `-P -F` window ids, and the test pins that a reused session gets a window (not a second session), keeps the saved id, forwards no ambient key, and that a dying pane reports an exit rather than a timeout.
+- The readiness loop follows the window id from `-P -F` (`list-panes -t @N`) instead of `has-session`, which with a reused session never goes false: a pane that died would otherwise be reported as a slow start after the full timeout. The failures now have distinct wording (`exited before signalling extension session_start` vs `did not signal ... within N seconds` vs, for a pane that wrote its token and then vanished, `signalled extension session_start but its pane is no longer running`), and the saved session id is unchanged in all three, so the next launch resumes the same conversation.
+- Readiness is a signal, not a life: the launcher confirms the pane window still exists after the token matches, because the lane caught it announcing `Started` for a controller that had already exited. `Started` may only claim what the comparison behind it proves.
+- `tests/test-pi-ctl.sh`: the old "existing tmux session was not refused" assertion is inverted — the fake tmux gains `new-window`, `list-panes` and `-P -F` window ids, and the test pins that a reused session gets a window (not a second session), keeps the saved id, forwards no ambient key, and that a dying pane reports an exit rather than a timeout. The fake also records each launch call's pane command in its own file: after a launch the launcher calls `list-panes`, so "the last argument of all tmux calls" is the window id, and the lane below caught exactly that assumption.
 - Docs: `README.md` (WHAT, in the pi-sub-controller section), `docs/CONSUMERS.md` "Restart a pi sub-controller whose tmux session already exists" (paste-ready recipe, and why the command belongs in the operator's shell rather than in a tool call), `docs/DESIGN-GUIDE.md` "Why the tmux session is not a liveness fact" (WHY).
+### Every controller default has one home, and a check keeps it there (config sweep, operator 2026-12-09)
+- The operator's directive — "centralize the config into config file, move every config setting/hard coded value out of all controller scripts so we have a single point to look at and no surprises" — is the rule `AGENTS.md` already states, but it was enforced by `tests/test-controller-config.sh` over five entrypoints and a fixed key list. **53 literal defaults** therefore survived in 17 other scripts, including `RESUME_READ_CAP_*`, `CONTROLLER_REMOTE_*`, the remote gate slot model, the pi-ctl CLI's sizes and the status thresholds.
+- All of them are now keys in `.env.controller` with the SAME value and the same meaning, each carrying an `@source <file>:<line>` provenance comment, and the scripts read them with `${KEY:?}` so a missing configuration refuses loudly instead of inventing a value. Two scripts that never loaded the configuration now do (`pi-ctl-send.sh`, `resume-read.sh`), and `dev` imports the two `AGENT_DEV_*` keys it needs through the loader it already used for the host list.
+- `tests/test-config-centralized.sh` (registered in `tests/run-suite.sh`) generalises the rule: every executable under `scripts/controller/` is scanned for a literal fallback on an environment name (`${KEY:-literal}`, `os.environ.get("KEY", "literal")`, `env.KEY ?? "literal"`). Three things are deliberately NOT findings, each by CLASS and documented in the check: platform variables (`TMPDIR`, `TMUX_TMPDIR`, `TERM`), test seams (fake `/proc` and clock paths), and small-letter shell locals (no config layer can set one). It also fails on a key `.env.controller` declares that no script names (dead config) unless the key is marked `# @external <why>`, and on an entry in `tests/config-centralized-exceptions.txt` that matches no finding, so a stale exception cannot become a permanent loophole.
+- Three values stayed out of the file on purpose and became DERIVATIONS instead: `RUN_GATE_PROFILE` (`controller_run_gate_profile_default`) and `CONTROLLER_GATE_SLOTS` (`controller_gate_slots_default`) in `lib.sh`, because a committed value would export `off` into every child and hide from `ctl-doctor.sh` that a HOST owns the slot count, and `E021_SOFT`/`E021_HARD` (`controller_policy_threshold`), which are caller overrides of `context-policy.json`.
+- That last one is also a **fix**: `codex-impl.sh` rendered `120000`/`250000` inline while `context-policy.json` (read by the extension that ENFORCES the thresholds) said `220000`/`252000`, so the Codex route and the pi harness disagreed about when an implementer yields. The Codex launcher now reads the policy through the same accessor the pi launcher uses.
+- Docs in sync: `.env.controller`'s header (the `@external` marker, the two allowlisted classes, the accessor-owned values), `docs/CONFIGURATION.md` (the enforcement, the NOT-in-file list, and a table of the 41 new keys (plus the 5 that were already declared and had lost their inline duplicate) with their old inline homes), `README.md` (the config paragraph names the check) and `docs/DESIGN-GUIDE.md` ("Where a default may live, and what is NOT configuration", with the alternatives that were rejected).
+- Phase 2 swept the three files the parallel change owned (`pi-impl.sh`, `pi-ctl/extension.mjs`, `pi-ctl/core.mjs`) after the opt-in-PID-namespace change landed. `pi-impl.sh` now reads `PI_EMPTY_RETRY_LIMIT`, `PI_LIVE_INTERVAL_SECONDS`, `PI_COROUTE_THINKING` and `PI_LIVE` with `${KEY:?}`, and its second `CONTROLLER_RUN_FORCE` site lost its `:-0`; the committed values are the four numbers `CONFIGURATION.md` already documented. `pi-ctl/core.mjs` and `pi-ctl/extension.mjs` turned out to have no literal environment fallback (their only `??` defaults derive a path or pass a caller parameter through), so the exceptions written for them were STALE and are removed. `tests/config-centralized-exceptions.txt` is empty, and the sweep covers **57 literal defaults** (53 in 17 scripts in phase 1, plus these four).
 
 ### The STATE.md cap is 15 kB, the read budget follows it (operator 2026-12-05)
 - The operator asked for a bigger living-state cap after four consecutive trims of a sub-controller STATE.md kept crossing 12,000 B: `RESUME_READ_CAP_STATE` default 12000 -> **15000**.
@@ -424,6 +468,26 @@ no separate version number, so entries are grouped by the work that landed.
 - `gate-run.sh`: after it holds a slot and before it starts `run-gate`, it waits while memory PSI `full` avg10 is >= 3 (CTL-57): one line a minute, bounded by `CONTROLLER_GATE_PSI_WAIT_S` (default 1800), then exit 75 "not admitted ... nothing ran" (never a lane verdict). An unreadable PSI file exits 75 at once. `CONTROLLER_GATE_PSI_FILE` is the test seam. Same rule as `dev` host-admission/1. Tests in `tests/test-gate-slots.sh` (the other gate-run tests run against a quiet PSI file); 9 new hand mutants.
 - `rules.md`: "House rules for every implementer brief" (CTL-50): remote dev container before each commit (interim `hostobs/tools/dev` for Rust), no direct `hx.sh`/`ssh`/`docker` and no tests in the devcontainer, contract plus target size with at most 2 review rounds, explicit launch effort, unique run names with resumed runs verified from git, DONE/PARTIAL/BLOCKED with a finalization. `BRIEF-TEMPLATE.md`, `finisher-generic.md` and the README point to it; the README records the bash freeze (CTL-40).
 - `remote-gate.sh`: `CONTROLLER_REMOTE_GATE_WORKROOT` sets where the per-run throwaway worktree lives (default unchanged: `$CONTROLLER_HOME/remote-gate-work`). A workroot under an IDE workspace folder makes the editor's Git extension adopt every scratch worktree as a repository ("too many active changes" popup) and lets language servers index it; point it outside every workspace folder.
+- `ctl-limits.sh`: read-only reporting of 5h/weekly Codex usage, resets, credits,
+  plan, newest run evidence, and Open Design `blocked_until` for Luna, Sol/review,
+  and both pinned DeepSeek routes. Rollout attribution starts from the wrapper's
+  `.route`/`.thread` records, never from a shared session directory; it resolves
+  the shared session root once, does not follow nested links, reads only regular
+  rollout files, inspects at most the final 2 MiB of each, and has a three-second
+  wall budget. Supports `--json`, `--route`, `--max-age-hours`, `--runs-dir`,
+  and an explicit wrapper-backed `--probe`; new `tests/test-ctl-limits.sh`.
+- `codex-impl.sh`: Luna and Sol may print one informational stderr line from the
+  newest recorded run's weekly usage. It never refuses, warns, sleeps, or
+  changes the launch exit status; a run proceeds until the provider's actual
+  limit hits. The reader starts as a best-effort detached background job before
+  Codex launches, with no pre-launch rendezvous: the wrapper does not wait for,
+  reap, or count it; the line may be lost; the job's own I/O and reader output
+  own no caller pipe, while a duplicated original stderr carries only the
+  optional line; it excludes the in-flight new run so it reads prior completed
+  evidence; and the job uses a five-second timeout with a one-second SIGKILL
+  fallback after SIGTERM. `codex-review.sh` pins the explicit `sol` route. A
+  same thread resumed under another route is documented as an informational
+  attribution limitation rather than guessed around.
 - `gate-run.sh`: `CONTROLLER_GATE_SLOTS` (integer 1 to 8, default 2) sets the number
   of local gate slots (CTL-33). Slot 1 is `CONTROLLER_GATE_LOCK`, slot 2 is
   `CONTROLLER_GATE2_LOCK`, slots 3.. are `gate<N>.lock` in `CONTROLLER_GATE_LOCK_DIR`
@@ -469,6 +533,12 @@ no separate version number, so entries are grouped by the work that landed.
   gate slot count is hardcoded to two).
 
 ### Changed
+- Luna Codex runs now default to `CODEX_HOME_LUNA="$HOME/.codex2"`; the shared
+  session database keeps its existing default. `codex-review.sh` keeps its Sol
+  model and review-home default, and records the `sol` route so its recorded
+  limits and informational note are not attributed to Luna. AGENTS.md and the
+  controller README now route repository Codex work by wrapper and route name
+  instead of asking an agent to choose a profile home.
 - `gate-run.sh` defaults `RUN_GATE_PROFILE` to `off` (the caller can still set
   `on`): local gates run without profiling data so they behave the same before
   and after the resource-observer cutover. Reconciled from the program-directory

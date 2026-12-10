@@ -372,7 +372,7 @@ catalog for the installed version.
 | `nyxloom usage anchor add --kind` | `five_hour`, `weekly` |
 | `nyxloom usage anchor add --source` | `settings-usage`, `account-usage-page` |
 | `nyxloom usage anchor add --coverage-assumption` | `local-only-lower-bound`, `all-account-usage-observed` |
-| `nyxloom backlog new --type` | `feature`, `bugfix` |
+| `nyxloom backlog new --type` | `feature`, `bugfix`, `docs`, `cleanup`, `decision`, `enhancement` |
 | `nyxloom backlog new --severity` | `low`, `medium`, `high` |
 | `nyxloom backlog new --context-estimate` | `small`, `medium`, `large` |
 | `nyxloom backlog set-status STATUS` | `open`, `carved`, `fixed`, `withdrawn`, `obsolete` (`merged` is written only by merge auto-tick) |

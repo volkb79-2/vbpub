@@ -292,7 +292,8 @@ else
 fi
 
 # ---- gate profile ----------------------------------------------------------------------------------------------------------
-record INFO run-gate-profile "effective RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-off} (gate-run.sh defaults to off when unset)"
+run_gate_profile=${RUN_GATE_PROFILE:-$(controller_run_gate_profile_default)}
+record INFO run-gate-profile "effective RUN_GATE_PROFILE=$run_gate_profile (gate-run.sh defaults to off when unset; the shipped value is controller_run_gate_profile_default in lib.sh)"
 
 # ---- runs / logs directories ---------------------------------------------------------------------------------------------
 dir_check() {
@@ -348,7 +349,7 @@ gate_lock_check() {
     else record FAIL "$name" "the directory for the lock file is missing or not writable: $(disp "$parent")" "mkdir -p '$parent' and make it writable, or $move"; fi
   fi
 }
-gate_slots=${CONTROLLER_GATE_SLOTS:-2}
+gate_slots=${CONTROLLER_GATE_SLOTS:-$(controller_gate_slots_default)}
 if [[ $gate_slots =~ ^[1-8]$ ]]; then
   if [[ -z ${CONTROLLER_GATE_SLOTS:-} ]]; then record INFO gate-slots "effective local gate slots: $gate_slots (CONTROLLER_GATE_SLOTS is not set: the default of 2 keeps the memory-capped controller devcontainer safe)"
   else record INFO gate-slots "effective local gate slots: $gate_slots (CONTROLLER_GATE_SLOTS)"; fi
