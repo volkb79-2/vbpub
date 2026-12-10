@@ -94,6 +94,12 @@ python3 -I tools/hob99-overhead.py \
   --out /tmp/hob99-overhead.txt
 ```
 
+Two container facts this recipe depends on: the image puts `cargo` on `PATH` only in a
+**non-login** shell (`bash -lc` drops `/usr/local/cargo/bin`, so a wrapper must use `bash -c`), and
+`hostobs/.cargo/config.toml` must travel with the tree you build -- it is what makes `target-dir`
+the pinned path above. A subtree copied without it builds to a local `target/` and the `--probe`
+path above then names nothing.
+
 The stdout is the block; the full transcript (hello, both watch sections, the `/proc` samples,
 the status reply and the probe's exit) goes to `--out` and its path is announced on stderr. The
 command above is the build-profile record: the block names the probe and its SHA-256, but not
