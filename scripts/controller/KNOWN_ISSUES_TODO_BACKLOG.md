@@ -104,7 +104,7 @@ together.
 | CTL-109 | the bwrap sandbox is still unconditional on the implementer path: `pi-impl.sh` loads `pi-pidns-extension.js` for every implementer run and refuses a launch whose wrapper probe fails, while the controller pane already defaults `PI_CTL_PIDNS=off`; every implementer's bash therefore runs sandboxed regardless of the configured value, and the pi-ctl monitor path uses the same wrapper | High | OPEN 2026-12-09 |
 | CTL-110 | the wrapper's bare `umask 077` (`pi-pidns-bash-worker.sh:87`) protects last-mile-only status storage but applies to EVERY tool-shell command: all 1489 dirs and 9955 of 10366 files of a fresh worktree are 0700/0600 and not one is 0644, so a checkout copied by `docker build`/an image build lands `root 0600` and dies with `Permission denied` -- worked around twice already (`mdt-cockpit/Dockerfile:48 chmod -R a+rX`, `local_dev.py:205,216 chmod 0644`), and silent because it only bites after a COPY | Major | OPEN 2026-12-09 |
 | CTL-112 | `controller-policy.toml` is a second config system: the parked `plat-27-policy` branch (`28542e26c`, 7 commits, suite FAIL at its head) adds `controller-policy.toml` + `policy.py` and wires every knob through it, competing with `.env.controller`, the estate's one committed source (and with the config sweep in flight). Decision: do not merge as a second source; salvage the bounded run-stream scans and the ctx-hooks session-naming fixes only | Medium | OPEN 2026-12-09 (decision recorded) |
-| CTL-111 | the codex REVIEW path is blind, dead or mis-scaffolded by four separate defects: `review-prompt-rules.md` asserts a tool surface codex lacks (so an obedient review cannot read the files it must cite), `codex-review.sh:12` defaults `CODEX_HOME_REVIEW` to the dead `~/.codex` while overriding an exported `CODEX_HOME`, the same script never sets `CODEX_RUN_MODE=review` so the brief is scaffolded with implementer rules, and `AGENTS.md` (84,823 B) exceeds codex's 32,768 B prompt budget so every agent silently reads the first 38 % | High | OPEN 2026-12-09 |
+| CTL-111 | the codex REVIEW path is blind, dead or mis-scaffolded by four separate defects: `review-prompt-rules.md` asserts a tool surface codex lacks (so an obedient review cannot read the files it must cite), `codex-review.sh:12` defaults `CODEX_HOME_REVIEW` to the dead `~/.codex` while overriding an exported `CODEX_HOME`, the same script never sets `CODEX_RUN_MODE=review` so the brief is scaffolded with implementer rules, and `AGENTS.md` (84,823 B) exceeds codex's 32,768 B prompt budget so every agent silently reads the first 38 % | High | OPEN 2026-12-09 (the budget defect, item 4, is FIXED by P-plat-34a 2026-12-10: every exec, manual resume and automatic continuation passes `-c project_doc_max_bytes=131072`, and the wrapper refuses to launch when the installed CLI does not name that key. Items 1-3 stay open) |
 
 ---
 
@@ -3040,6 +3040,29 @@ child argv (the existing wrapper tests already pin the argv, so this is one more
 **Not filed here:** the review that produced the P5b-3 verdict was run with the working invocation recorded in
 `.controller-state/hostobs/STATE.md` (`CODEX_HOME=~/.codex2 codex exec … --json -` in a monitor, final
 `agent_message` extracted). That invocation is a caller-side workaround, not a fix; this entry is the fix.
+
+## CTL-113 — `test-pi-rpc.sh` gives a compaction command a fixed 12 s wall budget
+
+**State:** OPEN 2026-12-10 · **Severity:** Medium (a lane goes red for host load, not for a defect in the code under
+test, and the estate rule forbids exactly that) · **Found while gating** the P-plat-34a package
+
+**Problem.** `wait_for_path` (`scripts/controller/tests/test-pi-rpc.sh:493`) waits `240` tries of `sleep 0.05`, so
+every caller gets a fixed 12 s wall budget whatever the host is doing. Case `ctl-compact-abort-reverse`
+(`test-pi-rpc.sh:960`) waits for `<run>.compact-replied`, and under the full `suite` lane on v1001 it spent that
+budget: run `rgw-suite-20261210T060154-v1001` at commit `81ddf11bb` failed with
+
+```
+FAIL: timed out waiting for the compaction command of ctl-compact-abort-reverse to reach the fake pi
+```
+
+The same case passed in the suite runs immediately before it (`rgw-suite-20261210T055418-v1001`,
+`rgw-suite-20261210T054502-v1001`, `...T053657-v1001`, `...T052931-v1001`, `...T052210-v1001`), on the same host and
+with the same code for the pi RPC driver (this package touches neither `pi-rpc-driver.py` nor this test). So the bound
+is wall-clock, not the event: the rule in `AGENTS.md` ("tests never depend on host load or speed") is violated.
+
+**Wanted.** Wait on the EVENT with a generous, load-independent guard (a heartbeat or a driver-reported state), or a
+bound derived from the driver's own timeout, and state in the test what it waits for instead of how long. One
+occurrence is recorded; the cause is "a fixed sleep budget" (reading-only, no `/proc` or timing experiment was run).
 
 ## CTL-112 — `controller-policy.toml` is a second config system; the plat-27 branch stays parked
 
