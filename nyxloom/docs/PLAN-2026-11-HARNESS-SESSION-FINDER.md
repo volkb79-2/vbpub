@@ -52,18 +52,26 @@ Backlog entries: NL-79, NL-80, NL-81, NL-82 (new, 2026-11-17); NL-46..50, NL-62 
   option could leave an earlier `#N` handle live. The behavioral test was committed red-first
   at `e835b6de16634c7aa74edbfe0a9c0281646e62e9`; gate run
   `rgw-tester-unified-20261210T113451-v1001` failed R0 on that new test as expected. The guard
-  now invalidates handles before rejecting any incompatible search options. A follow-up test
-  also asserts the warning when invalidation itself fails. Final code head
+  now invalidates handles before rejecting any incompatible search options, using the same
+  module-level helper as `cmd_search` rather than a second cleanup implementation. A follow-up
+  test also asserts the warning when invalidation itself fails. Final code head
   `dbb025913cf08142392a04f71f7601f29d6d1908` passed `tester-unified` in
   `rgw-tester-unified-20261210T114532-v1001`: R0 and R1 PASS, 2,541/2,541 executable statements
   and 616/616 branches. An intermediate R1 uncovered-lines result on the guard's warning path
   was resolved by that failure-path oracle.
+- Volker's r9 recheck at `cca44f4366f44c0911047db9ec0aa71c74ac11ef` returned PASS with no
+  blockers and confirmed B-5 plus B-1 through B-4 and F1–F3. Its non-blocking follow-ups are
+  addressed here: CHANGES now limits handle-clearing claims to parsed requests reaching search
+  guard/handler validation; the warning-path oracle also asserts that the usage error survives;
+  the guard explains why it clears before rejecting; and this plan records the shared helper.
+  Parser-level errors remain outside the invalidation boundary by design, as the reviewer
+  recommended.
 - The managed backlog records NL-47, NL-81, NL-87, NL-88, and NL-89 as fixed. NL-46 retains
   timezone selection; NL-48 retains date-scoped extraction; NL-49 retains real-store index
   size/build/query measurements; NL-50 retains alternate views/export; NL-82 retains intent
   presets; NL-86 retains validation against a live OpenCode invoking-call shape.
-- Volker r9 recheck, Codex2 GPT-6-Sol medium follow-up review, integration into local `main`,
-  and safe Nyxloom worktree cleanup remain before the series is complete.
+- Codex2 GPT-6-Sol medium follow-up review, integration into local `main`, and safe Nyxloom
+  worktree cleanup remain before the series is complete.
 
 The sections below preserve the original 2026-11-17 reasoning and sequencing. Their P0/P1
 boundaries and later-phase ordering have been superseded by this accepted series.

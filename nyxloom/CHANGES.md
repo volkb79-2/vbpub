@@ -138,8 +138,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - Search role filters leave title and first-prompt metadata searchable, while
   date filters remain conversation-record scoped; current-session exclusion
   removes descendants without dropping siblings. Saved `#N`
-  handles carry query, UTC time, and mode, and failed or non-indexed searches
-  clear stale handles when the private index is writable. Terminal output
+  handles carry query, UTC time, and mode, and search invocations rejected by
+  the search guard or handler, plus non-indexed searches, clear stale handles
+  when the private index is writable. Terminal output
   replaces bidi-format controls while preserving ordinary Unicode text. Title-
   only cards identify the metadata match, usage errors record their own failed
   mode, and OpenCode current-session fallback uses session activity rather than

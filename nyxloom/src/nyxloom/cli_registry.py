@@ -636,6 +636,7 @@ def _extract_guard(args: Any) -> None:
 
 def _search_guard(args: Any) -> None:
     def reject(message: str) -> None:
+        # Guard rejection runs before cmd_search, so clear the prior result set here.
         query = " ".join(getattr(args, "words", ()))
         warning = cli._save_empty_search_handle_state(query, "failed-usage")
         if warning:
