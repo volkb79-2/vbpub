@@ -96,7 +96,7 @@ check_sender_override() {
   run_send "$WORK" -- hostobs 'from the host config' > "$out" 2>&1 \
     || fail 'a sender from controller.local.env was not honoured'
   id=$(<"$out")
-  [[ -f $STATE/inbox/hostobs/$id-host.msg ]] || fail 'controller.local.env did not supply the sender'
+  [[ -f $STATE/inbox/hostobs/$id-from-host.msg ]] || fail 'controller.local.env did not supply the sender'
 }
 
 check_name_and_body_refusals() {
