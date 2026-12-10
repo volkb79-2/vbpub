@@ -192,7 +192,7 @@ class Ctx:
     sleep: Callable[[float], None] = time.sleep
     now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.timezone.utc)
     say: Callable[[str], None] = lambda s: print(s, flush=True)
-    verified: set = field(default_factory=set)
+    provider_verified: set = field(default_factory=set)  # hosts the PROVIDER API confirmed (never just 'check ran')
 
 
 def load_hosts(path: str) -> dict:
@@ -224,8 +224,31 @@ def get_host(ctx: Ctx, name: str) -> Host:
     return ctx.hosts[name]
 
 
+_FLAG_ON = {"1", "true", "yes", "on"}
+_FLAG_OFF = {"", "0", "false", "no", "off"}
+
+
+def provider_check_enabled() -> bool:
+    """Read CONTROLLER_HOST_API_CHECK_REQUIRED with the kit's ONE boolean vocabulary.
+
+    Same accepted values as `controller_flag_state` in lib.sh: on/1/true/yes enable,
+    off/0/false/no and unset/empty disable, whitespace and case ignored. Anything else
+    REFUSES rather than guessing (a bare truthiness test treats `0` as ON, so a caller who
+    wrote `=0` to disable the check would enable the provider dependency instead).
+    """
+    raw = os.environ.get("CONTROLLER_HOST_API_CHECK_REQUIRED")
+    value = "" if raw is None else "".join(raw.split()).lower()
+    if value in _FLAG_ON:
+        return True
+    if value in _FLAG_OFF:
+        return False
+    raise GateError(
+        f"CONTROLLER_HOST_API_CHECK_REQUIRED={raw!r} is not a boolean (use on/1/true/yes, or "
+        "off/0/false/no; unset means off)", 2)
+
+
 def identity(ctx: Ctx, host: Host) -> None:
-    """Provider-side API identity check (once per invocation) -- OPT-IN, see below.
+    """Host identity, once per invocation. OPT-IN provider API; ALWAYS the on-host guard.
 
     Every remote command already repeats the on-host `guard`, which reads the provider-assigned
     /etc/vbpub/server-id (804027 / 799611) and the hostname; an answered SSH proves DNS/address
@@ -233,15 +256,19 @@ def identity(ctx: Ctx, host: Host) -> None:
     dependency, and on 2026-12-10 netcup's API answered HTTP 503 for every server-details call,
     refusing every remote gate while SSH and the hosts were healthy. Operator decision 2026-12-10:
     normal operation relies on DNS and the saved host identity, not on the provider API.
-    Set CONTROLLER_HOST_API_CHECK_REQUIRED=1 to restore the provider call deliberately.
+
+    CONTROLLER_HOST_API_CHECK_REQUIRED=on restores the provider call deliberately. The set that
+    records a host here is `ctx.provider_verified`: it holds a host ONLY after the provider API
+    actually answered 0, so a later reader can never mistake "the check ran and was skipped"
+    for "the provider API verified this host".
     """
-    if host.name in ctx.verified:
+    if host.name in ctx.provider_verified:
         return
-    if os.environ.get("CONTROLLER_HOST_API_CHECK_REQUIRED"):
+    if provider_check_enabled():
         r = ctx.runner.run(host.api_check, timeout=120)
         if r.rc != 0:
             raise GateError(f"{host.name}: Netcup identity check failed (rc {r.rc}): {(r.err or r.out).strip()[:300]}", 3)
-    ctx.verified.add(host.name)
+        ctx.provider_verified.add(host.name)
 
 
 def guarded(host: Host, script: str) -> str:

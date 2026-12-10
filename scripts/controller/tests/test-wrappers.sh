@@ -212,16 +212,32 @@ pathlib.Path(sys.argv[1]).write_text(json.dumps({"hosts": {"runner-a": {
 }}}))
 PY
 
+# Operator decision 2026-12-10: the provider control-panel API is OPT-IN. Normal operation must
+# reach a host that SSH answers for and whose on-host guard passes, even when the provider is down.
 PATH="$ROOT/bin:$PATH" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
-  API_LOG="$API_LOG" SSH_LOG="$SSH_LOG" \
+  API_LOG="$API_LOG" SSH_LOG="$SSH_LOG" API_RC=1 \
+  "$HX_WRAPPER" runner-a 'echo remote-ok' > "$ROOT/hx-off.out" 2>&1 || fail 'a provider outage blocked an identity-guarded SSH call (the switch is off)'
+[[ ! -e $API_LOG ]] || fail 'the provider identity command ran although the switch is off'
+contains "$SSH_LOG" 'runner-a' 'the switch-off path still uses the configured ssh argv'
+# ... and the same switch turns the provider check on, on EVERY call
+PATH="$ROOT/bin:$PATH" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
+  API_LOG="$API_LOG" SSH_LOG="$SSH_LOG" CONTROLLER_HOST_API_CHECK_REQUIRED=on \
   "$HX_WRAPPER" runner-a 'echo remote-ok' > "$ROOT/hx.out" 2>&1 || fail 'identity-checked SSH call failed'
-contains "$API_LOG" called 'provider identity runs on every SSH call'
+contains "$API_LOG" called 'CONTROLLER_HOST_API_CHECK_REQUIRED=on runs the provider identity on every SSH call'
+if PATH="$ROOT/bin:$PATH" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
+  API_LOG="$API_LOG" SSH_LOG="$SSH_LOG" API_RC=1 CONTROLLER_HOST_API_CHECK_REQUIRED=on \
+  "$HX_WRAPPER" runner-a 'echo remote-ok' > "$ROOT/hx-refused.out" 2>&1; then
+  fail 'a failing provider identity was accepted with the switch on'
+else
+  rc=$?; [[ $rc == 97 ]] || fail "a failed provider identity exited $rc, expected 97"
+fi
+contains "$ROOT/hx-refused.out" 'HOST IDENTITY API CHECK FAILED' 'the provider refusal names the host'
 contains "$SSH_LOG" 'runner-a' 'configured ssh argv is used'
 # shellcheck disable=SC2016
 contains "$SSH_LOG" 'test $(hostname -s) = runner-a' 'remote guard is included in the command'
 rm -f -- "$ROOT/ssh.log"
 if PATH="$ROOT/bin:$PATH" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
-  API_LOG="$API_LOG" SSH_LOG="$SSH_LOG" API_RC=1 \
+  API_LOG="$API_LOG" SSH_LOG="$SSH_LOG" API_RC=1 CONTROLLER_HOST_API_CHECK_REQUIRED=on \
   "$HX_WRAPPER" runner-a 'echo must-not-run' > "$ROOT/hx-fail.out" 2>&1; then fail 'failed provider identity was accepted'; fi
 [[ ! -e $ROOT/ssh.log ]] || fail 'SSH ran after provider identity refusal'
 
