@@ -14,7 +14,9 @@ import pytest
 from nyxloom import harness_search as search
 from nyxloom.cli import _render_search_card
 from nyxloom.cli_registry import harness_cli
-from nyxloom.harness_index import HarnessSearchIndex, IndexedRecord, default_index_path
+from nyxloom.harness_index import (
+    _SCHEMA_VERSION, HarnessSearchIndex, IndexedRecord, default_index_path,
+)
 
 
 def _record(text: str, *, role: str = "user", timestamp: str = "2026-12-01T10:00:00Z"):
@@ -157,7 +159,7 @@ def test_last_search_metadata_is_saved_with_result_handles(tmp_path):
     assert info[1].endswith("Z")
 
 
-@pytest.mark.parametrize("old_version", [5, 6])
+@pytest.mark.parametrize("old_version", range(1, _SCHEMA_VERSION))
 def test_incompatible_index_schema_reclaims_obsolete_transcript_pages(tmp_path, old_version):
     index_path = tmp_path / "cache" / "harness.db"
     index_path.parent.mkdir()
@@ -176,7 +178,7 @@ def test_incompatible_index_schema_reclaims_obsolete_transcript_pages(tmp_path, 
     assert index_path.stat().st_size < old_size
     assert index.get_sessions() == []
     with sqlite3.connect(index_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == _SCHEMA_VERSION
 
 
 def test_read_only_index_reports_sqlite_open_errors(tmp_path, monkeypatch):

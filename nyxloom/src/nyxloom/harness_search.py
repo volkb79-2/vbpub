@@ -2264,6 +2264,10 @@ def _index_record(
     elif client == "codex" and record.get("type") == "session_meta":
         # Keep title/cwd/parent metadata below, without indexing runtime fields.
         text = ""
+    elif client == "claude" and record.get("type") in {"custom-title", "ai-title"}:
+        # Title text is stored in the session metadata row, not as a transcript
+        # record that could inflate matches or BM25 document length.
+        text = ""
     elif client == "codex" and record.get("type") == "response_item" and isinstance(
         record.get("payload"), dict
     ) and record["payload"].get("type") in {"message", "reasoning"}:
@@ -2334,6 +2338,14 @@ def _index_record(
 
     return {
         "role": role,
+        "kind": (
+            METADATA_KIND
+            if (
+                client == "codex" and record_type == "session_meta"
+                or client == "claude" and record_type in {"custom-title", "ai-title"}
+            )
+            else "record"
+        ),
         "timestamp": timestamp,
         "text": text,
         "synthetic": synthetic,

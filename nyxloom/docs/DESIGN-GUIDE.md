@@ -730,10 +730,25 @@ in depth against stale or mismatched index content. With `--include-synthetic`,
 synthetic records remain matching evidence but do not count as operator turns
 or add to the operator-breadth ranking bonus. This includes Pi extension
 `custom_message` and `system` records, Codex `compacted` records, and Claude
-records with `isCompactSummary: true`. Cards mark a best snippet drawn from a
-synthetic record, and JSON carries `snippet_synthetic` for the same distinction.
+records with `isCompactSummary: true`, `isMeta`,
+`isVisibleInTranscriptOnly`, `interruptedMessageId`, or
+`isApiErrorMessage`. Cards mark a best snippet drawn from a synthetic record,
+and JSON carries `snippet_synthetic` for the same distinction.
 Nyxloom's own search invocation remains indexed for current-session detection,
 but it does not contribute to the session's turn or record totals.
+Codex conversation prose comes from the adapter's canonical `event_msg`
+projection across old flat events and newer `item_completed`
+UserMessage/AgentMessage events. Raw `response_item.message` copies,
+Reasoning items, runtime instructions, and machine events are excluded; the
+`session_meta` record still supplies title and other session metadata.
+Claude's `isMeta`, `isVisibleInTranscriptOnly`, and
+`interruptedMessageId` user records, plus `isApiErrorMessage` assistant
+records, are classified as synthetic. Inline `<system-reminder>` blocks are
+stripped from indexed Claude prose. Title events and Codex session metadata
+update the session row and remain searchable through metadata fields, but do
+not become conversation records or affect the record count.
+`--fast` and `--no-index` bypass this indexed projection and retain their
+documented broader raw-search behavior.
 `--phrase` requires an exact phrase in one field of a record that matches at
 least one query term.
 The default `any` word-match can match any query word; `--word-match all`

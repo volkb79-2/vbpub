@@ -111,9 +111,16 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - Included synthetic records may match a query but do not inflate operator-turn
   counts or the operator-breadth ranking bonus. Pi extension `custom_message`
   and system records, Codex `compacted` records, and Claude records marked
-  `isCompactSummary` use this classification; schema v7 rebuilds older cache
-  rows so the change applies to existing users. Cards label a synthetic best
-  snippet, and JSON exposes that fact.
+  `isCompactSummary`, `isMeta`, `isVisibleInTranscriptOnly`,
+  `interruptedMessageId`, or `isApiErrorMessage` use this classification.
+  Schema v8 rebuilds older cache rows and clears saved search handles; cards
+  label a synthetic best snippet, and JSON exposes that fact.
+- Codex prose search uses the adapter's canonical `event_msg` projection for
+  old and `item_completed` records. Raw `response_item.message` copies,
+  reasoning, runtime instructions, and machine events are excluded. Claude
+  `<system-reminder>` blocks are removed from indexed prose. Title and
+  session metadata remain searchable without becoming conversation records;
+  `show` record totals count transcript evidence only.
 - Pi search treats a configured root with no Pi session records as an empty
   store, while a malformed Pi session identity remains an indeterminate store.
   Nyxloom's own search invocation stays indexed for current-session detection
