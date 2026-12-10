@@ -34,6 +34,19 @@ echo ssh-ok
 SH
 cat > "$ROOT/bin/codex" <<'SH'
 #!/usr/bin/env bash
+# The wrapper proves the installed CLI knows the project-document key with one probe
+# (a value the usize key cannot accept). A real codex 0.174.0 refuses that value and
+# names the key; FAKE_CODEX_IGNORES_PROJECT_DOC makes this fake behave like a CLI that
+# does not know the key, which ignores it and answers as if nothing were wrong. The
+# probe is answered before anything is logged or counted: it is not a run.
+if [[ $* == *project_doc_max_bytes=__controller-probe-not-a-number__* ]]; then
+  if [[ ${FAKE_CODEX_IGNORES_PROJECT_DOC:-0} == 1 ]]; then
+    echo 'No prompt provided via stdin.' >&2
+    exit 1
+  fi
+  printf 'Error loading config.toml: invalid type: string "__controller-probe-not-a-number__", expected usize\nin `project_doc_max_bytes`\n' >&2
+  exit 1
+fi
 printf 'HOME=%s\nSQLITE=%s\nARGS=%s\n' "$CODEX_HOME" "$CODEX_SQLITE_HOME" "$*" >> "$CODEX_LOG"
 hold_this_call=0
 if [[ -n ${FAKE_CODEX_HOLD_UNTIL:-} ]]; then
@@ -392,6 +405,29 @@ check_codex_route_homes_and_override() {
     'CODEX_HOME_OVERRIDE wins over the sol default'
 }
 check_codex_route_homes_and_override
+
+# An unknown `-c` key is SILENTLY IGNORED by codex 0.174.0, so an unsupported
+# project-document key would leave the bound unapplied with nothing to show. The
+# wrapper probes it and refuses to launch a CLI that does not name the key.
+check_codex_project_doc_guard() {
+  local rc
+  rm -f -- "$ROOT/controller/runs/guard-ignored.jsonl" "$ROOT/controller/runs/guard-ignored.done"
+  if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
+    CODEX_ROUTE=luna CODEX_HOME_LUNA="$ROOT/codex-luna" CODEX_SQLITE_HOME="$ROOT/sqlite" \
+    CODEX_LOG="$ROOT/guard-ignored.log" FAKE_CODEX_IGNORES_PROJECT_DOC=1 \
+    "$CODEX_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" guard-ignored > "$ROOT/guard-ignored.out" 2>&1; then
+    fail 'a Codex CLI that ignores project_doc_max_bytes was allowed to launch'
+  else
+    rc=$?
+    [[ $rc == 2 ]] || fail "an ignored project-document key exited $rc, expected 2"
+  fi
+  contains "$ROOT/guard-ignored.out" 'does not accept project_doc_max_bytes' \
+    'the refusal names the option the installed CLI does not accept'
+  [[ ! -e $ROOT/controller/runs/guard-ignored.jsonl ]] || fail 'the launch ran after the project-document key was silently ignored'
+  [[ ! -e $ROOT/controller/runs/guard-ignored.done ]] || fail 'an ignored project-document key wrote a done marker'
+  [[ ! -e $ROOT/controller/runs/guard-ignored.wt ]] || fail 'an ignored project-document key wrote name-owned records'
+}
+check_codex_project_doc_guard
 
 check_codex_effort_vocabulary() {
   local value rc

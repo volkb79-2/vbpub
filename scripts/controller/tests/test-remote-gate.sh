@@ -199,13 +199,20 @@ longlane=$(printf 'a%.0s' {1..80})
 for run_id in 1 2; do
   PATH="$ROOT/fixed-date-bin:$PATH" rg gate-a proj "$longlane" "$SHA" > "$ROOT/same-$run_id.out" 2>&1 || { cat "$ROOT/same-$run_id.out" >&2; fail 'same-second same-lane run failed'; }
 done
-python3 - "$RG_LOG" <<'PY' || fail 'same-second runs did not get distinct bounded names with an untruncated PID'
-import json, re, sys
+python3 - "$RG_LOG" "$SCRIPT_DIR/../../netcup/runner/remote-gate.py" <<'PY' || fail 'same-second runs did not get distinct bounded names a reader still accepts'
+import importlib.util, json, re, sys
+sys.dont_write_bytecode = True  # a __pycache__ beside the runner would trip the directory-wide runner checks
 rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
 names = [row[row.index("--name") + 1] for row in rows]
 assert len(names) == 2 and len(set(names)) == 2, names
 assert all(len(name) == 60 for name in names), names
 assert all(re.match(r"^rgw-20261127T021124-p[0-9]+-", name) for name in names), names
+# `remote-gate status|logs|collect|cancel <id>` read a run by its NAME: the id they
+# are given is the one this wrapper published, so their own validator must accept it.
+spec = importlib.util.spec_from_file_location("rgw_reader", sys.argv[2])
+reader = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(reader)
+assert all(reader.NAME_RE.match(name) for name in names), names
 PY
 [[ $(find "$ROOT/controller/logs" -name '*.log' | wc -l) == 2 ]] || fail 'each same-second run must have its own final log'
 
@@ -232,6 +239,46 @@ contains "$ROOT/collision.out" 'run record: NOT CREATED' 'a name collision says 
 not_contains "$ROOT/collision.out" 'FOREIGN-' 'a name collision does not print the existing result'
 [[ ! -e $RG_LOG ]] || fail 'the runner ran after an existing-record collision'
 [[ $(find "$ROOT/controller/logs" -name '*.verdict-*.json' | wc -l) == 0 ]] || fail 'a name collision copied an existing verdict artifact'
+
+# An INTERRUPTED wrapper (killed between its launch and publication, so no trap ran)
+# leaves its record STAGED. The staging directory carries the name, so the next
+# invocation can prove the record is that name's: it publishes the record (a later
+# status/logs/collect can then read the interrupted run), refuses to take the name,
+# and reports or copies nothing from that record.
+reset_logs
+mkdir -p "$ROOT/recover-date-bin"
+cat > "$ROOT/recover-date-bin/date" <<'SH'
+#!/usr/bin/env bash
+if [[ $* == '-u +%Y%m%dT%H%M%S' ]]; then
+  out=${CONTROLLER_REMOTE_OUT:-$CONTROLLER_HOME/remote-gates}
+  name="rgw-20261127T021124-p$PPID-small-gate-a"
+  mkdir -p -- "$out"
+  staged=$(mktemp -d "$out/.$name.stage.XXXXXX")
+  mkdir -p "$staged/$name/artifacts"
+  printf '{}\n' > "$staged/$name/meta.json"
+  printf 'INTERRUPTED-RECORD-SENTINEL\n' > "$staged/$name/job.log"
+  printf "run-gate: lane 'small' verdict INTERRUPTED-VERDICT\n" > "$staged/$name/lane.log"
+  printf 'INTERRUPTED-ARTIFACT\n' > "$staged/$name/artifacts/verdict-a.json"
+  printf '%s\n' "$staged" > "$RECOVERED_STAGE_FILE"
+  printf '20261127T021124\n'
+else
+  exec /usr/bin/date "$@"
+fi
+SH
+chmod +x "$ROOT/recover-date-bin/date"
+RECOVERED_STAGE_FILE=$ROOT/recovered-stage.path
+if PATH="$ROOT/recover-date-bin:$PATH" RECOVERED_STAGE_FILE=$RECOVERED_STAGE_FILE \
+  rg gate-a proj small "$SHA" > "$ROOT/recover.out" 2>&1; then fail 'an interrupted run record was not recovered'; else rc=$?; [[ $rc == 2 ]] || fail "recovery exit was $rc, expected 2"; fi
+contains "$ROOT/recover.out" "recovered an interrupted run's record" 'the recovery names what it published'
+contains "$ROOT/recover.out" 'run record: NOT CREATED' 'a recovered name is not taken by the new invocation'
+not_contains "$ROOT/recover.out" 'INTERRUPTED-' 'the recovered record is never reported as this invocation result'
+recovered_name=$(sed -n 's#^.*record into ##;s#;.*##p' "$ROOT/recover.out")
+recovered_name=${recovered_name##*/}
+[[ -f $ROOT/controller/remote-gates/$recovered_name/job.log ]] || fail 'the interrupted record stayed unownable'
+contains "$ROOT/controller/remote-gates/$recovered_name/job.log" 'INTERRUPTED-RECORD-SENTINEL' 'the recovered record is the interrupted run own record'
+staged=$(cat "$RECOVERED_STAGE_FILE")
+[[ ! -e $staged ]] || fail "an empty staging directory was left behind: $staged"
+[[ $(find "$ROOT/controller/logs" -name '*.verdict-*.json' | wc -l) == 0 ]] || fail 'a recovery copied the interrupted record verdict artifact'
 
 # --- refusals happen before the host is contacted
 reset_logs
