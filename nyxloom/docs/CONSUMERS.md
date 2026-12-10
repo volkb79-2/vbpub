@@ -558,10 +558,16 @@ date-bounded searches. `--date-order dmy` reads dotted dates as day-month-year;
 `--date-order mdy` reads them as month-day-year. ISO dates do not need an order.
 `--active-on` requires matching
 operator records and cannot be combined with `--role assistant` or
-`--on`/`--from`/`--to`. Synthetic summary records are omitted unless
+`--on`/`--from`/`--to`. Synthetic summary, framing, and API error records
+are omitted unless
 `--include-synthetic` is set. Included synthetic records can match the
 query but do not count as operator turns or add to the operator-breadth ranking
 bonus; for Pi this includes extension `custom_message` and `system` records.
+Claude's flagged framing, interrupt notices, and API error records follow the
+same opt-in rule; inline `<system-reminder>` blocks are removed from indexed
+Claude prose. Codex prose comes from its canonical `event_msg` layer; raw
+`response_item.message` copies, runtime instructions, and reasoning records
+are excluded.
 Subagent evidence rolls into its parent card by default;
 `--include-subagents` returns separate cards.
 Family cards list their matched member IDs. A best snippet drawn from synthetic

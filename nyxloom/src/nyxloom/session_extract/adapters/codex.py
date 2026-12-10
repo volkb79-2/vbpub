@@ -320,6 +320,39 @@ def _item_text(item: dict, block_type: str) -> str:
     )
 
 
+def message_projection(rec: dict[str, Any]) -> tuple[str, str] | None:
+    """Return the canonical operator/assistant prose carried by an event_msg.
+
+    Codex writes both a raw ``response_item`` layer and a cleaner
+    ``event_msg`` layer. Conversation consumers should classify prose from
+    this projection so a raw API message cannot be counted alongside its
+    event_msg copy. Keep the generation-specific block rules here; the
+    extractor and the harness search index both use them.
+    """
+    if rec.get("type") != "event_msg":
+        return None
+    payload = rec.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    payload_type = payload.get("type")
+    if payload_type == "user_message":
+        text = payload.get("message")
+        return "user", text if isinstance(text, str) else ""
+    if payload_type == "agent_message":
+        text = payload.get("message")
+        return "assistant", text if isinstance(text, str) else ""
+    if payload_type != "item_completed":
+        return None
+    item = payload.get("item")
+    if not isinstance(item, dict):
+        return None
+    if item.get("type") == "UserMessage":
+        return "user", _item_text(item, "text")
+    if item.get("type") == "AgentMessage":
+        return "assistant", _item_text(item, "text")
+    return None
+
+
 @dataclass
 class StreamState:
     """Question metadata shared by a forward Codex parse or follow stream."""
@@ -530,25 +563,16 @@ def _advance_stream_state(
         state.remember_question_call(payload, prompt_emitted=prompt_emitted)
         return
 
-    ptype = payload.get("type")
-    if ptype == "user_message":
-        if payload.get("message"):
-            state.clear_pending_prose_copies()
+    projection = message_projection(rec)
+    if projection is None:
         return
-    if ptype == "agent_message":
-        text = payload.get("message", "")
-        if text:
-            state.consume_question_prose_copy(text)
+    role, text = projection
+    if not text:
         return
-    if ptype == "item_completed":
-        item = payload.get("item") or {}
-        if item.get("type") == "UserMessage":
-            if _item_text(item, "text"):
-                state.clear_pending_prose_copies()
-        elif item.get("type") == "AgentMessage":
-            text = _item_text(item, "text")
-            if text:
-                state.consume_question_prose_copy(text)
+    if role == "user":
+        state.clear_pending_prose_copies()
+    elif role == "assistant":
+        state.consume_question_prose_copy(text)
 
 
 def prime_stream_state(
@@ -731,44 +755,27 @@ def parse_record(
             return [NormalizedEvent(seq, ordinal, ts, EventKind.TOOL_CALL, label)]
         return []
 
-    if ptype == "user_message":  # OLD generation
-        text = payload.get("message", "")
-        if text:
+    projection = message_projection(rec)
+    if projection is not None:
+        role, text = projection
+        if text and role == "user":
             event = _operator_event(seq, ordinal, ts, text, state)
             state.clear_pending_prose_copies()
             return [event]
-    elif ptype == "agent_message":  # OLD generation
-        text = payload.get("message", "")
-        if text:
+        if text and role == "assistant":
             copy_prompts = state.consume_question_prose_copy(text)
             if copy_prompts is not None:
                 return [NormalizedEvent(
                     seq, ordinal, ts, EventKind.QA_PAIR, _format_question_prompt(prompt),
                 ) for prompt in copy_prompts]
             return [NormalizedEvent(seq, ordinal, ts, EventKind.ASSISTANT_TEXT, text)]
-    elif ptype == "context_compacted":  # OLD generation
+    if ptype == "context_compacted":  # OLD generation
         event = NormalizedEvent(seq, ordinal, ts, EventKind.LIFECYCLE_MARKER, "[context_compacted]")
         event.meta["boundary_type"] = "compaction"
         return [event]
     elif ptype == "item_completed":  # NEW generation
         item = payload.get("item") or {}
-        itype = item.get("type")
-        if itype == "UserMessage":
-            text = _item_text(item, "text")
-            if text:
-                event = _operator_event(seq, ordinal, ts, text, state)
-                state.clear_pending_prose_copies()
-                return [event]
-        elif itype == "AgentMessage":
-            text = _item_text(item, "text")
-            if text:
-                copy_prompts = state.consume_question_prose_copy(text)
-                if copy_prompts is not None:
-                    return [NormalizedEvent(
-                        seq, ordinal, ts, EventKind.QA_PAIR, _format_question_prompt(prompt),
-                    ) for prompt in copy_prompts]
-                return [NormalizedEvent(seq, ordinal, ts, EventKind.ASSISTANT_TEXT, text)]
-        elif itype == "Reasoning" and config.include_thinking:
+        if item.get("type") == "Reasoning" and config.include_thinking:
             text = "\n".join(item.get("raw_content") or [])
             if text:
                 return [NormalizedEvent(seq, ordinal, ts, EventKind.THINKING, text)]

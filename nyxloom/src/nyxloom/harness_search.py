@@ -35,7 +35,8 @@ from typing import Any
 
 from .harness_errors import SearchError, SearchUsageError
 from .harness_index import METADATA_KIND, IndexedSession
-from .session_extract.adapters import codex, opencode
+from .session_extract.adapters import claude_code, codex, opencode
+from .session_extract.layout import strip_system_reminders
 from .session_extract.locate import (
     LocateError,
     _claude_projects_root,
@@ -334,6 +335,10 @@ def _search_record_is_self(
     is_search_call = False
     current_invocation = False
     for item in _walk_mappings(record):
+        if item.get("role") == "toolResult":
+            identifier = item.get("toolCallId")
+            if isinstance(identifier, str) and identifier:
+                result_ids.add(identifier)
         item_type = item.get("type")
         if not isinstance(item_type, str):
             continue
@@ -2215,16 +2220,11 @@ def _index_role(client: str, record: dict[str, Any]) -> str:
         if not isinstance(payload, dict):
             return "other"
         if record_type == "event_msg":
-            event_type = payload.get("type")
-            if not isinstance(event_type, str):
-                return "other"
-            return {
-                "user_message": "user", "agent_message": "assistant",
-                "tool_call": "tool", "tool_result": "tool",
-            }.get(event_type, "other")
+            projection = codex.message_projection(record)
+            return projection[0] if projection is not None else "other"
         if record_type == "response_item":
-            if payload.get("type") == "message":
-                return str(payload.get("role") or "other")
+            if payload.get("type") in ("message", "reasoning"):
+                return "other"
             if payload.get("type") in ("function_call", "function_call_output"):
                 return "tool"
         return "other"
@@ -2258,7 +2258,20 @@ def _index_record(
 ) -> dict[str, object]:
     """Return the role, content and session metadata carried by one record."""
     role = _index_role(client, record)
-    text = "\n".join(_text_values(record))
+    if client == "codex" and record.get("type") == "event_msg":
+        projection = codex.message_projection(record)
+        text = projection[1] if projection is not None else ""
+    elif client == "codex" and record.get("type") == "session_meta":
+        # Keep title/cwd/parent metadata below, without indexing runtime fields.
+        text = ""
+    elif client == "codex" and record.get("type") == "response_item" and isinstance(
+        record.get("payload"), dict
+    ) and record["payload"].get("type") in {"message", "reasoning"}:
+        text = ""
+    else:
+        text = "\n".join(_text_values(record))
+    if client == "claude":
+        text = strip_system_reminders(text)
     lower = " ".join(text.casefold().split())
     subtype = record.get("subtype")
     record_type = record.get("type")
@@ -2273,6 +2286,12 @@ def _index_record(
         })
         or record.get("isCompactSummary") is True
     )
+    if client == "claude":
+        synthetic = synthetic or any((
+            claude_code.is_framing_record(record),
+            claude_code.is_interrupted_record(record),
+            claude_code.is_api_error_record(record),
+        ))
     if client == "pi":
         message = record.get("message")
         message_role = message.get("role") if isinstance(message, dict) else None
@@ -2538,6 +2557,33 @@ def _iter_jsonl_index_records(
                         # The Pi header contains identity and cwd fields, not
                         # conversational evidence. Discovery already reads it.
                         continue
+                    if client == "codex" and record.get("type") in {
+                        "turn_context", "world_state",
+                    }:
+                        # These rollout records describe runtime context, not
+                        # the conversation surface exposed by the Codex adapter.
+                        continue
+                    if client == "codex" and record.get("type") == "response_item":
+                        payload = record.get("payload")
+                        if isinstance(payload, dict) and payload.get("type") in {
+                            "message", "reasoning",
+                        }:
+                            # The adapter's event_msg is the canonical prose
+                            # layer; response_item carries raw copies/thinking.
+                            continue
+                    if client == "codex" and record.get("type") == "event_msg":
+                        payload = record.get("payload")
+                        if (
+                            codex.message_projection(record) is None
+                            and not (
+                                isinstance(payload, dict)
+                                and payload.get("type") == "context_compacted"
+                            )
+                        ):
+                            # Count only prose or the old compaction marker;
+                            # token, execution, reasoning, and future machine
+                            # events are outside the search conversation.
+                            continue
                     state = search_filters[path_text]
                     contains_search_command = _SEARCH_COMMAND_MARKER.search(line) is not None
                     may_contain_result = bool(state.tool_call_ids) and any(

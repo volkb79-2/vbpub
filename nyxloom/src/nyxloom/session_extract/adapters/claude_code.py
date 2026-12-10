@@ -969,6 +969,23 @@ def _tool_result_events(
     return out
 
 
+def is_framing_record(rec: dict[str, Any]) -> bool:
+    """Whether a Claude user record is harness framing, not typed intent."""
+    return rec.get("type") == "user" and bool(
+        rec.get("isMeta") or rec.get("isVisibleInTranscriptOnly")
+    )
+
+
+def is_interrupted_record(rec: dict[str, Any]) -> bool:
+    """Whether Claude marked this user record as its synthetic interrupt."""
+    return rec.get("type") == "user" and bool(rec.get("interruptedMessageId"))
+
+
+def is_api_error_record(rec: dict[str, Any]) -> bool:
+    """Whether an assistant-shaped record is a harness/API error notice."""
+    return rec.get("type") == "assistant" and rec.get("isApiErrorMessage") is True
+
+
 def parse_record(
     rec: dict[str, Any], seq: int, fallback_marker: str, config: ExtractConfig, state: StreamState
 ) -> list[NormalizedEvent]:
@@ -1012,7 +1029,7 @@ def parse_record(
         content = rec.get("message", {}).get("content", []) or []
         _remember_askuserquestion(rec, state)
 
-        if rec.get("isApiErrorMessage"):
+        if is_api_error_record(rec):
             # A real API-level failure (429 rate limit, overloaded_error,
             # etc.) -- Claude Code injects it as an ordinary "assistant"
             # record with model="<synthetic>", so without this check it
@@ -1120,7 +1137,7 @@ def parse_record(
             events.append(event)
             return events
 
-        if rec.get("interruptedMessageId"):
+        if is_interrupted_record(rec):
             # Claude Code's OWN synthetic "[Request interrupted by user]"
             # record, injected when Ctrl+C cuts off a running response --
             # not real operator intent (operator-reported, 2026-09-10: it
@@ -1167,7 +1184,7 @@ def parse_record(
             events.extend(agentcomms.notification_events(raw_text, config, seq, uuid, ts))
             raw_text = agentcomms.notification_free_text(raw_text)
 
-        if rec.get("isMeta") or rec.get("isVisibleInTranscriptOnly"):
+        if is_framing_record(rec):
             return events
 
         if toolresult.is_interrupt_text(raw_text):

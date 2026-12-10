@@ -176,7 +176,7 @@ def test_incompatible_index_schema_reclaims_obsolete_transcript_pages(tmp_path, 
     assert index_path.stat().st_size < old_size
     assert index.get_sessions() == []
     with sqlite3.connect(index_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
 
 
 def test_read_only_index_reports_sqlite_open_errors(tmp_path, monkeypatch):
@@ -480,10 +480,10 @@ def _write_codex_session(
             record = {"type": "response_item", "payload": payload, "timestamp": timestamp}
         else:
             record = {
-                "type": "response_item",
+                "type": "event_msg",
                 "payload": {
-                    "type": "message", "role": role,
-                    "content": [{"type": "input_text", "text": text}],
+                    "type": "user_message" if role == "user" else "agent_message",
+                    "message": text,
                 },
                 "timestamp": timestamp,
             }
