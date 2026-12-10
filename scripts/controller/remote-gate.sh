@@ -7,9 +7,10 @@
 #
 # In order:
 #   1. Resolve <commit-or-branch> to a full commit in the controller repo (a branch may be given as `x` or `origin/x`).
-#   2. Provider identity check -- OPT-IN (CONTROLLER_HOST_API_CHECK_REQUIRED=1). Normal operation
-#      relies on the explicit ssh address + pinned known-hosts + the on-host `guard`, so a provider
-#      control-panel outage cannot block a gate (operator decision 2026-12-10).
+#   2. Provider identity check -- OPT-IN (CONTROLLER_HOST_API_CHECK_REQUIRED, on/off, default off).
+#      Normal operation relies on the explicit ssh address + pinned known-hosts + the on-host
+#      `guard`, so a provider control-panel outage cannot block a gate (operator decision
+#      2026-12-10). The same switch governs `hx.sh` and the host queue.
 #   3. Admission: lane weight (declared resources.memory at that commit / measured peak table / one slot) -> k of N flock
 #      slots. Slots are flock files, so the kernel frees them when this process dies; a ticket lock serialises acquisition so
 #      a heavy lane cannot be starved and two callers cannot split the free slots between them.
@@ -105,6 +106,13 @@ esac
 hosts_file=${CONTROLLER_REMOTE_HOSTS_FILE:-$CONTROLLER_HOSTS_FILE}
 [[ $hosts_file == /* ]] || hosts_file=$CONTROLLER_HOME/$hosts_file
 [[ -f $hosts_file ]] || die "host table missing: $hosts_file"
+# Membership in the host table is CONFIGURATION too, and it must be refused here rather than
+# discovered halfway: the table carries the ssh argv, the pin file and the on-host guard, so an
+# alias it does not name cannot be contacted safely at all -- whatever the provider-API switch says
+# (it used to be caught only because every call happened to resolve the api_check first).
+controller_host_scalar "$host" guard "$hosts_file" >/dev/null || die "alias '$host' is not in the host table $hosts_file" 3
+# The provider-API switch is CONFIGURATION: validate it once, before anything contacts a host.
+provider_api_check=$(controller_flag_state CONTROLLER_HOST_API_CHECK_REQUIRED) || exit 2
 py=${CONTROLLER_REMOTE_PYTHON:?CONTROLLER_REMOTE_PYTHON is not set: it comes from scripts/controller/.env.controller (python3 in the shipped default, needs 3.11+ for tomllib)}
 "$py" -c 'import tomllib' 2>/dev/null || die "$py cannot import tomllib (needs Python 3.11+); set CONTROLLER_REMOTE_PYTHON"
 repo=$(git -C "$CONTROLLER_REPO" rev-parse --show-toplevel 2>/dev/null) || die "CONTROLLER_REPO is not a git checkout: $CONTROLLER_REPO"
@@ -124,15 +132,17 @@ api_check() {
   # fine. Operator decision 2026-12-10: normal operation does not call the provider. Identity is
   # established (a) by DNS/address resolution of the alias and (b) by the on-host `guard`, which
   # reads the provider-assigned /etc/vbpub/server-id and is repeated on EVERY remote command.
-  # CONTROLLER_REMOTE_API_CHECK, when set, still runs an explicit check (an operator's choice).
+  #
+  # The switch is CONTROLLER_HOST_API_CHECK_REQUIRED, classified by the kit's ONE boolean
+  # vocabulary (`controller_flag_state` in lib.sh: `1`/`true`/`yes`/`on` enable,
+  # `0`/`false`/`no`/`off` and unset/empty disable, anything else refuses). A bare non-empty test
+  # would treat `0` as ON. The value is validated ONCE at startup (below), so this is a plain read.
+  # CONTROLLER_REMOTE_API_CHECK only selects WHICH check runs; it does not enable one by itself.
+  [[ ${provider_api_check:-off} == on ]] || return 0
+  if [[ -n ${CONTROLLER_REMOTE_API_CHECK:-} ]]; then "$CONTROLLER_REMOTE_API_CHECK" "$host"; return $?; fi
   local -a command=()
-  if [[ -n ${CONTROLLER_HOST_API_CHECK_REQUIRED:-} ]]; then
-    if [[ -n ${CONTROLLER_REMOTE_API_CHECK:-} ]]; then "$CONTROLLER_REMOTE_API_CHECK" "$host"; return $?; fi
-    controller_host_argv command "$host" api_check "$hosts_file" || return 2
-    (cd -- "$CONTROLLER_HOME" && "${command[@]}")
-    return $?
-  fi
-  return 0
+  controller_host_argv command "$host" api_check "$hosts_file" || return 2
+  (cd -- "$CONTROLLER_HOME" && "${command[@]}")
 }
 remote_probe() {
   # One identity-guarded read-only command on the host: the same wrapping hx.sh uses, but against this script's host table.
@@ -145,7 +155,7 @@ remote_probe() {
   "${ssh_argv[@]}" "bash -c $quoted"
 }
 
-# 2. identity: the on-host guard below is the fail-closed check; the provider API is opt-in.
+# 2. identity: the on-host guard is the fail-closed check; the provider API is opt-in (one switch, see api_check).
 api_check >/dev/null 2>&1 || die "provider identity check for $host FAILED; refusing to contact the host" 3
 
 # 3. admission: weight (MiB) -> k of N flock slots
