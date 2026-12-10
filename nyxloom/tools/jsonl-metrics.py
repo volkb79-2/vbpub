@@ -1225,6 +1225,10 @@ def _pi_bash_paths(command: str, extra_prefixes: tuple[str, ...] = (),
         elif current_dir:
             absolute = os.path.join(current_dir, token)
         else:
+            # With no run cwd, only the explicit repository roots are safe to
+            # classify; an arbitrary relative path has no known base directory.
+            if _looks_like_repo_path(token):
+                return _normalize_path(token), None
             return None, token
         absolute = os.path.normpath(absolute)
         if root and (absolute == root or absolute.startswith(root + "/")):
@@ -1232,11 +1236,6 @@ def _pi_bash_paths(command: str, extra_prefixes: tuple[str, ...] = (),
         for prefix in REPO_ROOT_PREFIXES:
             if absolute.startswith(prefix):
                 return _normalize_path(absolute), None
-        if not token.startswith("/") and not root:
-            if _looks_like_repo_path(token):
-                return _normalize_path(token), None
-            if _looks_like_cwd_path(token):
-                return _normalize_path(token), None
         return None, absolute
 
     for tokens in _bash_segments(command):
