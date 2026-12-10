@@ -23,6 +23,44 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   timestamps, raw `/compact` is a lifecycle record, and stored sessions remain
   distinct from `pi-run-stream` evidence. The index tracks the projection
   version separately from its schema version.
+- `tools/jsonl-metrics.py orient` measures version-3 `pi --mode json` run
+  streams as well as Claude Code transcripts. Auto-detection requires a
+  run-only pi record in the file head; stored pi sessions and unsupported
+  schema versions are refused. Calls pair by `toolCallId`; each result's text
+  length is measured and discarded, while cumulative `tool_execution_update`
+  and `message_update` snapshots are excluded (one measured stream had 210
+  `tool_execution_update` records against 88 completed calls). Native writes
+  and recognized Bash-mediated writes end the measured interval. The Bash
+  detector is explicitly heuristic, and the output reports that limitation,
+  unknown record types, duplicate starts, unmeasured result shapes, incomplete
+  result pairs and unclassified file paths. Duplicate starts do not count as
+  orientation calls or charge the same result twice. Record completeness is
+  reported separately from path counts; cwd-relative bare filenames are
+  classified when the stream gives a cwd, and otherwise remain visible as
+  unclassified. Pi path accounting
+  handles worktree-relative `cd`, `awk`, `wc`, and sed slices; wildcard patterns
+  are not counted as files. Claude Bash rows retain `kind=cmd`, while Pi Bash
+  rows report `full` or `slice` from its command-level reader. `--json` and `--handoff`
+  remain available, with a pi-only `tool split:` line. The tester-unified lane
+  now instruments `tools/` and declares `tools/jsonl-metrics.py` as an
+  exact-file Assay source root, so R1 judges the changed implementation.
+- Claude `orient` prints the count of unclassified absolute file paths on
+  every report; the line describes measured exceptions without
+  claiming every path in every command was discovered.
+- The existing Claude `orient` engine now stops on recognized Bash-mediated
+  writes and counts every pre-boundary result in the run total, including calls
+  without a classified repository path. Shared `awk`/`wc`/glob path accounting
+  also changes `readset`, overlap, and pack inputs; historical comparisons can
+  therefore shift. Its boundary index is an assistant-message number. When one
+  Bash call reads several files, its result length is charged to the first file
+  only and later file rows carry zero tokens.
+- Bash boundary detection now splits punctuation-aware command chains and
+  unwraps loop bodies, common wrappers, nested `bash -c`, and `find -exec`;
+  redirect scanning includes nested `-c` script text and unspaced operators.
+  Nested scanning stops at 32 levels, and a redirected `{}` inside `find
+  -exec` is rendered as `<find target>` consistently with writer-command
+  handling. This can change the first recognized write, path counts, gate
+  detection, and edit-cluster boundaries. It remains a command-line heuristic.
 - `nyxloom-harness extract --format pi` reads both pi session shapes with one
   adapter (`session_extract/adapters/pi.py`): the durable stored session under
   `~/.pi/agent/sessions/<encoded-cwd>/<time>_<uuid>.jsonl` (including a `resume`
