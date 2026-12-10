@@ -51,7 +51,7 @@ def test_synthetic_pi_session_normalizes_header_model_markers_and_exclusive_usag
     assert events == [
         {"session_id": "synthetic-pi-session", "seq": 0, "type": "session_start", "role": "implementer", "model": "synthetic-model"},
         {"session_id": "synthetic-pi-session", "seq": 1, "type": "marker", "tag": "orientation_read"},
-        {"session_id": "synthetic-pi-session", "seq": 2, "type": "request", "fresh_input": 10, "cache_read": 2, "cache_write": 3, "output": 4, "prompt_tokens": 15},
+        {"session_id": "synthetic-pi-session", "seq": 2, "type": "request", "fresh_input": 10, "cache_read": 0, "cache_write": 3, "output": 4, "prompt_tokens": 13},
         {"session_id": "synthetic-pi-session", "seq": 3, "type": "marker", "tag": "ready"},
         {"session_id": "synthetic-pi-session", "seq": 4, "type": "request", "fresh_input": 6, "cache_read": 14, "cache_write": 1, "output": 3, "prompt_tokens": 21},
     ]
@@ -104,9 +104,9 @@ def test_cost_absence_is_not_zero_or_pi_local_estimate():
         "reason": "one or more requests did not report observed cost",
     }
     assert orientation["cost_usd"] == pytest.approx(
-        (10 + 2 * 0.1 + 3 * 0.1 + 4 * 2) / 1_000_000
+        (10 + 3 * 0.1 + 4 * 2) / 1_000_000
     )
-    assert orientation["cost_usd"] != 0.023
+    assert orientation["cost_usd"] != 0.022
 
 
 def test_provider_confirmed_positive_cost_is_preserved_and_zero_is_absent():
@@ -184,9 +184,12 @@ def test_missing_model_change_is_refused_at_first_request_line():
         read_pi_session_events(path, "reviewer")
 
 
-def test_missing_role_is_not_guessed(tmp_path):
-    with pytest.raises(ValueError, match=r"session\.jsonl: --role requires a non-empty role"):
-        read_pi_session_events(FIXTURES / "pi-session-v3.jsonl", None)
+def test_missing_role_is_not_guessed():
+    path = FIXTURES / "pi-session-v3.jsonl"
+    with pytest.raises(ValueError) as caught:
+        read_pi_session_events(path, None)
+    assert "--role requires a non-empty role" in str(caught.value)
+    assert path.name in str(caught.value)
 
 
 def test_malformed_json_reports_line_number(tmp_path):

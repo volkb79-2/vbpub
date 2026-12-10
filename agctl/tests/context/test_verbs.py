@@ -172,7 +172,9 @@ def test_advise_pi_session_role_and_source_options_are_validated(
 ):
     common = ["context", "advise", "--config", str(context_examples / "advice.json")]
     status, _, error = _run(_app(), [*common, "--pi-session", "missing-role.json"])
-    assert status == 2 and "--role is required with --pi-session" in error
+    assert status == 2
+    assert "--role" in error and "--pi-session" in error and "required" in error
+    assert "missing-role.json" in error
 
     status, _, error = _run(
         _app(), [*common, "--events", str(context_examples / "events.jsonl"), "--role", "reviewer"]
@@ -199,6 +201,7 @@ def test_advise_pi_session_role_and_source_options_are_validated(
         ],
     )
     assert status == 2 and "not 'different-session'" in error
+    assert pi_session.name in error
 
     status, _, error = _run(
         _app(),
