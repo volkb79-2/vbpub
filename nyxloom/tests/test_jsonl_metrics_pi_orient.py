@@ -818,6 +818,16 @@ def test_nested_shell_scanner_has_a_named_depth_limit(metrics):
 
     too_deep = f"bash -c '{command}'"
     assert len(metrics._bash_nested_scripts(too_deep)) <= metrics.MAX_SHELL_NESTING
+    assert metrics._bash_nested_script_targets(
+        "bash -c 'echo x'", depth=metrics.MAX_SHELL_NESTING,
+    ) == []
+    assert metrics._nested_shell_script_targets_from_tokens(
+        ["bash", "-c", "echo x"], depth=metrics.MAX_SHELL_NESTING + 1,
+    ) == []
+
+
+def test_extract_bash_writes_uses_shared_scans(metrics):
+    assert metrics.extract_bash_writes("printf x > output.txt") == ["output.txt"]
 
 
 def test_bash_path_scanner_trims_closing_shell_punctuation(metrics):
