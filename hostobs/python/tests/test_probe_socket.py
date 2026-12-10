@@ -606,6 +606,97 @@ class RealProbeSocket(unittest.TestCase):
             child.send_signal(signal.SIGTERM)
             self.reap(child)
 
+    def persisted_events(self) -> list[dict]:
+        """Decode every event/1 record the probe wrote below its events tier.
+
+        The `spans` verb reads the process-local ring, so a restarted probe cannot see a
+        span the previous process closed; the segment is the persisted record. This helper
+        is the store side of the signal-path assertion.
+        """
+        reference = HOSTOBS_ROOT / "python" / "reference"
+        if str(reference) not in sys.path:
+            sys.path.insert(0, str(reference))
+        import hostobs_segment_ref
+        import hostobs_wire_ref
+
+        events_dir = self.store_dir / "events"
+        paths = sorted(
+            path
+            for path in events_dir.iterdir()
+            if path.name.endswith(".seg") or path.name.endswith(".seg.open")
+        )
+        self.assertTrue(paths, f"the probe wrote no event segment below {events_dir}")
+        events: list[dict] = []
+        for path in paths:
+            decoded = hostobs_segment_ref.decode_segment(path.read_bytes())
+            self.assertEqual(
+                decoded["tail"]["state"], "complete", f"{path.name}: {decoded['tail']}"
+            )
+            for record in decoded["records"]:
+                frame = bytes.fromhex(record["payload_hex"])
+                body = hostobs_wire_ref.event_body_from_frame(frame)
+                events.append(hostobs_wire_ref.decode_event_payload(body))
+        return events
+
+    def test_sigterm_writes_the_inferred_abandoned_end_to_the_store(self) -> None:
+        """The signal path must finish the connection with `connection_closed`, not just exit 0."""
+        self.use_filesystem_socket()
+        observer_listener, observer_address = self.listener_address()
+        self.addCleanup(observer_listener.close)
+        self.write_config(self.tmpfs_dir, self.store_dir, level="observe")
+        self.config.write_text(
+            self.config.read_text(encoding="utf-8").replace(
+                'levels = ["observe"]', 'levels = ["observe", "observer"]'
+            ),
+            encoding="utf-8",
+        )
+        child = self.spawn_probe(
+            fdnames="observe:observer", extra_listeners=(observer_listener,)
+        )
+        observer = None
+        try:
+            observer = Connection.open(
+                observer_address, "observer", client="sigterm-span", timeout_s=CHILD_WAIT_S
+            )
+            key = f"sigterm-{os.getpid()}-{time.monotonic_ns()}"
+            name = "probe.sigterm.begin"
+            begin = observer.request(
+                "annotate",
+                {
+                    "kind": "begin",
+                    "name": name,
+                    "key": key,
+                    "ctx": {},
+                    "outcome": None,
+                    "code": None,
+                    "attrs": {},
+                },
+            )
+            self.assertIsInstance(begin["span"], int)
+            child.send_signal(signal.SIGTERM)
+            _, stderr = self.reap(child)
+            self.assertEqual(child.returncode, 0, stderr)
+            observer.close()
+            observer = None
+            events = self.persisted_events()
+            ends = [
+                event
+                for event in events
+                if event["kind"] == "end"
+                and event["name"] == name
+                and event["key"] == key
+            ]
+            self.assertEqual(len(ends), 1, f"no inferred end for {key!r} below {self.store_dir}")
+            end = ends[0]
+            self.assertEqual(end["span"], begin["span"])
+            self.assertEqual(end["outcome"], "abandoned")
+            self.assertTrue(end["inferred"])
+        finally:
+            if observer is not None:
+                observer.close()
+            child.send_signal(signal.SIGTERM)
+            self.reap(child)
+
     def test_control_name_is_refused_before_any_client_byte(self) -> None:
         child = self.spawn_probe(fdnames="control")
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
