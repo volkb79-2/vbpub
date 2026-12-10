@@ -444,11 +444,6 @@ def advise(observer,sid,config):
                         pending_prompt_status=dict(state='available',reason=None) if pending is not None else
                             dict(state='unavailable',reason='pending retained output/tool results were not supplied'),
                         usable_prompt_limit=limit,remaining_tokens=limit-n-(pending or 0))
-    if explicit and explicit.handoff_output_tokens>reserve:
-        base['warnings'].append('estimated handoff output exceeds configured output reserve')
-        return dict(base,urgency='urgent',reason='handoff output reserve insufficient')
-    if n>limit:
-        return dict(base,urgency='urgent',reason='handoff headroom already exhausted')
     if b+g>limit:
         return stop('estimated successor cannot fit a productive request and handoff')
     marginal=rate*(n-b)

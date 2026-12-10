@@ -5,6 +5,7 @@ from pathlib import Path
 import unittest
 import agctl.context as context_package
 from agctl.context import *
+from agctl.context.model import number
 
 
 class ModelTests(unittest.TestCase):
@@ -120,6 +121,113 @@ class ModelTests(unittest.TestCase):
     def test_context_package_refuses_unknown_public_names(self):
         with self.assertRaisesRegex(AttributeError, 'unknown_name'):
             context_package.unknown_name
+
+    def test_pricing_and_workload_refuse_invalid_miss_and_write_fractions(self):
+        with self.assertRaisesRegex(ValueError, 'write_fraction must be <= 1'):
+            Pricing(.3, .006, 1.2, .4, 1.1)
+        with self.assertRaisesRegex(ValueError, 'requires cache_write'):
+            Pricing(.3, .006, 1.2, None, .5)
+        with self.assertRaisesRegex(ValueError, 'miss_fraction must be <= 1'):
+            replace(self.s.workload, miss_fraction=1.1)
+
+    def test_numeric_input_validator_rejects_nonfinite_noninteger_and_below_minimum(self):
+        invalid = (
+            (True, {}),
+            ('1', {}),
+            (math.inf, {}),
+            (-1, {}),
+            (1.5, {'integer': True}),
+            (0, {'minimum': 1}),
+        )
+        for value, options in invalid:
+            with self.subTest(value=value, options=options), self.assertRaises(ValueError):
+                number('value', value, **options)
+        self.assertEqual(number('value', 1, integer=True, minimum=1), 1)
+
+    def test_scenario_rejects_invalid_name_orientation_and_handoff_budget(self):
+        invalid = (
+            lambda: replace(self.s, name="  "),
+            lambda: replace(self.s, orientation=()),
+            lambda: replace(self.s, orientation=(OrientationStep(0, 1),)),
+            lambda: replace(self.s, orientation_miss_fraction=1.1),
+            lambda: replace(self.s, handoff_output_tokens=self.s.output_reserve + 1),
+        )
+        for build in invalid:
+            with self.subTest(build=build), self.assertRaises(ValueError):
+                build()
+
+    def test_scenario_refuses_replaced_tail_and_unfit_growth_or_handoff(self):
+        large_tail = replace(self.s.workload, extra_fresh_tokens=self.s.ready_context + 1)
+        too_much_growth = replace(self.s.workload, growth=self.s.limit)
+
+        with self.assertRaisesRegex(ValueError, 'extra_fresh_tokens'):
+            replace(self.s, workload=large_tail)
+        with self.assertRaisesRegex(ValueError, 'one productive request cannot fit'):
+            replace(self.s, workload=too_much_growth)
+        with self.assertRaisesRegex(ValueError, 'plus handoff cannot fit'):
+            replace(self.s, handoff_fresh_tokens=self.s.limit - self.s.ready_context,
+                    handoff_output_tokens=1)
+
+        smaller_current = replace(
+            self.s,
+            current_context=self.s.ready_context - 1,
+            workload=replace(self.s.workload, extra_fresh_tokens=self.s.ready_context - 1),
+        )
+        self.assertEqual(smaller_current.workload.extra_fresh_tokens, self.s.ready_context - 1)
+        with self.assertRaisesRegex(ValueError, 'extra_fresh_tokens'):
+            replace(smaller_current, current_context=self.s.ready_context - 2,
+                    workload=replace(smaller_current.workload, extra_fresh_tokens=self.s.ready_context - 1))
+
+        with self.assertRaisesRegex(ValueError, 'ready/current context exceeds'):
+            replace(self.s, context_window=self.s.ready_context + self.s.output_reserve - 1,
+                    current_context=0)
+
+    def test_scenario_reader_and_orientation_ledger_validate_public_inputs(self):
+        with self.assertRaisesRegex(ValueError, 'scenario must be an object'):
+            scenario_from_dict([])
+        with self.assertRaisesRegex(ValueError, 'invalid scenario'):
+            scenario_from_dict({})
+        with self.assertRaisesRegex(ValueError, 'positive first cold prompt'):
+            orientation_cost_for_steps(self.s.pricing, (), 0)
+        with self.assertRaisesRegex(ValueError, 'positive first cold prompt'):
+            orientation_cost_for_steps(self.s.pricing, (OrientationStep(0, 1),), 0)
+        with self.assertRaisesRegex(ValueError, 'orientation_miss_fraction'):
+            orientation_cost_for_steps(self.s.pricing, self.s.orientation, 1.1)
+
+    def test_productive_cost_rejects_start_smaller_than_replaced_tail(self):
+        scenario = replace(
+            self.s,
+            workload=replace(self.s.workload, extra_fresh_tokens=500),
+        )
+        with self.assertRaisesRegex(ValueError, 'smaller than replaced tail'):
+            productive_cost(scenario, 499, 1)
+
+    def test_zero_rate_optimization_ties_and_window_limited_cases(self):
+        free = replace(self.s, pricing=Pricing(0, 0, 0), extra_reset_cost=0)
+        tied = optimize(free)
+        self.assertIsNone(tied['unconstrained_interval'])
+        self.assertEqual(tied['interval'], 1)
+
+        priced_reset = replace(free, extra_reset_cost=.001)
+        limited = optimize(priced_reset)
+        self.assertIsNone(limited['unconstrained_interval'])
+        self.assertEqual(limited['interval'], limited['max_interval'])
+
+    def test_no_growth_analysis_chooses_reset_only_when_it_can_pay(self):
+        no_growth = replace(self.s, workload=replace(self.s.workload, growth=0))
+        self.assertEqual(analyze(no_growth)['threshold_policy_action'], 'reset_now')
+
+        at_ready = replace(no_growth, current_context=no_growth.ready_context)
+        self.assertEqual(analyze(at_ready)['threshold_policy_action'], 'continue')
+
+        blocked = replace(
+            no_growth,
+            current_context=no_growth.limit,
+            handoff_fresh_tokens=1,
+        )
+        result = analyze(blocked)
+        self.assertEqual(result['threshold_policy_action'], 'continue')
+        self.assertEqual(result['availability']['current_reset_cost_usd']['state'], 'unavailable')
 
 
 if __name__=='__main__':
