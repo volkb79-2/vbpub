@@ -907,15 +907,6 @@ def main(argv: list[str]) -> int:
     refusal = quiet_tree_refusal(parsed.proc_root)
     if refusal is not None:
         return usage_error(f"refusing: {refusal}")
-    try:
-        probe_digest = file_sha256(parsed.probe)
-    except OSError as error:
-        print(
-            f"hob99-overhead: cannot read the probe binary {parsed.probe}: {error}",
-            file=sys.stderr,
-        )
-        return 2
-
     transcript: list[str] = []
     first_sample: dict[str, object] | None = None
     last_sample: dict[str, object] | None = None
@@ -929,6 +920,8 @@ def main(argv: list[str]) -> int:
         operator = None
         tmpfs_tiers = None
         try:
+            # Read before the spawn: an unreadable probe is "nothing measured", not a run.
+            probe_digest = file_sha256(parsed.probe)
             tmpfs_tiers = tempfile.TemporaryDirectory(
                 prefix="hostobs-hob99-tiers-", dir="/dev/shm"
             )
@@ -1040,7 +1033,7 @@ def main(argv: list[str]) -> int:
                 else "last\terror=the last tick block never arrived"
             )
         except OSError as error:
-            print(f"hob99-overhead: cannot start child: {error}", file=sys.stderr)
+            print(f"hob99-overhead: {type(error).__name__}: {error}", file=sys.stderr)
             return 2
         except Exception as error:  # noqa: BLE001 - "nothing measured" is exit 2, not 1
             print(f"hob99-overhead: {type(error).__name__}: {error}", file=sys.stderr)
