@@ -84,7 +84,7 @@ out=$CONTROLLER_RUNS_DIR
 # implementer, the rendered yield block) is refused here rather than started
 # without the contract it promises. The BRIEF file itself is never rewritten;
 # only the text sent to the child carries the appended paragraphs.
-run_mode=${CODEX_RUN_MODE:-implementer}
+run_mode=${CODEX_RUN_MODE:?CODEX_RUN_MODE is not set: it comes from scripts/controller/.env.controller (implementer or review)}
 case $run_mode in
   implementer|review) ;;
   *) echo "CODEX_RUN_MODE must be implementer or review (got '$run_mode')" >&2; exit 2 ;;
@@ -106,13 +106,21 @@ if [[ $run_mode == implementer ]]; then
     echo '  an implementer prompt without it yields with no priming brief; refuse rather than launch' >&2
     exit 2
   fi
-  # The thresholds the block renders. Same default shape as pi-impl.sh's policy
-  # source, stated here so both routes yield at the same context sizes.
-  e021_soft=${E021_SOFT:-120000}
-  e021_hard=${E021_HARD:-250000}
+  # The thresholds the block renders. They are NOT literals here, and not in
+  # `.env.controller` either: the default is `context-policy.json`'s
+  # `soft_tokens`/`hard_tokens`, read through the SAME accessor pi-impl.sh uses
+  # (`controller_policy_threshold`, lib.sh), because `pi-ctx-extension.js`
+  # enforces the numbers the prompt TOLD the agent. `E021_SOFT`/`E021_HARD` are
+  # the caller's overrides (an empty one falls back, as it always did here).
+  # This file used to carry 120000/250000 inline while the policy moved to
+  # 220000/252000 (operator 2026-12-05): a second source of truth that had
+  # already drifted, and the drift is what the accessor removes.
+  e021_soft=${E021_SOFT:-$(controller_policy_threshold soft_tokens)}
+  e021_hard=${E021_HARD:-$(controller_policy_threshold hard_tokens)}
   for e021_threshold in "$e021_soft" "$e021_hard"; do
     if [[ ! $e021_threshold =~ ^[0-9]{1,9}$ ]] || (( 10#$e021_threshold <= 0 )); then
       echo "E021_SOFT and E021_HARD must be positive integers of at most 9 digits (got soft '$e021_soft', hard '$e021_hard')" >&2
+      echo '  their default is context-policy.json soft_tokens/hard_tokens; fix that file or set E021_SOFT/E021_HARD' >&2
       exit 2
     fi
   done
@@ -225,7 +233,7 @@ if [[ $mode == new ]]; then
     [[ -e $out/$name.$extension ]] && existing+=("$out/$name.$extension")
   done
   if (( ${#existing[@]} > 0 )); then
-    if [[ ${CONTROLLER_RUN_FORCE:-0} != 1 ]]; then
+    if [[ ${CONTROLLER_RUN_FORCE:?CONTROLLER_RUN_FORCE is not set: it comes from scripts/controller/.env.controller (0 refuses a name with evidence, 1 replaces one)} != 1 ]]; then
       echo "controller run name already has evidence: $name" >&2
       printf '  %s\n' "${existing[@]}" >&2
       echo 'set CONTROLLER_RUN_FORCE=1 only to replace an intentionally abandoned or failed run' >&2
@@ -239,7 +247,7 @@ if [[ $mode == new ]]; then
   fi
 fi
 
-route=${CODEX_ROUTE:-luna}
+route=${CODEX_ROUTE:?CODEX_ROUTE is not set: it comes from scripts/controller/.env.controller (luna, sol, deepseek-volker, deepseek-github2)}
 route_record=$route
 od_account=''
 od_start_kind=''
