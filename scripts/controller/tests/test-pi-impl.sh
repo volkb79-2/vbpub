@@ -3086,7 +3086,7 @@ check_yield_block_threshold_override() {
   # renders those numbers into the prompt and announces them.
   local policy_dir=$ROOT/policy-thresholds soft=88000 hard=99000
   rm -rf "$policy_dir"; mkdir -p "$policy_dir"
-  cp -a -- "$(dirname -- "$SRC")"/* "$policy_dir/"
+  cp -a -- "$(dirname -- "$SRC")"/. "$policy_dir/"
   sed -e "s/\"soft_tokens\": [0-9]*/\"soft_tokens\": $soft/" \
     -e "s/\"hard_tokens\": [0-9]*/\"hard_tokens\": $hard/" \
     "$policy_dir/context-policy.json" > "$policy_dir/context-policy.json.new"
@@ -3121,7 +3121,7 @@ check_yield_block_threshold_override() {
   for name in yield-block-policy-zero yield-block-policy-text yield-block-huge yield-block-wrap; do
     policy_dir=$ROOT/policy-$name
     rm -rf "$policy_dir"; mkdir -p "$policy_dir"
-    cp -a -- "$(dirname -- "$SRC")"/* "$policy_dir/"
+    cp -a -- "$(dirname -- "$SRC")"/. "$policy_dir/"
     case $name in
       yield-block-policy-zero)
         sed -e 's/"soft_tokens": [0-9]*/"soft_tokens": 0/' \
