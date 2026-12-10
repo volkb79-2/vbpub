@@ -8,16 +8,22 @@ All notable changes to scripts/netcup are recorded here.
 - `remote-gate cancel` keeps the `--collect-store` store of the run it stops (plat-29): the job's TERM/INT handler stops the lane
   first, then packs `assay-store.tgz` + `assay-store.tgz.sha256` while the throwaway checkout still exists, and exits 143 — before
   this, `finish()` removed that checkout, so the store an interrupted mutation campaign would resume from was lost. An uncancelled
-  run is unchanged (same `STORE-*` lines, same archive bytes, same rc, no new bound). `STORE_CANCEL_CAP_S` = 120 s
-  (`remote-gate.py:94`) is one window for the two steps that can take time, the wait on the stopped lane and the pack (the
-  cockpit-side `kill` is one local docker client call and stays unbounded, NC-72); a lane that ignores TERM or a pack that cannot
-  finish inside it is reported, never waited for. `STORE-COLLECT-CUT-SHORT <rel> cancel-window` names a step the
-  WINDOW stopped (never blamed on the tree), `STORE-COLLECT-SKIPPED no-checkout` names a cancel that found no checkout left to pack,
-  and a store error keeps `STORE-COLLECT-FAILED`. `.part` is renamed only after a successful pack, so no half-written archive and no
-  successful `.sha256` can be left behind. A signal that arrives while the run's own collection is already packing is recorded and the
-  collection finishes untouched (the job then exits 143); a second TERM/INT is ignored. `collect` prints the `STORE-*` lines and exits
-  143 (verdict `CANCELLED`) for a cancelled run: a cut-short store is a line, never a `STORE_RC` (77) checksum failure, which stays the
-  code of a run that ended 0. Tests: `tests/test_remote_gate_store.py`.
+  run is unchanged (same `STORE-*` lines, same archive bytes, same rc, no new bound). The cancel is bounded by TWO windows, so a
+  lane that ignores TERM cannot eat the pack's time (`runner/remote-gate.py:96-97`): `STORE_CANCEL_STOP_CAP_S` = 120 s bounds
+  only the wait for the stopped lane, and `STORE_CANCEL_PACK_CAP_S` = 90 s is a FRESH window opened once that lane is gone (or
+  once the stop window expired) and bounds the pack — the store is then packed as it stands inside its own window, and a pack that
+  hits that bound reports `STORE-COLLECT-CUT-SHORT <rel> cancel-window`. A cut is reported as a cut where the pack window is what
+  ended the step (a tree error landing in the same wall second as expiry can still be reported as a cut, NC-77); a tree error
+  itself keeps `STORE-COLLECT-FAILED`, and a cancel that found no checkout left reports `STORE-COLLECT-SKIPPED no-checkout`. The
+  cockpit-side `kill` is one local docker client call and stays unbounded (NC-72). 0 in both caps means no bound at all, exactly
+  as the single `STORE_CANCEL_CAP_S` = 0 meant before this change. `.part` is renamed only after a successful pack, so no
+  half-written archive and no successful `.sha256` can be left behind. A signal that arrives while the run's own collection is
+  already packing is recorded and the collection finishes untouched (the job then exits 143); a second TERM/INT is ignored, so a
+  job stuck in its own collection cannot be cancelled again (NC-75). After the lane's `docker exec` client is reaped the handler
+  waits on no pid at all, so a pid slot the kernel has reused cannot burn the stop window on a false "the lane did not stop";
+  the cockpit-side lane stop itself can still TERM a reused container pid, which is pre-existing (NC-76). `collect` prints the
+  `STORE-*` lines and exits 143 (verdict `CANCELLED`) for a cancelled run: a cut-short store is a line, never a `STORE_RC` (77)
+  checksum failure, which stays the code of a run that ended 0. Tests: `tests/test_remote_gate_store.py`.
 - `run-gate.toml` `[lanes.suite]` budget 5m -> 11m (P-plat-25): measured need, not a flakiness margin. Of 22 registered runs on 2026-11-24 before this change, 17 completed in 127-289 s and 5 on v1001 ended BUDGET_EXCEEDED at 300 s at 75-88% of their tests (slowest extrapolated need about 390 s); 11m = that need x 1.6, rounded up.
 - `runner/remote-gate.py` ships the controller checkout's `origin/main` (after `git fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main`; `--base main` resolves to it too), not its local `main` branch, and the
   host job creates both `refs/remotes/origin/main` and `refs/heads/main` at it (NC-66). A lane with `base = "origin/main"` failed in 4 s with
