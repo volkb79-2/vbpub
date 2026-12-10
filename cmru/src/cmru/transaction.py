@@ -521,22 +521,66 @@ def local_head_commit(repo_root: Path) -> str:
     return _git(repo_root, "rev-parse", "HEAD")
 
 
-def assert_local_main_not_ahead(repo_root: Path, *, ref: str = "main") -> int:
-    """Reject commits under ``ref`` that an origin/main snapshot would omit.
+def ahead_paths(repo_root: Path, *, ref: str = "main", paths: Sequence[str] = ()) -> list[str]:
+    """Paths under ``paths`` touched by commits ``ref`` has but ``origin/main`` does not.
+
+    KI-238: the release guard used to REFUSE whenever ``refs/heads/main`` was
+    ahead of ``origin/main``. In a shared checkout ``refs/heads/main`` is one
+    object-store-wide ref that any concurrent session may advance with work for
+    another project, so the refusal fired on commits that were provably not
+    release input. The release never reads local ``main`` at all -- its worktree
+    is reset to a freshly fetched ``origin/main`` -- so the only question worth
+    answering is whether the ahead commits touch the projects being released.
+    When they do, the caller warns that the release omits work the caller
+    probably meant to include; when they do not, the warning says so.
+
+    ``paths`` are repo-root relative project roots; an empty list yields no
+    matches (callers that do not know the scope still get the count).
+    """
+    if not paths:
+        return []
+    try:
+        out = _git(
+            repo_root, "log", "--format=", "--name-only", f"origin/main..{ref}", "--", *paths,
+        )
+    except RuntimeError:
+        return []
+    return sorted({line for line in out.splitlines() if line.strip()})
+
+
+@dataclass(frozen=True)
+class MainDivergence:
+    """Advisory result of comparing a caller-side ref with origin/main (KI-238)."""
+
+    ahead: int = 0
+    behind: int = 0
+    touched: tuple[str, ...] = ()
+    error: str | None = None
+
+
+def local_main_divergence_report(
+    repo_root: Path, *, ref: str = "main", paths: Sequence[str] = (),
+) -> MainDivergence:
+    """Advisory ``MainDivergence`` for ``ref`` versus origin/main; never refuses.
 
     A behind ``ref`` is harmless because ``origin/main`` is deliberately
-    authoritative; the caller receives that count so it can be reported.
-    See :func:`local_main_divergence` for the ``ref`` override (KI-20).
+    authoritative. An ahead ``ref`` is no longer an error (KI-238): the
+    release snapshots origin/main regardless, and the caller reports it --
+    naming the ahead files when they touch a released project's paths.
+
+    The check is fail-open: a ref that cannot be compared (for example a
+    clone without a local ``main``) yields ``error`` and the caller warns,
+    because nothing about this check can make a release unsafe now that it
+    does not gate one.
     """
-    ahead, behind = local_main_divergence(repo_root, ref=ref)
-    if ahead:
-        label = "Local main" if ref == "main" else repr(ref)
-        raise RefusedBeforeChange(
-            f"{label} is {ahead} commit(s) ahead of origin/main. Push those commits (or "
-            "explicitly base the intended change on origin/main) before release; an "
-            "isolated release snapshots origin/main and would omit them."
-        )
-    return behind
+    try:
+        ahead, behind = local_main_divergence(repo_root, ref=ref)
+    except RefusedBeforeChange as exc:
+        return MainDivergence(error=str(exc))
+    return MainDivergence(
+        ahead=ahead, behind=behind,
+        touched=tuple(ahead_paths(repo_root, ref=ref, paths=paths)),
+    )
 
 
 _SCOPE_INVALID_RE = re.compile(r"[^a-z0-9-]+")

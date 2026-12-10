@@ -14,6 +14,7 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
+| KI-238 | FIXED IN THIS BRANCH (filed and fixed 2026-12-10 after the 8.1.0 release refused for a SHARED-checkout reason: `assert_local_main_not_ahead` refused whenever `refs/heads/main` was ahead of `origin/main`, but that ref is one object-store-wide ref any concurrent session advances, and the release never reads it — its worktree is reset to a fetched `origin/main` and `--ahead-check-ref` was the only escape. Ahead is now an advisory `MainDivergence` report that names the ahead files when they touch a released project's paths, and the check is fail-open; `--ahead-check-ref` is kept unchanged) | — |
 | KI-229 | FIXED IN THIS BRANCH (filed 2026-12-04, operator decision: the age window is per target, `0` = record the digest with no minimum age; own published images opt out explicitly; commit `4ac345491`, tests `7b0111124`/`80708bc27`/`4c77247b3`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `4ac345491` |
 | KI-230 | FIXED IN THIS BRANCH (filed 2026-12-04, an age-window refusal names no way out; the rolling form also refuses the override escape hatch; commit `8ff5ad8fb`, tests `0f95b96e1`; cmru lane `r0-r1` PASS bound to `8ff5ad8fb`, docs `98e3ad839`) | `8ff5ad8fb` |
 | KI-232 | FIXED IN THIS BRANCH (filed 2026-12-04: a policy refusal exited 2 `CONFIG_ERROR` although `REFUSED=4` exists — `D-180`: an age-window refusal exits 4 (`33213d1b8`), and one `resolve` now reports every blocker it collected instead of stopping at the first (`03a2ffb40`, witness fixed in `c85cbdbde`); witnesses in `tests/test_versions.py`, docs updated; cmru lane `r0-r1` PASS bound to `bb6ae48e7`) | `33213d1b8`, `03a2ffb40` |
@@ -35,7 +36,7 @@
 | KI-205 | OPEN (filed 2026-11-24, P-core-06 review follow-ups: watchdog escaped PIDs unprinted, SystemExit(143) swallowed by refusal handlers, test gaps, stale 0.3.0 prose) | — |
 | KI-204 | OPEN (filed 2026-11-24, tester-unified/build-image.sh by hand: undeclared env and builder assumptions) | — |
 | KI-203 | OPEN (filed 2026-11-24, operator challenge: promotion refuses a clean merge when main touched the project) | — |
-| KI-202 | OPEN — **the 8.1.0 `make_latest: "false"` did NOT fix it** (measured 2026-12-09/10: `false` is a no-op in every form; only `true` moves the badge, which is assigned to the newest non-draft/non-prerelease release and can never be cleared). Badge restored to `cmru-v8.0.0`. Real options are prerelease/draft publishing, documenting it, or an operator PATCH per publish. The installer single-page limit (its second half) is FIXED in this branch | — |
+| KI-202 | WON'T FIX by operator decision 2026-12-10 (documented as meaningless: the badge names whichever product released last and cannot be cleared — `false` is a no-op, only `true` moves it; prerelease/draft publishing was rejected because the installer's own resolver skips prereleases). The README now says so explicitly. Its installer single-page half is FIXED in this branch | — |
 | KI-201 | OPEN (filed 2026-11-24, test-policy-v0.1.0 push failure) | — |
 | KI-200 | OPEN (filed 2026-11-24, Opus design review) | — |
 | KI-199 | OPEN (filed 2026-11-24, Opus design review) | — |
@@ -4431,6 +4432,14 @@ PATCHing the badge to a chosen release after each publish — which is the same 
 was filed to remove. The `"make_latest": "false"` field is harmless and stays (it does state the
 intent), but it must not be recorded as the fix.
 
+**Operator decision 2026-12-10: WON'T FIX — document it instead.** Publishing as
+prerelease/draft was rejected because the installer's own `resolve_latest_tag` skips both, so it
+would break the `curl | sh` one-liner; an automatic re-PATCH to a designated owner was rejected as
+racing machinery. The rule is now stated where a consumer will meet it: the README's opening
+paragraph carries a blockquote saying the repository-wide `releases/latest` badge names whichever
+product released last, can only be moved and never cleared, and must never be linked in place of
+the per-product `<prefix>-latest` pointer or cmru's own resolver.
+
 **What the item originally said, kept for the record.** `release.GitHubAPI.create_release`
 (`release.py:219`) posted `{tag_name, name, body[, target_commitish]}` with no `make_latest`
 field, so every cmru release, including the thin `<prefix>-latest` pointer releases, took over
@@ -5027,3 +5036,44 @@ honest boundary.
 release reaches those checkouts. The U4 survey (`docs/SURVEY-consumer-regimes.md`) records both
 call sites.
 
+
+## KI-238 - the release's ahead-of-origin guard refuses for a reason unrelated to the release
+
+**Status:** FIXED (filed and fixed 2026-12-10, from the 8.1.0 release attempt itself).
+
+**What happened.** `cmru release cmru` refused with `Local main is 4 commit(s) ahead of
+origin/main`. The four commits were another session's unpushed `agctl` work in the shared
+`/workspaces/vbpub` checkout; they touch nothing under `cmru/`. Nothing about them could affect
+the release, yet the release could not start. `--ahead-check-ref origin/main` worked around it.
+
+**Why the guard is wrong at that boundary.** Written on 2026-07-28 (`31dbe314b`) in a
+single-session world, it treats `refs/heads/main` as "the caller's work". In this estate one
+`.git` is shared by dozens of worktrees, so `refs/heads/main` is an object-store-wide ref that any
+concurrent session may advance with unrelated work (KI-20 already recorded the same hazard). The
+release never reads it either: `create_workspace` fetches `origin/main` and resets the worktree to
+it, and `land_on_origin_main` pushes the candidate `HEAD:refs/heads/main`. Ahead commits are
+therefore not a safety problem at all — at most they are the caller's own intended-but-unpushed
+work being silently omitted, which the already-existing `_uncommitted_release_paths` catches for
+work that is not committed.
+
+**Fix.** Ahead is now an advisory report, never a refusal (`transaction.MainDivergence` /
+`local_main_divergence_report`):
+
+- The report carries `ahead`, `behind`, `touched` and `error`; it is fail-open, because nothing
+  about the comparison can make a release unsafe now that it does not gate one.
+- `ahead_paths` runs `git log --name-only origin/main..<ref> -- <project roots>` so the warning
+  can name the ahead files when they touch a project being released — the case where the caller
+  probably meant to include them — and say `those commits touch no released project` otherwise.
+- The building equivalent (`cmru build --from-origin-main`) reports the same way.
+- `assert_local_main_not_ahead` is removed; `--ahead-check-ref` and the deprecated `--ref` alias
+  are unchanged, since callers may still want the report compared against another ref.
+
+**Not changed.** The project-scoped uncommitted-work refusal (`--allow-uncommitted`) is untouched:
+it is the check that actually protects against silently omitted input, and it is scoped to the
+released projects' own paths.
+
+**Verified.** `tests/test_release_transaction.py::test_local_main_ahead_does_not_abort_but_names_the_touched_project_paths`,
+`tests/test_w2_pkg5_domain_errors.py::test_a_local_main_ahead_of_origin_is_an_advisory_not_a_refusal`,
+`tests/test_config_transaction_contracts_final.py::test_transaction_fetch_and_divergence_fail_closed`
+(now asserting the report's fail-open error), and the release/build launcher tests that exercise
+the warning text.

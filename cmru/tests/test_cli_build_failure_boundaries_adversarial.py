@@ -34,7 +34,10 @@ def _prepare_build(monkeypatch, tmp_path):
             name: Path(name) / "cmru.toml" for name in names
         },
     )
-    monkeypatch.setattr(cli.transaction, "assert_local_main_not_ahead", lambda *_, **__: 0)
+    monkeypatch.setattr(
+        cli.transaction, "local_main_divergence_report",
+        lambda *_, **__: transaction.MainDivergence(),
+    )
     monkeypatch.setattr(cli.transaction, "local_head_commit", lambda *_, **__: "c" * 40)
     monkeypatch.setattr(cli.transaction, "create_workspace", lambda *args, **kwargs: workspace)
     return workspace
@@ -154,7 +157,7 @@ def test_build_default_source_is_the_checked_out_commit_and_never_fetches_origin
         lambda *a, **k: pytest.fail("the default build source must not fetch origin/main"),
     )
     monkeypatch.setattr(
-        cli.transaction, "assert_local_main_not_ahead",
+        cli.transaction, "local_main_divergence_report",
         lambda *a, **k: pytest.fail("an unpushed HEAD is a valid build source"),
     )
 

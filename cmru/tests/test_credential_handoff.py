@@ -483,7 +483,7 @@ def release_launcher(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "_uncommitted_release_paths", lambda *_a: {})
     monkeypatch.setattr(cli.transaction, "clear_plan_refused", lambda *_a: None)
     monkeypatch.setattr(cli.transaction, "fetch_origin_main", lambda *_a, **_k: "a" * 40)
-    monkeypatch.setattr(cli.transaction, "assert_local_main_not_ahead", lambda *_a, **_k: 0)
+    monkeypatch.setattr(cli.transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
     monkeypatch.setattr(cli.transaction, "create_workspace", lambda *_a, **_k: workspace)
     monkeypatch.setattr(cli.transaction, "resume_workspace", lambda *_a, **_k: workspace)
     monkeypatch.setattr(cli.transaction, "read_release_scope_for_path", lambda _p: ["demo"])
