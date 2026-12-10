@@ -329,6 +329,20 @@ the test-only follow-up covered both, and the final run judged this exact head:
 
 Both runs resolved merge base `591d94871790196649da1a29bb8a28a947ded09a`.
 The final verdict has no missing, excluded, or unclassified lines or branches.
+
+Review follow-up on scan reuse and status wording:
+
+| sha | run id | result | coverage |
+|---|---|---|---|
+| `5c01b4d5f8d3743b2b54c53bde42dcc9d3836c73` | `rgw-tester-unified-20261210T165145-v1001` | R0 PASS; R1 FAIL `UNCOVERED_LINES` | 3,374/3,380 lines; 976/978 branches |
+| `b4105d5ff9145e6a505ca3a151d7a2299aebc06a` | `rgw-tester-unified-20261210T165638-v1001` | R0 FAIL `COMMAND_FAILED` (`test_extract_bash_writes_uses_shared_scans`); R1 PASS | 3,380/3,380 lines; 978/978 branches |
+| `bb19f28bfcd4178e9ee8e685cdbeef54d5da8131` | `rgw-tester-unified-20261210T170013-v1001` | R0 PASS; R1 PASS | 3,380/3,380 lines; 978/978 branches |
+
+All three runs resolved the same merge base above. The failed R1 witness was
+added after the first row; the second row's command failure was a fixture using
+an extensionless path, which the ordinary extractor intentionally filters.
+The final green run judged the scan reuse and boundary cap at `bb19f28bf` with
+no missing, excluded, or unclassified lines or branches.
 ## What only a real host / VM can prove
 
 - That the gate image's Python reads a 90k-line stream in acceptable time on a
