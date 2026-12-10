@@ -2994,7 +2994,9 @@ def test_codex_new_event_msg_prose_is_indexed_once_and_reasoning_is_omitted(
         ) == []
 
 
-def test_pi_tool_result_paired_with_harness_search_is_excluded(tmp_path, monkeypatch):
+def test_pi_tool_result_paired_with_harness_search_does_not_inflate_hits(
+    tmp_path, monkeypatch,
+):
     root = tmp_path / "pi-sessions"
     source = root / "--project--" / "session.jsonl"
     _write_jsonl(
@@ -3017,6 +3019,7 @@ def test_pi_tool_result_paired_with_harness_search_is_excluded(tmp_path, monkeyp
 
     [hit] = search.search_sessions(
         "needle", client="pi", source_roots=(root,), role="any",
+        include_current=True,
         index_path=tmp_path / "index" / "harness.db",
     )
     assert hit.matching_records == 1
