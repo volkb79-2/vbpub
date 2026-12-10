@@ -281,7 +281,14 @@ contains "$ROOT/recover.out" 'run record: NOT CREATED' 'a recovered name is not 
 not_contains "$ROOT/recover.out" 'INTERRUPTED-' 'the recovered record is never reported as this invocation result'
 recovered_name=$(sed -n 's#^.*record into ##;s#;.*##p' "$ROOT/recover.out")
 recovered_name=${recovered_name##*/}
-[[ -f $ROOT/controller/remote-gates/$recovered_name/job.log ]] || fail 'the interrupted record stayed unownable'
+stage_path=$(cat "$RECOVERED_STAGE_FILE" 2>/dev/null || true)
+staged_name=$(basename "${stage_path:-x}"); staged_name=${staged_name#.}; staged_name=${staged_name%.stage.*}
+if [[ ! -f $ROOT/controller/remote-gates/$recovered_name/job.log ]]; then
+  printf '%s\n' '--- wrapper output ---' >&2; sed -n '1,40p' "$ROOT/recover.out" >&2
+  printf 'recovered_name=%s staged_name=%s stage_path=%s\n' "$recovered_name" "$staged_name" "$stage_path" >&2
+  printf '%s\n' '--- output tree ---' >&2; find "$ROOT/controller" -maxdepth 3 -print >&2
+  fail 'the interrupted record stayed unownable'
+fi
 contains "$ROOT/controller/remote-gates/$recovered_name/job.log" 'INTERRUPTED-RECORD-SENTINEL' 'the recovered record is the interrupted run own record'
 staged=$(cat "$RECOVERED_STAGE_FILE")
 [[ ! -e $staged ]] || fail "an empty staging directory was left behind: $staged"
