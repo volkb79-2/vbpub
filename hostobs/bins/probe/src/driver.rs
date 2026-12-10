@@ -526,6 +526,11 @@ impl StopCause {
     }
 }
 
+// The loop is handed its eight facts as they arrive from `serve` (the server, the activated
+// listeners, the two descriptors, the stop flag with the cause recorded where it was set, and
+// the two paths plus the clock it reads each turn). Bundling them into a struct here buys nothing
+// but a second type to read alongside this one; the count is the cost of `run` owning the loop.
+#[allow(clippy::too_many_arguments)]
 /// Serve the activated listeners until a stop is requested; return the recorded cause.
 ///
 /// `now_ns` is called once for every served turn and once for an internal stop turn. A stop
