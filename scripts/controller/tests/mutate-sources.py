@@ -557,8 +557,8 @@ mutant("scripts/controller/codex-impl.sh", "codex-pinned-route-effort.sh",
        '    od_start_kind=pinned\n'
        '    default_model=deepseek-v4.1-flash-eco\n'
        '    default_effort=max')
-mutant("scripts/controller/opencode-impl.sh", "opencode-default-provider.sh",
-       'provider=${OPENCODE_PROVIDER:-opendesign_github2}', 'provider=${OPENCODE_PROVIDER:-opendesign}')
+mutant("scripts/controller/.env.controller", "opencode-default-provider.sh",
+       'OPENCODE_PROVIDER=opendesign_github2', 'OPENCODE_PROVIDER=opendesign')
 mutant("scripts/controller/README.md", "README-home-override-route.md",
        '`CODEX_HOME_OVERRIDE` wins on Luna and an explicit `CODEX_ROUTE=sol`',
        '`CODEX_HOME_OVERRIDE` is honoured on every route.')
@@ -577,7 +577,7 @@ mutant("scripts/controller/codex-impl.sh", "codex-autoresume-attempt-stream.sh",
 mutant("scripts/controller/codex-impl.sh", "codex-autoresume-limit-validation.sh",
        'raise SystemExit(0 if value <= 2147483647 else 1)', 'raise SystemExit(0)')
 mutant("scripts/controller/codex-impl.sh", "codex-stale-run-markers.sh",
-       '  if (( ${#existing[@]} > 0 )); then\n    if [[ ${CONTROLLER_RUN_FORCE:-0} != 1 ]]; then',
+       '  if (( ${#existing[@]} > 0 )); then\n    if [[ ${CONTROLLER_RUN_FORCE:?CONTROLLER_RUN_FORCE is not set: it comes from scripts/controller/.env.controller (0 refuses a name with evidence, 1 replaces one)} != 1 ]]; then',
        '  if (( ${#existing[@]} > 0 )); then\n    if false; then')
 mutant("scripts/controller/codex-impl.sh", "codex-stale-run-resume-mode.sh",
        'if [[ $mode == new ]]; then\n  existing=()',
@@ -802,7 +802,7 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-limits-order.py",
        '    urge = max(inform, positive("CTX_URGE_AT", URGE_AT))',
        '    urge = positive("CTX_URGE_AT", URGE_AT)')
 mutant("scripts/controller/resume-read.sh", "resume-read-no-budget.sh",
-       'TOTAL=${RESUME_READ_TOTAL:-26500}', 'TOTAL=0')
+       'TOTAL=${RESUME_READ_TOTAL:?RESUME_READ_TOTAL is not set: it comes from scripts/controller/.env.controller (bytes, 26500 in the shipped default)}', 'TOTAL=0')
 # CTL-105: a project role is DERIVED, so the derivation is what gets mutated -- both
 # halves of it. Dropping the STATE.md requirement would turn a typo into a silent
 # empty read (the fail-open this estate treats as a hazard), and dropping the
@@ -898,7 +898,7 @@ mutant("scripts/controller/pi-impl.sh", "pi-run-name-guard.sh",
        '[[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $name != *..* ]] || {',
        '[[ -n $name ]] || {')
 mutant("scripts/controller/pi-impl.sh", "pi-run-collision-guard.sh",
-       '    if [[ ${CONTROLLER_RUN_FORCE:-0} != 1 ]]; then',
+       '    if [[ ${CONTROLLER_RUN_FORCE:?CONTROLLER_RUN_FORCE is not configured (see .env.controller)} != 1 ]]; then',
        '    if false; then')
 # CTL-14: the run-name ownership guard. Three ways it can be lost: no claim at
 # all (two wrappers interleave), a claim taken but never released (a killed
@@ -1644,12 +1644,10 @@ mutant("scripts/controller/job-status.sh", "job-status-no-live.sh",
        '    if False:')
 # The documented defaults (600 s quiet, 1800 s in one tool call) must hold when
 # no environment override is given.
-mutant("scripts/controller/job-status.sh", "job-status-default-stall.sh",
-       'stall_seconds=${JOB_STATUS_STALL_SECONDS:-600}',
-       'stall_seconds=${JOB_STATUS_STALL_SECONDS:-6000}')
-mutant("scripts/controller/job-status.sh", "job-status-default-hung.sh",
-       'hung_tool_seconds=${JOB_STATUS_HUNG_TOOL_SECONDS:-1800}',
-       'hung_tool_seconds=${JOB_STATUS_HUNG_TOOL_SECONDS:-18000}')
+mutant("scripts/controller/.env.controller", "job-status-default-stall.sh",
+       'JOB_STATUS_STALL_SECONDS=600', 'JOB_STATUS_STALL_SECONDS=6000')
+mutant("scripts/controller/.env.controller", "job-status-default-hung.sh",
+       'JOB_STATUS_HUNG_TOOL_SECONDS=1800', 'JOB_STATUS_HUNG_TOOL_SECONDS=18000')
 # Liveness is the OWNER RECORD's verdict, not `kill -0` on the payload's pid:
 # a recycled pid answers "alive" for a stranger.
 mutant("scripts/controller/job-status.sh", "job-status-owner-record-ignored.sh",
@@ -1868,10 +1866,10 @@ queue_with_lib_variant(
     'isinstance(x, str) and x.count("|") == 1 and "\\n" not in x and "\\r" not in x\n        and all(part.strip() for part in x.split("|", 1))',
     'isinstance(x, str) and "|" in x',
 )
-mutant("scripts/controller/gate-run.sh", "gate-run-profile-default.sh",
-       'export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-off}', 'export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-on}')
+mutant("scripts/controller/lib.sh", "gate-run-profile-default.sh",
+       "controller_run_gate_profile_default() {\n  printf 'off\\n'", "controller_run_gate_profile_default() {\n  printf 'on\\n'")
 mutant("scripts/controller/gate-run.sh", "gate-run-profile-override.sh",
-       'export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-off}', 'export RUN_GATE_PROFILE=off')
+       'export RUN_GATE_PROFILE=${RUN_GATE_PROFILE:-$(controller_run_gate_profile_default)}', 'export RUN_GATE_PROFILE=off')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-identity.sh",
        'api_check >/dev/null 2>&1 || die "provider identity', 'true || die "provider identity')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-allow-list.sh",
