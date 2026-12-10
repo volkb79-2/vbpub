@@ -1416,10 +1416,18 @@ mod tests {
             .expect("driver thread does not panic")
             .expect("signal shutdown succeeds");
         assert!(stopped_by_signal, "signal descriptor caused the stop");
-        let end = client.frame().expect("signal shutdown sends final END");
+        // The internal path closes every connection with the `closing` EVT (`shutting-down`), the
+        // same shape `stop_closes_every_client_with_shutting_down_then_returns` asserts. An END
+        // would be a different wire event and would claim the stream completed.
+        let closing = client
+            .frame()
+            .expect("signal shutdown sends the closing EVT");
+        assert_frame(&closing, FrameType::Evt, 0);
+        let body = payload(&closing);
+        check_evt(body).expect("closing event");
         assert_eq!(
-            end_reason(&end),
-            (true, 0, 0, Some(String::from("shutting-down")))
+            String::from_utf8(body.to_vec()).expect("UTF-8 closing"),
+            r#"{"event":"closing","reason":"shutting-down"}"#
         );
         client.expect_clean_eof();
         assert_eq!(rig.closed.load(Ordering::SeqCst), 1);
