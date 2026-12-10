@@ -230,7 +230,7 @@ Run the three verbs against the committed reference inputs:
 agctl context analyze --scenario examples/context/scenarios.json --json
 agctl context advise --config examples/context/advice.json \
   --events examples/context/events.jsonl --session impl-live --json
-agctl context advise --config examples/context/advice.json \
+agctl context advise --config examples/context/advice-pi.json \
   --pi-session tests/context/fixtures/pi-session-v3.jsonl --role implementer --json
 AGCTL_TOML=examples/context/agctl-context.toml agctl context advise \
   --config examples/context/advice-profile.json \

@@ -258,6 +258,7 @@ def test_reader_rejects_empty_non_object_and_non_utf8_lines(tmp_path):
     [
         (({"type": "other"},), "first line must be the session header"),
         ((_header(session_id=""),), "session header requires a non-empty id"),
+        ((_header(session_id=17),), "session header requires a non-empty id"),
         ((_header(version=True),), "unsupported session version True"),
     ],
 )
@@ -275,9 +276,10 @@ def test_blank_line_before_header_is_not_a_header(tmp_path):
 
 
 def test_invalid_model_change_and_model_change_after_first_request_without_initial_model(tmp_path):
-    missing_model_id = _session_file(tmp_path, _header(), {"type": "model_change"})
-    with pytest.raises(ValueError, match="model_change requires a non-empty modelId"):
-        read_pi_session_events(missing_model_id, "reviewer")
+    for model_change in ({"type": "model_change"}, _model("")):
+        missing_model_id = _session_file(tmp_path, _header(), model_change)
+        with pytest.raises(ValueError, match="model_change requires a non-empty modelId"):
+            read_pi_session_events(missing_model_id, "reviewer")
 
     after_request = _session_file(tmp_path, _header(), _assistant(), _model())
     with pytest.raises(ValueError, match="no model_change before the first assistant request"):

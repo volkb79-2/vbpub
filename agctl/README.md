@@ -23,7 +23,7 @@ Advice can say `continue`, `plan_yield`, `seek_boundary`, `yield_at_boundary`, `
 agctl context analyze --scenario examples/context/scenarios.json --json
 agctl context advise --config examples/context/advice.json \
   --events examples/context/events.jsonl --session impl-live --json
-agctl context advise --config examples/context/advice.json \
+agctl context advise --config examples/context/advice-pi.json \
   --pi-session tests/context/fixtures/pi-session-v3.jsonl --role implementer --json
 agctl context replay --config examples/context/replay.json --json
 ```
