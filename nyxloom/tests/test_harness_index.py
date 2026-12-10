@@ -1829,6 +1829,7 @@ def test_search_guard_clears_handles_before_rejecting_invalid_options(
         argv=["search", "new-query", "--client", "codex", "--limit", "-1"],
     ) == 2
     warning = capsys.readouterr().err
+    assert "--limit must be zero or a positive integer" in warning
     assert "could not invalidate saved search handles" in warning
     assert "index write refused" in warning
 
