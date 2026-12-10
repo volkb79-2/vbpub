@@ -28,8 +28,8 @@ missing fact is a refusal that names it, never a zero and never a guess.
 
 from __future__ import annotations
 
-import importlib.util
 import hashlib
+import importlib.util
 import json
 import os
 import select
