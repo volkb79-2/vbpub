@@ -271,36 +271,16 @@ def _list_pi_directory(
             records = None
             header = None
             try:
-                if header_only:
-                    header, saw_session_record = pi.session_header_info(
-                        session_path, strict=True,
+                header, saw_session_record = pi.session_header_info(
+                    session_path, strict=True,
+                )
+                if header is None and saw_session_record:
+                    raise ValueError(
+                        f"invalid Pi session header in {session_path}; "
+                        "the session record must have a valid version, id, and cwd."
                     )
-                    if header is None and saw_session_record:
-                        raise ValueError(
-                            f"invalid Pi session header in {session_path}; "
-                            "the session record must have a valid version, id, and cwd."
-                        )
-                else:
-                    header, saw_session_record = pi.session_header_info(
-                        session_path, strict=True,
-                    )
-                    if header is None and saw_session_record:
-                        raise ValueError(
-                            f"invalid Pi session header in {session_path}; "
-                            "the session record must have a valid version, id, and cwd."
-                        )
-                    if header is not None and (
-                        not isinstance(header.get("id"), str)
-                        or not header.get("id", "").strip()
-                        or not isinstance(header.get("cwd"), str)
-                        or not header.get("cwd", "").strip()
-                    ):
-                        raise ValueError(
-                            f"invalid Pi session header in {session_path}; "
-                            "the session record must have a valid version, id, and cwd."
-                        )
-                    if header is not None:
-                        records = pi.records(session_path)
+                if not header_only and header is not None:
+                    records = pi.records(session_path)
             except ValueError:
                 raise
             except FileNotFoundError:
@@ -320,16 +300,8 @@ def _list_pi_directory(
             if header_only:
                 if header is None:
                     continue
-                session_id = header.get("id")
-                cwd = header.get("cwd")
-                if (
-                    not isinstance(session_id, str) or not session_id.strip()
-                    or not isinstance(cwd, str) or not cwd.strip()
-                ):
-                    raise ValueError(
-                        f"invalid Pi session header in {session_path}; "
-                        "the session record must have a valid version, id, and cwd."
-                    )
+                session_id = str(header["id"])
+                cwd = str(header["cwd"])
                 if project_identity is not None:
                     recorded_project = Path(cwd).expanduser().resolve(strict=False)
                     if recorded_project != project_identity:
@@ -367,7 +339,13 @@ def _pi_session_file(
     path = Path(path).expanduser()
     if records is None:
         try:
-            if not pi.sniff(path, strict=True):
+            header, saw_session_record = pi.session_header_info(path, strict=True)
+            if header is None:
+                if saw_session_record:
+                    raise ValueError(
+                        f"invalid Pi session header in {path}; "
+                        "the session record must have a valid version, id, and cwd."
+                    )
                 return None
             records = pi.records(path)
         except OSError as exc:
@@ -375,13 +353,13 @@ def _pi_session_file(
                 f"session lookup is indeterminate; could not read {path}: "
                 f"{type(exc).__name__}: {exc}"
             ) from exc
-    header = next((rec for _index, rec in records if pi.record_type(rec) == "session"), None)
+    header = next((
+        rec for _index, rec in records if pi.valid_session_header(rec)
+    ), None)
     if header is None:
         return None
     session_id = header.get("id")
     cwd = header.get("cwd")
-    if not isinstance(session_id, str) or not session_id or not isinstance(cwd, str):
-        return None
     timestamps = [
         timestamp for _index, rec in records
         if (timestamp := pi.record_timestamp(rec, pi.message_of(rec) or {}))

@@ -26,7 +26,8 @@ rule and are not directly comparable.
 | `cmru-agewindow-20261204-y2` | `edit` — `/workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/versions.py` | 32 | 39,012 | records complete; one unclassified path |
 
 All three streams were remeasured on 2026-12-11 with the committed metrics
-implementation at `df9bc2ab614d550e627781169e6beaa317236160`. The exact
+implementation at `df9bc2ab614d550e627781169e6beaa317236160` (superseded by the
+correction below, which includes the wildcard-boundary fix). The exact
 `orient-pi --json` summaries matched the table above: the first stream has
 complete records and paths; y1 and y2 each have complete records and one named
 unclassified path. This binds the values to a source revision rather than only

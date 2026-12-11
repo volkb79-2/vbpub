@@ -4185,9 +4185,10 @@ def test_cmd_search_scope_diagnostics_do_not_mark_a_searched_store_skipped(
         include_synthetic=False, runtime=None, json=True, all=False,
     )
 
-    assert cmd_search(args) == 0
+    assert cmd_search(args) == search.SEARCH_PARTIAL_EXIT
     output = capsys.readouterr()
     payload = json.loads(output.out)
+    assert payload["complete"] is False
     assert payload["skipped_stores"] == []
     assert payload["scope_diagnostics"] == [
         {
@@ -6134,6 +6135,22 @@ def test_record_scope_infers_supplied_selectors_and_reports_unresolved_members(
     )
     assert selected == () and discovered == {}
     assert [(row.client, row.reason) for row in skipped] == [("claude", "store is absent")]
+
+    def default_probe(name, *_args, **_kwargs):
+        if name == "codex":
+            return True, [SimpleNamespace(
+                client="codex", session_id="codex-1", path=source, source=None,
+            )]
+        return False, None
+
+    monkeypatch.setattr(search, "_probe_store", default_probe)
+    selected, discovered, skipped, _diagnostics = search._record_scope_sources(
+        scopes=("default-stores",), project_dir=None, session_ref=None,
+        extra_paths=(), client=None, source_roots=(project,), progress=None,
+    )
+    assert selected == ("codex",)
+    assert [row.session_id for row in discovered["codex"]] == ["codex-1"]
+    assert skipped == []
 
     monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (
         True, [SimpleNamespace(client="claude", session_id="missing-source", path=None, source=None)],

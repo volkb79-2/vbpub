@@ -660,7 +660,8 @@ stores; `codex-run-logs` selects run logs for a project or session; and `extra`
 adds each `--extra PATH` file or directory. If no scope is supplied, the tool
 uses the current Git project when it can identify one and adds the current
 session only when its harness exports an exact ID. It does not silently expand
-to all home stores. Physical aliases are deduplicated.
+to all home stores. Project scope includes the selected families' recorded
+controller launch run logs. Physical aliases are deduplicated.
 
 `--project-dir` is optional when `--scope project` can derive the current Git
 root; otherwise it is required. A selected family may include members whose

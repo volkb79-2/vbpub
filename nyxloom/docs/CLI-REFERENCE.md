@@ -125,7 +125,11 @@ Scopes are repeatable and closed:
 
 Family and project completeness findings appear in `scope_diagnostics`; they do
 not mark a searched store as skipped. `skipped_stores` is reserved for stores
-that could not be searched and controls the partial-search exit status.
+that could not be searched. Either a skipped store or a partial/indeterminate
+family diagnostic makes the result incomplete: text and JSON searches return
+the partial-search exit status (`3`), and JSON includes `complete: false`.
+Default stores that are absent on the host are omitted; an absent store selected
+explicitly with `--client` is reported as skipped.
 
 When `--scope` is omitted, Nyxloom selects the current Git project when its
 source metadata can be resolved and adds the current session only when its
