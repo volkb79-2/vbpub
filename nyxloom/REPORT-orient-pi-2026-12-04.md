@@ -446,3 +446,33 @@ Pi Open Design Volker resumed the same review session (`nyx-search-series-volker
 The review also identified that partial or indeterminate family discovery had no process-status signal. The implementation uses exit 3 for incomplete coverage while preserving the distinct diagnostic channel, and exposes `complete` in JSON. The remaining recommendation to unify the Claude and Pi Bash read-path classifiers is a separate design follow-up; this series did not change those established adapter boundaries.
 
 Tester-unified on `5d486d7226a01918fc1304b336ae9ddf9d7e1dcc`, base `44167c3593e7045139dee89824a732c8c074519b`, passed R0 and R1: 4,771/4,771 executable lines and 1,386/1,386 branches (`rgw-tester-unified-20261211T091813-v1001`).
+
+## Codex2 series-review follow-up — 2026-12-11
+
+Codex2 GPT-6-Sol medium reviewed the complete series at exact head
+`302036aa64fb0887e809c30635149c670bc1421a`, compared with
+`44167c3593e7045139dee89824a732c8c074519b`. It returned three blockers:
+
+| Finding | Resolution |
+|---|---|
+| Tool-call IDs were stored on Claude content records but the record matcher searched metadata only on metadata-only rows. | Content records now search their associated `tool_call_id`; the matching value appears in the hit. Broad lineage fields remain limited to metadata-only rows so a session ID does not return one hit per message, preserving the existing metadata-search contract. Regression witnesses cover both behaviors. |
+| A discovered Claude child transcript disappearing during strict resolution was silently omitted, leaving the family apparently complete. | The resolver now records a path-specific `missing_subagent_transcript` partial issue. The disappearing-child witness asserts the named issue and partial family status. |
+| Family extraction sorted ISO timestamp strings, which misorders different UTC offsets. | Event ordering now parses timestamps to UTC instants, treats naive timestamps as UTC, and places malformed or missing timestamps last with deterministic tie-breakers. The regression witness covers offset, naive, and malformed values for both selected and full event lists. |
+
+The first tester-unified run after the fixes exposed the existing metadata-only
+session-ID contract: matching every allowlisted field on every content row made
+`test_record_hit_search_matches_declared_metadata_fields` return a repeated
+hit. The matcher was narrowed by record kind; the existing contract and new
+tool-call witness then passed. A subsequent R1 run identified uncovered
+timestamp-normalization branches, which the added naive and malformed timestamp
+cases covered.
+
+| scope | commit | run id | result |
+|---|---|---|---|
+| Initial blocker-fix gate | `5f00d47bf0be98fd97b6e89be47872c342e73d18` | `rgw-tester-unified-20261211T094415-v1001` | R0 failed at the then-existing metadata-only session-ID assertion; this exposed the record-kind search boundary. |
+| Matcher boundary adjustment | `671b944d63d0a3d3726e66062704e1332bf129cb` | `rgw-tester-unified-20261211T094829-v1001` | R0 passed; R1 reported the still-uncovered naive/invalid timestamp branches in `cli.py`. |
+| Final blocker-fix code and witnesses | `548e6c409a4edd5337f284feca729efc5205ea20` | `rgw-tester-unified-20261211T095223-v1001` | R0 PASS; R1 PASS, 4,805/4,805 executable lines and 1,386/1,386 branches. Comparison base: `44167c3593e7045139dee89824a732c8c074519b`. |
+| Estate dependency suite | `548e6c409a4edd5337f284feca729efc5205ea20` | `rgw-suite-20261211T095548-v1001` | PASS. |
+
+The Codex2 follow-up review is the remaining series-review acceptance check;
+its verdict and any resulting changes are recorded with the handover evidence.

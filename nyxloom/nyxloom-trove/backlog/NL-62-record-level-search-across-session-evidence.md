@@ -12,7 +12,7 @@ filed_by: "Codex deepseek-v4.1-flash"
 spec_owner: "src/nyxloom/harness_search.py; session-extract adapters and source resolution"
 filed_date: "2026-11-11"
 closed_date: "2026-12-11"
-closed_reason: "Implemented source-aware record search across current, family, project, default-store, run-log, and extra scopes with the shared per-client projection and incremental index. Added partial/indeterminate scope diagnostics, complete JSON status, and partial exit signaling while keeping absent optional default stores nonfatal. Follow-up fixes and regression witnesses passed tester-unified R0/R1 at 100% line and branch coverage on 5d486d7226a01918fc1304b336ae9ddf9d7e1dcc; Pi Open Design Volker follow-up found no blockers."
+closed_reason: "Implemented source-aware record search over current, family, project, default-store, run-log, and extra scopes. The Codex2 series-review gap for Claude content-row tool_call_id hits is fixed; broad session/project metadata remains one metadata-only hit per the existing contract. Tester-unified R0/R1 passed with 4,805/4,805 lines and 1,386/1,386 branches at 548e6c409a4edd5337f284feca729efc5205ea20; estate-lint suite passed the same head. Pi Open Design Volker follow-up found no blockers."
 ---
 
 ## Problem
