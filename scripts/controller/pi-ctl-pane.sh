@@ -15,7 +15,7 @@ command -v flock >/dev/null 2>&1 || {
 # not the launcher caller's: source the configured account files here so a key
 # available in the operator's shell also reaches this pane (CTL_SOURCE_FILES).
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-# shellcheck source=lib.sh
+# shellcheck source=lib.sh disable=SC1091
 . "$SCRIPT_DIR/lib.sh"
 controller_load_config
 controller_source_env_files

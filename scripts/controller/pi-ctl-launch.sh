@@ -149,7 +149,8 @@ fi
 # The role's own launch (the non-pane path, `--print-command` and the direct
 # invocation) honours the same `PI_CTL_PIDNS` switch as the pane script, so the
 # two paths cannot disagree about whether the model-facing bash runs sandboxed.
-role_extensions=(-e "$controller_extension")
+note_extension=$SCRIPT_DIR/pi-ctx-note-extension.js
+role_extensions=(-e "$controller_extension" -e "$note_extension")
 pidns_mode=${PI_CTL_PIDNS:?PI_CTL_PIDNS is not configured (see .env.controller)}
 case $pidns_mode in
   off) printf 'pi-ctl-launch: PI_CTL_PIDNS=off, model bash runs WITHOUT the bwrap namespace\n' >&2 ;;
