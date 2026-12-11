@@ -3401,7 +3401,6 @@ def _record_scope_sources(
     if not selected and not skipped:
         raise SearchUsageError("the selected scopes contain no searchable sources")
     deduplicated: dict[str, list[_DiscoveredSession]] = {}
-    seen_sources: set[tuple[str, str, tuple[int, int] | Path]] = set()
     physical_session_ids: dict[tuple[str, tuple[int, int] | Path], str] = {}
     for name in selected:
         for session in discovered.get(name, ()):
@@ -3416,10 +3415,7 @@ def _record_scope_sources(
                         f"ids {prior_id!r} and {session.session_id!r}"
                     )
                 physical_session_ids[physical_key] = session.session_id
-            key = (name, session.session_id, identity)
-            if key not in seen_sources:
-                seen_sources.add(key)
-                deduplicated.setdefault(name, []).append(session)
+            deduplicated.setdefault(name, []).append(session)
     return selected, deduplicated, skipped
 
 
@@ -5007,9 +5003,8 @@ def search_record_hits(
         if record.text:
             context_row = _projection_context(record)
             for item in pending:
-                if item["remaining"] > 0:
-                    item["after"].append(context_row)
-                    item["remaining"] -= 1
+                item["after"].append(context_row)
+                item["remaining"] -= 1
             ready = [item for item in pending if item["remaining"] == 0]
             for item in ready:
                 hits.append(dataclasses.replace(

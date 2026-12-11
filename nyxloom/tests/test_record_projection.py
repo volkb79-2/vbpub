@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from nyxloom.harness_index import HarnessSearchIndex
 from nyxloom.session_extract.adapters import claude_code, codex, opencode, pi, reasonix
 from nyxloom.session_extract.config import ExtractConfig
@@ -307,7 +306,6 @@ def test_reasonix_and_controller_runs_use_source_declared_text(tmp_path):
 
 def test_projection_rejects_values_outside_the_closed_contract():
     import pytest
-
     from nyxloom.session_extract.record_projection import ProjectedRecord
 
     base = {
@@ -489,3 +487,167 @@ def test_controller_projection_uses_empty_content_as_no_text(tmp_path):
     assert project_controller_run_record({
         "type": "tool_result", "part": {"text": "result"},
     }, **common)[0].text == "result"
+
+
+def test_projection_skips_empty_optional_payloads_and_links_claude_tool_results(tmp_path):
+    source = tmp_path / "transcript.jsonl"
+    claude_result = claude_code.project_record({
+        "type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "call-7", "content": "finished",
+        }]},
+    }, source_path=source, session_id="claude-1")
+    assert claude_result[0].metadata_fields["tool_call_id"] == "call-7"
+
+    assert codex.project_record({
+        "type": "event_msg", "payload": {"type": "reasoning", "raw_content": []},
+    }, source_path=source, session_id="codex-1") == ()
+    assert codex.project_record({
+        "type": "response_item", "payload": {
+            "type": "item_completed", "item": {"type": "Reasoning", "raw_content": []},
+        },
+    }, source_path=source, session_id="codex-1") == ()
+    assert codex.project_record({
+        "type": "response_item", "payload": {"type": "function_call_output", "output": ""},
+    }, source_path=source, session_id="codex-1") == ()
+
+    pi_thinking = pi.project_record({
+        "type": "message", "message": {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "considered"},
+            {"type": "thinking", "thinking": ""},
+        ]},
+    }, source_path=source, session_id="pi-1")
+    assert [(row.record_type, row.text) for row in pi_thinking] == [
+        ("assistant_thinking", "considered"),
+    ]
+
+    assert opencode.project_record({
+        "role": "assistant", "message": {"role": "assistant"},
+        "parts": [
+            {"type": "text", "text": ""},
+            {"type": "tool", "state": {"output": ""}},
+        ],
+    }, source_path=tmp_path / "opencode.db", session_id="ses-1") == ()
+
+    from nyxloom.session_extract.record_projection import project_controller_run_record
+
+    assert project_controller_run_record({
+        "type": "item.completed", "item": {"type": "command_execution", "command": ""},
+    }, source_path=tmp_path / "run.jsonl", run_id="run-1") == ()
+
+
+def test_pi_extraction_requires_matching_shared_projection_and_counts_unprojected_events(
+    monkeypatch,
+):
+    record = {"type": "message"}
+    message = {"role": "assistant", "content": [
+        {"type": "text", "text": "projected answer"},
+        {"type": "text", "text": "unprojected envelope"},
+        {"type": "thinking", "thinking": "projected thought"},
+        {"type": "thinking", "thinking": "unprojected thought"},
+        {"type": "toolCall", "id": "call-1", "name": "read", "arguments": {}},
+    ]}
+    projections = pi.project_record({"type": "message", "message": message})
+    admitted = tuple(
+        item for item in projections
+        if item.text in {"projected answer", "projected thought"}
+    )
+    monkeypatch.setattr(pi, "project_record", lambda _record: admitted)
+    report = pi.PiSkipReport()
+    events = pi.message_events(
+        record, message, "marker", ExtractConfig(include_thinking=True), {}, 1, report,
+    )
+    assert [(event.kind, event.text) for event in events] == [
+        (EventKind.ASSISTANT_TEXT, "projected answer"),
+        (EventKind.THINKING, "projected thought"),
+    ]
+
+    monkeypatch.setattr(pi, "project_record", lambda _record: ())
+    lifecycle_report = pi.PiSkipReport()
+    lifecycle = pi.message_events(
+        {"type": "message"},
+        {"role": "user", "content": [{"type": "text", "text": "/compact"}]},
+        "marker", ExtractConfig(), {}, 2, lifecycle_report,
+    )
+    assert [event.kind for event in lifecycle] == []
+
+    branch = pi._record_events(
+        {"type": "branch_summary", "summary": "unprojected"},
+        3, "branch", ExtractConfig(), {}, lifecycle_report,
+    )
+    edit = pi._record_events(
+        {"type": "context_edit", "targetId": "entry-1"},
+        4, "edit", ExtractConfig(), {}, lifecycle_report,
+    )
+    assert branch == [] and edit == []
+    assert lifecycle_report.unknown_records == {
+        "branch_summary (unprojected)": 1,
+        "context_edit (unprojected)": 1,
+    }
+
+
+def test_claude_and_codex_extractors_drop_unprojected_lifecycle_and_calls(monkeypatch):
+    original_claude_projection = claude_code.project_record
+    monkeypatch.setattr(claude_code, "project_record", lambda _record: ())
+    assert claude_code.parse_record(
+        {"type": "system", "subtype": "compact_boundary"},
+        0, "system", ExtractConfig(), claude_code.StreamState(),
+    ) == []
+    assert claude_code.parse_record({
+        "type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": None, "input": {}},
+        ]},
+    }, 1, "tool", ExtractConfig(), claude_code.StreamState()) == []
+    assert claude_code.parse_record({
+        "type": "user", "message": {"content": [{"type": "text", "text": "/compact"}]},
+    }, 2, "compact", ExtractConfig(), claude_code.StreamState()) == []
+
+    with monkeypatch.context() as projection_patch:
+        projection_patch.setattr(claude_code, "project_record", original_claude_projection)
+        summary = claude_code.parse_record({
+            "type": "assistant", "isCompactSummary": True,
+            "message": {"content": [{"type": "text", "text": "summary"}]},
+        }, 3, "summary", ExtractConfig(), claude_code.StreamState())
+        assert [event.kind for event in summary] == [EventKind.LIFECYCLE_MARKER]
+
+        ordinary = claude_code.parse_record({
+            "type": "user", "uuid": "ordinary", "message": {"content": [
+                {"type": "text", "text": "first part"},
+                {"type": "text", "text": "second part"},
+            ]},
+        }, 4, "ordinary", ExtractConfig(), claude_code.StreamState())
+        assert len(ordinary) == 1 and "first part" in ordinary[0].text
+        assert "second part" in ordinary[0].text
+
+        compact_records = [
+            {"type": "user", "uuid": "compact-hidden", "message": {"content": [
+                {"type": "text", "text": " /compact"},
+                {"type": "text", "text": ""},
+            ]}},
+            {"type": "user", "uuid": "compact-visible", "message": {"content": [
+                {"type": "text", "text": " /compact"},
+                {"type": "text", "text": "continued context"},
+            ]}},
+        ]
+        projection_by_record = {
+            id(record): original_claude_projection(record) for record in compact_records
+        }
+        projection_patch.setattr(
+            claude_code, "project_record", lambda record: projection_by_record[id(record)],
+        )
+        projection_patch.setattr(claude_code, "_command_name", lambda _text: "unrecognized")
+        hidden = claude_code.parse_record(
+            compact_records[0], 5, "compact-hidden", ExtractConfig(hide_compaction_content=True),
+            claude_code.StreamState(),
+        )
+        visible = claude_code.parse_record(
+            compact_records[1], 6, "compact-visible", ExtractConfig(hide_compaction_content=False),
+            claude_code.StreamState(),
+        )
+        assert hidden[0].text == "[compaction: steered dispatched]"
+        assert visible[0].kind is EventKind.LIFECYCLE_MARKER
+
+    monkeypatch.setattr(codex, "project_record", lambda _record: ())
+    assert codex.parse_record(
+        {"type": "compacted", "payload": {"message": "boundary"}},
+        7, "compact", ExtractConfig(), codex.StreamState(),
+    ) == []

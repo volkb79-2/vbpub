@@ -5969,6 +5969,251 @@ def test_record_hit_search_matches_declared_metadata_fields(tmp_path):
     assert metadata_results[0].matched_fields == ("session_id",)
 
 
+def test_extra_file_expansion_deduplicates_physical_inputs_and_classifies_streams(
+    tmp_path,
+):
+    root = tmp_path / "extra"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    document = nested / "report.txt"
+    document.write_text("persisted evidence", encoding="utf-8")
+    duplicate = tmp_path / "report-copy.txt"
+    duplicate.hardlink_to(document)
+    directory_alias = tmp_path / "extra-alias"
+    directory_alias.symlink_to(root, target_is_directory=True)
+
+    expanded = search._extra_files((root, directory_alias, duplicate))
+    assert len({(path.stat().st_dev, path.stat().st_ino) for path in expanded}) == 1
+    assert len(expanded) == 1
+
+    unsupported = tmp_path / "unsupported.sqlite"
+    unsupported.write_text("not a database", encoding="utf-8")
+    with pytest.raises(search.SearchError, match="unsupported SQLite extra source"):
+        search._extra_discovered_sessions((unsupported,))
+
+    stream = _write_jsonl(tmp_path / "controller-run.jsonl", {
+        "type": "item.completed", "item": {"type": "agent_message", "text": "result"},
+    })
+    discovered = search._extra_discovered_sessions((stream,))
+    assert [session.client for session in discovered["controller"]] == ["controller"]
+
+
+def test_extra_file_discovery_reports_directory_read_failures(tmp_path, monkeypatch):
+    directory = tmp_path / "private-extra"
+    directory.mkdir()
+
+    def deny_scan(_path):
+        raise PermissionError("directory denied")
+
+    monkeypatch.setattr(search.os, "scandir", deny_scan)
+    with pytest.raises(search.SearchError, match="could not read extra source directory.*directory denied"):
+        search._extra_files((directory,))
+
+
+def test_jsonl_index_record_reader_rejects_unknown_clients_and_unreadable_run_logs(
+    tmp_path, monkeypatch,
+):
+    with pytest.raises(search.SearchError, match="no shared record projection"):
+        list(search._iter_jsonl_index_records("unregistered", ()))
+
+    source = tmp_path / "run.jsonl"
+    source.write_text("{}\n", encoding="utf-8")
+    session = search._DiscoveredSession("controller", "run-1", str(source))
+    original_open = Path.open
+
+    def reject_run_log(path, *args, **kwargs):
+        if path == source:
+            raise PermissionError("run log denied")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", reject_run_log)
+    with pytest.raises(search.SearchError, match="could not read controller run log.*run log denied"):
+        list(search._iter_jsonl_index_records("controller", (session,)))
+
+
+def test_record_scope_infers_supplied_selectors_and_reports_unresolved_members(
+    tmp_path, monkeypatch,
+):
+    from nyxloom.session_extract import locate
+
+    project = tmp_path / "project"
+    project.mkdir()
+    source = _write_jsonl(project / "session.jsonl", {
+        "type": "user", "sessionId": "session-1", "parentUuid": None,
+        "cwd": str(project), "message": {"content": "needle"},
+    })
+    member = SimpleNamespace(
+        client="claude", session_id="session-1", path=source, source=None,
+        role="primary", parent_id=None, cwd=str(project), subagent_id=None,
+        spawn_depth=None, agent_type=None, description=None,
+    )
+    family = SimpleNamespace(
+        client="claude", root_session_id="session-1", requested_path=source,
+        primary=member, members=(member,), issues=(), run_logs=(),
+    )
+    monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs:
+                        SimpleNamespace(families=(family,), issues=()))
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: family)
+
+    selected, discovered, _skipped = search._record_scope_sources(
+        scopes=(), project_dir=project, session_ref=None, extra_paths=(),
+        client=None, source_roots=None, progress=None,
+    )
+    assert selected == ("claude",)
+    assert [row.session_id for row in discovered["claude"]] == ["session-1"]
+
+    selected, discovered, _skipped = search._record_scope_sources(
+        scopes=(), project_dir=None, session_ref="session-1", extra_paths=(),
+        client=None, source_roots=None, progress=None,
+    )
+    assert selected == ("claude",)
+    assert [row.session_id for row in discovered["claude"]] == ["session-1"]
+
+    selected, discovered, _skipped = search._record_scope_sources(
+        scopes=("project",), project_dir=project, session_ref=None,
+        extra_paths=(source,), client=None, source_roots=None, progress=None,
+    )
+    assert selected == ("claude",)
+    assert [row.session_id for row in discovered["claude"]] == ["session-1"]
+
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (False, None))
+    selected, discovered, skipped = search._record_scope_sources(
+        scopes=(), project_dir=None, session_ref=None, extra_paths=(),
+        client="claude", source_roots=(project,), progress=None,
+    )
+    assert selected == () and discovered == {}
+    assert [(row.client, row.reason) for row in skipped] == [("claude", "store is absent")]
+
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (
+        True, [SimpleNamespace(client="claude", session_id="missing-source", path=None, source=None)],
+    ))
+    with pytest.raises(search.SearchError, match="without a source path"):
+        search._record_scope_sources(
+            scopes=("default-stores",), project_dir=None, session_ref=None,
+            extra_paths=(), client="claude", source_roots=(project,), progress=None,
+        )
+
+    monkeypatch.setattr(search, "_git_project_root", lambda _path: None)
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {
+        "claude": frozenset({"unresolved"}),
+    })
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs:
+                        SimpleNamespace(client="claude", primary=None, members=(), issues=()))
+    with pytest.raises(search.SearchError, match="has no transcript"):
+        search._record_scope_sources(
+            scopes=(), project_dir=None, session_ref=None, extra_paths=(),
+            client=None, source_roots=None, progress=None,
+        )
+
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs:
+                        (_ for _ in ()).throw(LocateError("family disappeared")))
+    with pytest.raises(search.SearchError, match="family disappeared"):
+        search._record_scope_sources(
+            scopes=("family",), project_dir=None, session_ref="gone", extra_paths=(),
+            client=None, source_roots=None, progress=None,
+        )
+
+
+def test_record_search_rejects_empty_pattern_before_discovery():
+    with pytest.raises(search.SearchUsageError, match="must not be empty"):
+        search.search_record_hits("")
+
+
+def test_record_search_maps_index_errors_and_omits_failed_or_unregistered_sources(
+    tmp_path, monkeypatch,
+):
+    source = tmp_path / "extra.txt"
+    source.write_text("needle", encoding="utf-8")
+    session = search._DiscoveredSession("extra", str(source), str(source))
+    discovered = {"extra": [session]}
+    monkeypatch.setattr(search, "_record_scope_sources", lambda **_kwargs: (
+        ("extra",), discovered, [],
+    ))
+    index = HarnessSearchIndex(tmp_path / "index.db")
+
+    def reject_refresh(*_args, **_kwargs):
+        raise search.SearchError("refresh refused")
+
+    monkeypatch.setattr(search, "_refresh_search_index", reject_refresh)
+    with pytest.raises(search.SearchError, match="refresh refused"):
+        search.search_record_hits("needle", index_path=index.path)
+
+    def crash_refresh(*_args, **_kwargs):
+        raise RuntimeError("index refresh crashed")
+
+    monkeypatch.setattr(search, "_refresh_search_index", crash_refresh)
+    with pytest.raises(search.SearchError, match="index refresh crashed"):
+        search.search_record_hits("needle", index_path=index.path)
+
+    monkeypatch.setattr(search, "_refresh_search_index", lambda *_args, **_kwargs: (
+        index, 0, 0, set(), {"extra"}, (),
+    ))
+    failed = search.search_record_hits("needle", index_path=index.path)
+    assert failed == []
+    assert failed.searched_clients == ()
+
+    monkeypatch.setattr(search, "_refresh_search_index", lambda *_args, **_kwargs: (
+        index, 0, 0, set(), set(), (),
+    ))
+    monkeypatch.setattr(index, "get_sessions", lambda **_kwargs: (_ for _ in ()).throw(
+        RuntimeError("indexed session lookup failed"),
+    ))
+    with pytest.raises(search.SearchError, match="indexed session lookup failed"):
+        search.search_record_hits("needle", index_path=index.path)
+
+    monkeypatch.setattr(index, "get_sessions", lambda **_kwargs: [])
+    monkeypatch.setattr(index, "iter_projection_records", lambda _keys: iter((
+        SimpleNamespace(
+            client="extra", session_id="unregistered", source=str(source.resolve()),
+        ),
+    )))
+    unregistered = search.search_record_hits("needle", index_path=index.path)
+    assert unregistered == []
+
+
+def test_record_search_filters_still_supply_normalized_context(tmp_path):
+    source = _write_jsonl(
+        tmp_path / "pi.jsonl",
+        {"type": "session", "version": 3, "id": "pi-context", "cwd": str(tmp_path)},
+        {"type": "message", "message": {"role": "user", "content": [
+            {"type": "text", "text": "operator context"},
+        ]}},
+        {"type": "message", "message": {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "thinking context"},
+        ]}},
+        {"type": "message", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "needle answer"},
+        ]}},
+    )
+    results = search.search_record_hits(
+        "needle", scopes=("extra",), extra_paths=(source,), role="assistant",
+        record_types=("assistant_prose",), context=2,
+        index_path=tmp_path / "index.db",
+    )
+    assert len(results) == 1
+    assert [row.text for row in results[0].context_before] == [
+        "operator context", "thinking context",
+    ]
+
+    synthetic = _write_jsonl(
+        tmp_path / "pi-synthetic.jsonl",
+        {"type": "session", "version": 3, "id": "pi-synthetic", "cwd": str(tmp_path)},
+        {"type": "message", "message": {"role": "custom", "content": [
+            {"type": "text", "text": "synthetic context"},
+        ]}},
+        {"type": "message", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "needle after synthetic"},
+        ]}},
+    )
+    results = search.search_record_hits(
+        "needle", scopes=("extra",), extra_paths=(synthetic,),
+        record_types=("assistant_prose",), context=1,
+        index_path=tmp_path / "synthetic-index.db",
+    )
+    assert len(results) == 1
+    assert [row.text for row in results[0].context_before] == ["synthetic context"]
+
+
 def test_record_scope_rejects_unbounded_and_incomplete_selector_shapes(monkeypatch):
     with pytest.raises(search.SearchUsageError, match="unknown source scope"):
         search._record_scope_sources(
@@ -5997,7 +6242,7 @@ def test_record_scope_rejects_unbounded_and_incomplete_selector_shapes(monkeypat
             extra_paths=("notes.txt",), client=None, source_roots=("/tmp",), progress=None,
         )
     monkeypatch.setattr(search, "_git_project_root", lambda _path: None)
-    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {})
+    monkeypatch.setattr(search, "_current_session_ids_by_client", dict)
     with pytest.raises(search.SearchUsageError, match="cannot be identified"):
         search._record_scope_sources(
             scopes=(), project_dir=None, session_ref=None,
@@ -6162,3 +6407,44 @@ def test_cmd_search_renders_hit_clusters_lineage_and_context(monkeypatch, capsys
     assert "before 2026-12-10T00:00:00Z operator/operator_text: prior prompt" in output
     assert "HIT assistant/assistant_prose fields=text: needle result" in output
     assert "after  2026-12-10T00:00:02Z assistant/assistant_prose: follow-up" in output
+
+
+@pytest.mark.parametrize(
+    ("project", "parent_session_id", "subagent_id", "lineage"),
+    [
+        (None, None, None, None),
+        ("/repo", None, None, "project=/repo"),
+        (None, "parent", None, "parent=parent"),
+        (None, None, "child", "subagent=child"),
+    ],
+)
+def test_render_record_hit_formats_sparse_lineage_and_context(
+    project, parent_session_id, subagent_id, lineage,
+):
+    from nyxloom.cli import _render_record_hit
+
+    before = search.RecordSearchContext(
+        "2026-12-10T00:00:00Z", "operator", "operator_text", "prior prompt", False,
+    )
+    after = search.RecordSearchContext(
+        "2026-12-10T00:00:02Z", "assistant", "assistant_prose", "follow-up", False,
+    )
+    hit = search.RecordSearchHit(
+        client="pi", session_id="session", source="/sessions/session.jsonl",
+        source_kind="pi-transcript", timestamp="2026-12-10T00:00:01Z",
+        project=project, parent_session_id=parent_session_id, subagent_id=subagent_id,
+        role="assistant", record_type="assistant_prose", text="needle result",
+        matched_fields=("text",), context_before=(before,), context_after=(after,),
+    )
+
+    rendered = _render_record_hit(hit)
+
+    assert "HIT assistant/assistant_prose fields=text: needle result" in rendered
+    assert "before 2026-12-10T00:00:00Z operator/operator_text: prior prompt" in rendered
+    assert "after  2026-12-10T00:00:02Z assistant/assistant_prose: follow-up" in rendered
+    if lineage is None:
+        assert "project=" not in rendered
+        assert "parent=" not in rendered
+        assert "subagent=" not in rendered
+    else:
+        assert f"    {lineage}" in rendered

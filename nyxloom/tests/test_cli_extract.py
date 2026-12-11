@@ -12,12 +12,12 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from nyxloom.cli_harness import main as harness_main
+from nyxloom.session_extract import follow as follow_mod
+from nyxloom.session_extract import read_since_marker
+from nyxloom.session_extract.locate import escape_cwd
 
 from nyxloom import cli
-from nyxloom.cli_harness import main as harness_main
-from nyxloom.session_extract import read_since_marker
-from nyxloom.session_extract import follow as follow_mod
-from nyxloom.session_extract.locate import escape_cwd
 
 
 def _rec(**kw):
@@ -1090,6 +1090,71 @@ def test_extract_include_subagents_keeps_single_target_default_and_labels_family
     assert all("[agent family:" in event["text"] for event in child_events)
 
 
+def test_extract_family_fallbacks_for_unlabelled_children_and_empty_events(
+    tmp_path, monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from nyxloom.session_extract import locate
+    from nyxloom.session_extract.events import EventKind, NormalizedEvent
+
+    pi_path = tmp_path / "pi-child.jsonl"
+    opencode_path = tmp_path / "opencode-child.jsonl"
+    family = locate.SessionFamily(
+        client="claude", root_session_id=None, requested_path=pi_path, primary=None,
+        members=(
+            locate.FamilyMember(
+                client="pi", session_id="pi-child", path=pi_path,
+                role="subagent", subagent_id="agent-pi",
+            ),
+            locate.FamilyMember(
+                client="opencode", session_id="ses_child", path=opencode_path,
+                role="subagent", subagent_id="agent-open",
+            ),
+        ),
+    )
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: family)
+    calls = []
+
+    def fake_extract(path, _config, *, fmt, session_id):
+        calls.append((path, fmt, session_id))
+        if fmt == "pi":
+            event = NormalizedEvent(
+                seq=1, marker="pi-event", timestamp="", kind=EventKind.ASSISTANT_TEXT,
+                text="pi child output",
+            )
+            return SimpleNamespace(
+                events=[event], all_events=[], format=fmt,
+                session_id="pi-child", last_marker="cursor",
+            )
+        return SimpleNamespace(
+            events=[], all_events=[], format=fmt,
+            session_id="open-child", last_marker="cursor",
+        )
+
+    monkeypatch.setattr("nyxloom.session_extract.extract", fake_extract)
+
+    result = cli._extract_resolved_family(pi_path, None, object(), None)
+
+    assert calls == [
+        (pi_path, "pi", None),
+        (opencode_path, "opencode", "ses_child"),
+    ]
+    assert result.session_id == "pi-child"
+    assert result.last_marker is None
+    assert result.all_events == []
+    assert result._family_status == "complete"
+    assert result._family_members[0]["parent_session_id"] is None
+    event = result.events[0]
+    assert event.text.startswith(
+        "[agent family: parent=unknown; subagent=agent-pi; type=unknown]\n"
+    )
+    assert event.meta["family_parent_session_id"] == ""
+    assert event.meta["family_agent_type"] == "unknown"
+    assert event.meta["family_description"] == ""
+    assert "family_spawn_depth" not in event.meta
+
+
 def test_extract_include_subagents_rejects_live_and_partial_modes(tmp_path, capsys):
     root = _write_claude_code_family_fixture(tmp_path)
 
@@ -1182,7 +1247,7 @@ def test_extract_sessions_opencode_accepts_the_store_directory(tmp_path, capsys)
 
 
 def test_extract_sessions_codex_directory_scans_each_family_once(tmp_path, capsys):
-    parent, _child = _write_codex_family_fixture(tmp_path)
+    _write_codex_family_fixture(tmp_path)
     (tmp_path / "rollout-invalid.jsonl").write_text("not a rollout\n", encoding="utf-8")
 
     exit_code = harness_main(["extract-sessions", str(tmp_path), "--format", "codex"])
@@ -1361,8 +1426,7 @@ def test_session_discovery_rejects_an_unsupported_directory_format(tmp_path):
 
 
 def test_session_discovery_rejects_an_adapter_without_list_agents(tmp_path, monkeypatch):
-    from nyxloom.session_extract import sessions
-    from nyxloom.session_extract import adapters
+    from nyxloom.session_extract import adapters, sessions
 
     class Adapter:
         name = "fixture"
@@ -1900,7 +1964,7 @@ def test_follow_reports_an_unknown_notify_project_instead_of_crashing(tmp_path, 
     # the middle of a tail.
     from nyxloom import config as config_mod
 
-    monkeypatch.setattr(config_mod, "load_registry", lambda: {})
+    monkeypatch.setattr(config_mod, "load_registry", dict)
     fp = _write_claude_code_fixture(tmp_path)
     exit_code = harness_main(["extract", str(fp), "--follow", "--notify-project", "nope"])
     assert exit_code == 1
