@@ -382,10 +382,11 @@ current receipts and for `estate-lint/suite` to run. Its design recommendation
 to consider a shared Claude/Pi Bash path classifier remains a non-blocking
 follow-up; the existing classifiers have separate witnesses and ownership.
 
-The reviewer found that the tester-unified `2g` memory declaration was a
-repo-owned hard cap. It has been removed from `nyxloom/run-gate.toml`; the final
-tester lane log has no Docker `--memory` option. Admission weight is 4096 MiB,
-and the host owns actual resource limits.
+The tester-unified lane's `2g` memory declaration was a repo-owned hard cap and
+has been removed from `nyxloom/run-gate.toml`; the final tester lane log has no
+Docker `--memory` option. The `session-extract` lane retains its separate `2g`
+declaration for the cgprofile observer. Admission weight is 4096 MiB, and the
+host owns actual resource limits.
 
 The review's exact-head estate-lint attempt on `dc9182179a69be09f14796d242a4726dc15a6c41`
 (`rgw-suite-20261211T065848-v1001`) failed on two stale estate-level facts:
@@ -405,3 +406,23 @@ The tester lane used comparison base `44167c3593e7045139dee89824a732c8c074519b`.
 These are local acceptance receipts; the series has not been pushed. The
 separate final series review and final controller review are recorded in the
 subsequent handoff evidence.
+
+## Correction: archived-stream remeasurement after wildcard-boundary fix
+
+The earlier remeasurement cited `df9bc2ab614d550e627781169e6beaa317236160`,
+which predates the wildcard mutation-boundary fix. I reran all four archived
+`cmru-agewindow-20261204*.jsonl` streams with `orient --json` from the current
+metrics source, committed in `798970b00`. The exact source blob is
+`ac537dacfa5553d7d6067fd3c323c2df65826e46`.
+
+| stream | boundary | orientation calls | tokens | records | paths |
+|---|---|---:|---:|---|---|
+| `cmru-agewindow-20261204` | `edit`, call 60 | 60 | 60,110 | complete | complete |
+| `cmru-agewindow-20261204-y1` | `bash_write`, call 9 | 9 | 17,746 | complete | one unclassified `.prime.md` path |
+| `cmru-agewindow-20261204-y2` | `edit`, call 32 | 32 | 39,012 | complete | one unclassified `.prime.md` path |
+| `cmru-agewindow-20261204-y3` | `edit`, call 35 | 35 | 27,063 | complete | one unclassified `.prime.md` path |
+
+All four are Pi schema version 3 with zero malformed records, unknown record
+types, unpaired calls, or orphan tool outcomes. The three streams in the
+original table retain their counts under the wildcard-boundary implementation;
+y3 is included here because it is also present in the archive.

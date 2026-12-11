@@ -2249,6 +2249,8 @@ def cmd_search(args) -> int:
                 progress.finish(
                     "Record search complete with skipped sources"
                     if hit_view and results.skipped
+                    else "Record search complete with scope diagnostics"
+                    if hit_view and getattr(results, "scope_diagnostics", ())
                     else "Record search complete"
                     if hit_view
                     else "Session search complete with skipped stores"
@@ -2271,11 +2273,21 @@ def cmd_search(args) -> int:
             _warn_saved_handles_may_be_stale(handle_warning)
         raise
     skipped_stores = results.skipped
+    scope_diagnostics = getattr(results, "scope_diagnostics", ())
     searched_clients = results.searched_clients
     for skipped in skipped_stores:
         print(
             f"skipped {_terminal_one_line(skipped.client)}: "
             f"{_terminal_one_line(skipped.reason)}",
+            file=sys.stderr,
+        )
+    for diagnostic in scope_diagnostics:
+        print(
+            f"scope {_terminal_one_line(diagnostic.disposition)} "
+            f"{_terminal_one_line(diagnostic.client)} "
+            f"{_terminal_one_line(diagnostic.code)} at "
+            f"{_terminal_one_line(diagnostic.path)}: "
+            f"{_terminal_one_line(diagnostic.detail)}",
             file=sys.stderr,
         )
     searched = tuple(searched_clients or ())
@@ -2292,6 +2304,8 @@ def cmd_search(args) -> int:
         f"searched stores: {', '.join(searched) if searched else 'none'}; "
         f"skipped stores: {', '.join(skipped_clients) if skipped_clients else 'none'}"
     )
+    if scope_diagnostics:
+        summary += f"; scope diagnostics: {len(scope_diagnostics)}"
     current_session_ambiguity = getattr(results, "current_session_ambiguity", 0)
     if current_session_ambiguity:
         summary += (
@@ -2339,6 +2353,7 @@ def cmd_search(args) -> int:
             "showing": len(display_results),
             "searched_clients": searched,
             "skipped_stores": [dataclasses.asdict(item) for item in skipped_stores],
+            "scope_diagnostics": [dataclasses.asdict(item) for item in scope_diagnostics],
             "results": [dataclasses.asdict(result) for result in display_results],
         }
         if hit_view:

@@ -3772,7 +3772,7 @@ def test_implicit_hit_scopes_include_both_current_project_and_current_session(
     monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs:
                         current_family)
 
-    selected, discovered, _skipped = search._record_scope_sources(
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
         scopes=(), project_dir=None, session_ref=None, extra_paths=(),
         client=None, source_roots=None, progress=None,
     )
@@ -4150,6 +4150,49 @@ def test_cmd_search_partial_exit_keeps_hits_and_reports_skipped_store(
     assert "skipped stores: claude" in output.out
     assert "skipped claude: permission � denied" in output.err
     assert "\u202e" not in output.err
+
+
+def test_cmd_search_scope_diagnostics_do_not_mark_a_searched_store_skipped(
+    monkeypatch, capsys,
+):
+    from nyxloom.cli import cmd_search
+
+    diagnostic = search.ScopeDiagnostic(
+        client="pi", code="missing_member_cwd", path="/sessions/pi.jsonl",
+        disposition="partial", detail="member cwd is absent",
+    )
+    hit = search.RecordSearchHit(
+        client="pi", session_id="pi-session", source="/sessions/pi.jsonl",
+        source_kind="pi-transcript", timestamp=None, project="/repo",
+        parent_session_id=None, subagent_id=None, role="operator",
+        record_type="operator_text", text="needle", matched_fields=("text",),
+    )
+    result = search.RecordSearchResults(
+        [hit], scope_diagnostics=(diagnostic,), searched_clients=("pi",),
+        counts_by_source_kind={"pi-transcript": 1},
+        counts_by_role={"operator": 1}, counts_by_record_type={"operator_text": 1},
+    )
+    monkeypatch.setattr("nyxloom.cli._save_empty_search_handle_state", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(search, "search_record_hits", lambda *_args, **_kwargs: result)
+    args = SimpleNamespace(
+        words=["needle"], view="hits", scope=("project",), project_dir="/repo",
+        session_ref=None, extra=(), client=None, source_root=None, role="any",
+        record_type=(), context=0, literal=False, case_sensitive=False,
+        include_synthetic=False, runtime=None, json=True, all=False,
+    )
+
+    assert cmd_search(args) == 0
+    output = capsys.readouterr()
+    payload = json.loads(output.out)
+    assert payload["skipped_stores"] == []
+    assert payload["scope_diagnostics"] == [
+        {
+            "client": "pi", "code": "missing_member_cwd",
+            "path": "/sessions/pi.jsonl", "disposition": "partial",
+            "detail": "member cwd is absent",
+        },
+    ]
+    assert "scope partial pi missing_member_cwd" in output.err
 
 
 def test_cmd_search_fails_when_no_store_was_searchable(monkeypatch, capsys):
@@ -6057,21 +6100,21 @@ def test_record_scope_infers_supplied_selectors_and_reports_unresolved_members(
                         SimpleNamespace(families=(family,), issues=()))
     monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: family)
 
-    selected, discovered, _skipped = search._record_scope_sources(
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
         scopes=(), project_dir=project, session_ref=None, extra_paths=(),
         client=None, source_roots=None, progress=None,
     )
     assert selected == ("claude",)
     assert [row.session_id for row in discovered["claude"]] == ["session-1"]
 
-    selected, discovered, _skipped = search._record_scope_sources(
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
         scopes=(), project_dir=None, session_ref="session-1", extra_paths=(),
         client=None, source_roots=None, progress=None,
     )
     assert selected == ("claude",)
     assert [row.session_id for row in discovered["claude"]] == ["session-1"]
 
-    selected, discovered, _skipped = search._record_scope_sources(
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
         scopes=("project",), project_dir=project, session_ref=None,
         extra_paths=(source,), client=None, source_roots=None, progress=None,
     )
@@ -6079,7 +6122,7 @@ def test_record_scope_infers_supplied_selectors_and_reports_unresolved_members(
     assert [row.session_id for row in discovered["claude"]] == ["session-1"]
 
     monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (False, None))
-    selected, discovered, skipped = search._record_scope_sources(
+    selected, discovered, skipped, _diagnostics = search._record_scope_sources(
         scopes=(), project_dir=None, session_ref=None, extra_paths=(),
         client="claude", source_roots=(project,), progress=None,
     )
@@ -6129,7 +6172,7 @@ def test_record_search_maps_index_errors_and_omits_failed_or_unregistered_source
     session = search._DiscoveredSession("extra", str(source), str(source))
     discovered = {"extra": [session]}
     monkeypatch.setattr(search, "_record_scope_sources", lambda **_kwargs: (
-        ("extra",), discovered, [],
+        ("extra",), discovered, [], [],
     ))
     index = HarnessSearchIndex(tmp_path / "index.db")
 
@@ -6290,7 +6333,7 @@ def test_record_scope_selects_current_family_and_codex_run_log_sources(
         "opencode": frozenset(), "pi": frozenset(),
     })
 
-    selected, discovered, skipped = search._record_scope_sources(
+    selected, discovered, skipped, _diagnostics = search._record_scope_sources(
         scopes=("current",), project_dir=None, session_ref=None,
         extra_paths=(), client="claude", source_roots=None, progress=None,
     )
@@ -6298,24 +6341,27 @@ def test_record_scope_selects_current_family_and_codex_run_log_sources(
     assert [member.session_id for member in discovered["claude"]] == ["child"]
     assert skipped == []
 
-    selected, discovered, skipped = search._record_scope_sources(
+    selected, discovered, skipped, diagnostics = search._record_scope_sources(
         scopes=("codex-run-logs",), project_dir=None, session_ref="parent",
         extra_paths=(), client=None, source_roots=None, progress=None,
     )
     assert selected == ("controller",)
     assert discovered["controller"][0].source == str(run_path.resolve())
     assert discovered["controller"][0].parent_id == "parent"
-    assert skipped[0].client == "claude"
+    assert skipped == []
+    assert any(item.client == "claude" and item.code == "missing_sidecar"
+               for item in diagnostics)
 
     monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs:
                         locate.ProjectScope(project, (family,), (issue,)))
-    selected, discovered, skipped = search._record_scope_sources(
+    selected, discovered, skipped, diagnostics = search._record_scope_sources(
         scopes=("codex-run-logs",), project_dir=project, session_ref=None,
         extra_paths=(), client="claude", source_roots=None, progress=None,
     )
     assert selected == ("controller",)
     assert len(discovered["controller"]) == 1
-    assert any("missing_sidecar" in item.reason for item in skipped)
+    assert skipped == []
+    assert any(item.code == "missing_sidecar" for item in diagnostics)
 
     with pytest.raises(search.SearchUsageError, match="outside the selected --client set"):
         search._record_scope_sources(
@@ -6339,7 +6385,7 @@ def test_default_record_scope_reports_partial_stores_and_empty_project_scope(
         raise search.SearchError(f"{name} store unavailable")
 
     monkeypatch.setattr(search, "_probe_store", probe)
-    selected, discovered, skipped = search._record_scope_sources(
+    selected, discovered, skipped, _diagnostics = search._record_scope_sources(
         scopes=("default-stores",), project_dir=None, session_ref=None,
         extra_paths=(), client=None, source_roots=None, progress=None,
     )
@@ -6549,14 +6595,14 @@ def test_record_scope_inference_and_resolution_errors_are_reported(tmp_path, mon
     monkeypatch.setattr(search, "_git_project_root", lambda _cwd: project)
     monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {})
     monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs: project_scope)
-    selected, discovered, _skipped = search._record_scope_sources(
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
         scopes=(), project_dir=None, session_ref=None, extra_paths=(), client=None,
         source_roots=None, progress=None,
     )
     assert selected == ("claude",)
     assert [row.session_id for row in discovered["claude"]] == ["parent"]
 
-    selected, discovered, _skipped = search._record_scope_sources(
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
         scopes=("project",), project_dir=None, session_ref=None, extra_paths=(),
         client=None, source_roots=None, progress=None,
     )
@@ -6575,7 +6621,7 @@ def test_record_scope_inference_and_resolution_errors_are_reported(tmp_path, mon
         "claude": frozenset({"parent"}),
     })
     monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: family)
-    selected, discovered, _skipped = search._record_scope_sources(
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
         scopes=("current", "extra"), project_dir=None, session_ref=None,
         extra_paths=(source,), client="claude", source_roots=None, progress=None,
     )
@@ -6648,13 +6694,13 @@ def test_implicit_extra_scope_and_synthetic_record_context(tmp_path, monkeypatch
     monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {})
     note = tmp_path / "notes.txt"
     note.write_text("persisted note", encoding="utf-8")
-    selected, discovered, _skipped = search._record_scope_sources(
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
         scopes=(), project_dir=None, session_ref=None, extra_paths=(note,), client=None,
         source_roots=None, progress=None,
     )
     assert selected == ("extra",)
     assert discovered["extra"][0].source == str(note.resolve())
-    selected, discovered, _skipped = search._record_scope_sources(
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
         scopes=("extra",), project_dir=None, session_ref=None, extra_paths=(note,),
         client=None, source_roots=None, progress=None,
     )

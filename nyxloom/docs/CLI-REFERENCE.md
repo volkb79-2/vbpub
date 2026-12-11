@@ -62,7 +62,7 @@ Options and choices named here are detailed in the option table below. Effects d
 | `nyxloom-harness extract-lossless SESSION_LOG [options]` | Render recovered source prose/thinking without selection/windowing. | Read-only source path. Pi's rendered conversation contains source-backed text/thinking and stored summary prose, followed by an adapter-generated skip-accounting footer; `--redact-pattern` is unsupported because this output promises verbatim content. |
 | `nyxloom-harness extract-debug SESSION_LOG [options]` | Inspect extraction selection, classification, and gap decisions. | Read-only source path; defaults to operator-review. Output controls do not change the session. |
 | `nyxloom-harness extract-report SESSION_LOG [options]` | Report session tool calls, costs, and timeline. | Read-only. Supports report-sheet by default, report-detailed, CSV, or JSON; Pi preserves known finite numeric usage/cost dimensions, leaves missing values unknown, and does not label its unverified cost currency as USD. Pi report-sheet JSON includes blocks and the exact per-call ledger. Report formats exclude Reasonix. |
-| `nyxloom-harness extract-sessions FAMILY_OR_PATH [options]` | Discover sessions in the requested harness family or store. | Read-only filesystem/database discovery. Pi can list a session file/store or match a project's recorded cwd; its list is flat because Pi records no parent/child agent lineage. Recursion defaults to true; `--recurse false` narrows traversal. |
+| `nyxloom-harness extract-sessions FAMILY_OR_PATH [options]` | Discover sessions in the requested harness family or store. | Read-only filesystem/database discovery. Pi can list a session file/store or match a project's recorded cwd; its list is flat because Pi records no parent/child agent lineage. Malformed Pi session headers are refused with a path-specific diagnostic. Recursion defaults to true; `--recurse false` narrows traversal. |
 | `nyxloom-harness search WORD... [--view sessions|hits] [filters] [--scope SCOPE]... [--json|--table]` | Find ranked sessions or normalized record hits. | The default `sessions` view keeps the private incremental SQLite FTS5 session index and ranked cards. The `hits` view applies a case-insensitive regular expression by default to normalized records from explicit or safely inferred scopes, includes normalized context and counts by source kind, role, and record type, and supports JSON. Hit search requires the index; `--fast`, `--no-index`, `--table`, and session-ranking filters are rejected in this view. The index contains private transcript text and metadata. |
 | `nyxloom-harness show SESSION_OR_PATH\|#N [--json]` | Open a bounded indexed session sheet. | `#N` resolves against the complete saved search result list, even when `--limit` printed fewer cards, and reports its query, UTC save time, and mode; unavailable handles name the last search. A session ID or source path resolves directly and ambiguous IDs are reported. Displays prompt history, the last assistant response, activity, counts, source, and resume/extract commands. Reads an existing current-schema private index without creating or changing it; if absent or stale, run search first. |
 | `nyxloomctl project add PROJECT_ID PROJECT_ROOT` | Register one project path in local host state. | Writes registry. Duplicate IDs and invalid roots refuse. |
@@ -117,11 +117,15 @@ Scopes are repeatable and closed:
 | Scope | Sources and required selector |
 |---|---|
 | `current` | Exact session IDs exported by the owning harness. |
-| `project` | Families with at least one member whose source metadata records the requested project cwd; `--project-dir DIR` supplies it, or the Git root is derived when omitted and required if it cannot be identified. |
+| `project` | Families with at least one member whose source metadata records the requested project cwd; `--project-dir DIR` supplies it, or the Git root is derived when omitted and required if it cannot be identified. Includes those families' recorded controller launch run logs. |
 | `family` | The resolved parent and child transcripts, sidecar metadata, and associated run logs for `--session-ref SESSION`. |
 | `default-stores` | The selected clients' configured or default local stores; `--client` and `--source-root` narrow them. |
 | `codex-run-logs` | Run logs associated with `--project-dir DIR` or `--session-ref SESSION`. |
 | `extra` | Every repeated `--extra PATH` file or directory. |
+
+Family and project completeness findings appear in `scope_diagnostics`; they do
+not mark a searched store as skipped. `skipped_stores` is reserved for stores
+that could not be searched and controls the partial-search exit status.
 
 When `--scope` is omitted, Nyxloom selects the current Git project when its
 source metadata can be resolved and adds the current session only when its

@@ -109,6 +109,7 @@ def list_agents(
             saw_jsonl: list[bool] = []
             nodes = _list_pi_directory(
                 path, recurse=recurse, candidate_jsonl_seen=saw_jsonl,
+                reject_malformed_headers=True,
             )
             if nodes:
                 return nodes
@@ -161,15 +162,14 @@ def list_pi_sessions_from_roots(
     but no parent/child agent identifiers. Nodes therefore remain flat with
     ``parent_id=None`` and ``depth=0``.
     """
-    from .adapters import pi
-
     project_identity = project.resolve(strict=False) if project is not None else None
     nodes: list[SessionNode] = []
-    seen_paths: set[Path] = set()
+    seen_paths: set[tuple[int, int]] = set()
     for root in roots:
         nodes.extend(_list_pi_directory(
             root, recurse=recurse, project_identity=project_identity,
             seen_paths=seen_paths,
+            reject_malformed_headers=True,
         ))
     if not nodes:
         if project is not None:
@@ -191,7 +191,7 @@ def list_pi_session_headers_from_roots(
 ) -> list[PiSessionHeader]:
     """Discover Pi sessions from their headers without parsing every record."""
     nodes: list[PiSessionHeader] = []
-    seen_paths: set[Path] = set()
+    seen_paths: set[tuple[int, int]] = set()
     for root in roots:
         nodes.extend(_list_pi_directory(
             root, recurse=recurse, seen_paths=seen_paths, header_only=True,
@@ -202,7 +202,7 @@ def list_pi_session_headers_from_roots(
 
 def _list_pi_directory(
     path: Path, *, recurse: bool, project_identity: Path | None = None,
-    seen_paths: set[Path] | None = None,
+    seen_paths: set[tuple[int, int]] | None = None,
     candidate_jsonl_seen: list[bool] | None = None,
     header_only: bool = False,
     reject_malformed_headers: bool = False,
@@ -261,15 +261,16 @@ def _list_pi_directory(
             if not stat.S_ISREG(mode) or session_path.suffix != ".jsonl":
                 continue
             try:
-                physical_path = session_path.resolve(strict=True)
+                metadata = session_path.stat()
             except FileNotFoundError:
                 continue
-            except (OSError, RuntimeError) as exc:
+            except OSError as exc:
                 raise ValueError(
-                    f"session lookup is indeterminate; could not resolve {session_path}: "
+                    f"session lookup is indeterminate; could not inspect {session_path}: "
                     f"{type(exc).__name__}: {exc}"
                 ) from exc
-            if physical_path in seen_paths:
+            physical_identity = (metadata.st_dev, metadata.st_ino)
+            if physical_identity in seen_paths:
                 continue
             records = None
             header = None
@@ -280,11 +281,23 @@ def _list_pi_directory(
                     )
                     if header is None and saw_session_record and reject_malformed_headers:
                         raise ValueError(
-                            f"no Pi sessions found under {session_path}; "
-                            "a Pi session record has no valid version, id, or cwd."
+                            f"invalid Pi session header in {session_path}; "
+                            "the session record must have a valid version, id, and cwd."
                         )
-                elif pi.sniff(session_path, strict=True):
-                    records = pi.records(session_path)
+                else:
+                    header, saw_session_record = pi.session_header_info(
+                        session_path, strict=True,
+                    )
+                    if (
+                        header is None and saw_session_record
+                        and reject_malformed_headers
+                    ):
+                        raise ValueError(
+                            f"invalid Pi session header in {session_path}; "
+                            "the session record must have a valid version, id, and cwd."
+                        )
+                    if header is not None:
+                        records = pi.records(session_path)
             except ValueError:
                 raise
             except FileNotFoundError:
@@ -312,8 +325,8 @@ def _list_pi_directory(
                 ):
                     if reject_malformed_headers:
                         raise ValueError(
-                            f"no Pi sessions found under {session_path}; "
-                            "a Pi session record has no valid version, id, or cwd."
+                            f"invalid Pi session header in {session_path}; "
+                            "the session record must have a valid version, id, and cwd."
                         )
                     continue
                 if project_identity is not None:
@@ -339,7 +352,7 @@ def _list_pi_directory(
                     recorded_project = Path(header_cwd).expanduser().resolve(strict=False)
                     if recorded_project != project_identity:
                         continue
-            seen_paths.add(physical_path)
+            seen_paths.add(physical_identity)
             nodes.append(node)
     return sorted(nodes, key=lambda node: node.path)
 
