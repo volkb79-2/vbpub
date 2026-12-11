@@ -399,7 +399,7 @@ verbatim and rejects `--redact-pattern`.
 
 ## Documents
 
-- [Session-family usage report](src/nyxloom/session_extract/README.md#session-family-usage-report) — use `nyxloom-harness extract-usage` for per-session tokens, context growth, costs, and compactions.
+- [Session-family usage report](docs/USAGE.md) — use `nyxloom-harness extract-usage` for per-session tokens, context growth, costs, and compactions.
 - [Primary CLI reference](docs/CLI-REFERENCE.md) — complete installed-command
   grammar, behavior, side effects, and cli-extended adoption findings.
 - [Harness CLI specification](docs/HARNESS-CLI-SPEC.md) — generated grammar and
