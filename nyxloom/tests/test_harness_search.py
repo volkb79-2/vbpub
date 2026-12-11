@@ -6683,7 +6683,7 @@ def test_implicit_extra_scope_and_synthetic_record_context(tmp_path, monkeypatch
     assert [row.text for row in results[0].context_before] == ["synthetic context needle"]
 
     synthetic_only = search.search_record_hits(
-        "synthetic", scopes=("extra",), extra_paths=(source,), context=0,
+        "synthetic context needle", scopes=("extra",), extra_paths=(source,), context=0,
         index_path=tmp_path / "synthetic-only-index.db",
     )
     assert synthetic_only == []
