@@ -1826,3 +1826,10 @@ lives in `mdt-cockpit/docs/AI-HARNESSES.md`, section "Controller lifecycle acros
 The account registry there is the authority for which home/env var selects which account.
 `codex-tmux.sh` is an INTERIM probe-quality launcher: the unified `ctl` surface described in that
 section (`agctl`) is intended to supersede it, so prefer it only until `ctl start` exists.
+
+`pi-ctx-note-extension.js` is MODE-AGNOSTIC: interactive sessions show `pane %87`, headless ones
+show `pane n/a` (plus `run <name>` when `PI_CTX_RUN` is set), and the compaction hint comes from
+`PI_CTX_COMPACT_HINT`, else `AGCTL_CTX_COMPACT_HINT`, else 60. Headless implementer runs already
+receive a context note from the guard extension (`pi-ctx-extension.js`, loaded with `-e` and
+`--no-extensions`), so the two are complements, not alternatives: the guard decides WHEN TO YIELD,
+the note keeps the session continuously aware.
