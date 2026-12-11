@@ -120,9 +120,17 @@ def _wp(config: dict, ctx, *args: str, stdin: bytes | None = None) -> bytes:
             "HOME": "/tmp",
         }
     )
+    # Governance owns the slice; a spawned one-shot must not land beside
+    # production in Docker's default slice. Refuse rather than guess a tier.
+    tier = os.environ.get("CGROUP_PARENT_DEV_BACKGROUND")
+    if not tier:
+        raise ProvisionError(
+            "CGROUP_PARENT_DEV_BACKGROUND is unset; run `eval \"$(ciu env print)\"` "
+            "before ciu up so the WP-CLI one-shot is placed on the host tier"
+        )
     command = [
         "docker", "run", "--rm", "--volumes-from", container,
-        "--network", network, "--user", "33:33",
+        "--network", network, "--user", "33:33", "--cgroup-parent", tier,
     ]
     for key in (
         "WORDPRESS_DB_HOST", "WORDPRESS_DB_NAME", "WORDPRESS_DB_USER",
