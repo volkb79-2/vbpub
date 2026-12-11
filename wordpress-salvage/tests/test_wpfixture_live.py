@@ -1,9 +1,10 @@
 """Live tests against a real WordPress fixture (opt-in `wpfixture` lane).
 
-The stack is NOT started here: it is a ciu stack on the host, published on a
-loopback port (default ``http://127.0.0.1:18085``) and started explicitly by the
-operator/`tests/wpfixture/lane.sh`. This file is skipped unless
-``WPSFIXTURE_BASE_URL`` is set, so the hermetic ``tests`` lane never depends on
+The stack is NOT started here: it is a ciu stack on the host, joined to the CIU
+per-worktree bridge and reachable only inside the runner container as the
+canonical ``http://wordpress`` origin. The LIVE lane (`tests/wpfixture/lane.sh`)
+execs the tests there and passes ``WPSFIXTURE_BASE_URL``; this file is skipped
+unless that variable is set, so the hermetic ``tests`` lane never depends on
 Docker or the network.
 """
 
@@ -47,15 +48,12 @@ def test_crawl_the_fixture_and_verify_the_mirror(tmp_path: Path) -> None:
     check = verify.run(crawler.ws.site_dir, crawler.site)
     assert check.pages >= 1
     # The fixture's "link-mix" page deliberately carries a legacy
-    # `/?page_id=<n>` link. WordPress serves it (the crawl stores it as
-    # index.q-<hash>.html), but verify resolves a reference's PATH only, so the
-    # query form reads as broken. Link rewriting is a separate, not-yet-wired
-    # step (cli.py records `repoint` as deliberately unregistered); every other
-    # reference in the fixture must resolve.
-    legacy = [b for b in check.broken if b["ref"].startswith("/?page_id=")]
-    assert len(legacy) <= 1, f"more than one legacy query link broke: {check.broken}"
-    others = [b for b in check.broken if b not in legacy]
-    assert not others, f"broken references: {others[:5]}"
+    # `/?page_id=<n>` link. verify resolves a reference's PATH only, so it maps
+    # to the mirror root (which exists); link REWRITING is a separate,
+    # not-yet-wired step (cli.py records `repoint` as deliberately unregistered).
+    # Every reference -- the root, same-host absolute links and document-
+    # relative links included -- must resolve now that the bare-root bug is fixed.
+    assert not check.broken, f"broken references: {check.broken[:5]}"
     assert not check.external_hosts, f"external references: {check.external_hosts}"
 
     manifest = json.loads(Path(crawler.ws.manifest_path).read_text(encoding="utf-8"))
