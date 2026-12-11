@@ -1056,6 +1056,27 @@ nyxloom-harness extract-report /path/to/session.jsonl --type report-detailed
 nyxloom-harness extract-report /path/to/session.jsonl --type csv > calls.csv
 ```
 
+### Extract a session-family usage report
+
+Use `extract-usage` when you need separate parent and subagent session rows.
+`extract-report`'s `↳agents` rows summarize a block and do not list each
+subagent's model, token totals, context, or duration. Supply the host-configured
+controller run directory to include the Codex and Pi run streams; the run
+directory is not necessarily beside the launcher script.
+
+```bash
+nyxloom-harness extract-usage SESSION_ID --runs-dir "$CONTROLLER_RUNS_DIR"
+nyxloom-harness extract-usage SESSION_ID --runs-dir "$CONTROLLER_RUNS_DIR" --json
+```
+
+The report shows one row per family member and controller run, the latest
+timezone-qualified compaction when its order is knowable, a sampled parent
+context curve, and totals by model and UTC day. Codex exec usage is cumulative
+per thread: its final snapshot is counted once, while turn totals use successive
+deltas; the report shows turn counts and leaves context unknown for that
+source. Pi post-compaction token counts are estimates. Missing token dimensions
+remain unknown, and transcript content is never rendered.
+
 Discover sessions under tool-specific environment roots. Directory scanning
 recurses by default (`--recurse true` is explicit); `--recurse false` limits
 it to direct children.

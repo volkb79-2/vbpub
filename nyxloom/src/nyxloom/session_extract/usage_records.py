@@ -21,13 +21,16 @@ from typing import Any, Literal
 
 @dataclass(frozen=True)
 class UsageRecord:
-    """One usage-bearing assistant record or one compaction boundary."""
+    """One usage record, cumulative run snapshot, or compaction boundary."""
 
     marker: str
     source_format: str
     kind: Literal["call", "compaction"]
+    scope: Literal["per-call", "thread-cumulative"] = "per-call"
+    scope_id: str | None = None
     timestamp: str = ""
     assistant_call: bool = False
+    turn_count: int = 0
     model: str | None = None
     effort: str | None = None
     input_tokens: int | None = None
@@ -47,10 +50,15 @@ class UsageRecord:
     compact_trigger: str | None = None
     compact_pre_tokens: int | None = None
     compact_post_tokens: int | None = None
+    compact_post_estimated: bool = False
     compact_duration_ms: int | None = None
+    compact_usage: dict[str, int] | None = None
+    compact_cost: float | None = None
 
     @property
     def context_tokens(self) -> int | None:
+        if self.scope == "thread-cumulative":
+            return None
         if self.context_tokens_override is not None:
             return self.context_tokens_override
         values = (
@@ -202,6 +210,15 @@ def _pi_cost_map(source: Any, keys: tuple[str, ...]) -> dict[str, int | float] |
     return result
 
 
+def _pi_compaction_trigger(record: dict[str, Any]) -> str | None:
+    reason = record.get("reason")
+    if reason == "threshold":
+        return "auto"
+    if reason == "manual":
+        return "steered"
+    return None
+
+
 def _pi_timestamp(record: dict[str, Any], message: dict[str, Any] | None = None) -> str:
     from .adapters import pi
 
@@ -248,20 +265,48 @@ def pi_usage_record(line_index: int, record: dict[str, Any]) -> UsageRecord | No
         )
 
     record_type = pi.record_type(record)
-    if record_type in pi.COMPACTION_RECORD_TYPES and record_type != "compaction_start":
+    if record_type == "compaction_start":
+        return None
+    if record_type == "compaction_end":
         nested = record.get("result")
-        nested = nested if isinstance(nested, dict) else {}
-        metadata = record.get("compactMetadata")
-        metadata = metadata if isinstance(metadata, dict) else nested
+        if (
+            record.get("aborted") is True
+            or bool(_text(record.get("errorMessage")))
+            or not isinstance(nested, dict)
+            or not nested
+        ):
+            return None
+        usage = nested.get("usage")
+        cost = _cost(usage.get("cost")) if isinstance(usage, dict) else None
         return UsageRecord(
             marker=f"line{line_index}",
             source_format="pi",
             kind="compaction",
             timestamp=_pi_timestamp(record),
-            compact_trigger=_trigger(record.get("trigger") or metadata.get("trigger")),
-            compact_pre_tokens=_count(record.get("preTokens", metadata.get("preTokens"))),
-            compact_post_tokens=_count(record.get("postTokens", metadata.get("postTokens"))),
-            compact_duration_ms=_count(record.get("durationMs", metadata.get("durationMs"))),
+            compact_trigger=_pi_compaction_trigger(record),
+            compact_pre_tokens=_count(nested.get("tokensBefore")),
+            compact_post_tokens=_count(nested.get("estimatedTokensAfter")),
+            compact_post_estimated=_count(nested.get("estimatedTokensAfter")) is not None,
+            compact_usage=_pi_count_map(
+                usage, ("input", "cacheRead", "cacheWrite", "output", "reasoning", "totalTokens"),
+            ),
+            compact_cost=cost,
+        )
+    if record_type == "compaction":
+        usage = record.get("usage")
+        cost = _cost(usage.get("cost")) if isinstance(usage, dict) else None
+        return UsageRecord(
+            marker=f"line{line_index}",
+            source_format="pi",
+            kind="compaction",
+            timestamp=_pi_timestamp(record),
+            compact_pre_tokens=_count(record.get("tokensBefore")),
+            compact_post_tokens=_count(record.get("estimatedTokensAfter")),
+            compact_post_estimated=_count(record.get("estimatedTokensAfter")) is not None,
+            compact_usage=_pi_count_map(
+                usage, ("input", "cacheRead", "cacheWrite", "output", "reasoning", "totalTokens"),
+            ),
+            compact_cost=cost,
         )
     return None
 
@@ -310,9 +355,9 @@ def codex_usage_record(
 
 
 def codex_exec_usage_record(
-    line_index: int, record: dict[str, Any],
+    line_index: int, record: dict[str, Any], *, scope_id: str | None = None,
 ) -> UsageRecord | None:
-    """Normalize a controller ``codex exec --json`` completed-turn record."""
+    """Normalize a cumulative snapshot from a controller exec run."""
     if record.get("type") != "turn.completed":
         return None
     usage = record.get("usage")
@@ -332,6 +377,10 @@ def codex_exec_usage_record(
         model=_text(record.get("model")),
         effort=_text(record.get("effort")),
         source_format="codex-exec",
+        scope="thread-cumulative",
+        scope_id=scope_id,
+        assistant_call=False,
+        turn_count=1,
     )
 
 
@@ -470,8 +519,13 @@ def iter_usage_records(
         return
 
     if source_format == "codex-exec":
+        current_thread_id: str | None = None
         for line_index, record in iter_jsonl_records(path):
-            observation = codex_exec_usage_record(line_index, record)
+            if record.get("type") == "thread.started":
+                current_thread_id = _text(record.get("thread_id")) or current_thread_id
+            observation = codex_exec_usage_record(
+                line_index, record, scope_id=current_thread_id,
+            )
             if observation is not None:
                 yield observation
         return

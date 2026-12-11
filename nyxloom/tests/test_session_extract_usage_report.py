@@ -106,19 +106,38 @@ def _family(tmp_path: Path) -> tuple[SessionFamily, Path]:
         },
         {
             "type": "compaction_end", "timestamp": "2026-12-10T00:08:00.000Z",
-            "trigger": "auto", "preTokens": 160, "postTokens": 40,
-            "result": {"summary": "PRIVATE COMPACTION CONTENT"},
+            "reason": "threshold", "aborted": False, "willRetry": False,
+            "result": {
+                "summary": "PRIVATE COMPACTION CONTENT",
+                "firstKeptEntryId": "entry-after-compaction",
+                "tokensBefore": 160,
+                "estimatedTokensAfter": 40,
+                "usage": {"input": 3, "output": 2, "cost": 0.02},
+            },
         },
     ])
-    _write_jsonl(runs_dir / "codex-exec.jsonl", [
+    _write_jsonl(runs_dir / "codex-run-02.jsonl", [
         {"type": "thread.started", "thread_id": "codex-run-02"},
         {
             "type": "turn.completed",
+            "timestamp": "2026-12-10T00:09:00Z",
             "usage": {
                 "input_tokens": 120,
                 "cached_input_tokens": 80,
+                "cache_write_input_tokens": 10,
                 "output_tokens": 10,
                 "reasoning_output_tokens": 4,
+            },
+        },
+        {
+            "type": "turn.completed",
+            "timestamp": "2026-12-10T00:10:00Z",
+            "usage": {
+                "input_tokens": 300,
+                "cached_input_tokens": 100,
+                "cache_write_input_tokens": 50,
+                "output_tokens": 25,
+                "reasoning_output_tokens": 10,
             },
         },
     ])
@@ -190,9 +209,12 @@ def test_family_usage_summarizes_sessions_compactions_curve_and_model_day_totals
     )
     assert codex_run["id"] == "codex-run-02"
     assert codex_run["source_format"] == "codex-exec"
-    assert codex_run["tokens"]["input_tokens"]["total"] == 40
-    assert codex_run["tokens"]["cache_read_tokens"]["total"] == 80
-    assert codex_run["peak_context_tokens"] == 120
+    assert codex_run["assistant_calls"] == 0 and codex_run["turns"] == 2
+    assert codex_run["tokens"]["input_tokens"]["total"] == 150
+    assert codex_run["tokens"]["cache_read_tokens"]["total"] == 100
+    assert codex_run["tokens"]["cache_creation_tokens"]["total"] == 50
+    assert codex_run["peak_context_tokens"] is None
+    assert codex_run["last_context_tokens"] is None
     rollout = next(
         row for row in report["sessions"]
         if row["role"] == "codex-run" and row["source_format"] == "codex"
@@ -204,6 +226,11 @@ def test_family_usage_summarizes_sessions_compactions_curve_and_model_day_totals
     assert len(report["compactions"]) == 3
     assert report["compactions"][1]["since_previous_seconds"] == 120
     assert report["compactions"][2]["since_previous_seconds"] == 300
+    assert report["compactions"][2]["trigger"] == "auto"
+    assert report["compactions"][2]["after_tokens"] == 40
+    assert report["compactions"][2]["after_estimated"] is True
+    assert report["compactions"][2]["summary_usage"] == {"input": 3, "output": 2}
+    assert report["compactions"][2]["summary_cost"] == 0.02
     assert report["last_compaction"]["timestamp"] == "2026-12-10T00:08:00.000Z"
     points = report["parent_context_growth"]["points"]
     assert [point["kind"] for point in points] == ["compaction", "sample", "compaction", "final"]
@@ -212,6 +239,12 @@ def test_family_usage_summarizes_sessions_compactions_curve_and_model_day_totals
     model_totals = {item["model"]: item for item in report["totals"]["by_model"]}
     assert model_totals["claude-sonnet-5"]["assistant_calls"] == 4
     assert model_totals["gpt-6-sol"]["assistant_calls"] == 1
+    unknown_totals = next(
+        row for row in report["totals"]["by_model"] if row["model"] == "unknown"
+    )
+    assert unknown_totals["assistant_calls"] == 0 and unknown_totals["turns"] == 2
+    assert unknown_totals["tokens"]["input_tokens"]["total"] == 150
+    assert unknown_totals["tokens"]["output_tokens"]["total"] == 25
     assert report["totals"]["by_day"][0]["day"] == "2026-12-10"
 
 
@@ -255,7 +288,7 @@ def test_shared_usage_projection_matches_extract_report_and_jsonl_metrics(tmp_pa
     first["message"]["content"] = [{
         "type": "text", "text": "PRIVATE TRANSCRIPT CONTENT",
     }, {
-        "type": "tool_use", "name": "read", "input": {"file_path": "/tmp/a"},
+        "type": "tool_use", "id": "tool-usage-1", "name": "read", "input": {"file_path": "/tmp/a"},
     }]
     invalid_time = _claude_call(
         "not-a-timestamp", "claude-opus-5", _usage(1, 0, 0, 1),
@@ -273,7 +306,7 @@ def test_shared_usage_projection_matches_extract_report_and_jsonl_metrics(tmp_pa
     last["message"]["content"] = [{
         "type": "text", "text": "PRIVATE TRANSCRIPT CONTENT",
     }, {
-        "type": "tool_use", "name": "edit", "input": {"file_path": "/tmp/c"},
+        "type": "tool_use", "id": "tool-usage-2", "name": "edit", "input": {"file_path": "/tmp/c"},
     }]
     no_blocks = _claude_call(
         "2026-12-10T00:00:03.000Z", "claude-opus-5", _usage(0, 0, 0, 0),
@@ -300,6 +333,14 @@ def test_shared_usage_projection_matches_extract_report_and_jsonl_metrics(tmp_pa
     assert (call.input_tokens, call.cache_creation, call.cache_read, call.output_tokens) == (12, 3, 5, 7)
     assert [(index, name) for index, name, _input in metrics.iter_tool_uses(path)] == [
         (0, "read"), (1, "edit"),
+    ]
+    full_tool_uses = list(metrics.iter_tool_uses_full(path))
+    assert [(index, tool_id, name) for index, tool_id, name, _input in full_tool_uses] == [
+        (0, "tool-usage-1", "read"), (1, "tool-usage-2", "edit"),
+    ]
+    full_tool_uses = list(metrics.iter_tool_uses_full(path))
+    assert [(index, tool_id, name) for index, tool_id, name, _input in full_tool_uses] == [
+        (0, "tool-usage-1", "read"), (1, "tool-usage-2", "edit"),
     ]
 
 
@@ -346,7 +387,7 @@ def test_open_code_family_members_can_share_a_database_path(monkeypatch, tmp_pat
     assert [row["role"] for row in report["sessions"]] == ["session", "subagent"]
 
 
-def test_duplicate_member_is_skipped_with_a_partial_issue(tmp_path):
+def test_duplicate_member_is_skipped_with_an_informational_issue(tmp_path):
     source = _write_jsonl(tmp_path / "root.jsonl", [
         _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
     ])
@@ -357,9 +398,9 @@ def test_duplicate_member_is_skipped_with_a_partial_issue(tmp_path):
     )
     report = build_usage_report(family)
     assert len(report["sessions"]) == 1
-    assert report["family"]["status"] == "partial"
+    assert report["family"]["status"] == "complete"
     assert report["family"]["issues"] == [{
-        "code": "duplicate_member", "disposition": "partial",
+        "code": "duplicate_member", "disposition": "informational",
         "path": str(source), "detail": "duplicate family member claude:root",
     }]
 
@@ -472,7 +513,7 @@ def test_opencode_family_reads_calls_without_inventing_missing_token_dimensions(
     assert child_row["assistant_calls"] == 1
     assert child_row["tokens"]["input_tokens"]["total"] == 7
     assert child_row["tokens"]["cache_creation_tokens"] == {
-        "total": None, "recorded_total": 0, "missing_calls": 1,
+        "total": None, "recorded_total": 0, "missing_records": 1,
     }
     assert child_row["tokens"]["cache_read_tokens"]["total"] is None
 
@@ -503,7 +544,19 @@ def test_pi_stored_compaction_summary_is_content_free_and_curve_keeps_source_ord
                 "usage": {"input": 20, "cacheRead": 2, "cacheWrite": 1, "output": 1},
             },
         },
-        {"type": "compaction_end", "trigger": "manual"},
+        {
+            "type": "compaction_end", "reason": "manual", "aborted": False,
+            "willRetry": False, "timestamp": "2026-12-10T00:04:00Z",
+            "result": {
+                "summary": "PRIVATE RUN SUMMARY", "tokensBefore": 60,
+                "estimatedTokensAfter": 20,
+                "usage": {"input": 4, "output": 2, "cost": 0.01},
+            },
+        },
+        {
+            "type": "compaction_end", "reason": "threshold", "aborted": True,
+            "errorMessage": "Nothing to compact", "timestamp": "2026-12-10T00:05:00Z",
+        },
     ])
     primary = FamilyMember("pi", "pi-root", source, "primary")
     family = SessionFamily(
@@ -517,9 +570,154 @@ def test_pi_stored_compaction_summary_is_content_free_and_curve_keeps_source_ord
         "sample", "compaction", "sample", "compaction",
     ]
     assert report["compactions"][0]["before_tokens"] == 50
-    assert report["compactions"][1]["timestamp"] is None
+    assert report["compactions"][1]["trigger"] == "steered"
+    assert report["compactions"][1]["before_tokens"] == 60
+    assert report["compactions"][1]["after_tokens"] == 20
+    assert report["compactions"][1]["after_estimated"] is True
+    assert report["compactions"][1]["summary_usage"] == {"input": 4, "output": 2}
+    assert report["compactions"][1]["summary_cost"] == 0.01
+    assert report["last_compaction_status"] == "available"
     rendered = usage_report.render_usage_report(report)
     assert "PRIVATE SUMMARY" not in rendered
+    assert "PRIVATE RUN SUMMARY" not in rendered
+    assert "Nothing to compact" not in rendered
+
+
+def test_pi_run_stream_as_primary_keeps_controller_run_role_and_counts(tmp_path):
+    source = _write_jsonl(tmp_path / "pi-run.jsonl", [
+        {"type": "session", "version": 3, "id": "pi-run", "cwd": "/tmp/synthetic"},
+        {"type": "message_end", "message": {
+            "role": "assistant", "timestamp": "2026-12-10T00:00:00Z",
+            "model": "model-pi", "usage": {
+                "input": 10, "cacheRead": 2, "cacheWrite": 1, "output": 1,
+            },
+        }},
+    ])
+    primary = FamilyMember("pi", "pi-run", source, "primary")
+    family = SessionFamily(
+        client="pi", root_session_id="pi-run", requested_path=source,
+        primary=primary, members=(primary,),
+    )
+
+    report = build_usage_report(family)
+    row = report["sessions"][0]
+    assert row["role"] == "controller-run"
+    assert row["source_format"] == "pi"
+    assert report["family"]["controller_run_count"] == 1
+    assert report["family"]["codex_run_count"] == 0
+
+
+def test_pi_role_falls_back_when_source_classification_cannot_read(monkeypatch, tmp_path):
+    from nyxloom.session_extract.adapters import pi
+
+    source = _write_jsonl(tmp_path / "pi-root.jsonl", [{
+        "type": "session", "version": 3, "id": "pi-root", "cwd": "/tmp/synthetic",
+    }])
+    primary = FamilyMember("pi", "pi-root", source, "primary")
+    family = SessionFamily(
+        client="pi", root_session_id="pi-root", requested_path=source,
+        primary=primary, members=(primary,),
+    )
+
+    def unreadable(_path):
+        raise OSError("synthetic classification read error")
+
+    monkeypatch.setattr(pi, "classify_source_kind", unreadable)
+    report = build_usage_report(family)
+    assert report["family"]["status"] == "complete"
+    assert report["sessions"][0]["role"] == "session"
+
+
+def test_naive_compaction_timestamp_is_not_claimed_as_chronologically_last(tmp_path):
+    source = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+        {
+            "type": "system", "subtype": "compact_boundary",
+            "timestamp": "2026-12-10T00:01:00",
+            "compactMetadata": {"trigger": "auto", "preTokens": 10, "postTokens": 2},
+        },
+        {
+            "type": "system", "subtype": "compact_boundary",
+            "timestamp": "2026-12-10T00:02:00Z",
+            "compactMetadata": {"trigger": "manual", "preTokens": 12, "postTokens": 3},
+        },
+    ])
+    primary = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=primary, members=(primary,),
+    )
+
+    report = build_usage_report(family)
+    assert report["last_compaction"] is None
+    assert report["last_compaction_status"] == "timezone-unqualified"
+    assert report["compactions_with_naive_timestamps"] == 1
+    assert [row["since_previous_seconds"] for row in report["compactions"]] == [None, None]
+    rendered = usage_report.render_usage_report(report)
+    assert "lack a timezone" in rendered
+    assert "no timestamped compaction" not in rendered
+
+
+def test_missing_compaction_timestamp_keeps_latest_order_and_gap_unknown(tmp_path):
+    source = _write_jsonl(tmp_path / "root.jsonl", [{
+        "type": "system", "subtype": "compact_boundary",
+        "compactMetadata": {"trigger": "auto", "preTokens": 10, "postTokens": 2},
+    }])
+    primary = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=primary, members=(primary,),
+    )
+
+    report = build_usage_report(family)
+    assert report["last_compaction"] is None
+    assert report["last_compaction_status"] == "missing-or-invalid-timestamp"
+    assert report["compactions"][0]["since_previous_seconds"] is None
+    assert "timestamps are missing or invalid" in usage_report.render_usage_report(report)
+
+
+def test_codex_exec_stream_as_primary_is_counted_as_a_codex_run(tmp_path):
+    source = _write_jsonl(tmp_path / "codex-thread.jsonl", [
+        {"type": "thread.started", "thread_id": "thread-primary"},
+        {"type": "turn.completed", "usage": {
+            "input_tokens": 30, "cached_input_tokens": 10, "output_tokens": 4,
+        }},
+    ])
+    primary = FamilyMember("codex-exec", str(source), source, "primary")
+    family = SessionFamily(
+        client="codex-exec", root_session_id=str(source), requested_path=source,
+        primary=primary, members=(primary,),
+    )
+
+    report = build_usage_report(family)
+    assert report["sessions"][0]["role"] == "codex-run"
+    assert report["sessions"][0]["assistant_calls"] == 0
+    assert report["sessions"][0]["turns"] == 1
+    assert report["family"]["controller_run_count"] == 1
+    assert report["family"]["codex_run_count"] == 1
+
+
+def test_cumulative_usage_deltas_keep_missing_and_decreasing_dimensions_unknown():
+    previous = UsageRecord(
+        marker="turn-1", source_format="codex-exec", kind="call",
+        scope="thread-cumulative", scope_id="thread-1", turn_count=1,
+        input_tokens=100, cache_creation_tokens=None, cache_read_tokens=20,
+        output_tokens=10, thinking_tokens=2,
+    )
+    current = UsageRecord(
+        marker="turn-2", source_format="codex-exec", kind="call",
+        scope="thread-cumulative", scope_id="thread-1", turn_count=1,
+        input_tokens=120, cache_creation_tokens=6, cache_read_tokens=18,
+        output_tokens=None, thinking_tokens=3,
+    )
+
+    delta = usage_report._cumulative_delta(current, previous)
+    assert delta.input_tokens == 20
+    assert delta.cache_creation_tokens is None
+    assert delta.cache_read_tokens is None
+    assert delta.output_tokens is None
+    assert delta.thinking_tokens == 1
+    assert delta.context_tokens is None
 
 
 def test_bad_member_stream_keeps_prior_rows_and_reports_indeterminate_source(monkeypatch, tmp_path):
@@ -583,7 +781,7 @@ def test_run_issues_keep_safe_path_details_and_duplicate_sources_are_reported(
             "path": str(unsupported), "detail": "no supported usage adapter matched",
         },
         {
-            "code": "duplicate_run", "disposition": "partial",
+            "code": "duplicate_run", "disposition": "informational",
             "path": str(unsupported), "detail": "run source was listed more than once",
         },
         {
@@ -599,6 +797,52 @@ def test_run_issues_keep_safe_path_details_and_duplicate_sources_are_reported(
     assert str(unsupported) in rendered
     assert str(stored_pi) in rendered
     assert "PRIVATE EVENT BODY" not in rendered
+
+
+def test_runs_dir_resolves_controller_launches_from_the_configured_run_location(tmp_path):
+    from nyxloom.session_extract import agentcomms
+
+    project = tmp_path / "project"
+    launcher = project / "scripts" / "controller" / "codex-impl.sh"
+    launcher.parent.mkdir(parents=True)
+    launcher.touch()
+    reference = agentcomms.launch_run_reference(
+        f"bash {launcher} /tmp/brief.md resumed-run", str(project),
+    )
+    assert reference == (
+        "resumed-run", project / "scripts" / "controller" / "runs" / "resumed-run.jsonl",
+    )
+    derived_path = reference[1]
+    configured_runs = tmp_path / "controller-state" / "runs"
+    run_path = _write_jsonl(configured_runs / "resumed-run.jsonl", [
+        {"type": "thread.started", "thread_id": "thread-resumed"},
+        {"type": "turn.completed", "usage": {
+            "input_tokens": 30, "cached_input_tokens": 10,
+            "output_tokens": 4,
+        }},
+    ])
+    assert run_path != derived_path
+
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(derived_path,),
+        issues=(FamilyIssue(
+            "missing_run_log", derived_path,
+            "controller launch 'resumed-run' names a run log that is not present",
+            "partial",
+        ),),
+    )
+
+    report = build_usage_report(family, runs_dir=configured_runs)
+    assert report["family"]["status"] == "complete"
+    run = next(row for row in report["sessions"] if row["role"] == "codex-run")
+    assert run["id"] == "resumed-run"
+    assert run["turns"] == 1
+    assert report["family"]["issues"] == []
 
 
 def test_run_id_read_failure_is_reported_without_aborting_family(monkeypatch, tmp_path):
@@ -695,7 +939,7 @@ def test_run_stat_and_open_failures_are_indeterminate(monkeypatch, tmp_path):
     ]
 
 
-def test_codex_exec_duplicate_identity_is_reported_once(tmp_path):
+def test_codex_exec_resumed_thread_files_remain_distinct_runs(tmp_path):
     first = _write_jsonl(tmp_path / "first.jsonl", [
         {"type": "thread.started", "thread_id": "same-run"},
     ])
@@ -708,13 +952,38 @@ def test_codex_exec_duplicate_identity_is_reported_once(tmp_path):
     root = FamilyMember("claude", "root", root_path, "primary")
     family = SessionFamily(
         client="claude", root_session_id="root", requested_path=root_path,
-        primary=root, members=(root,), run_logs=(first, second),
+        primary=root, members=(root,), run_logs=(first, first, second),
     )
     report = build_usage_report(family)
-    assert [row["id"] for row in report["sessions"]] == ["root", "same-run"]
+    assert [row["id"] for row in report["sessions"]] == ["root", "first", "second"]
+    assert report["family"]["status"] == "complete"
     assert report["family"]["issues"] == [{
-        "code": "duplicate_run", "disposition": "partial",
-        "path": str(second), "detail": "duplicate codex-exec run id same-run",
+        "code": "duplicate_run", "disposition": "informational",
+        "path": str(first), "detail": "run source was listed more than once",
+    }]
+
+
+def test_duplicate_codex_rollout_identity_is_informational(tmp_path):
+    metadata = {"type": "session_meta", "payload": {
+        "id": "shared-rollout", "cli_version": "0.154.0",
+    }}
+    first = _write_jsonl(tmp_path / "first-rollout.jsonl", [metadata])
+    second = _write_jsonl(tmp_path / "second-rollout.jsonl", [metadata])
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(first, second),
+    )
+
+    report = build_usage_report(family)
+    assert [row["id"] for row in report["sessions"]] == ["root", "shared-rollout"]
+    assert report["family"]["status"] == "complete"
+    assert report["family"]["issues"] == [{
+        "code": "duplicate_run", "disposition": "informational",
+        "path": str(second), "detail": "duplicate codex run id shared-rollout",
     }]
 
 

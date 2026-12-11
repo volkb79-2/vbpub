@@ -148,6 +148,12 @@ def load_calls(path: Path) -> list[Call]:
 def iter_tool_uses(path: Path):
     """Yield (call_idx, tool_name, tool_input) for every tool_use block,
     in the same idx space as load_calls (sequential assistant-message order)."""
+    for idx, _tool_id, name, tool_input in _iter_tool_uses_full_records(path):
+        yield idx, name, tool_input
+
+
+def _iter_tool_uses_full_records(path: Path):
+    """Yield indexed tool-use metadata with the same call filter as load_calls."""
     idx = 0
     for raw_position, (_line_index, record) in enumerate(iter_jsonl_records(path)):
         marker = str(record.get("uuid") or f"line{raw_position}")
@@ -165,7 +171,7 @@ def iter_tool_uses(path: Path):
         if isinstance(content, list):
             for block in content:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
-                    yield idx, block.get("name"), (block.get("input") or {})
+                    yield idx, block.get("id"), block.get("name"), (block.get("input") or {})
         idx += 1
 
 
@@ -923,29 +929,8 @@ class Boundary:
 
 
 def iter_tool_uses_full(path: Path):
-    """Like iter_tool_uses but also yields the tool_use_id:
-    (call_idx, tool_use_id, tool_name, tool_input)."""
-    idx = 0
-    with open(path, "r", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if obj.get("type") != "assistant":
-                continue
-            msg = obj.get("message") or {}
-            if not msg.get("usage"):
-                continue
-            content = msg.get("content")
-            if isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_use":
-                        yield idx, block.get("id"), block.get("name"), (block.get("input") or {})
-            idx += 1
+    """Yield indexed tool-use metadata with load_calls' exact filter."""
+    yield from _iter_tool_uses_full_records(path)
 
 
 def _tool_result_lengths(path: Path) -> dict[str, int]:

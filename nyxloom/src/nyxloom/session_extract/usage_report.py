@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 import stat
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -32,6 +32,15 @@ def _parse_time(value: str | None) -> datetime | None:
     return parsed.astimezone(UTC) if parsed.tzinfo is not None else None
 
 
+def _is_naive_time(value: str | None) -> bool:
+    if not value:
+        return False
+    try:
+        return datetime.fromisoformat(value).tzinfo is None
+    except ValueError:
+        return False
+
+
 def _day(value: str | None) -> str:
     if not value:
         return "unknown"
@@ -54,13 +63,14 @@ def _token_dimension(value: int, missing: int) -> dict[str, int | None]:
     return {
         "total": value if missing == 0 else None,
         "recorded_total": value,
-        "missing_calls": missing,
+        "missing_records": missing,
     }
 
 
 @dataclass
 class _Totals:
     calls: int = 0
+    turns: int = 0
     tokens: dict[str, int] = field(default_factory=lambda: {key: 0 for key in _TOKEN_FIELDS})
     missing: dict[str, int] = field(default_factory=lambda: {key: 0 for key in _TOKEN_FIELDS})
     usd_total: float = 0.0
@@ -71,7 +81,8 @@ class _Totals:
     cost_unit: str | None = None
 
     def add(self, record: UsageRecord) -> None:
-        self.calls += 1
+        self.calls += int(record.assistant_call)
+        self.turns += record.turn_count
         for field_name in _TOKEN_FIELDS:
             value = getattr(record, field_name)
             if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
@@ -88,9 +99,28 @@ class _Totals:
                 self.cost_dimensions[key] = self.cost_dimensions.get(key, 0) + value
                 self.cost_dimension_observations[key] = self.cost_dimension_observations.get(key, 0) + 1
 
+    def set_cumulative_snapshot(self, record: UsageRecord, *, turns: int) -> None:
+        """Set run totals from a thread-cumulative snapshot without adding it."""
+        self.calls = 0
+        self.turns = turns
+        for field_name in _TOKEN_FIELDS:
+            value = getattr(record, field_name)
+            valid = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            self.tokens[field_name] = value if valid else 0
+            self.missing[field_name] = int(not valid)
+        self.usd_total = record.cost_usd or 0.0
+        self.usd_calls = int(record.cost_usd is not None)
+        self.cost_dimensions = dict(record.cost_dimensions or {})
+        self.cost_dimension_calls = int(bool(record.cost_dimensions))
+        self.cost_dimension_observations = {
+            key: 1 for key in (record.cost_dimensions or {})
+        }
+        self.cost_unit = record.cost_unit if record.cost_dimensions else None
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "assistant_calls": self.calls,
+            "turns": self.turns,
             "tokens": {
                 field_name: _token_dimension(
                     self.tokens[field_name], self.missing[field_name],
@@ -134,7 +164,12 @@ class _Session:
     curve_points: list[dict[str, Any]] = field(default_factory=list)
 
     def add_call(self, record: UsageRecord, *, is_parent: bool) -> None:
-        self.totals.add(record)
+        if record.scope == "thread-cumulative":
+            self.totals.set_cumulative_snapshot(
+                record, turns=self.totals.turns + record.turn_count,
+            )
+        else:
+            self.totals.add(record)
         if record.model:
             self.models.add(record.model)
         if record.effort:
@@ -148,6 +183,9 @@ class _Session:
         if parsed_time is not None:
             self.first_time = parsed_time if self.first_time is None else min(self.first_time, parsed_time)
             self.last_time = parsed_time if self.last_time is None else max(self.last_time, parsed_time)
+
+        if record.scope == "thread-cumulative":
+            return
 
         context = record.context_tokens
         if context is not None:
@@ -192,7 +230,19 @@ class _Session:
 
 def _member_role(member: FamilyMember, client: str) -> str:
     if member.role == "primary":
-        return "controller" if client == "claude" else "session"
+        if client == "claude":
+            return "controller"
+        if client == "codex-exec":
+            return "codex-run"
+        if client == "pi":
+            from .adapters import pi
+
+            try:
+                if pi.classify_source_kind(member.path) == "pi-run-stream":
+                    return "controller-run"
+            except OSError:
+                pass
+        return "session"
     return member.role
 
 
@@ -201,6 +251,7 @@ def _read_call_records(
     by_model: dict[str, _Totals], by_day: dict[str, _Totals],
     compactions: list[dict[str, Any]],
 ) -> None:
+    previous_snapshot: UsageRecord | None = None
     for record in records:
         if record.kind == "call" and record.assistant_call:
             session.add_call(record, is_parent=is_parent)
@@ -208,6 +259,15 @@ def _read_call_records(
             day_key = _day(record.timestamp)
             by_model.setdefault(model_key, _Totals()).add(record)
             by_day.setdefault(day_key, _Totals()).add(record)
+            continue
+        if record.kind == "call" and record.scope == "thread-cumulative":
+            session.add_call(record, is_parent=is_parent)
+            delta = _cumulative_delta(record, previous_snapshot)
+            previous_snapshot = record
+            model_key = record.model or "unknown"
+            day_key = _day(record.timestamp)
+            by_model.setdefault(model_key, _Totals()).add(delta)
+            by_day.setdefault(day_key, _Totals()).add(delta)
             continue
         if record.kind != "compaction":
             continue
@@ -218,13 +278,18 @@ def _read_call_records(
             "session_id": session.session_id,
             "role": session.role,
             "timestamp": record.timestamp or None,
+            "timestamp_timezone_known": _parse_time(record.timestamp) is not None,
             "trigger": record.compact_trigger,
             "before_tokens": before,
             "after_tokens": record.compact_post_tokens,
+            "after_estimated": record.compact_post_estimated,
             "duration_ms": record.compact_duration_ms,
+            "summary_usage": record.compact_usage,
+            "summary_cost": record.compact_cost,
             "since_previous_seconds": None,
             "previous_session_id": None,
             "context_estimated": estimated_context,
+            "_source_order": len(compactions),
         }
         compactions.append(compaction)
         if is_parent:
@@ -233,9 +298,32 @@ def _read_call_records(
                 "timestamp": record.timestamp or None,
                 "context_tokens": point_context,
                 "after_tokens": record.compact_post_tokens,
+                "after_estimated": record.compact_post_estimated,
                 "kind": "compaction",
                 "estimated": estimated_context,
             })
+
+
+def _cumulative_delta(
+    current: UsageRecord, previous: UsageRecord | None,
+) -> UsageRecord:
+    """Convert one cumulative usage snapshot to nonnegative per-turn deltas."""
+    same_scope = previous is not None and previous.scope_id == current.scope_id
+    changes: dict[str, int | None] = {}
+    for field_name in _TOKEN_FIELDS:
+        value = getattr(current, field_name)
+        prior = getattr(previous, field_name) if same_scope and previous is not None else None
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            changes[field_name] = None
+        elif not same_scope:
+            changes[field_name] = value
+        elif not isinstance(prior, int) or isinstance(prior, bool) or prior < 0:
+            changes[field_name] = None
+        elif value < prior:
+            changes[field_name] = None
+        else:
+            changes[field_name] = value - prior
+    return replace(current, **changes)
 
 
 def _run_id(path: Path, source_format: str) -> str:
@@ -257,13 +345,10 @@ def _run_id(path: Path, source_format: str) -> str:
             if isinstance(value, str) and value:
                 return value
     if source_format == "codex-exec":
-        from .usage_records import iter_jsonl_records
-
-        for _line_index, record in iter_jsonl_records(path):
-            if record.get("type") == "thread.started":
-                value = record.get("thread_id")
-                if isinstance(value, str) and value:
-                    return value
+        # A thread can have several distinct controller invocations (for
+        # example, an automatic resume). The controller run-log filename is
+        # the run identity; thread_id is shared across those invocations.
+        return path.stem
     return path.stem
 
 
@@ -345,6 +430,18 @@ def build_usage_report(
     if every < 1:
         raise ValueError("--every must be at least 1")
 
+    runs_dir_paths = (
+        _list_run_dir(Path(runs_dir).expanduser()) if runs_dir is not None else []
+    )
+    runs_dir_names = {path.name for path in runs_dir_paths}
+    missing_run_paths = {
+        issue.path.resolve(strict=False) for issue in family.issues
+        if issue.code == "missing_run_log"
+    }
+    resolved_missing_run_paths = {
+        path for path in missing_run_paths if path.name in runs_dir_names
+    }
+
     parent_member = family.primary
     parent_identity = parent_member.session_id if parent_member is not None else None
     sessions: list[_Session] = []
@@ -354,8 +451,17 @@ def build_usage_report(
     issues: list[dict[str, str]] = []
     seen_issues: set[tuple[str, str]] = set()
     for issue in family.issues:
+        if (
+            issue.code == "missing_run_log"
+            and issue.path.resolve(strict=False) in resolved_missing_run_paths
+        ):
+            continue
         _append_issue(
-            issues, seen_issues, code=issue.code, disposition=issue.disposition,
+            issues, seen_issues, code=issue.code,
+            disposition=(
+                "informational" if issue.code in {"duplicate_member", "duplicate_run"}
+                else issue.disposition
+            ),
             path=issue.path, detail=issue.detail,
         )
     seen_members: set[tuple[str, str]] = set()
@@ -365,7 +471,7 @@ def build_usage_report(
         member_key = (member.client, member.session_id)
         if member_key in seen_members:
             _append_issue(
-                issues, seen_issues, code="duplicate_member", disposition="partial",
+                issues, seen_issues, code="duplicate_member", disposition="informational",
                 path=member.path, detail=f"duplicate family member {member.client}:{member.session_id}",
             )
             continue
@@ -388,9 +494,11 @@ def build_usage_report(
         )
         sessions.append(session)
 
-    run_paths = list(family.run_logs)
-    if runs_dir is not None:
-        run_paths.extend(_list_run_dir(Path(runs_dir).expanduser()))
+    run_paths = [
+        path for path in family.run_logs
+        if path.resolve(strict=False) not in resolved_missing_run_paths
+    ]
+    run_paths.extend(runs_dir_paths)
     seen_run_paths: set[str] = set()
     seen_run_ids: set[tuple[str, str]] = set()
     for original_path in run_paths:
@@ -398,14 +506,14 @@ def build_usage_report(
         path_key = str(path.resolve(strict=False))
         if path_key in seen_run_paths:
             _append_issue(
-                issues, seen_issues, code="duplicate_run", disposition="partial",
+                issues, seen_issues, code="duplicate_run", disposition="informational",
                 path=path, detail="run source was listed more than once",
             )
             continue
         seen_run_paths.add(path_key)
         if path_key in member_paths:
             _append_issue(
-                issues, seen_issues, code="duplicate_run", disposition="partial",
+                issues, seen_issues, code="duplicate_run", disposition="informational",
                 path=path, detail="run source is already counted as a family member",
             )
             continue
@@ -464,7 +572,7 @@ def build_usage_report(
         run_key = (source_format, run_id)
         if run_key in seen_run_ids:
             _append_issue(
-                issues, seen_issues, code="duplicate_run", disposition="partial",
+                issues, seen_issues, code="duplicate_run", disposition="informational",
                 path=path, detail=f"duplicate {source_format} run id {run_id}",
             )
             continue
@@ -503,30 +611,55 @@ def build_usage_report(
             # or affected by clock skew. The reader already streams this order.
 
     compactions.sort(key=lambda item: (
+        0 if _parse_time(item["timestamp"]) is not None else 1,
         _parse_time(item["timestamp"]) or datetime.max.replace(tzinfo=UTC),
-        item["session_id"],
+        item["_source_order"],
     ))
-    previous_time: datetime | None = None
-    previous_id: str | None = None
-    for item in compactions:
-        current_time = _parse_time(item["timestamp"])
-        if current_time is not None and previous_time is not None:
-            item["since_previous_seconds"] = max(0.0, (current_time - previous_time).total_seconds())
-            item["previous_session_id"] = previous_id
-        if current_time is not None:
-            previous_time = current_time
-            previous_id = item["session_id"]
+    qualified_compactions = [
+        item for item in compactions if _parse_time(item["timestamp"]) is not None
+    ]
+    naive_timestamp_count = sum(
+        _is_naive_time(item["timestamp"]) for item in compactions
+    )
+    incomplete_timestamp_count = sum(
+        bool(item["timestamp"]) and _parse_time(item["timestamp"]) is None
+        and not _is_naive_time(item["timestamp"])
+        for item in compactions
+    ) + sum(not item["timestamp"] for item in compactions)
+    if not compactions:
+        last_compaction_status = "none"
+    elif naive_timestamp_count:
+        last_compaction_status = "timezone-unqualified"
+    elif incomplete_timestamp_count:
+        last_compaction_status = "missing-or-invalid-timestamp"
+    else:
+        last_compaction_status = "available"
+
+    if last_compaction_status == "available":
+        previous_time: datetime | None = None
+        previous_id: str | None = None
+        for item in qualified_compactions:
+            current_time = _parse_time(item["timestamp"])
+            if current_time is not None and previous_time is not None:
+                item["since_previous_seconds"] = max(
+                    0.0, (current_time - previous_time).total_seconds(),
+                )
+                item["previous_session_id"] = previous_id
+            if current_time is not None:
+                previous_time = current_time
+                previous_id = item["session_id"]
 
     parent = next((session for session in sessions if session.session_id == parent_identity), None)
     subagent_count = sum(session.role == "subagent" for session in sessions)
-    timestamped_compactions = [
-        item for item in compactions if _parse_time(item["timestamp"]) is not None
-    ]
-    last_compaction = timestamped_compactions[-1] if timestamped_compactions else None
-    report_status = family.status
+    last_compaction = (
+        qualified_compactions[-1] if last_compaction_status == "available" else None
+    )
+    for item in compactions:
+        item.pop("_source_order", None)
+    report_status = "complete"
     if any(item["disposition"] == "indeterminate" for item in issues):
         report_status = "indeterminate"
-    elif issues:
+    elif any(item["disposition"] == "partial" for item in issues):
         report_status = "partial"
     return {
         "schema_version": "session-family-usage-v1",
@@ -552,6 +685,8 @@ def build_usage_report(
         },
         "compactions": compactions,
         "last_compaction": last_compaction,
+        "last_compaction_status": last_compaction_status,
+        "compactions_with_naive_timestamps": naive_timestamp_count,
         "totals": {
             "by_model": [
                 {"model": key, **value.to_dict()}
@@ -565,7 +700,10 @@ def build_usage_report(
         "estimates": [
             "Context tokens are derived as input + cache-creation + cache-read usage, not read from a model context-window counter.",
             "A compaction context point uses the source pre-token count when present; otherwise it carries the last observed call context and is marked estimated.",
-            "Codex input is reconstructed from last_token_usage.input_tokens after subtracting its cached-input and cache-write subsets.",
+            "Pi estimatedTokensAfter values are estimates; failed or aborted Pi compaction attempts are not counted as completed compactions.",
+            "Codex fresh input subtracts each reported cached-input and cache-write subset; an absent subset is treated as zero for this derived value, while its own cache dimension remains unknown, so fresh input can be overstated.",
+            "Codex exec token records are thread-cumulative: the session row uses the final snapshot, turn totals use successive deltas, and context growth is unavailable for those snapshots. The first observed snapshot is attributed to its model and day; if a stream starts mid-thread, those groups may include earlier usage.",
+            "Codex rollout model and effort are carried forward from the latest turn_context record when no per-call value is available.",
             "Only source-reported USD amounts are shown. Pi cost dimensions retain their recorded values with unspecified currency; no price-based dollar estimate is made.",
             "Wall time is the difference between the earliest and latest timestamped assistant usage records.",
         ],
@@ -600,8 +738,8 @@ def render_usage_report(report: dict[str, Any]) -> str:
     lines = [
         summary_line,
         "",
-        "ID | Role | Model | Effort | Calls | Input | Cache-create | Cache-read | Output | Thinking | Cost USD | Native cost dimensions | Peak context | Last context",
-        "-- | ---- | ----- | ------ | ----- | ----- | ------------ | ---------- | ------ | -------- | -------- | ---------------------- | ------------ | ------------",
+        "ID | Role | Model | Effort | Calls | Turns | Input | Cache-create | Cache-read | Output | Thinking | Cost USD | Native cost dimensions | Peak context | Last context",
+        "-- | ---- | ----- | ------ | ----- | ----- | ----- | ------------ | ---------- | ------ | -------- | -------- | ---------------------- | ------------ | ------------",
     ]
     for session in sessions:
         tokens = session["tokens"]
@@ -612,6 +750,7 @@ def render_usage_report(report: dict[str, Any]) -> str:
             str(session["model"] or "?"),
             str(session["effort"] or "?"),
             str(session["assistant_calls"]),
+            str(session["turns"]),
             _number(tokens["input_tokens"]["total"]),
             _number(tokens["cache_creation_tokens"]["total"]),
             _number(tokens["cache_read_tokens"]["total"]),
@@ -626,10 +765,18 @@ def render_usage_report(report: dict[str, Any]) -> str:
     lines.extend(("", "Last compaction:"))
     latest = report["last_compaction"]
     if latest is None:
-        lines.append("  no timestamped compaction" if report["compactions"] else "  none recorded")
+        status = report["last_compaction_status"]
+        if status == "none":
+            lines.append("  none recorded")
+        elif status == "timezone-unqualified":
+            lines.append("  unavailable: one or more compaction timestamps lack a timezone")
+        else:
+            lines.append("  unavailable: one or more compaction timestamps are missing or invalid")
     else:
         before = _number(latest["before_tokens"])
         after = _number(latest["after_tokens"])
+        if latest["after_estimated"]:
+            after = f"~{after}"
         lines.append(
             f"  {latest['timestamp'] or '?'} session={latest['session_id']} "
             f"trigger={latest['trigger'] or 'unknown'} {before}→{after} tokens"
@@ -641,10 +788,13 @@ def render_usage_report(report: dict[str, Any]) -> str:
     for compact in report["compactions"]:
         gap = compact["since_previous_seconds"]
         gap_text = "?" if gap is None else f"{gap:g}s since prior family compaction"
+        after = _number(compact["after_tokens"])
+        if compact["after_estimated"]:
+            after = f"~{after}"
         lines.append(
             f"  {compact['timestamp'] or '?'} session={compact['session_id']} "
             f"trigger={compact['trigger'] or 'unknown'} "
-            f"{_number(compact['before_tokens'])}→{_number(compact['after_tokens'])} tokens; {gap_text}"
+            f"{_number(compact['before_tokens'])}→{after} tokens; {gap_text}"
         )
 
     lines.extend(("", "Parent context growth:"))
@@ -656,7 +806,7 @@ def render_usage_report(report: dict[str, Any]) -> str:
         label = f"call {point['call']}" if kind != "compaction" else f"after call {point['call']} compaction"
         suffix = " (estimated)" if point.get("estimated") else ""
         after = point.get("after_tokens")
-        after_text = f", after={_number(after)}" if after is not None else ""
+        after_text = f", after={'~' if point.get('after_estimated') else ''}{_number(after)}" if after is not None else ""
         lines.append(
             f"  {label}: {point['timestamp'] or '?'} context={_number(point['context_tokens'])}"
             f"{after_text}{suffix}"
@@ -666,7 +816,7 @@ def render_usage_report(report: dict[str, Any]) -> str:
     for row in report["totals"]["by_model"]:
         usd_text, dimensions_text = _session_cost_text(row)
         lines.append(
-            f"  {row['model']}: {row['assistant_calls']} calls, "
+            f"  {row['model']}: {row['assistant_calls']} calls, {row['turns']} turns, "
             f"input={_number(row['tokens']['input_tokens']['total'])}, "
             f"cache-create={_number(row['tokens']['cache_creation_tokens']['total'])}, "
             f"cache-read={_number(row['tokens']['cache_read_tokens']['total'])}, "
@@ -678,7 +828,7 @@ def render_usage_report(report: dict[str, Any]) -> str:
     for row in report["totals"]["by_day"]:
         usd_text, dimensions_text = _session_cost_text(row)
         lines.append(
-            f"  {row['day']}: {row['assistant_calls']} calls, "
+            f"  {row['day']}: {row['assistant_calls']} calls, {row['turns']} turns, "
             f"input={_number(row['tokens']['input_tokens']['total'])}, "
             f"cache-create={_number(row['tokens']['cache_creation_tokens']['total'])}, "
             f"cache-read={_number(row['tokens']['cache_read_tokens']['total'])}, "
