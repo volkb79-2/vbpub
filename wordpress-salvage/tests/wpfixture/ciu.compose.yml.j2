@@ -44,8 +44,6 @@ services:
         define('WP_HTTP_BLOCK_EXTERNAL', true);
         define('WP_HOME', getenv('WPFIXTURE_BASE_URL'));
         define('WP_SITEURL', getenv('WPFIXTURE_BASE_URL'));
-    ports:
-      - "127.0.0.1:{{ wpfixture.port }}:80"
     volumes:
       - wordpress_data:/var/www/html
     healthcheck:
@@ -65,7 +63,7 @@ services:
       options:
         max-size: "{{ wpfixture.logging.max_size }}"
         max-file: "{{ wpfixture.logging.max_file }}"
-    networks: [private]
+    networks: [private, default]
 
 volumes:
   db_data:
@@ -75,3 +73,8 @@ networks:
   private:
     driver: bridge
     internal: true
+  # The CIU-managed per-worktree bridge: the ONLY place the runner and WordPress
+  # meet. No host port is published; the lane uses http://wordpress by DNS.
+  default:
+    external: true
+    name: {{ deploy.network_name }}

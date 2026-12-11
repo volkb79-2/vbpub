@@ -43,19 +43,12 @@ cpus = "1"
 memory = "1g"
 
 [lanes.wpfixture]
-# LIVE lane (INTERIM wiring, host mode). The intended target pattern is dstdns's:
-# an `exec`-mode environment that docker-execs into a long-running `test-runner`
-# ciu stack, whose compose joins `{{ deploy.network_name }}` (the dynamic
-# per-worktree internal network) so the runner reaches `wordpress` by container
-# DNS. That needs two things this project does not have yet: a runner stack
-# (tests/runner/) and an exec environment declared in a nearest-ancestor
-# run-gate.root.toml (vbpub's root declares only tester-unified/host/bare-host).
-# Until then this lane runs in `bare-host`: an ephemeral lane gets NO docker
-# socket (run-gate dry-run argv) and a lane's `network` may only be
-# "none" or "default" (run_gate.py _validate_network), so it can neither start the
-# stack nor reach the loopback port. Hermetic `tests` stays the release gate.
+# LIVE lane: exec into the long-running runner stack on the per-worktree bridge.
+# The runner reaches WordPress at http://wordpress (container DNS); the fixture
+# publishes no host port. Bring-up is explicit (`ciu up --deploy --healthcheck`)
+# and is never the lane's job. Hermetic `tests` remains the release gate.
 kind = "command"
-environment = "bare-host"
+environment = "wpsalvage-live-runner"
 argv = [
   "bash", "-c",
   "cd {worktree}/wordpress-salvage && bash tests/wpfixture/lane.sh pytest",

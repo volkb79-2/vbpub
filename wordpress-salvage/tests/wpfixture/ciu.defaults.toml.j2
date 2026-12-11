@@ -3,8 +3,7 @@
 [wpfixture]
 name = "wpfixture"
 container_prefix = "{% if deploy is defined %}{{ deploy.project_name }}-{{ deploy.environment_tag }}{% else %}wpsalvage-fixture{% endif %}"
-base_url = "http://127.0.0.1:18085"
-port = 18085
+base_url = "{{ deploy.env.shared.WPSFIXTURE_BASE_URL }}"
 title = "Salvage Fixture"
 admin_user = "fixture-admin"
 admin_email = "admin@example.invalid"

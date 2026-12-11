@@ -33,9 +33,13 @@ DOCKER_GID = "$DOCKER_GID"
 # $INSTANCE_ID (S3.2 $VAR expansion), not a fixed literal: two checkouts
 # (main and a worktree) must not collide on container/network names (CIU-104).
 log_level = "INFO"
+# ONE origin both stacks agree on: the WordPress service alias on the shared
+# per-worktree bridge. The fixture publishes no host port; the runner reaches it
+# by container DNS. WordPress itself gets this value as WP_HOME/WP_SITEURL.
+WPSFIXTURE_BASE_URL = "http://wordpress"
 
 [deploy.profiles.default]
-stacks = ["tests/wpfixture"]
+stacks = ["tests/wpfixture", "tests/runner"]
 
 # Config pattern taken from the deployed pwmcp instance root (/srv/pwmcp-instance,
 # config side only): the root declares its own stack in a phase, so a plain
@@ -45,6 +49,14 @@ stacks = ["tests/wpfixture"]
 name = "WPSFIXTURE"
 services = [
   { path = "tests/wpfixture", name = "wpfixture", enabled = true },
+]
+
+# Ordered AFTER the fixture: the runner exists only to exec the live lane into
+# the per-worktree bridge the fixture joined.
+[deploy.phases.phase_2]
+name = "LIVE RUNNER"
+services = [
+  { path = "tests/runner", name = "wpsalvage-live-runner", enabled = true },
 ]
 
 # Resource governance (ciu S15.10): the fixture is a throwaway test stack, so
