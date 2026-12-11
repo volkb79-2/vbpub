@@ -168,6 +168,17 @@ CONTEXT_EDIT_LABEL = "[context edit]"
 MESSAGE_RECORD_TYPES = ("message", "message_end")
 #: Record types that mark a compaction boundary in either shape.
 COMPACTION_RECORD_TYPES = ("compaction", "compaction_start", "compaction_end")
+#: Record types pi emits only in its ``--mode json`` run stream. A run stream
+#: shares the ``session`` header with stored sessions, so source shape is
+#: established from one of these events rather than from the header. Pi can
+#: also persist ``compaction_end`` in a stored session, so that event is not a
+#: source discriminator even though it is a run-stream event when projected.
+RUN_STREAM_RECORD_TYPES = frozenset({
+    "agent_start", "turn_start", "message_start", "message_update", "message_end",
+    "tool_execution_start", "tool_execution_update", "tool_execution_end",
+    "turn_end", "compaction_start", "compaction_end", "agent_end", "agent_settled",
+})
+RUN_STREAM_SOURCE_MARKERS = RUN_STREAM_RECORD_TYPES - {"compaction_end"}
 
 #: Record types pi DECLARES that carry NO conversation content, so this adapter
 #: skips them on purpose -- and counts every one of them so the skip is visible.
@@ -209,6 +220,27 @@ DELIBERATE_SKIP_BLOCKS: frozenset[str] = frozenset({"image"})
 def record_type(rec: dict[str, Any]) -> str:
     value = rec.get("type")
     return value if isinstance(value, str) else ""
+
+
+def classify_source_kind(path: Path) -> str:
+    """Classify one Pi file by its record shape, not an individual hit record.
+
+    Stored sessions and run streams share a session header. A stream-only event
+    establishes the latter; ``compaction_end`` is deliberately excluded because
+    Pi can persist that record in a stored session too.
+    """
+    with Path(path).open("r", encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if (
+                isinstance(record, dict)
+                and record_type(record) in RUN_STREAM_SOURCE_MARKERS
+            ):
+                return "pi-run-stream"
+    return "pi-stored-session"
 
 
 def message_of(rec: dict[str, Any]) -> dict[str, Any] | None:
