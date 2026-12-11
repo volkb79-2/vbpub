@@ -1817,3 +1817,12 @@ announced `gpt-6-luna` against a sol-medium request). Read the run with
 Enter`. The helper forces `CODEX_HOME=$HOME/.codex2` (`CODEX_INTERACTIVE_HOME` to override),
 never the ambient home: the default-homed account is rate-limited and refuses `gpt-6.2-sol`
 ("not supported when using Codex with a ChatGPT account").
+
+## Which launcher, which harness, which account
+
+The per-harness capability comparison (what each harness can and cannot give a controller session:
+existing-shell start/resume, context figure, compaction receipt, live steering, account selection)
+lives in `mdt-cockpit/docs/AI-HARNESSES.md`, section "Controller lifecycle across harnesses".
+The account registry there is the authority for which home/env var selects which account.
+`codex-tmux.sh` is an INTERIM probe-quality launcher: the unified `ctl` surface described in that
+section (`agctl`) is intended to supersede it, so prefer it only until `ctl start` exists.
