@@ -1419,11 +1419,11 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
             _opt("--detailed", "Include detailed report fields", action="store_true"),
             _opt("--json", "Emit structured JSON output", action="store_true"),
         ), validate=_extract_report_guard))
-    registry.register(_leaf("nyxloom-harness", "extract-usage", "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked controller logs and --runs-dir support Pi run streams, Codex rollouts, and codex exec --json; OpenCode run streams are partial unsupported sources.", cli.cmd_extract_usage,
+    registry.register(_leaf("nyxloom-harness", "extract-usage", "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked run logs can be Pi streams, Codex rollouts, or codex exec --json; --runs-dir resolves linked names from an alternate directory and ignores unrelated files. OpenCode run streams are partial unsupported sources.", cli.cmd_extract_usage,
         arguments=(extraction_path,), fields={"cmd": "extract-usage"}, options=(
             _opt("--opencode-session", "Select an OpenCode session id", default=None),
             _opt("--format", "Session source format", choices=("claude-code", "codex", "pi", "opencode"), default=None),
-            _opt("--runs-dir", "Add top-level run transcript JSONL files", metavar="DIR", default=None),
+            _opt("--runs-dir", "Resolve linked run-log names from this directory; ignore unrelated files", metavar="DIR", default=None),
             _opt("--every", "Sample the parent context curve every N assistant calls", type=int, default=25),
             _opt("--json", "Emit structured JSON output", action="store_true"),
         )))

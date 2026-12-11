@@ -1729,9 +1729,9 @@ def cmd_extract_usage(args) -> int:
 
     Content-free token, context, and compaction accounting for one resolved
     session family. Claude controller launches linked from the family are
-    included automatically; --runs-dir adds top-level Pi run-stream, Codex
-    rollout, or codex exec --json files from an explicitly selected directory.
-    OpenCode run streams are reported as unsupported partial sources.
+    included automatically; --runs-dir resolves linked run-log names from an
+    alternate directory. Unlinked files are ignored. OpenCode run streams are
+    reported as unsupported partial sources.
     """
     import json as jsonlib
 

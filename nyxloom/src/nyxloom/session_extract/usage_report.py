@@ -100,7 +100,7 @@ class _Totals:
                 self.cost_dimension_observations[key] = self.cost_dimension_observations.get(key, 0) + 1
 
     def set_cumulative_snapshot(self, record: UsageRecord, *, turns: int) -> None:
-        """Set run totals from a thread-cumulative snapshot without adding it."""
+        """Set totals from the latest thread-cumulative snapshot."""
         self.calls = 0
         self.turns = turns
         for field_name in _TOKEN_FIELDS:
@@ -143,6 +143,32 @@ class _Totals:
 
 
 @dataclass
+class _ThreadTotals:
+    scope_id: str
+    totals: _Totals = field(default_factory=_Totals)
+    turns: int = 0
+    model: str | None = None
+    effort: str | None = None
+    last_timestamp: str | None = None
+
+    def observe(self, snapshot: UsageRecord) -> None:
+        self.turns += snapshot.turn_count
+        self.totals.set_cumulative_snapshot(snapshot, turns=self.turns)
+        self.model = snapshot.model
+        self.effort = snapshot.effort
+        self.last_timestamp = snapshot.timestamp or None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "scope_id": self.scope_id,
+            "model": self.model,
+            "effort": self.effort,
+            "last_timestamp": self.last_timestamp,
+            **self.totals.to_dict(),
+        }
+
+
+@dataclass
 class _Session:
     session_id: str
     role: str
@@ -164,12 +190,7 @@ class _Session:
     curve_points: list[dict[str, Any]] = field(default_factory=list)
 
     def add_call(self, record: UsageRecord, *, is_parent: bool) -> None:
-        if record.scope == "thread-cumulative":
-            self.totals.set_cumulative_snapshot(
-                record, turns=self.totals.turns + record.turn_count,
-            )
-        else:
-            self.totals.add(record)
+        self.totals.add(record)
         if record.model:
             self.models.add(record.model)
         if record.effort:
@@ -232,7 +253,7 @@ def _member_role(member: FamilyMember, client: str) -> str:
     if member.role == "primary":
         if client == "claude":
             return "controller"
-        if client == "codex-exec":
+        if client in {"codex", "codex-exec"}:
             return "codex-run"
         if client == "pi":
             from .adapters import pi
@@ -250,8 +271,10 @@ def _read_call_records(
     session: _Session, records: Iterable[UsageRecord], *, is_parent: bool,
     by_model: dict[str, _Totals], by_day: dict[str, _Totals],
     compactions: list[dict[str, Any]],
+    previous_snapshots_by_scope: dict[str, UsageRecord],
+    thread_totals: dict[str, _ThreadTotals],
 ) -> None:
-    previous_snapshot: UsageRecord | None = None
+    unscoped_previous_snapshot: UsageRecord | None = None
     for record in records:
         if record.kind == "call" and record.assistant_call:
             session.add_call(record, is_parent=is_parent)
@@ -261,9 +284,20 @@ def _read_call_records(
             by_day.setdefault(day_key, _Totals()).add(record)
             continue
         if record.kind == "call" and record.scope == "thread-cumulative":
-            session.add_call(record, is_parent=is_parent)
-            delta = _cumulative_delta(record, previous_snapshot)
-            previous_snapshot = record
+            if record.scope_id is None:
+                previous = unscoped_previous_snapshot
+                delta = _cumulative_delta(
+                    record, previous, allow_unidentified_scope=True,
+                )
+                unscoped_previous_snapshot = record
+            else:
+                previous = previous_snapshots_by_scope.get(record.scope_id)
+                delta = _cumulative_delta(record, previous)
+                previous_snapshots_by_scope[record.scope_id] = record
+                thread_totals.setdefault(
+                    record.scope_id, _ThreadTotals(record.scope_id),
+                ).observe(record)
+            session.add_call(delta, is_parent=is_parent)
             model_key = record.model or "unknown"
             day_key = _day(record.timestamp)
             by_model.setdefault(model_key, _Totals()).add(delta)
@@ -305,10 +339,17 @@ def _read_call_records(
 
 
 def _cumulative_delta(
-    current: UsageRecord, previous: UsageRecord | None,
+    current: UsageRecord, previous: UsageRecord | None, *,
+    allow_unidentified_scope: bool = False,
 ) -> UsageRecord:
     """Convert one cumulative usage snapshot to nonnegative per-turn deltas."""
-    same_scope = previous is not None and previous.scope_id == current.scope_id
+    same_scope = previous is not None and (
+        (current.scope_id is not None and previous.scope_id == current.scope_id)
+        or (
+            allow_unidentified_scope
+            and current.scope_id is None and previous.scope_id is None
+        )
+    )
     changes: dict[str, int | None] = {}
     for field_name in _TOKEN_FIELDS:
         value = getattr(current, field_name)
@@ -399,6 +440,8 @@ def _read_source(
     by_model: dict[str, _Totals], by_day: dict[str, _Totals],
     compactions: list[dict[str, Any]], issues: list[dict[str, str]],
     seen_issues: set[tuple[str, str]], kind: str,
+    previous_snapshots_by_scope: dict[str, UsageRecord],
+    thread_totals: dict[str, _ThreadTotals],
 ) -> None:
     try:
         _read_call_records(
@@ -408,6 +451,8 @@ def _read_source(
             by_model=by_model,
             by_day=by_day,
             compactions=compactions,
+            previous_snapshots_by_scope=previous_snapshots_by_scope,
+            thread_totals=thread_totals,
         )
     except (OSError, sqlite3.Error) as exc:
         code = "unreadable_session" if kind == "member" else "unreadable_run_log"
@@ -433,13 +478,13 @@ def build_usage_report(
     runs_dir_paths = (
         _list_run_dir(Path(runs_dir).expanduser()) if runs_dir is not None else []
     )
-    runs_dir_names = {path.name for path in runs_dir_paths}
+    runs_dir_by_name = {path.name: path for path in runs_dir_paths}
     missing_run_paths = {
         issue.path.resolve(strict=False) for issue in family.issues
         if issue.code == "missing_run_log"
     }
     resolved_missing_run_paths = {
-        path for path in missing_run_paths if path.name in runs_dir_names
+        path for path in missing_run_paths if path.name in runs_dir_by_name
     }
 
     parent_member = family.primary
@@ -465,7 +510,10 @@ def build_usage_report(
             path=issue.path, detail=issue.detail,
         )
     seen_members: set[tuple[str, str]] = set()
+    counted_member_ids: set[tuple[str, str]] = set()
     member_paths: set[str] = set()
+    previous_snapshots_by_scope: dict[str, UsageRecord] = {}
+    thread_totals: dict[str, _ThreadTotals] = {}
 
     for member in family.members:
         member_key = (member.client, member.session_id)
@@ -476,6 +524,7 @@ def build_usage_report(
             )
             continue
         seen_members.add(member_key)
+        counted_member_ids.add(member_key)
         member_paths.add(str(member.path.resolve(strict=False)))
         role = _member_role(member, member.client)
         source_format = "claude-code" if member.client == "claude" else member.client
@@ -491,14 +540,33 @@ def build_usage_report(
             session, member.path, source_format, is_parent=member is parent_member,
             by_model=by_model, by_day=by_day, compactions=compactions,
             issues=issues, seen_issues=seen_issues, kind="member",
+            previous_snapshots_by_scope=previous_snapshots_by_scope,
+            thread_totals=thread_totals,
         )
         sessions.append(session)
 
-    run_paths = [
-        path for path in family.run_logs
-        if path.resolve(strict=False) not in resolved_missing_run_paths
-    ]
-    run_paths.extend(runs_dir_paths)
+    # The configured run directory is a relocation map for family-linked
+    # names, not an instruction to ingest every transcript in a shared pool.
+    run_paths: list[Path] = []
+    listed_run_refs: set[Path] = set()
+    for original_path in family.run_logs:
+        reference = Path(original_path).expanduser()
+        reference_key = reference.resolve(strict=False)
+        listed_run_refs.add(reference_key)
+        if reference_key in resolved_missing_run_paths:
+            run_paths.append(runs_dir_by_name[reference.name])
+        else:
+            run_paths.append(reference)
+    for issue in family.issues:
+        if issue.code != "missing_run_log":
+            continue
+        reference = issue.path.expanduser()
+        reference_key = reference.resolve(strict=False)
+        if reference_key in listed_run_refs:
+            continue
+        replacement = runs_dir_by_name.get(reference.name)
+        if replacement is not None:
+            run_paths.append(replacement)
     seen_run_paths: set[str] = set()
     seen_run_ids: set[tuple[str, str]] = set()
     for original_path in run_paths:
@@ -570,6 +638,17 @@ def build_usage_report(
             )
             continue
         run_key = (source_format, run_id)
+        member_run_key = (
+            "claude" if source_format == "claude-code" else source_format,
+            run_id,
+        )
+        if member_run_key in counted_member_ids:
+            _append_issue(
+                issues, seen_issues, code="duplicate_run", disposition="informational",
+                path=path,
+                detail=f"duplicate {source_format} run id {run_id} matches a family member",
+            )
+            continue
         if run_key in seen_run_ids:
             _append_issue(
                 issues, seen_issues, code="duplicate_run", disposition="informational",
@@ -589,6 +668,8 @@ def build_usage_report(
             run, path, source_format, is_parent=False,
             by_model=by_model, by_day=by_day, compactions=compactions,
             issues=issues, seen_issues=seen_issues, kind="run",
+            previous_snapshots_by_scope=previous_snapshots_by_scope,
+            thread_totals=thread_totals,
         )
         sessions.append(run)
 
@@ -685,6 +766,9 @@ def build_usage_report(
             "points": parent.curve_points if parent is not None else [],
         },
         "compactions": compactions,
+        "thread_totals": [
+            item.to_dict() for _, item in sorted(thread_totals.items())
+        ],
         "last_compaction": last_compaction,
         "last_compaction_status": last_compaction_status,
         "compactions_with_naive_timestamps": naive_timestamp_count,
@@ -703,7 +787,8 @@ def build_usage_report(
             "A compaction context point uses the source pre-token count when present; otherwise it carries the last observed call context and is marked estimated.",
             "Pi estimatedTokensAfter values are estimates; failed or aborted Pi compaction attempts are not counted as completed compactions.",
             "Codex fresh input subtracts each reported cached-input and cache-write subset; an absent subset is treated as zero for this derived value, while its own cache dimension remains unknown, so fresh input can be overstated.",
-            "Codex exec token records are thread-cumulative: the session row uses the final snapshot, turn totals use successive deltas, and context growth is unavailable for those snapshots. The first observed snapshot is attributed to its model and day; if a stream starts mid-thread, those groups may include earlier usage.",
+            "Codex exec token records are thread-cumulative: each run-file session row shows its increment since the prior linked snapshot, thread_totals shows the latest full cumulative snapshot, and model/day totals use successive deltas. Context growth is unavailable for those snapshots. The first observed snapshot is attributed to its model and day; if a stream starts mid-thread, those groups may include earlier usage.",
+            "Pi usage reports count compaction_end stream events and stored compaction records; synthetic compactionSummary messages are ignored because they can duplicate a stored compaction event.",
             "Codex rollout model and effort are carried forward from the latest turn_context record when no per-call value is available.",
             "Only source-reported USD amounts are shown. Pi cost dimensions retain their recorded values with unspecified currency; no price-based dollar estimate is made.",
             "Wall time is the difference between the earliest and latest timestamped assistant usage records.",
@@ -713,6 +798,10 @@ def build_usage_report(
 
 def _number(value: float | None) -> str:
     return "?" if value is None else f"{value:,}"
+
+
+def _duration(value: float | None) -> str:
+    return "?" if value is None else f"{value:g}s"
 
 
 def _session_cost_text(session: dict[str, Any]) -> tuple[str, str]:
@@ -739,8 +828,8 @@ def render_usage_report(report: dict[str, Any]) -> str:
     lines = [
         summary_line,
         "",
-        "ID | Role | Model | Effort | Calls | Turns | Input | Cache-create | Cache-read | Output | Thinking | Cost USD | Native cost dimensions | Peak context | Last context",
-        "-- | ---- | ----- | ------ | ----- | ----- | ----- | ------------ | ---------- | ------ | -------- | -------- | ---------------------- | ------------ | ------------",
+        "ID | Role | Model | Effort | Calls | Turns | Input | Cache-create | Cache-read | Output | Thinking | Cost USD | Native cost dimensions | Peak context | Last context | First | Last | Wall",
+        "-- | ---- | ----- | ------ | ----- | ----- | ----- | ------------ | ---------- | ------ | -------- | -------- | ---------------------- | ------------ | ------------ | ----- | ---- | ----",
     ]
     for session in sessions:
         tokens = session["tokens"]
@@ -761,7 +850,24 @@ def render_usage_report(report: dict[str, Any]) -> str:
             dimensions_text,
             _number(session["peak_context_tokens"]),
             _number(session["last_context_tokens"]),
+            str(session["first_timestamp"] or "?"),
+            str(session["last_timestamp"] or "?"),
+            _duration(session["wall_seconds"]),
         )))
+
+    if report.get("thread_totals"):
+        lines.extend(("", "Codex exec thread totals:"))
+        for thread in report["thread_totals"]:
+            tokens = thread["tokens"]
+            lines.append(
+                f"  {thread['scope_id']} ({thread['model'] or '?'}, "
+                f"{thread['turns']} observed turns): "
+                f"input={_number(tokens['input_tokens']['total'])}, "
+                f"cache-create={_number(tokens['cache_creation_tokens']['total'])}, "
+                f"cache-read={_number(tokens['cache_read_tokens']['total'])}, "
+                f"output={_number(tokens['output_tokens']['total'])}, "
+                f"thinking={_number(tokens['thinking_tokens']['total'])}"
+            )
 
     lines.extend(("", "Last compaction:"))
     latest = report["last_compaction"]
@@ -837,11 +943,23 @@ def render_usage_report(report: dict[str, Any]) -> str:
             f"thinking={_number(row['tokens']['thinking_tokens']['total'])}, "
             f"cost USD={usd_text}, native cost={dimensions_text}"
         )
-    if family["issues"]:
+    coverage_issues = [
+        item for item in family["issues"] if item["disposition"] != "informational"
+    ]
+    informational_issues = [
+        item for item in family["issues"] if item["disposition"] == "informational"
+    ]
+    if coverage_issues:
         lines.extend(("", "Family coverage issues:"))
         lines.extend(
             f"  {item['code']} ({item['disposition']}) {item['path']}: {item['detail']}"
-            for item in family["issues"]
+            for item in coverage_issues
+        )
+    if informational_issues:
+        lines.extend(("", "Deduplicated sources:"))
+        lines.extend(
+            f"  {item['code']} {item['path']}: {item['detail']}"
+            for item in informational_issues
         )
     lines.extend(("", "Estimates and accounting:"))
     lines.extend(f"  {note}" for note in report["estimates"])
