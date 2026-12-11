@@ -135,8 +135,8 @@ to supply that configured directory. A matching filename there resolves a
 missing sibling-path reference from a launch record, so the same run is counted
 once without marking the family incomplete. Only run names linked from family
 metadata are read; unrelated files in a shared run directory are ignored.
-Linked files may be Pi run streams, Codex rollouts, or `codex exec --json` logs.
-OpenCode's
+Linked files may be Claude transcripts, Pi run streams, Codex rollouts, or
+`codex exec --json` logs. OpenCode's
 `opencode run --format json` stream has no usage adapter yet; it appears as an
 unsupported partial-coverage issue rather than a zero-usage run. `--json`
 emits the same data as structured JSON; `--every N` controls parent
@@ -164,13 +164,58 @@ snapshot, while each run-file session row and model/day totals show successive
 deltas across linked files. It has no per-call context observation, so its
 context fields remain unknown. Real `codex exec --json` streams commonly omit
 model, effort, and timestamp on `turn.completed`; those values group under
-`unknown`, and First/Last/Wall remain `?`. A source with no recognized usage
-record has unknown token totals and an informational `no_usage_recorded` note;
-an explicit zero snapshot remains a measured zero. The first observed snapshot
+`unknown`, and First/Last/Wall remain `?`. A source with no recognized
+token-usage record has unknown token totals and an informational
+`no_usage_recorded` note; compaction-only sources can still have compaction
+rows. An explicit zero snapshot remains a measured zero. The first observed snapshot
 is attributed to its known model and day, or to `unknown`; if a stream starts
 mid-thread, those group totals may include earlier usage. Cross-file snapshot
 deduplication requires a thread ID; unscoped snapshots are compared only within
 their file and can overcount if the same thread resumes in another file.
+
+When `--runs-dir` resolves a missing run reference, matching is by filename
+only; the report marks the source identity unverified. A configured file may
+belong to another run with the same basename. If two distinct missing family
+references share a basename, both resolve to that one file and duplicate
+detection may count it only once. Omit `--runs-dir` when no alternate directory
+is configured; an explicitly empty path is rejected.
+
+With `--json`, the frozen `session-family-usage-v1` object has `schema_version`, `family`,
+`sessions`, `parent_context_growth`, `compactions`, `last_compaction`,
+`last_compaction_status`, `compactions_with_naive_timestamps`, `thread_totals`,
+`totals`, and `estimates`. Session rows include source identity and traceability
+(`client`, `source_format`, `source_path`, `thread_ids`), model/effort and time
+fields, assistant/turn counts, context values, and token/cost dimensions. Each
+token dimension has `total`, `recorded_total`, and `missing_records`; `total`
+is `null` when no usage was observed or any record omitted that dimension.
+`usage_observed` and `usage_records_observed` distinguish absent usage from
+explicit zeroes. `family.issues` entries have `code`, `disposition`, `path`, and
+`detail`; dispositions are `informational`, `partial`, and `indeterminate`.
+`family.status` is `complete` when no coverage issue exists, `partial` when a
+partial issue exists, or `indeterminate` when any indeterminate issue exists.
+Informational codes are `duplicate_member`,
+`duplicate_run`, `no_usage_recorded` (readable source without token-usage
+records), and `run_source_relocated` (filename match with unverified identity).
+Partial codes include `duplicate_file_alias`, `duplicate_sidecar_id`,
+`duplicate_subagent_id`, `invalid_subagent_transcript`, `malformed_sidecar`,
+`missing_family_entry`, `missing_member_cwd`, `missing_parent`,
+`missing_pi_session`, `missing_primary`, `missing_primary_id`,
+`missing_project_metadata`, `missing_run_log`, `missing_session_id`,
+`missing_sidecar`, `missing_subagent_transcript`, `orphan_sidecar`,
+`primary_identity_mismatch`, `unresolved_run_path`, `unsupported_run_log`, and
+`unsupported_session_source`. Indeterminate codes include
+`incomplete_claude_family`, `parent_cycle`, `unlisted_requested_subagent`, and
+`unreadable_claude_project_store`, `unreadable_claude_store`,
+`unreadable_claude_store_entry`, `unreadable_claude_transcript`,
+`unreadable_codex_transcript`, `unreadable_family_entry`,
+`unreadable_launch_transcript`, `unreadable_opencode_store`,
+`unreadable_pi_session`, `unreadable_pi_store`, `unreadable_primary`,
+`unreadable_run_log`, `unreadable_session`, `unreadable_sidecar`,
+`unreadable_subagent_directory`, and `unreadable_subagent_transcript`.
+Missing codes identify absent family, member, or run metadata; duplicate and
+alias codes identify repeated references; unsupported codes mean no usage
+adapter can parse that source; unreadable codes mean the source could not be
+inspected reliably.
 
 Transcripts are read line by line, and only usage metadata is retained. Message
 text, tool arguments, results, and compaction summaries are never included in

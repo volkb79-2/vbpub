@@ -7,6 +7,7 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from nyxloom.cli_harness import main as harness_main
@@ -285,6 +286,17 @@ def test_extract_usage_cli_answers_family_questions_without_transcript_content(
     assert "Native cost" in text_output
     assert "unspecified: cacheRead=0.01, input=0.1, output=0.05, total=0.16" in text_output
     assert "PRIVATE RUN TRANSCRIPT CONTENT" not in text_output
+
+
+def test_extract_usage_rejects_an_explicitly_empty_runs_dir(capsys, monkeypatch):
+    def should_not_resolve(*_args, **_kwargs):
+        raise AssertionError("argument validation must happen before session resolution")
+
+    monkeypatch.setattr(locate, "resolve_session_family", should_not_resolve)
+    result = harness_main(["extract-usage", "session-id", "--runs-dir", ""])
+    output = capsys.readouterr()
+    assert result != 0
+    assert "path must not be empty" in output.err
 
 
 def test_shared_usage_projection_matches_extract_report_and_jsonl_metrics(tmp_path):
@@ -827,7 +839,11 @@ def test_codex_exec_cumulative_snapshots_continue_across_linked_files(tmp_path):
     assert by_day["2026-12-10"]["tokens"]["input_tokens"]["total"] == 1
     assert report["family"]["issues"] == [{
         "code": "run_source_relocated", "disposition": "informational",
-        "path": str(derived_second), "detail": f"resolved to {second.resolve()}",
+        "path": str(derived_second),
+        "detail": (
+            f"resolved to {second.resolve()} by filename match only; "
+            "source identity is unverified"
+        ),
     }]
     rendered = usage_report.render_usage_report(report)
     assert "Codex exec thread totals:" in rendered
@@ -904,10 +920,46 @@ def test_codex_exec_with_no_usage_records_is_unknown_but_explicit_zero_is_measur
     assert zero_row["usage_observed"] is True
     assert zero_row["usage_records_observed"] == 1
     assert zero_row["tokens"]["input_tokens"]["total"] == 0
+    no_usage_text = next(
+        line for line in usage_report.render_usage_report(report).splitlines()
+        if line.startswith("no-usage | ")
+    )
+    assert no_usage_text.split(" | ")[8] == "?"
     assert report["family"]["issues"] == [{
         "code": "no_usage_recorded", "disposition": "informational",
         "path": str(no_usage),
-        "detail": "source contains no recognized usage records; token totals are unknown",
+        "detail": "source contains no recognized token-usage records; token totals are unknown",
+    }]
+    rendered = usage_report.render_usage_report(report)
+    assert "no_usage_recorded" in rendered
+
+
+def test_compaction_only_source_has_no_token_usage_not_no_records(tmp_path):
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-root", _usage(1, 0, 0, 1)),
+    ])
+    compaction_only = _write_jsonl(tmp_path / "compact-only.jsonl", [{
+        "type": "system", "subtype": "compact_boundary",
+        "timestamp": "2026-12-10T00:01:00Z",
+        "compactMetadata": {"trigger": "auto", "preTokens": 90, "postTokens": 12},
+    }])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    compact_member = FamilyMember(
+        "claude", "compact-only", compaction_only, "subagent", parent_id="root",
+    )
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root, compact_member),
+    )
+
+    report = build_usage_report(family)
+    run = next(row for row in report["sessions"] if row["id"] == "compact-only")
+    assert run["usage_observed"] is False
+    assert len(report["compactions"]) == 1
+    assert report["family"]["issues"] == [{
+        "code": "no_usage_recorded", "disposition": "informational",
+        "path": str(compaction_only),
+        "detail": "source contains no recognized token-usage records; token totals are unknown",
     }]
 
 
@@ -938,7 +990,10 @@ def test_runs_dir_does_not_ingest_unlinked_pool_files(tmp_path):
     assert report["family"]["issues"] == [{
         "code": "run_source_relocated", "disposition": "informational",
         "path": str(missing),
-        "detail": f"resolved to {(linked_directory / linked_name).resolve()}",
+        "detail": (
+            f"resolved to {(linked_directory / linked_name).resolve()} by filename match only; "
+            "source identity is unverified"
+        ),
     }]
     assert all("unrelated" not in row["id"] for row in report["sessions"])
 
@@ -972,7 +1027,10 @@ def test_pi_family_member_and_linked_run_stream_with_same_id_are_counted_once(tm
     assert report["family"]["issues"] == [{
         "code": "run_source_relocated", "disposition": "informational",
         "path": str(missing),
-        "detail": f"resolved to {(configured_runs / 'linked-pi.jsonl').resolve()}",
+        "detail": (
+            f"resolved to {(configured_runs / 'linked-pi.jsonl').resolve()} "
+            "by filename match only; source identity is unverified"
+        ),
     }, {
         "code": "duplicate_run", "disposition": "informational",
         "path": str(configured_runs / "linked-pi.jsonl"),
@@ -1189,7 +1247,10 @@ def test_runs_dir_resolves_controller_launches_from_the_configured_run_location(
     assert report["family"]["issues"] == [{
         "code": "run_source_relocated", "disposition": "informational",
         "path": str(derived_path),
-        "detail": f"resolved to {run_path.resolve()}",
+        "detail": (
+            f"resolved to {run_path.resolve()} by filename match only; "
+            "source identity is unverified"
+        ),
     }]
 
 
@@ -1310,6 +1371,8 @@ def test_run_stat_and_open_failures_are_indeterminate(monkeypatch, tmp_path):
 
 
 def test_unreadable_adapter_probe_is_indeterminate_not_unsupported(monkeypatch, tmp_path):
+    from nyxloom.session_extract.adapters import claude_code
+
     root_path = _write_jsonl(tmp_path / "root.jsonl", [
         _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
     ])
@@ -1322,17 +1385,23 @@ def test_unreadable_adapter_probe_is_indeterminate_not_unsupported(monkeypatch, 
         primary=root, members=(root,), run_logs=(run_path,),
     )
     original_open = Path.open
-    opened_run = 0
+    binary_run_opens = 0
+    original_metadata = claude_code.session_metadata
 
-    def fail_detection_reprobe(path, *args, **kwargs):
-        nonlocal opened_run
+    def fail_claude_probe(path):
         if path == run_path:
-            opened_run += 1
-            if opened_run == 2:
-                raise PermissionError("synthetic detection read failure")
-        return original_open(path, *args, **kwargs)
+            raise PermissionError("synthetic adapter sniff failure")
+        return original_metadata(path)
 
-    monkeypatch.setattr(usage_report, "_run_format", lambda _path: None)
+    def fail_detection_reprobe(path, mode="r", *args, **kwargs):
+        nonlocal binary_run_opens
+        if path == run_path and mode == "rb":
+            binary_run_opens += 1
+            if binary_run_opens == 2:
+                raise PermissionError("synthetic detection read failure")
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(claude_code, "session_metadata", fail_claude_probe)
     monkeypatch.setattr(Path, "open", fail_detection_reprobe)
     report = build_usage_report(family)
     assert report["family"]["status"] == "indeterminate"
@@ -1364,14 +1433,14 @@ def test_codex_exec_resumed_thread_files_remain_distinct_runs(tmp_path):
     assert report["family"]["issues"] == [{
         "code": "no_usage_recorded", "disposition": "informational",
         "path": str(first),
-        "detail": "source contains no recognized usage records; token totals are unknown",
+        "detail": "source contains no recognized token-usage records; token totals are unknown",
     }, {
         "code": "duplicate_run", "disposition": "informational",
         "path": str(first), "detail": "run source was listed more than once",
     }, {
         "code": "no_usage_recorded", "disposition": "informational",
         "path": str(second),
-        "detail": "source contains no recognized usage records; token totals are unknown",
+        "detail": "source contains no recognized token-usage records; token totals are unknown",
     }]
 
 
@@ -1396,7 +1465,7 @@ def test_duplicate_codex_rollout_identity_is_informational(tmp_path):
     assert report["family"]["issues"] == [{
         "code": "no_usage_recorded", "disposition": "informational",
         "path": str(first),
-        "detail": "source contains no recognized usage records; token totals are unknown",
+        "detail": "source contains no recognized token-usage records; token totals are unknown",
     }, {
         "code": "duplicate_run", "disposition": "informational",
         "path": str(second), "detail": "duplicate codex run id shared-rollout",
@@ -1544,6 +1613,70 @@ def test_run_id_fallbacks_do_not_hide_adapter_read_errors(monkeypatch, tmp_path)
     ])
     assert usage_report._run_id(exec_path, "codex-exec") == "empty-thread"
     assert usage_report._run_id(tmp_path / "plain.jsonl", "unknown") == "plain"
+
+
+def test_claude_linked_run_is_supported_and_deduplicated_by_session_id(tmp_path):
+    root_record = _claude_call(
+        "2026-12-10T00:00:00Z", "model-root", _usage(1, 0, 0, 1),
+    )
+    root_record["sessionId"] = "root-session"
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [root_record])
+    linked_record = _claude_call(
+        "2026-12-10T00:01:00Z", "model-linked", _usage(2, 0, 0, 1),
+    )
+    linked_record["sessionId"] = "linked-session"
+    first_link = _write_jsonl(tmp_path / "linked-one.jsonl", [linked_record])
+    second_link = _write_jsonl(tmp_path / "linked-two.jsonl", [linked_record])
+    root = FamilyMember("claude", "root-session", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root-session", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(first_link, second_link),
+    )
+
+    report = build_usage_report(family)
+    linked = next(row for row in report["sessions"] if row["id"] == "linked-session")
+    assert linked["source_format"] == "claude-code"
+    assert linked["tokens"]["input_tokens"]["total"] == 2
+    assert [issue["code"] for issue in report["family"]["issues"]] == ["duplicate_run"]
+    assert "duplicate claude-code run id linked-session" in report["family"]["issues"][0]["detail"]
+
+
+def test_ambiguous_linked_run_detection_is_partial_with_specific_issue(monkeypatch, tmp_path):
+    from nyxloom.session_extract import adapters
+
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    run_path = _write_jsonl(tmp_path / "ambiguous.jsonl", [{"synthetic": True}])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(run_path,),
+    )
+    monkeypatch.setattr(adapters, "ADAPTERS", [
+        SimpleNamespace(name="fixture-a", sniff=lambda _path: True),
+        SimpleNamespace(name="fixture-b", sniff=lambda _path: True),
+    ])
+
+    report = build_usage_report(family)
+    assert report["family"]["status"] == "partial"
+    assert report["family"]["issues"] == [{
+        "code": "unsupported_run_log", "disposition": "partial",
+        "path": str(run_path),
+        "detail": "ambiguous usage source: "
+                  f"{run_path} matches more than one known format (fixture-a, fixture-b)",
+    }]
+
+
+def test_totals_do_not_treat_identity_metadata_as_token_usage():
+    totals = usage_report._Totals()
+    totals.add(UsageRecord(
+        marker="thread", source_format="codex-exec", kind="metadata",
+        scope_id="thread-safe-id",
+    ))
+
+    assert totals.to_dict()["usage_observed"] is False
+    assert totals.to_dict()["usage_records_observed"] == 0
 
 
 def test_run_directory_must_exist_as_a_directory(tmp_path):

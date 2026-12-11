@@ -1061,7 +1061,7 @@ nyxloom-harness extract-report /path/to/session.jsonl --type csv > calls.csv
 Use `extract-usage` when you need separate parent and subagent session rows.
 `extract-report`'s `↳agents` rows summarize a block and do not list each
 subagent's model, token totals, context, or duration. Supply the host-configured
-controller run directory to resolve linked Codex and Pi run streams; the run
+controller run directory to resolve linked Claude, Codex, and Pi run streams; the run
 directory is not necessarily beside the launcher script. The report reads only
 names linked from family launch metadata and ignores unrelated files in that
 shared directory.
@@ -1079,13 +1079,33 @@ row contains the increment since the previous linked snapshot, while
 `thread_totals` exposes the final cumulative snapshot. Model/day totals use the
 same successive deltas. Real `codex exec --json` streams commonly omit model,
 effort, and timestamp on `turn.completed`; those values group under `unknown`,
-and First/Last/Wall remain `?`. A source with no recognized usage record has
-unknown token totals and an informational `no_usage_recorded` issue; explicit
+and First/Last/Wall remain `?`. A source with no recognized token-usage record
+has unknown token totals and an informational `no_usage_recorded` issue; explicit
 zero snapshots remain measured zeros. Cross-file snapshot deduplication
 requires a thread ID; unscoped snapshots are compared only within their file
 and can overcount if the same thread resumes in another file. Pi
 post-compaction token counts are estimates. Missing token dimensions remain
 unknown, and transcript content is never rendered.
+
+The `--json` schema is `session-family-usage-v1`. Its top-level keys are
+`schema_version`, `family`, `sessions`, `parent_context_growth`, `compactions`, `last_compaction`,
+`last_compaction_status`, `compactions_with_naive_timestamps`, `thread_totals`,
+`totals`, and `estimates`. Session rows include `source_path` and `thread_ids`
+for traceability. Token dimensions carry `total`, `recorded_total`, and
+`missing_records`; `total` is `null` when usage is absent or a record omitted
+that dimension. `usage_observed` and `usage_records_observed` distinguish
+missing usage from an observed zero. Each issue has `code`, `disposition`,
+`path`, and `detail`; dispositions are `informational`, `partial`, or
+`indeterminate`. The vocabulary includes `no_usage_recorded`,
+`run_source_relocated`, duplicate-source codes, missing/unsupported-source
+codes, and unreadable-source codes; the session-extract README lists the full
+code set by disposition.
+
+`--runs-dir` matches a linked missing path by filename only. A same-basename
+file may belong to another run; distinct missing references with that basename
+can both resolve to one file, which duplicate detection then counts once. The
+`run_source_relocated` issue states that identity is unverified. Omit the option
+when no alternate path is set; an explicitly empty value is rejected.
 
 Discover sessions under tool-specific environment roots. Directory scanning
 recurses by default (`--recurse true` is explicit); `--recurse false` limits
