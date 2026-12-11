@@ -176,8 +176,11 @@ Thresholds come from `scripts/controller/context-policy.json` (soft 120 000, har
 - **That orientation estimate is measured by the estate's own tool**, offline and
   stdlib-only: `python3 nyxloom/tools/jsonl-metrics.py orient <run.jsonl>` prints
   calls, ~tokens and classified files before the first recognized file write.
-  Auto-detection requires a pi run-only record in the file head; a stored pi session
-  is refused. `orient-pi` selects the pi reader for a supported version-3 run stream.
+  Auto-detection recognizes Claude `assistant`/`user` message envelopes and a
+  supported Pi run-only record in the first 16 lines. A stored Pi session,
+  unsupported Pi version, or unrecognized JSONL shape is refused; compaction
+  records alone do not identify a Pi run because stored sessions can contain them.
+  `orient-pi` selects the Pi reader for a supported version-3 run stream.
   The pi engine pairs each call by `toolCallId`, measures its `tool_execution_end`
   result, ignores cumulative `tool_execution_update`/`message_update` snapshots, and
   reports unknown record types, incomplete pairs and unclassified paths. Common Bash

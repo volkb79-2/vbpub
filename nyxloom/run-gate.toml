@@ -19,6 +19,9 @@ environment = "tester-unified"       # central [environments.tester-unified]
 # the same reason it always was -- coverage run traces only the parent,
 # measuring ~nothing of xdist workers. Both facts now live in assay.toml's
 # argv (the judged command), not here.
+# No lane-level memory hard cap: dev-gates.slice capacity is host-owned, and
+# D-025 keeps the xdist worker cap host-configured rather than guessing from a
+# serial-run measurement.
 budget = "35m"                       # advisory; consumers may enforce
 
 # Internal vbpub lanes omit assay_command and pins deliberately. run-gate

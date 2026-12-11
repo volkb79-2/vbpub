@@ -27,9 +27,12 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   and a lifecycle command in one Claude text block does not absorb later prose.
   The index tracks the projection version separately from its schema version.
 - `tools/jsonl-metrics.py orient` measures version-3 `pi --mode json` run
-  streams as well as Claude Code transcripts. Auto-detection requires a
-  run-only pi record in the file head; stored pi sessions and unsupported
-  schema versions are refused. Calls pair by `toolCallId`; each result's text
+  streams as well as Claude Code transcripts. Auto-detection recognizes Claude
+  `assistant`/`user` message envelopes or a Pi run-only record in the first 16
+  lines; stored Pi sessions, unsupported Pi schema versions, and unrecognized
+  JSONL shapes are refused rather than reported as zero-call Claude transcripts.
+  Compaction records alone do not identify a Pi run because stored sessions can
+  contain them too. Calls pair by `toolCallId`; each result's text
   length is measured and discarded, while cumulative `tool_execution_update`
   and `message_update` snapshots are excluded (one measured stream had 210
   `tool_execution_update` records against 88 completed calls). Native writes
@@ -47,6 +50,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   remain available, with a pi-only `tool split:` line. The tester-unified lane
   now instruments `tools/` and declares `tools/jsonl-metrics.py` as an
   exact-file Assay source root, so R1 judges the changed implementation.
+- The tester-unified lane has no repository-level memory hard cap. The gate
+  host owns `dev-gates.slice` capacity, and D-025 keeps pytest-xdist's worker
+  cap host-configured rather than deriving it from a serial-run measurement.
 - Claude `orient` prints the count of unclassified absolute file paths on
   every report; the line describes measured exceptions without
   claiming every path in every command was discovered.
