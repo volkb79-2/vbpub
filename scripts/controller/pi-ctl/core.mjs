@@ -5,6 +5,19 @@ import { spawn as spawnProcess } from "node:child_process";
 
 export const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
+// Thresholds are NOT literals here: context-policy.json's `controller` block is the ONE owner
+// (hooks/ctx-hooks.py and pi-ctx-note-extension.js read the same keys), so a second copy cannot
+// drift from what the agent is told. Resolved once at module load; a missing/invalid value is a
+// refusal, never a silent fallback.
+function controllerPolicyValue(key) {
+	const path = pathModule.join(pathModule.dirname(new URL(import.meta.url).pathname), "..", "context-policy.json");
+	const value = JSON.parse(fsModule.readFileSync(path, "utf8"))?.controller?.[key];
+	if (!Number.isInteger(value) || value <= 0) {
+		throw new Error(`context policy: controller.${key} must be a positive integer (${path})`);
+	}
+	return value;
+}
+
 // All default policy values live here. PI_CTL_* variables may override them.
 export const CONFIG_DEFAULTS = Object.freeze({
 	pollMs: 1000,
@@ -30,7 +43,7 @@ export const CONFIG_DEFAULTS = Object.freeze({
 	monitorReadyTimeoutMs: 10_000,
 	jobStartTimeoutMs: 30_000,
 	startupTimeoutSeconds: 30,
-	compactAt: 150_000,
+	compactAt: controllerPolicyValue("compact_at_tokens"),
 	compactPrimeMaxBytes: 8192,
 	compactMaxFailures: 3,
 	compactBackoffMs: 60_000,
@@ -340,7 +353,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 		sendLimit: envInteger(env, "PI_CTL_SEND_LIMIT", CONFIG_DEFAULTS.sendLimit, { min: 1, max: 1000 }),
 		inboundLimit: envInteger(env, "PI_CTL_INBOUND_LIMIT", CONFIG_DEFAULTS.inboundLimit, { min: 1, max: 1000 }),
 		loopWindowMs: envInteger(env, "PI_CTL_LOOP_WINDOW_SECONDS", CONFIG_DEFAULTS.loopWindowMs / 1000, { min: 1, max: 86_400 }) * 1000,
-		compactAt: envInteger(env, "PI_CTL_COMPACT_AT", CONFIG_DEFAULTS.compactAt, { min: 1, max: 2_000_000 }),
+		compactAt: envInteger(env, "PI_CTL_COMPACT_AT", controllerPolicyValue("compact_at_tokens"), { min: 1, max: 2_000_000 }),
 		compactBackoffMs: envInteger(env, "PI_CTL_COMPACT_BACKOFF_SECONDS", CONFIG_DEFAULTS.compactBackoffMs / 1000, { min: 1, max: 3600 }) * 1000,
 		eventLimit: CONFIG_DEFAULTS.eventLimit,
 	};
