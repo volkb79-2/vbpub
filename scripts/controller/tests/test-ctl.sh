@@ -63,7 +63,10 @@ done
 alias_pairs=(h-pi-controller.sh:pi-ctl-launch.sh h-pi-pane.sh:pi-ctl-pane.sh
   h-pi-send.sh:pi-ctl-send.sh h-pi-ctx.sh:pi-ctx.sh h-pi-compact.sh:pi-compact-resume.sh
   h-pi-new.sh:pi-new-resume.sh h-codex-window.sh:codex-tmux.sh h-codex-models.sh:codex-models.sh
-  h-pi-runctl.sh:pi-run-ctl.sh h-opencode-job.sh:opencode-impl.sh)
+  h-pi-runctl.sh:pi-run-ctl.sh
+  pi-impl.sh:h-pi-job.sh codex-impl.sh:h-codex-job.sh opencode-impl.sh:h-opencode-job.sh
+  pi-review.sh:h-pi-review.sh codex-review.sh:h-codex-review.sh
+  compact-resume.sh:h-claude-compact.sh clear-resume.sh:h-claude-new.sh)
 for pair in "${alias_pairs[@]}"; do
   link=${pair%%:*} target=${pair#*:}
   [[ -L $SCRIPT_DIR/../$link ]] || fail "$link is not a symlink"
