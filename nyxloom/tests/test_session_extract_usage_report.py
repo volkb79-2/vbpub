@@ -840,6 +840,7 @@ def test_codex_exec_cumulative_snapshots_continue_across_linked_files(tmp_path):
 
 def test_codex_exec_snapshots_without_thread_id_use_only_source_local_deltas(tmp_path):
     run_path = _write_jsonl(tmp_path / "unscoped-run.jsonl", [
+        {"type": "thread.started", "thread_id": ""},
         {"type": "item.started", "item": {"type": "message"}},
         {"type": "turn.completed", "model": "model-a", "usage": {
             "input_tokens": 10, "output_tokens": 2,
@@ -863,7 +864,10 @@ def test_codex_exec_snapshots_without_thread_id_use_only_source_local_deltas(tmp
     assert run["tokens"]["input_tokens"]["total"] == 20
     assert run["tokens"]["output_tokens"]["total"] == 5
     assert report["thread_totals"] == []
-    assert report["estimates"][-1].endswith("may overcount when the same thread resumes in another file without a thread ID.")
+    assert any(
+        note.endswith("may overcount when the same thread resumes in another file without a thread ID.")
+        for note in report["estimates"]
+    )
 
 
 def test_codex_exec_with_no_usage_records_is_unknown_but_explicit_zero_is_measured(tmp_path):
