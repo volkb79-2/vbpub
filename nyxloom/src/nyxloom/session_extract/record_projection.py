@@ -97,13 +97,6 @@ class ProjectedRecord:
 
 
 _RAW_LIFECYCLE_COMMAND = re.compile(r"^/(?:compact|clear)(?:\s|$)", re.IGNORECASE)
-_STREAM_PI_RECORDS = frozenset({
-    "agent_start", "turn_start", "message_start", "message_update", "message_end",
-    "tool_execution_start", "tool_execution_update", "tool_execution_end",
-    "turn_end", "compaction_start", "compaction_end", "agent_end", "agent_settled",
-})
-
-
 def normalize_timestamp(value: Any) -> str | None:
     if isinstance(value, bool):
         return None
@@ -509,7 +502,9 @@ def _project_pi(
 
     rtype = pi.record_type(record)
     source_kind = source_kind_override or (
-        "pi-run-stream" if rtype in _STREAM_PI_RECORDS else "pi-stored-session"
+        "pi-run-stream"
+        if rtype in pi.RUN_STREAM_RECORD_TYPES
+        else "pi-stored-session"
     )
     fields = _pi_fields(record, inherited)
     message = pi.message_of(record)

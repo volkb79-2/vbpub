@@ -2931,6 +2931,15 @@ def _refresh_search_index(
                         "reasonix": "reasonix-transcript",
                         "controller": "controller-run-log",
                     }[client]
+                    if client == "pi":
+                        from .session_extract.adapters import pi
+
+                        try:
+                            source_kind = pi.classify_source_kind(source)
+                        except OSError as exc:
+                            raise SearchError(
+                                f"could not classify Pi source {source}: {exc}"
+                            ) from exc
                     defaults = {}
                     for session in source_sessions:
                         parent_id = session.parent_id
