@@ -29,13 +29,17 @@ memory = "1g"
 io_sync = "durable"
 
 [lanes.wpfixture]
-# LIVE lane: the WordPress fixture is a ciu stack on the host, so this lane runs in
-# `bare-host` (host-mode), not in `tester-unified`. Measured reasons: an ephemeral
-# lane container gets NO docker socket (run-gate dry-run argv), and a lane's
-# `network` may only be "none" or "default" (run_gate.py _validate_network), so a
-# container lane can neither start the stack nor reach a loopback-published port.
-# The hermetic `tests` lane above remains the release gate; this one is opt-in and
-# consumes a real instance over HTTP.
+# LIVE lane (INTERIM wiring, host mode). The intended target pattern is dstdns's:
+# an `exec`-mode environment that docker-execs into a long-running `test-runner`
+# ciu stack, whose compose joins `{{ deploy.network_name }}` (the dynamic
+# per-worktree internal network) so the runner reaches `wordpress` by container
+# DNS. That needs two things this project does not have yet: a runner stack
+# (tests/runner/) and an exec environment declared in a nearest-ancestor
+# run-gate.root.toml (vbpub's root declares only tester-unified/host/bare-host).
+# Until then this lane runs in `bare-host`: an ephemeral lane gets NO docker
+# socket (run-gate dry-run argv) and a lane's `network` may only be
+# "none" or "default" (run_gate.py _validate_network), so it can neither start the
+# stack nor reach the loopback port. Hermetic `tests` stays the release gate.
 kind = "command"
 environment = "bare-host"
 argv = [
