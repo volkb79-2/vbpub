@@ -4763,7 +4763,7 @@ PY
       DESIGN_SOURCE=${DESIGN_SOURCE:-$SCRIPT_DIR/../docs/DESIGN-GUIDE.md}
       CONSUMER_SOURCE=${CONSUMER_SOURCE:-$SCRIPT_DIR/../docs/CONSUMERS.md}
       RULES_SOURCE=${RULES_SOURCE:-$SCRIPT_DIR/../rules.md}
-      ENV_SOURCE=${ENV_SOURCE:-$SCRIPT_DIR/../controller.local.env.example}
+      ENV_SOURCE=${ENV_SOURCE:-$SCRIPT_DIR/../.env.controller.local.example}
       BRIEF_SOURCE=${BRIEF_SOURCE:-$SCRIPT_DIR/../BRIEF-TEMPLATE.md}
       contains "$README_SOURCE" "\`deepseek-pi\` | \`pi-impl.sh\` | Favored Open Design route" 'README names the favored Pi route'
       contains "$README_SOURCE" 'implementer-yield-block.md' \
@@ -5164,7 +5164,7 @@ README_SOURCE=${README_SOURCE:-$SCRIPT_DIR/../README.md}
 DESIGN_SOURCE=${DESIGN_SOURCE:-$SCRIPT_DIR/../docs/DESIGN-GUIDE.md}
 CONSUMER_SOURCE=${CONSUMER_SOURCE:-$SCRIPT_DIR/../docs/CONSUMERS.md}
 RULES_SOURCE=${RULES_SOURCE:-$SCRIPT_DIR/../rules.md}
-ENV_SOURCE=${ENV_SOURCE:-$SCRIPT_DIR/../controller.local.env.example}
+ENV_SOURCE=${ENV_SOURCE:-$SCRIPT_DIR/../.env.controller.local.example}
 CHANGES_SOURCE=${CHANGES_SOURCE:-$SCRIPT_DIR/../CHANGES.md}
 contains "$README_SOURCE" "\`deepseek-pi\` | \`pi-impl.sh\` | Favored Open Design route" 'README names pi as the favored route'
 contains "$README_SOURCE" 'docs/DESIGN-GUIDE.md#pi-open-design-route' 'README links the pi route design rationale'
