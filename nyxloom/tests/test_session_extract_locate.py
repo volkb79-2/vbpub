@@ -586,6 +586,36 @@ def test_project_scope_uses_pi_header_cwd(home, tmp_path, monkeypatch):
     assert scope.families[0].primary.path == path
 
 
+def test_project_scope_collapses_hard_linked_pi_family_aliases(
+    home, tmp_path, monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from nyxloom.session_extract import sessions
+
+    project = tmp_path / "pi-project"
+    project.mkdir()
+    first = tmp_path / "first.jsonl"
+    first.write_text(json.dumps({
+        "type": "session", "version": 3, "id": "pi-session", "cwd": str(project),
+    }) + "\n", encoding="utf-8")
+    alias = tmp_path / "alias.jsonl"
+    alias.hardlink_to(first)
+    headers = [
+        SimpleNamespace(id="pi-session", path=str(path), cwd=str(project))
+        for path in (first, alias)
+    ]
+    monkeypatch.setattr(
+        sessions, "list_pi_session_headers_from_roots", lambda _roots: headers,
+    )
+
+    scope = locate.resolve_project_families(project, clients=("pi",))
+
+    assert len(scope.families) == 1
+    assert len(scope.families[0].members) == 1
+    assert scope.families[0].members[0].session_id == "pi-session"
+
+
 def test_pi_and_reasonix_family_resolution_use_native_session_ids(home, tmp_path):
     pi_path = tmp_path / "2026-12-10T00-00-00-000Z_pi-native-id.jsonl"
     pi_path.write_text(json.dumps({

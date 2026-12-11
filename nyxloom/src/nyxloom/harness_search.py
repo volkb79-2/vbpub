@@ -174,6 +174,15 @@ class SkippedStore:
     reason: str
 
 
+@dataclass(frozen=True)
+class ScopeDiagnostic:
+    client: str
+    code: str
+    path: str
+    disposition: str
+    detail: str
+
+
 class SearchResults(list[SearchResult]):
     """List-compatible search hits plus stores that could not be searched."""
 
@@ -182,6 +191,7 @@ class SearchResults(list[SearchResult]):
         results: Sequence[SearchResult] = (),
         *,
         skipped: Sequence[SkippedStore] = (),
+        scope_diagnostics: Sequence[ScopeDiagnostic] = (),
         searched_clients: Sequence[str] = (),
         current_session_ambiguity: int = 0,
         total_hits: int | None = None,
@@ -190,6 +200,7 @@ class SearchResults(list[SearchResult]):
     ) -> None:
         super().__init__(results)
         self.skipped = tuple(skipped)
+        self.scope_diagnostics = tuple(scope_diagnostics)
         self.searched_clients = tuple(searched_clients)
         self.current_session_ambiguity = current_session_ambiguity
         self.total_hits = len(results) if total_hits is None else total_hits
@@ -233,6 +244,7 @@ class RecordSearchResults(list[RecordSearchHit]):
         results: Sequence[RecordSearchHit] = (),
         *,
         skipped: Sequence[SkippedStore] = (),
+        scope_diagnostics: Sequence[ScopeDiagnostic] = (),
         searched_clients: Sequence[str] = (),
         total_hits: int | None = None,
         counts_by_source_kind: Mapping[str, int] | None = None,
@@ -243,6 +255,7 @@ class RecordSearchResults(list[RecordSearchHit]):
     ) -> None:
         super().__init__(results)
         self.skipped = tuple(skipped)
+        self.scope_diagnostics = tuple(scope_diagnostics)
         self.searched_clients = tuple(searched_clients)
         self.total_hits = len(results) if total_hits is None else total_hits
         self.counts_by_source_kind = dict(counts_by_source_kind or {})
@@ -3122,16 +3135,15 @@ def _extra_discovered_sessions(paths: Sequence[str | Path]) -> dict[str, list[_D
 def _append_family_sources(
     family: Any,
     discovered: dict[str, list[_DiscoveredSession]],
-    skipped: list[SkippedStore],
+    scope_diagnostics: list[ScopeDiagnostic],
     *,
     include_members: bool = True,
     include_run_logs: bool = True,
 ) -> None:
     for issue in family.issues:
-        skipped.append(SkippedStore(
-            family.client,
-            f"{issue.disposition} {issue.code} at {issue.path}: {issue.detail}",
-        ))
+        _append_scope_diagnostic(
+            scope_diagnostics, issue, default_client=family.client,
+        )
     if include_members:
         for member in family.members:
             discovered.setdefault(member.client, []).append(_DiscoveredSession(
@@ -3149,6 +3161,20 @@ def _append_family_sources(
             ))
 
 
+def _append_scope_diagnostic(
+    diagnostics: list[ScopeDiagnostic], issue: Any, *, default_client: str,
+) -> None:
+    diagnostic = ScopeDiagnostic(
+        client=getattr(issue, "client", None) or default_client,
+        code=issue.code,
+        path=str(issue.path),
+        disposition=issue.disposition,
+        detail=issue.detail,
+    )
+    if diagnostic not in diagnostics:
+        diagnostics.append(diagnostic)
+
+
 def _record_scope_sources(
     *,
     scopes: Sequence[str],
@@ -3158,10 +3184,16 @@ def _record_scope_sources(
     client: str | Sequence[str] | None,
     source_roots: Sequence[str | Path] | None,
     progress: Progress | None,
-) -> tuple[tuple[str, ...], dict[str, list[_DiscoveredSession]], list[SkippedStore]]:
+) -> tuple[
+    tuple[str, ...], dict[str, list[_DiscoveredSession]],
+    list[SkippedStore], list[ScopeDiagnostic],
+]:
     from .session_extract.locate import (
-        _family_issue_client, resolve_project_families, resolve_session_family,
+        _family_issue_client,
+        resolve_project_families,
+        resolve_session_family,
     )
+
     explicit_scopes = tuple(scopes)
 
     allowed_scopes = {
@@ -3246,6 +3278,7 @@ def _record_scope_sources(
 
     discovered: dict[str, list[_DiscoveredSession]] = {}
     skipped: list[SkippedStore] = []
+    scope_diagnostics: list[ScopeDiagnostic] = []
     seen_members: set[tuple[str, str, tuple[int, int] | Path]] = set()
 
     def add_member(member: Any) -> None:
@@ -3306,7 +3339,7 @@ def _record_scope_sources(
                 raise SearchUsageError(
                     f"--session-ref resolved to {family.client}, outside the selected --client set"
                 )
-            _append_family_sources(family, discovered, skipped)
+            _append_family_sources(family, discovered, scope_diagnostics)
         elif scope_name == "project":
             if project_dir is not None:
                 requested_project = Path(project_dir).expanduser()
@@ -3325,12 +3358,12 @@ def _record_scope_sources(
             except LocateError as exc:
                 raise SearchError(str(exc)) from exc
             for issue in project.issues:
-                skipped.append(SkippedStore(
-                    _family_issue_client(issue),
-                    f"{issue.disposition} {issue.code} at {issue.path}: {issue.detail}",
-                ))
+                _append_scope_diagnostic(
+                    scope_diagnostics, issue,
+                    default_client=_family_issue_client(issue),
+                )
             for family in project.families:
-                _append_family_sources(family, discovered, skipped)
+                _append_family_sources(family, discovered, scope_diagnostics)
         elif scope_name == "codex-run-logs":
             if session_ref:
                 try:
@@ -3347,17 +3380,17 @@ def _record_scope_sources(
                     raise SearchError(str(exc)) from exc
                 family_values = list(project.families)
                 for issue in project.issues:
-                    skipped.append(SkippedStore(
-                        _family_issue_client(issue),
-                        f"{issue.disposition} {issue.code} at {issue.path}: {issue.detail}",
-                    ))
+                    _append_scope_diagnostic(
+                        scope_diagnostics, issue,
+                        default_client=_family_issue_client(issue),
+                    )
             else:
                 raise SearchUsageError(
                     "--scope codex-run-logs requires --project-dir or --session-ref"
                 )
             for family in family_values:
                 _append_family_sources(
-                    family, discovered, skipped,
+                    family, discovered, scope_diagnostics,
                     include_members=False, include_run_logs=True,
                 )
         elif scope_name == "default-stores":
@@ -3396,9 +3429,9 @@ def _record_scope_sources(
         name for name in (*CLIENTS, "reasonix", "controller", "extra")
         if discovered.get(name)
     )
-    # A project may legitimately contain no sessions; its explicit issues still
-    # constitute a searched scope and remain visible in the partial result.
-    if not selected and not skipped:
+    # A project may legitimately contain no sessions; its explicit diagnostics
+    # remain visible without claiming that a session store was skipped.
+    if not selected and not skipped and not scope_diagnostics:
         raise SearchUsageError("the selected scopes contain no searchable sources")
     deduplicated: dict[str, list[_DiscoveredSession]] = {}
     physical_session_ids: dict[tuple[str, tuple[int, int] | Path], str] = {}
@@ -3442,7 +3475,7 @@ def _record_scope_sources(
             )
     for (name, _session_id, _identity), session in sessions_by_identity.items():
         deduplicated.setdefault(name, []).append(session)
-    return selected, deduplicated, skipped
+    return selected, deduplicated, skipped, scope_diagnostics
 
 
 def _opencode_index_input(
@@ -4949,7 +4982,7 @@ def search_record_hits(
         )
     if isinstance(context, bool) or not isinstance(context, int) or context < 0:
         raise SearchUsageError("--context must be a non-negative integer")
-    selected, discovered, scope_skips = _record_scope_sources(
+    selected, discovered, scope_skips, scope_diagnostics = _record_scope_sources(
         scopes=scopes,
         project_dir=project_dir,
         session_ref=session_ref,
@@ -5090,6 +5123,7 @@ def search_record_hits(
     return RecordSearchResults(
         hits,
         skipped=skipped,
+        scope_diagnostics=scope_diagnostics,
         searched_clients=selected,
         total_hits=len(hits),
         counts_by_source_kind=counts_by_source_kind,

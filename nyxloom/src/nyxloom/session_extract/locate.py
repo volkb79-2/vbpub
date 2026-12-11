@@ -1241,10 +1241,26 @@ def _project_pi_families(
         ))
         return
     found = []
+    seen_families: set[tuple[str, str, tuple[int, int]]] = set()
     for header in headers:
         if not _cwd_matches(header.cwd, project):
             continue
         path = Path(header.path).resolve(strict=False)
+        try:
+            metadata = path.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            issues.append(FamilyIssue(
+                "unreadable_pi_session", path,
+                f"could not inspect Pi session identity: {type(exc).__name__}: {exc}",
+                "indeterminate", "pi",
+            ))
+            continue
+        identity = ("pi", header.id, (metadata.st_dev, metadata.st_ino))
+        if identity in seen_families:
+            continue
+        seen_families.add(identity)
         member = FamilyMember("pi", header.id, path, "session", cwd=header.cwd)
         found.append(SessionFamily("pi", header.id, path, member, (member,)))
     _select_project_families(project, found, families, issues)
