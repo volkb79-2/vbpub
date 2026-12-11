@@ -474,5 +474,38 @@ cases covered.
 | Final blocker-fix code and witnesses | `548e6c409a4edd5337f284feca729efc5205ea20` | `rgw-tester-unified-20261211T095223-v1001` | R0 PASS; R1 PASS, 4,805/4,805 executable lines and 1,386/1,386 branches. Comparison base: `44167c3593e7045139dee89824a732c8c074519b`. |
 | Estate dependency suite | `548e6c409a4edd5337f284feca729efc5205ea20` | `rgw-suite-20261211T095548-v1001` | PASS. |
 
-The Codex2 follow-up review is the remaining series-review acceptance check;
-its verdict and any resulting changes are recorded with the handover evidence.
+## Perl/sed parser follow-up and integrated acceptance — 2026-12-11
+
+Pi Open Design Volker resumed the same review session
+(`01a263d3-d896-7361-84af-afc700773cd5`, route `deepseek-pi-volker`) and reviewed
+the metrics topic at `d3dcb4cfa4d709bd46933e28ebc6f3c40c89e371` against base
+`44167c3593e7045139dee89824a732c8c074519b`. Verdict: **non-blocking, clear**;
+N3/N4/R3 are fixed, the Perl/sed operand cases distinguish the prior defects,
+and the reviewer found no new false positive or false negative. The captured
+final report is `/tmp/nyxloom-series-reviews/metrics-volker-review-04.md` (also
+in controller run `nyx-metrics-pi-volker-20261211-04.last.txt`). The direct
+resume's optional `--report` check ended `NO-REPORT`; its final message was
+captured from the run record. Before/after head and status are identical in the
+paired review evidence files.
+
+The reviewer recommended consolidating the duplicate Perl/sed scan. Commit
+`4cbbdae6272a456bee76596a4923826b657ade02` now parses those operands once per
+mutation-boundary scan, removes the test-only boolean wrapper, corrects the
+mutation helper documentation, and records the behavior in `CHANGES.md`.
+Backlog entries NL-62 and NL-63 are closed as fixed in
+`242e44a429cbf4261842066951050a2bb94b4b49`.
+
+| scope | commit | run id | result |
+|---|---|---|---|
+| Red-first Perl/sed boundary and handoff witnesses | `2c0d2d0561d05ff3d7a1541ba5df7efba542a50c` | `rgw-tester-unified-20261211T113650-v1001` | Expected R0 failure at the new N3/N4/R3 cases; R1 PASS, 959/959 executable lines and 422/422 branches. |
+| Parser implementation before coverage witnesses | `dddf52706d4df69c79a635b593065785556ee23e` | `rgw-tester-unified-20261211T114911-v1001` | R0 PASS; R1 exposed uncovered parser lines and branches; addressed by the following test-only commit. |
+| Metrics topic with parser witnesses | `d3dcb4cfa4d709bd46933e28ebc6f3c40c89e371` | `rgw-tester-unified-20261211T115542-v1001` | R0 PASS; R1 PASS, 1,094/1,094 executable lines and 490/490 branches. |
+| Integrated series before cleanup | `dd074cabc23e88c7518aa05705f3bfa0b8f58fa8` | `rgw-tester-unified-20261211T120117-v1001` | R0 PASS; R1 PASS, 5,021/5,021 executable lines and 1,492/1,492 branches. |
+| Final integrated series code | `4cbbdae6272a456bee76596a4923826b657ade02` | `rgw-tester-unified-20261211T121059-v1001` | R0 PASS; R1 PASS, 5,021/5,021 executable lines and 1,492/1,492 branches across 16 files. |
+| Integrated estate dependency suite | `4cbbdae6272a456bee76596a4923826b657ade02` | `rgw-suite-20261211T121445-v1001` | PASS; 18 tests passed and strict validation checked 48 projects / 164 lanes with zero failures or warnings. |
+
+All tester runs used comparison base `44167c3593e7045139dee89824a732c8c074519b`.
+The estate suite reached its second step, `run-gate lanes --check --all
+--strict`; the earlier NL-62/63 estate-fact failure is resolved in the
+integrated tree. A fresh Codex2 GPT-6-Sol-medium series review of the final
+handover head follows.
