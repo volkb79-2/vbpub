@@ -1,0 +1,45 @@
+# wordpress-salvage's executable gate matrix.
+#
+# `tests` is the fast, hermetic lane: pytest over the package plus a loopback HTTP
+# fixture. It never reads the live estate, a credential or a session transcript, so
+# the verdict cannot depend on host load.
+#
+# `wpfixture` starts a real WordPress in containers and is therefore NOT part of the
+# default release gate; it is opt-in (`run-gate wpfixture`) while its image digests
+# settle.
+#
+# cli-extended is a REAL wheel dependency (CX-D1); until it is in tester-unified the
+# lane puts libraries/cli-extended/src on PYTHONPATH rather than vendoring it.
+schema_version = 1
+
+[lanes.tests]
+kind = "command"
+environment = "tester-unified"
+argv = [
+  "bash", "-c",
+  "cd {worktree}/wordpress-salvage && PYTHONPATH=src:{worktree}/libraries/cli-extended/src PYTHONDONTWRITEBYTECODE=1 /opt/tester-venv/bin/python3 -m pytest tests -q --cov=wpsalvage --cov-branch --cov-report=term-missing --cov-report=json:coverage.json",
+]
+clean_tree = false
+budget = "10m"
+stall_timeout = "10m"
+artifacts = ["coverage.json"]
+
+[lanes.tests.resources]
+memory = "1g"
+io_sync = "durable"
+
+[lanes.wpfixture]
+kind = "command"
+environment = "tester-unified"
+argv = [
+  "bash", "-c",
+  "cd {worktree}/wordpress-salvage && PYTHONPATH=src:{worktree}/libraries/cli-extended/src PYTHONDONTWRITEBYTECODE=1 /opt/tester-venv/bin/python3 -m pytest tests -q -m wpfixture",
+]
+clean_tree = false
+budget = "30m"
+stall_timeout = "30m"
+
+# Docker is required; this lane is the only one that touches the daemon.
+[lanes.wpfixture.resources]
+memory = "2g"
+io_sync = "durable"

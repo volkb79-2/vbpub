@@ -1,0 +1,52 @@
+# ==========================================================================
+# wordpress-salvage — CIU ROOT global
+# ==========================================================================
+# This project owns ONE stack: tests/wpfixture (the WordPress fixture the
+# pytest suite points the crawler at). It lives here rather than under
+# /workspaces/vbpub because vbpub is NOT a ciu root: in ciu v7 a root is an
+# ancestor directory that contains THIS file, roots are islands and nothing
+# inherits from the workspace above (nyxloom/ciu.global.defaults.toml.j2
+# states the same rule). Without this file `ciu up --dir tests/wpfixture`
+# stops after "Loading workspace environment" with
+# `[no-ciu-root] ... expected ciu.global.defaults.toml.j2`.
+#
+# Deliberately NO [deploy.profiles.*] wave: `ciu up` in this project is meant
+# to be called as `ciu up --dir tests/wpfixture [--deploy --healthcheck]`,
+# so a bare `ciu up` cannot sweep the fixture into a long-running deployment
+# by accident. See ../README.md.
+# ==========================================================================
+
+[deploy]
+project_name = "wordpress-salvage"
+# Instance facts from ciu.instance.generated.toml (S3.1b), not the legacy
+# ciu.env export: two checkouts must not collide on names (CIU-104).
+environment_tag = "$INSTANCE_ID"
+network_name = "$DOCKER_NETWORK_INTERNAL"
+
+# Hostdir-ownership facts. ciu 7.28.0 requires this table even when the stack
+# declares NO hostdirs (verified: removing it refuses with "Missing required
+# deploy.env.shared values for hostdir ownership"); see the ciu friction doc.
+[deploy.env.shared]
+CONTAINER_UID = "$CONTAINER_UID"
+CONTAINER_GID = "$DOCKER_GID"
+DOCKER_GID = "$DOCKER_GID"
+# $INSTANCE_ID (S3.2 $VAR expansion), not a fixed literal: two checkouts
+# (main and a worktree) must not collide on container/network names (CIU-104).
+log_level = "INFO"
+
+[deploy.profiles.default]
+stacks = ["tests/wpfixture"]
+
+# Resource governance (ciu S15.10): the fixture is a throwaway test stack, so
+# it is capped at 2g and placed in the shared dev-background slice. The slice
+# name comes from the environment with NO fallback (an unset variable fails
+# closed instead of landing containers outside the cgroup governed by the
+# host); ciu's governance overlay injects cgroup_parent into every service,
+# so no stack template may declare it itself.
+[governance]
+enabled = true
+cgroup_parent = "$CGROUP_PARENT_DEV_BACKGROUND"
+mem_limit = "2g"
+
+[ciu]
+standalone_root = true
