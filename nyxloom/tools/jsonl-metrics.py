@@ -1098,7 +1098,7 @@ PI_RUN_STREAM_VERSION = 3
 PI_RUN_ONLY_TYPES = frozenset({
     "agent_start", "turn_start", "message_start", "message_update", "message_end",
     "tool_execution_start", "tool_execution_update", "tool_execution_end",
-    "turn_end", "compaction_start", "compaction_end", "agent_end", "agent_settled",
+    "turn_end", "agent_end", "agent_settled",
 })
 # Keep this inventory in step with session_extract/adapters/pi.py. The metric
 # only needs the record type vocabulary, not that adapter's rendered events.
@@ -1121,6 +1121,7 @@ def _pi_stream_header(path: Path) -> dict:
     """Inspect only the head needed to distinguish a pi run from stored data."""
     session = None
     run_marker = False
+    claude_marker = False
     try:
         with open(path, "r", errors="replace") as f:
             for _ in range(PI_LINE_PEEK):
@@ -1143,6 +1144,8 @@ def _pi_stream_header(path: Path) -> dict:
                     session = obj
                 if typ in PI_RUN_ONLY_TYPES:
                     run_marker = True
+                if typ in {"assistant", "user"} and isinstance(obj.get("message"), dict):
+                    claude_marker = True
     except OSError:
         return {"shape": "unreadable", "version": None, "cwd": ""}
     if run_marker:
@@ -1151,6 +1154,8 @@ def _pi_stream_header(path: Path) -> dict:
     if session is not None:
         return {"shape": "stored", "version": session.get("version"),
                 "cwd": str(session.get("cwd") or "")}
+    if claude_marker:
+        return {"shape": "claude", "version": None, "cwd": ""}
     return {"shape": "other", "version": None, "cwd": ""}
 
 
@@ -1279,9 +1284,7 @@ def _bash_mutation_targets(command: str) -> list[str]:
         non_flags = [
             _strip_shell_closing_punctuation(t) for t in rest if not t.startswith("-")
         ]
-        if prog in {"perl", "sed"} and any(
-            t == "-i" or t.startswith("-i") or t == "--in-place" for t in rest
-        ):
+        if prog in {"perl", "sed"} and _has_in_place_option(rest):
             for token in non_flags[1:] if len(non_flags) > 1 else []:
                 if token and not token.startswith("/dev/"):
                     targets.append(_normalize_path(token))
@@ -1293,7 +1296,7 @@ def _bash_mutation_targets(command: str) -> list[str]:
             target = non_flags[-1]
             if not target.startswith("/dev/"):
                 targets.append(_normalize_path(target))
-        elif prog == "git" and non_flags and non_flags[0] in {
+        elif prog == "git" and _git_subcommand(rest) in {
             "apply", "checkout", "cherry-pick", "commit", "merge", "rebase",
             "reset", "restore", "revert", "stash",
         }:
@@ -1303,6 +1306,44 @@ def _bash_mutation_targets(command: str) -> list[str]:
                 if token and not token.startswith("/dev/"):
                     targets.append(_normalize_path(token))
     return list(dict.fromkeys(targets))
+
+
+def _has_in_place_option(tokens: list[str]) -> bool:
+    """Recognize short-option clusters and backup suffixes for perl/sed -i."""
+    for token in tokens:
+        if token == "--in-place" or token.startswith("--in-place="):
+            return True
+        if token.startswith("-") and not token.startswith("--") and "i" in token[1:]:
+            return True
+    return False
+
+
+def _git_subcommand(tokens: list[str]) -> str | None:
+    """Find Git's subcommand after global options such as ``-C <path>``."""
+    value_options = {
+        "-C", "-c", "--exec-path", "--git-dir", "--namespace",
+        "--super-prefix", "--work-tree", "--config-env",
+    }
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in value_options:
+            index += 2
+            continue
+        if token == "--":
+            return tokens[index + 1] if index + 1 < len(tokens) else None
+        if token.startswith(("--exec-path=", "--git-dir=", "--namespace=",
+                             "--super-prefix=", "--work-tree=", "--config-env=")):
+            index += 1
+            continue
+        if token.startswith(("-C", "-c")) and len(token) > 2:
+            index += 1
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        return token
+    return None
 
 
 def _bash_redirect_targets(command: str) -> list[str]:
@@ -1436,10 +1477,9 @@ def compute_orientation_pi(path: Path) -> dict:
     unmeasured_result_positions: list[int] = []
     end_ids: set[str] = set()
     start_ids: set[str] = set()
-    malformed_call_positions: list[int] = []
     start_rows: list[tuple[int, str]] = []
     unknown_positions: list[tuple[int, str]] = []
-    malformed_positions: list[int] = []
+    malformed_positions: list[tuple[int, int]] = []
     seen_starts = 0
     unclassified_paths: list[str] = []
     unclassified_calls: set[int] = set()
@@ -1468,21 +1508,36 @@ def compute_orientation_pi(path: Path) -> dict:
     # starts, so this pass must precede the call-order pass. Each JSON object is
     # decoded once and discarded immediately; result bodies are measured only.
     with open(path, "r", errors="replace") as f:
-        for line in f:
+        for line_no, line in enumerate(f, start=1):
             if not line.strip():
                 continue
             try:
                 obj = json.loads(line)
             except json.JSONDecodeError:
-                malformed_positions.append(seen_starts)
+                malformed_positions.append((line_no, seen_starts))
                 continue
             if not isinstance(obj, dict) or not isinstance(obj.get("type"), str):
-                malformed_positions.append(seen_starts)
+                malformed_positions.append((line_no, seen_starts))
                 continue
             record_type = obj["type"]
             if record_type not in PI_KNOWN_RECORD_TYPES:
                 unknown_positions.append((seen_starts, record_type))
             if record_type == "tool_execution_start":
+                raw_name = obj.get("toolName")
+                raw_args = obj.get("args")
+                raw_tid = obj.get("toolCallId")
+                malformed = (not isinstance(raw_name, str)
+                             or not isinstance(raw_args, dict)
+                             or not isinstance(raw_tid, str)
+                             or not raw_tid)
+                if (isinstance(raw_name, str) and raw_name.lower() == "bash"
+                        and isinstance(raw_args, dict)):
+                    raw_command = raw_args.get("command") or ""
+                    malformed = malformed or bool(
+                        raw_command and not isinstance(raw_command, str)
+                    )
+                if malformed:
+                    malformed_positions.append((line_no, seen_starts))
                 seen_starts += 1
                 continue
             if record_type != "tool_execution_end":
@@ -1490,7 +1545,7 @@ def compute_orientation_pi(path: Path) -> dict:
             raw_tid = obj.get("toolCallId")
             tid = raw_tid if isinstance(raw_tid, str) else ""
             if not tid:
-                malformed_positions.append(seen_starts)
+                malformed_positions.append((line_no, seen_starts))
                 continue
             if tid in end_ids:
                 duplicate_end_positions.append((tid, seen_starts))
@@ -1516,25 +1571,17 @@ def compute_orientation_pi(path: Path) -> dict:
             tid = raw_tid if isinstance(raw_tid, str) else ""
             idx = call_no
             call_no += 1
-            if not isinstance(raw_name, str) or not isinstance(raw_args, dict):
-                malformed_call_positions.append(idx)
-            if raw_tid is not None and not isinstance(raw_tid, str):
-                malformed_call_positions.append(idx)
             duplicate_start = bool(tid and tid in start_ids)
             if duplicate_start:
                 duplicate_start_positions.append((tid, idx))
             elif tid:
                 start_ids.add(tid)
-            else:
-                malformed_call_positions.append(idx)
             start_rows.append((idx, tid))
             mutation_targets = []
             if name == "bash":
                 bash_call_indices.append(idx)
                 raw_command = tin.get("command") or ""
                 cmd = raw_command if isinstance(raw_command, str) else ""
-                if raw_command and not isinstance(raw_command, str):
-                    malformed_call_positions.append(idx)
                 mutation_targets = _bash_mutation_targets(cmd)
                 if mutation_targets:
                     mutating_bash_indices.append(idx)
@@ -1607,10 +1654,8 @@ def compute_orientation_pi(path: Path) -> dict:
                          if boundary_idx is None or end_positions[tid] <= boundary_idx)
     relevant_unknown = Counter(typ for idx, typ in unknown_positions
                               if boundary_idx is None or idx <= boundary_idx)
-    relevant_malformed = sum(1 for idx in malformed_positions
-                             if boundary_idx is None or idx <= boundary_idx)
-    relevant_malformed += sum(1 for idx in malformed_call_positions
-                              if boundary_idx is None or idx <= boundary_idx)
+    relevant_malformed = len({record_no for record_no, idx in malformed_positions
+                              if boundary_idx is None or idx <= boundary_idx})
     relevant_duplicates = sorted(tid for tid, idx in duplicate_end_positions
                                  if tid in relevant_ids
                                  and (boundary_idx is None or idx <= boundary_idx))
@@ -1736,7 +1781,7 @@ def _print_orientation(name: str, d: dict, handoff_scope: set[str] | None,
               f"(first at {first_at})")
     if d.get("bash_calls_before_boundary"):
         print("  Bash boundary scan is heuristic; unrecognized commands may also write files")
-    if "measurement_complete" in d:
+    if d.get("engine") == "pi":
         records_complete = d.get("records_complete", d["measurement_complete"])
         print(f"  Pi record measurement: {'complete' if records_complete else 'incomplete'} "
               f"(schema version {d.get('schema_version')!r})")
@@ -1803,7 +1848,10 @@ def _print_orientation(name: str, d: dict, handoff_scope: set[str] | None,
 def cmd_orient(args):
     handoff_scope: set[str] | None = None
     if args.handoff:
-        text = Path(args.handoff).read_text()
+        try:
+            text = Path(args.handoff).read_text()
+        except (OSError, UnicodeError) as exc:
+            raise SystemExit(f"cannot read handoff file {args.handoff}: {exc}") from None
         handoff_scope = _handoff_touch_paths(text)
     force_pi = getattr(args, "force_pi", False)
     for path_str in args.files:
@@ -1822,21 +1870,26 @@ def cmd_orient(args):
                     f"supported version is {PI_RUN_STREAM_VERSION}"
                 )
             d = compute_orientation_pi(path)
-            phrase = ("first recognized Bash-mediated write" if d["boundary_kind"] == "bash_write"
+            phrase = ("recognized Bash-mediated write" if d["boundary_kind"] == "bash_write"
                       else "first edit/write")
             _print_orientation(path.name, d, handoff_scope, args.json,
                                boundary_phrase=phrase,
                                calls_noun="tool calls", tool_split=True,
                                boundary_unit="call")
-        else:
+        elif header["shape"] == "claude":
             d = compute_orientation(path)
             d = dict(d, engine="claude")
-            phrase = ("first recognized Bash-mediated write" if d["boundary_kind"] == "bash_write"
+            phrase = ("recognized Bash-mediated write" if d["boundary_kind"] == "bash_write"
                       else "first Edit/Write/NotebookEdit")
             _print_orientation(path.name, d, handoff_scope, args.json,
                                boundary_phrase=phrase,
                                calls_noun="read-tool calls", tool_split=False,
                                boundary_unit="assistant message")
+        else:
+            raise SystemExit(
+                "unrecognized session JSONL; expected a supported pi run stream "
+                "or a Claude Code transcript"
+            )
 
 
 def load_tool_results(path: Path) -> dict:
@@ -1918,7 +1971,7 @@ def _extract_bash_writes(command: str, redirect_targets: list[str],
         prog = Path(tokens[0]).name
         rest = tokens[1:]
         non_flags = [t for t in rest if not t.startswith("-")]
-        if prog == "sed" and any(t.startswith("-i") or t == "--in-place" for t in rest):
+        if prog == "sed" and _has_in_place_option(rest):
             for t in non_flags[1:] if len(non_flags) > 1 else []:
                 if _is_write_path(t):
                     targets.append(_normalize_path(t))
@@ -2673,8 +2726,9 @@ def main():
                    "pack) agent's own self-directed orientation reads, up to its "
                    "first recognized file mutation. AUTO-DETECTS a pi run stream from "
                    "run-only record types in the file's head; stored pi sessions are "
-                   "refused rather than routed as Claude transcripts. Other files use "
-                   "the Claude Code transcript reader.")
+                   "refused rather than routed as Claude transcripts. Claude Code "
+                   "transcript records are recognized by their message envelope; "
+                   "unrecognized JSONL shapes are refused.")
     p_or = sub.add_parser("orient", help=orient_help,
                           description=orient_help + " For a pi stream it prints one "
                           "extra `tool split:` line, because a pi run's orientation cost "
