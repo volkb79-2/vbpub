@@ -262,6 +262,16 @@ of the identity-checked access flow (pin file, strict checking, on-host asserts)
 two sample aliases is in [`runbooks/host-access-template.md`](runbooks/host-access-template.md);
 `ctl-doctor.sh` checks the table, key modes and pin files.
 
+The host table's `repos.<name>.env` map supplies host-owned environment values
+to that repository's gate container. For example, an operator may set
+`PYTEST_XDIST_AUTO_NUM_WORKERS` under `hosts.<alias>.repos.vbpub.env` to bound
+pytest-xdist when a lane uses `-n auto`. This is a private host setting, not a
+repository default. Omit it for xdist's normal automatic selection; `0` runs
+that `-n auto` invocation serially. An empty value is ignored by xdist with a
+warning. The root tester-unified environment forwards the name, and Nyxloom's
+Assay lane explicitly passes it through to pytest. Other command lanes using
+the same environment receive the value too.
+
 `api_check` performs the provider-side identity check (for example a netcup server-details
 call) and is consulted ONLY when `CONTROLLER_HOST_API_CHECK_REQUIRED` is on; the default is off,
 because a provider control-panel outage must not block hosts that SSH reaches (operator decision

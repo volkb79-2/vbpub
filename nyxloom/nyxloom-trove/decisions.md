@@ -332,3 +332,14 @@ This evidence update supersedes D-024's statement that OpenCode and secondary Co
 - Nyxloom matches each ID only against sessions for its owning client. Callers that invoke it from another wrapper must export the matching ID themselves. If no ID is available, the unique-recent-search heuristic remains the fallback.
 
 The OpenCode tool-call and result record shapes remain covered by local fixtures; the session ID contract is verified from the merged shell-tool implementation. Search-call records continue to be filtered even when the current session ID is unavailable.
+
+## D-025 · 2026-12-11 · nyxloom-tester-xdist-host-cap · DECIDED 2026-12-11
+**Question:** How should the Nyxloom tester lane bound pytest-xdist's `-n auto` worker count on a memory-constrained gate host?
+**Why it matters:** The lane's automatic worker count can exceed the host's available memory and kill the gate before Assay writes a verdict. A repository default would hide host capacity and would conflict with centralized host policy.
+**Options:**
+- Keep xdist's automatic worker selection on every host and accept that the gate may exceed memory.
+- Derive the worker count from Run-Gate's declared CPU budget, treating that as a worker budget even though it does not express memory capacity.
+- Allow the gate host to provide an optional cap, with no repository default; keep the lane's CPU declaration and host admission policy authoritative for their separate purposes.
+**Recommendation:** Use the optional host-owned cap. CPU budget does not encode per-worker memory, while a local host can set its own cap without changing repository policy.
+**Decision:** Forward `PYTEST_XDIST_AUTO_NUM_WORKERS` through the root tester-unified environment and Nyxloom's Assay lane. A host may supply a non-negative decimal integer through its remote-gate repository `env` map; `0` makes `-n auto` serial, and absence leaves xdist's automatic selection. Do not ship a value in repository configuration. The root environment is shared, so other inheriting pytest command lanes also see the value.
+**Context pointers:** `run-gate.root.toml`; `nyxloom/assay.toml`; `estate-lint/tests/test_host_environment_forwarding.py`; `scripts/controller/docs/CONFIGURATION.md`.

@@ -15,7 +15,6 @@ default), so `estate-lint/tests/conftest.py` supplies a fake value for every tes
 from __future__ import annotations
 
 import re
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -79,14 +78,6 @@ class TestRealEstate:
         assert report.levels["ciu"] == 1
         # pwmcp's client wheel requires cli-extended (PWMCP-02, CX-D1): a real wheel edge, so L1.
         assert report.levels["pwmcp"] == 1
-
-    def test_tester_lane_receives_the_host_owned_xdist_worker_cap(self):
-        root_gate = tomllib.loads((REPO_ROOT / "run-gate.root.toml").read_text())
-        nyxloom_assay = tomllib.loads((REPO_ROOT / "nyxloom" / "assay.toml").read_text())
-        variable = "PYTEST_XDIST_AUTO_NUM_WORKERS"
-
-        assert variable in root_gate["environments"]["tester-unified"]["forward_env"]
-        assert variable in nyxloom_assay["lanes"]["tester-unified"]["env_passthrough"]
 
     def test_source_bootstrapped_release_controller_is_not_a_release_edge(self):
         forge = self._forge()
