@@ -23,13 +23,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
-
 from ..config import ExtractConfig
 from ..events import EventKind, NormalizedEvent
-
-if TYPE_CHECKING:
-    from ..record_projection import ProjectedRecord
+from ..record_projection import ProjectedRecord
 
 name = "reasonix"
 

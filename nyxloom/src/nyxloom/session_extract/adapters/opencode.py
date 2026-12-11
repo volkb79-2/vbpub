@@ -83,14 +83,11 @@ import json
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
-
 from ..config import ExtractConfig
 from ..events import EventKind, NormalizedEvent
 
-if TYPE_CHECKING:
-    from ..record_projection import ProjectedRecord
-    from ..sessions import SessionNode
+from ..record_projection import ProjectedRecord
+from ..sessions import SessionNode
 
 name = "opencode"
 

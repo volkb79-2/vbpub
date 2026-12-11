@@ -97,15 +97,14 @@ import re
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from .. import agentcomms, shellcmd, toolresult
 from ..config import ExtractConfig
 from ..events import EventKind, NormalizedEvent
 
-if TYPE_CHECKING:
-    from ..record_projection import ProjectedRecord
-    from ..sessions import SessionNode
+from ..record_projection import ProjectedRecord
+from ..sessions import SessionNode
 
 name = "claude-code"
 
