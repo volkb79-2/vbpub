@@ -1,0 +1,21 @@
+# ciu rendered / generated artefacts (never commit: they are outputs of
+# `ciu render` / `ciu env generate` and are specific to this checkout's
+# INSTANCE_ID). The tracked sources are ciu.global.defaults.toml.j2 and the
+# stack templates under tests/wpfixture/.
+/ciu.env
+/ciu.global.toml
+/ciu.instance.generated.toml
+/.ciu/
+/tests/wpfixture/ciu.toml
+/tests/wpfixture/ciu.compose.yml
+/tests/wpfixture/vol-*/
+
+# tool caches
+/.pytest_cache/
+/.ruff_cache/
+/build/
+/dist/
+/*.egg-info/
+
+# default --work-dir output (the tool writes it on first run)
+/salvage/
