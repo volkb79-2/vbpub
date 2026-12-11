@@ -771,7 +771,7 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-sid-state.py",
        'return state / "hooks" / f"readback-state-{session}.json"', 'return state / "hooks" / "readback-state-x.json"')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-pressure-dir.py",
        'else state / "hooks" / f"{prefix}-{safe}.json"', 'else state / f"{prefix}-{safe}.json"')
-mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-force-at.py", 'FORCE_AT = 300_000', 'FORCE_AT = 350_000')
+mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-force-at.py", 'FORCE_AT = _controller_value("force_tokens")', 'FORCE_AT = _controller_value("force_tokens") + 50_000')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-force-grace.py", 'if used <= grace:', 'if used < grace:')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-force-below.py",
        '    if fill < force:\n        try:', '    if fill <= force:\n        try:')
