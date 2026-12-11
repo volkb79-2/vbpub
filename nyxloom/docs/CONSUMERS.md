@@ -701,7 +701,13 @@ events or increase conversation counts. Pi `context_edit` hits expose only the
 target and `action=remove|replace`, never the replacement payload. Raw Pi
 `/compact` messages are lifecycle markers, message-level timestamps take
 precedence over wrapper timestamps, and stored sessions remain distinguishable
-from `pi-run-stream` evidence.
+from `pi-run-stream` evidence. The searchable metadata vocabulary is session ID,
+cwd/project, parent session ID, subagent ID, spawn depth, agent type,
+description, title, and tool-call ID; source paths and source-kind labels are
+provenance only. Claude thinking blocks use the `assistant_thinking` record
+type, and a `/compact` block does not absorb ordinary text in a later block.
+Readback remains source-driven when a narrower search projection omits a valid
+source prose record.
 
 Start with a normal compact brief:
 

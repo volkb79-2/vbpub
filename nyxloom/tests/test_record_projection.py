@@ -91,6 +91,34 @@ def test_claude_projection_reads_only_declared_message_and_title_fields(tmp_path
     assert "SECRET_TITLE_SIDECAR_VALUE" not in title[0].metadata_text
 
 
+def test_claude_projection_preserves_thinking_and_open_code_tool_call_identity(tmp_path):
+    source = tmp_path / "sessions.jsonl"
+    thinking = claude_code.project_record({
+        "type": "assistant", "timestamp": "2026-12-01T00:00:00Z",
+        "message": {"content": [
+            {"type": "thinking", "thinking": "declared Claude reasoning"},
+        ]},
+    }, source_path=source, session_id="claude-1")
+    tool = opencode.project_record({
+        "role": "assistant", "timestamp": 1796083200123,
+        "message": {"role": "assistant"},
+        "parts": [{
+            "type": "tool", "callID": "call-42", "tool": "read",
+            "state": {
+                "input": {"path": "guide.md"},
+                "output": "contents",
+            },
+        }],
+    }, source_path=tmp_path / "opencode.db", session_id="ses-1")
+
+    assert len(thinking) == 1
+    assert thinking[0].role == "assistant"
+    assert thinking[0].record_type == "assistant_thinking"
+    assert thinking[0].text == "declared Claude reasoning"
+    assert [row.record_type for row in tool] == ["tool_input", "tool_result"]
+    assert [row.metadata_fields["tool_call_id"] for row in tool] == ["call-42", "call-42"]
+
+
 def test_codex_projection_uses_canonical_prose_and_declares_tool_and_thinking_types(tmp_path):
     source = tmp_path / "rollout.jsonl"
     user = codex.project_record({
@@ -211,6 +239,28 @@ def test_extractors_consume_shared_lifecycle_and_text_projection(tmp_path):
     )
     assert len(claude_compact) == 1
     assert claude_compact[0].kind is EventKind.LIFECYCLE_MARKER
+
+    claude_blocks = claude_code.parse_record(
+        {"type": "user", "uuid": "u2", "message": {"content": [
+            {"type": "text", "text": "/compact"},
+            {"type": "text", "text": "retain this ordinary note"},
+        ]}},
+        1, "line1", ExtractConfig(), claude_code.StreamState(),
+    )
+    assert [event.kind for event in claude_blocks] == [
+        EventKind.LIFECYCLE_MARKER, EventKind.OPERATOR_TEXT,
+    ]
+    assert "retain this ordinary note" in claude_blocks[1].text
+
+    from nyxloom.session_extract import record_projection
+    from nyxloom.session_extract.adapters import opencode as opencode_adapter
+    assert "tool_call_id" in record_projection.SEARCHABLE_METADATA_FIELDS
+    opencode_tool = opencode_adapter.project_record({
+        "role": "assistant", "message": {"role": "assistant"},
+        "parts": [{"type": "tool", "callID": "call-42", "tool": "read",
+                   "state": {"input": {"path": "guide.md"}}}],
+    }, session_id="ses-1")
+    assert "tool_call_id: call-42" in opencode_tool[0].metadata_text
 
     opencode_compact = opencode.event_for_texts(
         0, "m1", 1796083200123, '{"role":"user"}', ["/compact retain this"],

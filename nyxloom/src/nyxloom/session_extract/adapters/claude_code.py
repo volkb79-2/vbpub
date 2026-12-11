@@ -1271,6 +1271,7 @@ def parse_record(
         content = rec.get("message", {}).get("content")
         events.extend(_tool_result_events(rec, seq, uuid, ts, config, state))
 
+        separate_lifecycle: tuple[str, str] | None = None
         if isinstance(content, list):
             # A tool_result block for some OTHER tool call can share a
             # content list with a genuine text block (e.g. an operator
@@ -1291,10 +1292,26 @@ def parse_record(
                 formatted = _format_qa_pairs(qa_text, state.askuserquestion_inputs.get(qa_tool_id, []))
                 events.append(NormalizedEvent(seq, uuid, ts, EventKind.QA_PAIR, formatted))
                 return events
-            text_blocks = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+            text_blocks = [
+                b["text"] for b in content
+                if isinstance(b, dict) and b.get("type") == "text"
+                and isinstance(b.get("text"), str)
+            ]
             if not text_blocks:
                 return events
-            raw_text = "\n".join(text_blocks)
+            if len(text_blocks) > 1:
+                leading = text_blocks[0]
+                leading_command = _command_name(leading)
+                raw_match = re.match(r"^/(compact|clear)(?:\s|$)", leading.lstrip(), re.I)
+                if leading_command not in _LIFECYCLE_COMMANDS and raw_match:
+                    leading_command = raw_match.group(1).lower()
+                if leading_command in _LIFECYCLE_COMMANDS:
+                    separate_lifecycle = (leading_command, leading)
+                    raw_text = "\n".join(text_blocks[1:])
+                else:
+                    raw_text = "\n".join(text_blocks)
+            else:
+                raw_text = "\n".join(text_blocks)
         elif isinstance(content, str):
             raw_text = content
         else:
@@ -1319,16 +1336,34 @@ def parse_record(
             ))
             return events
 
-        cmd = _command_name(raw_text)
         projected_lifecycle = next((
             item for item in projected_records
             if item.record_type == "lifecycle_marker" and item.role == "operator"
         ), None)
+        if separate_lifecycle is not None and projected_lifecycle is not None:
+            separate_command, separate_text = separate_lifecycle
+            cleaned_command = _strip_harness_tags(separate_text)
+            if separate_command == "compact" and config.hide_compaction_content:
+                label = "[compaction: steered dispatched]"
+            else:
+                label = f"[/{separate_command}]" + (
+                    f" {cleaned_command}" if cleaned_command else ""
+                )
+            event = NormalizedEvent(seq, uuid, ts, EventKind.LIFECYCLE_MARKER, label)
+            event.meta["boundary_type"] = (
+                "clear" if separate_command == "clear" else "compact_command"
+            )
+            events.append(event)
+        if separate_lifecycle is not None and not raw_text.strip():
+            return events
+
+        cmd = _command_name(raw_text)
         if cmd not in _LIFECYCLE_COMMANDS and projected_lifecycle is not None:
             raw_command = re.match(r"^/(compact|clear)(?:\s|$)", raw_text.lstrip(), re.I)
             if raw_command:
                 cmd = raw_command.group(1).lower()
-        cleaned = _strip_harness_tags(raw_text)
+        from ..layout import strip_system_reminders
+        cleaned = _strip_harness_tags(strip_system_reminders(raw_text))
         if cmd in _LIFECYCLE_COMMANDS:
             if projected_lifecycle is None:
                 return events
@@ -1354,9 +1389,6 @@ def parse_record(
             return events
         if not cleaned:
             return events
-        projected_operator = next((
-            item for item in projected_records if item.record_type == "operator_text"
-        ), None)
         event = NormalizedEvent(seq, uuid, ts, EventKind.OPERATOR_TEXT, cleaned)
         if cmd is not None:
             # A slash-command invocation (e.g. a controller's
@@ -1364,8 +1396,7 @@ def parse_record(
             # but NOT the session's goal: the readback layout's goal anchor
             # (layout.py) skips records carrying this tag.
             event.meta["slash_command"] = cmd
-        if projected_operator is not None:
-            events.append(event)
+        events.append(event)
 
     return events
 

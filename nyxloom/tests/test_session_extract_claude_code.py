@@ -120,6 +120,21 @@ def test_parse_shapes(tmp_path):
     assert [e.seq for e in events] == sorted(e.seq for e in events)
 
 
+def test_readback_preserves_source_text_when_search_projection_is_narrower(monkeypatch):
+    monkeypatch.setattr(claude_code, "project_record", lambda *args, **kwargs: ())
+    events = claude_code.parse_record(
+        _rec(type="user", uuid="u-source", message={
+            "role": "user",
+            "content": "<system-reminder>not evidence</system-reminder>\nvalid source prose",
+        }),
+        0, "line0", ExtractConfig(), claude_code.StreamState(),
+    )
+
+    assert len(events) == 1
+    assert events[0].kind is EventKind.OPERATOR_TEXT
+    assert events[0].text == "valid source prose"
+
+
 def test_since_marker_slices_forward(tmp_path):
     fp = _write_fixture(tmp_path)
     cfg = ExtractConfig(since_marker="u4")

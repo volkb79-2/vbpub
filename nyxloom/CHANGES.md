@@ -21,8 +21,11 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   conversation evidence. Pi `context_edit` exposes only its target and
   remove/replace action, message timestamps take precedence over wrapper
   timestamps, raw `/compact` is a lifecycle record, and stored sessions remain
-  distinct from `pi-run-stream` evidence. The index tracks the projection
-  version separately from its schema version.
+  distinct from `pi-run-stream` evidence. Claude thinking blocks and tool-call
+  IDs are searchable through their declared record and metadata fields;
+  extraction preserves valid source prose when the search projection omits it,
+  and a lifecycle command in one Claude text block does not absorb later prose.
+  The index tracks the projection version separately from its schema version.
 - `tools/jsonl-metrics.py orient` measures version-3 `pi --mode json` run
   streams as well as Claude Code transcripts. Auto-detection requires a
   run-only pi record in the file head; stored pi sessions and unsupported

@@ -1074,14 +1074,19 @@ def test_extract_include_subagents_keeps_single_target_default_and_labels_family
     assert all("Child one task" not in event["text"] for event in default_payload["events"])
     assert family_status == 0
     assert family_payload["source"]["family_status"] == "complete"
-    assert {member["subagent_id"] for member in family_payload["source"]["family_members"]} == {
+    family_members = family_payload["source"]["family_members"]
+    assert {member["subagent_id"] for member in family_members if member["role"] == "subagent"} == {
         "child1", "child2",
     }
+    primary_members = [member for member in family_members if member["role"] == "primary"]
+    assert len(primary_members) == 1
+    assert primary_members[0]["subagent_id"] is None
+    assert any("please look into this" in event["text"] for event in family_payload["events"])
     child_events = [
         event for event in family_payload["events"] if event.get("subagent_id")
     ]
     assert {event["subagent_id"] for event in child_events} == {"child1", "child2"}
-    assert all(event["parent_session_id"] == "s1" for event in child_events)
+    assert all(event["parent_session_id"] == "root" for event in child_events)
     assert all("[agent family:" in event["text"] for event in child_events)
 
 
