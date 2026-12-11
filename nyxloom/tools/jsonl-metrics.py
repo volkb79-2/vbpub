@@ -1289,7 +1289,7 @@ def _bash_mutation_targets(command: str) -> list[str]:
         if prog in {"perl", "sed"}:
             in_place, operands = _parse_in_place_options(rest, prog)
             for token in operands if in_place else []:
-                if token and not token.startswith("/dev/"):
+                if not token.startswith("/dev/"):
                     targets.append(_normalize_path(token))
         elif prog == "tee":
             for token in non_flags:
@@ -1447,7 +1447,7 @@ def _parse_in_place_options(tokens: list[str], program: str) -> tuple[bool, list
         cleaned = [
             _strip_shell_closing_punctuation(value)
             for value in operands
-            if value and value != "-" and not value.startswith("/dev/")
+            if value and value != "-"
         ]
         return has_in_place, cleaned
 
@@ -1531,7 +1531,7 @@ def _parse_in_place_options(tokens: list[str], program: str) -> tuple[bool, list
     cleaned = [
         _strip_shell_closing_punctuation(value)
         for value in operands
-        if value and value != "-" and not value.startswith("/dev/")
+        if value and value != "-"
     ]
     return has_in_place, cleaned
 

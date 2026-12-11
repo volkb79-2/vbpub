@@ -828,6 +828,8 @@ def test_bash_write_scan_does_not_treat_sed_script_file_as_in_place_flag(metrics
     ("perl", ["source.py"], False),
     ("perl", ["--unknown"], False),
     ("perl", ["-e", "-i"], False),
+    ("perl", ["-e"], False),
+    ("perl", ["-e", "code", "--", "-i"], False),
     ("perl", ["-Eprint 1", "-i"], True),
     ("perl", ["-M"], False),
     ("perl", ["-Mstrict"], False),
@@ -840,11 +842,23 @@ def test_bash_write_scan_does_not_treat_sed_script_file_as_in_place_flag(metrics
     ("perl", ["-lpi"], True),
     ("perl", ["-l5pi"], True),
     ("perl", ["-0pi"], True),
+    ("perl", ["-012pi"], True),
+    ("perl", ["-0xFFpi"], True),
+    ("perl", ["-0xpi"], False),
     ("perl", ["-pn"], False),
     ("perl", ["-l", "-pi"], True),
     ("perl", ["-d:debugger", "-pi"], True),
+    ("perl", ["-d", "-pi"], True),
+    ("perl", ["-dt", "-pi"], True),
+    ("perl", ["-dti"], True),
+    ("perl", ["-Fpattern", "-i"], True),
+    ("perl", ["-F", "-i"], True),
+    ("perl", ["-C", "-pi"], True),
+    ("perl", ["-x", "-pi"], True),
     ("perl", ["-Dvaluei", "-p"], False),
     ("perl", ["-pMstricti"], False),
+    ("perl", ["-V", "-pi"], False),
+    ("perl", ["-h", "-pi"], False),
     ("perl", ["-qpi"], False),
     ("sed", ["--in-place"], True),
     ("sed", ["--in-place=.bak"], True),
@@ -857,16 +871,40 @@ def test_bash_write_scan_does_not_treat_sed_script_file_as_in_place_flag(metrics
     ("sed", ["--expression=s/i/x/", "--in-place", "input.py"], True),
     ("sed", ["--file", "script.sed", "--in-place", "input.py"], True),
     ("sed", ["--file=script.sed", "--in-place", "input.py"], True),
+    ("sed", ["--line-length", "72", "-i", "script.sed", "input.py"], True),
+    ("sed", ["--line-length=72", "-i", "script.sed", "input.py"], True),
     ("sed", ["--debug", "--in-place", "input.py"], True),
     ("sed", ["--unknown", "--in-place", "input.py"], False),
+    ("sed", ["--expression"], False),
+    ("sed", ["-e"], False),
+    ("sed", ["--line-length"], False),
+    ("sed", ["--", "script.sed", "-i"], False),
     ("sed", ["-", "--in-place", "input.py"], True),
+    ("sed", ["-l", "72", "-i", "script.sed", "input.py"], True),
+    ("sed", ["-l72", "-i", "script.sed", "input.py"], True),
     ("sed", ["s/a/b/", "-i", "input.py"], True),
+    ("sed", ["-x", "--in-place"], False),
     ("sed", ["-n"], False),
 ])
 def test_in_place_option_parser_is_closed_and_respects_argument_boundaries(
     metrics, program, tokens, expected,
 ):
     assert metrics._has_in_place_option(tokens, program) is expected
+
+
+@pytest.mark.parametrize("program, tokens, expected", [
+    ("perl", ["-i", "script.pl", "input.py"], (True, ["input.py"])),
+    ("perl", ["-e", "code", "-i", "input.py"], (True, ["input.py"])),
+    ("perl", ["-e", "code", "input.py", "-i"], (False, ["input.py", "-i"])),
+    ("perl", ["-e", "code", "--", "-i", "input.py"],
+     (False, ["-i", "input.py"])),
+    ("sed", ["-i", "script.sed", "input.py"], (True, ["input.py"])),
+    ("sed", ["-i", "-e", "script.sed", "input.py"], (True, ["input.py"])),
+])
+def test_in_place_option_parser_returns_only_file_operands(
+    metrics, program, tokens, expected,
+):
+    assert metrics._parse_in_place_options(tokens, program) == expected
 
 
 @pytest.mark.parametrize("tokens, expected", [
