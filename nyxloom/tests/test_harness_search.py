@@ -3893,9 +3893,11 @@ def test_project_hit_scope_reports_corrupt_opencode_store_as_indeterminate(
     )
 
     assert results == []
-    assert len(results.skipped) == 1
-    assert results.skipped[0].client == "opencode"
-    assert "indeterminate unreadable_opencode_store" in results.skipped[0].reason
+    assert results.skipped == ()
+    assert len(results.scope_diagnostics) == 1
+    assert results.scope_diagnostics[0].client == "opencode"
+    assert results.scope_diagnostics[0].disposition == "indeterminate"
+    assert results.scope_diagnostics[0].code == "unreadable_opencode_store"
 
 
 def test_record_scope_rejects_extra_sources_outside_the_selected_client(
@@ -4176,7 +4178,9 @@ def test_cmd_search_scope_diagnostics_do_not_mark_a_searched_store_skipped(
     monkeypatch.setattr(search, "search_record_hits", lambda *_args, **_kwargs: result)
     args = SimpleNamespace(
         words=["needle"], view="hits", scope=("project",), project_dir="/repo",
-        session_ref=None, extra=(), client=None, source_root=None, role="any",
+        session_ref=None, extra=(), client=None, source_root=None, sort_by="best",
+        word_match="any", term_match="exact", fast=False, include_current=False,
+        role="any",
         record_type=(), context=0, literal=False, case_sensitive=False,
         include_synthetic=False, runtime=None, json=True, all=False,
     )
@@ -5929,16 +5933,18 @@ def test_index_streams_cover_controller_and_extra_error_paths(tmp_path, monkeypa
         run_logs=(tmp_path / "run-log.jsonl",),
         issues=(FamilyIssue("missing_sidecar", member.path, "sidecar absent", "partial", "claude"),),
     )
-    discovered, skipped = {}, []
-    search._append_family_sources(family, discovered, skipped)
+    discovered, diagnostics = {}, []
+    search._append_family_sources(family, discovered, diagnostics)
     assert len(discovered["claude"]) == 1 and len(discovered["controller"]) == 1
-    assert skipped[0].client == "claude" and "missing_sidecar" in skipped[0].reason
-    without_members, without_skips = {}, []
+    assert diagnostics[0].client == "claude"
+    assert diagnostics[0].code == "missing_sidecar"
+    without_members, without_diagnostics = {}, []
     search._append_family_sources(
-        family, without_members, without_skips, include_members=False, include_run_logs=False,
+        family, without_members, without_diagnostics,
+        include_members=False, include_run_logs=False,
     )
     assert without_members == {}
-    assert len(without_skips) == 1
+    assert len(without_diagnostics) == 1
 
 
 def test_git_project_resolution_covers_empty_failure_and_command_error(monkeypatch, tmp_path):
