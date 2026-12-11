@@ -279,7 +279,7 @@ Configuration for a tool's own scripts lives in **ONE committed, versioned file*
 and a host overrides it beside that file (never committed). For the controller kit
 those are `scripts/controller/.env.controller` (the shipped default, which IS
 estate policy, so a change to it is a reviewable change) and
-`$CONTROLLER_HOME/controller.local.env` (host-owned). Precedence, and it is
+`$CONTROLLER_HOME/.env.controller.local` (host-owned; the legacy `controller.local.env` is read for one release with a WARNING). Precedence, and it is
 tested: **caller environment > host file > committed default**, and an
 explicitly *empty* caller value falls back to the file (`VAR=` must be able to
 mean "use the configured value").
@@ -1111,7 +1111,7 @@ stops its review when either limit is exceeded. Watch for the `pi-ctl-job` end n
 after a restart or when you need the recorded result. `start_job` prints this
 complete shell-quoted command; the route is the launcher's effective route, and
 the optional report argument is included when supplied.
-`controller.local.env` is sourced by `controller_init`, but route precedence is
+`.env.controller.local` is sourced by `controller_init`, but route precedence is
 launcher-specific. `codex-impl.sh` sources it after launch setup, so its
 `CODEX_ROUTE` overrides an inherited or `start_job` route. `pi-impl.sh` restores
 nonempty caller values for `PI_ROUTE`, `PI_MODEL`, `PI_THINKING`, and
