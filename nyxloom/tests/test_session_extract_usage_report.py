@@ -815,11 +815,39 @@ def test_codex_exec_cumulative_snapshots_continue_across_linked_files(tmp_path):
     assert by_model["model-a"]["tokens"]["input_tokens"]["total"] == 85
     assert by_model["model-b"]["tokens"]["input_tokens"]["total"] == 75
     by_day = {row["day"]: row for row in report["totals"]["by_day"]}
-    assert by_day["2026-12-10"]["tokens"]["input_tokens"]["total"] == 85
+    # This day also contains the root session's one input token.
+    assert by_day["2026-12-10"]["tokens"]["input_tokens"]["total"] == 86
     assert by_day["2026-12-11"]["tokens"]["input_tokens"]["total"] == 75
     rendered = usage_report.render_usage_report(report)
     assert "Codex exec thread totals:" in rendered
     assert "shared-thread" in rendered and "input=160" in rendered
+
+
+def test_codex_exec_snapshots_without_thread_id_use_only_source_local_deltas(tmp_path):
+    run_path = _write_jsonl(tmp_path / "unscoped-run.jsonl", [
+        {"type": "item.started", "item": {"type": "message"}},
+        {"type": "turn.completed", "model": "model-a", "usage": {
+            "input_tokens": 10, "output_tokens": 2,
+        }},
+        {"type": "turn.completed", "model": "model-a", "usage": {
+            "input_tokens": 20, "output_tokens": 5,
+        }},
+    ])
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-root", _usage(1, 0, 0, 1)),
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(run_path,),
+    )
+
+    report = build_usage_report(family)
+    run = next(row for row in report["sessions"] if row["id"] == "unscoped-run")
+    assert run["turns"] == 2
+    assert run["tokens"]["input_tokens"]["total"] == 20
+    assert run["tokens"]["output_tokens"]["total"] == 5
+    assert report["thread_totals"] == []
 
 
 def test_runs_dir_does_not_ingest_unlinked_pool_files(tmp_path):
@@ -1021,7 +1049,7 @@ def test_runs_dir_resolves_controller_launches_from_the_configured_run_location(
     root = FamilyMember("claude", "root", root_path, "primary")
     family = SessionFamily(
         client="claude", root_session_id="root", requested_path=root_path,
-        primary=root, members=(root,), run_logs=(derived_path,),
+        primary=root, members=(root,), run_logs=(),
         issues=(FamilyIssue(
             "missing_run_log", derived_path,
             "controller launch 'resumed-run' names a run log that is not present",
@@ -1036,6 +1064,28 @@ def test_runs_dir_resolves_controller_launches_from_the_configured_run_location(
     assert run["turns"] == 1
     assert len(report["sessions"]) == 2
     assert report["family"]["issues"] == []
+
+
+def test_unmatched_runs_dir_keeps_unlisted_missing_reference_partial(tmp_path):
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    runs_dir = tmp_path / "configured-runs"
+    runs_dir.mkdir()
+    missing = tmp_path / "project-runs" / "not-present.jsonl"
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,),
+        issues=(FamilyIssue("missing_run_log", missing, "synthetic missing ref", "partial"),),
+    )
+
+    report = build_usage_report(family, runs_dir=runs_dir)
+    assert report["family"]["status"] == "partial"
+    assert report["family"]["issues"] == [{
+        "code": "missing_run_log", "disposition": "partial",
+        "path": str(missing), "detail": "synthetic missing ref",
+    }]
 
 
 def test_run_id_read_failure_is_reported_without_aborting_family(monkeypatch, tmp_path):
