@@ -1178,15 +1178,23 @@ def test_extract_family_sorts_timestamps_as_instants_across_offsets(tmp_path, mo
 
     def fake_extract(path, _config, *, fmt, session_id):
         is_parent = path == root
-        event = NormalizedEvent(
-            seq=1,
-            marker="parent-event" if is_parent else "child-event",
-            timestamp="2026-12-10T10:00:00+02:00" if is_parent else "2026-12-10T09:00:00Z",
-            kind=EventKind.ASSISTANT_TEXT,
-            text="parent event" if is_parent else "child event",
+        event_values = (
+            [(1, "parent-event", "2026-12-10T10:00:00+02:00", "parent event")]
+            if is_parent else [
+                (1, "naive-event", "2026-12-10T08:30:00", "naive child event"),
+                (2, "later-event", "2026-12-10T09:00:00Z", "later child event"),
+                (3, "invalid-event", "not-a-timestamp", "invalid child event"),
+            ]
         )
+        events = [
+            NormalizedEvent(
+                seq=seq, marker=marker, timestamp=timestamp,
+                kind=EventKind.ASSISTANT_TEXT, text=text,
+            )
+            for seq, marker, timestamp, text in event_values
+        ]
         return SimpleNamespace(
-            events=[event], all_events=[event], format=fmt,
+            events=events, all_events=events, format=fmt,
             session_id=session_id or ("parent" if is_parent else "child"),
             last_marker="cursor",
         )
@@ -1196,10 +1204,10 @@ def test_extract_family_sorts_timestamps_as_instants_across_offsets(tmp_path, mo
     result = cli._extract_resolved_family(root, None, object(), None)
 
     assert [event.text.splitlines()[-1] for event in result.events] == [
-        "parent event", "child event",
+        "parent event", "naive child event", "later child event", "invalid child event",
     ]
     assert [event.text.splitlines()[-1] for event in result.all_events] == [
-        "parent event", "child event",
+        "parent event", "naive child event", "later child event", "invalid child event",
     ]
 
 
