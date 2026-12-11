@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config loader is sourced by path, not followed
+# ctl — THE operator entry point. Verbs only; every verb is a pure pass-through
+# to the script that already implements it (nothing changes behaviour here).
+#
+# usage: ctl [-H|--harness pi|codex|claude|opencode] <verb> [args...]
+#
+# verbs:
+#   start    -H pi|codex|claude    start (or resume) a controller/window
+#   resume   -H pi                 resume the role's recorded session
+#   restart  -H pi|claude --compact|--new
+#                                  replace a pane's context (compact retains jobs,
+#                                  new is a clean slate)
+#   job      -H pi|codex|opencode  run an implementation job to completion
+#   review   -H pi|codex           run a review to completion
+#   send                           queue one peer message into a pi inbox
+#   status                         read-only controller snapshot
+#   config                         which configuration layers are read
+#   accounts                       account label -> provider -> home
+#   models                         the provider's model catalog
+#   doctor                         preflight a controller host
+#   harness                        the harness capabilities this kit maps
+#   help                           this page
+#
+# arguments after the verb are passed UNCHANGED to the backend, so every
+# backend's own --help, flags and exit codes still apply. Exit codes: 0 ok ·
+# 2 ctl usage or refusal, nothing started · otherwise the backend's own.
+set -uo pipefail
+SELF_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
+
+usage() {
+  sed -n '2,/^# arguments after the verb/{s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"
+}
+
+refuse() { # $1 = message, $2 = remedy
+  printf 'ctl: %s\n' "$1" >&2
+  [[ -n ${2:-} ]] && printf 'ctl: %s\n' "$2" >&2
+  exit 2
+}
+
+harness=pi
+while (($#)); do
+  case $1 in
+    -H|--harness) harness=${2:-}; [[ -n $harness ]] || refuse 'the -H|--harness flag needs a harness name'; shift 2 ;;
+    -h|--help|help) usage; exit 0 ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+verb=${1:-help}
+shift || true
+
+run() { # $1 = script name in this directory; remaining = its argv
+  local script=$1; shift
+  [[ -x $SELF_DIR/$script || -r $SELF_DIR/$script ]] || refuse "the backend $script is missing" 'reinstall the controller kit'
+  exec bash "$SELF_DIR/$script" "$@"
+}
+
+case $verb in
+  start)
+    case $harness in
+      pi) run pi-ctl-launch.sh "$@" ;;
+      codex) run codex-tmux.sh "$@" ;;
+      claude)
+        command -v claude-od >/dev/null 2>&1 || refuse 'claude-od is not on PATH' 'install the claude-od launcher or use -H pi'
+        exec claude-od "$@" ;;
+      opencode) refuse 'there is no pane starter for opencode' 'use: ctl job -H opencode …' ;;
+      *) refuse "unknown harness: $harness" 'use pi, codex, claude or opencode' ;;
+    esac ;;
+  resume)
+    case $harness in
+      pi) run pi-ctl-launch.sh "$@" ;;
+      *) refuse "resume is implemented for pi only (pi-ctl-launch resumes a recorded role)" 'use: ctl start -H codex …' ;;
+    esac ;;
+  restart)
+    mode='' args=()
+    for arg in "$@"; do
+      case $arg in --compact|--new) mode=${arg#--} ;; *) args+=("$arg") ;; esac
+    done
+    [[ -n $mode ]] || refuse 'restart needs --compact (keep background jobs) or --new (clean slate)' \
+      'pi: ctl restart -H pi --compact <pane> <guidance> <prompt> <log>'
+    case $harness in
+      pi)
+        [[ $mode == compact ]] && run pi-compact-resume.sh "${args[@]}" || run pi-new-resume.sh "${args[@]}" ;;
+      claude)
+        [[ $mode == compact ]] && run compact-resume.sh "${args[@]}" || run clear-resume.sh "${args[@]}" ;;
+      *) refuse "restart is implemented for pi and claude only" 'use the harness native command' ;;
+    esac ;;
+  job)
+    case $harness in
+      pi) run pi-impl.sh "$@" ;;
+      codex) run codex-impl.sh "$@" ;;
+      opencode) run opencode-impl.sh "$@" ;;
+      *) refuse "unknown harness: $harness" 'use pi, codex or opencode' ;;
+    esac ;;
+  review)
+    case $harness in
+      pi) run pi-review.sh "$@" ;;
+      codex) run codex-review.sh "$@" ;;
+      *) refuse "review is implemented for pi and codex" 'use: ctl review -H pi …' ;;
+    esac ;;
+  send) run pi-ctl-send.sh "$@" ;;
+  status) run ctl-status.sh "$@" ;;
+  models) run codex-models.sh "$@" ;;
+  doctor) run ctl-doctor.sh "$@" ;;
+  accounts) exec python3 "$SELF_DIR/account-home.py" --list ;;
+  config)
+    default=$SELF_DIR/.env.controller
+    home=${CONTROLLER_HOME:-${HOME:-}/controller}
+    host=$home/.env.controller.local
+    legacy=$home/controller.local.env
+    printf 'committed default: %s (%s)\n' "$default" "$([[ -r $default ]] && echo readable || echo MISSING)"
+    if [[ -n ${CONTROLLER_CONFIG_HOST_FILE:-} ]]; then
+      printf 'host override: %s (%s; explicit CONTROLLER_CONFIG_HOST_FILE)\n' \
+        "$CONTROLLER_CONFIG_HOST_FILE" "$([[ -r $CONTROLLER_CONFIG_HOST_FILE ]] && echo readable || echo MISSING)"
+    elif [[ -r $host ]]; then
+      printf 'host override: %s (readable)\n' "$host"
+      [[ -e $legacy ]] && printf 'legacy file:    %s (IGNORED, new name wins)\n' "$legacy"
+    elif [[ -r $legacy ]]; then
+      printf 'host override: %s (LEGACY name, read with a WARNING; move it to %s)\n' "$legacy" "$host"
+    else
+      printf 'host override: %s (missing; copy %s.example)\n' "$host" "$host"
+    fi
+    printf 'caller environment: wins over both\n' ;;
+  harness)
+    printf 'harness   pane   resume   job   review   restart\n'
+    printf 'pi        yes    yes      yes   yes      compact|new\n'
+    printf 'codex     yes    no       yes   yes      -\n'
+    printf 'claude    yes    no       -     -        compact|new\n'
+    printf 'opencode  no     -        yes   -        -\n' ;;
+  help) usage; exit 0 ;;
+  *) printf 'ctl: unknown verb: %s\n' "$verb" >&2; usage >&2; exit 2 ;;
+esac

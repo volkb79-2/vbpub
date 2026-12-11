@@ -6,6 +6,9 @@
 #   CONTROLLER_GATE_LOCK_DIR if set, else the directory that holds CONTROLLER_GATE_LOCK. CONTROLLER_GATE2_LOCK is only required
 #   when CONTROLLER_GATE_SLOTS is 2 or more. The default stays 2: the local slots guard the controller devcontainer, which has
 #   a memory cap and was OOM-killed once when too much ran at the same time.
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh

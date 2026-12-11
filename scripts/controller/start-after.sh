@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
+# shellcheck source=lib.sh
 # Wait until HHMM UTC, then launch the controller Codex implementer.
 # Usage: start-after.sh HHMM <worktree> <prompt> <run> [resume <thread-id>]
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 

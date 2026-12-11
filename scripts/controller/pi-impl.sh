@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source=lib.sh
 # Launch one pi Open Design job and persist its event stream, overwatch state
 # and completion outcome.
 # Usage: pi-impl.sh <worktree> <absolute-prompt-file> <run-name> [resume <session-id>] [--report <absolute-path>]
@@ -221,6 +222,9 @@
 # background jobs end with their command. Only the Docker default socket and an
 # existing socket named by DOCKER_HOST=unix:// outside /run/docker-api are
 # covered; other Unix sockets and network access are not isolated.
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 builtin set -uo pipefail
 # An exported Bash function is imported before a noninteractive Bash script's
 # first command. Drop those inherited functions before the first external

@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# The pane the controller launches inside tmux; arguments come from pi-ctl-launch.sh.
+# Usage: pi-ctl-pane.sh <role> <provider> <model> <thinking> <run-token> <state-dir> <prime-file> <harness> <session-dir> <extensions...>
+# shellcheck disable=SC1091 # the shared help helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -euo pipefail
 
 if (($# != 13)); then

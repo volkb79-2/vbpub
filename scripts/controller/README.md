@@ -30,6 +30,11 @@ dev tool (`dev`, about 530 lines including the moved host-side scripts; the
 profile resolution is already Python, `dev_profile.py`), whose full Python port
 follows with the fleetd host agent.
 
+`ctl` is the operator entry point (verbs only: `start resume restart job review
+send status config accounts models doctor harness`), `ctl-<noun>.sh` are tools and
+`h-<harness>-<role>.sh` are harness-bound alias symlinks to the existing scripts;
+`docs/CONFIGURATION.md` has the full naming table and the pass-through contract.
+
 ## Set up once
 
 ```bash

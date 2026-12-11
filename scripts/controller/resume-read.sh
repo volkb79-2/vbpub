@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
+# Print the newest RESUME HERE block of the handover file, bounded for a readback.
+# Usage: resume-read.sh [role]
+# shellcheck source=lib.sh
 # shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -u
 # resume-read.sh <role>
 # ONE call after a restart or compaction: prints exactly the slices of the state files a restarted

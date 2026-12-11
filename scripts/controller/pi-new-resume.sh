@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
+# Start a CLEAN pi session in a pane (the /new path) and send the successor prompt.
+# Usage: pi-new-resume.sh <tmux-pane-id> <successor-prompt-file> <log-file>
+# shellcheck source=lib.sh
 # shellcheck disable=SC1091,SC2034,SC2154 # settings and helpers come from the sourced pi-resume-lib.sh
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -u
 # pi-new-resume.sh <tmux-pane-id> <successor-prompt-file> <log-file>
 # CLEAN-SLATE restart of an interactive pi session in a tmux pane, the pi parity of

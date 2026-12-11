@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 # Shared local configuration and host-table helpers for the controller kit.
 
+controller_help_page() {
+  # $1 = a controller entry point (usually "${BASH_SOURCE[0]}"). Prints that
+  # script's OWN leading comment block -- the header states its usage, outcomes
+  # and exit vocabulary -- so every entry point answers `--help` from the one
+  # documentation it already carries instead of a growing per-script copy.
+  local file=${1:?controller_help_page needs a script path}
+  awk 'NR==1{next} /^#/{sub(/^# ?/,""); if ($0 ~ /^shellcheck /) next; print; next} {exit}' "$file"
+}
+
 controller_init_resolve() {
   # $1 = variable name. Replaces its value with the physical path. With CONTROLLER_INIT_READONLY=1 (ctl-doctor.sh) a
   # directory that does not exist keeps its configured spelling, so a read-only caller can still report on it.
