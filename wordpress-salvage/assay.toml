@@ -28,9 +28,16 @@ budget = "10m"
 allow_argv_append = false
 
 [lanes.coverage.isolation]
-# Whole commit; this repo has no absolute symlink fixtures (unlike vbpub's three
-# topos security fixtures), so the minus-unsafe-symlinks selection is unnecessary.
-snapshot_selection = "repository"
+# The project lives INSIDE the vbpub worktree, so the snapshot covers the whole
+# worktree -- including topos's absolute-symlink security fixtures. Keep the
+# estate-approved omission list byte-for-byte aligned with the other vbpub
+# Assay consumers.
+snapshot_selection = "repository-minus-unsafe-symlinks"
+unsafe_symlink_omissions = [
+  "topos/tests/fixtures/inspect_files/_danger/passwd_link",
+  "topos/tests/fixtures/inspect_files/cgroup_escape/system.slice/ssh.service/dangerous_link/passwd_escape",
+  "topos/tests/fixtures/inspect_files/cgroup_nonreg/system.slice/ssh.service/memory.current",
+]
 
 [lanes.coverage.judge]
 language = "python"
