@@ -2637,7 +2637,7 @@ def _iter_jsonl_index_records(
     client: str,
     sessions: Sequence[_DiscoveredSession],
     *,
-    source_kind: str,
+    source_kind: str | None = None,
 ) -> Iterator[tuple[str, dict[str, object]]]:
     from .session_extract.adapters import claude_code, reasonix
 
@@ -2731,7 +2731,8 @@ def _iter_jsonl_index_records(
                         parent_session_id=parent_session_id,
                         subagent_id=source_session.subagent_id or subagent_id,
                         cwd=source_session.cwd,
-                        **({"source_kind": source_kind} if client == "pi" else {}),
+                        **({"source_kind": source_kind}
+                           if client == "pi" and source_kind is not None else {}),
                     ):
                         fields = dict(projected.metadata_fields or {})
                         for field_name, field_value in (

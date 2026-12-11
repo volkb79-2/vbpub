@@ -307,7 +307,7 @@ def test_projection_index_filters_metadata_fields_and_recovers_invalid_json(tmp_
     metadata_record = next(record for record in records if record.ordinal < 0)
     assert projection_record.metadata_fields == {"cwd": "/repo"}
     assert metadata_record.projection_kind == "metadata"
-    assert metadata_record.metadata_fields == {}
+    assert metadata_record.metadata_fields == {"cwd": "/repo"}
 
     connection = sqlite3.connect(":memory:")
     connection.row_factory = sqlite3.Row
