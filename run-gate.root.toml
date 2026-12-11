@@ -23,9 +23,16 @@ cgroup_slice_env = "CGROUP_PARENT_DEV_GATES"
 # CIU's nested-stack governance tests read the application-stack tier inside
 # the gate container. This is a forwarded fact only; the gate container itself
 # remains placed in the sibling gates tier above.
-forward_env = ["CGROUP_PARENT_DEV_BACKGROUND", "RUN_GATE_RELEASE_WHEEL_RECEIPT", "PYTEST_XDIST_AUTO_NUM_WORKERS"]
-# The host can bound pytest-xdist's `-n auto` worker count to fit its capacity.
-# Assay lanes still have to explicitly allowlist this value in `env_passthrough`.
+#
+# This optional host-owned value changes pytest-xdist's worker count only when
+# a test command selects `-n auto`. There is no repository default. Nyxloom's
+# Assay lane passes it through to pytest; other container lanes inheriting this
+# environment also receive it, so any pytest `-n auto` there observes it too.
+forward_env = [
+  "CGROUP_PARENT_DEV_BACKGROUND",
+  "RUN_GATE_RELEASE_WHEEL_RECEIPT",
+  "PYTEST_XDIST_AUTO_NUM_WORKERS",
+]
 # Gate containers inherit an explicit CPU limit; lane-level resources may
 # tighten it for workloads with a smaller declared budget.
 [environments.tester-unified.resources]
