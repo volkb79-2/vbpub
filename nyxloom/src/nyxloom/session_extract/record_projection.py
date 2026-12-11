@@ -503,18 +503,21 @@ def _pi_fields(record: dict[str, Any], inherited: Mapping[str, str]) -> dict[str
 def _project_pi(
     record: dict[str, Any], *, session_id: str, source_path: Path | None,
     inherited: Mapping[str, str],
+    source_kind_override: str | None = None,
 ) -> tuple[ProjectedRecord, ...]:
     from .adapters import pi
 
     rtype = pi.record_type(record)
-    source_kind = "pi-run-stream" if rtype in _STREAM_PI_RECORDS else "pi-stored-session"
+    source_kind = source_kind_override or (
+        "pi-run-stream" if rtype in _STREAM_PI_RECORDS else "pi-stored-session"
+    )
     fields = _pi_fields(record, inherited)
     message = pi.message_of(record)
     timestamp = pi.record_timestamp(record, message or {})
     if rtype == "session":
         return (_metadata_record(
             client="pi", session_id=session_id, source_path=source_path,
-            source_kind="pi-stored-session", timestamp=timestamp,
+            source_kind=source_kind, timestamp=timestamp,
             fields=fields,
         ),)
     if rtype in {"label", "session_info"}:
@@ -524,7 +527,7 @@ def _project_pi(
             fields["title"] = title
             return (_metadata_record(
                 client="pi", session_id=session_id, source_path=source_path,
-                source_kind="pi-stored-session", timestamp=timestamp, fields=fields,
+                source_kind=source_kind, timestamp=timestamp, fields=fields,
             ),)
         return ()
     if rtype == "custom_message":
@@ -737,6 +740,7 @@ def project_jsonl_record(
     parent_session_id: str | None = None,
     subagent_id: str | None = None,
     cwd: str | None = None,
+    pi_source_kind: str | None = None,
 ) -> tuple[ProjectedRecord, ...]:
     """Project one raw JSONL record according to a registered client schema."""
     path = Path(source_path) if source_path is not None else None
@@ -760,7 +764,10 @@ def project_jsonl_record(
             source_kind="pi-stored-session", cwd=cwd,
             parent_session_id=parent_session_id, subagent_id=subagent_id,
         )
-        return _project_pi(record, session_id=session_id, source_path=path, inherited=inherited)
+        return _project_pi(
+            record, session_id=session_id, source_path=path, inherited=inherited,
+            source_kind_override=pi_source_kind,
+        )
     if client == "reasonix":
         inherited = _base_fields(
             session_id=session_id, source_path=path,

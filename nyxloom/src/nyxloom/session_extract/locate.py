@@ -1410,6 +1410,18 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
     seen_transcripts: set[tuple[int, int]] = set()
     seen_sidecars: set[tuple[int, int]] = set()
     for entry in entries:
+        if entry.name.startswith("agent-") and entry.name.endswith(".jsonl"):
+            agent_id = entry.name[len("agent-"):-len(".jsonl")]
+            bucket = transcripts_by_id
+            paths = transcript_paths
+            entry_kind = "transcript"
+        elif entry.name.startswith("agent-") and entry.name.endswith(".meta.json"):
+            agent_id = entry.name[len("agent-"):-len(".meta.json")]
+            bucket = sidecars_by_id
+            paths = sidecar_paths
+            entry_kind = "sidecar"
+        else:
+            continue
         try:
             mode = _entry_mode_if_present(entry)
         except LocateError as exc:
@@ -1417,21 +1429,23 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
                 "unreadable_family_entry", entry, str(exc), "indeterminate",
             ))
             continue
-        if mode is None or not stat.S_ISREG(mode):
+        if mode is None:
+            issues.append(FamilyIssue(
+                "missing_family_entry", entry,
+                f"listed subagent {entry_kind} disappeared during family resolution",
+                "partial", "claude",
+            ))
             continue
-        if entry.name.startswith("agent-") and entry.name.endswith(".jsonl"):
-            agent_id = entry.name[len("agent-"):-len(".jsonl")]
-            bucket = transcripts_by_id
-            paths = transcript_paths
-        elif entry.name.startswith("agent-") and entry.name.endswith(".meta.json"):
-            agent_id = entry.name[len("agent-"):-len(".meta.json")]
-            bucket = sidecars_by_id
-            paths = sidecar_paths
-        else:
+        if not stat.S_ISREG(mode):
             continue
         try:
             metadata = entry.stat()
         except FileNotFoundError:
+            issues.append(FamilyIssue(
+                "missing_family_entry", entry,
+                f"listed subagent {entry_kind} disappeared during family resolution",
+                "partial", "claude",
+            ))
             continue
         except OSError as exc:
             issues.append(FamilyIssue(

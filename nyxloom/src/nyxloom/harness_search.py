@@ -2636,6 +2636,8 @@ def _indexed_match_terms(
 def _iter_jsonl_index_records(
     client: str,
     sessions: Sequence[_DiscoveredSession],
+    *,
+    source_kind: str,
 ) -> Iterator[tuple[str, dict[str, object]]]:
     from .session_extract.adapters import claude_code, reasonix
 
@@ -2729,6 +2731,7 @@ def _iter_jsonl_index_records(
                         parent_session_id=parent_session_id,
                         subagent_id=source_session.subagent_id or subagent_id,
                         cwd=source_session.cwd,
+                        **({"source_kind": source_kind} if client == "pi" else {}),
                     ):
                         fields = dict(projected.metadata_fields or {})
                         for field_name, field_value in (
@@ -2920,18 +2923,18 @@ def _refresh_search_index(
                     }
                     records = _iter_extra_text_index_records(source_sessions)
                 else:
+                    source_kind = {
+                        "claude": "claude-transcript",
+                        "codex": "codex-rollout",
+                        "pi": "pi-stored-session",
+                        "reasonix": "reasonix-transcript",
+                        "controller": "controller-run-log",
+                    }[client]
                     defaults = {}
                     for session in source_sessions:
                         parent_id = session.parent_id
                         if client == "claude" and source.parent.name == "subagents":
                             parent_id = source.parent.parent.name
-                        source_kind = {
-                            "claude": "claude-transcript",
-                            "codex": "codex-rollout",
-                            "pi": "pi-stored-session",
-                            "reasonix": "reasonix-transcript",
-                            "controller": "controller-run-log",
-                        }[client]
                         subagent_id = (
                             session.session_id
                             if client == "claude" and source.parent.name == "subagents"
@@ -2959,7 +2962,9 @@ def _refresh_search_index(
                                 "description": session.description or "",
                             },
                         }
-                    records = _iter_jsonl_index_records(client, source_sessions)
+                    records = _iter_jsonl_index_records(
+                        client, source_sessions, source_kind=source_kind,
+                    )
 
                 changed = index.refresh_source(
                     client=client,

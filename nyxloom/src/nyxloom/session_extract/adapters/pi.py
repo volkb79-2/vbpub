@@ -146,7 +146,7 @@ name = "pi"
 def project_record(
     record: dict[str, Any], *, source_path: Path | None = None, session_id: str = "",
     parent_session_id: str | None = None, subagent_id: str | None = None,
-    cwd: str | None = None,
+    cwd: str | None = None, source_kind: str | None = None,
 ) -> tuple[ProjectedRecord, ...]:
     """Shared search/extract projection for one stored or streaming Pi record."""
     from ..record_projection import project_jsonl_record
@@ -154,6 +154,7 @@ def project_record(
     return project_jsonl_record(
         "pi", record, source_path=source_path, session_id=session_id,
         parent_session_id=parent_session_id, subagent_id=subagent_id, cwd=cwd,
+        pi_source_kind=source_kind,
     )
 
 _SNIFF_SCAN_LINES = 10
