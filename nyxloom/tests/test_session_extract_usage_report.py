@@ -562,13 +562,17 @@ def test_run_issues_keep_safe_path_details_and_duplicate_sources_are_reported(
     unsupported = _write_jsonl(tmp_path / "open-code-run.jsonl", [
         {"type": "step-start", "content": "PRIVATE EVENT BODY"},
     ])
+    claude_run = _write_jsonl(tmp_path / "claude-run.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
     stored_pi = _write_jsonl(tmp_path / "stored-pi.jsonl", [
         {"type": "session", "version": 3, "id": "stored", "cwd": "/tmp/synthetic"},
     ])
     root = FamilyMember("claude", "root", root_path, "primary")
     family = SessionFamily(
         client="claude", root_session_id="root", requested_path=root_path,
-        primary=root, members=(root,), run_logs=(unsupported, unsupported, unsupported, stored_pi),
+        primary=root, members=(root,),
+        run_logs=(unsupported, unsupported, unsupported, claude_run, stored_pi),
     )
     report = build_usage_report(family)
 
@@ -581,6 +585,10 @@ def test_run_issues_keep_safe_path_details_and_duplicate_sources_are_reported(
         {
             "code": "duplicate_run", "disposition": "partial",
             "path": str(unsupported), "detail": "run source was listed more than once",
+        },
+        {
+            "code": "unsupported_run_log", "disposition": "partial",
+            "path": str(claude_run), "detail": "no supported usage adapter matched",
         },
         {
             "code": "unsupported_run_log", "disposition": "partial",
@@ -751,10 +759,14 @@ def test_run_iterator_value_error_is_a_partial_issue(monkeypatch, tmp_path):
         primary=root, members=(root,), run_logs=(run_path,),
     )
 
-    def fail(*_args, **_kwargs):
-        raise ValueError("synthetic unsupported run shape")
+    original_iter = usage_report.iter_usage_records
 
-    monkeypatch.setattr(usage_report, "iter_usage_records", fail)
+    def fail_run(path, source_format, *, session_id=None):
+        if path == run_path:
+            raise ValueError("synthetic unsupported run shape")
+        yield from original_iter(path, source_format, session_id=session_id)
+
+    monkeypatch.setattr(usage_report, "iter_usage_records", fail_run)
     report = build_usage_report(family)
     assert report["family"]["status"] == "partial"
     assert report["family"]["issues"] == [{
@@ -838,6 +850,8 @@ def test_run_id_fallbacks_do_not_hide_adapter_read_errors(monkeypatch, tmp_path)
     assert usage_report._run_id(tmp_path / "rollout.jsonl", "codex") == "fallback-codex-id"
     monkeypatch.setattr(codex, "_first_session_meta", lambda _path: {"id": 7})
     assert usage_report._run_id(tmp_path / "rollout.jsonl", "codex") == "rollout"
+    monkeypatch.setattr(codex, "_first_session_meta", lambda _path: None)
+    assert usage_report._run_id(tmp_path / "missing-meta.jsonl", "codex") == "missing-meta"
 
     exec_path = _write_jsonl(tmp_path / "empty-thread.jsonl", [
         {"type": "item.started"}, {"type": "thread.started", "thread_id": ""},
