@@ -3,7 +3,7 @@ kind: backlog-entry
 schema_version: 1
 id: NL-62
 title: "`nyxloom-harness search` cannot query record-level evidence across a session, project stores, subagents, Codex run logs, and extra paths in one call"
-status: open
+status: fixed
 type: "feature"
 severity: "high"
 component: "session-extract"
@@ -11,6 +11,8 @@ provenance: "operator direction, 2026-11-10: search the whole session and agent 
 filed_by: "Codex deepseek-v4.1-flash"
 spec_owner: "src/nyxloom/harness_search.py; session-extract adapters and source resolution"
 filed_date: "2026-11-11"
+closed_date: "2026-12-11"
+closed_reason: "Implemented record-level search across session families with fail-closed scope diagnostics and regression coverage."
 ---
 
 ## Problem
