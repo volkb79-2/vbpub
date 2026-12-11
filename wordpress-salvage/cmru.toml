@@ -3,6 +3,18 @@ schema_version = 1
 [runtime]
 kind = "none"
 
+# Release credentials: `gh` is the estate's source (no secret file in a worktree).
+# CMRU refuses a project without this table (mandatory since 7.0).
+[github]
+owner = "volkb79-2"
+repo = "vbpub"
+owner_type = "user"
+token_source = "gh"
+
+[targets]
+host = "github"
+registry = ["ghcr.io"]
+
 [env]
 
 [project]
