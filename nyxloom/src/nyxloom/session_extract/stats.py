@@ -136,6 +136,12 @@ from .adapters import claude_code, detect
 from .config import PROFILES, ExtractConfig
 from .events import EventKind, NormalizedEvent
 from .select import select
+from .usage_records import (
+    claude_compaction_metadata,
+    codex_usage_record,
+    iter_jsonl_records,
+    iter_usage_records,
+)
 
 
 @dataclass
@@ -204,26 +210,7 @@ def extract_compaction_metadata(record: dict) -> dict[str, int | str | None] | N
     summary marker or arbitrary record carrying a similarly named field
     cannot become a second, incompatible compaction detector.
     """
-    if record.get("type") != "system" or record.get("subtype") != "compact_boundary":
-        return None
-    metadata = record.get("compactMetadata")
-    if not isinstance(metadata, dict) or not metadata:
-        return None
-    trigger = metadata.get("trigger")
-    if not isinstance(trigger, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", trigger):
-        trigger = None
-    result: dict[str, int | str | None] = {"trigger": trigger}
-    for source_key, result_key in (
-        ("preTokens", "pre_tokens"),
-        ("postTokens", "post_tokens"),
-        ("durationMs", "duration_ms"),
-    ):
-        value = metadata.get(source_key)
-        result[result_key] = (
-            value if isinstance(value, int) and not isinstance(value, bool) and value >= 0
-            else None
-        )
-    return result
+    return claude_compaction_metadata(record)
 
 
 @dataclass
@@ -310,17 +297,7 @@ def _claude_code_raw_scan(path: Path) -> list[dict]:
     `mode`/bookkeeping types this package's extractor ignores) since a
     usage/cost view cares about call cadence, not just kept prose.
     """
-    records: list[dict] = []
-    with path.open("r", errors="ignore") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                records.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    return records
+    return [record for _line_index, record in iter_jsonl_records(path)]
 
 
 def _event_kind_str(ev: NormalizedEvent, checkpoint_threshold: float) -> str:
@@ -496,6 +473,9 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
 
     config = ExtractConfig()
     events, _report = pi.parse_with_stats(path, str(path), config)
+    usage_by_marker = {
+        record.marker: record for record in iter_usage_records(path, "pi")
+    }
     classifier.score_events(events)
     checkpoint_threshold = config.checkpoint_score_threshold
     profile_running = {name: _simulate_profile(events, cfg) for name, cfg in PROFILES.items()}
@@ -507,6 +487,7 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
     previous_timestamp: datetime | None = None
     for line_index, rec in pi.records(path):
         marker = f"line{line_index}"
+        usage_record = usage_by_marker.get(marker)
         message = pi.message_of(rec)
         role = message.get("role") if message is not None else None
         source_events = events_by_marker.get(marker, [])
@@ -514,14 +495,8 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
             continue
 
         if message is not None:
-            usage_value = message.get("usage")
-            usage = _pi_usage_dimensions(
-                usage_value if isinstance(usage_value, dict) else None,
-            )
-            cost_value = message.get("cost")
-            cost = _pi_cost_dimensions(
-                cost_value if isinstance(cost_value, dict) else None,
-            )
+            usage = usage_record.pi_usage if usage_record is not None else None
+            cost = usage_record.pi_cost if usage_record is not None else None
             content_blocks = pi.blocks(message)
             tools_called = [
                 block["name"] for block in content_blocks
@@ -543,8 +518,7 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
             elif role in ("branchSummary", "compactionSummary"):
                 summary = message.get("summary")
                 text_parts = [summary] if isinstance(summary, str) and summary else []
-            model_value = message.get("model")
-            model = model_value if isinstance(model_value, str) else None
+            model = usage_record.model if usage_record is not None else None
             is_assistant = role == "assistant"
         else:
             usage = None
@@ -613,10 +587,26 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
             thinking_tokens=reasoning_tokens,
             cost_usd=None,
             model=model,
-            effort=None,
+            effort=usage_record.effort if usage_record is not None else None,
             tools_called=tools_called,
             checkpoint_score=checkpoint_score,
             is_real_lifecycle=(lifecycle is not None and lifecycle.meta.get("boundary_type") == "compaction"),
+            compact_trigger=(
+                usage_record.compact_trigger
+                if usage_record is not None and usage_record.kind == "compaction" else None
+            ),
+            compact_pre_tokens=(
+                usage_record.compact_pre_tokens
+                if usage_record is not None and usage_record.kind == "compaction" else None
+            ),
+            compact_post_tokens=(
+                usage_record.compact_post_tokens
+                if usage_record is not None and usage_record.kind == "compaction" else None
+            ),
+            compact_duration_ms=(
+                usage_record.compact_duration_ms
+                if usage_record is not None and usage_record.kind == "compaction" else None
+            ),
             profile_running_words={name: profile_running[name].get(marker) for name in PROFILES},
             pi_usage=usage,
             pi_cost=cost,
@@ -639,31 +629,20 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
 
     profile_running = {name: _simulate_profile(events, cfg) for name, cfg in PROFILES.items()}
 
-    raw_by_marker: dict[str, dict] = {}
-    for i, rec in enumerate(_claude_code_raw_scan(path)):
-        marker = rec.get("uuid") or f"line{i}"
-        raw_by_marker[marker] = rec
+    usage_by_marker = {
+        record.marker: record for record in iter_usage_records(path, "claude-code")
+    }
 
     rows: list[CallRow] = []
     prev_ts: datetime | None = None
 
     for ev in events:
-        rec = raw_by_marker.get(ev.marker, {})
-        msg = rec.get("message") or {}
-        usage = msg.get("usage") or {}
-        cache_creation = usage.get("cache_creation") or {}
-        content = msg.get("content") or []
-        tools_called = [
-            b.get("name", "") for b in content
-            if isinstance(b, dict) and b.get("type") == "tool_use"
-        ]
+        usage = usage_by_marker.get(ev.marker)
 
         ts = _parse_ts(ev.timestamp)
         elapsed = (ts - prev_ts).total_seconds() if ts and prev_ts else None
         if ts:
             prev_ts = ts
-
-        compact_meta = extract_compaction_metadata(rec) or {}
 
         row = CallRow(
             marker=ev.marker,
@@ -672,22 +651,26 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
             kind=_event_kind_str(ev, checkpoint_threshold),
             text_preview=ev.text[:80].replace("\n", " "),
             words=len(ev.text.split()),
-            input_tokens=usage.get("input_tokens", 0) or 0,
-            cache_creation_tokens=usage.get("cache_creation_input_tokens", 0) or 0,
-            cache_creation_1h_tokens=cache_creation.get("ephemeral_1h_input_tokens", 0) or 0,
-            cache_creation_5m_tokens=cache_creation.get("ephemeral_5m_input_tokens", 0) or 0,
-            cache_read_tokens=usage.get("cache_read_input_tokens", 0) or 0,
-            output_tokens=usage.get("output_tokens", 0) or 0,
-            thinking_tokens=(usage.get("output_tokens_details") or {}).get("thinking_tokens", 0) or 0,
-            model=msg.get("model"),
-            effort=rec.get("effort"),
-            tools_called=tools_called,
+            input_tokens=(usage.input_tokens or 0) if usage else 0,
+            cache_creation_tokens=(usage.cache_creation_tokens or 0) if usage else 0,
+            cache_creation_1h_tokens=(usage.cache_creation_1h_tokens or 0) if usage else 0,
+            cache_creation_5m_tokens=(usage.cache_creation_5m_tokens or 0) if usage else 0,
+            cache_read_tokens=(usage.cache_read_tokens or 0) if usage else 0,
+            output_tokens=(usage.output_tokens or 0) if usage else 0,
+            thinking_tokens=(usage.thinking_tokens or 0) if usage else 0,
+            model=usage.model if usage else None,
+            effort=usage.effort if usage else None,
+            tools_called=list(usage.tool_names) if usage else [],
             checkpoint_score=ev.checkpoint_score,
-            is_real_lifecycle=ev.kind is EventKind.LIFECYCLE_MARKER and bool(compact_meta),
-            compact_trigger=compact_meta.get("trigger"),
-            compact_pre_tokens=compact_meta.get("pre_tokens"),
-            compact_post_tokens=compact_meta.get("post_tokens"),
-            compact_duration_ms=compact_meta.get("duration_ms"),
+            is_real_lifecycle=(
+                ev.kind is EventKind.LIFECYCLE_MARKER
+                and usage is not None
+                and usage.kind == "compaction"
+            ),
+            compact_trigger=usage.compact_trigger if usage else None,
+            compact_pre_tokens=usage.compact_pre_tokens if usage else None,
+            compact_post_tokens=usage.compact_post_tokens if usage else None,
+            compact_duration_ms=usage.compact_duration_ms if usage else None,
             profile_running_words={name: profile_running[name].get(ev.marker) for name in PROFILES},
         )
         rows.append(row)
@@ -708,21 +691,12 @@ def _codex_raw_scan(path: Path) -> list[dict]:
     misattribute every token_count row to the wrong nearby turn, not just
     miss a few.
     """
-    from .adapters.codex import _TOP_LEVEL_TYPES
+    from .adapters.codex import is_top_level_record
 
-    raw: list[dict] = []
-    with path.open("r", errors="ignore") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(obj, dict) and obj.get("type") in _TOP_LEVEL_TYPES:
-                raw.append(obj)
-    return raw
+    return [
+        record for _line_index, record in iter_jsonl_records(path)
+        if is_top_level_record(record)
+    ]
 
 
 def _codex_session_model(path: Path) -> str | None:
@@ -733,20 +707,12 @@ def _codex_session_model(path: Path) -> str | None:
     models mid-way (Codex allows this) would not have that switch reflected
     here -- an honest simplification, not a claim of per-call fidelity.
     """
-    with path.open("r", errors="ignore") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(obj, dict) and obj.get("type") == "turn_context":
-                payload = obj.get("payload")
-                model = payload.get("model") if isinstance(payload, dict) else None
-                if model:
-                    return model
+    for _line_index, obj in iter_jsonl_records(path):
+        if obj.get("type") == "turn_context":
+            payload = obj.get("payload")
+            model = payload.get("model") if isinstance(payload, dict) else None
+            if model:
+                return model
     return None
 
 
@@ -892,12 +858,11 @@ def _build_call_rows_codex(path: Path, session_id: str | None) -> list[CallRow]:
             ))
         else:
             rec = item
-            info = (rec.get("payload") or {}).get("info") or {}
-            last = info.get("last_token_usage") or {}
-            cached = last.get("cached_input_tokens", 0) or 0
-            cache_write = last.get("cache_write_input_tokens", 0) or 0
-            raw_input = last.get("input_tokens", 0) or 0
-            fresh_input = max(0, raw_input - cached - cache_write)
+            usage_record = codex_usage_record(
+                rec, marker=marker, model=session_model,
+            )
+            if usage_record is None:
+                continue
 
             ts = _parse_ts(rec.get("timestamp", ""))
             elapsed = (ts - prev_ts).total_seconds() if ts and prev_ts else None
@@ -911,15 +876,15 @@ def _build_call_rows_codex(path: Path, session_id: str | None) -> list[CallRow]:
                 kind="api_call",
                 text_preview="",
                 words=0,
-                input_tokens=fresh_input,
-                cache_creation_tokens=cache_write,
+                input_tokens=usage_record.input_tokens or 0,
+                cache_creation_tokens=usage_record.cache_creation_tokens or 0,
                 cache_creation_1h_tokens=0,
                 cache_creation_5m_tokens=0,
-                cache_read_tokens=cached,
-                output_tokens=last.get("output_tokens", 0) or 0,
-                thinking_tokens=last.get("reasoning_output_tokens", 0) or 0,
-                model=session_model,
-                effort=None,
+                cache_read_tokens=usage_record.cache_read_tokens or 0,
+                output_tokens=usage_record.output_tokens or 0,
+                thinking_tokens=usage_record.thinking_tokens or 0,
+                model=usage_record.model,
+                effort=usage_record.effort,
                 tools_called=[],
                 checkpoint_score=None,
                 is_real_lifecycle=False,

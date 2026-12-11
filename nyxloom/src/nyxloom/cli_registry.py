@@ -950,6 +950,7 @@ def harness_cli():
         "Inspect and extract AI-harness session data. No Nyxloom host state is initialized.",
         getting_started=(
             "nyxloom-harness extract-sessions codex",
+            "nyxloom-harness extract-usage SESSION_ID --json",
             "nyxloom-harness search 'cli-extended gate backlog'",
             "nyxloom-harness extract SESSION_ID",
         ),
@@ -1410,7 +1411,7 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
             _opt("--redact-pattern", "Additional redaction regular expression; repeatable", action="append", default=None),
             _opt("--ledger", "Include source event ledger", action="store_true"),
         ), validate=_extract_guard))
-    registry.register(_leaf("nyxloom-harness", "extract-report", "Generate a session cost and timeline report. report-sheet is the default; report-detailed prints a readable row per API call; csv is the spreadsheet format. Pi retains recorded usage/cost dimensions and leaves missing values unknown. --detailed remains an alias for --type csv.", cli.cmd_extract_report,
+    registry.register(_leaf("nyxloom-harness", "extract-report", "Generate a session cost and timeline report. report-sheet is the default; report-detailed prints a readable row per API call; csv is the spreadsheet format. Pi retains recorded usage/cost dimensions and leaves missing values unknown. Its ↳agents rows are aggregates; use extract-usage for per-session family accounting. --detailed remains an alias for --type csv.", cli.cmd_extract_report,
         arguments=(extraction_path,), fields={"cmd": "extract-report"}, options=(
             _opt("--opencode-session", "Select an OpenCode session id", default=None),
             _opt("--format", "Session source format", choices=("claude-code", "codex", "pi", "opencode"), default=None),
@@ -1418,6 +1419,14 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
             _opt("--detailed", "Include detailed report fields", action="store_true"),
             _opt("--json", "Emit structured JSON output", action="store_true"),
         ), validate=_extract_report_guard))
+    registry.register(_leaf("nyxloom-harness", "extract-usage", "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked controller run logs are included; --runs-dir adds top-level Pi run-stream or Codex rollout JSONL files.", cli.cmd_extract_usage,
+        arguments=(extraction_path,), fields={"cmd": "extract-usage"}, options=(
+            _opt("--opencode-session", "Select an OpenCode session id", default=None),
+            _opt("--format", "Session source format", choices=("claude-code", "codex", "pi", "opencode"), default=None),
+            _opt("--runs-dir", "Add top-level run transcript JSONL files", metavar="DIR", default=None),
+            _opt("--every", "Sample the parent context curve every N assistant calls", type=int, default=25),
+            _opt("--json", "Emit structured JSON output", action="store_true"),
+        )))
     registry.register(_leaf("nyxloom-harness", "extract-sessions", "Discover sessions and available lineage; Pi can list session files from a store or match a project's recorded cwd, but its results are flat because it records no parent/child agent relationships.", cli.cmd_extract_sessions,
         arguments=(_arg("path", "Harness name or session path", metavar="TOOL_OR_SESSIONS_PATH"),), fields={"cmd": "extract-sessions"}, options=(
             _opt("--format", "Session source format", choices=("claude-code", "codex", "pi", "opencode"), default=None),
