@@ -11,8 +11,10 @@ from __future__ import annotations
 import json
 import math
 import re
+import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -35,6 +37,7 @@ class UsageRecord:
     cache_read_tokens: int | None = None
     output_tokens: int | None = None
     thinking_tokens: int | None = None
+    context_tokens_override: int | None = None
     cost_usd: float | None = None
     cost_dimensions: dict[str, int | float] | None = None
     cost_unit: str | None = None
@@ -48,6 +51,8 @@ class UsageRecord:
 
     @property
     def context_tokens(self) -> int | None:
+        if self.context_tokens_override is not None:
+            return self.context_tokens_override
         values = (
             self.input_tokens,
             self.cache_creation_tokens,
@@ -208,6 +213,14 @@ def pi_usage_record(line_index: int, record: dict[str, Any]) -> UsageRecord | No
     from .adapters import pi
 
     message = pi.message_of(record)
+    if message is not None and message.get("role") == "compactionSummary":
+        return UsageRecord(
+            marker=f"line{line_index}",
+            source_format="pi",
+            kind="compaction",
+            timestamp=_pi_timestamp(record, message),
+            compact_pre_tokens=_count(message.get("tokensBefore")),
+        )
     if message is not None and message.get("role") == "assistant":
         usage = message.get("usage")
         costs = message.get("cost")
@@ -255,6 +268,7 @@ def pi_usage_record(line_index: int, record: dict[str, Any]) -> UsageRecord | No
 
 def _codex_usage_record(
     record: dict[str, Any], *, marker: str, model: str | None, effort: str | None,
+    source_format: str = "codex",
 ) -> UsageRecord | None:
     if record.get("type") != "event_msg":
         return None
@@ -270,17 +284,17 @@ def _codex_usage_record(
     cache_write = _count(usage.get("cache_write_input_tokens"))
     return UsageRecord(
         marker=marker,
-        source_format="codex",
+        source_format=source_format,
         kind="call",
         timestamp=_text(record.get("timestamp")) or "",
         assistant_call=True,
         model=model,
         effort=effort,
         input_tokens=(
-            max(0, raw_input - cached - cache_write)
-            if raw_input is not None and cached is not None and cache_write is not None
-            else None
+            max(0, raw_input - (cached or 0) - (cache_write or 0))
+            if raw_input is not None else None
         ),
+        context_tokens_override=raw_input,
         cache_creation_tokens=cache_write,
         cache_read_tokens=cached,
         output_tokens=_count(usage.get("output_tokens")),
@@ -293,6 +307,102 @@ def codex_usage_record(
 ) -> UsageRecord | None:
     """Public normalizer for a Codex ``token_count`` event."""
     return _codex_usage_record(record, marker=marker, model=model, effort=effort)
+
+
+def codex_exec_usage_record(
+    line_index: int, record: dict[str, Any],
+) -> UsageRecord | None:
+    """Normalize a controller ``codex exec --json`` completed-turn record."""
+    if record.get("type") != "turn.completed":
+        return None
+    usage = record.get("usage")
+    if not isinstance(usage, dict) or not usage:
+        return None
+    wrapped = {
+        "type": "event_msg",
+        "timestamp": record.get("timestamp"),
+        "payload": {
+            "type": "token_count",
+            "info": {"last_token_usage": usage},
+        },
+    }
+    return _codex_usage_record(
+        wrapped,
+        marker=str(line_index),
+        model=_text(record.get("model")),
+        effort=_text(record.get("effort")),
+        source_format="codex-exec",
+    )
+
+
+def _opencode_timestamp(value: Any, fallback: Any) -> str:
+    timestamp_ms = _count(value)
+    if timestamp_ms is None:
+        timestamp_ms = _count(fallback)
+    if timestamp_ms is None:
+        return ""
+    try:
+        return datetime.fromtimestamp(timestamp_ms / 1000, tz=UTC).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _opencode_usage_records(path: Path, session_id: str | None) -> Iterator[UsageRecord]:
+    from .adapters import opencode
+
+    db_path = opencode._db_path(path)
+    if db_path is None:
+        raise ValueError(f"{path} is not an opencode SQLite store")
+    if session_id is None:
+        session_ids = opencode.list_sessions(path)
+        if not session_ids:
+            raise ValueError(f"{path}: no opencode sessions found")
+        if len(session_ids) != 1:
+            raise ValueError(
+                f"{path} holds {len(session_ids)} opencode sessions; pass session_id"
+            )
+        session_id = session_ids[0]
+
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        cursor = conn.execute(
+            "SELECT id, time_created, data FROM message WHERE session_id = ? "
+            "ORDER BY time_created ASC, id ASC",
+            (session_id,),
+        )
+        try:
+            for marker, time_created, data_json in cursor:
+                try:
+                    message = json.loads(data_json)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if not isinstance(message, dict) or message.get("role") != "assistant":
+                    continue
+                tokens = message.get("tokens")
+                tokens = tokens if isinstance(tokens, dict) else {}
+                cache = tokens.get("cache")
+                cache = cache if isinstance(cache, dict) else {}
+                time_data = message.get("time")
+                time_data = time_data if isinstance(time_data, dict) else {}
+                yield UsageRecord(
+                    marker=_text(marker) or "",
+                    source_format="opencode",
+                    kind="call",
+                    timestamp=_opencode_timestamp(time_data.get("created"), time_created),
+                    assistant_call=True,
+                    model=_text(message.get("modelID")),
+                    effort=_text(message.get("variant")),
+                    input_tokens=_count(tokens.get("input")),
+                    cache_creation_tokens=_count(cache.get("write")),
+                    cache_read_tokens=_count(cache.get("read")),
+                    output_tokens=_count(tokens.get("output")),
+                    thinking_tokens=_count(tokens.get("reasoning")),
+                    cost_usd=_cost(message.get("cost")),
+                )
+        finally:
+            cursor.close()
+    finally:
+        conn.close()
 
 
 def iter_usage_records(
@@ -359,29 +469,15 @@ def iter_usage_records(
                 yield observation
         return
 
-    if source_format == "opencode":
-        # OpenCode stores sessions in SQLite rather than transcript JSONL.
-        # Preserve its existing adapter/report semantics; its query result is
-        # a single selected session, not a whole family of large files.
-        from . import stats
+    if source_format == "codex-exec":
+        for line_index, record in iter_jsonl_records(path):
+            observation = codex_exec_usage_record(line_index, record)
+            if observation is not None:
+                yield observation
+        return
 
-        for row in stats.build_call_rows(path, fmt="opencode", session_id=session_id):
-            if row.model is not None or row.cost_usd is not None:
-                yield UsageRecord(
-                    marker=row.marker,
-                    source_format="opencode",
-                    kind="call",
-                    timestamp=row.timestamp,
-                    assistant_call=True,
-                    model=row.model,
-                    effort=row.effort,
-                    input_tokens=row.input_tokens,
-                    cache_creation_tokens=row.cache_creation_tokens,
-                    cache_read_tokens=row.cache_read_tokens,
-                    output_tokens=row.output_tokens,
-                    thinking_tokens=row.thinking_tokens,
-                    cost_usd=row.cost_usd,
-                )
+    if source_format == "opencode":
+        yield from _opencode_usage_records(path, session_id)
         return
 
     raise ValueError(f"unsupported usage source format: {source_format!r}")

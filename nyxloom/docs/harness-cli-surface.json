@@ -10359,7 +10359,7 @@
       "confirmation": false,
       "constraints": [],
       "delegated_metadata": [],
-      "description": "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked controller run logs are included; --runs-dir adds top-level Pi run-stream or Codex rollout JSONL files.",
+      "description": "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked controller logs and --runs-dir support Pi run streams, Codex rollouts, and codex exec --json; OpenCode run streams are partial unsupported sources.",
       "group": "EXPLORATION",
       "id": "route:entrypoint:nyxloom-harness/extract-usage",
       "kind": "invocation",
@@ -10401,7 +10401,7 @@
       "subcommand_groups": [],
       "subcommands": [],
       "subcommands_required": false,
-      "summary": "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked controller run logs are included; --runs-dir adds top-level Pi run-stream or Codex rollout JSONL files.",
+      "summary": "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked controller logs and --runs-dir support Pi run streams, Codex rollouts, and codex exec --json; OpenCode run streams are partial unsupported sources.",
       "synopsis_override": null,
       "syntax_complete": true,
       "usage_override": null

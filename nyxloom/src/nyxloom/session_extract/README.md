@@ -131,9 +131,12 @@ the sessions. Directory discovery recurses by default; for example,
 content-free row per parent/session, subagent, and linked controller run
 (including Codex runs). Claude controller run logs named in its launch records
 are included automatically.
-Use `--runs-dir DIR` to add top-level Pi run-stream or Codex rollout JSONL
-files from an explicit directory. `--json` emits the same data as structured
-JSON; `--every N` controls parent context-curve sampling (default 25 calls).
+Use `--runs-dir DIR` to add top-level Pi run-stream, Codex rollout, or
+`codex exec --json` files from an explicit directory. OpenCode's
+`opencode run --format json` stream has no usage adapter yet; it appears as an
+unsupported partial-coverage issue rather than a zero-usage run. `--json`
+emits the same data as structured JSON; `--every N` controls parent
+context-curve sampling (default 25 calls, or every call with `--every 1`).
 
 One invocation answers the common operator questions together:
 
@@ -142,9 +145,10 @@ nyxloom-harness extract-usage SESSION_ID \
   --runs-dir "$CONTROLLER_RUNS_DIR"
 ```
 
-The report starts with the latest family compaction, its trigger and token
-change. The family header gives the subagent and Codex-run counts. The session
-table gives each transcript's model, effort, timestamps, assistant-call count,
+The text report starts with a family header and session table, then shows the
+latest family compaction, its trigger and token change. The header gives the
+subagent, linked-run, and Codex-run counts. The session table gives each
+transcript's model, effort, timestamps, assistant-call count,
 input/output/cache token totals, peak context and last observed context. The
 parent curve includes each sampling interval, each compaction boundary and the
 final observed call; child rows retain their peak and last context values.
@@ -154,13 +158,17 @@ Transcripts are read line by line, and only usage metadata is retained. Message
 text, tool arguments, results, and compaction summaries are never included in
 this report. Missing token dimensions remain unknown instead of being treated
 as zero. Context tokens are derived from input + cache-creation + cache-read
-usage, not from a model's internal context counter. Codex input is reconstructed
-by subtracting cached-input and cache-write subsets from its inclusive input
-field. Pi cost dimensions retain their recorded values, but the source does
-not establish their currency; no dollar price is estimated. A compaction curve
-point without a source pre-token count carries the last observed context and is
-marked estimated. `extract-report`'s `↳agents` rows remain block aggregates;
-use `extract-usage` when you need the individual session rows.
+usage, not from a model's internal context counter. Codex fresh input subtracts
+the cache subsets reported on that record; an absent subset remains unknown in
+totals, so fresh input may be incomplete. Pi cost dimensions retain their
+recorded values, but the source does not establish their currency; no dollar
+price is estimated. OpenCode assistant messages are counted directly from
+SQLite, including calls with partial token metadata and no rendered prose. A
+compaction curve point without a source pre-token count carries the last
+observed context and is marked estimated. The parent curve keeps source order
+when timestamps are missing, have no timezone, or move backward.
+`extract-report`'s `↳agents` rows remain block aggregates; use `extract-usage`
+when you need the individual session rows.
 
 ## Mechanical stall detection (Codex)
 

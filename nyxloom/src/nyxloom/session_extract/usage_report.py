@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+import stat
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -254,35 +256,86 @@ def _run_id(path: Path, source_format: str) -> str:
             value = metadata.get("id") or metadata.get("session_id")
             if isinstance(value, str) and value:
                 return value
+    if source_format == "codex-exec":
+        from .usage_records import iter_jsonl_records
+
+        for _line_index, record in iter_jsonl_records(path):
+            if record.get("type") == "thread.started":
+                value = record.get("thread_id")
+                if isinstance(value, str) and value:
+                    return value
     return path.stem
 
 
 def _run_format(path: Path) -> str | None:
-    from .adapters import detect
+    from .adapters import DetectionError, detect
 
     try:
         adapter = detect(path)
-    except (OSError, ValueError):
+    except DetectionError:
         return None
     if adapter.name == "pi":
         from .adapters import pi
 
         return "pi" if pi.classify_source_kind(path) == "pi-run-stream" else None
-    if adapter.name == "codex":
-        return "codex"
+    if adapter.name in {"codex", "codex-exec"}:
+        return adapter.name
     return None
 
 
 def _list_run_dir(path: Path) -> list[Path]:
     if not path.is_dir():
         raise ValueError(f"runs directory is not a directory: {path}")
+    return sorted(
+        entry for entry in path.iterdir()
+        if entry.is_file() and entry.suffix == ".jsonl"
+    )
+
+
+def _append_issue(
+    issues: list[dict[str, str]], seen: set[tuple[str, str]], *,
+    code: str, disposition: str, path: Path, detail: str,
+) -> None:
+    path_text = str(path)
+    key = (code, path_text)
+    if key in seen:
+        return
+    seen.add(key)
+    issues.append({
+        "code": code,
+        "disposition": disposition,
+        "path": path_text,
+        "detail": detail,
+    })
+
+
+def _read_source(
+    session: _Session, path: Path, source_format: str, *, is_parent: bool,
+    by_model: dict[str, _Totals], by_day: dict[str, _Totals],
+    compactions: list[dict[str, Any]], issues: list[dict[str, str]],
+    seen_issues: set[tuple[str, str]], kind: str,
+) -> None:
     try:
-        return sorted(
-            entry for entry in path.iterdir()
-            if entry.is_file() and entry.suffix == ".jsonl"
+        _read_call_records(
+            session,
+            iter_usage_records(path, source_format, session_id=session.session_id if kind == "member" else None),
+            is_parent=is_parent,
+            by_model=by_model,
+            by_day=by_day,
+            compactions=compactions,
         )
-    except OSError as exc:
-        raise ValueError(f"cannot read runs directory {path}: {type(exc).__name__}: {exc}") from exc
+    except (OSError, sqlite3.Error) as exc:
+        code = "unreadable_session" if kind == "member" else "unreadable_run_log"
+        _append_issue(
+            issues, seen_issues, code=code, disposition="indeterminate", path=path,
+            detail=f"{type(exc).__name__}: {exc}",
+        )
+    except ValueError as exc:
+        code = "unsupported_session_source" if kind == "member" else "unsupported_run_log"
+        _append_issue(
+            issues, seen_issues, code=code, disposition="partial", path=path,
+            detail=str(exc),
+        )
 
 
 def build_usage_report(
@@ -298,18 +351,26 @@ def build_usage_report(
     compactions: list[dict[str, Any]] = []
     by_model: dict[str, _Totals] = {}
     by_day: dict[str, _Totals] = {}
-    issues = [
-        {"code": issue.code, "disposition": issue.disposition}
-        for issue in family.issues
-    ]
+    issues: list[dict[str, str]] = []
+    seen_issues: set[tuple[str, str]] = set()
+    for issue in family.issues:
+        _append_issue(
+            issues, seen_issues, code=issue.code, disposition=issue.disposition,
+            path=issue.path, detail=issue.detail,
+        )
     seen_members: set[tuple[str, str]] = set()
+    member_paths: set[str] = set()
 
     for member in family.members:
         member_key = (member.client, member.session_id)
         if member_key in seen_members:
-            issues.append({"code": "duplicate_member", "disposition": "partial"})
+            _append_issue(
+                issues, seen_issues, code="duplicate_member", disposition="partial",
+                path=member.path, detail=f"duplicate family member {member.client}:{member.session_id}",
+            )
             continue
         seen_members.add(member_key)
+        member_paths.add(str(member.path.resolve(strict=False)))
         role = _member_role(member, member.client)
         source_format = "claude-code" if member.client == "claude" else member.client
         session = _Session(
@@ -320,51 +381,106 @@ def build_usage_report(
             source_format=source_format,
             every=every,
         )
-        _read_call_records(
-            session,
-            iter_usage_records(member.path, source_format, session_id=member.session_id),
-            is_parent=member is parent_member,
-            by_model=by_model,
-            by_day=by_day,
-            compactions=compactions,
+        _read_source(
+            session, member.path, source_format, is_parent=member is parent_member,
+            by_model=by_model, by_day=by_day, compactions=compactions,
+            issues=issues, seen_issues=seen_issues, kind="member",
         )
         sessions.append(session)
 
     run_paths = list(family.run_logs)
     if runs_dir is not None:
         run_paths.extend(_list_run_dir(Path(runs_dir).expanduser()))
-    deduped_runs: list[Path] = []
     seen_run_paths: set[str] = set()
-    for path in run_paths:
-        path = Path(path).expanduser()
+    seen_run_ids: set[tuple[str, str]] = set()
+    for original_path in run_paths:
+        path = Path(original_path).expanduser()
         path_key = str(path.resolve(strict=False))
-        if path_key not in seen_run_paths:
-            seen_run_paths.add(path_key)
-            deduped_runs.append(path)
-
-    for path in deduped_runs:
-        if not path.is_file():
-            issues.append({"code": "missing_run_log", "disposition": "partial"})
+        if path_key in seen_run_paths:
+            _append_issue(
+                issues, seen_issues, code="duplicate_run", disposition="partial",
+                path=path, detail="run source was listed more than once",
+            )
             continue
-        source_format = _run_format(path)
+        seen_run_paths.add(path_key)
+        if path_key in member_paths:
+            _append_issue(
+                issues, seen_issues, code="duplicate_run", disposition="partial",
+                path=path, detail="run source is already counted as a family member",
+            )
+            continue
+        try:
+            file_info = path.stat()
+        except FileNotFoundError:
+            _append_issue(
+                issues, seen_issues, code="missing_run_log", disposition="partial",
+                path=path, detail="run log does not exist",
+            )
+            continue
+        except OSError as exc:
+            _append_issue(
+                issues, seen_issues, code="unreadable_run_log", disposition="indeterminate",
+                path=path, detail=f"{type(exc).__name__}: {exc}",
+            )
+            continue
+        if not stat.S_ISREG(file_info.st_mode):
+            _append_issue(
+                issues, seen_issues, code="unsupported_run_log", disposition="partial",
+                path=path, detail="run source is not a regular file",
+            )
+            continue
+        try:
+            with path.open("rb"):
+                pass
+        except OSError as exc:
+            _append_issue(
+                issues, seen_issues, code="unreadable_run_log", disposition="indeterminate",
+                path=path, detail=f"{type(exc).__name__}: {exc}",
+            )
+            continue
+        try:
+            source_format = _run_format(path)
+        except (OSError, sqlite3.Error) as exc:
+            _append_issue(
+                issues, seen_issues, code="unreadable_run_log", disposition="indeterminate",
+                path=path, detail=f"{type(exc).__name__}: {exc}",
+            )
+            continue
         if source_format is None:
-            issues.append({"code": "unsupported_run_log", "disposition": "partial"})
+            _append_issue(
+                issues, seen_issues, code="unsupported_run_log", disposition="partial",
+                path=path, detail="no supported usage adapter matched",
+            )
             continue
+        try:
+            run_id = _run_id(path, source_format)
+        except (OSError, sqlite3.Error) as exc:
+            _append_issue(
+                issues, seen_issues, code="unreadable_run_log",
+                disposition="indeterminate", path=path,
+                detail=f"{type(exc).__name__}: {exc}",
+            )
+            continue
+        run_key = (source_format, run_id)
+        if run_key in seen_run_ids:
+            _append_issue(
+                issues, seen_issues, code="duplicate_run", disposition="partial",
+                path=path, detail=f"duplicate {source_format} run id {run_id}",
+            )
+            continue
+        seen_run_ids.add(run_key)
         run = _Session(
-            session_id=_run_id(path, source_format),
-            role="codex-run" if source_format == "codex" else "controller-run",
+            session_id=run_id,
+            role="codex-run" if source_format in {"codex", "codex-exec"} else "controller-run",
             client=source_format,
             parent_id=parent_identity,
             source_format=source_format,
             every=every,
         )
-        _read_call_records(
-            run,
-            iter_usage_records(path, source_format),
-            is_parent=False,
-            by_model=by_model,
-            by_day=by_day,
-            compactions=compactions,
+        _read_source(
+            run, path, source_format, is_parent=False,
+            by_model=by_model, by_day=by_day, compactions=compactions,
+            issues=issues, seen_issues=seen_issues, kind="run",
         )
         sessions.append(run)
 
@@ -383,9 +499,8 @@ def build_usage_report(
                     "kind": "final",
                     "estimated": True,
                 })
-            session.curve_points.sort(key=lambda point: (
-                _parse_time(point["timestamp"]) or datetime.max.replace(tzinfo=UTC),
-            ))
+            # Source order is authoritative when timestamps are absent, naive,
+            # or affected by clock skew. The reader already streams this order.
 
     compactions.sort(key=lambda item: (
         _parse_time(item["timestamp"]) or datetime.max.replace(tzinfo=UTC),
@@ -573,7 +688,10 @@ def render_usage_report(report: dict[str, Any]) -> str:
         )
     if family["issues"]:
         lines.extend(("", "Family coverage issues:"))
-        lines.extend(f"  {item['code']} ({item['disposition']})" for item in family["issues"])
+        lines.extend(
+            f"  {item['code']} ({item['disposition']}) {item['path']}: {item['detail']}"
+            for item in family["issues"]
+        )
     lines.extend(("", "Estimates and accounting:"))
     lines.extend(f"  {note}" for note in report["estimates"])
     return "\n".join(lines) + "\n"

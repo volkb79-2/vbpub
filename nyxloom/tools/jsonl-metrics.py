@@ -71,10 +71,9 @@ from pathlib import Path
 # the package beside this file so a globally installed Nyxloom release cannot
 # silently provide a stale parser while reviewing an uninstalled worktree.
 _SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
-if _SOURCE_ROOT.is_dir():
-    sys.path.insert(0, str(_SOURCE_ROOT))
+sys.path.insert(0, str(_SOURCE_ROOT))
 
-from nyxloom.session_extract.usage_records import (  # noqa: E402 - source path resolved above
+from nyxloom.session_extract.usage_records import (
     claude_usage_record,
     iter_jsonl_records,
 )

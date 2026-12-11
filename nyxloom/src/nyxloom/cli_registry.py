@@ -1419,7 +1419,7 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
             _opt("--detailed", "Include detailed report fields", action="store_true"),
             _opt("--json", "Emit structured JSON output", action="store_true"),
         ), validate=_extract_report_guard))
-    registry.register(_leaf("nyxloom-harness", "extract-usage", "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked controller run logs are included; --runs-dir adds top-level Pi run-stream or Codex rollout JSONL files.", cli.cmd_extract_usage,
+    registry.register(_leaf("nyxloom-harness", "extract-usage", "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked controller logs and --runs-dir support Pi run streams, Codex rollouts, and codex exec --json; OpenCode run streams are partial unsupported sources.", cli.cmd_extract_usage,
         arguments=(extraction_path,), fields={"cmd": "extract-usage"}, options=(
             _opt("--opencode-session", "Select an OpenCode session id", default=None),
             _opt("--format", "Session source format", choices=("claude-code", "codex", "pi", "opencode"), default=None),
