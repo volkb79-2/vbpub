@@ -887,7 +887,12 @@ def test_pi_token_dimension_accepts_only_nonnegative_integers(usage, key, expect
     ],
 )
 def test_pi_cost_dimensions_keep_only_finite_numeric_values(cost, key, expected):
-    assert usage_records._cost(cost.get(key) if cost is not None else None) == expected
+    projected = usage_records.pi_usage_record(1, {
+        "type": "message",
+        "message": {"role": "assistant", "usage": {}, "cost": cost},
+    })
+    assert projected is not None
+    assert (projected.pi_cost or {}).get(key) == expected
 
 
 def test_pi_block_cost_stays_unknown_without_a_verified_currency(tmp_path):

@@ -1071,15 +1071,21 @@ nyxloom-harness extract-usage SESSION_ID --runs-dir "$CONTROLLER_RUNS_DIR"
 nyxloom-harness extract-usage SESSION_ID --runs-dir "$CONTROLLER_RUNS_DIR" --json
 ```
 
-The report shows one row per family member and controller run, the latest
-timezone-qualified compaction when its order is knowable, a sampled parent
-context curve, and totals by model and UTC day. Codex exec usage is cumulative
-per thread: each linked run-file row contains the increment since the previous
-linked snapshot, while `thread_totals` exposes the final cumulative snapshot.
-Model/day totals use the same successive deltas. The text table includes first
-and last usage timestamps and their wall-time span. Pi post-compaction token
-counts are estimates. Missing token dimensions remain unknown, and transcript
-content is never rendered.
+The report shows one row per family member and controller run, including the
+source path and observed thread IDs, the latest timezone-qualified compaction
+when its order is knowable, a sampled parent context curve, and totals by model
+and UTC day. Codex exec usage is cumulative per thread: each linked run-file
+row contains the increment since the previous linked snapshot, while
+`thread_totals` exposes the final cumulative snapshot. Model/day totals use the
+same successive deltas. Real `codex exec --json` streams commonly omit model,
+effort, and timestamp on `turn.completed`; those values group under `unknown`,
+and First/Last/Wall remain `?`. A source with no recognized usage record has
+unknown token totals and an informational `no_usage_recorded` issue; explicit
+zero snapshots remain measured zeros. Cross-file snapshot deduplication
+requires a thread ID; unscoped snapshots are compared only within their file
+and can overcount if the same thread resumes in another file. Pi
+post-compaction token counts are estimates. Missing token dimensions remain
+unknown, and transcript content is never rendered.
 
 Discover sessions under tool-specific environment roots. Directory scanning
 recurses by default (`--recurse true` is explicit); `--recurse false` limits

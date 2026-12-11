@@ -710,12 +710,17 @@ def _fallback_markers(records: list[dict]) -> list[str]:
     legacy_index = 0
     markers: list[str] = []
     for position, rec in enumerate(records):
+        markers.append(_fallback_marker(rec, position, legacy_index))
         if rec.get("type") in _LEGACY_MARKER_TYPES:
-            markers.append(str(legacy_index))
             legacy_index += 1
-        else:
-            markers.append(f"response_item-{position}")
     return markers
+
+
+def _fallback_marker(rec: dict, position: int, legacy_index: int) -> str:
+    """Return the stable fallback used by the full and streaming readers."""
+    if rec.get("type") in _LEGACY_MARKER_TYPES:
+        return str(legacy_index)
+    return f"response_item-{position}"
 
 
 def parse_record(

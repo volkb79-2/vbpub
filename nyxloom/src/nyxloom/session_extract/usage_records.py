@@ -25,7 +25,7 @@ class UsageRecord:
 
     marker: str
     source_format: str
-    kind: Literal["call", "compaction"]
+    kind: Literal["call", "compaction", "metadata"]
     scope: Literal["per-call", "thread-cumulative"] = "per-call"
     scope_id: str | None = None
     timestamp: str = ""
@@ -460,7 +460,7 @@ def _opencode_usage_records(path: Path, session_id: str | None) -> Iterator[Usag
 def iter_usage_records(
     path: Path, source_format: str, *, session_id: str | None = None,
 ) -> Iterator[UsageRecord]:
-    """Yield content-free usage and compaction observations incrementally."""
+    """Yield content-free usage, compaction, and identity metadata incrementally."""
     path = Path(path)
     if source_format == "claude-code":
         for raw_position, (_line_index, record) in enumerate(iter_jsonl_records(path)):
@@ -471,6 +471,8 @@ def iter_usage_records(
         return
 
     if source_format == "codex":
+        # These adapter-private helpers are intentional shared seams: usage
+        # projection must preserve the parser's record universe and cursor IDs.
         from .adapters import codex
 
         filtered_position = 0
@@ -487,10 +489,7 @@ def iter_usage_records(
             if not codex.is_top_level_record(record):
                 continue
             rec_type = record.get("type")
-            fallback = (
-                str(legacy_position) if rec_type in codex._LEGACY_MARKER_TYPES
-                else f"response_item-{filtered_position}"
-            )
+            fallback = codex._fallback_marker(record, filtered_position, legacy_position)
             marker = str(record.get("ordinal", fallback))
             if rec_type in codex._LEGACY_MARKER_TYPES:
                 legacy_position += 1
@@ -526,6 +525,13 @@ def iter_usage_records(
         for line_index, record in iter_jsonl_records(path):
             if record.get("type") == "thread.started":
                 current_thread_id = _text(record.get("thread_id")) or current_thread_id
+                if current_thread_id is not None:
+                    yield UsageRecord(
+                        marker=str(line_index),
+                        source_format="codex-exec",
+                        kind="metadata",
+                        scope_id=current_thread_id,
+                    )
             observation = codex_exec_usage_record(
                 line_index, record, scope_id=current_thread_id,
             )

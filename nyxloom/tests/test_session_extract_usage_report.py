@@ -120,7 +120,6 @@ def _family(tmp_path: Path) -> tuple[SessionFamily, Path]:
         {"type": "thread.started", "thread_id": "codex-run-02"},
         {
             "type": "turn.completed",
-            "timestamp": "2026-12-10T00:09:00Z",
             "usage": {
                 "input_tokens": 120,
                 "cached_input_tokens": 80,
@@ -131,7 +130,6 @@ def _family(tmp_path: Path) -> tuple[SessionFamily, Path]:
         },
         {
             "type": "turn.completed",
-            "timestamp": "2026-12-10T00:10:00Z",
             "usage": {
                 "input_tokens": 300,
                 "cached_input_tokens": 100,
@@ -215,6 +213,8 @@ def test_family_usage_summarizes_sessions_compactions_curve_and_model_day_totals
     assert codex_run["id"] == "codex-run-02"
     assert codex_run["source_format"] == "codex-exec"
     assert codex_run["assistant_calls"] == 0 and codex_run["turns"] == 2
+    assert codex_run["model"] is None and codex_run["first_timestamp"] is None
+    assert codex_run["thread_ids"] == ["codex-run-02"]
     assert codex_run["tokens"]["input_tokens"]["total"] == 150
     assert codex_run["tokens"]["cache_read_tokens"]["total"] == 100
     assert codex_run["tokens"]["cache_creation_tokens"]["total"] == 50
@@ -251,6 +251,8 @@ def test_family_usage_summarizes_sessions_compactions_curve_and_model_day_totals
     assert unknown_totals["tokens"]["input_tokens"]["total"] == 150
     assert unknown_totals["tokens"]["output_tokens"]["total"] == 25
     assert report["totals"]["by_day"][0]["day"] == "2026-12-10"
+    unknown_day = next(row for row in report["totals"]["by_day"] if row["day"] == "unknown")
+    assert unknown_day["tokens"]["input_tokens"]["total"] == 150
 
 
 def test_extract_usage_cli_answers_family_questions_without_transcript_content(
@@ -347,10 +349,6 @@ def test_shared_usage_projection_matches_extract_report_and_jsonl_metrics(tmp_pa
     assert (call.input_tokens, call.cache_creation, call.cache_read, call.output_tokens) == (12, 3, 5, 7)
     assert [(index, name) for index, name, _input in metrics.iter_tool_uses(path)] == [
         (0, "read"), (1, "edit"),
-    ]
-    full_tool_uses = list(metrics.iter_tool_uses_full(path))
-    assert [(index, tool_id, name) for index, tool_id, name, _input in full_tool_uses] == [
-        (0, "tool-usage-1", "read"), (1, "tool-usage-2", "edit"),
     ]
     full_tool_uses = list(metrics.iter_tool_uses_full(path))
     assert [(index, tool_id, name) for index, tool_id, name, _input in full_tool_uses] == [
@@ -765,17 +763,17 @@ def test_codex_rollout_as_primary_is_counted_as_a_codex_run(tmp_path):
 def test_codex_exec_cumulative_snapshots_continue_across_linked_files(tmp_path):
     first = _write_jsonl(tmp_path / "resume-01.jsonl", [
         {"type": "thread.started", "thread_id": "shared-thread"},
-        {"type": "turn.completed", "timestamp": "2026-12-10T23:59:00Z",
-         "model": "model-a", "usage": {
+        {"type": "turn.completed", "usage": {
              "input_tokens": 100, "cached_input_tokens": 10,
              "cache_write_input_tokens": 5, "output_tokens": 4,
              "reasoning_output_tokens": 2,
          }},
     ])
-    second = _write_jsonl(tmp_path / "resume-02.jsonl", [
+    derived_second = tmp_path / "project-runs" / "resume-02.jsonl"
+    configured_runs = tmp_path / "controller-state" / "runs"
+    second = _write_jsonl(configured_runs / derived_second.name, [
         {"type": "thread.started", "thread_id": "shared-thread"},
-        {"type": "turn.completed", "timestamp": "2026-12-11T00:01:00Z",
-         "model": "model-b", "usage": {
+        {"type": "turn.completed", "usage": {
              "input_tokens": 200, "cached_input_tokens": 30,
              "cache_write_input_tokens": 10, "output_tokens": 10,
              "reasoning_output_tokens": 5,
@@ -787,21 +785,31 @@ def test_codex_exec_cumulative_snapshots_continue_across_linked_files(tmp_path):
     root = FamilyMember("claude", "root", root_path, "primary")
     family = SessionFamily(
         client="claude", root_session_id="root", requested_path=root_path,
-        primary=root, members=(root,), run_logs=(first, second),
+        primary=root, members=(root,), run_logs=(first, derived_second),
+        issues=(FamilyIssue(
+            "missing_run_log", derived_second, "synthetic relocated reference", "partial",
+        ),),
     )
 
-    report = build_usage_report(family)
+    report = build_usage_report(family, runs_dir=configured_runs)
+    assert [row["id"] for row in report["sessions"]] == ["root", "resume-01", "resume-02"]
     first_row = next(row for row in report["sessions"] if row["id"] == "resume-01")
     second_row = next(row for row in report["sessions"] if row["id"] == "resume-02")
     assert first_row["tokens"]["input_tokens"]["total"] == 85
     assert first_row["tokens"]["cache_read_tokens"]["total"] == 10
     assert first_row["tokens"]["output_tokens"]["total"] == 4
     assert first_row["turns"] == 1
+    assert first_row["model"] is None and first_row["first_timestamp"] is None
+    assert first_row["source_path"] == str(first.resolve())
+    assert first_row["thread_ids"] == ["shared-thread"]
     assert second_row["tokens"]["input_tokens"]["total"] == 75
     assert second_row["tokens"]["cache_read_tokens"]["total"] == 20
     assert second_row["tokens"]["cache_creation_tokens"]["total"] == 5
     assert second_row["tokens"]["output_tokens"]["total"] == 6
     assert second_row["turns"] == 1
+    assert second_row["model"] is None and second_row["first_timestamp"] is None
+    assert second_row["source_path"] == str(second.resolve())
+    assert second_row["thread_ids"] == ["shared-thread"]
 
     thread = report["thread_totals"][0]
     assert thread["scope_id"] == "shared-thread"
@@ -810,17 +818,24 @@ def test_codex_exec_cumulative_snapshots_continue_across_linked_files(tmp_path):
     assert thread["tokens"]["cache_read_tokens"]["total"] == 30
     assert thread["tokens"]["cache_creation_tokens"]["total"] == 10
     assert thread["tokens"]["output_tokens"]["total"] == 10
+    assert thread["model"] is None and thread["last_timestamp"] is None
 
     by_model = {row["model"]: row for row in report["totals"]["by_model"]}
-    assert by_model["model-a"]["tokens"]["input_tokens"]["total"] == 85
-    assert by_model["model-b"]["tokens"]["input_tokens"]["total"] == 75
+    assert by_model["unknown"]["tokens"]["input_tokens"]["total"] == 160
     by_day = {row["day"]: row for row in report["totals"]["by_day"]}
-    # This day also contains the root session's one input token.
-    assert by_day["2026-12-10"]["tokens"]["input_tokens"]["total"] == 86
-    assert by_day["2026-12-11"]["tokens"]["input_tokens"]["total"] == 75
+    assert by_day["unknown"]["tokens"]["input_tokens"]["total"] == 160
+    assert by_day["2026-12-10"]["tokens"]["input_tokens"]["total"] == 1
+    assert report["family"]["issues"] == [{
+        "code": "run_source_relocated", "disposition": "informational",
+        "path": str(derived_second), "detail": f"resolved to {second.resolve()}",
+    }]
     rendered = usage_report.render_usage_report(report)
     assert "Codex exec thread totals:" in rendered
     assert "shared-thread" in rendered and "input=160" in rendered
+    assert "Source | Thread" in rendered
+    assert str(first.resolve()) in rendered
+    assert "Run source resolutions:" in rendered
+    assert str(second.resolve()) in rendered
 
 
 def test_codex_exec_snapshots_without_thread_id_use_only_source_local_deltas(tmp_path):
@@ -848,6 +863,48 @@ def test_codex_exec_snapshots_without_thread_id_use_only_source_local_deltas(tmp
     assert run["tokens"]["input_tokens"]["total"] == 20
     assert run["tokens"]["output_tokens"]["total"] == 5
     assert report["thread_totals"] == []
+    assert report["estimates"][-1].endswith("may overcount when the same thread resumes in another file without a thread ID.")
+
+
+def test_codex_exec_with_no_usage_records_is_unknown_but_explicit_zero_is_measured(tmp_path):
+    no_usage = _write_jsonl(tmp_path / "no-usage.jsonl", [
+        {"type": "thread.started", "thread_id": "thread-empty"},
+        {"type": "item.started", "item": {"type": "message"}},
+    ])
+    zero_usage = _write_jsonl(tmp_path / "zero-usage.jsonl", [
+        {"type": "thread.started", "thread_id": "thread-zero"},
+        {"type": "turn.completed", "usage": {
+            "input_tokens": 0, "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0, "output_tokens": 0,
+            "reasoning_output_tokens": 0,
+        }},
+    ])
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-root", _usage(1, 0, 0, 1)),
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(no_usage, zero_usage),
+    )
+
+    report = build_usage_report(family)
+    empty_row = next(row for row in report["sessions"] if row["id"] == "no-usage")
+    zero_row = next(row for row in report["sessions"] if row["id"] == "zero-usage")
+    assert report["family"]["status"] == "complete"
+    assert empty_row["usage_observed"] is False
+    assert empty_row["usage_records_observed"] == 0
+    assert empty_row["tokens"]["input_tokens"]["total"] is None
+    assert empty_row["tokens"]["input_tokens"]["recorded_total"] == 0
+    assert empty_row["thread_ids"] == ["thread-empty"]
+    assert zero_row["usage_observed"] is True
+    assert zero_row["usage_records_observed"] == 1
+    assert zero_row["tokens"]["input_tokens"]["total"] == 0
+    assert report["family"]["issues"] == [{
+        "code": "no_usage_recorded", "disposition": "informational",
+        "path": str(no_usage),
+        "detail": "source contains no recognized usage records; token totals are unknown",
+    }]
 
 
 def test_runs_dir_does_not_ingest_unlinked_pool_files(tmp_path):
@@ -874,7 +931,11 @@ def test_runs_dir_does_not_ingest_unlinked_pool_files(tmp_path):
     report = build_usage_report(family, runs_dir=linked_directory)
     assert [row["id"] for row in report["sessions"]] == ["root", "wanted-run"]
     assert report["family"]["status"] == "complete"
-    assert report["family"]["issues"] == []
+    assert report["family"]["issues"] == [{
+        "code": "run_source_relocated", "disposition": "informational",
+        "path": str(missing),
+        "detail": f"resolved to {(linked_directory / linked_name).resolve()}",
+    }]
     assert all("unrelated" not in row["id"] for row in report["sessions"])
 
 
@@ -905,12 +966,17 @@ def test_pi_family_member_and_linked_run_stream_with_same_id_are_counted_once(tm
     assert [row["id"] for row in report["sessions"]] == ["shared-pi"]
     assert report["sessions"][0]["tokens"]["input_tokens"]["total"] == 10
     assert report["family"]["issues"] == [{
+        "code": "run_source_relocated", "disposition": "informational",
+        "path": str(missing),
+        "detail": f"resolved to {(configured_runs / 'linked-pi.jsonl').resolve()}",
+    }, {
         "code": "duplicate_run", "disposition": "informational",
         "path": str(configured_runs / "linked-pi.jsonl"),
         "detail": "duplicate pi run id shared-pi matches a family member",
     }]
     rendered = usage_report.render_usage_report(report)
     assert "Deduplicated sources:" in rendered
+    assert "Run source resolutions:" in rendered
     assert "Family coverage issues:" not in rendered
 
 
@@ -935,6 +1001,59 @@ def test_cumulative_usage_deltas_keep_missing_and_decreasing_dimensions_unknown(
     assert delta.output_tokens is None
     assert delta.thinking_tokens == 1
     assert delta.context_tokens is None
+
+
+def test_thread_totals_preserve_latest_known_metadata():
+    thread = usage_report._ThreadTotals("thread-1")
+    thread.observe(UsageRecord(
+        marker="first", source_format="codex-exec", kind="call",
+        scope="thread-cumulative", scope_id="thread-1", turn_count=1,
+        model="model-a", effort="high", timestamp="2026-12-10T00:00:00Z",
+        input_tokens=10,
+    ))
+    thread.observe(UsageRecord(
+        marker="second", source_format="codex-exec", kind="call",
+        scope="thread-cumulative", scope_id="thread-1", turn_count=1,
+        input_tokens=20,
+    ))
+
+    report = thread.to_dict()
+    assert report["model"] == "model-a"
+    assert report["effort"] == "high"
+    assert report["last_timestamp"] == "2026-12-10T00:00:00Z"
+
+
+def test_decreasing_and_missing_cumulative_dimensions_do_not_add_positive_usage(tmp_path):
+    run_path = _write_jsonl(tmp_path / "decreasing.jsonl", [
+        {"type": "thread.started", "thread_id": "thread-1"},
+        {"type": "turn.completed", "usage": {
+            "input_tokens": 20, "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0, "output_tokens": 10,
+        }},
+        {"type": "turn.completed", "usage": {
+            "input_tokens": 10, "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+        }},
+    ])
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-root", _usage(1, 0, 0, 1)),
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(run_path,),
+    )
+
+    report = build_usage_report(family)
+    run = next(row for row in report["sessions"] if row["id"] == "decreasing")
+    assert run["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 20, "missing_records": 1,
+    }
+    assert run["tokens"]["output_tokens"] == {
+        "total": None, "recorded_total": 10, "missing_records": 1,
+    }
+    assert report["thread_totals"][0]["tokens"]["input_tokens"]["total"] == 10
+    assert report["thread_totals"][0]["tokens"]["output_tokens"]["total"] is None
 
 
 def test_bad_member_stream_keeps_prior_rows_and_reports_indeterminate_source(monkeypatch, tmp_path):
@@ -1063,7 +1182,11 @@ def test_runs_dir_resolves_controller_launches_from_the_configured_run_location(
     assert run["id"] == "resumed-run"
     assert run["turns"] == 1
     assert len(report["sessions"]) == 2
-    assert report["family"]["issues"] == []
+    assert report["family"]["issues"] == [{
+        "code": "run_source_relocated", "disposition": "informational",
+        "path": str(derived_path),
+        "detail": f"resolved to {run_path.resolve()}",
+    }]
 
 
 def test_unmatched_runs_dir_keeps_unlisted_missing_reference_partial(tmp_path):
@@ -1182,6 +1305,40 @@ def test_run_stat_and_open_failures_are_indeterminate(monkeypatch, tmp_path):
     ]
 
 
+def test_unreadable_adapter_probe_is_indeterminate_not_unsupported(monkeypatch, tmp_path):
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    run_path = _write_jsonl(tmp_path / "run.jsonl", [
+        {"type": "step-start", "content": "fixture"},
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(run_path,),
+    )
+    original_open = Path.open
+    opened_run = 0
+
+    def fail_detection_reprobe(path, *args, **kwargs):
+        nonlocal opened_run
+        if path == run_path:
+            opened_run += 1
+            if opened_run == 2:
+                raise PermissionError("synthetic detection read failure")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(usage_report, "_run_format", lambda _path: None)
+    monkeypatch.setattr(Path, "open", fail_detection_reprobe)
+    report = build_usage_report(family)
+    assert report["family"]["status"] == "indeterminate"
+    assert report["family"]["issues"] == [{
+        "code": "unreadable_run_log", "disposition": "indeterminate",
+        "path": str(run_path),
+        "detail": "PermissionError: synthetic detection read failure",
+    }]
+
+
 def test_codex_exec_resumed_thread_files_remain_distinct_runs(tmp_path):
     first = _write_jsonl(tmp_path / "first.jsonl", [
         {"type": "thread.started", "thread_id": "same-run"},
@@ -1201,8 +1358,16 @@ def test_codex_exec_resumed_thread_files_remain_distinct_runs(tmp_path):
     assert [row["id"] for row in report["sessions"]] == ["root", "first", "second"]
     assert report["family"]["status"] == "complete"
     assert report["family"]["issues"] == [{
+        "code": "no_usage_recorded", "disposition": "informational",
+        "path": str(first),
+        "detail": "source contains no recognized usage records; token totals are unknown",
+    }, {
         "code": "duplicate_run", "disposition": "informational",
         "path": str(first), "detail": "run source was listed more than once",
+    }, {
+        "code": "no_usage_recorded", "disposition": "informational",
+        "path": str(second),
+        "detail": "source contains no recognized usage records; token totals are unknown",
     }]
 
 
@@ -1225,6 +1390,10 @@ def test_duplicate_codex_rollout_identity_is_informational(tmp_path):
     assert [row["id"] for row in report["sessions"]] == ["root", "shared-rollout"]
     assert report["family"]["status"] == "complete"
     assert report["family"]["issues"] == [{
+        "code": "no_usage_recorded", "disposition": "informational",
+        "path": str(first),
+        "detail": "source contains no recognized usage records; token totals are unknown",
+    }, {
         "code": "duplicate_run", "disposition": "informational",
         "path": str(second), "detail": "duplicate codex run id shared-rollout",
     }]

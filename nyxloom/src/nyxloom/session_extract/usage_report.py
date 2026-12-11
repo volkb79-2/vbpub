@@ -59,9 +59,9 @@ def _format_time(value: datetime | None) -> str | None:
     return value.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def _token_dimension(value: int, missing: int) -> dict[str, int | None]:
+def _token_dimension(value: int, missing: int, observed: int) -> dict[str, int | None]:
     return {
-        "total": value if missing == 0 else None,
+        "total": value if observed > 0 and missing == 0 else None,
         "recorded_total": value,
         "missing_records": missing,
     }
@@ -69,6 +69,7 @@ def _token_dimension(value: int, missing: int) -> dict[str, int | None]:
 
 @dataclass
 class _Totals:
+    usage_records_observed: int = 0
     calls: int = 0
     turns: int = 0
     tokens: dict[str, int] = field(default_factory=lambda: {key: 0 for key in _TOKEN_FIELDS})
@@ -81,6 +82,7 @@ class _Totals:
     cost_unit: str | None = None
 
     def add(self, record: UsageRecord) -> None:
+        self.usage_records_observed += 1
         self.calls += int(record.assistant_call)
         self.turns += record.turn_count
         for field_name in _TOKEN_FIELDS:
@@ -101,6 +103,7 @@ class _Totals:
 
     def set_cumulative_snapshot(self, record: UsageRecord, *, turns: int) -> None:
         """Set totals from the latest thread-cumulative snapshot."""
+        self.usage_records_observed += 1
         self.calls = 0
         self.turns = turns
         for field_name in _TOKEN_FIELDS:
@@ -119,11 +122,14 @@ class _Totals:
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "usage_observed": self.usage_records_observed > 0,
+            "usage_records_observed": self.usage_records_observed,
             "assistant_calls": self.calls,
             "turns": self.turns,
             "tokens": {
                 field_name: _token_dimension(
                     self.tokens[field_name], self.missing[field_name],
+                    self.usage_records_observed,
                 )
                 for field_name in _TOKEN_FIELDS
             },
@@ -154,9 +160,12 @@ class _ThreadTotals:
     def observe(self, snapshot: UsageRecord) -> None:
         self.turns += snapshot.turn_count
         self.totals.set_cumulative_snapshot(snapshot, turns=self.turns)
-        self.model = snapshot.model
-        self.effort = snapshot.effort
-        self.last_timestamp = snapshot.timestamp or None
+        if snapshot.model is not None:
+            self.model = snapshot.model
+        if snapshot.effort is not None:
+            self.effort = snapshot.effort
+        if snapshot.timestamp:
+            self.last_timestamp = snapshot.timestamp
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -176,9 +185,11 @@ class _Session:
     parent_id: str | None
     source_format: str
     every: int
+    source_path: str
     totals: _Totals = field(default_factory=_Totals)
     models: set[str] = field(default_factory=set)
     efforts: set[str] = field(default_factory=set)
+    thread_ids: set[str] = field(default_factory=set)
     first_raw_timestamp: str | None = None
     last_raw_timestamp: str | None = None
     first_time: datetime | None = None
@@ -191,6 +202,8 @@ class _Session:
 
     def add_call(self, record: UsageRecord, *, is_parent: bool) -> None:
         self.totals.add(record)
+        if record.scope_id:
+            self.thread_ids.add(record.scope_id)
         if record.model:
             self.models.add(record.model)
         if record.effort:
@@ -232,6 +245,8 @@ class _Session:
             "client": self.client,
             "parent_id": self.parent_id,
             "source_format": self.source_format,
+            "source_path": self.source_path,
+            "thread_ids": sorted(self.thread_ids),
             "model": model_values[0] if len(model_values) == 1 else ("mixed" if model_values else None),
             "models": model_values,
             "effort": effort_values[0] if len(effort_values) == 1 else ("mixed" if effort_values else None),
@@ -276,6 +291,10 @@ def _read_call_records(
 ) -> None:
     unscoped_previous_snapshot: UsageRecord | None = None
     for record in records:
+        if record.kind == "metadata":
+            if record.scope_id:
+                session.thread_ids.add(record.scope_id)
+            continue
         if record.kind == "call" and record.assistant_call:
             session.add_call(record, is_parent=is_parent)
             model_key = record.model or "unknown"
@@ -443,6 +462,7 @@ def _read_source(
     previous_snapshots_by_scope: dict[str, UsageRecord],
     thread_totals: dict[str, _ThreadTotals],
 ) -> None:
+    read_completed = False
     try:
         _read_call_records(
             session,
@@ -454,6 +474,7 @@ def _read_source(
             previous_snapshots_by_scope=previous_snapshots_by_scope,
             thread_totals=thread_totals,
         )
+        read_completed = True
     except (OSError, sqlite3.Error) as exc:
         code = "unreadable_session" if kind == "member" else "unreadable_run_log"
         _append_issue(
@@ -465,6 +486,11 @@ def _read_source(
         _append_issue(
             issues, seen_issues, code=code, disposition="partial", path=path,
             detail=str(exc),
+        )
+    if read_completed and session.totals.usage_records_observed == 0:
+        _append_issue(
+            issues, seen_issues, code="no_usage_recorded", disposition="informational",
+            path=path, detail="source contains no recognized usage records; token totals are unknown",
         )
 
 
@@ -535,6 +561,7 @@ def build_usage_report(
             parent_id=member.parent_id,
             source_format=source_format,
             every=every,
+            source_path=str(member.path.resolve(strict=False)),
         )
         _read_source(
             session, member.path, source_format, is_parent=member is parent_member,
@@ -554,7 +581,12 @@ def build_usage_report(
         reference_key = reference.resolve(strict=False)
         listed_run_refs.add(reference_key)
         if reference_key in resolved_missing_run_paths:
-            run_paths.append(runs_dir_by_name[reference.name])
+            replacement = runs_dir_by_name[reference.name]
+            run_paths.append(replacement)
+            _append_issue(
+                issues, seen_issues, code="run_source_relocated", disposition="informational",
+                path=reference, detail=f"resolved to {replacement.resolve(strict=False)}",
+            )
         else:
             run_paths.append(reference)
     for issue in family.issues:
@@ -567,6 +599,10 @@ def build_usage_report(
         replacement = runs_dir_by_name.get(reference.name)
         if replacement is not None:
             run_paths.append(replacement)
+            _append_issue(
+                issues, seen_issues, code="run_source_relocated", disposition="informational",
+                path=reference, detail=f"resolved to {replacement.resolve(strict=False)}",
+            )
     seen_run_paths: set[str] = set()
     seen_run_ids: set[tuple[str, str]] = set()
     for original_path in run_paths:
@@ -623,6 +659,16 @@ def build_usage_report(
             )
             continue
         if source_format is None:
+            try:
+                with path.open("rb"):
+                    pass
+            except OSError as exc:
+                _append_issue(
+                    issues, seen_issues, code="unreadable_run_log",
+                    disposition="indeterminate", path=path,
+                    detail=f"{type(exc).__name__}: {exc}",
+                )
+                continue
             _append_issue(
                 issues, seen_issues, code="unsupported_run_log", disposition="partial",
                 path=path, detail="no supported usage adapter matched",
@@ -663,6 +709,7 @@ def build_usage_report(
             parent_id=parent_identity,
             source_format=source_format,
             every=every,
+            source_path=str(path.resolve(strict=False)),
         )
         _read_source(
             run, path, source_format, is_parent=False,
@@ -788,6 +835,8 @@ def build_usage_report(
             "Pi estimatedTokensAfter values are estimates; failed or aborted Pi compaction attempts are not counted as completed compactions.",
             "Codex fresh input subtracts each reported cached-input and cache-write subset; an absent subset is treated as zero for this derived value, while its own cache dimension remains unknown, so fresh input can be overstated.",
             "Codex exec token records are thread-cumulative: each run-file session row shows its increment since the prior linked snapshot, thread_totals shows the latest full cumulative snapshot, and model/day totals use successive deltas. Context growth is unavailable for those snapshots. The first observed snapshot is attributed to its model and day; if a stream starts mid-thread, those groups may include earlier usage.",
+            "Real codex exec --json streams commonly omit model, effort, and timestamp on turn.completed; absent values group under unknown and session First/Last/Wall remain unavailable.",
+            "Cross-file Codex exec snapshot deduplication requires a thread ID; unscoped snapshots are compared only within each file and may overcount when the same thread resumes in another file.",
             "Pi usage reports count compaction_end stream events and stored compaction records; synthetic compactionSummary messages are ignored because they can duplicate a stored compaction event.",
             "Codex rollout model and effort are carried forward from the latest turn_context record when no per-call value is available.",
             "Only source-reported USD amounts are shown. Pi cost dimensions retain their recorded values with unspecified currency; no price-based dollar estimate is made.",
@@ -828,8 +877,8 @@ def render_usage_report(report: dict[str, Any]) -> str:
     lines = [
         summary_line,
         "",
-        "ID | Role | Model | Effort | Calls | Turns | Input | Cache-create | Cache-read | Output | Thinking | Cost USD | Native cost dimensions | Peak context | Last context | First | Last | Wall",
-        "-- | ---- | ----- | ------ | ----- | ----- | ----- | ------------ | ---------- | ------ | -------- | -------- | ---------------------- | ------------ | ------------ | ----- | ---- | ----",
+        "ID | Role | Model | Effort | Source | Thread | Calls | Turns | Input | Cache-create | Cache-read | Output | Thinking | Cost USD | Native cost dimensions | Peak context | Last context | First | Last | Wall",
+        "-- | ---- | ----- | ------ | ------ | ------ | ----- | ----- | ----- | ------------ | ---------- | ------ | -------- | -------- | ---------------------- | ------------ | ------------ | ----- | ---- | ----",
     ]
     for session in sessions:
         tokens = session["tokens"]
@@ -839,6 +888,8 @@ def render_usage_report(report: dict[str, Any]) -> str:
             session["role"],
             str(session["model"] or "?"),
             str(session["effort"] or "?"),
+            str(session["source_path"]),
+            ", ".join(session["thread_ids"]) or "?",
             str(session["assistant_calls"]),
             str(session["turns"]),
             _number(tokens["input_tokens"]["total"]),
@@ -949,17 +1000,40 @@ def render_usage_report(report: dict[str, Any]) -> str:
     informational_issues = [
         item for item in family["issues"] if item["disposition"] == "informational"
     ]
+    relocation_issues = [
+        item for item in informational_issues if item["code"] == "run_source_relocated"
+    ]
+    duplicate_issues = [
+        item for item in informational_issues
+        if item["code"] in {"duplicate_member", "duplicate_run"}
+    ]
+    source_notes = [
+        item for item in informational_issues
+        if item not in relocation_issues and item not in duplicate_issues
+    ]
     if coverage_issues:
         lines.extend(("", "Family coverage issues:"))
         lines.extend(
             f"  {item['code']} ({item['disposition']}) {item['path']}: {item['detail']}"
             for item in coverage_issues
         )
-    if informational_issues:
+    if relocation_issues:
+        lines.extend(("", "Run source resolutions:"))
+        lines.extend(
+            f"  {item['path']} → {item['detail'].removeprefix('resolved to ')}"
+            for item in relocation_issues
+        )
+    if duplicate_issues:
         lines.extend(("", "Deduplicated sources:"))
         lines.extend(
             f"  {item['code']} {item['path']}: {item['detail']}"
-            for item in informational_issues
+            for item in duplicate_issues
+        )
+    if source_notes:
+        lines.extend(("", "Informational source notes:"))
+        lines.extend(
+            f"  {item['code']} {item['path']}: {item['detail']}"
+            for item in source_notes
         )
     lines.extend(("", "Estimates and accounting:"))
     lines.extend(f"  {note}" for note in report["estimates"])

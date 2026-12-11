@@ -225,6 +225,7 @@ def test_codex_usage_handles_both_cache_generations_and_compaction_events(tmp_pa
     ])
     observed = list(records.iter_usage_records(source, "codex"))
     assert [item.kind for item in observed] == ["call", "compaction"]
+    assert [item.marker for item in observed] == ["0", "1"]
     assert observed[0].model == "model-codex" and observed[0].effort == "medium"
 
 
@@ -245,17 +246,19 @@ def test_codex_exec_usage_requires_completed_turn_with_usage(tmp_path):
         }},
     ])
     observed = list(records.iter_usage_records(source, "codex-exec"))
-    assert len(observed) == 2
+    assert [item.kind for item in observed] == ["metadata", "call", "call"]
     assert observed[0].source_format == "codex-exec"
-    assert observed[0].scope == "thread-cumulative"
     assert observed[0].scope_id == "thread-1"
-    assert observed[0].assistant_call is False and observed[0].turn_count == 1
-    assert observed[0].input_tokens == 30
-    assert observed[0].cache_read_tokens == 80
-    assert observed[0].cache_creation_tokens == 10
-    assert observed[0].context_tokens is None
-    assert observed[1].input_tokens == 150
-    assert observed[1].cache_read_tokens == 100
+    assert observed[1].source_format == "codex-exec"
+    assert observed[1].scope == "thread-cumulative"
+    assert observed[1].scope_id == "thread-1"
+    assert observed[1].assistant_call is False and observed[1].turn_count == 1
+    assert observed[1].input_tokens == 30
+    assert observed[1].cache_read_tokens == 80
+    assert observed[1].cache_creation_tokens == 10
+    assert observed[1].context_tokens is None
+    assert observed[2].input_tokens == 150
+    assert observed[2].cache_read_tokens == 100
     with pytest.raises(ValueError, match="unsupported usage source"):
         list(records.iter_usage_records(source, "not-a-client"))
 

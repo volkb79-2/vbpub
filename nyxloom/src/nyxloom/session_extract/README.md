@@ -152,18 +152,25 @@ nyxloom-harness extract-usage SESSION_ID \
 The text report starts with a family header and session table, then shows the
 latest family compaction, its trigger and token change. The header gives the
 subagent, linked-run, and Codex-run counts. The session table gives each
-transcript's model, effort, timestamps, assistant-call and completed-turn counts,
-input/output/cache token totals, peak context and last observed context. The
+transcript's model, effort, source path, thread ID, timestamps, assistant-call
+and completed-turn counts, input/output/cache token totals, peak context and last
+observed context. A configured `--runs-dir` relocation is shown separately
+from duplicate-source notes. The
 parent curve includes each sampling interval, each compaction boundary and the
 final observed call; child rows retain their peak and last context values.
 Model and UTC-day totals follow, with source-reported costs when available.
 Codex exec usage is cumulative per thread: `thread_totals` exposes the final
 snapshot, while each run-file session row and model/day totals show successive
 deltas across linked files. It has no per-call context observation, so its
-context fields remain unknown. The first observed snapshot is attributed to its
-model and day; if a stream starts mid-thread, those group totals may include
-earlier usage. The text table includes first/last usage timestamps and their
-wall-time span.
+context fields remain unknown. Real `codex exec --json` streams commonly omit
+model, effort, and timestamp on `turn.completed`; those values group under
+`unknown`, and First/Last/Wall remain `?`. A source with no recognized usage
+record has unknown token totals and an informational `no_usage_recorded` note;
+an explicit zero snapshot remains a measured zero. The first observed snapshot
+is attributed to its known model and day, or to `unknown`; if a stream starts
+mid-thread, those group totals may include earlier usage. Cross-file snapshot
+deduplication requires a thread ID; unscoped snapshots are compared only within
+their file and can overcount if the same thread resumes in another file.
 
 Transcripts are read line by line, and only usage metadata is retained. Message
 text, tool arguments, results, and compaction summaries are never included in
