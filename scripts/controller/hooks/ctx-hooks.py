@@ -1173,7 +1173,8 @@ def prune(state: Path, session: str) -> None:
 # second command), as do `;` `|` backtick `$(` `<(` `>(` newline and `&&`. The only legal `&`
 # uses are the redirects `&>`/`&>>` and the file-descriptor duplications `2>&1`/`>&2`.
 CHAIN_RE = re.compile(r"[;|`\n\r]|&&|\$\(|<\(|>\(")
-RESUME_SCRIPT_NAMES = ("compact-resume.sh", "clear-resume.sh")
+RESUME_SCRIPT_NAMES = ("compact-resume.sh", "clear-resume.sh",
+                                 "h-claude-compact.sh", "h-claude-new.sh")
 LAUNCH_PREFIXES = ("setsid", "nohup", "bash")
 FD_DUP_RE = re.compile(r"^[0-9]*>&[0-9]+$")
 FD_DUP_ANY_RE = re.compile(r"[0-9]*>&[0-9]+")
@@ -1229,7 +1230,11 @@ def launch_ok(command: str, state: Path, base: Path, scratch: Path | None = None
     # input's cwd) and must be exactly this checkout's own file: a copy under the
     # state directory, a copy in another checkout and a symlink elsewhere are all
     # refused (review M1). The deny template prints the absolute path.
-    allowed_scripts = {str(controller_dir() / name) for name in RESUME_SCRIPT_NAMES}
+    # The legacy names are MIGRATION symlinks; resolve each allowed script and
+    # each command word, or a symlink spelling fails the identity check.
+    allowed_scripts = {
+        os.path.realpath(str(controller_dir() / name)) for name in RESUME_SCRIPT_NAMES
+    }
     if os.path.realpath(os.path.join(base, words[index])) not in allowed_scripts:
         return False
     allowed = [Path(os.path.realpath(state))]
