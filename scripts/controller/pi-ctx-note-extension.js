@@ -14,10 +14,35 @@
 //
 // Loaded from ~/.pi/agent/extensions/ (global, one level deep, discovered at session start).
 // Install: ln -sf <repo>/scripts/controller/pi-ctx-note-extension.js ~/.pi/agent/extensions/
+//
+// The numbers come from context-policy.json's `controller` block (the ONE owner), NOT from literals
+// here: this file is reached through a SYMLINK, so the module's REAL path is resolved first or the
+// sibling JSON is looked for under ~/.pi/agent/extensions/ and found missing.
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+function controllerPolicy() {
+  let policyPath;
+  try {
+    policyPath = join(dirname(realpathSync(fileURLToPath(import.meta.url))), "context-policy.json");
+  } catch {
+    policyPath = join(dirname(fileURLToPath(import.meta.url)), "context-policy.json");
+  }
+  const policy = JSON.parse(readFileSync(policyPath, "utf8")).controller;
+  for (const key of ["note_every_calls", "note_step_tokens", "compact_hint_percent"]) {
+    if (!Number.isInteger(policy[key]) || policy[key] <= 0) {
+      throw new Error(`context policy: controller.${key} must be a positive integer`);
+    }
+  }
+  return policy;
+}
+
 export default function (pi) {
-  const everyCalls = Math.max(1, Number(process.env.PI_CTX_EVERY_CALLS || 15));
-  const stepTokens = Math.max(1000, Number(process.env.PI_CTX_STEP_TOKENS || 10000));
-  const hintAt = Math.max(10, Number(process.env.PI_CTX_COMPACT_HINT || process.env.AGCTL_CTX_COMPACT_HINT || 60));
+  const policy = controllerPolicy();
+  const everyCalls = Math.max(1, Number(process.env.PI_CTX_EVERY_CALLS || policy.note_every_calls));
+  const stepTokens = Math.max(1000, Number(process.env.PI_CTX_STEP_TOKENS || policy.note_step_tokens));
+  const hintAt = Math.max(10, Number(process.env.PI_CTX_COMPACT_HINT || process.env.AGCTL_CTX_COMPACT_HINT || policy.compact_hint_percent));
   const pane = process.env.TMUX_PANE || null;
   const run = process.env.PI_CTX_RUN || null;
   let calls = 0;
@@ -37,10 +62,15 @@ export default function (pi) {
 
     const k = (n) => (n === null ? "?" : String(Math.round(n / 1000)));
     const pct = tokens !== null && window !== null ? ((tokens / window) * 100).toFixed(1) : "?";
+    const hintSource = process.env.PI_CTX_COMPACT_HINT
+      ? "env"
+      : process.env.AGCTL_CTX_COMPACT_HINT
+        ? "agctl"
+        : "policy";
     const parts = [
       pane ? `pane ${pane}` : "pane n/a",
       `${k(tokens)}k/${k(window)}k (${pct}%)`,
-      `every ${everyCalls} calls / ${stepTokens / 1000}k step`,
+      `every ${everyCalls} calls / ${stepTokens / 1000}k step (hint ${hintSource} ${hintAt}%)`,
     ];
     if (run) parts.push(`run ${run}`);
     if (pct !== "?" && Number(pct) >= hintAt) parts.push("consider /compact");

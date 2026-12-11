@@ -208,7 +208,9 @@ except OSError as error:
     raise SystemExit(f"cannot read {path}: {error}")
 except json.JSONDecodeError as error:
     raise SystemExit(f"{path} is not valid JSON: {error}")
-value = policy.get(key) if isinstance(policy, dict) else None
+value = policy
+for part in key.split("."):
+    value = value.get(part) if isinstance(value, dict) else None
 if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
     raise SystemExit(f"{path}: {key} must be a positive integer (got {value!r})")
 if value > 999999999:
