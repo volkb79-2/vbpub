@@ -21,6 +21,7 @@ import json
 import os
 import shutil
 import struct
+import shlex
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -58,9 +59,17 @@ def _run(args: list[str], *, input: bytes | None = None, env: dict | None = None
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProvisionError(f"{args[0]} operation failed ({type(exc).__name__})") from exc
     if result.returncode:
-        # Docker/WP-CLI output is deliberately omitted: it can contain DB or
-        # site data and is not required to diagnose the operation class.
-        raise ProvisionError(f"{args[0]} operation failed (exit {result.returncode})")
+        # The failing command and a BOUNDED stderr tail are the diagnosis: the
+        # old message ("docker operation failed (exit 1)") hid which operation
+        # failed and why, and every retry became a manual hunt. The tail is
+        # truncated (2000 bytes) rather than dumped: Docker/WP-CLI output can
+        # carry site or DB data, and this message lands in the hook log.
+        command = " ".join(shlex.quote(part) for part in args)
+        stderr = (result.stderr or b"")[-2000:].decode("utf-8", "replace").strip()
+        detail = f"{command} failed (exit {result.returncode})"
+        if stderr:
+            detail += f"\nstderr tail:\n{stderr}"
+        raise ProvisionError(detail)
     return result.stdout
 
 
