@@ -236,6 +236,14 @@ def py_findings(text):
         r"(?:os\.environ\.get|os\.getenv)\(\s*([\"'])([A-Z][A-Z0-9_]*)\1\s*,"
         r"\s*(\d[\d_]*|[A-Z_][A-Z0-9_]*)"
     )
+    # A helper call is another shape of the same defect: `env_int("CTX_X", 300000)`
+    # invents the value even though the direct get has been replaced by a helper.
+    helper = re.compile(
+        r"env_int\s*\(\s*([\"'])([A-Z][A-Z0-9_]*)\1\s*,\s*(\d[\d_]*)"
+    )
+    for match in helper.finditer(masked):
+        line = masked.count("\n", 0, match.start()) + 1
+        findings.append((line, match.group(2), match.group(3)))
     for match in bare.finditer(masked):
         name, value = match.group(2), match.group(3)
         if name in ALLOWLISTED:
@@ -258,6 +266,13 @@ def js_findings(text):
     bare = re.compile(
         r"process\.env\.([A-Z][A-Z0-9_]*)\s*(?:\?\?|\|\|)\s+(\d[\d_]*|[A-Z_][A-Z0-9_]*)"
     )
+    # envInteger(env, "KEY", 150000, ...) is the helper shape core.mjs uses.
+    helper = re.compile(
+        r"envInteger\s*\(\s*env\s*,\s*([\"'])([A-Z][A-Z0-9_]*)\1\s*,\s*(\d[\d_]*)"
+    )
+    for match in helper.finditer(masked):
+        line = masked.count("\n", 0, match.start()) + 1
+        findings.append((line, match.group(2), match.group(3)))
     for match in pattern.finditer(masked):
         name, value = match.group(1), match.group(3)
         if name in ALLOWLISTED or not value.strip() or value.strip().startswith("$"):
@@ -348,6 +363,8 @@ def fixture_findings():
     expected = {
         "numeric-fallback.js": "PI_CTX_EVERY_CALLS",
         "named-constant.py": "PI_CTL_COMPACT_AT",
+        "env-int-literal.py": "CTX_FORCE_AT",
+        "env-integer-literal.js": "PI_CTL_COMPACT_AT",
     }
     failures = []
     for name, key in expected.items():
