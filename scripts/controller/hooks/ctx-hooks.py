@@ -80,10 +80,11 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                  to confirm that the session completed compaction.
   stop           a user-visible scrollback marker (time and context fill).
 
-Thresholds (operator 2026-11-24; the 500k/650k ceilings are gone): controller
-INFORM_AT 200000, URGE_AT 250000, FORCE_AT 300000 with FORCE_GRACE 5 tool calls
-(env CTX_INFORM_AT, CTX_URGE_AT, CTX_FORCE_AT, CTX_FORCE_GRACE); agent soft
-threshold CTX_SOFT_AGENT, default 200000.
+Thresholds are NOT stated here: context-policy.json's `controller` block is the
+ONE owner (inform/urge/force/grace/agent-soft/arm/step), and the CTX_INFORM_AT,
+CTX_URGE_AT, CTX_FORCE_AT, CTX_FORCE_GRACE and CTX_SOFT_AGENT environment
+variables override it per session. A missing or invalid policy key refuses the
+hook instead of inventing a number.
 
 Configuration (flags or environment; nothing is hard-coded):
 
@@ -216,6 +217,11 @@ PRUNE_DAYS = 14        # pressure/force/readback-state files untouched this long
 STALE_FROM = _controller_value("inform_tokens")  # the fill where the ladder first says "plan a stop"
 STALE_MIN = 15         # minutes after which HANDOFF.md counts as stale
 HARD_TIMEOUT = 20.0    # a compaction must never wait longer than this
+# `ctx-hooks extract`'s own budgets, named ONCE here: they are CLI knobs, not host
+# configuration, so they have no .env.controller key and no second spelling.
+READBACK_BUDGET_TOKENS = 30_000
+READBACK_TAIL_PROSE_TOKENS = 10_000
+READBACK_TIMEOUT_SECONDS = 15.0
 PROBE_TIMEOUT = 5.0    # the `extract --help` probe's share of the ONE build timeout
 # Options only a NEWER nyxloom-harness knows. The installed 0.13.0 lists none of
 # them and refuses an unknown option with exit 2, so they are passed ONLY when
@@ -1367,10 +1373,10 @@ def run(mode: str, args: argparse.Namespace) -> int:
     fill = last_assistant(transcript)[0]
     repo = resolve_repo_root(args, state)
     handoff = resolve_handoff(args, state)
-    budget = args.budget_tokens or env_int("CTX_READBACK_BUDGET_TOKENS", 30_000)
+    budget = args.budget_tokens or env_int("CTX_READBACK_BUDGET_TOKENS", READBACK_BUDGET_TOKENS)
     tail = args.tail_prose_tokens
     if tail is None:
-        tail = env_int("CTX_READBACK_TAIL_PROSE_TOKENS", 10_000)
+        tail = env_int("CTX_READBACK_TAIL_PROSE_TOKENS", READBACK_TAIL_PROSE_TOKENS)
     goal_file = args.goal_file or os.environ.get("CTX_READBACK_GOAL_FILE") or None
     kind = session_kind(args, hook)
     # The goal anchor (the session's first prompt) is for SPAWNED/targeted
@@ -1386,9 +1392,9 @@ def run(mode: str, args: argparse.Namespace) -> int:
     flags = extra_flags(goal_file, goal_prompt, patterns)
     timeout = args.timeout
     if timeout is None:
-        timeout = float(env_int("CTX_READBACK_TIMEOUT", 15)) if os.environ.get(
+        timeout = float(env_int("CTX_READBACK_TIMEOUT", int(READBACK_TIMEOUT_SECONDS))) if os.environ.get(
             "CTX_READBACK_TIMEOUT"
-        ) else 15.0
+        ) else READBACK_TIMEOUT_SECONDS
     timeout = max(1.0, min(float(timeout), HARD_TIMEOUT))
     extract = resolve_extract(args)
     now = time.strftime("%H:%MZ", time.gmtime())
