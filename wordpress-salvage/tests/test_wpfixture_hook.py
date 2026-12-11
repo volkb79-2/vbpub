@@ -59,3 +59,54 @@ def test_the_stderr_tail_is_bounded(monkeypatch):
     message = str(caught.value)
     assert "THE-END" in message
     assert len(message) < 3000, "the stderr tail must stay bounded"
+
+
+WXR = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:wp="http://wordpress.org/export/1.2/">
+  <channel>
+    <wp:wxr_version>1.2</wp:wxr_version>
+    <wp:term><wp:term_id>11</wp:term_id><wp:term_slug>menu-a</wp:term_slug>
+      <wp:term_taxonomy>nav_menu</wp:term_taxonomy></wp:term>
+    <wp:term><wp:term_id>11</wp:term_id><wp:term_slug>menu-a</wp:term_slug>
+      <wp:term_taxonomy>nav_menu</wp:term_taxonomy></wp:term>
+    <wp:term><wp:term_id>12</wp:term_id><wp:term_slug>menu-b</wp:term_slug>
+      <wp:term_taxonomy>nav_menu</wp:term_taxonomy></wp:term>
+    <item><wp:post_type>page</wp:post_type></item>
+    <item><wp:post_type>nav_menu_item</wp:post_type></item>
+  </channel>
+</rss>
+"""
+
+
+def test_wxr_counts_distinct_menu_terms_not_occurrences():
+    # `wp export` repeats a nav_menu term beside every item that references it;
+    # counting occurrences read 4 menus where the site has 2.
+    hook = _hook()
+    counts = hook._wxr_counts(WXR.encode("utf-8"))
+    assert counts["menus"] == 2
+    assert counts["pages"] == 1
+    assert counts["menu_items"] == 1
+
+
+def test_installed_reads_exit_status_and_keeps_connection_errors(monkeypatch):
+    hook = _hook()
+    calls = []
+
+    def installed(*args):
+        calls.append(args)
+
+    monkeypatch.setattr(hook, "_wp", installed)
+    assert hook._installed({}, None) is True
+
+    def not_installed(*args):
+        raise hook.ProvisionError("wp core is-installed failed (exit 1): not installed")
+
+    monkeypatch.setattr(hook, "_wp", not_installed)
+    assert hook._installed({}, None) is False
+
+    def database(*args):
+        raise hook.ProvisionError("wp core is-installed failed (exit 1): database connection refused")
+
+    monkeypatch.setattr(hook, "_wp", database)
+    with pytest.raises(hook.ProvisionError):
+        hook._installed({}, None)

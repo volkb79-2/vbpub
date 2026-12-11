@@ -108,3 +108,18 @@ def test_verify_flags_a_missing_relative_reference(tmp_path):
     assert result.pages >= 1
     assert any(item.get("ref") == "gone.html" for item in result.broken)
     assert not any(item.get("ref") == "about.html" for item in result.broken)
+
+
+def test_verify_resolves_the_bare_root_and_a_document_relative_link(tmp_path):
+    # The pre-fix resolver returned "/index.html" for href="/", i.e. an ABSOLUTE
+    # target: os.path.join(out_dir, target) discarded out_dir and the reference
+    # was reported broken even though the mirror root existed.
+    site = tmp_path / "site"
+    (site / "sub").mkdir(parents=True)
+    (site / "index.html").write_text('<a href="/">root</a>', encoding="utf-8")
+    (site / "sub" / "page.html").write_text('<a href="../">up</a>', encoding="utf-8")
+
+    result = verify.run(str(site), Site("https://example.org"))
+
+    assert result.broken == []
+    assert result.pages == 2
