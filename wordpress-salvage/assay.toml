@@ -1,0 +1,73 @@
+# Assay lanes for wordpress-salvage.
+#
+# Why this exists: a hand-run `pytest --cov` is not a gate verdict (assay's
+# mandate), and Run-Gate's `tests` lane alone is R0-only. This lane adds assay's
+# whole-target line+branch R1 over the shipped package, so a coverage claim in a
+# review or merge decision cites a verdict-JSON instead of a pasted report.
+#
+# R0/R1/R3 here mirror the shape tls-edge's release-gate uses; R2 (mutation) is
+# deliberately absent: mutation needs a killed-mutant budget this project has not
+# earned yet (the suite is 22% line / 7% branch), and an R2 lane that mostly
+# reports survivors trains people to ignore it. Add it once the ratchet below is
+# meaningfully raised.
+schema_version = 2
+
+[lanes.coverage]
+scope = "S1"
+rigor = ["R0", "R1"]
+enforcement = "gate"
+argv = [
+  "/opt/tester-venv/bin/python", "-m", "pytest", "tests", "-q",
+  "--cov=src/wpsalvage", "--cov-branch",
+  "--cov-report=json:coverage.json", "--cov-report=term-missing",
+  "-rs",
+]
+env = { PYTHONDONTWRITEBYTECODE = "1" }
+env_passthrough = ["PATH"]
+budget = "10m"
+allow_argv_append = false
+
+[lanes.coverage.isolation]
+# Whole commit; this repo has no absolute symlink fixtures (unlike vbpub's three
+# topos security fixtures), so the minus-unsafe-symlinks selection is unnecessary.
+snapshot_selection = "repository"
+
+[lanes.coverage.judge]
+language = "python"
+source_roots = ["src/wpsalvage"]
+mode = "whole_target"
+targets = [
+  "src/wpsalvage/cli.py",
+  "src/wpsalvage/crawl.py",
+  "src/wpsalvage/errors.py",
+  "src/wpsalvage/extract.py",
+  "src/wpsalvage/log.py",
+  "src/wpsalvage/net.py",
+  "src/wpsalvage/paths.py",
+  "src/wpsalvage/publish.py",
+  "src/wpsalvage/report.py",
+  "src/wpsalvage/rewrite.py",
+  "src/wpsalvage/serve.py",
+  "src/wpsalvage/sitemap.py",
+  "src/wpsalvage/urls.py",
+  "src/wpsalvage/verify.py",
+  "src/wpsalvage/wxr.py",
+]
+# RATCHET, not a target: 22% line / 36-of-536 branch is what the suite measures
+# today. Raise this by the measured amount with every batch of tests; never lower
+# it to make a lane pass. Real target: 80/60.
+#
+# Known measurement gap: contract tests invoke the CLI in a CHILD process
+# (tests/_invoke.py), so cli.py reads 0% until that child runs under
+# `coverage run`/COVERAGE_PROCESS_START. Test-infrastructure task, not a reason
+# to drop cli.py from targets.
+fail_under = 20.0
+# No coverage-ordering escape hatch: this package carries no `# pragma: no cover`,
+# so an exclusion appearing later is a decision that has to be reviewed here.
+allow_excluded = false
+require_branch = true
+
+[lanes.coverage.judge.coverage]
+format = "coverage-py-json"
+artifact = "coverage.json"
+

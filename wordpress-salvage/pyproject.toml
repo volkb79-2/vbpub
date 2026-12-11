@@ -49,10 +49,8 @@ show_missing = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-
-[tool.pytest.ini_options]
-# The live lane selects only these; the hermetic `tests` lane runs everything
-# (the wpfixture tests skip when WPSFIXTURE_BASE_URL is unset).
+# The live lane selects only this marker; the hermetic lane runs everything and
+# skips the live tests when WPSFIXTURE_BASE_URL is unset.
 markers = [
   "wpfixture: live tests against a running WordPress fixture (opt-in gate lane)",
 ]

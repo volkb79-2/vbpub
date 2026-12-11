@@ -28,6 +28,20 @@ artifacts = ["coverage.json"]
 memory = "1g"
 io_sync = "durable"
 
+# Assay R0+R1 (whole-target line+branch coverage) over src/wpsalvage. This is the
+# lane whose verdict a review may cite for coverage; `pytest --cov` by hand is
+# not a verdict. Opt-in until the ratchet in assay.toml reaches the target.
+[lanes.coverage]
+kind = "assay"
+assay_lane = "coverage"
+environment = "tester-unified"
+budget = "15m"
+stall_timeout = "10m"
+
+[lanes.coverage.resources]
+cpus = "1"
+memory = "1g"
+
 [lanes.wpfixture]
 # LIVE lane (INTERIM wiring, host mode). The intended target pattern is dstdns's:
 # an `exec`-mode environment that docker-execs into a long-running `test-runner`
