@@ -1283,15 +1283,15 @@ def _bash_mutation_targets(command: str) -> list[str]:
             t == "-i" or t.startswith("-i") or t == "--in-place" for t in rest
         ):
             for token in non_flags[1:] if len(non_flags) > 1 else []:
-                if token and not token.startswith("/dev/") and not PI_PATH_GLOB_RE.search(token):
+                if token and not token.startswith("/dev/"):
                     targets.append(_normalize_path(token))
         elif prog == "tee":
             for token in non_flags:
-                if token and not token.startswith("/dev/") and not PI_PATH_GLOB_RE.search(token):
+                if token and not token.startswith("/dev/"):
                     targets.append(_normalize_path(token))
         elif prog in {"cp", "mv", "install"} and len(non_flags) >= 2:
             target = non_flags[-1]
-            if not target.startswith("/dev/") and not PI_PATH_GLOB_RE.search(target):
+            if not target.startswith("/dev/"):
                 targets.append(_normalize_path(target))
         elif prog == "git" and non_flags and non_flags[0] in {
             "apply", "checkout", "cherry-pick", "commit", "merge", "rebase",
@@ -1300,7 +1300,7 @@ def _bash_mutation_targets(command: str) -> list[str]:
             targets.append("<git worktree>")
         elif prog in {"rm", "touch", "truncate", "mkdir", "rmdir", "chmod"}:
             for token in non_flags:
-                if token and not token.startswith("/dev/") and not PI_PATH_GLOB_RE.search(token):
+                if token and not token.startswith("/dev/"):
                     targets.append(_normalize_path(token))
     return list(dict.fromkeys(targets))
 
