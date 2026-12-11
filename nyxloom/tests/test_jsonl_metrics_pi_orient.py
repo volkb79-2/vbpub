@@ -824,16 +824,21 @@ def test_nested_shell_scanner_deduplicates_repeated_script_text(metrics):
     assert metrics._bash_nested_scripts(command) == ["echo x > out.txt"]
 
 
-def test_nested_shell_scanner_has_a_named_depth_limit(metrics):
+def test_nested_shell_scanner_has_a_named_depth_limit(metrics, monkeypatch):
+    # Re-quoting a shell string at every nesting level grows exponentially.
+    # Scale the test limit down so the real public scanner boundary stays
+    # covered without constructing an enormous argv.
+    depth_limit = min(metrics.MAX_SHELL_NESTING, 6)
+    monkeypatch.setattr(metrics, "MAX_SHELL_NESTING", depth_limit)
     command = "cat > out.txt"
-    for _ in range(metrics.MAX_SHELL_NESTING):
+    for _ in range(depth_limit):
         command = f"bash -c {shlex.quote(command)}"
 
     assert metrics._bash_redirect_targets(command) == ["out.txt"]
     assert metrics._bash_commands(command) == [["cat", ">", "out.txt"]]
 
     too_deep = f"bash -c {shlex.quote(command)}"
-    assert len(metrics._bash_nested_scripts(too_deep)) <= metrics.MAX_SHELL_NESTING
+    assert len(metrics._bash_nested_scripts(too_deep)) <= depth_limit
     assert metrics._bash_redirect_targets(too_deep) == []
     assert metrics._bash_commands(too_deep) == []
     assert metrics._bash_mutation_targets(too_deep) == []
