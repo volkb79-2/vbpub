@@ -288,6 +288,10 @@ def test_extract_usage_cli_answers_family_questions_without_transcript_content(
     assert "PRIVATE RUN TRANSCRIPT CONTENT" not in text_output
 
 
+@pytest.mark.cli_case(
+    "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/"
+    "option:route:entrypoint:nyxloom-harness/extract-usage/--runs-dir/--runs-dir",
+)
 def test_extract_usage_rejects_an_explicitly_empty_runs_dir(capsys, monkeypatch):
     def should_not_resolve(*_args, **_kwargs):
         raise AssertionError("argument validation must happen before session resolution")
@@ -1184,13 +1188,10 @@ def test_run_issues_keep_safe_path_details_and_duplicate_sources_are_reported(
         },
         {
             "code": "unsupported_run_log", "disposition": "partial",
-            "path": str(claude_run), "detail": "no supported usage adapter matched",
-        },
-        {
-            "code": "unsupported_run_log", "disposition": "partial",
             "path": str(stored_pi), "detail": "no supported usage adapter matched",
         },
     ]
+    assert any(row["id"] == "synthetic-session" for row in report["sessions"])
     rendered = usage_report.render_usage_report(report)
     assert str(unsupported) in rendered
     assert str(stored_pi) in rendered
@@ -1591,6 +1592,15 @@ def test_extract_usage_cli_reports_location_errors(monkeypatch, capsys):
 def test_run_id_fallbacks_do_not_hide_adapter_read_errors(monkeypatch, tmp_path):
     from nyxloom.session_extract.adapters import codex, pi
 
+    claude_no_id = _write_jsonl(tmp_path / "claude-no-id.jsonl", [{
+        "type": "metadata", "sessionId": 42, "parentUuid": None,
+    }])
+    claude_no_metadata = _write_jsonl(tmp_path / "claude-no-metadata.jsonl", [{
+        "type": "metadata",
+    }])
+    assert usage_report._run_id(claude_no_id, "claude-code") == "claude-no-id"
+    assert usage_report._run_id(claude_no_metadata, "claude-code") == "claude-no-metadata"
+
     pi_path = tmp_path / "pi-run.jsonl"
 
     def fail_header(_path):
@@ -1666,6 +1676,15 @@ def test_ambiguous_linked_run_detection_is_partial_with_specific_issue(monkeypat
         "detail": "ambiguous usage source: "
                   f"{run_path} matches more than one known format (fixture-a, fixture-b)",
     }]
+
+
+def test_run_format_rejects_detected_but_unsupported_usage_adapter(monkeypatch, tmp_path):
+    from nyxloom.session_extract import adapters
+
+    monkeypatch.setattr(
+        adapters, "detect", lambda _path: SimpleNamespace(name="opencode"),
+    )
+    assert usage_report._run_format(tmp_path / "open-code-run.jsonl") is None
 
 
 def test_totals_do_not_treat_identity_metadata_as_token_usage():
