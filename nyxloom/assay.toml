@@ -42,7 +42,7 @@ env = { PYTHONPATH = "src", PYTHONDONTWRITEBYTECODE = "1" }  # cli_extended: the
 # touch. TERM/LANG: parity with ciu's lane. No CGROUP_PARENT_DEV_BACKGROUND
 # passthrough -- nyxloom's suite (unlike ciu's cgroup-governance tests) never
 # reads it.
-env_passthrough = ["HOME", "PATH", "TERM", "LANG"]
+env_passthrough = ["HOME", "PATH", "TERM", "LANG", "PYTEST_XDIST_AUTO_NUM_WORKERS"]
 budget = "30m"
 allow_argv_append = false
 
