@@ -1,0 +1,47 @@
+# wordpress-salvage
+
+Salvage a WordPress site into a static mirror plus a CMS-agnostic content kit.
+
+`wpsalvage` crawls a live WordPress origin into a raw tree, exports WXR, and
+publishes a static mirror whose internal references are portable relative
+paths. The published package is the wheel; `wpsalvage repoint` is deliberately
+not registered yet (its semantic is recorded in `src/wpsalvage/cli.py`).
+
+## Use
+
+```sh
+wpsalvage crawl --base-url https://example.org --work-dir ./salvage
+wpsalvage publish --work-dir ./salvage
+wpsalvage verify --work-dir ./salvage
+wpsalvage export-wxr --work-dir ./salvage
+wpsalvage report --work-dir ./salvage
+```
+
+Every verb answers `--help`; usage/config errors exit `2`, a failed operation
+exits `1`, sum-checked downloads are the default and are not retried silently.
+`--json` prints exactly one document on stdout and diagnostics on stderr.
+
+## Gate
+
+The release gate is Assay's `coverage` lane over `src/wpsalvage` (R0 command,
+R1 line+branch coverage including the CLI child, R3 import-break canary) plus
+the LIVE `wpfixture` lane that executes the tests inside the CIU runner
+container. A hand-run `pytest --cov` is not a gate verdict.
+
+```sh
+RUN_GATE_TESTER_UNIFIED_IMAGE=tester-unified:local run-gate coverage
+WPSFIXTURE_BASE_URL=http://wordpress run-gate wpfixture
+```
+
+The fixture topology and its stack commands live in `tests/wpfixture/README.md`;
+the runner and its image requirement live in `tests/runner/README.md`. The CI
+gate design is in `docs/PROPOSAL-CI-GATE-2026-12-11.md`.
+
+## Layout
+
+- `src/wpsalvage/` — crawl, extract, rewrite, publish, verify, WXR, CLI.
+- `tests/` — hermetic unit/contract tests and the opt-in LIVE lane.
+- `tests/wpfixture/` — CIU stack, seed hook, canonical origin.
+- `tests/runner/` — the idle exec target for the LIVE lane.
+- `assay.toml`, `run-gate.toml` — declared lanes and their budgets.
+- `cmru.toml` — release contract (`[github] token_source = "gh"`, SCM version).
