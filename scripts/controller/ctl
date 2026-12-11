@@ -81,9 +81,9 @@ case $verb in
       'pi: ctl restart -H pi --compact <pane> <guidance> <prompt> <log>'
     case $harness in
       pi)
-        [[ $mode == compact ]] && run pi-compact-resume.sh "${args[@]}" || run pi-new-resume.sh "${args[@]}" ;;
+        if [[ $mode == compact ]]; then run pi-compact-resume.sh "${args[@]}"; else run pi-new-resume.sh "${args[@]}"; fi ;;
       claude)
-        [[ $mode == compact ]] && run compact-resume.sh "${args[@]}" || run clear-resume.sh "${args[@]}" ;;
+        if [[ $mode == compact ]]; then run compact-resume.sh "${args[@]}"; else run clear-resume.sh "${args[@]}"; fi ;;
       *) refuse "restart is implemented for pi and claude only" 'use the harness native command' ;;
     esac ;;
   job)
