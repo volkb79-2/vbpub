@@ -6094,9 +6094,11 @@ def test_record_hit_classifies_pi_run_stream_from_file_shape(tmp_path):
         {"type": "agent_start", "model": "test-model"},
         {"type": "compaction_end", "result": {"summary": "stream boundary evidence"}},
     )
+    source_text = source.read_text(encoding="utf-8")
+    source.write_text("malformed json\n" + source_text, encoding="utf-8")
 
     results = search.search_record_hits(
-        "stream boundary", scopes=("extra",), extra_paths=(source,),
+        "boundary", scopes=("extra",), extra_paths=(source,),
         index_path=tmp_path / "index.db",
     )
 
@@ -6104,6 +6106,24 @@ def test_record_hit_classifies_pi_run_stream_from_file_shape(tmp_path):
     assert results[0].record_type == "lifecycle_marker"
     assert results[0].source_kind == "pi-run-stream"
     assert results.counts_by_source_kind == {"pi-run-stream": 1}
+
+
+def test_record_hit_reports_pi_source_classification_io_failure(tmp_path, monkeypatch):
+    source = _write_jsonl(
+        tmp_path / "pi-stored.jsonl",
+        {"type": "session", "version": 3, "id": "pi-stored", "cwd": str(tmp_path)},
+        {"type": "compaction_end", "result": {"summary": "boundary evidence"}},
+    )
+
+    def fail_classification(_path):
+        raise PermissionError("fixture denied")
+
+    monkeypatch.setattr(pi_adapter, "classify_source_kind", fail_classification)
+    with pytest.raises(search.SearchError, match="could not classify Pi source"):
+        search.search_record_hits(
+            "boundary", scopes=("extra",), extra_paths=(source,),
+            index_path=tmp_path / "index.db",
+        )
 
 
 def test_extra_file_expansion_deduplicates_physical_inputs_and_classifies_streams(
