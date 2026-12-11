@@ -1269,16 +1269,20 @@ def _pi_bash_paths(command: str, extra_prefixes: tuple[str, ...] = (),
 def _bash_mutation_targets(command: str) -> list[str]:
     """Recognize common Bash-mediated file and repository mutations.
 
-    ``extract_bash_writes`` covers common redirects, tee, Perl/sed in-place
-    edits, cp/mv and Python ``Path.write_text``/write-mode ``open``. This adds
-    extensionless redirection targets and git worktree mutations. It remains a
-    heuristic; arbitrary programs can write in ways a command-line scan cannot
-    see, so callers are told when Bash calls are in the measured interval.
+    ``extract_bash_writes`` classifies redirects, Perl/sed in-place edits,
+    ``tee``, ``cp``/``mv`` and Python write calls as file paths. This broader
+    boundary scan also retains extensionless and glob targets for common shell
+    mutators and recognizes Git worktree mutations. It remains a heuristic;
+    arbitrary programs can write in ways a command-line scan cannot see, so
+    callers are told when Bash calls are in the measured interval.
     """
     stripped = strip_heredoc_bodies(command)
     redirect_targets = _bash_redirect_targets(stripped)
     commands = _bash_commands(stripped)
-    targets = _extract_bash_writes(command, redirect_targets, commands)
+    # The path extractor handles redirects and Python write calls here. The
+    # writer-command loop below keeps glob/extensionless targets and performs
+    # the Perl/sed option parse once for this scan.
+    targets = _extract_bash_writes(command, redirect_targets, [])
     targets.extend(_normalize_path(target) for target in redirect_targets)
     for tokens in commands:
         prog = Path(tokens[0]).name
@@ -1534,11 +1538,6 @@ def _parse_in_place_options(tokens: list[str], program: str) -> tuple[bool, list
         if value and value != "-"
     ]
     return has_in_place, cleaned
-
-
-def _has_in_place_option(tokens: list[str], program: str) -> bool:
-    """Compatibility wrapper for the parser used by both write scanners."""
-    return _parse_in_place_options(tokens, program)[0]
 
 
 def _git_subcommand(tokens: list[str]) -> str | None:
