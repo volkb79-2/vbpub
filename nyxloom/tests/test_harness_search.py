@@ -6654,6 +6654,12 @@ def test_implicit_extra_scope_and_synthetic_record_context(tmp_path, monkeypatch
     )
     assert selected == ("extra",)
     assert discovered["extra"][0].source == str(note.resolve())
+    selected, discovered, _skipped = search._record_scope_sources(
+        scopes=("extra",), project_dir=None, session_ref=None, extra_paths=(note,),
+        client=None, source_roots=None, progress=None,
+    )
+    assert selected == ("extra",)
+    assert discovered["extra"][0].source == str(note.resolve())
 
     source = _write_jsonl(
         tmp_path / "rollout-2026-12-10T00-00-00-synthetic-context.jsonl",

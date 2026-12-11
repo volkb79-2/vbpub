@@ -843,18 +843,17 @@ def _resolve_session_ref_for_client(
         raise LocateError(f"client-scoped session lookup is unsupported for {client!r}")
     expected = {
         "claude": "claude-code", "codex": "codex", "pi": "pi", "opencode": "opencode",
-    }.get(client)
-    if expected is not None:
-        from .adapters import detect
+    }[client]
+    from .adapters import detect
 
-        try:
-            detected = detect(target.path).name
-        except (OSError, ValueError) as exc:
-            raise LocateError(f"could not detect {client} session {target.path}: {exc}") from exc
-        if detected != expected:
-            raise LocateError(
-                f"{client} session {ref!r} resolved to {detected!r} source {target.path}"
-            )
+    try:
+        detected = detect(target.path).name
+    except (OSError, ValueError) as exc:
+        raise LocateError(f"could not detect {client} session {target.path}: {exc}") from exc
+    if detected != expected:
+        raise LocateError(
+            f"{client} session {ref!r} resolved to {detected!r} source {target.path}"
+        )
     return target
 
 
@@ -1334,6 +1333,11 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
                 root_real = root_path.resolve(strict=True)
             except FileNotFoundError:
                 root_real = None
+                issues.append(FamilyIssue(
+                    "missing_primary", root_path,
+                    "the parent transcript disappeared during family resolution",
+                    "partial",
+                ))
             except (OSError, RuntimeError) as exc:
                 root_real = None
                 issues.append(FamilyIssue(
