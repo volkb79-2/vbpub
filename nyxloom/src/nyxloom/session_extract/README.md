@@ -129,10 +129,12 @@ the sessions. Directory discovery recurses by default; for example,
 
 `extract-usage SESSION_OR_FAMILY` resolves a session family and prints one
 content-free row per parent/session, subagent, and linked controller run
-(including Codex runs). Claude controller run logs named in its launch records
-are included automatically.
-Use `--runs-dir DIR` to add top-level Pi run-stream, Codex rollout, or
-`codex exec --json` files from an explicit directory. OpenCode's
+(including Codex runs). Launch records identify controller run names, but the
+controller run directory is host-configured; pass `--runs-dir "$CONTROLLER_RUNS_DIR"`
+to supply that configured directory. A matching filename there resolves a
+missing sibling-path reference from a launch record, so the same run is counted
+once without marking the family incomplete. `--runs-dir DIR` also adds top-level
+Pi run-stream, Codex rollout, and `codex exec --json` files. OpenCode's
 `opencode run --format json` stream has no usage adapter yet; it appears as an
 unsupported partial-coverage issue rather than a zero-usage run. `--json`
 emits the same data as structured JSON; `--every N` controls parent
@@ -148,25 +150,36 @@ nyxloom-harness extract-usage SESSION_ID \
 The text report starts with a family header and session table, then shows the
 latest family compaction, its trigger and token change. The header gives the
 subagent, linked-run, and Codex-run counts. The session table gives each
-transcript's model, effort, timestamps, assistant-call count,
+transcript's model, effort, timestamps, assistant-call and completed-turn counts,
 input/output/cache token totals, peak context and last observed context. The
 parent curve includes each sampling interval, each compaction boundary and the
 final observed call; child rows retain their peak and last context values.
 Model and UTC-day totals follow, with source-reported costs when available.
+Codex exec usage is a cumulative thread snapshot: its final snapshot supplies
+the run totals, per-turn group totals use successive deltas, and it has no
+per-call context observation, so its context fields remain unknown. The first
+observed snapshot is attributed to its model and day; if a stream starts
+mid-thread, those group totals may include earlier usage.
 
 Transcripts are read line by line, and only usage metadata is retained. Message
 text, tool arguments, results, and compaction summaries are never included in
 this report. Missing token dimensions remain unknown instead of being treated
 as zero. Context tokens are derived from input + cache-creation + cache-read
 usage, not from a model's internal context counter. Codex fresh input subtracts
-the cache subsets reported on that record; an absent subset remains unknown in
-totals, so fresh input may be incomplete. Pi cost dimensions retain their
-recorded values, but the source does not establish their currency; no dollar
-price is estimated. OpenCode assistant messages are counted directly from
+each cache subset present on that record; an absent subset is treated as zero
+for this derived value, which can overstate fresh input, while the corresponding
+cache dimension remains unknown. Pi cost dimensions retain their recorded
+values, but the source does not establish their currency; no dollar price is
+estimated. Pi run compactions use `reason`, `tokensBefore`, and
+`estimatedTokensAfter`; failed and aborted attempts are skipped, and the
+post-compaction estimate is labeled. OpenCode assistant messages are counted directly from
 SQLite, including calls with partial token metadata and no rendered prose. A
 compaction curve point without a source pre-token count carries the last
 observed context and is marked estimated. The parent curve keeps source order
 when timestamps are missing, have no timezone, or move backward.
+The report names the latest compaction only when every family compaction has a
+timezone-qualified timestamp; otherwise its order is unknown and the report
+says so.
 `extract-report`'s `↳agents` rows remain block aggregates; use `extract-usage`
 when you need the individual session rows.
 

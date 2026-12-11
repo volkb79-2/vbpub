@@ -140,17 +140,54 @@ def test_pi_projection_keeps_usage_cost_and_real_stored_compaction_metadata(tmp_
     assert "PRIVATE" not in repr(compact_summary)
 
     compact_end = records.pi_usage_record(4, {
-        "type": "compaction_end", "trigger": "auto", "result": {
-            "preTokens": 50, "postTokens": 10, "durationMs": 25,
+        "type": "compaction_end", "reason": "threshold", "aborted": False,
+        "willRetry": False, "result": {
+            "summary": "PRIVATE SUMMARY", "tokensBefore": 50,
+            "estimatedTokensAfter": 10,
+            "usage": {"input": 7, "output": 2, "cost": 0.03},
         },
     })
     assert compact_end is not None and compact_end.compact_pre_tokens == 50
-    assert compact_end.compact_post_tokens == 10 and compact_end.compact_duration_ms == 25
-    assert records.pi_usage_record(5, {"type": "compaction_start"}) is None
-    assert records.pi_usage_record(6, {"type": "future_record"}) is None
+    assert compact_end.compact_trigger == "auto"
+    assert compact_end.compact_post_tokens == 10 and compact_end.compact_post_estimated
+    assert compact_end.compact_usage == {"input": 7, "output": 2}
+    assert compact_end.compact_cost == 0.03
+    assert "PRIVATE SUMMARY" not in repr(compact_end)
+    assert records.pi_usage_record(5, {
+        "type": "compaction_end", "reason": "manual", "aborted": False,
+        "result": {"tokensBefore": 50, "estimatedTokensAfter": 10},
+    }).compact_trigger == "steered"
+    unknown_trigger = records.pi_usage_record(6, {
+        "type": "compaction_end", "reason": "future-reason", "aborted": False,
+        "result": {"tokensBefore": 50, "estimatedTokensAfter": 10},
+    })
+    assert unknown_trigger is not None and unknown_trigger.compact_trigger is None
+    assert records.pi_usage_record(7, {
+        "type": "compaction_end", "reason": "threshold", "aborted": True,
+        "errorMessage": "Nothing to compact",
+    }) is None
+    assert records.pi_usage_record(8, {
+        "type": "compaction_end", "reason": "threshold", "result": {},
+    }) is None
+    assert records.pi_usage_record(9, {
+        "type": "compaction_end", "reason": "threshold", "aborted": False,
+        "errorMessage": "retry compaction", "result": {"tokensBefore": 50},
+    }) is None
+    assert records.pi_usage_record(10, {
+        "type": "compaction_end", "reason": "threshold", "aborted": False,
+    }) is None
+    stored_compaction = records.pi_usage_record(11, {
+        "type": "compaction", "tokensBefore": 80,
+        "usage": {"input": 3, "output": 1, "cost": 0.01},
+    })
+    assert stored_compaction is not None and stored_compaction.compact_pre_tokens == 80
+    assert stored_compaction.compact_usage == {"input": 3, "output": 1}
+    assert records.pi_usage_record(12, {"type": "compaction_start"}) is None
+    assert records.pi_usage_record(13, {"type": "future_record"}) is None
 
     source = _write_jsonl(tmp_path / "pi.jsonl", [call_record, {"type": "compaction_start"}, {
-        "type": "compaction", "summary": "PRIVATE", "preTokens": 80,
+        "type": "compaction", "summary": "PRIVATE", "tokensBefore": 80,
+        "usage": {"input": 3, "output": 1},
     }])
     observed = list(records.iter_usage_records(source, "pi"))
     assert [item.kind for item in observed] == ["call", "compaction"]
@@ -204,14 +241,24 @@ def test_codex_exec_usage_requires_completed_turn_with_usage(tmp_path):
             "cache_write_input_tokens": 10, "output_tokens": 5,
             "reasoning_output_tokens": 2,
         }},
+        {"type": "turn.completed", "usage": {
+            "input_tokens": 300, "cached_input_tokens": 100,
+            "cache_write_input_tokens": 50, "output_tokens": 25,
+            "reasoning_output_tokens": 10,
+        }},
     ])
     observed = list(records.iter_usage_records(source, "codex-exec"))
-    assert len(observed) == 1
+    assert len(observed) == 2
     assert observed[0].source_format == "codex-exec"
+    assert observed[0].scope == "thread-cumulative"
+    assert observed[0].scope_id == "thread-1"
+    assert observed[0].assistant_call is False and observed[0].turn_count == 1
     assert observed[0].input_tokens == 30
     assert observed[0].cache_read_tokens == 80
     assert observed[0].cache_creation_tokens == 10
-    assert observed[0].context_tokens == 120
+    assert observed[0].context_tokens is None
+    assert observed[1].input_tokens == 150
+    assert observed[1].cache_read_tokens == 100
     with pytest.raises(ValueError, match="unsupported usage source"):
         list(records.iter_usage_records(source, "not-a-client"))
 

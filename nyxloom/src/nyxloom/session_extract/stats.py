@@ -124,8 +124,6 @@ Known gaps, left honest rather than guessed:
 from __future__ import annotations
 
 import json
-import math
-import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -397,45 +395,6 @@ def _pi_count(usage: dict[str, Any] | None, key: str) -> int | None:
         return None
     value = usage.get(key)
     return value if type(value) is int and value >= 0 else None
-
-
-def _pi_cost_value(cost: dict[str, Any] | None, key: str) -> float | None:
-    if cost is None:
-        return None
-    value = cost.get(key)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        number = float(value)
-    except OverflowError:
-        return None
-    return number if math.isfinite(number) and number >= 0 else None
-
-
-_PI_USAGE_DIMENSIONS = (
-    "input", "cacheRead", "cacheWrite", "output", "reasoning", "totalTokens",
-)
-_PI_COST_DIMENSIONS = ("input", "output", "cacheRead", "cacheWrite", "total")
-
-
-def _pi_usage_dimensions(usage: dict[str, Any] | None) -> dict[str, int] | None:
-    if usage is None:
-        return None
-    return {
-        key: value for key in _PI_USAGE_DIMENSIONS
-        if (value := _pi_count(usage, key)) is not None
-    }
-
-
-def _pi_cost_dimensions(
-    cost: dict[str, Any] | None,
-) -> dict[str, int | float] | None:
-    if cost is None:
-        return None
-    return {
-        key: value for key in _PI_COST_DIMENSIONS
-        if (value := _pi_cost_value(cost, key)) is not None
-    }
 
 
 def _pi_dimension_keys(
@@ -891,7 +850,7 @@ def _opencode_raw_scan(db_path: Path, session_id: str) -> list[dict]:
     for one opencode session, both roles -- a SEPARATE sqlite3
     connection/query from adapters/opencode.py's own `parse()` (this
     module's usual "don't share code with the thing it's meant to help
-    judge" convention, matching `_claude_code_raw_scan`'s own independence
+    judge" convention, matching the prior Claude raw-scan's independence
     from adapters/claude_code.py), though the query shape itself mirrors
     that adapter's `SELECT ... FROM message WHERE session_id = ?` exactly.
     """

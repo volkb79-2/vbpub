@@ -252,6 +252,38 @@ unreadable. This keeps first use of the default store quiet while making a
 misspelled selected path visible. `usage anchor add` can create an alternate
 store from an observed UI reading.
 
+## Session-family usage
+
+`nyxloom-harness extract-report` summarizes one selected transcript and its
+`↳agents` rows are block-level aggregates. `extract-usage` exists for the
+operator question that those rows cannot answer: which parent, subagent, and
+controller run used which tokens, and when did context growth and compaction
+occur. It resolves a family, reads source records incrementally, and retains
+only content-free usage metadata, so a large transcript does not require a
+transcript-sized in-memory copy and message or tool text never reaches output.
+
+Token dimensions stay unknown when their source values are absent. Context is
+derived from input plus cache creation and cache read, while `codex exec
+--json` supplies cumulative thread snapshots: the final snapshot supplies the
+run totals, turn-level group totals use successive deltas, and there is no
+per-call context observation for those runs. Pi compaction events use the
+source `reason`, `tokensBefore`, and `estimatedTokensAfter` fields; failed or
+aborted attempts are not presented as completed compactions. A latest family
+compaction is named only when all compaction timestamps carry timezones.
+Codex fresh input subtracts each cache subset that the source reports. If a
+subset is absent, the derived fresh-input value can be overstated; that cache
+dimension remains unknown in the report.
+Codex model/day deltas begin at the first snapshot observed in the stream. If
+the stream starts mid-thread, that first row can include earlier cumulative
+usage and is not a precise per-model or per-day attribution.
+
+The controller owns `CONTROLLER_RUNS_DIR` in host configuration, so the
+consumer passes that configured directory with `--runs-dir`. Launch metadata
+can name a run, but the transcript does not control where the controller
+stores it. Matching filenames in the explicit directory resolve those launch
+references without marking a successfully read run incomplete. See the
+[consumer recipe](CONSUMERS.md#extract-a-session-family-usage-report).
+
 ## Usage chart data
 
 `usage-report-v1` remains the single exact ledger and tree contract. Its
