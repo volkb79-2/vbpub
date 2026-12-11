@@ -1717,7 +1717,7 @@ def test_claude_family_names_identityless_primary_and_run_log_resolution_gaps(
     child.write_text(json.dumps({"type": "assistant", "sessionId": agent_id,
         "parentUuid": None, "cwd": "",
         "message": {"content": [{"type": "tool_use",
-        "name": "Bash", "input": {"command": "scripts/controller/codex-impl.sh brief run-1"}}]}})
+        "name": "Bash", "input": {"command": "scripts/controller/codex-impl.sh brief.md run-1"}}]}})
         + "\n", encoding="utf-8")
     (child.parent / f"agent-{agent_id}.meta.json").write_text("{}", encoding="utf-8")
     family = locate._claude_session_family(parent)
@@ -1731,7 +1731,7 @@ def test_claude_family_names_identityless_primary_and_run_log_resolution_gaps(
     child.write_text(json.dumps({"type": "assistant", "sessionId": agent_id,
         "parentUuid": None, "cwd": str(tmp_path / "project"),
         "message": {"content": [{"type": "tool_use",
-        "name": "Bash", "input": {"command": "scripts/controller/codex-impl.sh brief run-2"}}]}})
+        "name": "Bash", "input": {"command": "scripts/controller/codex-impl.sh brief.md run-2"}}]}})
         + "\n", encoding="utf-8")
     resolved = locate._claude_session_family(parent)
     assert any(issue.code == "missing_run_log" for issue in resolved.issues)
