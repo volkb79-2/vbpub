@@ -60,14 +60,6 @@ targets = [
   "src/wpsalvage/verify.py",
   "src/wpsalvage/wxr.py",
 ]
-# RATCHET, not a target: 22% line / 36-of-536 branch is what the suite measures
-# today. Raise this by the measured amount with every batch of tests; never lower
-# it to make a lane pass. Real target: 80/60.
-#
-# Known measurement gap: contract tests invoke the CLI in a CHILD process
-# (tests/_invoke.py), so cli.py reads 0% until that child runs under
-# `coverage run`/COVERAGE_PROCESS_START. Test-infrastructure task, not a reason
-# to drop cli.py from targets.
 # RATCHET: 31.6 is the measured 31.69% floor to one decimal (0.09 points of
 # headroom), raised from 20.0 after the child-instrumentation fix (85-of-536
 # branch, cli.py 51% not 0%). Never lower it to make a lane pass; raise it with
