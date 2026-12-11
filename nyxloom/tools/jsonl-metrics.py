@@ -32,9 +32,11 @@ Subcommands:
             + optimal schedule via dynamic programming over placements
   readset   extract the deduplicated file read-set from Read/Bash tool calls
   orient    the self-directed orientation phase before the first file mutation
-            (auto-detects Claude vs supported pi run streams; stored pi sessions
-            and unknown record types are surfaced). It reports common Bash writes
-            as boundaries, with the shell scan's heuristic limits made explicit.
+            (auto-detects Claude message envelopes and supported pi run streams;
+            stored sessions, unsupported pi versions, and unknown JSONL shapes are
+            refused). `orient-pi` accepts only a supported pi run stream. It reports
+            common Bash writes as boundaries, with the shell scan's heuristic limits
+            made explicit.
   overlap   compare a transcript's read-set against an orientation pack
             (read-list.txt + slice headers parsed from pack.md)
   boundaries        (E-008) detect COHERENT checkpoint boundaries from
@@ -1284,7 +1286,7 @@ def _bash_mutation_targets(command: str) -> list[str]:
         non_flags = [
             _strip_shell_closing_punctuation(t) for t in rest if not t.startswith("-")
         ]
-        if prog in {"perl", "sed"} and _has_in_place_option(rest):
+        if prog in {"perl", "sed"} and _has_in_place_option(rest, prog):
             for token in non_flags[1:] if len(non_flags) > 1 else []:
                 if token and not token.startswith("/dev/"):
                     targets.append(_normalize_path(token))
@@ -1308,13 +1310,87 @@ def _bash_mutation_targets(command: str) -> list[str]:
     return list(dict.fromkeys(targets))
 
 
-def _has_in_place_option(tokens: list[str]) -> bool:
-    """Recognize short-option clusters and backup suffixes for perl/sed -i."""
-    for token in tokens:
-        if token == "--in-place" or token.startswith("--in-place="):
-            return True
-        if token.startswith("-") and not token.startswith("--") and "i" in token[1:]:
-            return True
+def _has_in_place_option(tokens: list[str], program: str) -> bool:
+    """Recognize Perl/sed in-place flags without scanning their option values.
+
+    These command lines are only a boundary heuristic. Stop at an option we
+    cannot parse instead of treating a value, script, or input filename as an
+    option cluster. In particular, Perl's ``-Mmodule`` and ``-Idir`` values
+    often contain ``i``; sed's ``-e``/``-f`` arguments are scripts or paths.
+    """
+    if program not in {"perl", "sed"}:
+        return False
+    if program == "perl":
+        no_value = {
+            "a", "c", "f", "g", "h", "n", "p", "P", "s", "S",
+            "t", "T", "u", "U", "v", "w", "W", "X",
+        }
+        required_value = set("IMmF")
+        optional_value = set("0CDVdlx")
+    else:
+        no_value = set("bEnrsuz")
+        required_value = set("efl")
+
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--":
+            return False
+        if token == "-":
+            if program == "perl":
+                return False
+            index += 1
+            continue
+        if not token.startswith("-"):
+            if program == "perl":
+                return False
+            # GNU sed permutes options around script and input operands.
+            index += 1
+            continue
+        if token.startswith("--"):
+            if program == "perl":
+                return False
+            if token == "--in-place" or token.startswith("--in-place="):
+                return True
+            name, has_value, _value = token.partition("=")
+            if name in {"--expression", "--file", "--line-length"}:
+                index += 1 if has_value else 2
+                continue
+            if not has_value and name in {
+                "--binary", "--debug", "--follow-symlinks", "--help",
+                "--null-data", "--posix", "--quiet", "--regexp-extended",
+                "--sandbox", "--separate", "--silent", "--unbuffered",
+                "--version",
+            }:
+                index += 1
+                continue
+            return False
+
+        letters = token[1:]
+        option_index = 0
+        while option_index < len(letters):
+            option = letters[option_index]
+            if option == "i":
+                return True
+            if program == "perl" and option in {"e", "E"}:
+                # The command string and everything after it are program
+                # arguments, so a later ``-i`` is not an interpreter flag.
+                return False
+            if option in required_value:
+                # Attached values consume the rest of this token; a bare
+                # value-taking option consumes the following token.
+                index += 1 if option_index + 1 < len(letters) else 2
+                break
+            if program == "perl" and option in optional_value:
+                # Perl's optional arguments (for example -l[octal] and
+                # -d[:debugger]) consume the rest of the same token.
+                index += 1
+                break
+            if option not in no_value:
+                return False
+            option_index += 1
+        else:
+            index += 1
     return False
 
 
@@ -1971,7 +2047,7 @@ def _extract_bash_writes(command: str, redirect_targets: list[str],
         prog = Path(tokens[0]).name
         rest = tokens[1:]
         non_flags = [t for t in rest if not t.startswith("-")]
-        if prog == "sed" and _has_in_place_option(rest):
+        if prog == "sed" and _has_in_place_option(rest, prog):
             for t in non_flags[1:] if len(non_flags) > 1 else []:
                 if _is_write_path(t):
                     targets.append(_normalize_path(t))
