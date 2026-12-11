@@ -137,6 +137,8 @@ does not match it is not consulted.
 
 The pi parity is `pi-compact-resume.sh <tmux-pane-id> <guidance-file> <prompt-file> <log-file>` and `pi-new-resume.sh <tmux-pane-id> <prompt-file> <log-file>`: same arguments, exit codes and detached launch, and the same per-pane lock as the Claude helpers and `ctl-keepalive.sh`. pi has no `/clear`, so the clean-slate verb is `/new` (a fresh session; the previous one stays resumable by id). A bare pi session has no `SessionStart` hook, so the compaction receipt is the footer percentage drop (`NN.N%/NNNk (auto)`) instead of a receipt file. Both share `pi-resume-lib.sh`; the markers were measured on pi 1.8.0.
 
+pi honours `/compact <text>`: the text becomes `customInstructions` on the summariser prompt (`Additional focus: …`), so guidance works as in Claude Code; compaction itself uses the session's own model. Unlike Claude's TUI, pi's editor DROPS a literal LF byte (it is neither submit nor newline), so both pi helpers pass guidance and prompt through `pi_send_text`, which flattens them to one line (` | ` marks a blank-line run) before typing. Never send a prompt file with `send_text` directly.
+
 `ctl-keepalive.sh [--once]` is the prompt-cache keep-alive watcher: one detached process (`setsid nohup`, singleton lock, log `~/controller/logs/keepalive.log`) that types a short ping into the idle, empty prompt box of the named controller panes 55-59 min after their last API request, at most `KEEPALIVE_MAX` (3) in a row; spec `docs/design/agctl/CONTEXT-ECONOMY.md` section 2. It takes the same per-pane lock as the two resume helpers.
 
 ## Controller loop
@@ -1775,3 +1777,18 @@ Why the kit owns a copy step instead of each tool owning a `skills` verb is in
 [the design guide](docs/DESIGN-GUIDE.md#copy-hand-written-skills-instead-of-giving-them-a-skills-verb);
 the paste-ready procedure is in
 [the consumer guide](docs/CONSUMERS.md#install-the-tool-skills-an-agent-will-read).
+
+## Session-scoped resume state (avoid cross-session collisions)
+
+`.controller-state/` is SHARED by every controller session in this checkout, so helper
+inputs and outputs must be session-scoped, never generic paths:
+
+* `compact-prompt.txt` / `compact-guidance.txt` / `<topic>-resume-detail.md` and the compaction
+  logs belong in `.controller-state/sessions/<PI_SESSION_ID>/` (the id is exported by pi as
+  `PI_SESSION_ID`; `session.json` in that directory records pane, topic and handover pointer).
+* `.controller-state/HANDOFF.md` stays the single, append-only handover LINEAGE because
+  `resume-read.sh <role>` reads it by that fixed path. Each session appends its OWN block
+  header (`(#<n> ...)`) and never rewrites another session's block; a session that needs
+  private working notes writes them in its own `sessions/<id>/` directory instead.
+* Pass the session directory's files explicitly to `pi-compact-resume.sh` and
+  `pi-new-resume.sh` (they take paths as arguments and have no default that could collide).
