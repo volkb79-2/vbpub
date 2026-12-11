@@ -267,8 +267,10 @@ to that repository's gate container. For example, an operator may set
 `PYTEST_XDIST_AUTO_NUM_WORKERS` under `hosts.<alias>.repos.vbpub.env` to bound
 pytest-xdist when a lane uses `-n auto`. This is a private host setting, not a
 repository default. Omit it for xdist's normal automatic selection; `0` runs
-that `-n auto` invocation serially. An empty value is ignored by xdist with a
-warning. The root tester-unified environment forwards the name, and Nyxloom's
+that `-n auto` invocation serially. Run-Gate treats an empty host value as
+absent at the container-forwarding boundary, so xdist also uses its normal
+automatic selection without receiving an empty string. The root tester-unified
+environment forwards the name, and Nyxloom's
 Assay lane explicitly passes it through to pytest. Other command lanes using
 the same environment receive the value too.
 
