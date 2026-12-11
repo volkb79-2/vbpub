@@ -67,6 +67,18 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+# This repository utility shares its parser with the source checkout. Resolve
+# the package beside this file so a globally installed Nyxloom release cannot
+# silently provide a stale parser while reviewing an uninstalled worktree.
+_SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
+if _SOURCE_ROOT.is_dir():
+    sys.path.insert(0, str(_SOURCE_ROOT))
+
+from nyxloom.session_extract.usage_records import (  # noqa: E402 - source path resolved above
+    claude_usage_record,
+    iter_jsonl_records,
+)
+
 W_INPUT = 1.0
 W_CACHE_READ = 0.1
 W_CACHE_CREATE = 1.25
@@ -111,39 +123,26 @@ def _parse_ts(s: str) -> datetime:
 def load_calls(path: Path) -> list[Call]:
     calls: list[Call] = []
     idx = 0
-    with open(path, "r", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if obj.get("type") != "assistant":
-                continue
-            msg = obj.get("message") or {}
-            usage = msg.get("usage")
-            if not usage:
-                continue
-            ts_raw = obj.get("timestamp")
-            try:
-                ts = _parse_ts(ts_raw) if ts_raw else None
-            except ValueError:
-                ts = None
-            if ts is None:
-                continue
-            calls.append(
-                Call(
-                    idx=idx,
-                    ts=ts,
-                    input_tokens=int(usage.get("input_tokens") or 0),
-                    cache_read=int(usage.get("cache_read_input_tokens") or 0),
-                    cache_creation=int(usage.get("cache_creation_input_tokens") or 0),
-                    output_tokens=int(usage.get("output_tokens") or 0),
-                )
-            )
-            idx += 1
+    for raw_position, (_line_index, record) in enumerate(iter_jsonl_records(path)):
+        marker = str(record.get("uuid") or f"line{raw_position}")
+        usage = claude_usage_record(record, marker=marker)
+        if usage is None or not usage.assistant_call:
+            continue
+        try:
+            ts = _parse_ts(usage.timestamp) if usage.timestamp else None
+        except ValueError:
+            ts = None
+        if ts is None:
+            continue
+        calls.append(Call(
+            idx=idx,
+            ts=ts,
+            input_tokens=usage.input_tokens or 0,
+            cache_read=usage.cache_read_tokens or 0,
+            cache_creation=usage.cache_creation_tokens or 0,
+            output_tokens=usage.output_tokens or 0,
+        ))
+        idx += 1
     return calls
 
 
@@ -151,27 +150,24 @@ def iter_tool_uses(path: Path):
     """Yield (call_idx, tool_name, tool_input) for every tool_use block,
     in the same idx space as load_calls (sequential assistant-message order)."""
     idx = 0
-    with open(path, "r", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if obj.get("type") != "assistant":
-                continue
-            msg = obj.get("message") or {}
-            usage = msg.get("usage")
-            if not usage:
-                continue
-            content = msg.get("content")
-            if isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_use":
-                        yield idx, block.get("name"), (block.get("input") or {})
-            idx += 1
+    for raw_position, (_line_index, record) in enumerate(iter_jsonl_records(path)):
+        marker = str(record.get("uuid") or f"line{raw_position}")
+        usage = claude_usage_record(record, marker=marker)
+        if usage is None or not usage.assistant_call:
+            continue
+        try:
+            timestamp = _parse_ts(usage.timestamp) if usage.timestamp else None
+        except ValueError:
+            timestamp = None
+        if timestamp is None:
+            continue
+        message = record.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    yield idx, block.get("name"), (block.get("input") or {})
+        idx += 1
 
 
 # --------------------------------------------------------------------------

@@ -1439,6 +1439,186 @@
       "signature": "sha256:07e0b51842fe68964a4df079cec5f4e4dd8aafc4d3c155a78f90c2f1233cbe3c"
     },
     {
+      "id": "case:route:entrypoint:nyxloom-harness/extract-usage/argument-shape/argument:route:entrypoint:nyxloom-harness/extract-usage/path",
+      "kind": "argument-shape",
+      "members": [
+        "argument:route:entrypoint:nyxloom-harness/extract-usage/path"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/extract-usage",
+      "shape": {
+        "argument_id": "argument:route:entrypoint:nyxloom-harness/extract-usage/path"
+      },
+      "signature": "sha256:c7d49019678d192c65a984e6d76cc0b72260d1712bd067f13d3debc2b6c08173"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/extract-usage/minimum",
+      "kind": "minimum",
+      "members": [
+        "argument:route:entrypoint:nyxloom-harness/extract-usage/path",
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--every",
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--json"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/extract-usage",
+      "shape": {
+        "defaulted_options": [
+          "option:route:entrypoint:nyxloom-harness/extract-usage/--every",
+          "option:route:entrypoint:nyxloom-harness/extract-usage/--json"
+        ],
+        "required_argument_values": {
+          "argument:route:entrypoint:nyxloom-harness/extract-usage/path": 1
+        },
+        "required_arguments": [
+          "argument:route:entrypoint:nyxloom-harness/extract-usage/path"
+        ],
+        "required_exclusive_groups": {},
+        "required_options": []
+      },
+      "signature": "sha256:8e56abf7a6cd91e2c3ec471e4e6c8cf6164672e7fb16e0f26766cbae13dfba15"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/extract-usage/option-choice/option:route:entrypoint:nyxloom-harness/extract-usage/--format/08f6b58559",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--format"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/extract-usage",
+      "shape": {
+        "choice": "codex",
+        "option_id": "option:route:entrypoint:nyxloom-harness/extract-usage/--format"
+      },
+      "signature": "sha256:099da866081d71d844155fed1fbbd57c81ee5ac441816ab6b4a3bd4a932f937f"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/extract-usage/option-choice/option:route:entrypoint:nyxloom-harness/extract-usage/--format/372662df1b",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--format"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/extract-usage",
+      "shape": {
+        "choice": "opencode",
+        "option_id": "option:route:entrypoint:nyxloom-harness/extract-usage/--format"
+      },
+      "signature": "sha256:5985099361a33cfbf962099e75a1ebf37c8d9cb68534704bbb5ae9b624209ba1"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/extract-usage/option-choice/option:route:entrypoint:nyxloom-harness/extract-usage/--format/d84da32b9a",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--format"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/extract-usage",
+      "shape": {
+        "choice": "claude-code",
+        "option_id": "option:route:entrypoint:nyxloom-harness/extract-usage/--format"
+      },
+      "signature": "sha256:e6f6c73a03a4ac7cb670c07f5b6f953892beda2cf143fbf8360c213e77ebc381"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/extract-usage/option-choice/option:route:entrypoint:nyxloom-harness/extract-usage/--format/d9470c6b30",
+      "kind": "option-choice",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--format"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/extract-usage",
+      "shape": {
+        "choice": "pi",
+        "option_id": "option:route:entrypoint:nyxloom-harness/extract-usage/--format"
+      },
+      "signature": "sha256:ed96a0fcbec6cf1c1cd58d5b3cd81ba1f5b381a83d4a5c6d122784a9e2f3ed45"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--debug-raw/--debug-raw",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--debug-raw"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/extract-usage",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/extract-usage/--debug-raw",
+        "spelling": "--debug-raw"
+      },
+      "signature": "sha256:56d792a3f35f21382b105b7479fd5bd14905824384421afe94701b2e8099f8f9"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--every/--every",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--every"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/extract-usage",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/extract-usage/--every",
+        "spelling": "--every"
+      },
+      "signature": "sha256:ad9964e8a10218c982255f917cf9a44953b63429663e4e66da38fac31da8b0ee"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--format/--format",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--format"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/extract-usage",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/extract-usage/--format",
+        "spelling": "--format"
+      },
+      "signature": "sha256:f91d0c9b6b386eb50d2642d3d33ffe9601642b780e72b3346ac4e2406d2c8e8b"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--json/--json",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--json"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/extract-usage",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/extract-usage/--json",
+        "spelling": "--json"
+      },
+      "signature": "sha256:c0f7cc119550ff5bd31672b9b90d2fe9ffb9facd68766c3128412d409caa646f"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--opencode-session/--opencode-session",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--opencode-session"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/extract-usage",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/extract-usage/--opencode-session",
+        "spelling": "--opencode-session"
+      },
+      "signature": "sha256:ad2f67f553206ba1df7b9abf7e63197e2c95ad921c57ef898a35eb8ab1beb94e"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--runs-dir/--runs-dir",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--runs-dir"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/extract-usage",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/extract-usage/--runs-dir",
+        "spelling": "--runs-dir"
+      },
+      "signature": "sha256:b8d198dc9b8dfe27541d0d5200612d7cab00b37b33683ee96bd7f6a7297a7c03"
+    },
+    {
+      "id": "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--traceback/--traceback",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--traceback"
+      ],
+      "route_id": "route:entrypoint:nyxloom-harness/extract-usage",
+      "shape": {
+        "option_id": "option:route:entrypoint:nyxloom-harness/extract-usage/--traceback",
+        "spelling": "--traceback"
+      },
+      "signature": "sha256:9ce3489d9fd760cdd26e00bf320bb844b1844819fb49975efab88d376df60c31"
+    },
+    {
       "id": "case:route:entrypoint:nyxloom-harness/extract/argument-shape/argument:route:entrypoint:nyxloom-harness/extract/path",
       "kind": "argument-shape",
       "members": [
@@ -9579,7 +9759,7 @@
       "confirmation": false,
       "constraints": [],
       "delegated_metadata": [],
-      "description": "Generate a session cost and timeline report. report-sheet is the default; report-detailed prints a readable row per API call; csv is the spreadsheet format. Pi retains recorded usage/cost dimensions and leaves missing values unknown. --detailed remains an alias for --type csv.",
+      "description": "Generate a session cost and timeline report. report-sheet is the default; report-detailed prints a readable row per API call; csv is the spreadsheet format. Pi retains recorded usage/cost dimensions and leaves missing values unknown. Its ↳agents rows are aggregates; use extract-usage for per-session family accounting. --detailed remains an alias for --type csv.",
       "group": "EXPLORATION",
       "id": "route:entrypoint:nyxloom-harness/extract-report",
       "kind": "invocation",
@@ -9621,7 +9801,7 @@
       "subcommand_groups": [],
       "subcommands": [],
       "subcommands_required": false,
-      "summary": "Generate a session cost and timeline report. report-sheet is the default; report-detailed prints a readable row per API call; csv is the spreadsheet format. Pi retains recorded usage/cost dimensions and leaves missing values unknown. --detailed remains an alias for --type csv.",
+      "summary": "Generate a session cost and timeline report. report-sheet is the default; report-detailed prints a readable row per API call; csv is the spreadsheet format. Pi retains recorded usage/cost dimensions and leaves missing values unknown. Its ↳agents rows are aggregates; use extract-usage for per-session family accounting. --detailed remains an alias for --type csv.",
       "synopsis_override": null,
       "syntax_complete": true,
       "usage_override": null
@@ -9886,6 +10066,342 @@
       "subcommands": [],
       "subcommands_required": false,
       "summary": "Discover sessions and available lineage; Pi can list session files from a store or match a project's recorded cwd, but its results are flat because it records no parent/child agent relationships.",
+      "synopsis_override": null,
+      "syntax_complete": true,
+      "usage_override": null
+    },
+    {
+      "actions": [
+        {
+          "action": "argparse._StoreTrueAction",
+          "before_nested_subcommand": false,
+          "canonical": "--traceback",
+          "choices": null,
+          "const": true,
+          "default": {
+            "kind": "suppressed"
+          },
+          "default_present": true,
+          "description": "show a traceback for an unexpected command failure",
+          "dest": "traceback",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--traceback"
+          ],
+          "help_group": "DEBUGGING",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/extract-usage/--traceback",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 0,
+          "nargs": 0,
+          "parser_kwargs": {
+            "action": "store_true"
+          },
+          "parser_path": [
+            "extract-usage"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": true,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "global",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
+          "choices": null,
+          "const": null,
+          "default": null,
+          "description": "Session file, store, directory, or supported session id",
+          "help_group": "positional arguments",
+          "hidden": false,
+          "id": "argument:route:entrypoint:nyxloom-harness/extract-usage/path",
+          "kind": "argument",
+          "metavar": "SESSION_LOG",
+          "minimum_values": 1,
+          "name": "path",
+          "nargs": null,
+          "parser_kwargs": {},
+          "parser_path": [
+            "extract-usage"
+          ],
+          "required": true,
+          "scope": "positional",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
+          "canonical": "--opencode-session",
+          "choices": null,
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "Select an OpenCode session id",
+          "dest": "opencode_session",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--opencode-session"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/extract-usage/--opencode-session",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "default": null
+          },
+          "parser_path": [
+            "extract-usage"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
+          "canonical": "--format",
+          "choices": [
+            "claude-code",
+            "codex",
+            "pi",
+            "opencode"
+          ],
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "Session source format",
+          "dest": "format",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--format"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/extract-usage/--format",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "choices": [
+              "claude-code",
+              "codex",
+              "pi",
+              "opencode"
+            ],
+            "default": null
+          },
+          "parser_path": [
+            "extract-usage"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
+          "canonical": "--runs-dir",
+          "choices": null,
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "Add top-level run transcript JSONL files",
+          "dest": "runs_dir",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--runs-dir"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/extract-usage/--runs-dir",
+          "kind": "option",
+          "metavar": "DIR",
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "default": null,
+            "metavar": "DIR"
+          },
+          "parser_path": [
+            "extract-usage"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
+          "canonical": "--every",
+          "choices": null,
+          "const": null,
+          "default": 25,
+          "default_present": true,
+          "description": "Sample the parent context curve every N assistant calls",
+          "dest": "every",
+          "effective_default": 25,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--every"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/extract-usage/--every",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "default": 25,
+            "type": {
+              "callable": "builtins.int"
+            }
+          },
+          "parser_path": [
+            "extract-usage"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": {
+            "callable": "builtins.int"
+          }
+        },
+        {
+          "action": "argparse._StoreTrueAction",
+          "before_nested_subcommand": false,
+          "canonical": "--json",
+          "choices": null,
+          "const": true,
+          "default": false,
+          "default_present": true,
+          "description": "Emit structured JSON output",
+          "dest": "json",
+          "effective_default": false,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--json"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:nyxloom-harness/extract-usage/--json",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 0,
+          "nargs": 0,
+          "parser_kwargs": {
+            "action": "store_true",
+            "default": false
+          },
+          "parser_path": [
+            "extract-usage"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        }
+      ],
+      "aliases": [],
+      "behavior": [],
+      "common_controls": [
+        "--color",
+        "--debug",
+        "--debug-raw",
+        "--help",
+        "--log-level",
+        "--no-color",
+        "--quiet",
+        "--version"
+      ],
+      "confirmation": false,
+      "constraints": [],
+      "delegated_metadata": [],
+      "description": "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked controller run logs are included; --runs-dir adds top-level Pi run-stream or Codex rollout JSONL files.",
+      "group": "EXPLORATION",
+      "id": "route:entrypoint:nyxloom-harness/extract-usage",
+      "kind": "invocation",
+      "no_args_action": false,
+      "opaque_fields": [],
+      "parser_configured_by_callback": false,
+      "parser_settings": [
+        {
+          "allow_abbrev": false,
+          "fromfile_prefix_chars": null,
+          "has_negative_number_optionals": false,
+          "negative_number_matcher": {
+            "flags": 32,
+            "pattern": "-\\.?\\d"
+          },
+          "negative_number_matcher_custom": false,
+          "parser_path": [],
+          "prefix_chars": "-"
+        },
+        {
+          "allow_abbrev": false,
+          "fromfile_prefix_chars": null,
+          "has_negative_number_optionals": false,
+          "negative_number_matcher": {
+            "flags": 32,
+            "pattern": "-\\.?\\d"
+          },
+          "negative_number_matcher_custom": false,
+          "parser_path": [
+            "extract-usage"
+          ],
+          "prefix_chars": "-"
+        }
+      ],
+      "path": [
+        "extract-usage"
+      ],
+      "single_command": false,
+      "subcommand_groups": [],
+      "subcommands": [],
+      "subcommands_required": false,
+      "summary": "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked controller run logs are included; --runs-dir adds top-level Pi run-stream or Codex rollout JSONL files.",
       "synopsis_override": null,
       "syntax_complete": true,
       "usage_override": null

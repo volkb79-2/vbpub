@@ -125,6 +125,43 @@ the sessions. Directory discovery recurses by default; for example,
 `CODEX_HOME="$HOME/.codex2" nyxloom-harness extract-sessions codex` scans
 `~/.codex2/sessions` and its dated subdirectories.
 
+## Session-family usage report
+
+`extract-usage SESSION_OR_FAMILY` resolves a session family and prints one
+content-free row per parent/session, subagent, and linked controller run
+(including Codex runs). Claude controller run logs named in its launch records
+are included automatically.
+Use `--runs-dir DIR` to add top-level Pi run-stream or Codex rollout JSONL
+files from an explicit directory. `--json` emits the same data as structured
+JSON; `--every N` controls parent context-curve sampling (default 25 calls).
+
+One invocation answers the common operator questions together:
+
+```bash
+nyxloom-harness extract-usage SESSION_ID \
+  --runs-dir "$CONTROLLER_RUNS_DIR"
+```
+
+The report starts with the latest family compaction, its trigger and token
+change. The family header gives the subagent and Codex-run counts. The session
+table gives each transcript's model, effort, timestamps, assistant-call count,
+input/output/cache token totals, peak context and last observed context. The
+parent curve includes each sampling interval, each compaction boundary and the
+final observed call; child rows retain their peak and last context values.
+Model and UTC-day totals follow, with source-reported costs when available.
+
+Transcripts are read line by line, and only usage metadata is retained. Message
+text, tool arguments, results, and compaction summaries are never included in
+this report. Missing token dimensions remain unknown instead of being treated
+as zero. Context tokens are derived from input + cache-creation + cache-read
+usage, not from a model's internal context counter. Codex input is reconstructed
+by subtracting cached-input and cache-write subsets from its inclusive input
+field. Pi cost dimensions retain their recorded values, but the source does
+not establish their currency; no dollar price is estimated. A compaction curve
+point without a source pre-token count carries the last observed context and is
+marked estimated. `extract-report`'s `↳agents` rows remain block aggregates;
+use `extract-usage` when you need the individual session rows.
+
 ## Mechanical stall detection (Codex)
 
 `nyxloom-harness extract --stop-state` reads both durable Codex rollout

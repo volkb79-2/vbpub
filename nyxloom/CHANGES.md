@@ -10,6 +10,11 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   every previously valid value remains valid.
 
 ### Added
+- `nyxloom-harness extract-usage SESSION_OR_FAMILY` reports per-session,
+  subagent, and linked Codex-run token use, context growth, compactions, and
+  model/day totals in text or JSON. It reads JSONL incrementally, emits no
+  transcript content, shares the normalized usage reader with `extract-report`
+  and `jsonl-metrics.py`, and keeps unknown dimensions explicit.
 - `nyxloom-harness search --view hits` searches normalized source records with
   regex/literal matching, role and record-type filters, normalized context,
   counts, and JSON output across explicit session-family, project, store,

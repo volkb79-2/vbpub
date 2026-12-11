@@ -1671,7 +1671,9 @@ def cmd_extract_report(args) -> int:
     operator overview. report-detailed shows one human-readable row per API
     call. csv writes the detailed per-call data for spreadsheet/import use.
     --json emits the selected report shape as JSON; Pi's report-sheet JSON
-    includes both blocks and its exact per-call usage/cost ledger.
+    includes both blocks and its exact per-call usage/cost ledger. Its
+    `↳agents` rows remain aggregates; use `extract-usage SESSION` for one row
+    per family session, context growth, compactions, and model/day totals.
     """
     from .session_extract import stats
     from .session_extract.adapters import detect
@@ -1719,6 +1721,48 @@ def cmd_extract_report(args) -> int:
         print(stats.render_detailed_csv(rows), end="")
     else:
         print(stats.render_detailed_text(rows), end="")
+    return 0
+
+
+def cmd_extract_usage(args) -> int:
+    """extract-usage <session-or-family> [--runs-dir DIR] [--json]
+
+    Content-free token, context, and compaction accounting for one resolved
+    session family. Claude controller launches linked from the family are
+    included automatically; --runs-dir adds top-level Pi run-stream or Codex
+    rollout JSONL files from an explicitly selected directory.
+    """
+    import json as jsonlib
+
+    from .session_extract.locate import LocateError, resolve_session_family
+    from .session_extract.usage_report import build_usage_report, render_usage_report
+
+    client = {
+        "claude-code": "claude",
+        "codex": "codex",
+        "pi": "pi",
+        "opencode": "opencode",
+    }.get(getattr(args, "format", None))
+    try:
+        family = resolve_session_family(
+            args.path,
+            Path.cwd(),
+            session_id=getattr(args, "opencode_session", None),
+            client=client,
+        )
+        report = build_usage_report(
+            family,
+            runs_dir=Path(args.runs_dir).expanduser() if args.runs_dir else None,
+            every=args.every,
+        )
+    except (LocateError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(jsonlib.dumps(report, indent=2))
+    else:
+        print(render_usage_report(report), end="")
     return 0
 
 
