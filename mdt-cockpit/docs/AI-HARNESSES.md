@@ -308,10 +308,22 @@ is the honest comparison; every cell marked **verified** was measured on this ho
 | Open Design — Volker / Github2 | Pi | provider IDs in `~/.pi/agent/models.json` |
 | OpenRouter ×2 | **not wired** in these three | — |
 
-Only one of the two Codex homes is usable for `gpt-6.2-sol`: the default home answers
-`model_not_in_accessible_catalog` ("not supported when using Codex with a ChatGPT account"), so any
-launcher MUST force the working home instead of inheriting `CODEX_HOME`. The two homes are also
-rate-limited independently.
+### Querying Codex's model catalog from the console (slugs, not display names)
+
+`scripts/controller/codex-models.sh [--home PATH] [--json] [--efforts]` asks the app-server's
+`model/list` JSON-RPC over stdio and prints the slug `-m` takes, the display name, the default
+reasoning effort and every effort the model accepts. The TUI's `/model` picker is NOT a slug
+reference: it shows display names ("GPT-6-Sol") and only the server's default page.
+
+Measured 2026-11-12 (codex 0.177.1), `gpt-6.2-sol` exists in BOTH homes' catalogs (`~/.codex`: 11
+models, `~/.codex2`: 8 models; the newer `gpt-6.2-*` entries are absent from the picker's default
+page), so the earlier hypothesis "the default CODEX_HOME refuses sol" is NOT confirmed by
+`model/list`. What is measured is only this: an INTERACTIVE session on `~/.codex2` answered
+`gpt-6.2-sol` with HTTP 400 `model_not_in_accessible_catalog` ("not supported when using Codex with
+a ChatGPT account") while a `codex exec -m gpt-6.2-sol` run on the same home completed earlier the
+same day. Entitlement is checked at inference time, not by the catalog, and the two are not
+interchangeable; the cause of that single refusal is still open. The catalog query is the authority
+for SLUGS, never for entitlement.
 
 ### Gaps against the planned `agctl`
 
