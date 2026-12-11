@@ -5912,16 +5912,28 @@ def test_git_project_resolution_covers_empty_failure_and_command_error(monkeypat
     assert search._git_project_root(tmp_path) is None
 
 
-def test_record_hit_rejects_invalid_role_type_and_context_before_discovery(monkeypatch):
+def test_record_hit_rejects_invalid_role_before_discovery(monkeypatch):
     monkeypatch.setattr(search, "_record_scope_sources", lambda **_kwargs: pytest.fail(
         "invalid record filters must fail before source discovery",
     ))
     with pytest.raises(search.SearchUsageError, match="record --role"):
         search.search_record_hits("needle", scopes=("extra",), extra_paths=("notes.txt",), role="other")
+
+
+def test_record_hit_rejects_unknown_type_before_discovery(monkeypatch):
+    monkeypatch.setattr(search, "_record_scope_sources", lambda **_kwargs: pytest.fail(
+        "invalid record filters must fail before source discovery",
+    ))
     with pytest.raises(search.SearchUsageError, match="unknown record type"):
         search.search_record_hits(
-            "needle", scopes=("extra",), extra_paths=("notes.txt",), record_types=("unknown",),
+            "needle", scopes=("extra",), extra_paths=("notes.txt",), record_types=("unregistered-record",),
         )
+
+
+def test_record_hit_rejects_invalid_context_before_discovery(monkeypatch):
+    monkeypatch.setattr(search, "_record_scope_sources", lambda **_kwargs: pytest.fail(
+        "invalid record filters must fail before source discovery",
+    ))
     with pytest.raises(search.SearchUsageError, match="non-negative integer"):
         search.search_record_hits("needle", scopes=("extra",), extra_paths=("notes.txt",), context=True)
 
