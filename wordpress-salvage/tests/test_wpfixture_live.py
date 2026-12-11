@@ -38,7 +38,7 @@ def test_crawl_the_fixture_and_verify_the_mirror(tmp_path: Path) -> None:
     crawler.preflight()
     result = crawler.run()
     # The crawl fills the raw tree; the static mirror is a separate publish step.
-    publish.stage(crawler.ws.raw_dir, crawler.ws.site_dir)
+    publish.stage(crawler.ws.raw_dir, crawler.ws.site_dir, force=True)
 
     assert result.pages, "the fixture produced no pages"
     assert not result.failures, f"crawl failures: {result.failures[:3]}"
