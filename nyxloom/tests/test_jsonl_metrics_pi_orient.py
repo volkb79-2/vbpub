@@ -761,6 +761,17 @@ def test_bash_mutation_heuristic_keeps_glob_targets_for_mutating_commands(
     assert expected_target in metrics._bash_mutation_targets(command)
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "perl -i -pe 's/x/y/' /dev/null",
+        "cp source.py /dev/null",
+    ],
+)
+def test_bash_mutation_heuristic_excludes_dev_targets(metrics, command):
+    assert "/dev/null" not in metrics._bash_mutation_targets(command)
+
+
 def test_bash_lexer_finds_writes_in_loops_wrappers_and_chains(metrics):
     loop = "for n in 1 2; do perl -i -pe 's/x/y/' src/a.py; done"
     chained = "sed -n '1,5p' a.py; sed -i 's/x/y/' b.py"
