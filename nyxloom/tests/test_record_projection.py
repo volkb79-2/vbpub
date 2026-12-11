@@ -653,3 +653,37 @@ def test_claude_and_codex_extractors_drop_unprojected_lifecycle_and_calls(monkey
         {"type": "compacted", "payload": {"message": "boundary"}},
         7, "compact", ExtractConfig(), codex.StreamState(),
     ) == []
+
+
+def test_optional_tool_link_and_unknown_codex_completion_are_omitted(tmp_path):
+    without_call_id = claude_code.project_record({
+        "type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "", "content": "finished",
+        }]},
+    }, source_path=tmp_path / "transcript.jsonl", session_id="claude-1")
+    assert without_call_id[0].record_type == "tool_result"
+    assert "tool_call_id" not in without_call_id[0].metadata_fields
+
+    unknown_completion = codex.project_record({
+        "type": "response_item", "payload": {
+            "type": "item_completed", "item": {"type": "FutureItem"},
+        },
+    }, source_path=tmp_path / "rollout.jsonl", session_id="codex-1")
+    assert unknown_completion == ()
+
+
+def test_unprojected_claude_compact_records_do_not_gain_lifecycle_events(monkeypatch):
+    monkeypatch.setattr(claude_code, "project_record", lambda _record: ())
+
+    summary = claude_code.parse_record({
+        "type": "assistant", "uuid": "summary", "isCompactSummary": True,
+        "message": {"content": []},
+    }, 1, "summary", ExtractConfig(), claude_code.StreamState())
+    assert all(event.kind is not EventKind.LIFECYCLE_MARKER for event in summary)
+
+    command = claude_code.parse_record({
+        "type": "user", "uuid": "command", "message": {"content": [
+            {"type": "text", "text": "<command-name>compact</command-name>"},
+        ]},
+    }, 2, "command", ExtractConfig(), claude_code.StreamState())
+    assert command == []

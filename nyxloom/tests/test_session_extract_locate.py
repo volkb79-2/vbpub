@@ -2040,7 +2040,10 @@ def test_project_opencode_deduplicates_physical_stores_and_pi_filters_cwd(
     alias.hardlink_to(store)
     directory_store = tmp_path / "directory.db"
     directory_store.mkdir()
-    monkeypatch.setattr(locate, "_opencode_db_candidates", lambda: [directory_store, store, alias])
+    monkeypatch.setattr(
+        locate, "_opencode_db_candidates",
+        lambda: [directory_store, store, store, alias],
+    )
     from nyxloom.session_extract.adapters import opencode
 
     monkeypatch.setattr(opencode, "sniff", lambda path: path in {store, alias})
@@ -2220,10 +2223,20 @@ def test_claude_source_scans_skip_malformed_shapes_and_deduplicate_launch_refere
     ) + "\n", encoding="utf-8")
     assert not claude_code.has_conversation_records(beyond_prefix)
 
+    short_nonconversation = tmp_path / "short-nonconversation.jsonl"
+    short_nonconversation.write_text(
+        json.dumps({"type": "summary"}) + "\n" + json.dumps({"type": "metadata"}) + "\n",
+        encoding="utf-8",
+    )
+    assert not claude_code.has_conversation_records(short_nonconversation)
+
     malformed_launch = '{"Bash": "tool_use"\n'
     launch_rows = (
         malformed_launch,
         "[]",
+        json.dumps({"type": "user", "Bash": "tool_use"}),
+        json.dumps({"type": "assistant", "Bash": "tool_use",
+                    "message": {"content": "not a list"}}),
         json.dumps({"type": "user", "message": {"content": []}}),
         json.dumps({"type": "assistant", "message": {"content": "text"}}),
         json.dumps({"type": "assistant", "message": {"content": [
@@ -2255,6 +2268,8 @@ def test_agentcomms_launch_reference_fallbacks_preserve_run_identity(tmp_path, m
     from nyxloom.session_extract.events import EventKind
 
     launcher = Path("/tmp/controller/codex-impl.sh")
+    assert agentcomms._launch_run_reference(launcher, [], None) is None
+    assert agentcomms._launch_run_reference(launcher, ["brief.md"], None) is None
     assert agentcomms._launch_run_reference(launcher, ["brief.md", "-invalid"], None) is None
     assert agentcomms.launch_run_reference("echo no launcher", None) is None
 
@@ -2279,3 +2294,367 @@ def test_agentcomms_launch_reference_fallbacks_preserve_run_identity(tmp_path, m
         ExtractConfig(agent_comms="summary"), 1, "marker", "",
     )
     assert [event.kind for event in events] == [EventKind.AGENT_OUT]
+
+
+def test_project_claude_ignores_a_directory_named_like_a_transcript(home, tmp_path):
+    project = tmp_path / "workspace"
+    project.mkdir()
+    store = home / ".claude" / "projects" / escape_cwd(project)
+    (store / "not-a-transcript.jsonl").mkdir(parents=True)
+
+    scope = locate.resolve_project_families(project, clients=("claude",))
+
+    assert scope.families == ()
+    assert scope.issues == ()
+
+
+def test_opencode_project_discovery_reports_store_probe_errors(tmp_path, monkeypatch):
+    from nyxloom.session_extract.adapters import opencode
+
+    corrupt = tmp_path / "corrupt.db"
+    unsupported = tmp_path / "unsupported.db"
+    corrupt.write_bytes(b"corrupt")
+    unsupported.write_bytes(b"unsupported")
+    monkeypatch.setattr(locate, "_opencode_db_candidates", lambda: [corrupt, unsupported])
+    monkeypatch.setattr(opencode, "sniff", lambda _path: False)
+    monkeypatch.setattr(
+        locate, "_sqlite_read_probe_error",
+        lambda path: "database header denied" if path == corrupt else None,
+    )
+
+    families, issues = [], []
+    locate._project_opencode_families(tmp_path, families, issues)
+
+    assert families == []
+    assert [(issue.code, issue.path) for issue in issues] == [
+        ("unreadable_opencode_store", corrupt),
+    ]
+
+
+def test_opencode_project_discovery_names_unreadable_store_stat(tmp_path, monkeypatch):
+    store = tmp_path / "unreadable.db"
+    store.write_bytes(b"database")
+    monkeypatch.setattr(locate, "_opencode_db_candidates", lambda: [store])
+    original_stat = Path.stat
+
+    def deny_store(path, *args, **kwargs):
+        if path == store:
+            raise PermissionError("store stat denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", deny_store)
+    families, issues = [], []
+    locate._project_opencode_families(tmp_path, families, issues)
+
+    assert families == []
+    assert issues[0].code == "unreadable_opencode_store"
+    assert issues[0].disposition == "indeterminate"
+
+
+def test_session_store_walk_names_stat_errors_and_skips_nonregular_entries(tmp_path, monkeypatch):
+    import os
+
+    root = tmp_path / "store"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    fifo = nested / "pipe"
+    os.mkfifo(fifo)
+    original_stat = Path.stat
+
+    def deny_root(path, *args, **kwargs):
+        if path == root:
+            raise PermissionError("root stat denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", deny_root)
+    with pytest.raises(LocateError, match="inspect.*root stat denied"):
+        locate._walk_session_store_files([root])
+
+    monkeypatch.setattr(Path, "stat", original_stat)
+    assert locate._walk_session_store_files([root]) == []
+
+
+@pytest.mark.parametrize(
+    ("failure", "code", "disposition"),
+    [
+        (FileNotFoundError("parent disappeared"), "missing_primary", "partial"),
+        (PermissionError("parent resolve denied"), "unreadable_primary", "indeterminate"),
+    ],
+)
+def test_claude_family_reports_parent_disappearing_after_metadata_read(
+    home, monkeypatch, failure, code, disposition,
+):
+    parent_id = "12345678-1234-1234-1234-123456789abc"
+    parent = _claude_family_file(
+        home / ".claude" / "projects" / "-workspace" / f"{parent_id}.jsonl",
+        parent_id,
+    )
+    original_resolve = Path.resolve
+    calls = 0
+
+    def fail_second_resolve(path, *args, **kwargs):
+        nonlocal calls
+        if path == parent and kwargs.get("strict") is True:
+            calls += 1
+            if calls == 2:
+                raise failure
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", fail_second_resolve)
+    family = locate._claude_session_family(parent)
+
+    issue = next(item for item in family.issues if item.code == code)
+    assert issue.disposition == disposition
+    assert family.primary is None
+
+
+def test_claude_family_names_entries_that_vanish_or_cannot_be_inspected(
+    home, monkeypatch,
+):
+    parent_id = "12345678-1234-1234-1234-123456789abc"
+    project = home / ".claude" / "projects" / "-workspace"
+    parent = _claude_family_file(project / f"{parent_id}.jsonl", parent_id)
+    subagents = project / parent_id / "subagents"
+    ignored_directory = subagents / "agent-directory.jsonl"
+    ignored_directory.mkdir(parents=True)
+    unreadable = _claude_family_file(subagents / "agent-unreadable.jsonl", "unreadable")
+    vanished = _claude_family_file(subagents / "agent-vanished.jsonl", "vanished")
+    denied = _claude_family_file(subagents / "agent-denied.jsonl", "denied")
+    bad_metadata = _claude_family_file(subagents / "agent-metadata.jsonl", "metadata")
+    original_mode = locate._entry_mode_if_present
+    original_stat = Path.stat
+    from nyxloom.session_extract.adapters import claude_code
+
+    def inspect_entry(path):
+        if path == unreadable:
+            raise LocateError("entry permission denied")
+        if path in {vanished, denied}:
+            return stat.S_IFREG
+        return original_mode(path)
+
+    def fail_entry_stat(path, *args, **kwargs):
+        if path == vanished:
+            raise FileNotFoundError("entry vanished")
+        if path == denied:
+            raise PermissionError("entry stat denied")
+        return original_stat(path, *args, **kwargs)
+
+    original_metadata = claude_code.session_metadata
+
+    def fail_metadata(path):
+        if path == bad_metadata:
+            raise PermissionError("transcript metadata denied")
+        return original_metadata(path)
+
+    monkeypatch.setattr(locate, "_entry_mode_if_present", inspect_entry)
+    monkeypatch.setattr(Path, "stat", fail_entry_stat)
+    monkeypatch.setattr(claude_code, "session_metadata", fail_metadata)
+    family = locate._claude_session_family(parent)
+
+    issue_codes = {issue.code for issue in family.issues}
+    assert "unreadable_family_entry" in issue_codes
+    assert "unreadable_subagent_transcript" in issue_codes
+    assert not any(issue.path == vanished for issue in family.issues)
+    assert all(member.path != ignored_directory for member in family.members)
+
+
+def test_claude_family_reports_duplicate_ids_from_repeated_directory_entries(
+    home, monkeypatch,
+):
+    from types import SimpleNamespace
+
+    parent_id = "12345678-1234-1234-1234-123456789abc"
+    child_id = "aaaaaaaaaaaaaaaaa"
+    project = home / ".claude" / "projects" / "-workspace"
+    parent = _claude_family_file(project / f"{parent_id}.jsonl", parent_id)
+    child = _claude_family_file(
+        project / parent_id / "subagents" / f"agent-{child_id}.jsonl", child_id,
+    )
+    sidecar = child.parent / f"agent-{child_id}.meta.json"
+    sidecar.write_text("{}", encoding="utf-8")
+    original_scan = locate._scan_directory
+    original_stat = Path.stat
+    original_mode = locate._entry_mode_if_present
+    inode = 0
+
+    def repeated_scan(path, **kwargs):
+        if path == child.parent:
+            return [child, child, sidecar, sidecar]
+        return original_scan(path, **kwargs)
+
+    def unique_entry_stat(path, *args, **kwargs):
+        nonlocal inode
+        if path in {child, sidecar}:
+            inode += 1
+            return SimpleNamespace(st_dev=1, st_ino=inode, st_mode=stat.S_IFREG)
+        return original_stat(path, *args, **kwargs)
+
+    def regular_entry(path):
+        if path in {child, sidecar}:
+            return stat.S_IFREG
+        return original_mode(path)
+
+    monkeypatch.setattr(locate, "_scan_directory", repeated_scan)
+    monkeypatch.setattr(Path, "stat", unique_entry_stat)
+    monkeypatch.setattr(locate, "_entry_mode_if_present", regular_entry)
+    family = locate._claude_session_family(parent)
+
+    assert {issue.code for issue in family.issues} >= {
+        "duplicate_subagent_id", "duplicate_sidecar_id",
+    }
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError("transcript vanished"),
+                                      PermissionError("transcript resolve denied")])
+def test_claude_family_handles_subagent_disappearing_at_resolution(
+    home, monkeypatch, failure,
+):
+    parent_id = "12345678-1234-1234-1234-123456789abc"
+    child_id = "aaaaaaaaaaaaaaaaa"
+    project = home / ".claude" / "projects" / "-workspace"
+    parent = _claude_family_file(project / f"{parent_id}.jsonl", parent_id)
+    child = _claude_family_file(
+        project / parent_id / "subagents" / f"agent-{child_id}.jsonl", child_id,
+    )
+    (child.parent / f"agent-{child_id}.meta.json").write_text("{}", encoding="utf-8")
+    original_resolve = Path.resolve
+
+    def fail_child_resolve(path, *args, **kwargs):
+        if path == child and kwargs.get("strict") is True:
+            raise failure
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", fail_child_resolve)
+    family = locate._claude_session_family(parent)
+
+    assert all(member.path != child for member in family.members)
+    if isinstance(failure, FileNotFoundError):
+        assert not any(issue.code == "unreadable_subagent_transcript" for issue in family.issues)
+    else:
+        assert any(issue.code == "unreadable_subagent_transcript" for issue in family.issues)
+
+
+def test_requested_unrecognized_claude_child_is_named_as_unlisted(home, monkeypatch):
+    from nyxloom.session_extract.adapters import claude_code
+
+    parent_id = "12345678-1234-1234-1234-123456789abc"
+    child_id = "aaaaaaaaaaaaaaaaa"
+    project = home / ".claude" / "projects" / "-workspace"
+    _claude_family_file(project / f"{parent_id}.jsonl", parent_id)
+    child = _claude_family_file(
+        project / parent_id / "subagents" / f"agent-{child_id}.jsonl", child_id,
+    )
+    original_metadata = claude_code.session_metadata
+
+    def reject_child(path):
+        return None if path == child else original_metadata(path)
+
+    monkeypatch.setattr(claude_code, "session_metadata", reject_child)
+    family = locate._claude_session_family(child)
+
+    assert {issue.code for issue in family.issues} >= {
+        "invalid_subagent_transcript", "unlisted_requested_subagent",
+    }
+
+
+def test_claude_family_deduplicates_run_logs_and_names_unreadable_logs(
+    home, tmp_path, monkeypatch,
+):
+    from nyxloom.session_extract.adapters import claude_code
+
+    parent_id = "12345678-1234-1234-1234-123456789abc"
+    child_id = "aaaaaaaaaaaaaaaaa"
+    project = home / ".claude" / "projects" / "-workspace"
+    parent = _claude_family_file(project / f"{parent_id}.jsonl", parent_id)
+    _claude_family_file(
+        project / parent_id / "subagents" / f"agent-{child_id}.jsonl", child_id,
+    )
+    run_log = tmp_path / "run-1.jsonl"
+    run_alias = tmp_path / "run-2.jsonl"
+    run_log.write_text("{}\n", encoding="utf-8")
+    run_alias.hardlink_to(run_log)
+
+    def references(path):
+        if path == parent:
+            return (("run-1", run_log),)
+        return (("run-2", run_alias),)
+
+    monkeypatch.setattr(claude_code, "launch_run_references", references)
+    family = locate._claude_session_family(parent)
+    assert family.run_logs == (run_log,)
+
+    denied_log = tmp_path / "denied-run.jsonl"
+    denied_log.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(claude_code, "launch_run_references", lambda _path: (("denied", denied_log),))
+    original_stat = Path.stat
+
+    def deny_run_stat(path, *args, **kwargs):
+        if path == denied_log:
+            raise PermissionError("run log stat denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", deny_run_stat)
+    unreadable = locate._claude_session_family(parent)
+    assert any(issue.code == "unreadable_run_log" for issue in unreadable.issues)
+
+
+def test_adapter_family_wraps_agent_discovery_failures(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from nyxloom.session_extract import adapters, sessions
+
+    source = tmp_path / "rollout.jsonl"
+    source.write_text("{}\n", encoding="utf-8")
+    target = locate.SessionRef(source, "session")
+    monkeypatch.setattr(
+        adapters, "get_adapter", lambda _client: SimpleNamespace(list_agents=True),
+    )
+    monkeypatch.setattr(
+        sessions, "list_agents",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError("agent store denied")),
+    )
+
+    with pytest.raises(LocateError, match="could not resolve codex session family.*agent store denied"):
+        locate._adapter_session_family(target, "codex")
+
+
+def test_resolve_session_family_preserves_or_supplies_explicit_session_identity(
+    tmp_path, monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from nyxloom.session_extract import adapters
+
+    source = tmp_path / "session.jsonl"
+    source.write_text("{}\n", encoding="utf-8")
+    target = locate.SessionRef(source)
+    monkeypatch.setattr(locate, "resolve_session_ref", lambda *_args, **_kwargs: target)
+    monkeypatch.setattr(adapters, "detect", lambda _path: SimpleNamespace(name="reasonix"))
+    monkeypatch.setattr(adapters, "get_adapter", lambda _client: SimpleNamespace())
+
+    supplied = locate.resolve_session_family("session", session_id="supplied")
+    assert supplied.primary.session_id == "supplied"
+
+    existing = locate.SessionRef(source, "native")
+    monkeypatch.setattr(locate, "resolve_session_ref", lambda *_args, **_kwargs: existing)
+    preserved = locate.resolve_session_family("session", session_id="ignored")
+    assert preserved.primary.session_id == "native"
+
+
+def test_claude_family_wraps_requested_transcript_resolution_errors(tmp_path, monkeypatch):
+    missing = tmp_path / "missing.jsonl"
+    with pytest.raises(LocateError, match="transcript disappeared"):
+        locate._claude_session_family(missing)
+
+    source = tmp_path / "unreadable.jsonl"
+    source.write_text("{}\n", encoding="utf-8")
+    original_resolve = Path.resolve
+
+    def deny_source(path, *args, **kwargs):
+        if path == source and kwargs.get("strict") is True:
+            raise PermissionError("source resolve denied")
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", deny_source)
+    with pytest.raises(LocateError, match="indeterminate.*source resolve denied"):
+        locate._claude_session_family(source)

@@ -1114,3 +1114,17 @@ def test_an_assistant_message_with_no_role_is_counted_as_MISSING(tmp_path):
     assert _events(path) == []
     _, report = pi.parse_with_stats(path, str(path), ExtractConfig())
     assert report.unknown_roles == {"missing": 1}
+
+
+def test_pi_compact_command_projects_as_a_lifecycle_event(tmp_path):
+    path = _stored(tmp_path / "compact-command.jsonl", [
+        _session_header(),
+        _stored_message("user", [_text("/compact preserve the active task")]),
+    ])
+
+    events = _events(path)
+
+    assert [(event.kind, event.text) for event in events] == [
+        (EventKind.LIFECYCLE_MARKER, "/compact preserve the active task"),
+    ]
+    assert events[0].meta["boundary_type"] == "compact_command"

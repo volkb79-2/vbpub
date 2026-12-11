@@ -5777,6 +5777,7 @@ def test_extra_file_walk_deduplicates_files_and_skips_git_and_symlink_entries(tm
     git_dir = root / ".git"
     git_dir.mkdir()
     (git_dir / "ignored").write_text("ignored", encoding="utf-8")
+    os.mkfifo(nested / "pipe")
     linked_dir = root / "linked-dir"
     linked_dir.symlink_to(nested, target_is_directory=True)
     linked_file = root / "linked-file"
@@ -5985,6 +5986,7 @@ def test_extra_file_expansion_deduplicates_physical_inputs_and_classifies_stream
     expanded = search._extra_files((root, directory_alias, duplicate))
     assert len({(path.stat().st_dev, path.stat().st_ino) for path in expanded}) == 1
     assert len(expanded) == 1
+    assert search._extra_files((document, duplicate)) == (document.resolve(),)
 
     unsupported = tmp_path / "unsupported.sqlite"
     unsupported.write_text("not a database", encoding="utf-8")
@@ -6448,3 +6450,247 @@ def test_render_record_hit_formats_sparse_lineage_and_context(
         assert "subagent=" not in rendered
     else:
         assert f"    {lineage}" in rendered
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (FileNotFoundError("directory vanished"), None),
+        (PermissionError("directory stat denied"), "could not inspect extra source directory"),
+    ],
+)
+def test_extra_file_walk_names_or_skips_a_directory_that_changes_during_scan(
+    tmp_path, monkeypatch, failure, expected,
+):
+    directory = tmp_path / "extra"
+    directory.mkdir()
+    original_stat = Path.stat
+    calls = 0
+
+    def fail_second_stat(path, *args, **kwargs):
+        nonlocal calls
+        if path == directory:
+            calls += 1
+            if calls == 2:
+                raise failure
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_second_stat)
+    if expected is None:
+        assert search._extra_files((directory,)) == ()
+    else:
+        with pytest.raises(search.SearchError, match=expected):
+            search._extra_files((directory,))
+
+
+def test_extra_file_walk_reports_an_entry_that_disappears_during_stat(tmp_path, monkeypatch):
+    directory = tmp_path / "extra"
+    directory.mkdir()
+
+    class DisappearingEntry:
+        name = "gone.txt"
+
+        def is_symlink(self):
+            return False
+
+        def stat(self, *, follow_symlinks):
+            assert follow_symlinks is False
+            raise PermissionError("entry changed during scan")
+
+    class Scan:
+        def __enter__(self):
+            return [DisappearingEntry()]
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(search.os, "scandir", lambda _path: Scan())
+    with pytest.raises(search.SearchError, match="could not inspect extra source.*entry changed"):
+        search._extra_files((directory,))
+
+
+def test_extra_classification_wraps_sqlite_errors_and_keeps_unknown_adapters_as_text(
+    tmp_path, monkeypatch,
+):
+    from nyxloom.session_extract import adapters
+    from nyxloom.session_extract.adapters import opencode
+
+    database = tmp_path / "bad.sqlite"
+    database.write_bytes(b"not a database")
+
+    def reject_database(_path):
+        raise sqlite3.DatabaseError("schema read denied")
+
+    monkeypatch.setattr(opencode, "sniff", reject_database)
+    with pytest.raises(search.SearchError, match="could not classify extra source.*schema read denied"):
+        search._extra_discovered_sessions((database,))
+
+    unknown = tmp_path / "future-stream.jsonl"
+    unknown.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(adapters, "detect", lambda _path: SimpleNamespace(name="future-adapter"))
+    discovered = search._extra_discovered_sessions((unknown,))
+    assert discovered["extra"][0].source == str(unknown.resolve())
+
+
+def test_record_scope_inference_and_resolution_errors_are_reported(tmp_path, monkeypatch):
+    from nyxloom.session_extract import locate
+
+    project = tmp_path / "project"
+    project.mkdir()
+    source = project / "parent.jsonl"
+    source.write_text(json.dumps({
+        "type": "user", "sessionId": "parent", "parentUuid": None,
+        "cwd": str(project), "message": {"content": "fixture"},
+    }) + "\n", encoding="utf-8")
+    member = locate.FamilyMember("claude", "parent", source, "primary", cwd=str(project))
+    family = locate.SessionFamily("claude", "parent", source, member, (member,))
+    project_scope = locate.ProjectScope(project, (family,))
+
+    monkeypatch.setattr(search, "_git_project_root", lambda _cwd: project)
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {})
+    monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs: project_scope)
+    selected, discovered, _skipped = search._record_scope_sources(
+        scopes=(), project_dir=None, session_ref=None, extra_paths=(), client=None,
+        source_roots=None, progress=None,
+    )
+    assert selected == ("claude",)
+    assert [row.session_id for row in discovered["claude"]] == ["parent"]
+
+    selected, discovered, _skipped = search._record_scope_sources(
+        scopes=("project",), project_dir=None, session_ref=None, extra_paths=(),
+        client=None, source_roots=None, progress=None,
+    )
+    assert selected == ("claude",)
+    assert [row.session_id for row in discovered["claude"]] == ["parent"]
+
+    monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs:
+                        locate.ProjectScope(project, ()))
+    with pytest.raises(search.SearchUsageError, match="no source scope was supplied"):
+        search._record_scope_sources(
+            scopes=(), project_dir=None, session_ref=None, extra_paths=(), client=None,
+            source_roots=None, progress=None,
+        )
+
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {
+        "claude": frozenset({"parent"}),
+    })
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: family)
+    selected, discovered, _skipped = search._record_scope_sources(
+        scopes=("current", "extra"), project_dir=None, session_ref=None,
+        extra_paths=(source,), client="claude", source_roots=None, progress=None,
+    )
+    assert selected == ("claude",)
+    assert [row.session_id for row in discovered["claude"]] == ["parent"]
+
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {})
+    monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs:
+                        (_ for _ in ()).throw(LocateError("project scan denied")))
+    with pytest.raises(search.SearchError, match="project scan denied"):
+        search._record_scope_sources(
+            scopes=(), project_dir=None, session_ref=None, extra_paths=(), client=None,
+            source_roots=None, progress=None,
+        )
+
+    monkeypatch.setattr(search, "_git_project_root", lambda _cwd: None)
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {
+        "claude": frozenset({"active"}),
+    })
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs:
+                        (_ for _ in ()).throw(LocateError("active session vanished")))
+    with pytest.raises(search.SearchError, match="active session vanished"):
+        search._record_scope_sources(
+            scopes=("current",), project_dir=None, session_ref=None, extra_paths=(),
+            client="claude", source_roots=None, progress=None,
+        )
+
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {})
+    with pytest.raises(search.SearchUsageError, match="requires --project-dir"):
+        search._record_scope_sources(
+            scopes=("project",), project_dir=None, session_ref=None, extra_paths=(),
+            client=None, source_roots=None, progress=None,
+        )
+
+    monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs:
+                        (_ for _ in ()).throw(LocateError("explicit project unavailable")))
+    with pytest.raises(search.SearchError, match="explicit project unavailable"):
+        search._record_scope_sources(
+            scopes=("project",), project_dir=project, session_ref=None, extra_paths=(),
+            client=None, source_roots=None, progress=None,
+        )
+
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs:
+                        (_ for _ in ()).throw(LocateError("family source disappeared")))
+    with pytest.raises(search.SearchError, match="family source disappeared"):
+        search._record_scope_sources(
+            scopes=("codex-run-logs",), project_dir=None, session_ref="parent",
+            extra_paths=(), client=None, source_roots=None, progress=None,
+        )
+
+    monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs:
+                        (_ for _ in ()).throw(LocateError("project log scope unavailable")))
+    with pytest.raises(search.SearchError, match="project log scope unavailable"):
+        search._record_scope_sources(
+            scopes=("codex-run-logs",), project_dir=project, session_ref=None,
+            extra_paths=(), client=None, source_roots=None, progress=None,
+        )
+
+    empty_extra = tmp_path / "empty-extra"
+    empty_extra.mkdir()
+    with pytest.raises(search.SearchUsageError, match="no searchable sources"):
+        search._record_scope_sources(
+            scopes=("extra",), project_dir=None, session_ref=None,
+            extra_paths=(empty_extra,), client=None, source_roots=None, progress=None,
+        )
+
+
+def test_implicit_extra_scope_and_synthetic_record_context(tmp_path, monkeypatch):
+    monkeypatch.setattr(search, "_git_project_root", lambda _cwd: None)
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {})
+    note = tmp_path / "notes.txt"
+    note.write_text("persisted note", encoding="utf-8")
+    selected, discovered, _skipped = search._record_scope_sources(
+        scopes=(), project_dir=None, session_ref=None, extra_paths=(note,), client=None,
+        source_roots=None, progress=None,
+    )
+    assert selected == ("extra",)
+    assert discovered["extra"][0].source == str(note.resolve())
+
+    source = _write_jsonl(
+        tmp_path / "rollout-2026-12-10T00-00-00-synthetic-context.jsonl",
+        {"type": "session_meta", "payload": {
+            "id": "synthetic-context", "session_id": "synthetic-context",
+            "cli_version": "0.149.0", "cwd": str(tmp_path),
+        }},
+        {"type": "event_msg", "subtype": "compact_summary", "payload": {
+            "type": "agent_message", "message": "synthetic context needle"},
+        },
+        {"type": "event_msg", "payload": {
+            "type": "agent_message", "message": "ordinary needle answer"},
+        },
+    )
+    results = search.search_record_hits(
+        "needle", scopes=("extra",), extra_paths=(source,), context=1,
+        index_path=tmp_path / "synthetic-context-index.db",
+    )
+    assert len(results) == 1
+    assert results[0].text == "ordinary needle answer"
+    assert [row.text for row in results[0].context_before] == ["synthetic context needle"]
+
+
+def test_current_schema_without_projection_metadata_is_rebuilt(tmp_path):
+    from nyxloom.harness_index import _SCHEMA_VERSION
+
+    path = tmp_path / "missing-index-meta.db"
+    connection = sqlite3.connect(path)
+    connection.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+    connection.execute("CREATE TABLE old_index (value TEXT)")
+    connection.commit()
+    connection.close()
+
+    HarnessSearchIndex(path)
+
+    connection = sqlite3.connect(path)
+    assert connection.execute(
+        "SELECT value FROM index_meta WHERE key='projection_version'",
+    ).fetchone() is not None
+    connection.close()
