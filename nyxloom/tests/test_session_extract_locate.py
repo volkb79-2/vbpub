@@ -2495,6 +2495,9 @@ def test_claude_family_names_entries_that_vanish_or_cannot_be_inspected(
     ignored_directory.mkdir(parents=True)
     unreadable = _claude_family_file(subagents / "agent-unreadable.jsonl", "unreadable")
     vanished = _claude_family_file(subagents / "agent-vanished.jsonl", "vanished")
+    vanished_before_mode = _claude_family_file(
+        subagents / "agent-vanished-before-mode.jsonl", "vanished-before-mode",
+    )
     denied = _claude_family_file(subagents / "agent-denied.jsonl", "denied")
     bad_metadata = _claude_family_file(subagents / "agent-metadata.jsonl", "metadata")
     original_mode = locate._entry_mode_if_present
@@ -2504,6 +2507,8 @@ def test_claude_family_names_entries_that_vanish_or_cannot_be_inspected(
     def inspect_entry(path):
         if path == unreadable:
             raise LocateError("entry permission denied")
+        if path == vanished_before_mode:
+            return None
         if path in {vanished, denied}:
             return stat.S_IFREG
         return original_mode(path)
@@ -2533,6 +2538,11 @@ def test_claude_family_names_entries_that_vanish_or_cannot_be_inspected(
     vanished_issue = next(issue for issue in family.issues if issue.path == vanished)
     assert vanished_issue.code == "missing_family_entry"
     assert vanished_issue.disposition == "partial"
+    early_vanished_issue = next(
+        issue for issue in family.issues if issue.path == vanished_before_mode
+    )
+    assert early_vanished_issue.code == "missing_family_entry"
+    assert early_vanished_issue.disposition == "partial"
     assert all(member.path != ignored_directory for member in family.members)
 
 
