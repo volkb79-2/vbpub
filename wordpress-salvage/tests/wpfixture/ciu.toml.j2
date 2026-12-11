@@ -1,0 +1,8 @@
+# Stack-level override (config side only), modelled on the deployed pwmcp
+# instance root's ciu.toml.j2: the fixture joins the devcontainer's existing
+# internal network instead of creating a per-instance one, so the test that
+# consumes it does not need a second network. ciu attaches the devcontainer to
+# that network before the services start ([ciu] auto_connect_network = true in
+# ../ciu.global.defaults.toml.j2).
+[wpfixture.network]
+external_default = true
