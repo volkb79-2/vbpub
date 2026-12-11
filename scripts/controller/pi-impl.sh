@@ -807,9 +807,10 @@ case $run_mode in
   *) review_argv_file='' ;;
 esac
 review_argv=()
-# The mode-agnostic context note (pane/context/hint). Loaded EXPLICITLY in every
-# controller mode because --no-extensions turns off discovery; it only appends to
-# tool results and never blocks, so it is safe beside the guard and in review mode.
+# The mode-agnostic context note (pane/context/hint). Loaded EXPLICITLY in the
+# IMPLEMENTER argv because --no-extensions turns off discovery; it only appends to
+# tool results and never blocks. It is NOT added to a review: pi-review-argv owns
+# that read-only tool selection and REFUSES every extra element, -e included.
 note_extension=$SCRIPT_DIR/pi-ctx-note-extension.js
 if [[ $run_mode == review ]]; then
   # The one definition of the read-only set. A review that cannot name its tool
@@ -823,7 +824,6 @@ if [[ $run_mode == review ]]; then
   review_argv=()
   mapfile -t review_argv < "$review_argv_file" || exit 2
   (( ${#review_argv[@]} > 0 )) || { echo "the review argv file is empty: $review_argv_file" >&2; exit 2; }
-  review_argv+=(-e "$note_extension")
 fi
 printf 'pi-impl: run mode %s (%s) for %s\n' "$run_mode" "$mode_source" "$name" >&2
 
