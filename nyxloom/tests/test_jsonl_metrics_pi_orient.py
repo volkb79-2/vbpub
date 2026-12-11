@@ -836,6 +836,10 @@ def test_bash_write_scan_does_not_treat_sed_script_file_as_in_place_flag(metrics
     ("perl", ["-M", "strict", "-pi"], True),
     ("perl", ["-Mstrict", "-pi"], True),
     ("perl", ["-pni"], True),
+    ("perl", ["-li"], True),
+    ("perl", ["-lpi"], True),
+    ("perl", ["-l5pi"], True),
+    ("perl", ["-0pi"], True),
     ("perl", ["-pn"], False),
     ("perl", ["-l", "-pi"], True),
     ("perl", ["-d:debugger", "-pi"], True),
@@ -1019,6 +1023,21 @@ def test_extract_bash_writes_uses_shared_scans(metrics):
     assert metrics.extract_bash_writes("printf x > src/output.txt") == [
         "src/output.txt",
     ]
+
+
+@pytest.mark.parametrize("command, expected", [
+    (
+        "perl -I lib -pi -e 's/x/y/' nyxloom/src/input.py",
+        "nyxloom/src/input.py",
+    ),
+    (
+        "sed -i -e 's/a/b/' -f nyxloom/src/script.sed nyxloom/src/input.py",
+        "nyxloom/src/input.py",
+    ),
+])
+def test_in_place_scans_return_only_input_file_targets(metrics, command, expected):
+    assert metrics._bash_mutation_targets(command) == [expected]
+    assert metrics.extract_bash_writes(command) == [expected]
 
 
 def test_bash_path_scanner_trims_closing_shell_punctuation(metrics):
@@ -1270,6 +1289,18 @@ def test_missing_handoff_file_is_a_concise_refusal(metrics, monkeypatch, capsys,
                  "--handoff", str(missing))
     assert "cannot read handoff file" in str(exc.value)
     assert str(missing) in str(exc.value)
+
+
+def test_embedded_nul_handoff_path_is_a_concise_refusal(
+    metrics, monkeypatch, capsys, tmp_path,
+):
+    stream = _write(tmp_path, "handoff-nul.jsonl", [_session()])
+
+    with pytest.raises(SystemExit) as exc:
+        _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream),
+                 "--handoff", "\0")
+    assert "cannot read handoff file" in str(exc.value)
+    assert "Traceback" not in capsys.readouterr().err
 
 
 def test_claude_printer_does_not_infer_engine_from_pi_only_fields(
