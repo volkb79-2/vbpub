@@ -47,7 +47,7 @@ other paths were changed to work around that repository configuration gap.
   produces a normalized WXR export. The admin password is prompted through
   stdin; database credentials use CIU-managed secrets.
 - The database and WordPress are on an internal network; only
-  `127.0.0.1:18085` is published. Port and base URL are static and checked by
+  The canonical origin `http://wordpress` is reachable only inside the runner. Port and base URL are static and checked by
   the hook's `validate_config`.
 - `ciu down` preserves named volumes. The fixture no longer promises a fresh
   database per test. A genuinely fresh stack needs the sanctioned Mode-B CIU
