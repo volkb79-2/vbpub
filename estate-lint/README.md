@@ -23,7 +23,7 @@ Four things, all estate-wide:
    failure rather than a warning. A project's own tests no longer restate those
    rules.
 3. **Command-lane liveness** (`tests/test_command_liveness_inventory.py`) checks every tracked lane against `stall-progress-inventory.toml` for missing or stale progress evidence and wrapper bounds.
-4. **Host environment forwarding** (`tests/test_host_environment_forwarding.py`) follows a project's tester lane to its actual root Run-Gate environment, then checks that host-owned values reach the effective Assay lane allowlist. Negative controls remove either hop or bind the lane to the wrong environment.
+4. **Remote gate binding** (`tests/test_remote_gate_lane_binding.py` and `tests/test_host_environment_forwarding.py`) checks that Nyxloom's tester lane accepts an explicit comparison base and follows its actual root Run-Gate environment to the effective Assay passthrough. Negative controls remove a forwarding hop or bind the lane to the wrong environment.
 
 ## How to run it
 
