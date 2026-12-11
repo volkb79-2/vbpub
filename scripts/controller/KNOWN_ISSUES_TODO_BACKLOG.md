@@ -3091,3 +3091,19 @@ Remaining work: `resume-read.sh`'s fixed `.controller-state/HANDOFF.md` role pat
 piece still shared; moving the handover itself to `<session>/HANDOFF.md` needs that verb updated
 to resolve a session pointer first, with the current path kept as the fallback so existing
 checkouts keep working.
+
+## CTL-115 — background jobs die with a `/new` and have no registry to survive it
+
+Operator decision 2026-12-11: a controller succession must never silently lose background work.
+`/new` ends the session's background jobs; `/compact <guidance>` keeps them. The default succession
+is therefore `/compact` with an explicit, generous trim guidance, and `/new` only when the work is
+externalized or expendable (or the process must reload) — with a LOSSLESS handover prompt
+(history, decisions, failing tests, open questions), not just state+plan.
+
+Not implemented: a job registry where a job is registered by one session and any number of sessions
+subscribe to its events (state change, output matching a trigger, completion), surviving the
+producer session's exit. Proposed home: agctl (`agctl job register|subscribe|list`, events delivered
+as an NDJSON stream plus a notification hook), because it already owns cross-session state and is
+the merged Python surface; the bash launchers would only *emit* lifecycle events. Until it exists,
+`/new` MUST be refused when the session has live background jobs (the helper can detect the pane's
+running job count via pi-ctl's core module) or the operator must confirm the loss explicitly.
