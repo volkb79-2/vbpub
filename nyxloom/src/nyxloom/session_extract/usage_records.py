@@ -525,13 +525,12 @@ def iter_usage_records(
         for line_index, record in iter_jsonl_records(path):
             if record.get("type") == "thread.started":
                 current_thread_id = _text(record.get("thread_id")) or current_thread_id
-                if current_thread_id is not None:
-                    yield UsageRecord(
-                        marker=str(line_index),
-                        source_format="codex-exec",
-                        kind="metadata",
-                        scope_id=current_thread_id,
-                    )
+                yield UsageRecord(
+                    marker=str(line_index),
+                    source_format="codex-exec",
+                    kind="metadata",
+                    scope_id=current_thread_id,
+                )
             observation = codex_exec_usage_record(
                 line_index, record, scope_id=current_thread_id,
             )
