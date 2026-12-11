@@ -807,6 +807,10 @@ case $run_mode in
   *) review_argv_file='' ;;
 esac
 review_argv=()
+# The mode-agnostic context note (pane/context/hint). Loaded EXPLICITLY in every
+# controller mode because --no-extensions turns off discovery; it only appends to
+# tool results and never blocks, so it is safe beside the guard and in review mode.
+note_extension=$SCRIPT_DIR/pi-ctx-note-extension.js
 if [[ $run_mode == review ]]; then
   # The one definition of the read-only set. A review that cannot name its tool
   # set must not start: refusing here is the same rule as the signal guard's, and
@@ -819,6 +823,7 @@ if [[ $run_mode == review ]]; then
   review_argv=()
   mapfile -t review_argv < "$review_argv_file" || exit 2
   (( ${#review_argv[@]} > 0 )) || { echo "the review argv file is empty: $review_argv_file" >&2; exit 2; }
+  review_argv+=(-e "$note_extension")
 fi
 printf 'pi-impl: run mode %s (%s) for %s\n' "$run_mode" "$mode_source" "$name" >&2
 
@@ -1488,7 +1493,7 @@ if [[ $run_mode == implementer ]]; then
   fi
   # Context size and the forced yield reach the agent inside the harness (CTL-88).
   export PI_CTX_RUN=$name PI_CTX_PRIME=$out/$name.prime.md
-  base_pi_args+=(-e "$ctx_extension")
+  base_pi_args+=(-e "$ctx_extension" -e "$note_extension")
 fi
 # A review's read-only set comes from its one definition (pi-review-argv) and is
 # part of the wrapper's OWN argv, so every path below -- the first run, a resume

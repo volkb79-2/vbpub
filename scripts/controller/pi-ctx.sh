@@ -16,6 +16,9 @@ set -u
 # stdout is the percentage (`20.2%`) or `?`; --json emits one document with percent/cap_k/known.
 pane=
 json=0 verbose=0
+case ${1-} in
+  -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
 for arg in "$@"; do
   case $arg in
     --json) json=1 ;;
