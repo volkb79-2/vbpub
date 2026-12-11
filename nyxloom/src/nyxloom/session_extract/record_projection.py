@@ -37,12 +37,15 @@ SOURCE_KINDS = frozenset({
     "reasonix-transcript", "extra-text",
 })
 
-# These are the only metadata values a metadata-only record may expose to a
-# query. source_path and source_kind are output provenance, never match text.
+# Metadata-only records can expose these fields to a query. Content records
+# expose only tool_call_id: matching session/project lineage there would repeat
+# the same metadata hit on every message in a session. source_path and
+# source_kind are output provenance, never match text.
 SEARCHABLE_METADATA_FIELDS = frozenset({
     "session_id", "cwd", "project", "parent_session_id", "subagent_id",
     "spawn_depth", "agent_type", "description", "title", "tool_call_id",
 })
+CONTENT_SEARCHABLE_METADATA_FIELDS = frozenset({"tool_call_id"})
 METADATA_FIELDS = frozenset({
     *SEARCHABLE_METADATA_FIELDS, "source_kind", "source_path", "role",
     "record_type", "timestamp",

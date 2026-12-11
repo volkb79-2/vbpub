@@ -46,6 +46,7 @@ from .session_extract.locate import (
     _scan_directory,
 )
 from .session_extract.record_projection import (
+    CONTENT_SEARCHABLE_METADATA_FIELDS,
     RECORD_TYPES,
     SEARCHABLE_METADATA_FIELDS,
     project_controller_run_record,
@@ -5049,8 +5050,13 @@ def search_record_hits(
     def matches_record(record: Any) -> tuple[str, ...]:
         matched = ["text"] if matcher.search(record.text) else []
         fields = record.metadata_fields or {}
+        searchable_fields = (
+            SEARCHABLE_METADATA_FIELDS
+            if record.projection_kind == "metadata"
+            else CONTENT_SEARCHABLE_METADATA_FIELDS
+        )
         matched.extend(
-            name for name in sorted(SEARCHABLE_METADATA_FIELDS)
+            name for name in sorted(searchable_fields)
             if isinstance(fields.get(name), str) and matcher.search(fields[name])
         )
         return tuple(matched)
