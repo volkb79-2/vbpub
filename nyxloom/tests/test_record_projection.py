@@ -597,9 +597,11 @@ def test_claude_and_codex_extractors_drop_unprojected_lifecycle_and_calls(monkey
             {"type": "tool_use", "name": None, "input": {}},
         ]},
     }, 1, "tool", ExtractConfig(), claude_code.StreamState()) == []
-    assert claude_code.parse_record({
+    unprojected_plain_text = claude_code.parse_record({
         "type": "user", "message": {"content": [{"type": "text", "text": "/compact"}]},
-    }, 2, "compact", ExtractConfig(), claude_code.StreamState()) == []
+    }, 2, "compact", ExtractConfig(), claude_code.StreamState())
+    assert [event.kind for event in unprojected_plain_text] == [EventKind.OPERATOR_TEXT]
+    assert unprojected_plain_text[0].text == "/compact"
 
     with monkeypatch.context() as projection_patch:
         projection_patch.setattr(claude_code, "project_record", original_claude_projection)
