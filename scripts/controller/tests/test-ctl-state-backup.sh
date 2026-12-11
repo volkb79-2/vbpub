@@ -23,7 +23,7 @@ fixture() {
   ln -s HANDOFF.md "$R/.controller-state/rel-link"
   ln "$R/.controller-state/HANDOFF.md" "$R/.controller-state/hard"
   printf 'plan\n' > "$R/plan.yaml"
-  printf 'A=1\n' > "$H/controller.local.env"; printf '{}\n' > "$H/hosts.local.json"; printf 'notes\n' > "$H/notes.txt"
+  printf 'A=1\n' > "$H/.env.controller.local"; printf '{}\n' > "$H/hosts.local.json"; printf 'notes\n' > "$H/notes.txt"
   printf 'report\n' > "$H/reports/r.md"
   printf '{}\n' > "$H/remote-gates/rgw-1/result.json"; printf '{}\n' > "$H/remote-gates/rgw-1/meta.json"
   printf 'log\n' > "$H/remote-gates/rgw-1/job.log"; printf '{}\n' > "$H/remote-gates/rgw-1/artifacts/a.json"
@@ -33,7 +33,7 @@ fixture() {
 run_backup() { env -i HOME="$ROOT/home" PATH="$PATH" CONTROLLER_HOME="$H" CONTROLLER_REPO="$R" CONTROLLER_BACKUP_DIR="${BKV-$B}" "$BASH" "$BACKUP" "$@" > "$ROOT/out" 2> "$ROOT/err"; RC=$?; }
 expect_rc() { [[ $RC == "$1" ]] || { cat "$ROOT/out" "$ROOT/err" >&2; fail "$2: exit $RC, wanted $1"; }; }
 said() { grep -qF -- "$1" "$ROOT/out" "$ROOT/err" || { cat "$ROOT/out" "$ROOT/err" >&2; fail "$2 (missing: $1)"; }; }
-EXPECT='home/controller.local.env
+EXPECT='home/.env.controller.local
 home/hosts.local.json
 home/remote-gates/rgw-1/meta.json
 home/remote-gates/rgw-1/result.json
@@ -67,7 +67,7 @@ expect_rc 0 '--list'
 [[ $(sed -n -E 's,^[0-9]+ ((home|repo|runs)/.*)$,\1,p' "$ROOT/out" | LC_ALL=C sort) == "$EXPECT" ]] || { cat "$ROOT/out" >&2; fail 'the --list entries differ from the expected state set'; }
 said 'SKIPPED (over 100 bytes; --include-large): 300 repo/.controller-state/big.bin' 'a large file is reported as skipped'
 said 'total: 13 file(s)' 'the list total'
-grep -qE '^[0-9]+ home/controller.local.env$' "$ROOT/out" || fail 'a list entry is "<size> <name>"'
+grep -qE '^[0-9]+ home/.env.controller.local$' "$ROOT/out" || fail 'a list entry is "<size> <name>"'
 run_backup --list --include-large --max-file-bytes 100
 grep -q 'repo/.controller-state/big.bin' "$ROOT/out" || fail '--include-large keeps the large file'
 ! grep -q SKIPPED "$ROOT/out" || fail '--include-large skips nothing'
@@ -154,7 +154,7 @@ R=$MAIN run_backup --list; expect_rc 0 'listing from the main checkout'
 
 # --- nothing to save
 fixture empty
-rm -rf "$R/.controller-state" "$R/plan.yaml" "$H/controller.local.env" "$H/hosts.local.json" "$H/reports" "$H/remote-gates" "$H/runs"/a.*
+rm -rf "$R/.controller-state" "$R/plan.yaml" "$H/.env.controller.local" "$H/hosts.local.json" "$H/reports" "$H/remote-gates" "$H/runs"/a.*
 run_backup; expect_rc 1 'an empty state'; said 'nothing to save' 'empty state'
 
 echo 'PASS ctl-state-backup'

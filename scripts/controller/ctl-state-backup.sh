@@ -6,7 +6,9 @@
 #        ctl-state-backup.sh --verify <archive>
 # Saved (member names are prefixed repo/, home/ or runs/):
 #   repo/  .controller-state/ and plan.yaml of the repository root
-#   home/  $CONTROLLER_HOME/*.local.* (env file, host table), reports/, remote-gates/<run>/result.json and meta.json
+#   home/  $CONTROLLER_HOME/*.local.* and $CONTROLLER_HOME/.env.controller.local
+#          (the host override is a DOTFILE, so `*.local.*` alone no longer matches
+#          it), reports/, remote-gates/<run>/result.json and meta.json
 #   runs/  $CONTROLLER_RUNS_DIR/*.thread, *.state.md, *.done
 # Never saved: *.jsonl session streams, .git, worktrees, logs, remote-gate artifacts, and any file larger than the per-file cap
 # (default 5 MiB) unless --include-large. Symlinks are stored AS links, never followed.
@@ -96,7 +98,7 @@ add_root() {
   roots+=("$id|$label|$root")
 }
 [[ -z $repo_root ]] || add_root repo "$repo_root" .controller-state plan.yaml
-add_root home "$CONTROLLER_HOME" -maxdepth 1 -name '*.local.*'
+add_root home "$CONTROLLER_HOME" -maxdepth 1 \( -name '*.local.*' -o -name '.env.controller.local' \)
 add_root home "$CONTROLLER_HOME" reports
 add_root home "$CONTROLLER_HOME" remote-gates -mindepth 2 -maxdepth 2 \( -name result.json -o -name meta.json \)
 add_root runs "$CONTROLLER_RUNS_DIR" -maxdepth 1 \( -name '*.thread' -o -name '*.state.md' -o -name '*.done' \)
