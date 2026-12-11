@@ -361,3 +361,47 @@ no missing, excluded, or unclassified lines or branches.
   `/workspaces/vbpub` classifies paths correctly (the fixture proves the
   mechanism on a synthetic cwd; only a real external checkout proves the
   estate's prefixes do not shadow it).
+
+## Review follow-up and integrated acceptance — 2026-12-11
+
+The read-only Pi Open Design Volker review `nyx-metrics-pi-volker-20261211-01`
+was bound to `dc9182179a69be09f14796d242a4726dc15a6c41` (route
+`deepseek-pi-volker`; report `/tmp/nyxloom-series-reviews/metrics-volker.review.md`).
+It found the stored-session compaction misclassification, Bash writer spellings
+missed by the mutation scan, false-zero fallback for unrecognized JSONL, an
+overstated first-target label, duplicate malformed-record counts, an uncaught
+handoff read error, and printer dispatch based on Pi-only fields. All seven
+behavioral findings are covered by regression witnesses and fixed in the
+integrated tree: compaction markers no longer identify run streams; `perl` and
+`sed` in-place option clusters and `git -C … commit` are recognized; unsupported
+JSONL is refused while a zero-call Claude transcript remains valid; the boundary
+label no longer calls its displayed target first; malformed records count by
+physical record; handoff read errors are concise; and printer behavior follows
+the explicit engine field. The review also called for this report to carry the
+current receipts and for `estate-lint/suite` to run. Its design recommendation
+to consider a shared Claude/Pi Bash path classifier remains a non-blocking
+follow-up; the existing classifiers have separate witnesses and ownership.
+
+The reviewer found that the tester-unified `2g` memory declaration was a
+repo-owned hard cap. It has been removed from `nyxloom/run-gate.toml`; the final
+tester lane log has no Docker `--memory` option. Admission weight is 4096 MiB,
+and the host owns actual resource limits.
+
+The review's exact-head estate-lint attempt on `dc9182179a69be09f14796d242a4726dc15a6c41`
+(`rgw-suite-20261211T065848-v1001`) failed on two stale estate-level facts:
+`mdt-vsc-companion` is level 6, not level 5, and the bootstrap guide omitted
+that level. Feature-branch commit `b88e0a551` corrected the assertion and guide;
+the integrated `estate-lint/suite` receipt below passes.
+
+| scope | commit | run id | result |
+|---|---|---|---|
+| Red-first review witnesses | `162a4bcb9a533acfc8860f68bc03affd8955ecdf` | `rgw-tester-unified-20261211T070837-v1001` | FAIL at the new stored-session compaction witness (expected before the fix) |
+| Metrics review implementation | `d93a612c4c47e124e1eada21137265bc7f20aeb2` | `rgw-tester-unified-20261211T071539-v1001` | R0 PASS; R1 `UNCOVERED_LINES` in Git option parsing; covered by the following test-only commit |
+| Metrics review code head | `364c6fdf998c3e9cd794aeda85cd90a0741903b4` | `rgw-tester-unified-20261211T072001-v1001` | R0 PASS; R1 PASS, 896/896 executable lines and 390/390 branches |
+| Integrated NL-62/63 and metrics series | `a13cf6d8ff97e2c7c173d8da541a3db98ef55686` | `rgw-tester-unified-20261211T072441-v1001` | R0 PASS; R1 PASS, 4,659/4,659 executable lines and 1,362/1,362 branches across 16 files |
+| Integrated estate dependency suite | `a13cf6d8ff97e2c7c173d8da541a3db98ef55686` | `rgw-suite-20261211T072801-v1001` | PASS |
+
+The tester lane used comparison base `44167c3593e7045139dee89824a732c8c074519b`.
+These are local acceptance receipts; the series has not been pushed. The
+separate final series review and final controller review are recorded in the
+subsequent handoff evidence.
