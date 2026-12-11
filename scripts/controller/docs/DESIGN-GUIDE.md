@@ -246,7 +246,7 @@ The mode is therefore `pi-impl.sh`'s own switch:
   implementer session without review evidence or any matching review record
   resumes unchanged rather than being turned into a review by a refusal it
   never asked for.
-- **A host file is a default, not a request.** `controller.local.env` is sourced
+- **A host file is a default, not a request.** `.env.controller.local` is sourced
   with `set -a`, so a `PI_RUN_MODE=implementer` line in it would otherwise decide
   every launch. The caller's own value is saved before that file is sourced and
   re-applied after, so a caller's review is never flipped; a value that only the
@@ -742,7 +742,7 @@ operator wants to schedule work.
 `gate-run.sh` requires two distinct absolute lock paths from local controller
 configuration (`CONTROLLER_GATE_SLOTS`, 1 to 8, changes the count; the default
 stays 2 because the controller devcontainer is memory capped and was OOM-killed once;
-the slot lock rule is in the README). Its refusal names `controller.local.env.example`,
+the slot lock rule is in the README). Its refusal names `.env.controller.local.example`,
 `CONTROLLER_GATE_LOCK`, and `CONTROLLER_GATE2_LOCK`. It tries each slot without
 waiting; when all are occupied it polls all locks with non-blocking attempts
 every 5 seconds and takes whichever frees first. A progress line every 300

@@ -10,7 +10,7 @@
 # Exit: 0 = no FAIL (warnings allowed), 1 = at least one FAIL, 2 = usage.
 # Read-only: it creates and changes nothing and runs only `docker image inspect`, read-only git queries and ctl-hygiene.sh
 # (whose `HYGIENE <rule> <path>: ...` findings follow the checks, in a "hygiene" array in --json, and never change the exit
-# status). It prints names and paths, never a value from controller.local.env, the host table or a key file. One caveat: controller.local.env is
+# status). It prints names and paths, never a value from the host override file, the host table or a key file. One caveat: the host override file is
 # shell-SOURCED by lib.sh (as by every controller tool) and must hold NAME=value assignments only; the doctor FLAGS other lines
 # but cannot make a value inert (an assignment like A=$(cmd) still runs when sourced).
 # Test seam: KEEPALIVE_PROC (same name as the watcher) points the keep-alive pid check at a fake proc tree.
@@ -85,29 +85,41 @@ tool_check jq FAIL jq 'JSON status and evidence helpers'
 tool_check docker WARN 'a docker CLI' 'local gate lanes, image check'
 tool_check shellcheck WARN shellcheck 'the controller suite lint step'
 
-# ---- $CONTROLLER_HOME and controller.local.env ---------------------------------------------------------------------------
+# ---- $CONTROLLER_HOME and the host override file (.env.controller.local) ---------------------------------------------------------------------------
 home_in=${CONTROLLER_HOME:-${HOME:-}/controller}
 if [[ ! -d $home_in ]]; then
-  record FAIL home "CONTROLLER_HOME does not exist: $home_in" "mkdir -p '$home_in' && cp scripts/controller/controller.local.env.example '$home_in/controller.local.env' (then edit it), or export CONTROLLER_HOME=<existing directory>"
+  record FAIL home "CONTROLLER_HOME does not exist: $home_in" "mkdir -p '$home_in' && cp scripts/controller/.env.controller.local.example '$home_in/.env.controller.local' (then edit it), or export CONTROLLER_HOME=<existing directory>"
   report
 fi
 record OK home "CONTROLLER_HOME exists: $home_in"
-env_file=$home_in/controller.local.env
+# WHICH host file the loader will read, and in which layer: an explicit
+# CONTROLLER_CONFIG_HOST_FILE wins; else the new name; else the legacy name
+# (lib.sh reads it with a WARNING for one release). ctl-doctor must NAME this,
+# or an operator cannot tell a missing override from an ignored one.
+if [[ -n ${CONTROLLER_CONFIG_HOST_FILE:-} ]]; then
+  env_file=$CONTROLLER_CONFIG_HOST_FILE layer='explicit CONTROLLER_CONFIG_HOST_FILE'
+elif [[ -f $home_in/.env.controller.local ]]; then
+  env_file=$home_in/.env.controller.local layer='host override (.env.controller.local)'
+elif [[ -f $home_in/controller.local.env ]]; then
+  env_file=$home_in/controller.local.env layer='LEGACY host override (controller.local.env; move it to .env.controller.local)'
+else
+  env_file=$home_in/.env.controller.local layer='host override (.env.controller.local)'
+fi
 if [[ ! -f $env_file ]]; then
-  record FAIL env-file 'controller.local.env is missing' "cp scripts/controller/controller.local.env.example '$env_file' and edit it"
+  record FAIL env-file "the host override is missing ($env_file)" "cp scripts/controller/.env.controller.local.example '$env_file' and edit it"
   report
 fi
 if ! bash -n "$env_file" 2>/dev/null; then
-  record FAIL env-file 'controller.local.env does not parse as shell' "fix the syntax error in '$env_file' (check it with: bash -n '$env_file')"
+  record FAIL env-file "the host override does not parse as shell ($env_file)" "fix the syntax error in '$env_file' (check it with: bash -n '$env_file')"
   report
 fi
 # Only assignments (one per line) are expected; anything else would be EXECUTED by lib.sh when it loads the file.
 stray=$(grep -nEv '^[[:space:]]*(#.*)?$|^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$env_file" | cut -d: -f1 | head -n 5 | tr '\n' ' ')
 if [[ -n $stray ]]; then
-  record FAIL env-file "controller.local.env has lines that are not NAME=value assignments (line ${stray% }); the loader would execute them" "keep one NAME=value assignment per line (comments allowed) in '$env_file'"
+  record FAIL env-file "the host override has lines that are not NAME=value assignments (line ${stray% }); the loader would execute them" "keep one NAME=value assignment per line (comments allowed) in '$env_file'"
   report
 fi
-record OK env-file 'controller.local.env parses (assignments only)'
+record OK env-file "host override parses (assignments only): $layer at $env_file"
 
 # Read by lib.sh's controller_init_resolve (a read-only caller keeps the
 # configured spelling of a missing directory instead of resolving it).
@@ -115,7 +127,7 @@ record OK env-file 'controller.local.env parses (assignments only)'
 export CONTROLLER_INIT_READONLY=1
 controller_init
 if [[ ! -d $CONTROLLER_HOME ]]; then
-  record FAIL home "CONTROLLER_HOME from controller.local.env does not exist: $CONTROLLER_HOME" "create that directory or correct CONTROLLER_HOME in '$env_file'"
+  record FAIL home "CONTROLLER_HOME from the host override file does not exist: $CONTROLLER_HOME" "create that directory or correct CONTROLLER_HOME in '$env_file'"
   report
 fi
 
@@ -232,7 +244,7 @@ if mode == "allow":
     names = allow.split()
     if not names:
         out("WARN", "remote-allow-list", "CONTROLLER_REMOTE_GATE_HOSTS is not set: remote-gate.sh refuses every host",
-            "set CONTROLLER_REMOTE_GATE_HOSTS=\"<alias> ...\" in controller.local.env (aliases that may receive a gate)")
+            "set CONTROLLER_REMOTE_GATE_HOSTS=\"<alias> ...\" in .env.controller.local (aliases that may receive a gate)")
     for name in names:
         if name not in hosts:
             out("FAIL", "remote-allow-list", f"CONTROLLER_REMOTE_GATE_HOSTS names '{name}', which is not in the host table",

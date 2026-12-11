@@ -34,16 +34,17 @@ follows with the fleetd host agent.
 
 ```bash
 mkdir -p "$HOME/controller"
-cp scripts/controller/controller.local.env.example "$HOME/controller/controller.local.env"
+cp scripts/controller/.env.controller.local.example "$HOME/controller/.env.controller.local"
 cp scripts/controller/hosts.local.json.example "$HOME/controller/hosts.local.json"
-chmod 600 "$HOME/controller/controller.local.env" "$HOME/controller/hosts.local.json"
+chmod 600 "$HOME/controller/.env.controller.local" "$HOME/controller/hosts.local.json"
 ```
 
 Fill in the controller environment, host SSH argv, remote `guard` (and the provider
-identity command only if you want the opt-in provider API check), and account homes. `controller.local.env` holds only YOUR overrides: the shipped
+identity command only if you want the opt-in provider API check), and account homes. `.env.controller.local` holds only YOUR overrides the shipped
 defaults are in `scripts/controller/.env.controller` (committed, versioned) and are
 read first, so a key you do not set there is already configured. Precedence is
-caller environment > `controller.local.env` > `.env.controller`; the full table,
+caller environment > `.env.controller.local` > `.env.controller` (the legacy
+`controller.local.env` is read once with a WARNING); the full table,
 including the keys that deliberately live elsewhere (per-route Codex values, the
 gate profile, the gate slots, the gate host pool, the context-policy thresholds),
 is in `docs/CONFIGURATION.md`. `tests/test-config-centralized.sh` fails the suite
@@ -64,7 +65,9 @@ For the host-table schema and the additional `queue_lanes` field, see
 `scripts/controller/ctl-doctor.sh [--json] [--scan <dir>]...` checks a controller
 machine without changing it and exits non-zero on any failure. Each finding is one
 `OK|WARN|FAIL|INFO <check>: <message>` line, with an indented `fix:` line under
-every WARN and FAIL. It checks: `$CONTROLLER_HOME` and `controller.local.env`
+every WARN and FAIL. It checks: `$CONTROLLER_HOME` and the host override file
+(the new name, the legacy name while it is still accepted, or the explicit
+`CONTROLLER_CONFIG_HOST_FILE`)
 (the env file is shell-sourced by `lib.sh` like for every controller tool and must
 hold assignments only: the doctor flags any other line but cannot make a value
 inert, `A=$(cmd)` runs when sourced); every

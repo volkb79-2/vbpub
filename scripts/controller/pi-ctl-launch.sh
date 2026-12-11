@@ -69,7 +69,7 @@ MAIN_ROOT=$(dirname -- "$COMMON_GIT_DIR")
 : "${HOME:?HOME is required}"
 
 # Every default comes from the centralised config (`.env.controller`, then the
-# host's `controller.local.env`), never from an inline literal here: the same
+# host's `.env.controller.local`), never from an inline literal here: the same
 # values are read by pi-impl.sh and the pane, and an inline copy is how
 # `thinking` came to default to `max` in one launcher and `high` in the other.
 # shellcheck source=lib.sh
