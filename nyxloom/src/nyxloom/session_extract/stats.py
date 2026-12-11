@@ -129,7 +129,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from . import classifier
 from .adapters import claude_code, detect
@@ -137,6 +137,7 @@ from .config import PROFILES, ExtractConfig
 from .events import EventKind, NormalizedEvent
 from .select import select
 from .usage_records import (
+    UsageRecord,
     claude_compaction_metadata,
     codex_usage_record,
     iter_jsonl_records,
@@ -851,8 +852,9 @@ def _build_call_rows_codex(path: Path, session_id: str | None) -> list[CallRow]:
             usage_record = codex_usage_record(
                 rec, marker=marker, model=session_model,
             )
-            if usage_record is None:
-                continue
+            # `items` only receives this branch after the raw scan has
+            # filtered the record to event_msg/token_count above.
+            usage_record = cast(UsageRecord, usage_record)
 
             ts = _parse_ts(rec.get("timestamp", ""))
             elapsed = (ts - prev_ts).total_seconds() if ts and prev_ts else None

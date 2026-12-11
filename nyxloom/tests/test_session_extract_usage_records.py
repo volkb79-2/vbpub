@@ -46,6 +46,9 @@ def test_scalar_projection_and_claude_shapes_keep_only_safe_usage_fields():
     assert records.claude_compaction_metadata({
         "type": "system", "subtype": "compact_boundary", "compactMetadata": {},
     }) is None
+    assert records.claude_usage_record({
+        "type": "system", "subtype": "compact_boundary",
+    }, marker="missing-metadata") is None
     compact = records.claude_compaction_metadata({
         "type": "system", "subtype": "compact_boundary", "timestamp": "t",
         "compactMetadata": {
@@ -179,7 +182,10 @@ def test_codex_usage_handles_both_cache_generations_and_compaction_events(tmp_pa
     assert missing_input is not None and missing_input.context_tokens is None
 
     source = _write_jsonl(tmp_path / "codex.jsonl", [
+        {"type": "world_state", "payload": {}},
+        {"type": "turn_context", "payload": []},
         {"type": "turn_context", "payload": {"model": "model-codex", "effort": "medium"}},
+        {"type": "response_item", "payload": {}},
         _codex_token_count({"input_tokens": 10, "output_tokens": 2}),
         {"type": "event_msg", "payload": {"type": "context_compacted"}},
     ])
@@ -231,20 +237,39 @@ def _open_code_store(path: Path, *, session_ids: tuple[str, ...] = ("root", "chi
             "INSERT INTO session VALUES (?, NULL, ?, 'assistant', 1000, 1000, '/tmp/project')",
             (session_id, session_id),
         )
-    conn.execute("INSERT INTO message VALUES ('user', 'root', 1000, 1000, ?)",
-                 (json.dumps({"role": "user"}),))
-    conn.execute("INSERT INTO message VALUES ('call', 'root', 2000, 2000, ?)",
-                 (json.dumps({
-                     "role": "assistant", "modelID": "model-open", "variant": "high",
-                     "cost": 0.25, "time": {"created": 2500},
-                     "tokens": {"input": 5, "output": 2, "reasoning": 1,
-                                "cache": {"read": 3, "write": 4}},
-                 }),))
-    conn.execute("INSERT INTO message VALUES ('partial', 'root', 3000, 3000, ?)",
-                 (json.dumps({"role": "assistant", "tokens": {"input": 7}}),))
-    conn.execute("INSERT INTO message VALUES ('bad-json', 'root', 4000, 4000, ?)", ("{",))
-    conn.execute("INSERT INTO message VALUES ('null-data', 'root', 5000, 5000, NULL)")
-    conn.execute("INSERT INTO message VALUES ('array-data', 'root', 6000, 6000, '[]')")
+    selected_session = session_ids[0]
+    conn.execute(
+        "INSERT INTO message VALUES ('user', ?, 1000, 1000, ?)",
+        (selected_session, json.dumps({"role": "user"})),
+    )
+    call = json.dumps({
+        "role": "assistant", "modelID": "model-open", "variant": "high",
+        "cost": 0.25, "time": {"created": 2500},
+        "tokens": {
+            "input": 5, "output": 2, "reasoning": 1,
+            "cache": {"read": 3, "write": 4},
+        },
+    })
+    conn.execute(
+        "INSERT INTO message VALUES ('call', ?, 2000, 2000, ?)",
+        (selected_session, call),
+    )
+    conn.execute(
+        "INSERT INTO message VALUES ('partial', ?, 3000, 3000, ?)",
+        (selected_session, json.dumps({"role": "assistant", "tokens": {"input": 7}})),
+    )
+    conn.execute(
+        "INSERT INTO message VALUES ('bad-json', ?, 4000, 4000, ?)",
+        (selected_session, "{"),
+    )
+    conn.execute(
+        "INSERT INTO message VALUES ('null-data', ?, 5000, 5000, NULL)",
+        (selected_session,),
+    )
+    conn.execute(
+        "INSERT INTO message VALUES ('array-data', ?, 6000, 6000, '[]')",
+        (selected_session,),
+    )
     conn.commit()
     conn.close()
     return path
@@ -268,6 +293,8 @@ def test_opencode_sqlite_reader_streams_assistant_rows_and_preserves_unknowns(tm
         "call", "partial",
     ]
     assert records._opencode_timestamp(-1, None) == ""
+    assert records._opencode_timestamp(None, 1_000).startswith("1970-01-01T00:00:01")
+    assert records._opencode_timestamp(None, None) == ""
     assert records._opencode_timestamp(10**1000, None) == ""
 
     with pytest.raises(ValueError, match="not an opencode SQLite store"):
