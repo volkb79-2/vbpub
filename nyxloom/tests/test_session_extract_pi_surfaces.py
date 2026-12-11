@@ -426,6 +426,12 @@ def test_pi_session_file_rejects_missing_header_and_invalid_fields(tmp_path):
         sessions.list_agents(not_pi, fmt="pi")
 
 
+def test_pi_session_header_validator_rejects_non_session_records():
+    assert pi.valid_session_header(None) is False
+    assert pi.valid_session_header({"type": "message"}) is False
+    assert pi.valid_session_header(_header()) is True
+
+
 @pytest.mark.parametrize("header", [
     {"type": "session", "version": 3, "id": "", "cwd": "/tmp"},
     {"type": "session", "version": 3, "id": "empty-cwd", "cwd": ""},
