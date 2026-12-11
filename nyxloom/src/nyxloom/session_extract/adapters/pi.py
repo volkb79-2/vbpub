@@ -220,7 +220,9 @@ def classify_source_kind(path: Path) -> str:
 
     Stored sessions and run streams share a session header. A stream-only event
     establishes the latter; ``compaction_end`` is deliberately excluded because
-    Pi can persist that record in a stored session too.
+    Pi can persist that record in a stored session too. A file containing only
+    shared or ambiguous records cannot be distinguished by content and falls
+    back to the stored-session classification.
     """
     with Path(path).open("r", encoding="utf-8", errors="replace") as stream:
         for line in stream:
