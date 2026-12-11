@@ -168,15 +168,25 @@ CONTEXT_EDIT_LABEL = "[context edit]"
 MESSAGE_RECORD_TYPES = ("message", "message_end")
 #: Record types that mark a compaction boundary in either shape.
 COMPACTION_RECORD_TYPES = ("compaction", "compaction_start", "compaction_end")
-#: Record types pi emits only in its ``--mode json`` run stream. A run stream
-#: shares the ``session`` header with stored sessions, so source shape is
-#: established from one of these events rather than from the header. Pi can
-#: also persist ``compaction_end`` in a stored session, so that event is not a
-#: source discriminator even though it is a run-stream event when projected.
-RUN_STREAM_RECORD_TYPES = frozenset({
-    "agent_start", "turn_start", "message_start", "message_update", "message_end",
-    "tool_execution_start", "tool_execution_update", "tool_execution_end",
-    "turn_end", "compaction_start", "compaction_end", "agent_end", "agent_settled",
+#: Record types pi emits only in its ``--mode json`` run stream. This includes
+#: skipped lifecycle events as well as projected records, because any one of
+#: them identifies the file shape. The ``session`` header is shared with
+#: stored sessions. Pi can also persist ``compaction_end``, so that event is
+#: excluded from source discrimination even though it is a stream record.
+RUN_STREAM_SKIP_RECORD_TYPES = frozenset({
+    "agent_before_settle", "agent_end", "agent_settled", "agent_start",
+    "auto_retry_end", "auto_retry_start", "bash_execution_update",
+    "compaction_start", "entry_appended", "message_start", "message_update",
+    "model_select", "queue_update", "session_before_compact",
+    "session_before_tree", "session_compact", "session_compact_failed",
+    "session_info_changed", "session_shutdown", "session_start", "session_tree",
+    "summarization_retry_attempt_start", "summarization_retry_finished",
+    "summarization_retry_scheduled", "thinking_level_changed",
+    "thinking_level_select", "tool_execution_end", "tool_execution_start",
+    "tool_execution_update", "turn_end", "turn_start",
+})
+RUN_STREAM_RECORD_TYPES = RUN_STREAM_SKIP_RECORD_TYPES | frozenset({
+    "compaction_end", "message_end",
 })
 RUN_STREAM_SOURCE_MARKERS = RUN_STREAM_RECORD_TYPES - {"compaction_end"}
 
@@ -191,24 +201,7 @@ DELIBERATE_SKIP_RECORDS: frozenset[str] = frozenset({
     # stored-session file entries that are metadata/extension state only
     "session", "model_change", "thinking_level_change", "custom", "label",
     "session_info", "usage",
-    # ``compaction_start`` opens the boundary; ``compaction_end``/``compaction``
-    # is the record that carries the summary, and is rendered.
-    "compaction_start",
-    # run-stream lifecycle: repeat the message they belong to, or are ticks
-    "agent_before_settle", "agent_end", "agent_settled", "agent_start",
-    "auto_retry_end", "auto_retry_start",
-    "entry_appended", "message_start", "message_update",
-    "model_select", "queue_update",
-    "session_before_compact", "session_before_tree", "session_compact",
-    "session_compact_failed", "session_info_changed", "session_shutdown",
-    "session_start", "session_tree",
-    "summarization_retry_attempt_start", "summarization_retry_finished",
-    "summarization_retry_scheduled",
-    "thinking_level_changed", "thinking_level_select",
-    "tool_execution_end", "tool_execution_start", "tool_execution_update",
-    "turn_end", "turn_start",
-    "bash_execution_update",
-})
+}) | RUN_STREAM_SKIP_RECORD_TYPES
 #: Message roles pi DECLARES that never reach the model as content of their own
 #: (``system`` is framing; a successful ``toolResult`` is noise), counted as
 #: deliberate skips.
