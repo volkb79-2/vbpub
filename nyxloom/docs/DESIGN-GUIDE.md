@@ -299,7 +299,16 @@ consumer passes that configured directory with `--runs-dir`. Launch metadata
 can name a run, but the transcript does not control where the controller
 stores it. Matching filenames in the explicit directory resolve those launch
 references without marking a successfully read run incomplete. The directory
-is not scanned for unrelated transcripts. See the
+is not scanned for unrelated transcripts. Resolution matches a filename only;
+a same-basename file can belong to another run, and two distinct missing
+references can collapse onto that one file. The report marks its identity as
+unverified. The `session-family-usage-v1` JSON schema distinguishes missing usage
+from explicit zeroes and gives each token dimension a nullable total plus
+recorded and missing counts. `usage_observed` and `usage_records_observed`
+separate absent usage from explicit zeros; `source_path` and `thread_ids` retain
+source traceability. Its issue records carry a stable code, disposition,
+source path, and detail; `no_usage_recorded` is informational, while missing,
+unsupported, and unreadable sources affect coverage status. See the
 [consumer recipe](CONSUMERS.md#extract-a-session-family-usage-report).
 
 ## Usage chart data

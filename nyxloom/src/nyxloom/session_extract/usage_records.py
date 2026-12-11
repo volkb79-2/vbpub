@@ -21,7 +21,11 @@ from typing import Any, Literal
 
 @dataclass(frozen=True)
 class UsageRecord:
-    """One usage record, cumulative run snapshot, or compaction boundary."""
+    """One usage record, cumulative run snapshot, compaction, or identity marker.
+
+    ``metadata`` records carry safe identity such as a Codex thread ID and are
+    not token observations.
+    """
 
     marker: str
     source_format: str
@@ -230,8 +234,9 @@ def pi_usage_record(line_index: int, record: dict[str, Any]) -> UsageRecord | No
     from .adapters import pi
 
     message = pi.message_of(record)
-    # Pi may synthesize this summary from the stored compaction record. Count
-    # lifecycle records instead so one compaction is not reported twice.
+    # Pi's generated compactionSummary context message contains summary text
+    # and tokensBefore, not usage. Count the separate lifecycle record instead
+    # so one compaction is not reported twice.
     if message is not None and message.get("role") == "compactionSummary":
         return None
     if message is not None and message.get("role") == "assistant":

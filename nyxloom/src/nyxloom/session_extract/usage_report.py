@@ -82,6 +82,8 @@ class _Totals:
     cost_unit: str | None = None
 
     def add(self, record: UsageRecord) -> None:
+        if record.kind != "call":
+            return
         self.usage_records_observed += 1
         self.calls += int(record.assistant_call)
         self.turns += record.turn_count
@@ -387,6 +389,14 @@ def _cumulative_delta(
 
 
 def _run_id(path: Path, source_format: str) -> str:
+    if source_format == "claude-code":
+        from .adapters import claude_code
+
+        metadata = claude_code.session_metadata(path)
+        if isinstance(metadata, dict):
+            value = metadata.get("session_id")
+            if isinstance(value, str) and value:
+                return value
     if source_format == "pi":
         from .adapters import pi
 
@@ -417,15 +427,21 @@ def _run_format(path: Path) -> str | None:
 
     try:
         adapter = detect(path)
-    except DetectionError:
+    except DetectionError as exc:
+        if exc.ambiguous:
+            raise _AmbiguousUsageSource(str(exc)) from exc
         return None
     if adapter.name == "pi":
         from .adapters import pi
 
         return "pi" if pi.classify_source_kind(path) == "pi-run-stream" else None
-    if adapter.name in {"codex", "codex-exec"}:
+    if adapter.name in {"claude-code", "codex", "codex-exec"}:
         return adapter.name
     return None
+
+
+class _AmbiguousUsageSource(ValueError):
+    """A linked source matched more than one session adapter."""
 
 
 def _list_run_dir(path: Path) -> list[Path]:
@@ -490,7 +506,8 @@ def _read_source(
     if read_completed and session.totals.usage_records_observed == 0:
         _append_issue(
             issues, seen_issues, code="no_usage_recorded", disposition="informational",
-            path=path, detail="source contains no recognized usage records; token totals are unknown",
+            path=path,
+            detail="source contains no recognized token-usage records; token totals are unknown",
         )
 
 
@@ -585,7 +602,11 @@ def build_usage_report(
             run_paths.append(replacement)
             _append_issue(
                 issues, seen_issues, code="run_source_relocated", disposition="informational",
-                path=reference, detail=f"resolved to {replacement.resolve(strict=False)}",
+                path=reference,
+                detail=(
+                    f"resolved to {replacement.resolve(strict=False)} by filename match only; "
+                    "source identity is unverified"
+                ),
             )
         else:
             run_paths.append(reference)
@@ -601,7 +622,11 @@ def build_usage_report(
             run_paths.append(replacement)
             _append_issue(
                 issues, seen_issues, code="run_source_relocated", disposition="informational",
-                path=reference, detail=f"resolved to {replacement.resolve(strict=False)}",
+                path=reference,
+                detail=(
+                    f"resolved to {replacement.resolve(strict=False)} by filename match only; "
+                    "source identity is unverified"
+                ),
             )
     seen_run_paths: set[str] = set()
     seen_run_ids: set[tuple[str, str]] = set()
@@ -652,6 +677,12 @@ def build_usage_report(
             continue
         try:
             source_format = _run_format(path)
+        except _AmbiguousUsageSource as exc:
+            _append_issue(
+                issues, seen_issues, code="unsupported_run_log", disposition="partial",
+                path=path, detail=f"ambiguous usage source: {exc}",
+            )
+            continue
         except (OSError, sqlite3.Error) as exc:
             _append_issue(
                 issues, seen_issues, code="unreadable_run_log", disposition="indeterminate",
