@@ -650,7 +650,7 @@ contains "$README_SOURCE" 'prompt that instructs the model not to call' \
   'README describes the probe no-tools instruction accurately'
 contains "$README_SOURCE" 'A documented informational limitation: if the same thread is resumed under' \
   'README documents the same-thread route attribution limit'
-ENV_EXAMPLE=${ENV_EXAMPLE:-$SCRIPT_DIR/../controller.local.env.example}
+ENV_EXAMPLE=${ENV_EXAMPLE:-$SCRIPT_DIR/../.env.controller.local.example}
 # shellcheck disable=SC2016 # literal shell assignment in the example
 contains "$ENV_EXAMPLE" 'CODEX_HOME_LUNA="$HOME/.codex2"' \
   'the local environment example follows the Luna CODEX_HOME_LUNA default'

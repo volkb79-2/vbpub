@@ -69,7 +69,7 @@ MAIN_ROOT=$(dirname -- "$COMMON_GIT_DIR")
 : "${HOME:?HOME is required}"
 
 # Every default comes from the centralised config (`.env.controller`, then the
-# host's `controller.local.env`), never from an inline literal here: the same
+# host's `.env.controller.local`), never from an inline literal here: the same
 # values are read by pi-impl.sh and the pane, and an inline copy is how
 # `thinking` came to default to `max` in one launcher and `high` in the other.
 # shellcheck source=lib.sh
@@ -149,7 +149,8 @@ fi
 # The role's own launch (the non-pane path, `--print-command` and the direct
 # invocation) honours the same `PI_CTL_PIDNS` switch as the pane script, so the
 # two paths cannot disagree about whether the model-facing bash runs sandboxed.
-role_extensions=(-e "$controller_extension")
+note_extension=$SCRIPT_DIR/pi-ctx-note-extension.js
+role_extensions=(-e "$controller_extension" -e "$note_extension")
 pidns_mode=${PI_CTL_PIDNS:?PI_CTL_PIDNS is not configured (see .env.controller)}
 case $pidns_mode in
   off) printf 'pi-ctl-launch: PI_CTL_PIDNS=off, model bash runs WITHOUT the bwrap namespace\n' >&2 ;;

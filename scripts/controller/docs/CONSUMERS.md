@@ -6,9 +6,9 @@ From a vbpub checkout, copy the examples and set permissions:
 
 ```bash
 mkdir -p "$HOME/controller"
-cp scripts/controller/controller.local.env.example "$HOME/controller/controller.local.env"
+cp scripts/controller/.env.controller.local.example "$HOME/controller/.env.controller.local"
 cp scripts/controller/hosts.local.json.example "$HOME/controller/hosts.local.json"
-chmod 600 "$HOME/controller/controller.local.env" "$HOME/controller/hosts.local.json"
+chmod 600 "$HOME/controller/.env.controller.local" "$HOME/controller/hosts.local.json"
 ```
 
 Edit the local files. Replace every host-table placeholder with an accepted
@@ -402,7 +402,7 @@ it starts. The recovery helper refuses a candidate without that explicit map;
 it never guesses a checkout from the JSONL stream. It skips live
 `<run>-resumed` wrappers and holds a per-run claim while resuming. The default
 foreign-controller prefix is `naf-`; set a space-separated list in
-`controller.local.env` to customize it:
+`.env.controller.local` to customize it:
 
 ```bash
 RESUME_EXCLUDE_PREFIXES="naf- external-"
@@ -575,13 +575,13 @@ directory's lane declaration, then use the shared gate lock:
 ```bash
 cd scripts/controller
 CONTROLLER_HOME=${CONTROLLER_HOME:-"$HOME/controller"}
-. "$CONTROLLER_HOME/controller.local.env"
+. "$CONTROLLER_HOME/.env.controller.local"
 ./gate-run.sh suite
 ```
 
 `CONTROLLER_GATE_LOCK` and `CONTROLLER_GATE2_LOCK` must be distinct absolute
 paths from controller configuration; copy their names from
-`controller.local.env.example` and export both (`CONTROLLER_GATE_SLOTS`, 1 to 8,
+`.env.controller.local.example` and export both (`CONTROLLER_GATE_SLOTS`, 1 to 8,
 default 2, changes the slot count; see the README). Once all slots are busy the
 wrapper polls all of them every 5 seconds and prints progress every 300 seconds, so a
 gate uses the first freed slot instead of waiting only for the first path. The

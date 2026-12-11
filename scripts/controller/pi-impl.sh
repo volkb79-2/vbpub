@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source=lib.sh
 # Launch one pi Open Design job and persist its event stream, overwatch state
 # and completion outcome.
 # Usage: pi-impl.sh <worktree> <absolute-prompt-file> <run-name> [resume <session-id>] [--report <absolute-path>]
@@ -221,6 +222,9 @@
 # background jobs end with their command. Only the Docker default socket and an
 # existing socket named by DOCKER_HOST=unix:// outside /run/docker-api are
 # covered; other Unix sockets and network access are not isolated.
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 builtin set -uo pipefail
 # An exported Bash function is imported before a noninteractive Bash script's
 # first command. Drop those inherited functions before the first external
@@ -807,6 +811,11 @@ case $run_mode in
   *) review_argv_file='' ;;
 esac
 review_argv=()
+# The mode-agnostic context note (pane/context/hint). Loaded EXPLICITLY in the
+# IMPLEMENTER argv because --no-extensions turns off discovery; it only appends to
+# tool results and never blocks. It is NOT added to a review: pi-review-argv owns
+# that read-only tool selection and REFUSES every extra element, -e included.
+note_extension=$SCRIPT_DIR/pi-ctx-note-extension.js
 if [[ $run_mode == review ]]; then
   # The one definition of the read-only set. A review that cannot name its tool
   # set must not start: refusing here is the same rule as the signal guard's, and
@@ -1488,7 +1497,7 @@ if [[ $run_mode == implementer ]]; then
   fi
   # Context size and the forced yield reach the agent inside the harness (CTL-88).
   export PI_CTX_RUN=$name PI_CTX_PRIME=$out/$name.prime.md
-  base_pi_args+=(-e "$ctx_extension")
+  base_pi_args+=(-e "$ctx_extension" -e "$note_extension")
 fi
 # A review's read-only set comes from its one definition (pi-review-argv) and is
 # part of the wrapper's OWN argv, so every path below -- the first run, a resume

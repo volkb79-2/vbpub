@@ -85,6 +85,8 @@ files=(
   "$SCRIPT_DIR/test-pi-resume-helpers.sh"
   "$SCRIPT_DIR/test-resume-read.sh"
   "$SCRIPT_DIR/test-ctl-keepalive.sh"
+  "$SCRIPT_DIR/test-ctl.sh"
+  "$SCRIPT_DIR/../ctl"
   "$SCRIPT_DIR/test-config-centralized.sh"
   "$SCRIPT_DIR/run-suite.sh"
   "$queue_test"
@@ -93,7 +95,7 @@ for file in "${files[@]}"; do bash -n "$file" || exit $?; done
 for file in "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/../pi-auth-reseed.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/mutate-sources.py"; do
   python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$file" || exit $?
 done
-for file in "$SCRIPT_DIR/../pi-ctl/core.mjs" "$SCRIPT_DIR/../pi-ctl/extension.mjs" "$SCRIPT_DIR/../pi-ctl/bridge.mjs" "$SCRIPT_DIR/../pi-ctl/test-core.mjs" "$SCRIPT_DIR/../pi-ctx-extension.js" "$SCRIPT_DIR/test-pi-ctx.mjs"; do
+for file in "$SCRIPT_DIR/../pi-ctl/core.mjs" "$SCRIPT_DIR/../pi-ctl/extension.mjs" "$SCRIPT_DIR/../pi-ctl/bridge.mjs" "$SCRIPT_DIR/../pi-ctl/test-core.mjs" "$SCRIPT_DIR/../pi-ctx-extension.js" "$SCRIPT_DIR/../pi-ctx-note-extension.js" "$SCRIPT_DIR/test-pi-ctx.mjs" "$SCRIPT_DIR/test-pi-ctx-note.mjs"; do
   node --check "$file" || exit $?
 done
 if command -v shellcheck >/dev/null 2>&1; then
@@ -136,6 +138,7 @@ bash "$SCRIPT_DIR/test-resume-read.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-keepalive.sh" || exit $?
 # last, because it scans every file above: a config default this change swept out
 # cannot be reported by a check that ran before the sweep.
+bash "$SCRIPT_DIR/test-ctl.sh" || exit $?
 bash "$SCRIPT_DIR/test-config-centralized.sh" || exit $?
 bash "$SCRIPT_DIR/test-mutation-runner.sh" || exit $?
 bash "$queue_test" || exit $?

@@ -6,6 +6,9 @@
 #   CONTROLLER_GATE_LOCK_DIR if set, else the directory that holds CONTROLLER_GATE_LOCK. CONTROLLER_GATE2_LOCK is only required
 #   when CONTROLLER_GATE_SLOTS is 2 or more. The default stays 2: the local slots guard the controller devcontainer, which has
 #   a memory cap and was OOM-killed once when too much ran at the same time.
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
@@ -33,10 +36,10 @@ slots=${CONTROLLER_GATE_SLOTS:-$(controller_gate_slots_default)}
 }
 if (( slots == 1 )); then
   required_locks=("${CONTROLLER_GATE_LOCK:-}")
-  refusal='gate-run: CONTROLLER_GATE_LOCK must be configured as an absolute path (CONTROLLER_GATE_SLOTS=1 uses one slot); copy the name from controller.local.env.example and export it before running'
+  refusal='gate-run: CONTROLLER_GATE_LOCK must be configured as an absolute path (CONTROLLER_GATE_SLOTS=1 uses one slot); copy the name from .env.controller.local.example and export it before running'
 else
   required_locks=("${CONTROLLER_GATE_LOCK:-}" "${CONTROLLER_GATE2_LOCK:-}")
-  refusal='gate-run: CONTROLLER_GATE_LOCK and CONTROLLER_GATE2_LOCK must both be configured as absolute paths; copy both names from controller.local.env.example and export them before running'
+  refusal='gate-run: CONTROLLER_GATE_LOCK and CONTROLLER_GATE2_LOCK must both be configured as absolute paths; copy both names from .env.controller.local.example and export them before running'
 fi
 for lock in "${required_locks[@]}"; do
   [[ -n $lock && $lock == /* ]] || { echo "$refusal" >&2; exit 2; }
