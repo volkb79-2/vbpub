@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -106,12 +107,25 @@ def _family(tmp_path: Path) -> tuple[SessionFamily, Path]:
             "result": {"summary": "PRIVATE COMPACTION CONTENT"},
         },
     ])
+    _write_jsonl(runs_dir / "codex-exec.jsonl", [
+        {"type": "thread.started", "thread_id": "codex-run-02"},
+        {
+            "type": "turn.completed",
+            "usage": {
+                "input_tokens": 120,
+                "cached_input_tokens": 80,
+                "output_tokens": 10,
+                "reasoning_output_tokens": 4,
+            },
+        },
+    ])
     family = SessionFamily(
         client="claude",
         root_session_id="root-session",
         requested_path=root,
         primary=root_member,
         members=tuple(members),
+        run_logs=(),
     )
     return family, runs_dir
 
@@ -124,10 +138,10 @@ def test_family_usage_summarizes_sessions_compactions_curve_and_model_day_totals
         "client": "claude",
         "root_session_id": "root-session",
         "status": "complete",
-        "session_count": 5,
+        "session_count": 6,
         "subagent_count": 3,
-        "controller_run_count": 1,
-        "codex_run_count": 0,
+        "controller_run_count": 2,
+        "codex_run_count": 1,
         "issues": [],
     }
     root = next(row for row in report["sessions"] if row["id"] == "root-session")
@@ -150,6 +164,13 @@ def test_family_usage_summarizes_sessions_compactions_curve_and_model_day_totals
     assert run["recorded_cost_dimensions"]["unit"] == "unspecified"
     assert run["recorded_cost_dimensions"]["totals"]["total"] == 0.16
     assert run["recorded_cost_dimensions"]["calls_reporting_by_dimension"]["total"] == 1
+
+    codex_run = next(row for row in report["sessions"] if row["role"] == "codex-run")
+    assert codex_run["id"] == "codex-run-02"
+    assert codex_run["source_format"] == "codex-exec"
+    assert codex_run["tokens"]["input_tokens"]["total"] == 40
+    assert codex_run["tokens"]["cache_read_tokens"]["total"] == 80
+    assert codex_run["peak_context_tokens"] == 120
 
     assert len(report["compactions"]) == 3
     assert report["compactions"][1]["since_previous_seconds"] == 120
@@ -291,6 +312,157 @@ def test_codex_missing_cache_subsets_do_not_become_zeroes():
     }
     usage = codex_usage_record(record, marker="turn-1", model="gpt-test")
     assert usage is not None
-    assert usage.input_tokens is None
+    assert usage.input_tokens == 100
     assert usage.cache_creation_tokens is None
     assert usage.cache_read_tokens is None
+    assert usage.context_tokens == 100
+
+
+def test_opencode_family_reads_calls_without_inventing_missing_token_dimensions(tmp_path):
+    store = tmp_path / "opencode.db"
+    conn = sqlite3.connect(store)
+    conn.execute(
+        "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, "
+        "time_created INTEGER, data TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO message VALUES ('root-call', 'root', 1000, ?)",
+        (json.dumps({
+            "role": "assistant", "modelID": "model-a", "variant": "high",
+            "cost": 0.25,
+            "tokens": {
+                "input": 5, "output": 2, "reasoning": 1,
+                "cache": {"read": 3, "write": 4},
+            },
+        }),),
+    )
+    conn.execute(
+        "INSERT INTO message VALUES ('child-call', 'child', 2000, ?)",
+        (json.dumps({"role": "assistant", "modelID": "model-b", "tokens": {"input": 7}}),),
+    )
+    conn.commit()
+    conn.close()
+
+    root = FamilyMember("opencode", "root", store, "primary")
+    child = FamilyMember("opencode", "child", store, "subagent", parent_id="root")
+    family = SessionFamily(
+        client="opencode", root_session_id="root", requested_path=store,
+        primary=root, members=(root, child),
+    )
+    report = build_usage_report(family)
+    root_row, child_row = report["sessions"]
+
+    assert root_row["assistant_calls"] == 1
+    assert root_row["model"] == "model-a"
+    assert root_row["effort"] == "high"
+    assert root_row["recorded_cost_usd"]["total"] == 0.25
+    assert child_row["assistant_calls"] == 1
+    assert child_row["tokens"]["input_tokens"]["total"] == 7
+    assert child_row["tokens"]["cache_creation_tokens"] == {
+        "total": None, "recorded_total": 0, "missing_calls": 1,
+    }
+    assert child_row["tokens"]["cache_read_tokens"]["total"] is None
+
+
+def test_pi_stored_compaction_summary_is_content_free_and_curve_keeps_source_order(tmp_path):
+    source = _write_jsonl(tmp_path / "pi-session.jsonl", [
+        {"type": "session", "version": 3, "id": "pi-root", "cwd": "/tmp/synthetic"},
+        {
+            "type": "message", "id": "call-1", "parentId": None,
+            "message": {
+                "role": "assistant", "model": "model-a",
+                "timestamp": "2026-12-10T00:02:00Z",
+                "usage": {"input": 10, "cacheRead": 2, "cacheWrite": 1, "output": 1},
+            },
+        },
+        {
+            "type": "message", "id": "compact-1", "parentId": "call-1",
+            "message": {
+                "role": "compactionSummary", "summary": "PRIVATE SUMMARY",
+                "tokensBefore": 50, "timestamp": "2026-12-10T00:01:00Z",
+            },
+        },
+        {
+            "type": "message", "id": "call-2", "parentId": "compact-1",
+            "message": {
+                "role": "assistant", "model": "model-a",
+                "timestamp": "2026-12-10T00:03:00Z",
+                "usage": {"input": 20, "cacheRead": 2, "cacheWrite": 1, "output": 1},
+            },
+        },
+    ])
+    primary = FamilyMember("pi", "pi-root", source, "primary")
+    family = SessionFamily(
+        client="pi", root_session_id="pi-root", requested_path=source,
+        primary=primary, members=(primary,),
+    )
+
+    report = build_usage_report(family, every=1)
+    points = report["parent_context_growth"]["points"]
+    assert [point["kind"] for point in points] == ["sample", "compaction", "sample"]
+    assert report["compactions"][0]["before_tokens"] == 50
+    rendered = usage_report.render_usage_report(report)
+    assert "PRIVATE SUMMARY" not in rendered
+
+
+def test_bad_member_stream_keeps_prior_rows_and_reports_indeterminate_source(monkeypatch, tmp_path):
+    root_path = tmp_path / "root.jsonl"
+    child_path = tmp_path / "child.jsonl"
+    root = FamilyMember("claude", "root", root_path, "primary")
+    child = FamilyMember("claude", "child", child_path, "subagent", parent_id="root")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root, child),
+    )
+
+    def records(path, source_format, *, session_id=None):
+        yield UsageRecord(
+            marker="first", source_format=source_format, kind="call",
+            assistant_call=True, model="model-a", input_tokens=1,
+            cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+        )
+        if path == root_path:
+            raise OSError("synthetic unreadable tail")
+
+    monkeypatch.setattr(usage_report, "iter_usage_records", records)
+    report = build_usage_report(family)
+
+    assert report["family"]["status"] == "indeterminate"
+    assert [row["id"] for row in report["sessions"]] == ["root", "child"]
+    assert sum(row["assistant_calls"] for row in report["sessions"]) == 2
+    assert report["family"]["issues"] == [{
+        "code": "unreadable_session", "disposition": "indeterminate",
+        "path": str(root_path), "detail": "OSError: synthetic unreadable tail",
+    }]
+
+
+def test_run_issues_keep_safe_path_details_and_duplicate_sources_are_reported(
+    tmp_path,
+):
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    unsupported = _write_jsonl(tmp_path / "open-code-run.jsonl", [
+        {"type": "step-start", "content": "PRIVATE EVENT BODY"},
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(unsupported, unsupported),
+    )
+    report = build_usage_report(family)
+
+    assert report["family"]["status"] == "partial"
+    assert report["family"]["issues"] == [
+        {
+            "code": "unsupported_run_log", "disposition": "partial",
+            "path": str(unsupported), "detail": "no supported usage adapter matched",
+        },
+        {
+            "code": "duplicate_run", "disposition": "partial",
+            "path": str(unsupported), "detail": "run source was listed more than once",
+        },
+    ]
+    rendered = usage_report.render_usage_report(report)
+    assert str(unsupported) in rendered
+    assert "PRIVATE EVENT BODY" not in rendered
