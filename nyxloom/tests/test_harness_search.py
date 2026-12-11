@@ -5912,28 +5912,45 @@ def test_git_project_resolution_covers_empty_failure_and_command_error(monkeypat
     assert search._git_project_root(tmp_path) is None
 
 
-def test_record_hit_validates_filters_and_searches_metadata_fields(tmp_path):
+def test_record_hit_rejects_invalid_role_type_and_context_before_discovery(monkeypatch):
+    monkeypatch.setattr(search, "_record_scope_sources", lambda **_kwargs: pytest.fail(
+        "invalid record filters must fail before source discovery",
+    ))
+    with pytest.raises(search.SearchUsageError, match="record --role"):
+        search.search_record_hits("needle", scopes=("extra",), extra_paths=("notes.txt",), role="other")
+    with pytest.raises(search.SearchUsageError, match="unknown record type"):
+        search.search_record_hits(
+            "needle", scopes=("extra",), extra_paths=("notes.txt",), record_types=("unknown",),
+        )
+    with pytest.raises(search.SearchUsageError, match="non-negative integer"):
+        search.search_record_hits("needle", scopes=("extra",), extra_paths=("notes.txt",), context=True)
+
+
+def test_record_hit_user_role_alias_matches_operator_records(tmp_path):
+    source = _write_jsonl(
+        tmp_path / "pi-session.jsonl",
+        {"type": "session", "version": 3, "id": "pi-session", "cwd": str(tmp_path)},
+        {"type": "message", "message": {"role": "user", "content": "ordinary text"}},
+    )
+    results = search.search_record_hits(
+        "ordinary", scopes=("extra",), extra_paths=(source,), role="user",
+        index_path=tmp_path / "index.db",
+    )
+    assert len(results) == 1
+    assert results[0].role == "operator"
+
+
+def test_record_hit_search_matches_declared_metadata_fields(tmp_path):
     source = _write_jsonl(
         tmp_path / "pi-session.jsonl",
         {"type": "session", "version": 3, "id": "metadata-needle", "cwd": str(tmp_path)},
         {"type": "message", "message": {"role": "user", "content": "ordinary text"}},
     )
-    common = {
-        "scopes": ("extra",), "extra_paths": (source,),
-        "index_path": tmp_path / "index.db",
-    }
-    with pytest.raises(search.SearchUsageError, match="record --role"):
-        search.search_record_hits("needle", role="other", **common)
-    with pytest.raises(search.SearchUsageError, match="unknown record type"):
-        search.search_record_hits("needle", record_types=("unknown",), **common)
-    with pytest.raises(search.SearchUsageError, match="non-negative integer"):
-        search.search_record_hits("needle", context=True, **common)
 
-    user_results = search.search_record_hits("ordinary", role="user", **common)
-    assert len(user_results) == 1
-    assert user_results[0].role == "operator"
-
-    metadata_results = search.search_record_hits("metadata-needle", **common)
+    metadata_results = search.search_record_hits(
+        "metadata-needle", scopes=("extra",), extra_paths=(source,),
+        index_path=tmp_path / "index.db",
+    )
     assert len(metadata_results) == 1
     assert metadata_results[0].role == "metadata"
     assert metadata_results[0].text == "session_id: metadata-needle"
