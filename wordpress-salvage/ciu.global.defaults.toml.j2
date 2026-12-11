@@ -37,6 +37,16 @@ log_level = "INFO"
 [deploy.profiles.default]
 stacks = ["tests/wpfixture"]
 
+# Config pattern taken from the deployed pwmcp instance root (/srv/pwmcp-instance,
+# config side only): the root declares its own stack in a phase, so a plain
+# `ciu up` deploys it without `--dir`. `--dir tests/wpfixture` still works and is
+# what the lane uses.
+[deploy.phases.phase_1]
+name = "WPSFIXTURE"
+services = [
+  { path = "tests/wpfixture", name = "wpfixture", enabled = true },
+]
+
 # Resource governance (ciu S15.10): the fixture is a throwaway test stack, so
 # it is capped at 2g and placed in the shared dev-background slice. The slice
 # name comes from the environment with NO fallback (an unset variable fails
@@ -49,4 +59,10 @@ cgroup_parent = "$CGROUP_PARENT_DEV_BACKGROUND"
 mem_limit = "2g"
 
 [ciu]
+# Same deployment affordances the working pwmcp instance root uses: it is a root
+# of its own (no FQDN/certificate expectations for a loopback fixture) and CIU
+# attaches the devcontainer to the stack network before the services start.
 standalone_root = true
+require_certs = false
+require_fqdn = false
+auto_connect_network = true

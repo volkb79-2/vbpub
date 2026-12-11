@@ -29,17 +29,19 @@ memory = "1g"
 io_sync = "durable"
 
 [lanes.wpfixture]
+# LIVE lane: the WordPress fixture is a ciu stack on the host, so this lane runs in
+# `bare-host` (host-mode), not in `tester-unified`. Measured reasons: an ephemeral
+# lane container gets NO docker socket (run-gate dry-run argv), and a lane's
+# `network` may only be "none" or "default" (run_gate.py _validate_network), so a
+# container lane can neither start the stack nor reach a loopback-published port.
+# The hermetic `tests` lane above remains the release gate; this one is opt-in and
+# consumes a real instance over HTTP.
 kind = "command"
-environment = "tester-unified"
+environment = "bare-host"
 argv = [
   "bash", "-c",
-  "cd {worktree}/wordpress-salvage && PYTHONPATH=src:{worktree}/libraries/cli-extended/src PYTHONDONTWRITEBYTECODE=1 /opt/tester-venv/bin/python3 -m pytest tests -q -m wpfixture",
+  "cd {worktree}/wordpress-salvage && bash tests/wpfixture/lane.sh pytest",
 ]
 clean_tree = false
 budget = "30m"
-stall_timeout = "30m"
-
-# Docker is required; this lane is the only one that touches the daemon.
-[lanes.wpfixture.resources]
-memory = "2g"
-io_sync = "durable"
+stall_timeout = "20m"
