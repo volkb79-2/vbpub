@@ -6091,7 +6091,7 @@ def test_record_hit_classifies_pi_run_stream_from_file_shape(tmp_path):
     source = _write_jsonl(
         tmp_path / "pi-stream.jsonl",
         {"type": "session", "version": 3, "id": "pi-stream", "cwd": str(tmp_path)},
-        {"type": "agent_start", "model": "test-model"},
+        {"type": "session_start"},
         {"type": "compaction_end", "result": {"summary": "stream boundary evidence"}},
     )
     source_text = source.read_text(encoding="utf-8")
