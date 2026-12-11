@@ -12,7 +12,7 @@ filed_by: "Codex deepseek-v4.1-flash"
 spec_owner: "src/nyxloom/session_extract/locate.py"
 filed_date: "2026-11-11"
 closed_date: "2026-12-11"
-closed_reason: "Implemented the shared project and parent-session family resolver used by extraction and search, including sidecar diagnostics, physical identity deduplication, Pi flat sessions, and recorded run logs. Follow-up fixes made malformed Pi headers consistent across listing surfaces and documented project run-log inclusion in both guides. Tester-unified passed R0/R1 with 100% line and branch coverage on 5d486d7226a01918fc1304b336ae9ddf9d7e1dcc; Pi Open Design Volker follow-up found no blockers."
+closed_reason: "Implemented the shared project and parent-session family resolver for extraction and search, including sidecar diagnostics, physical identity deduplication, Pi flat sessions, and recorded run logs. The Codex2 follow-up found family completeness could hide a discovered child disappearing and that offset timestamps sorted lexically; both are fixed with a named partial issue and instant-based ordering. Tester-unified R0/R1 passed with 4,805/4,805 lines and 1,386/1,386 branches at 548e6c409a4edd5337f284feca729efc5205ea20; estate-lint suite passed the same head. Pi Open Design Volker follow-up found no blockers."
 ---
 
 ## Problem
