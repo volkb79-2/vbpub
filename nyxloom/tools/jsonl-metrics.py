@@ -1269,9 +1269,9 @@ def _pi_bash_paths(command: str, extra_prefixes: tuple[str, ...] = (),
 def _bash_mutation_targets(command: str) -> list[str]:
     """Recognize common Bash-mediated file and repository mutations.
 
-    ``extract_bash_writes`` covers common redirects, tee, sed -i, cp/mv and
-    Python ``Path.write_text``/write-mode ``open``. This adds extensionless
-    redirection targets, ``perl -i`` and git worktree mutations. It remains a
+    ``extract_bash_writes`` covers common redirects, tee, Perl/sed in-place
+    edits, cp/mv and Python ``Path.write_text``/write-mode ``open``. This adds
+    extensionless redirection targets and git worktree mutations. It remains a
     heuristic; arbitrary programs can write in ways a command-line scan cannot
     see, so callers are told when Bash calls are in the measured interval.
     """
@@ -1286,8 +1286,9 @@ def _bash_mutation_targets(command: str) -> list[str]:
         non_flags = [
             _strip_shell_closing_punctuation(t) for t in rest if not t.startswith("-")
         ]
-        if prog in {"perl", "sed"} and _has_in_place_option(rest, prog):
-            for token in non_flags[1:] if len(non_flags) > 1 else []:
+        if prog in {"perl", "sed"}:
+            in_place, operands = _parse_in_place_options(rest, prog)
+            for token in operands if in_place else []:
                 if token and not token.startswith("/dev/"):
                     targets.append(_normalize_path(token))
         elif prog == "tee":
@@ -1310,51 +1311,181 @@ def _bash_mutation_targets(command: str) -> list[str]:
     return list(dict.fromkeys(targets))
 
 
-def _has_in_place_option(tokens: list[str], program: str) -> bool:
-    """Recognize Perl/sed in-place flags without scanning their option values.
+def _parse_in_place_options(tokens: list[str], program: str) -> tuple[bool, list[str]]:
+    """Return a recognized in-place flag and only its file input operands.
 
-    These command lines are only a boundary heuristic. Stop at an option we
-    cannot parse instead of treating a value, script, or input filename as an
-    option cluster. In particular, Perl's ``-Mmodule`` and ``-Idir`` values
-    often contain ``i``; sed's ``-e``/``-f`` arguments are scripts or paths.
+    This deliberately parses just the Perl and sed option grammars used by
+    shell-write detection. Unknown switches make the result conservative:
+    callers do not claim a write based on an ambiguous command line.
     """
     if program not in {"perl", "sed"}:
-        return False
+        return False, []
+
+    operands: list[str] = []
+    has_in_place = False
+    explicit_perl_code = False
+    explicit_sed_script = False
+    index = 0
+
     if program == "perl":
         no_value = {
             "a", "c", "f", "g", "h", "n", "p", "P", "s", "S",
             "t", "T", "u", "U", "v", "w", "W", "X",
         }
-        required_value = set("IMmF")
-        optional_value = set("0CDVdlx")
-    else:
-        no_value = set("bEnrsuz")
-        required_value = set("efl")
+        # -I, -M and -m accept a separate value. -F has an optional attached
+        # pattern; a bare -F does not consume the next argv element.
+        required_value = set("IMm")
+        while index < len(tokens):
+            token = tokens[index]
+            token_index = index
+            if token == "--":
+                rest = tokens[index + 1:]
+                if not explicit_perl_code:
+                    rest = rest[1:]
+                operands.extend(rest)
+                break
+            if token == "-" or not token.startswith("-"):
+                rest = tokens[index:]
+                if not explicit_perl_code:
+                    rest = rest[1:]
+                operands.extend(rest)
+                break
+            if token.startswith("--"):
+                return False, []
 
-    index = 0
+            letters = token[1:]
+            option_index = 0
+            while option_index < len(letters):
+                option = letters[option_index]
+                if option == "i":
+                    has_in_place = True
+                    # The rest of this token is the optional backup suffix.
+                    option_index = len(letters)
+                    break
+                if option in {"e", "E"}:
+                    explicit_perl_code = True
+                    if option_index + 1 < len(letters):
+                        # Attached code occupies the rest of this argv token;
+                        # later argv tokens are still parsed as interpreter
+                        # switches until Perl reaches its first non-option.
+                        option_index = len(letters)
+                        break
+                    if index + 1 >= len(tokens):
+                        return False, []
+                    index += 2
+                    break
+                if option in required_value:
+                    if option_index + 1 < len(letters):
+                        index += 1
+                    elif index + 1 < len(tokens):
+                        index += 2
+                    else:
+                        return False, []
+                    break
+                if option == "F":
+                    # Perl's -Fpattern is attached; it does not take a second
+                    # argv element. A bare -F uses the documented default.
+                    option_index = len(letters)
+                    break
+                if option == "l":
+                    while (option_index + 1 < len(letters)
+                           and letters[option_index + 1] in "01234567"):
+                        option_index += 1
+                    option_index += 1
+                    continue
+                if option == "0":
+                    next_index = option_index + 1
+                    if next_index < len(letters) and letters[next_index] == "x":
+                        next_index += 1
+                        digits_start = next_index
+                        while (next_index < len(letters)
+                               and letters[next_index] in "0123456789abcdefABCDEF"):
+                            next_index += 1
+                        if next_index == digits_start:
+                            return False, []
+                    else:
+                        while next_index < len(letters) and letters[next_index] in "01234567":
+                            next_index += 1
+                    option_index = next_index
+                    continue
+                if option == "d":
+                    next_index = option_index + 1
+                    if next_index < len(letters) and letters[next_index] in ":=":
+                        option_index = len(letters)
+                        break
+                    if (
+                        next_index < len(letters)
+                        and letters[next_index] == "t"
+                        and (
+                            next_index + 1 == len(letters)
+                            or not (
+                                letters[next_index + 1].isalnum()
+                                or letters[next_index + 1] == "_"
+                            )
+                        )
+                    ):
+                        option_index = next_index + 1
+                        continue
+                    option_index += 1
+                    continue
+                if option in "CDx":
+                    # Optional attached arguments consume the rest of this
+                    # token. Without one, parsing resumes at the next argv.
+                    option_index = len(letters)
+                    break
+                if option in {"V", "h"}:
+                    # These switches exit without running a program.
+                    return False, []
+                if option not in no_value:
+                    return False, []
+                option_index += 1
+            else:
+                index += 1
+                continue
+            if index == token_index:
+                index += 1
+        cleaned = [
+            _strip_shell_closing_punctuation(value)
+            for value in operands
+            if value and value != "-" and not value.startswith("/dev/")
+        ]
+        return has_in_place, cleaned
+
+    no_value = set("bEnrsuz")
+    required_value = set("efl")
+    positionals: list[str] = []
     while index < len(tokens):
         token = tokens[index]
+        token_index = index
         if token == "--":
-            return False
-        if token == "-":
-            if program == "perl":
-                return False
-            index += 1
-            continue
-        if not token.startswith("-"):
-            if program == "perl":
-                return False
-            # GNU sed permutes options around script and input operands.
+            positionals.extend(tokens[index + 1:])
+            break
+        if token == "-" or not token.startswith("-"):
+            positionals.append(token)
             index += 1
             continue
         if token.startswith("--"):
-            if program == "perl":
-                return False
             if token == "--in-place" or token.startswith("--in-place="):
-                return True
+                has_in_place = True
+                index += 1
+                continue
             name, has_value, _value = token.partition("=")
-            if name in {"--expression", "--file", "--line-length"}:
-                index += 1 if has_value else 2
+            if name in {"--expression", "--file"}:
+                explicit_sed_script = True
+                if not has_value:
+                    if index + 1 >= len(tokens):
+                        return False, []
+                    index += 2
+                else:
+                    index += 1
+                continue
+            if name == "--line-length":
+                if not has_value:
+                    if index + 1 >= len(tokens):
+                        return False, []
+                    index += 2
+                else:
+                    index += 1
                 continue
             if not has_value and name in {
                 "--binary", "--debug", "--follow-symlinks", "--help",
@@ -1364,34 +1495,50 @@ def _has_in_place_option(tokens: list[str], program: str) -> bool:
             }:
                 index += 1
                 continue
-            return False
+            return False, []
 
         letters = token[1:]
         option_index = 0
         while option_index < len(letters):
             option = letters[option_index]
             if option == "i":
-                return True
-            if program == "perl" and option in {"e", "E"}:
-                # The command string and everything after it are program
-                # arguments, so a later ``-i`` is not an interpreter flag.
-                return False
-            if option in required_value:
-                # Attached values consume the rest of this token; a bare
-                # value-taking option consumes the following token.
-                index += 1 if option_index + 1 < len(letters) else 2
+                has_in_place = True
+                # GNU sed accepts an attached optional backup suffix.
+                option_index = len(letters)
                 break
-            if program == "perl" and option in optional_value:
-                # Perl's optional arguments (for example -l[octal] and
-                # -d[:debugger]) consume the rest of the same token.
-                index += 1
+            if option in required_value:
+                if option in {"e", "f"}:
+                    explicit_sed_script = True
+                if option_index + 1 < len(letters):
+                    index += 1
+                elif index + 1 < len(tokens):
+                    index += 2
+                else:
+                    return False, []
                 break
             if option not in no_value:
-                return False
+                return False, []
             option_index += 1
         else:
             index += 1
-    return False
+            continue
+        if index == token_index:
+            index += 1
+
+    if not explicit_sed_script and positionals:
+        positionals = positionals[1:]  # first positional operand is the script
+    operands.extend(positionals)
+    cleaned = [
+        _strip_shell_closing_punctuation(value)
+        for value in operands
+        if value and value != "-" and not value.startswith("/dev/")
+    ]
+    return has_in_place, cleaned
+
+
+def _has_in_place_option(tokens: list[str], program: str) -> bool:
+    """Compatibility wrapper for the parser used by both write scanners."""
+    return _parse_in_place_options(tokens, program)[0]
 
 
 def _git_subcommand(tokens: list[str]) -> str | None:
@@ -1926,7 +2073,7 @@ def cmd_orient(args):
     if args.handoff:
         try:
             text = Path(args.handoff).read_text()
-        except (OSError, UnicodeError) as exc:
+        except (OSError, UnicodeError, ValueError) as exc:
             raise SystemExit(f"cannot read handoff file {args.handoff}: {exc}") from None
         handoff_scope = _handoff_touch_paths(text)
     force_pi = getattr(args, "force_pi", False)
@@ -2047,8 +2194,9 @@ def _extract_bash_writes(command: str, redirect_targets: list[str],
         prog = Path(tokens[0]).name
         rest = tokens[1:]
         non_flags = [t for t in rest if not t.startswith("-")]
-        if prog == "sed" and _has_in_place_option(rest, prog):
-            for t in non_flags[1:] if len(non_flags) > 1 else []:
+        if prog in {"perl", "sed"}:
+            in_place, operands = _parse_in_place_options(rest, prog)
+            for t in operands if in_place else []:
                 if _is_write_path(t):
                     targets.append(_normalize_path(t))
         elif prog == "tee":
@@ -2073,9 +2221,9 @@ def _extract_bash_writes(command: str, redirect_targets: list[str],
 
 
 def extract_bash_writes(command: str) -> list[str]:
-    """Normalized paths this Bash command WRITES (heredoc/redirect, `sed -i`,
-    `tee`, `cp`/`mv` destination, or a python heredoc calling write_text/open-w).
-    Read-only commands return []."""
+    """Normalized paths this Bash command WRITES (heredoc/redirect, Perl or
+    sed in-place edits, `tee`, `cp`/`mv` destination, or a python heredoc
+    calling write_text/open-w). Read-only commands return []."""
     stripped = strip_heredoc_bodies(command)
     redirect_targets = _bash_redirect_targets(stripped)
     commands = _bash_commands(stripped)

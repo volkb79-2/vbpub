@@ -828,7 +828,7 @@ def test_bash_write_scan_does_not_treat_sed_script_file_as_in_place_flag(metrics
     ("perl", ["source.py"], False),
     ("perl", ["--unknown"], False),
     ("perl", ["-e", "-i"], False),
-    ("perl", ["-Eprint 1", "-i"], False),
+    ("perl", ["-Eprint 1", "-i"], True),
     ("perl", ["-M"], False),
     ("perl", ["-Mstrict"], False),
     ("perl", ["-M", "-pi"], False),
@@ -1028,6 +1028,10 @@ def test_extract_bash_writes_uses_shared_scans(metrics):
 @pytest.mark.parametrize("command, expected", [
     (
         "perl -I lib -pi -e 's/x/y/' nyxloom/src/input.py",
+        "nyxloom/src/input.py",
+    ),
+    (
+        "perl -e 's/x/y/' -i nyxloom/src/input.py",
         "nyxloom/src/input.py",
     ),
     (
