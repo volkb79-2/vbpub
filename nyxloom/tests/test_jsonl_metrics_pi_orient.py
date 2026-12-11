@@ -483,6 +483,12 @@ def test_stored_pi_compaction_records_do_not_turn_a_session_into_a_run(
         _run_cli(metrics, monkeypatch, capsys, "orient", str(stored))
 
 
+def test_pi_run_only_inventory_excludes_adapter_compaction_records(metrics):
+    assert metrics.PI_RUN_ONLY_TYPES.isdisjoint(
+        set(pi_adapter.COMPACTION_RECORD_TYPES)
+    )
+
+
 def test_unknown_pi_record_types_mark_the_measurement_incomplete(metrics, monkeypatch, capsys, tmp_path):
     stream = _write(tmp_path, "unknown-event.jsonl", [
         _session(),
@@ -793,6 +799,24 @@ def test_bash_mutation_heuristic_handles_compound_in_place_and_git_options(
     metrics, command, expected,
 ):
     assert expected in metrics._bash_mutation_targets(command)
+
+
+@pytest.mark.parametrize("command", [
+    "perl -Mstrict -e 'print 1' nyxloom/src/a.py",
+    "perl -Ilib -e 'print 1' nyxloom/src/a.py",
+])
+def test_bash_mutation_heuristic_ignores_value_taking_perl_options(
+    metrics, command,
+):
+    assert metrics._bash_mutation_targets(command) == []
+
+
+def test_bash_write_scan_does_not_treat_sed_script_file_as_in_place_flag(metrics):
+    command = "sed -f -i nyxloom/src/script.sed nyxloom/src/input.py"
+    commands = metrics._bash_commands(command)
+
+    assert metrics._bash_mutation_targets(command) == []
+    assert metrics._extract_bash_writes(command, [], commands) == []
 
 
 @pytest.mark.parametrize("tokens, expected", [
