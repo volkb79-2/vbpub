@@ -3381,7 +3381,7 @@ def _record_scope_sources(
                     continue
                 for session in sessions:
                     add_member(session)
-        elif scope_name == "extra":
+        else:
             for name, sessions in _extra_discovered_sessions(extra_paths).items():
                 if clients is not None and name not in clients:
                     source = sessions[0].source if sessions else "<unknown>"
