@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "measured": "2026-12-11",
+  "how_measured": "codex app-server: model/list (catalog) + account/read (identity/plan) + the TUI /model picker (entitled set); pi: ~/.pi/agent/models.json thinkingLevelMap; effort defaults are the models' OWN defaults from model/list, then adjusted by operator decision 2026-12-11.",
+  "rule": "Effort defaults are MODEL-specific, never provider- or account-specific. Availability is ACCOUNT-specific: a model can be in the catalog and still be unentitled (measured: gpt-6.2-sol on a ChatGPT plus plan).",
+  "defaults": {
+    "codex": {
+      "gpt-6-sol": "medium",
+      "gpt-6-luna": "xhigh",
+      "gpt-6-astra": "medium",
+      "gpt-5.6-luna": "medium",
+      "gpt-6.2-sol": "medium",
+      "gpt-6.2-astra": "medium",
+      "gpt-6.1-terra": "medium",
+      "gpt-6.1-sol": "medium"
+    },
+    "pi": {
+      "deepseek-v4.1-flash-eco": "high",
+      "gemini-flash-latest": "high",
+      "gemini-3.8-flash": "high"
+    },
+    "claude": {
+      "sonnet": "medium",
+      "opus": "high"
+    }
+  },
+  "accounts": {
+    "codex:github2": {
+      "home": "~/.codex2",
+      "plan": "plus",
+      "login": "chatgpt",
+      "entitled_models": ["gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna"],
+      "catalog_only_models": ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol"],
+      "note": "the entitled set is exactly the TUI /model picker's default page; model/list returns more and inference refuses those with model_not_in_accessible_catalog"
+    },
+    "codex:default": {
+      "home": "~/.codex",
+      "plan": null,
+      "login": "none",
+      "entitled_models": [],
+      "note": "account/read returns account:null (NOT logged in); model/list still answers because the catalog is served unauthenticated, so a catalog listing here proves nothing. Do not run codex from this home."
+    },
+    "opendesign:github2": {"harness": "pi", "provider": "opendesign_github2", "restricted": false},
+    "opendesign:volker": {"harness": "pi", "provider": "opendesign_volker", "restricted": true, "note": "operator: no access to several models; do not assume the github2 model set"},
+    "anthropic:subscription": {"harness": "claude", "route": "plain claude"}
+  }
+}

@@ -315,15 +315,21 @@ is the honest comparison; every cell marked **verified** was measured on this ho
 reasoning effort and every effort the model accepts. The TUI's `/model` picker is NOT a slug
 reference: it shows display names ("GPT-6-Sol") and only the server's default page.
 
-Measured 2026-11-12 (codex 0.177.1), `gpt-6.2-sol` exists in BOTH homes' catalogs (`~/.codex`: 11
-models, `~/.codex2`: 8 models; the newer `gpt-6.2-*` entries are absent from the picker's default
-page), so the earlier hypothesis "the default CODEX_HOME refuses sol" is NOT confirmed by
-`model/list`. What is measured is only this: an INTERACTIVE session on `~/.codex2` answered
-`gpt-6.2-sol` with HTTP 400 `model_not_in_accessible_catalog` ("not supported when using Codex with
-a ChatGPT account") while a `codex exec -m gpt-6.2-sol` run on the same home completed earlier the
-same day. Entitlement is checked at inference time, not by the catalog, and the two are not
-interchangeable; the cause of that single refusal is still open. The catalog query is the authority
-for SLUGS, never for entitlement.
+Measured 2026-12-11 (codex 0.177.1), and now settled by `account/read`:
+
+| home | account/read | model/list | entitled (TUI picker page) |
+|---|---|---|---|
+| `~/.codex` | `account: null` — NOT logged in | 11 models (catalog is served unauthenticated) | none |
+| `~/.codex2` | `github2@…`, `planType: plus`, `chatgpt` | 8 models | **4**: `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-luna` |
+
+So: the catalog query is the authority for SLUGS, never for entitlement. `gpt-6.2-sol` (and every
+`gpt-6.2-*`) is **catalog-only** on this plan: an interactive turn answered it with HTTP 400
+`model_not_in_accessible_catalog` ("not supported when using Codex with a ChatGPT account") — the
+account was `.codex2`, not the default home; the earlier "wrong home" hypothesis is therefore
+**retired**, and the default home is unusable because it has no login at all (it would answer the
+catalog and then refuse every turn). Effort defaults and the measured entitled/catalog-only sets are
+recorded in `scripts/controller/model-defaults.json`, annotated by
+`codex-models.sh --defaults`.
 
 ### Gaps against the planned `agctl`
 
@@ -338,9 +344,13 @@ for SLUGS, never for entitlement.
    YIELD/`.done` outcome contract (`SUCCESS`, `CONTEXT-FULL`, `EMPTY-COMPLETION`, ...) and the
    context guard. That is a separate job from "start a controller", which has no launcher at all.
    The role suffix is honest, not accidental.
-4. **No "start or resume a controller in an existing shell".** Every helper today launches a
-   *detached* job (`setsid nohup ... &`) or sends into an *existing* pane; neither is "open a
-   controller here, in this shell, now".
+4. **The start/resume launcher exists only for Pi, and its siblings do not match it.**
+   `scripts/controller/pi-ctl-launch.sh [--print-command] [--fresh] <role>` DOES start or resume a
+   pi sub-controller in tmux (this section previously missed it) and selects a provider
+   (`PI_CTL_PROVIDER`: opendesign_volker default, opendesign_github2). What does not exist is the
+   same verb for Claude or Codex, or a way to start a controller in the CURRENT shell: the other
+   helpers either launch a detached job (`setsid nohup ... &`) or type into an existing pane. The
+   drift is the defect, not the absence.
 5. **Context/compact parity** exists only for Pi. Codex shows a context line in its TUI but no
    helper reads it and no automation confirms a compaction; Claude Code exposes neither.
 6. **No account registry.** Accounts are selected by three different mechanisms (env var, home

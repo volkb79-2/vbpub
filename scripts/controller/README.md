@@ -1833,3 +1833,7 @@ show `pane n/a` (plus `run <name>` when `PI_CTX_RUN` is set), and the compaction
 receive a context note from the guard extension (`pi-ctx-extension.js`, loaded with `-e` and
 `--no-extensions`), so the two are complements, not alternatives: the guard decides WHEN TO YIELD,
 the note keeps the session continuously aware.
+
+`model-defaults.json` is the ONE place model effort defaults and account entitlement live. The rule
+recorded with it: effort is MODEL-specific, availability is ACCOUNT-specific, and a catalog listing
+is not an entitlement (`codex-models.sh` asks `model/list`; `account/read` says who you are).
