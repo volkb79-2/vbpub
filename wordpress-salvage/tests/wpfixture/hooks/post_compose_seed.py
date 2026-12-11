@@ -78,14 +78,23 @@ def _container(config: dict) -> str:
 
 
 def _network(container: str) -> str:
+    # Since B2 WordPress is attached to TWO networks: the private DB bridge and
+    # the CIU per-worktree bridge the live runner joins. WP-CLI belongs on the
+    # PRIVATE one (it needs db, never the runner), so select by identity instead
+    # of requiring exactly one -- the old assertion would now refuse every run.
     raw = _run(["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", container])
     try:
         networks = json.loads(raw)
     except ValueError as exc:
         raise ProvisionError("cannot parse WordPress network identity") from exc
-    if not isinstance(networks, dict) or len(networks) != 1:
-        raise ProvisionError("WordPress must be attached to exactly one private network")
-    return next(iter(networks))
+    if not isinstance(networks, dict):
+        raise ProvisionError("WordPress network identity is not a JSON object")
+    private = [name for name in networks if "private" in name.lower()]
+    if len(private) != 1:
+        raise ProvisionError(
+            "WordPress must be attached to exactly one private network (got %r)" % (sorted(networks),)
+        )
+    return private[0]
 
 
 def _secret(ctx, name: str) -> str:
@@ -217,10 +226,10 @@ def validate_config(config: dict, ctx) -> list:
     if not isinstance(root, dict):
         return ["missing [wpfixture] table"]
     problems = []
-    if root.get("port") != 18085:
-        problems.append("wpfixture.port must remain 18085 for the test suite")
-    if root.get("base_url") != "http://127.0.0.1:18085":
-        problems.append("wpfixture.base_url must match the published loopback port")
+    if root.get("base_url") != "http://wordpress":
+        problems.append("wpfixture.base_url must be the canonical service origin http://wordpress")
+    if "port" in root:
+        problems.append("wpfixture.port is retired: the fixture publishes no host port")
     if "@sha256:" not in root.get("cli_image", ""):
         problems.append("wpfixture.cli_image must use a pinned tag@sha256 reference")
     return problems
