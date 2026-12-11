@@ -6087,6 +6087,25 @@ def test_record_hit_keeps_stored_pi_compaction_record_source_kind(tmp_path):
     assert results.counts_by_source_kind == {"pi-stored-session": 1}
 
 
+def test_record_hit_classifies_pi_run_stream_from_file_shape(tmp_path):
+    source = _write_jsonl(
+        tmp_path / "pi-stream.jsonl",
+        {"type": "session", "version": 3, "id": "pi-stream", "cwd": str(tmp_path)},
+        {"type": "agent_start", "model": "test-model"},
+        {"type": "compaction_end", "result": {"summary": "stream boundary evidence"}},
+    )
+
+    results = search.search_record_hits(
+        "stream boundary", scopes=("extra",), extra_paths=(source,),
+        index_path=tmp_path / "index.db",
+    )
+
+    assert len(results) == 1
+    assert results[0].record_type == "lifecycle_marker"
+    assert results[0].source_kind == "pi-run-stream"
+    assert results.counts_by_source_kind == {"pi-run-stream": 1}
+
+
 def test_extra_file_expansion_deduplicates_physical_inputs_and_classifies_streams(
     tmp_path,
 ):
