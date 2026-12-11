@@ -46,7 +46,7 @@ idle_or_exit "$idle_tries" 3 "pane never idle within 30 min"
 pi_parse; pi_pre=${PI_PERCENT:-}
 say "pane idle, editor empty; context before: ${pi_pre:-?}% footer: $(pi_foot_of | tr '\n' '|')"
 guidance=$(cat -- "$guidance_file"); guidance=${guidance//$'\n'/ }
-if [[ -z $guidance ]]; then send_text '/compact'; else send_text "/compact $guidance"; fi
+if [[ -z $guidance ]]; then pi_send_text '/compact'; else pi_send_text "/compact $guidance"; fi
 saw_busy=0 confirmed=0 quiet=0
 for _ in $(seq "$pi_start_tries"); do
   pane_state; st=$?
@@ -101,6 +101,6 @@ fi
 say "compaction confirmed; footer: $(pi_foot_of | tr '\n' '|')"
 sleep "$pi_settle"
 idle_or_exit "$idle_tries" 5 "pane busy for 30 min after the compaction; resume prompt NOT sent"
-send_text "$(cat -- "$prompt_file")"
+pi_send_text "$(cat -- "$prompt_file")"
 sleep "$final_wait"
 say "resume prompt sent; footer: $(pi_foot_of | tr '\n' '|')"

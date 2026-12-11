@@ -3,7 +3,8 @@
 # pi-resume-lib.sh: the pane logic of the pi TUI (measured on pi 1.8.0), shared by pi-compact-resume.sh and
 # pi-new-resume.sh. Source it, never run it. The caller sets RESUME_PREFIX (e.g. PI_COMPACT), pane and log
 # BEFORE sourcing; this file then sources resume-lib.sh for the generic helpers (say, check_log, check_pane,
-# resolve_pane, lock_pane, seam, send_chunks, send_text, wait_idle, idle_or_exit) and OVERRIDES pane_state()
+# resolve_pane, lock_pane, seam, send_chunks, send_text, wait_idle, idle_or_exit) and OVERRIDES pane_state().
+# Callers use pi_send_text (NOT send_text) for anything read from a file: pi's editor drops LF.
 # so that wait_idle/idle_or_exit measure a pi pane, not a Claude one.
 #
 # Measured pi layout (fullscreen, 120x40):
@@ -110,6 +111,26 @@ pi_dropped() { # $1 = the percentage now: 0 when a compaction is confirmed by th
   [[ -n $after && -n ${pi_pre:-} ]] || return 1
   awk -v a="$after" -v p="$pi_pre" -v d="$pi_min_drop" -v r="$pi_ratio" \
     'BEGIN { exit !((p - a >= d) || (a <= p * r / 100)) }'
+}
+
+pi_send_text() { # deliver TEXT (usually a file) to the pi editor flattened to ONE line, then Enter.
+  # MEASURED (pi 1.8.0, 2026-12-13, scratch pane): a literal LF byte (0x0a) typed into the editor is
+  # DROPPED - it neither submits nor inserts a newline. 'Insert new line' is bound to shift+enter and
+  # ctrl+j, which arrive as CSI-u sequences, not as 0x0a; Enter (CR) is the only submit. So multi-line
+  # text sent with send_text fuses into one run-together line: the guidance would lose every paragraph
+  # break and the resume prompt would lose all structure. Flatten first: blank-line runs become " | "
+  # (a readable section separator in a one-line message), single breaks become a space.
+  local flat
+  flat=$(printf '%s' "$1" | perl -0777 -pe '
+    s/\r\n|\r/\n/g;
+    s/[^\x09\x0a\x20-\x7e\x80-\xff]/ /g;
+    s/[ \t]*\n[ \t]*\n+[ \t]*/ | /g;
+    s/[ \t]*\n[ \t]*/ /g;
+    s/[ \t]{2,}/ /g;
+    s/^[ \t]+|[ \t]+$/ /g;
+  ')
+  [[ -n ${flat// /} ]] || { say "ERROR text is empty after flattening; nothing sent"; exit 2; }
+  send_text "$flat"
 }
 
 pi_seams() { # called by the caller after sourcing; keeps the numbers next to the logic that uses them

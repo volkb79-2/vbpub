@@ -53,6 +53,6 @@ else
 fi
 sleep "$poll"
 idle_or_exit "$idle_tries" 5 "pane busy for 30 min after /new; prompt NOT sent"
-send_text "$(cat -- "$prompt_file")"
+pi_send_text "$(cat -- "$prompt_file")"
 sleep "$final_wait"
 say "prompt sent; footer: $(pi_foot_of | tr '\n' '|')"

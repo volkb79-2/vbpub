@@ -3060,3 +3060,34 @@ sweep's check can see. Everything else is superseded by the sweep and `tests/tes
 **Neighbours.** CTL-96/CTL-97 (the parked pi command guard, branch `plat-guard-20261130_071834` @
 `78973ab95`) are a separate line: the review's D-1..D-5 stand, runs are 14/15 used, and it stays parked
 until a fix decision is taken; do not fold it into this entry.
+
+## CTL-113 — compaction can end with "no context drop" and then send NOTHING: the session is left dead
+
+Measured 2026-12-11 on pane `%87` (`/tmp/wps-compact.log`):
+
+```
+15:25:20Z start pane=%87 guidance=... prompt=...
+15:25:49Z pane idle, editor empty; context before: 85.3% ...
+15:29:42Z ERROR compaction finished without a context drop (85.3% -> ?%); resume prompt NOT sent
+```
+
+The guard that refuses to send a resume prompt when the footer did not shrink is correct in
+itself, but it has no third outcome: the compaction attempt is abandoned, the resume prompt is
+never delivered, and nothing re-arms — the operator has to notice and write the prompt by hand.
+Required: (a) after `N` failed attempts, either retry with a harder compaction request or fall
+back to sending the resume prompt WITH an explicit warning that context was not actually
+compacted (state the measured before/after percentages), and (b) exit non-zero and print the
+recovery command, so the caller can distinguish "compacted" from "gave up". The detection also
+printed `?%` for the after value — the footer was unreadable, which is a THIRD case (neither
+dropped nor unchanged) and must not share the "no drop" verdict.
+
+## CTL-114 — generic `.controller-state/` helper paths collide between concurrent sessions
+
+`compact-prompt.txt`, `compact-guidance.txt` and `<topic>-resume-detail.md` lived at the root of
+the SHARED `.controller-state/` directory, so two controller sessions compacting at the same time
+read/write one set of files (the 2026-12-11 wpsalvage session found them ambiguous). They are now
+session-scoped under `.controller-state/sessions/<PI_SESSION_ID>/` (documented in README).
+Remaining work: `resume-read.sh`'s fixed `.controller-state/HANDOFF.md` role path is the only
+piece still shared; moving the handover itself to `<session>/HANDOFF.md` needs that verb updated
+to resolve a session pointer first, with the current path kept as the fallback so existing
+checkouts keep working.
