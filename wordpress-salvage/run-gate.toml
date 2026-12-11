@@ -51,7 +51,7 @@ kind = "command"
 environment = "wpsalvage-live-runner"
 argv = [
   "bash", "-c",
-  "cd {worktree}/wordpress-salvage && bash tests/wpfixture/lane.sh pytest",
+  "cd {worktree}/wordpress-salvage && bash tests/wpfixture/lane.sh",
 ]
 clean_tree = false
 budget = "30m"

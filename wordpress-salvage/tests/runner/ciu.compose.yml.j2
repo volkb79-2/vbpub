@@ -10,12 +10,12 @@ services:
     container_name: {{ deploy.project_name }}-{{ deploy.environment_tag }}-{{ wpsalvage_runner.name }}
     command: ["sleep", "infinity"]
     init: true
-    working_dir: {{ ciu.repo_root }}
+    working_dir: ${REPO_ROOT:?run ciu env generate}
     volumes:
 {% for path in ["src", "pyproject.toml", "tests/test_wpfixture_live.py", "tests/wpfixture/lane.sh", "tests/wpfixture/out"] %}
       - type: bind
         source: "${PHYSICAL_REPO_ROOT:?run ciu env generate}/{{ path }}"
-        target: "{{ ciu.repo_root }}/{{ path }}"
+        target: "${REPO_ROOT:?run ciu env generate}/{{ path }}"
         read_only: true
         bind:
           create_host_path: false
