@@ -296,6 +296,16 @@ def _list_pi_directory(
                             f"invalid Pi session header in {session_path}; "
                             "the session record must have a valid version, id, and cwd."
                         )
+                    if header is not None and (
+                        not isinstance(header.get("id"), str)
+                        or not header.get("id", "").strip()
+                        or not isinstance(header.get("cwd"), str)
+                        or not header.get("cwd", "").strip()
+                    ) and reject_malformed_headers:
+                        raise ValueError(
+                            f"invalid Pi session header in {session_path}; "
+                            "the session record must have a valid version, id, and cwd."
+                        )
                     if header is not None:
                         records = pi.records(session_path)
             except ValueError:
