@@ -640,7 +640,12 @@ class HarnessSearchIndex:
                 "d.projection_kind,d.record_type,d.source_kind,d.metadata_json "
                 "FROM indexed_docs AS d JOIN selected_sessions AS s "
                 "ON s.client=d.client AND s.session_id=d.session_id AND s.source=d.source "
-                "WHERE d.ordinal >= 0 ORDER BY d.source,d.session_id,d.ordinal"
+                "WHERE d.ordinal >= 0 OR (d.ordinal = -1 AND NOT EXISTS ("
+                "SELECT 1 FROM indexed_docs AS metadata "
+                "WHERE metadata.client=d.client AND metadata.session_id=d.session_id "
+                "AND metadata.source=d.source AND metadata.ordinal >= 0 "
+                "AND metadata.projection_kind='metadata')) "
+                "ORDER BY d.source,d.session_id,d.ordinal"
             )
             for row in connection.execute(query):
                 yield _indexed_record(row)
