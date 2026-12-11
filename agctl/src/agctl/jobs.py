@@ -210,14 +210,18 @@ def follow(
     deadline = time.monotonic() + wait_seconds
     terminal = False
     while True:
+        base = offset
         try:
             with open(event_path, encoding="utf-8") as source:
-                source.seek(offset)
+                source.seek(base)
                 chunk = source.read()
-                offset = source.tell()
         except FileNotFoundError:
             chunk = ""
-        for line in chunk.splitlines():
+        # Only COMPLETE lines advance the offset: a reader that catches a
+        # half-written line must not skip it, or the event is lost for good.
+        complete = chunk[: chunk.rfind("\n") + 1] if "\n" in chunk else ""
+        offset = base + len(complete)
+        for line in complete.splitlines():
             line = line.strip()
             if not line:
                 continue
