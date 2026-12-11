@@ -291,15 +291,6 @@ def _parse_ts(ts: str) -> datetime | None:
         return None
 
 
-def _claude_code_raw_scan(path: Path) -> list[dict]:
-    """One pass over the raw JSONL, unfiltered by record type -- mirrors
-    `adapters/claude_code.py._load_records` but keeps every record (incl.
-    `mode`/bookkeeping types this package's extractor ignores) since a
-    usage/cost view cares about call cadence, not just kept prose.
-    """
-    return [record for _line_index, record in iter_jsonl_records(path)]
-
-
 def _event_kind_str(ev: NormalizedEvent, checkpoint_threshold: float) -> str:
     if ev.kind is EventKind.OPERATOR_TEXT:
         return "operator"
@@ -680,9 +671,8 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
 
 def _codex_raw_scan(path: Path) -> list[dict]:
     """Mirrors adapters/codex.py's own top-level-type filter (`event_msg`,
-    `compacted`, and `response_item`) -- NOT every raw JSONL record the way
-    `_claude_code_raw_scan` is (response_item/turn_context/world_state/
-    session_meta are excluded, exactly as codex.py's own `parse()` excludes
+    `compacted`, and `response_item`) -- not every raw JSONL record: `turn_context`,
+    `world_state`, and `session_meta` are excluded, exactly as codex.py's own `parse()` excludes
     them before it enumerates for its ordinal fallback; response_item is
     included because tool-call visibility parses that layer). Kept in that
     same universe and `_fallback_markers()` policy so a marker computed here

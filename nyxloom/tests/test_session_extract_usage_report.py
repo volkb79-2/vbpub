@@ -8,6 +8,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+import pytest
 from nyxloom.cli_harness import main as harness_main
 from nyxloom.session_extract import locate, stats, usage_report
 from nyxloom.session_extract.locate import FamilyMember, SessionFamily
@@ -119,6 +120,20 @@ def _family(tmp_path: Path) -> tuple[SessionFamily, Path]:
             },
         },
     ])
+    _write_jsonl(runs_dir / "codex-rollout.jsonl", [
+        {"type": "session_meta", "payload": {"id": "codex-rollout-03"}},
+        {"type": "turn_context", "payload": {"model": "gpt-6-luna", "effort": "high"}},
+        {
+            "type": "event_msg", "timestamp": "2026-12-10T00:09:00Z",
+            "payload": {
+                "type": "token_count",
+                "info": {"last_token_usage": {
+                    "input_tokens": 30, "cached_input_tokens": 10,
+                    "cache_write_input_tokens": 5, "output_tokens": 4,
+                }},
+            },
+        },
+    ])
     family = SessionFamily(
         client="claude",
         root_session_id="root-session",
@@ -138,10 +153,10 @@ def test_family_usage_summarizes_sessions_compactions_curve_and_model_day_totals
         "client": "claude",
         "root_session_id": "root-session",
         "status": "complete",
-        "session_count": 6,
+        "session_count": 7,
         "subagent_count": 3,
-        "controller_run_count": 2,
-        "codex_run_count": 1,
+        "controller_run_count": 3,
+        "codex_run_count": 2,
         "issues": [],
     }
     root = next(row for row in report["sessions"] if row["id"] == "root-session")
@@ -165,12 +180,22 @@ def test_family_usage_summarizes_sessions_compactions_curve_and_model_day_totals
     assert run["recorded_cost_dimensions"]["totals"]["total"] == 0.16
     assert run["recorded_cost_dimensions"]["calls_reporting_by_dimension"]["total"] == 1
 
-    codex_run = next(row for row in report["sessions"] if row["role"] == "codex-run")
+    codex_run = next(
+        row for row in report["sessions"]
+        if row["role"] == "codex-run" and row["source_format"] == "codex-exec"
+    )
     assert codex_run["id"] == "codex-run-02"
     assert codex_run["source_format"] == "codex-exec"
     assert codex_run["tokens"]["input_tokens"]["total"] == 40
     assert codex_run["tokens"]["cache_read_tokens"]["total"] == 80
     assert codex_run["peak_context_tokens"] == 120
+    rollout = next(
+        row for row in report["sessions"]
+        if row["role"] == "codex-run" and row["source_format"] == "codex"
+    )
+    assert rollout["id"] == "codex-rollout-03"
+    assert rollout["model"] == "gpt-6-luna" and rollout["effort"] == "high"
+    assert rollout["tokens"]["input_tokens"]["total"] == 15
 
     assert len(report["compactions"]) == 3
     assert report["compactions"][1]["since_previous_seconds"] == 120
@@ -238,10 +263,17 @@ def test_shared_usage_projection_matches_extract_report_and_jsonl_metrics(tmp_pa
     )
     last["uuid"] = "usage-2"
     last["message"]["content"] = [{
+        "type": "text", "text": "PRIVATE TRANSCRIPT CONTENT",
+    }, {
         "type": "tool_use", "name": "edit", "input": {"file_path": "/tmp/c"},
     }]
-    path = _write_jsonl(tmp_path / "claude.jsonl", [first, invalid_time, last])
-    report_row = next(row for row in stats.build_call_rows(path) if row.marker == "usage-1")
+    path = _write_jsonl(tmp_path / "claude.jsonl", [
+        {"type": "user", "uuid": "user-1"}, first, invalid_time, last,
+    ])
+    report_row = next(
+        row for row in stats.build_call_rows(path, fmt="claude-code")
+        if row.marker == "usage-1"
+    )
     assert (report_row.input_tokens, report_row.cache_creation_tokens,
             report_row.cache_read_tokens, report_row.output_tokens) == (12, 3, 5, 7)
 
@@ -299,6 +331,67 @@ def test_open_code_family_members_can_share_a_database_path(monkeypatch, tmp_pat
     assert seen == ["root", "child"]
     assert [row["id"] for row in report["sessions"]] == ["root", "child"]
     assert [row["role"] for row in report["sessions"]] == ["session", "subagent"]
+
+
+def test_duplicate_member_is_skipped_with_a_partial_issue(tmp_path):
+    source = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    primary = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=primary, members=(primary, primary),
+    )
+    report = build_usage_report(family)
+    assert len(report["sessions"]) == 1
+    assert report["family"]["status"] == "partial"
+    assert report["family"]["issues"] == [{
+        "code": "duplicate_member", "disposition": "partial",
+        "path": str(source), "detail": "duplicate family member claude:root",
+    }]
+
+
+def test_unsupported_member_source_is_partial_and_explains_the_path(tmp_path):
+    source = tmp_path / "not-opencode.db"
+    member = FamilyMember("opencode", "root", source, "primary")
+    family = SessionFamily(
+        client="opencode", root_session_id="root", requested_path=source,
+        primary=member, members=(member,),
+    )
+    report = build_usage_report(family)
+    assert report["family"]["status"] == "partial"
+    assert report["family"]["issues"] == [{
+        "code": "unsupported_session_source", "disposition": "partial",
+        "path": str(source), "detail": f"{source} is not an opencode SQLite store",
+    }]
+
+
+def test_dates_and_empty_family_report_keep_unknowns_explicit():
+    from datetime import UTC, datetime
+
+    assert usage_report._parse_time(None) is None
+    assert usage_report._parse_time("bad timestamp") is None
+    assert usage_report._parse_time("2026-12-10T00:00:00") is None
+    assert usage_report._parse_time("2026-12-10T01:00:00+01:00") == datetime(
+        2026, 12, 10, tzinfo=UTC,
+    )
+    assert usage_report._day(None) == "unknown"
+    assert usage_report._day("bad timestamp") == "unknown"
+    assert usage_report._day("2026-12-10T00:00:00") == "2026-12-10"
+    assert usage_report._day("2026-12-10T00:00:00+02:00") == "2026-12-09"
+    assert usage_report._format_time(None) is None
+    assert usage_report._format_time(datetime(2026, 12, 10, tzinfo=UTC)) == "2026-12-10T00:00:00Z"
+
+    family = SessionFamily(
+        client="pi", root_session_id="missing-root", requested_path=Path("unused"),
+        primary=None, members=(),
+    )
+    report = build_usage_report(family)
+    assert report["sessions"] == []
+    assert report["parent_context_growth"]["points"] == []
+    assert report["last_compaction"] is None
+    with pytest.raises(ValueError, match="at least 1"):
+        build_usage_report(family, every=0)
 
 
 def test_codex_missing_cache_subsets_do_not_become_zeroes():
@@ -466,3 +559,118 @@ def test_run_issues_keep_safe_path_details_and_duplicate_sources_are_reported(
     rendered = usage_report.render_usage_report(report)
     assert str(unsupported) in rendered
     assert "PRIVATE EVENT BODY" not in rendered
+
+
+def test_run_id_read_failure_is_reported_without_aborting_family(monkeypatch, tmp_path):
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    run_path = _write_jsonl(tmp_path / "codex-rollout.jsonl", [
+        {"type": "session_meta", "payload": {"id": "run-1"}},
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(run_path,),
+    )
+
+    from nyxloom.session_extract.adapters import codex
+
+    def fail(_path):
+        raise OSError("synthetic metadata read failure")
+
+    monkeypatch.setattr(codex, "_first_session_meta", fail)
+    report = build_usage_report(family)
+    assert report["family"]["status"] == "indeterminate"
+    assert len(report["sessions"]) == 1
+    assert report["family"]["issues"] == [{
+        "code": "unreadable_run_log", "disposition": "indeterminate",
+        "path": str(run_path), "detail": "OSError: synthetic metadata read failure",
+    }]
+
+
+def test_missing_nonregular_and_member_overlap_runs_are_reported(tmp_path):
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    nonregular = tmp_path / "directory.jsonl"
+    nonregular.mkdir()
+    missing = tmp_path / "missing.jsonl"
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(missing, nonregular, root_path),
+    )
+    report = build_usage_report(family)
+    assert [issue["code"] for issue in report["family"]["issues"]] == [
+        "missing_run_log", "unsupported_run_log", "duplicate_run",
+    ]
+    assert "does not exist" in report["family"]["issues"][0]["detail"]
+    assert "not a regular file" in report["family"]["issues"][1]["detail"]
+    assert "already counted" in report["family"]["issues"][2]["detail"]
+
+
+def test_codex_exec_duplicate_identity_is_reported_once(tmp_path):
+    first = _write_jsonl(tmp_path / "first.jsonl", [
+        {"type": "thread.started", "thread_id": "same-run"},
+    ])
+    second = _write_jsonl(tmp_path / "second.jsonl", [
+        {"type": "thread.started", "thread_id": "same-run"},
+    ])
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(first, second),
+    )
+    report = build_usage_report(family)
+    assert [row["id"] for row in report["sessions"]] == ["root", "same-run"]
+    assert report["family"]["issues"] == [{
+        "code": "duplicate_run", "disposition": "partial",
+        "path": str(second), "detail": "duplicate codex-exec run id same-run",
+    }]
+
+
+def test_parent_compaction_without_source_count_carries_estimated_context(monkeypatch, tmp_path):
+    source = tmp_path / "root.jsonl"
+    primary = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=primary, members=(primary,),
+    )
+    call = UsageRecord(
+        marker="call", source_format="claude-code", kind="call", assistant_call=True,
+        timestamp="2026-12-10T00:00:00Z", input_tokens=8,
+        cache_creation_tokens=1, cache_read_tokens=2, output_tokens=3,
+    )
+    compact = UsageRecord(
+        marker="compact", source_format="claude-code", kind="compaction",
+        timestamp="2026-12-10T00:01:00Z",
+    )
+
+    monkeypatch.setattr(
+        usage_report, "iter_usage_records", lambda *_args, **_kwargs: iter((call, compact)),
+    )
+    report = build_usage_report(family, every=1)
+    point = report["parent_context_growth"]["points"][1]
+    assert point == {
+        "call": 1, "timestamp": "2026-12-10T00:01:00Z", "context_tokens": 11,
+        "after_tokens": None, "kind": "compaction", "estimated": True,
+    }
+    assert report["compactions"][0]["context_estimated"] is True
+
+
+def test_extract_usage_cli_reports_location_errors(monkeypatch, capsys):
+    from nyxloom.session_extract.locate import LocateError
+
+    def fail(*_args, **_kwargs):
+        raise LocateError("synthetic unresolved session")
+
+    monkeypatch.setattr(locate, "resolve_session_family", fail)
+    result = harness_main(["extract-usage", "missing-session", "--format", "pi"])
+    captured = capsys.readouterr()
+    assert result == 1
+    assert captured.out == ""
+    assert captured.err == "error: synthetic unresolved session\n"
