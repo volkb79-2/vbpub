@@ -4231,14 +4231,14 @@ test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[e
 id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--runs-dir/--runs-dir"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:b8d198dc9b8dfe27541d0d5200612d7cab00b37b33683ee96bd7f6a7297a7c03"
-rationale = "`--runs-dir` is an accepted option spelling on `nyxloom-harness extract-usage`."
+reviewed_signature = "sha256:91cfdb46d08a9cadceb662261b53a10a24471a17d7a5d692c218ae28453f5813"
+rationale = "`--runs-dir` is an accepted non-empty path option; an explicit empty value is rejected before resolving the family."
 invocation = ["extract-usage", "sample", "--runs-dir", "/tmp/runs"]
 expected_exit_status = 0
 expected_stdout_contains = ""
 expected_stderr_contains = ""
 effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
-test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[1f8bfb7ccde1]"]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[1f8bfb7ccde1]", "tests/test_session_extract_usage_report.py::test_extract_usage_rejects_an_explicitly_empty_runs_dir"]
 
 [[cases]]
 id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--traceback/--traceback"

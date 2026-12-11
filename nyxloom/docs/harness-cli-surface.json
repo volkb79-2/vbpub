@@ -1603,7 +1603,7 @@
         "option_id": "option:route:entrypoint:nyxloom-harness/extract-usage/--runs-dir",
         "spelling": "--runs-dir"
       },
-      "signature": "sha256:b8d198dc9b8dfe27541d0d5200612d7cab00b37b33683ee96bd7f6a7297a7c03"
+      "signature": "sha256:91cfdb46d08a9cadceb662261b53a10a24471a17d7a5d692c218ae28453f5813"
     },
     {
       "id": "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--traceback/--traceback",
@@ -10247,7 +10247,10 @@
           "nargs": null,
           "parser_kwargs": {
             "default": null,
-            "metavar": "DIR"
+            "metavar": "DIR",
+            "type": {
+              "callable": "nyxloom.cli_registry._nonempty_path"
+            }
           },
           "parser_path": [
             "extract-usage"
@@ -10259,7 +10262,9 @@
           },
           "required": false,
           "scope": "verb-local",
-          "type": null
+          "type": {
+            "callable": "nyxloom.cli_registry._nonempty_path"
+          }
         },
         {
           "action": "argparse._StoreAction",
@@ -10359,12 +10364,14 @@
       "confirmation": false,
       "constraints": [],
       "delegated_metadata": [],
-      "description": "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked run logs can be Pi streams, Codex rollouts, or codex exec --json; --runs-dir resolves linked names from an alternate directory and ignores unrelated files. OpenCode run streams are partial unsupported sources.",
+      "description": "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked run logs can be Claude transcripts, Pi streams, Codex rollouts, or codex exec --json; --runs-dir resolves linked names from an alternate directory by filename and ignores unrelated files. OpenCode run streams are partial unsupported sources.",
       "group": "EXPLORATION",
       "id": "route:entrypoint:nyxloom-harness/extract-usage",
       "kind": "invocation",
       "no_args_action": false,
-      "opaque_fields": [],
+      "opaque_fields": [
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--runs-dir.type"
+      ],
       "parser_configured_by_callback": false,
       "parser_settings": [
         {
@@ -10401,7 +10408,7 @@
       "subcommand_groups": [],
       "subcommands": [],
       "subcommands_required": false,
-      "summary": "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked run logs can be Pi streams, Codex rollouts, or codex exec --json; --runs-dir resolves linked names from an alternate directory and ignores unrelated files. OpenCode run streams are partial unsupported sources.",
+      "summary": "Report content-free token usage, context growth, compactions, and model/day totals for a session family. Linked run logs can be Claude transcripts, Pi streams, Codex rollouts, or codex exec --json; --runs-dir resolves linked names from an alternate directory by filename and ignores unrelated files. OpenCode run streams are partial unsupported sources.",
       "synopsis_override": null,
       "syntax_complete": true,
       "usage_override": null
