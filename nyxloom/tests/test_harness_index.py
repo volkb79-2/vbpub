@@ -10,14 +10,18 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-from nyxloom import harness_search as search
 from nyxloom.cli import _render_search_card
 from nyxloom.cli_registry import harness_cli
 from nyxloom.harness_index import (
-    _SCHEMA_VERSION, HarnessSearchIndex, IndexedRecord, default_index_path,
+    _SCHEMA_VERSION,
+    HarnessSearchIndex,
+    IndexedRecord,
+    _indexed_record,
+    default_index_path,
 )
 from nyxloom.session_extract.record_projection import PROJECTION_VERSION
+
+from nyxloom import harness_search as search
 
 
 def _record(text: str, *, role: str = "user", timestamp: str = "2026-12-01T10:00:00Z"):
@@ -96,9 +100,8 @@ def test_index_transactions_close_connections_after_commit_and_rollback(tmp_path
 
     index._connect = track_connection
     index.source_fingerprints("codex")
-    with pytest.raises(ValueError, match="rollback sentinel"):
-        with index._transaction():
-            raise ValueError("rollback sentinel")
+    with pytest.raises(ValueError, match="rollback sentinel"), index._transaction():
+        raise ValueError("rollback sentinel")
 
     assert len(opened) == 2
     for connection in opened:
@@ -237,6 +240,85 @@ def test_writable_index_rebuilds_for_a_different_valid_projection_version(tmp_pa
         assert connection.execute(
             "SELECT value FROM index_meta WHERE key='projection_version'",
         ).fetchone()[0] == str(PROJECTION_VERSION)
+
+
+def test_writable_index_rebuilds_when_projection_version_is_not_an_integer(tmp_path):
+    index_path = tmp_path / "cache" / "index.db"
+    HarnessSearchIndex(index_path)
+    with sqlite3.connect(index_path) as connection:
+        connection.execute(
+            "UPDATE index_meta SET value='not-an-integer' WHERE key='projection_version'",
+        )
+
+    rebuilt = HarnessSearchIndex(index_path)
+
+    assert rebuilt.get_sessions() == []
+    with sqlite3.connect(index_path) as connection:
+        assert connection.execute(
+            "SELECT value FROM index_meta WHERE key='projection_version'",
+        ).fetchone()[0] == str(PROJECTION_VERSION)
+
+
+def test_read_only_index_names_a_missing_projection_metadata_table(tmp_path):
+    index_path = tmp_path / "cache" / "index.db"
+    index_path.parent.mkdir()
+    with sqlite3.connect(index_path) as connection:
+        connection.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+
+    with pytest.raises(RuntimeError, match="could not inspect projection version"):
+        HarnessSearchIndex(index_path, read_only=True)
+
+
+def test_projection_record_iteration_maps_connection_and_query_failures(tmp_path, monkeypatch):
+    index = HarnessSearchIndex(tmp_path / "cache" / "index.db")
+    connect = index._connect
+
+    def reject_connection():
+        raise sqlite3.OperationalError("connection denied")
+
+    monkeypatch.setattr(index, "_connect", reject_connection)
+    with pytest.raises(RuntimeError, match="could not read harness projection index.*connection denied"):
+        list(index.iter_projection_records((("pi", "session", "/session.jsonl"),)))
+
+    monkeypatch.setattr(index, "_connect", connect)
+    with sqlite3.connect(index.path) as connection:
+        connection.execute("DROP TABLE indexed_docs")
+    with pytest.raises(RuntimeError, match="could not read harness projection index.*indexed_docs"):
+        list(index.iter_projection_records((("pi", "session", "/session.jsonl"),)))
+
+
+def test_projection_index_filters_metadata_fields_and_recovers_invalid_json(tmp_path):
+    index = HarnessSearchIndex(tmp_path / "cache" / "index.db")
+    source = tmp_path / "session.jsonl"
+    size, mtime_ns = _source(source, "source")
+    index.refresh_source(
+        client="pi", source=source, size=size, mtime_ns=mtime_ns,
+        sessions={"pi-1": {}},
+        records=(("pi-1", {
+            **_record("needle"),
+            "metadata_fields": {"cwd": "/repo", "empty": "", "bad": 7, 3: "ignored"},
+        }),),
+        force=True,
+    )
+    [record] = list(index.iter_projection_records((
+        ("pi", "pi-1", str(source.resolve())),
+    )))
+    assert record.metadata_fields == {"cwd": "/repo"}
+
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    row = connection.execute(
+        "SELECT 'pi' AS client, 'pi-1' AS session_id, '/session.jsonl' AS source, "
+        "1 AS ordinal, 'other' AS role, NULL AS timestamp, '' AS text, "
+        "0 AS synthetic, 'record' AS kind, '' AS title, '' AS prompt, "
+        "0 AS self_search, '' AS search_command, 'conversation' AS projection_kind, "
+        "'assistant_prose' AS record_type, 'pi-stored-session' AS source_kind, "
+        "'not-json' AS metadata_json",
+    ).fetchone()
+    recovered = _indexed_record(row)
+    assert recovered.metadata_fields == {}
+    assert recovered.projection_role == "unknown"
+    connection.close()
 
 
 def test_pruning_removes_only_entries_inside_the_declared_source_scope(tmp_path):
@@ -1727,8 +1809,8 @@ def test_family_card_bounds_matched_member_ids():
         ),
         (
             "opencode", "cd -- /repo/project && opencode --session session-id",
-            "nyxloom-harness extract /sessions/session-id.jsonl --format opencode "
-            "--opencode-session session-id",
+            ("nyxloom-harness extract /sessions/session-id.jsonl --format opencode "
+             "--opencode-session session-id"),
         ),
         (
             "pi", "cd -- /repo/project && pi --session session-id",

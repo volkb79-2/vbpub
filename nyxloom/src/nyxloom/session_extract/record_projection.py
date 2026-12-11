@@ -355,7 +355,7 @@ def _project_claude(
                     client="claude", session_id=session_id, source_path=source_path,
                     source_kind="claude-transcript", timestamp=timestamp,
                     role="tool", record_type="tool_result", kind="conversation",
-                    text=body, metadata_fields=_clean_fields(fields),
+                    text=body, metadata_fields=_clean_fields(call_fields),
                 ))
     return tuple(out)
 
