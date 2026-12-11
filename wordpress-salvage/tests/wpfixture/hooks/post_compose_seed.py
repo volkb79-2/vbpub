@@ -156,7 +156,16 @@ def _wxr_counts(data: bytes) -> dict[str, int]:
     if channel is None or channel.findtext("wp:wxr_version", namespaces=_WXR) != "1.2":
         raise ProvisionError("WP-CLI output is missing the WXR 1.2 channel")
     types = Counter(item.findtext("wp:post_type", namespaces=_WXR) for item in channel.findall("item"))
-    menus = sum(term.findtext("wp:term_taxonomy", namespaces=_WXR) == "nav_menu" for term in channel.findall("wp:term", _WXR))
+    # `wp export` emits a menu's `wp:term` element once at the top level and
+    # again beside the items that reference it, so counting OCCURRENCES read 4
+    # menus where the site has 2 (and the seed manifest says 2). Count distinct
+    # terms: the guard is about the fixture, not about WP's export layout.
+    menu_terms = {
+        (term.findtext("wp:term_id", namespaces=_WXR), term.findtext("wp:term_slug", namespaces=_WXR))
+        for term in channel.findall("wp:term", _WXR)
+        if term.findtext("wp:term_taxonomy", namespaces=_WXR) == "nav_menu"
+    }
+    menus = len(menu_terms)
     return {
         "pages": types["page"], "menus": menus,
         "menu_items": types["nav_menu_item"], "media": types["attachment"],
@@ -188,8 +197,18 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 
 def _installed(config: dict, ctx) -> bool:
-    result = _wp(config, ctx, "eval", "echo get_option('siteurl', '') ? 'yes' : 'no';")
-    return result.decode("utf-8", errors="replace").strip() == "yes"
+    # `wp core is-installed` is the truth: exit 0 installed, exit 1 not. The
+    # previous `eval get_option(siteurl)` raised on exit 1 ("The site you have
+    # requested is not installed"), so a pristine stack could never reach `core
+    # install` -- the B1 stderr tail made that visible. A connection failure is
+    # still a real error and must not be read as "just not installed".
+    try:
+        _wp(config, ctx, "core", "is-installed")
+    except ProvisionError as exc:
+        if "database connection" in str(exc).lower():
+            raise
+        return False
+    return True
 
 
 def validate_config(config: dict, ctx) -> list:
