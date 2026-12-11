@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Assay R1 lane: whole-package line+branch coverage, INCLUDING the CLI child
+# spawned by the contract tests. The child starts coverage via
+# tests/_cov_site/sitecustomize.py + COVERAGE_PROCESS_START; the parent runs each
+# pytest invocation. Both write parallel data files, combined once at the end.
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+cd "$project"
+python=${COVERAGE_PYTHON:-}
+if [[ -z $python ]]; then
+  # The gate image's venv is the canonical interpreter; a developer checkout
+  # without it falls back to the interpreter running this script.
+  if [[ -x /opt/tester-venv/bin/python ]]; then python=/opt/tester-venv/bin/python; else python=python3; fi
+fi
+if [[ $python == */* ]]; then
+  [[ -x $python ]] || { echo "coverage lane: no interpreter at $python (set COVERAGE_PYTHON)" >&2; exit 2; }
+else
+  command -v "$python" >/dev/null 2>&1 || { echo "coverage lane: $python is not on PATH (set COVERAGE_PYTHON)" >&2; exit 2; }
+fi
+rm -f -- .coverage .coverage.* coverage.json
+# The contract test child runs with cwd=<tmp_path>; without an ABSOLUTE data
+# file every child would write its parallel data into a different temporary
+# directory and combine would never see it.
+export COVERAGE_FILE="$project/.coverage"
+export COVERAGE_RCFILE="$project/tests/coverage.rc"
+export COVERAGE_PROCESS_START="$project/tests/coverage.rc"
+export PYTHONPATH="$project/tests/_cov_site:$project/src${PYTHONPATH:+:$PYTHONPATH}"
+"$python" -m coverage run -m pytest tests -q -rs
+"$python" -m coverage combine
+"$python" -m coverage json -o coverage.json
