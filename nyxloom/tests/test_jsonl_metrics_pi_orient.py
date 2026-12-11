@@ -795,6 +795,20 @@ def test_bash_mutation_heuristic_handles_compound_in_place_and_git_options(
     assert expected in metrics._bash_mutation_targets(command)
 
 
+@pytest.mark.parametrize("tokens, expected", [
+    ([], None),
+    (["--"], None),
+    (["--", "commit"], "commit"),
+    (["--git-dir=/tmp/repo.git", "commit"], "commit"),
+    (["-C/tmp/checkout", "commit"], "commit"),
+    (["-cuser.name=Agent", "commit"], "commit"),
+    (["--bare", "commit"], "commit"),
+    (["status"], "status"),
+])
+def test_git_subcommand_skips_global_options(metrics, tokens, expected):
+    assert metrics._git_subcommand(tokens) == expected
+
+
 def test_boundary_target_does_not_claim_to_be_first_write_in_a_bash_call(
     metrics, monkeypatch, capsys, tmp_path,
 ):
