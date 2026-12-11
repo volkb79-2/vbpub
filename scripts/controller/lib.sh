@@ -132,17 +132,21 @@ controller_load_config() {
   #   1. `scripts/controller/.env.controller` -- the COMMITTED default set. The
   #      default is estate policy, so it is versioned and reviewable in one place
   #      instead of scattered as inline `${VAR:-literal}` fallbacks.
-  #   2. `$CONTROLLER_HOME/controller.local.env` -- the host's overrides, never
-  #      committed (a host owns its machines, gate slots and account homes).
+  #   2. `$CONTROLLER_HOME/.env.controller.local` -- the host's overrides, never
+  #      committed (a host owns its machines, gate slots and account homes). The
+  #      LEGACY name `$CONTROLLER_HOME/controller.local.env` is read too, once,
+  #      with a WARNING; the new name wins when both exist. An explicit
+  #      `CONTROLLER_CONFIG_HOST_FILE` replaces the search entirely.
   #   3. The caller's real environment, which always wins.
   #
   # A missing default set is reported, not tolerated silently: without it a script
   # would fall back to whatever literal it still carries, which is the sprawl this
   # replaced.
-  local lib_dir defaults_file host_file
+  local lib_dir defaults_file host_file legacy_file
   lib_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 0
   defaults_file=$lib_dir/.env.controller
-  host_file=${CONTROLLER_CONFIG_HOST_FILE:-"${CONTROLLER_HOME:-$HOME/controller}/controller.local.env"}
+  host_file=${CONTROLLER_CONFIG_HOST_FILE:-"${CONTROLLER_HOME:-$HOME/controller}/.env.controller.local"}
+  legacy_file=${CONTROLLER_HOME:-$HOME/controller}/controller.local.env
   if [[ -r $defaults_file ]]; then
     controller_apply_config_file "$defaults_file" 0
   else
@@ -155,6 +159,15 @@ controller_load_config() {
     controller_apply_config_file "$host_file" 1
   elif [[ -e $host_file ]]; then
     printf 'controller: WARNING: the host config file is unreadable: %s\n' "$host_file" >&2
+  elif [[ -z ${CONTROLLER_CONFIG_HOST_FILE:-} && -r $legacy_file ]]; then
+    # The old name is still honoured for one release: a host that upgrades the kit
+    # must not silently lose its gate slots and account homes. The warning names
+    # both files so the fix is a `mv`, not a search.
+    printf 'controller: WARNING: %s uses the LEGACY host-file name; move it to %s (the legacy name is read for one release)\n' "$legacy_file" "$host_file" >&2
+    controller_apply_config_file "$legacy_file" 1
+  fi
+  if [[ -z ${CONTROLLER_CONFIG_HOST_FILE:-} && -e $host_file && -e $legacy_file ]]; then
+    printf 'controller: WARNING: ignoring the LEGACY host file %s; the new name wins: %s\n' "$legacy_file" "$host_file" >&2
   fi
 }
 

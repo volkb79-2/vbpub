@@ -81,7 +81,7 @@
 # records (--report is NOT passed to it, because the reviewer cannot write the
 # file; the wrapper persists the final message instead). The model and thinking
 # level are pi-impl.sh's defaults (the eco model at `high`) unless the caller
-# already set PI_MODEL / PI_THINKING, `controller.local.env` names a PI_THINKING,
+# already set PI_MODEL / PI_THINKING, `.env.controller.local` names a PI_THINKING,
 # or `start_job` passed `effort` for this launch. This wrapper itself sets only
 # PI_ROUTE and PI_REPORT, so a review that names none of those runs at `high`,
 # the same default as an implementer (operator rule of 2026-11-29, P-plat-CTX

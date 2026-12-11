@@ -13,7 +13,7 @@ lowest first:
 | layer | file | owner | committed |
 |---|---|---|---|
 | the shipped default | `scripts/controller/.env.controller` | this repository | **yes** — the default is estate policy, so changing it is a reviewable change |
-| the host's overrides | `$CONTROLLER_HOME/controller.local.env` | each host | no |
+| the host's overrides | `$CONTROLLER_HOME/.env.controller.local` (legacy: `controller.local.env`, read once with a WARNING) | each host | no |
 | the caller's environment | whatever a command sets or exports | the caller | — |
 
 The caller's environment always wins, and then the host file, and then the shipped
@@ -65,7 +65,7 @@ that derives it or validates it elsewhere:
   key must stay UNSET rather than carry a committed `off`
 - `CONTROLLER_GATE_SLOTS` — a host-owned resource limit; the shipped value is
   `controller_gate_slots_default` in `lib.sh`, read by `gate-run.sh` and
-  `ctl-doctor.sh`, and a host sets the key in `controller.local.env`
+  `ctl-doctor.sh`, and a host sets the key in `.env.controller.local`
 - `CONTROLLER_REMOTE_GATE_HOSTS` — owned by the host table, which `ctl-doctor.sh`
   validates it against
 - `E021_SOFT` / `E021_HARD` — caller overrides of the implementer context thresholds;
@@ -73,10 +73,12 @@ that derives it or validates it elsewhere:
   (`lib.sh`) by BOTH bash launchers and directly by `pi-ctx-extension.js`
 - platform variables and test seams — the two classes above
 
-## `controller.local.env`
+## `.env.controller.local` (and the legacy `controller.local.env`)
 
 This is shell syntax, SOURCED by `scripts/controller/lib.sh` in every controller
-tool (so also by `ctl-doctor.sh`): it must contain plain `NAME=value` assignment
+tool (the LEGACY name `$CONTROLLER_HOME/controller.local.env` is read for one
+release, with a WARNING naming the `mv`; the new name wins when both exist, and
+`CONTROLLER_CONFIG_HOST_FILE` replaces the search entirely) (so also by `ctl-doctor.sh`): it must contain plain `NAME=value` assignment
 lines only. `ctl-doctor.sh` flags any other line, but it cannot make a value
 inert: an assignment such as `A=$(cmd)` still runs when the file is sourced.
 Set the selected

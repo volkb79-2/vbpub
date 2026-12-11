@@ -23,7 +23,7 @@ import (2026-11-18); they show the order of magnitude, not a quota.
 | `remote-gates/` | state | 141M | per-run result directory of `remote-gate.sh` (summaries, logs, artifacts) | only `result.json` and `meta.json` |
 | host runbooks (one `<host-alias>/` directory per host) | state | 103M and 906M | host notes, evidence, live-test material | no (large; keep the runbook text itself under review with `reports/`) |
 | readbacks (`readback-*.md`) | state | small | context readbacks of earlier controller sessions | no (rebuildable from the session transcript with `build-readback.py`) |
-| `$CONTROLLER_HOME/*.local.*` | state, secret-adjacent | 3.8M for the whole home | `controller.local.env`, `hosts.local.json` (paths and host facts; no key contents) | yes |
+| `$CONTROLLER_HOME/*.local.*` | state, secret-adjacent | 3.8M for the whole home | `.env.controller.local`, `hosts.local.json` (paths and host facts; no key contents) | yes |
 | repo root `.controller-state/` | state | 3.4M | handoff, operator decisions, hook state | yes |
 | repo root `plan.yaml` | state | 40K | the controller's running plan | yes |
 
@@ -55,7 +55,7 @@ checkout; keep a recent state backup on another volume.
 1. `ctl-doctor.sh` at the start of a session and after any host or image change;
    fix every `FAIL`, read every `WARN`.
 2. Set `CONTROLLER_BACKUP_DIR` (absolute, outside every git work tree, ideally on
-   another volume) in `controller.local.env`.
+   another volume) in `.env.controller.local`.
 3. `ctl-state-backup.sh --list` to see what would be saved; `ctl-state-backup.sh`
    at each handoff and before risky repository cleanup; note the printed sha256.
 4. `ctl-state-backup.sh --verify <archive>` after copying an archive elsewhere.
