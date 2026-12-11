@@ -4038,6 +4038,26 @@ def test_record_hit_family_search_combines_parent_subagent_run_log_and_extra(
     assert sum(results.counts_by_role.values()) == 4
     assert sum(results.counts_by_record_type.values()) == 4
 
+    parent_metadata = search.search_record_hits(
+        root_id, scopes=("family",), session_ref=str(parent),
+        index_path=tmp_path / "index.db",
+    )
+    assert any(
+        hit.session_id == root_id and "session_id" in hit.matched_fields
+        for hit in parent_metadata
+    )
+
+    child_metadata = search.search_record_hits(
+        "investigation", scopes=("family",), session_ref=str(parent),
+        index_path=tmp_path / "index.db",
+    )
+    assert any(
+        hit.session_id == agent_id and hit.subagent_id == agent_id
+        and "description" in hit.matched_fields
+        and "child investigation" in hit.text
+        for hit in child_metadata
+    )
+
 
 def test_record_hit_search_matches_tool_call_id_on_conversation_records(home, tmp_path):
     project = tmp_path / "workspace"
@@ -6047,6 +6067,24 @@ def test_record_hit_search_matches_declared_metadata_fields(tmp_path):
     assert metadata_results[0].role == "metadata"
     assert metadata_results[0].text == "session_id: metadata-needle"
     assert metadata_results[0].matched_fields == ("session_id",)
+
+
+def test_record_hit_keeps_stored_pi_compaction_record_source_kind(tmp_path):
+    source = _write_jsonl(
+        tmp_path / "pi-stored.jsonl",
+        {"type": "session", "version": 3, "id": "pi-stored", "cwd": str(tmp_path)},
+        {"type": "compaction_end", "result": {"summary": "boundary evidence"}},
+    )
+
+    results = search.search_record_hits(
+        "boundary", scopes=("extra",), extra_paths=(source,),
+        index_path=tmp_path / "index.db",
+    )
+
+    assert len(results) == 1
+    assert results[0].record_type == "lifecycle_marker"
+    assert results[0].source_kind == "pi-stored-session"
+    assert results.counts_by_source_kind == {"pi-stored-session": 1}
 
 
 def test_extra_file_expansion_deduplicates_physical_inputs_and_classifies_streams(

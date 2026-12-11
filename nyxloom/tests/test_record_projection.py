@@ -62,6 +62,22 @@ def test_pi_raw_compact_message_timestamp_and_stream_kind_are_explicit(tmp_path)
     assert streamed[0].text == "stream answer"
 
 
+def test_pi_file_shape_overrides_event_type_for_source_kind(tmp_path):
+    stored = pi.project_record(
+        {"type": "compaction_end", "result": {"summary": "stored boundary"}},
+        source_path=tmp_path / "stored.jsonl", session_id="pi-stored",
+        source_kind="pi-stored-session",
+    )
+    streamed = pi.project_record(
+        {"type": "compaction_end", "result": {"summary": "stream boundary"}},
+        source_path=tmp_path / "run.jsonl", session_id="pi-run",
+        source_kind="pi-run-stream",
+    )
+
+    assert stored[0].source_kind == "pi-stored-session"
+    assert streamed[0].source_kind == "pi-run-stream"
+
+
 def test_pi_session_file_entry_metadata_is_not_conversation_text(tmp_path):
     record = pi.project_record({
         "type": "session", "version": 3, "id": "pi-id", "cwd": str(tmp_path),

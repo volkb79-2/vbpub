@@ -2530,8 +2530,41 @@ def test_claude_family_names_entries_that_vanish_or_cannot_be_inspected(
     issue_codes = {issue.code for issue in family.issues}
     assert "unreadable_family_entry" in issue_codes
     assert "unreadable_subagent_transcript" in issue_codes
-    assert not any(issue.path == vanished for issue in family.issues)
+    vanished_issue = next(issue for issue in family.issues if issue.path == vanished)
+    assert vanished_issue.code == "missing_family_entry"
+    assert vanished_issue.disposition == "partial"
     assert all(member.path != ignored_directory for member in family.members)
+
+
+def test_claude_family_marks_a_child_that_disappears_during_stat_partial(
+    home, monkeypatch,
+):
+    parent_id = "12345678-1234-1234-1234-123456789abc"
+    child_id = "aaaaaaaaaaaaaaaaa"
+    project = home / ".claude" / "projects" / "-workspace"
+    parent = _claude_family_file(project / f"{parent_id}.jsonl", parent_id)
+    child = _claude_family_file(
+        project / parent_id / "subagents" / f"agent-{child_id}.jsonl", child_id,
+    )
+    original_stat = Path.stat
+
+    def disappear_during_stat(path, *args, **kwargs):
+        if path == child:
+            raise FileNotFoundError("child disappeared after directory listing")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(locate, "_entry_mode_if_present", lambda path: (
+        stat.S_IFREG if path == child else original_stat(path).st_mode
+    ))
+    monkeypatch.setattr(Path, "stat", disappear_during_stat)
+
+    family = locate._claude_session_family(parent)
+
+    assert family.status == "partial"
+    assert all(member.subagent_id != child_id for member in family.members)
+    [issue] = [item for item in family.issues if item.path == child]
+    assert issue.code == "missing_family_entry"
+    assert issue.disposition == "partial"
 
 
 def test_claude_family_reports_duplicate_ids_from_repeated_directory_entries(
