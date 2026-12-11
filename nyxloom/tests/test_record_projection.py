@@ -319,7 +319,7 @@ def test_projection_rejects_values_outside_the_closed_contract():
     for field, value, message in (
         ("kind", "unknown", "unknown projection kind"),
         ("role", "unknown", "unknown projection role"),
-        ("record_type", "unknown", "unknown projected record type"),
+        ("record_type", "unregistered-record", "unknown projected record type"),
         ("source_kind", "unknown", "unknown projected source kind"),
         ("metadata_fields", {"unregistered": "value"}, "unknown projection metadata field"),
         ("context_action", "append", "unknown projected context action"),
