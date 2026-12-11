@@ -4005,7 +4005,8 @@ def test_record_hit_family_search_combines_parent_subagent_run_log_and_extra(
     child = subagents / f"agent-{agent_id}.jsonl"
     _write_jsonl(
         child,
-        {"type": "user", "sessionId": agent_id, "parentUuid": None, "cwd": str(project),
+        {"type": "user", "sessionId": agent_id, "parentUuid": "previous-message",
+         "cwd": str(project),
          "message": {"content": "subagent transcript needle"}},
     )
     (subagents / f"agent-{agent_id}.meta.json").write_text(json.dumps({
@@ -4029,6 +4030,7 @@ def test_record_hit_family_search_combines_parent_subagent_run_log_and_extra(
     }
     child_hit = next(hit for hit in results if hit.subagent_id == agent_id)
     assert child_hit.parent_session_id == root_id
+    assert child_hit.parent_session_id != "previous-message"
     assert child_hit.source == str(child.resolve())
     assert results.counts_by_source_kind == {
         "claude-transcript": 2, "controller-run-log": 1, "extra-text": 1,

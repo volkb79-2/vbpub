@@ -1128,3 +1128,21 @@ def test_pi_compact_command_projects_as_a_lifecycle_event(tmp_path):
         (EventKind.LIFECYCLE_MARKER, "/compact preserve the active task"),
     ]
     assert events[0].meta["boundary_type"] == "compact_command"
+
+
+def test_pi_user_message_extracts_every_projected_text_block_in_order(tmp_path):
+    path = _stored(tmp_path / "multi-block-user.jsonl", [
+        _session_header(),
+        _stored_message("user", [
+            _text("/compact"),
+            _text("continue with the remaining task"),
+        ]),
+    ])
+
+    events = _events(path)
+
+    assert [(event.kind, event.text) for event in events] == [
+        (EventKind.LIFECYCLE_MARKER, "/compact"),
+        (EventKind.OPERATOR_TEXT, "continue with the remaining task"),
+    ]
+    assert events[0].meta["boundary_type"] == "compact_command"

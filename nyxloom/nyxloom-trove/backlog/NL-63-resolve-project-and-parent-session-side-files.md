@@ -3,7 +3,7 @@ kind: backlog-entry
 schema_version: 1
 id: NL-63
 title: "search and extract cannot resolve a project directory or parent session id into its complete side-file family"
-status: fixed
+status: open
 type: "feature"
 severity: "medium"
 component: "session-extract"
@@ -11,8 +11,6 @@ provenance: "operator direction, 2026-11-10: one search/readback call had to fin
 filed_by: "Codex deepseek-v4.1-flash"
 spec_owner: "src/nyxloom/session_extract/locate.py"
 filed_date: "2026-11-11"
-closed_date: "2026-12-11"
-closed_reason: "Implemented the shared project and parent-session family resolver for extraction and search, including sidecar diagnostics, physical identity deduplication, Pi flat sessions, and recorded run logs. The Codex2 follow-up found family completeness could hide a discovered child disappearing and that offset timestamps sorted lexically; both are fixed with a named partial issue and instant-based ordering. Tester-unified R0/R1 passed with 4,805/4,805 lines and 1,386/1,386 branches at 548e6c409a4edd5337f284feca729efc5205ea20; estate-lint suite passed the same head. Pi Open Design Volker follow-up found no blockers."
 ---
 
 ## Problem
