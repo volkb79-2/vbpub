@@ -6682,6 +6682,12 @@ def test_implicit_extra_scope_and_synthetic_record_context(tmp_path, monkeypatch
     assert results[0].text == "ordinary needle answer"
     assert [row.text for row in results[0].context_before] == ["synthetic context needle"]
 
+    synthetic_only = search.search_record_hits(
+        "synthetic", scopes=("extra",), extra_paths=(source,), context=0,
+        index_path=tmp_path / "synthetic-only-index.db",
+    )
+    assert synthetic_only == []
+
 
 def test_current_schema_without_projection_metadata_is_rebuilt(tmp_path):
     from nyxloom.harness_index import _SCHEMA_VERSION
