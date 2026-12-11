@@ -1,10 +1,12 @@
 # WordPress salvage fixture
 
-This directory is a CIU stack source for a disposable WordPress origin at
-`http://127.0.0.1:18085`. The only published port is bound to loopback. MariaDB
-and WordPress share a private network marked internal, so the containers have
-no outbound network access. The images are pinned by tag and SHA-256 digest in
-[ciu.defaults.toml.j2](ciu.defaults.toml.j2).
+This directory is a CIU stack source for a disposable WordPress origin. It
+publishes NO host port: WordPress joins the CIU per-worktree bridge and the
+canonical origin is `http://wordpress` (declared once in
+[ciu.defaults.toml.j2](ciu.defaults.toml.j2) `[deploy.env.shared]` and rendered
+into `WP_HOME`/`WP_SITEURL`). MariaDB and WordPress share a private network
+marked internal, so the containers have no outbound network access. The images
+are pinned by tag and SHA-256 digest in that file.
 
 The origin contains 11 pages across English and German trees, nested and flat
 menus, a tagged post, and three attachments. The orphan attachment appears in
@@ -14,15 +16,16 @@ normalized export.
 
 ## CIU lifecycle
 
-Run these commands from the repository root:
+Run these commands from the project root. The LIVE lane needs BOTH stacks: the
+fixture and the idle runner that executes the tests.
 
 ```sh
-ciu check --json
-ciu up --dir wordpress-salvage/tests/wpfixture --dry-run
-ciu up --dir wordpress-salvage/tests/wpfixture --healthcheck
-ciu status --gate --dir wordpress-salvage/tests/wpfixture
-./wordpress-salvage/tests/wpfixture/run.sh export
-./wordpress-salvage/tests/wpfixture/run.sh down
+ciu up --dir tests/wpfixture --deploy --healthcheck
+# runner: the image that carries requests/beautifulsoup4 (see tests/runner/README.md)
+RUN_GATE_TESTER_UNIFIED_IMAGE=tester-unified:local \
+  ciu up --dir tests/runner --deploy --healthcheck
+# from the judged worktree, with the canonical origin:
+WPSFIXTURE_BASE_URL=http://wordpress run-gate wpfixture
 ```
 
 CIU requires a repository-level `ciu.global.defaults.toml.j2` above this
@@ -40,37 +43,14 @@ under `.ciu/secrets/`, stores its idempotency marker in a WordPress option,
 sets the permalink structure, and writes normalized WXR and manifest files
 under `out/`.
 
-`run.sh` is a small wrapper around `fixture.py`. `up` and `seed` both call
-`ciu up`; the hook seeds only when its WordPress option marker is absent.
-`export` also calls `ciu up`, so the hook refreshes the export without
-duplicating content. `status` calls `ciu status --gate --dir …`, and `down`
-calls `ciu down`. CIU down preserves named volumes. Do not remove CIU volumes
-manually or run project-wide `ciu clean`; use an isolated Mode-B CIU worktree
-when a genuinely fresh instance is required.
+The hook seeds only when its WordPress option marker is absent; re-running
+`ciu up` with the same volumes keeps the seeded site and refreshes the export.
+CIU down preserves named volumes; use an isolated Mode-B CIU worktree and
+`ciu clean` there when a genuinely fresh instance is required.
 
-## Pytest use
-
-With the project's `tests/` directory on the import path, register the fixture
-module in the project's root test configuration:
-
-```python
-pytest_plugins = ("wpfixture.fixture",)
-```
-
-```python
-from wpfixture.fixture import export_path, manifest
-
-def test_salvage(wpfixture):
-    seed = manifest()
-    assert wpfixture == seed["base_url"]
-    assert export_path().is_file()
-```
-
-The `wpfixture_session` and `wpfixture` fixtures share the seeded site. Treat
-its data as read-only; CIU down preserves its volumes between runs. If CIU or
-the Docker daemon is unavailable, fixture startup skips through pytest (or
-raises `unittest.SkipTest` when pytest is absent). `base_url()`, `manifest()`,
-and `export_path()` expose the fixture outputs without contacting Docker.
+The old host-side `fixture.py`/`run.sh` pytest helpers were superseded by the
+exec test-runner and were removed: a host pytest process cannot resolve the
+container-only `http://wordpress` origin, and the runner lane owns the flow.
 
 Edit [content/seed.php](content/seed.php) for pages, menus, sitemap membership,
 and robots exclusions. The child theme in [content/theme/](content/theme/)

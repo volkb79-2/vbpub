@@ -28,9 +28,6 @@ wpsalvage = "wpsalvage.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
-[tool.setuptools.package-data]
-wpsalvage = ["report-schema.json"]
-
 # Version from the git tag `wordpress-salvage-vX.Y.Z` minted by the release contract in
 # cmru.toml; no fallback_version, so a build without git metadata fails instead of
 # inventing a number (AGENTS.md "Defaults and fallbacks are hazards").
