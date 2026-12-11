@@ -1081,7 +1081,8 @@ def test_parent_compaction_without_source_count_carries_estimated_context(monkey
     )
     assert point == {
         "call": 2, "timestamp": "2026-12-10T00:01:00Z", "context_tokens": 5,
-        "after_tokens": None, "kind": "compaction", "estimated": True,
+        "after_tokens": None, "after_estimated": False,
+        "kind": "compaction", "estimated": True,
     }
     assert report["compactions"][0]["context_estimated"] is True
     assert report["sessions"][0]["model"] == "mixed"

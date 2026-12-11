@@ -136,6 +136,7 @@ from .events import EventKind, NormalizedEvent
 from .select import select
 from .usage_records import (
     UsageRecord,
+    _cost,
     claude_compaction_metadata,
     codex_usage_record,
     iter_jsonl_records,
@@ -395,6 +396,13 @@ def _pi_count(usage: dict[str, Any] | None, key: str) -> int | None:
         return None
     value = usage.get(key)
     return value if type(value) is int and value >= 0 else None
+
+
+def _pi_cost_value(cost: dict[str, Any] | None, key: str) -> float | None:
+    """One finite, nonnegative Pi cost dimension, retaining its raw unit."""
+    if cost is None:
+        return None
+    return _cost(cost.get(key))
 
 
 def _pi_dimension_keys(

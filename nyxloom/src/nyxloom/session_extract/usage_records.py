@@ -314,6 +314,10 @@ def pi_usage_record(line_index: int, record: dict[str, Any]) -> UsageRecord | No
 def _codex_usage_record(
     record: dict[str, Any], *, marker: str, model: str | None, effort: str | None,
     source_format: str = "codex",
+    scope: Literal["per-call", "thread-cumulative"] = "per-call",
+    scope_id: str | None = None,
+    assistant_call: bool = True,
+    turn_count: int = 0,
 ) -> UsageRecord | None:
     if record.get("type") != "event_msg":
         return None
@@ -331,8 +335,11 @@ def _codex_usage_record(
         marker=marker,
         source_format=source_format,
         kind="call",
+        scope=scope,
+        scope_id=scope_id,
         timestamp=_text(record.get("timestamp")) or "",
-        assistant_call=True,
+        assistant_call=assistant_call,
+        turn_count=turn_count,
         model=model,
         effort=effort,
         input_tokens=(
