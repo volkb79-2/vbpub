@@ -2136,3 +2136,46 @@ def test_session_log_resolution_failure_returns_no_resolution(tmp_path, capsys):
     args = type("Args", (), {"path": str(tmp_path / "missing-session.jsonl")})()
     assert cli._resolve_session_log(args) is None
     assert "neither an existing path" in capsys.readouterr().err
+
+
+def test_extract_family_reports_partial_and_indeterminate_resolution_gaps(
+    tmp_path, monkeypatch, capsys,
+):
+    from nyxloom.session_extract import locate
+
+    source = tmp_path / "session.jsonl"
+    source.write_text("{}\n", encoding="utf-8")
+    issue = locate.FamilyIssue("missing_sidecar", source, "sidecar absent", "partial", "claude")
+    partial = locate.SessionFamily(
+        "claude", "session", source, None, (), issues=(issue,),
+    )
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: partial)
+    with pytest.raises(ValueError, match="contains no readable transcripts"):
+        cli._extract_resolved_family(source, None, None, None)
+    assert "family partial missing_sidecar" in capsys.readouterr().err
+
+    indeterminate_issue = locate.FamilyIssue(
+        "unreadable_sidecar", source, "permission denied", "indeterminate", "claude",
+    )
+    indeterminate = locate.SessionFamily(
+        "claude", "session", source, None, (), issues=(indeterminate_issue,),
+    )
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: indeterminate)
+    with pytest.raises(ValueError, match="indeterminate.*permission denied"):
+        cli._extract_resolved_family(source, None, None, None)
+    assert capsys.readouterr().err == ""
+
+
+def test_cmd_extract_maps_family_resolution_errors_to_cli_status(
+    tmp_path, monkeypatch, capsys,
+):
+    source = _write_claude_code_fixture(tmp_path)
+    monkeypatch.setattr(
+        cli, "_extract_resolved_family",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("family is indeterminate")),
+    )
+
+    status = harness_main(["extract", str(source), "--include-subagents"])
+
+    assert status == 1
+    assert "error: family is indeterminate" in capsys.readouterr().err
