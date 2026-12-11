@@ -302,3 +302,38 @@ The queue's resource limits are environment overrides for operator policy,
 not host identity data. They are optional; defaults are documented in the
 runner README and can be changed through the local environment file when the
 operator's policy changes.
+
+## Naming model/account/provider keys: (ROLE, PROVIDER), never the harness
+
+A key that names a tool or a launcher (`CODEX_TMUX_MODEL`) names the wrong thing: `sol` is reachable
+through codex AND through pi, and `tmux` is how a process is started, not what it runs. A model choice
+is a function of the **role** a session plays and the **provider/account** it draws from:
+
+```
+CTL_ACCOUNT_<ROLE>_<PROVIDER>   account label within the provider (model-defaults.json resolves it)
+CTL_MODEL_<ROLE>_<PROVIDER>     model slug, must be ENTITLED for that account
+CTL_EFFORT_<ROLE>_<PROVIDER>    OVERRIDE only; the default is the model's own (model-defaults.json)
+CTL_HARNESS_<ROLE>              separate axis: which binary runs the session (pi|codex|claude)
+```
+
+`<ROLE>` = `CONTROLLER` (the long-lived session), `JOB` (implementer/headless work), `REVIEW`
+(adversarial review), `WINDOW` (a manually opened interactive session). `<PROVIDER>` =
+`OPENAI` | `OPENDESIGN` | `ANTHROPIC` | `OPENROUTER`. Effort is NOT duplicated per provider: it is a
+property of the model, measured in `model-defaults.json`; a role key exists only to override it.
+
+| current key | value | proposed key | status |
+|---|---|---|---|
+| `CTL_ACCOUNT_WINDOW_OPENAI` / `CTL_MODEL_WINDOW_OPENAI` | github2 / gpt-6-sol | (already conformant) | **MIGRATED** |
+| `PI_CTL_PROVIDER` | opendesign_volker | `CTL_ACCOUNT_CONTROLLER_OPENDESIGN=volker` | pending |
+| `PI_CTL_MODEL` | deepseek-v4.1-flash-eco | `CTL_MODEL_CONTROLLER_OPENDESIGN` | pending |
+| `PI_CTL_THINKING` | high | derived (deepseek default high) | pending |
+| `PI_ROUTE` / `PI_MODEL` | deepseek-pi-volker / deepseek… | `CTL_ACCOUNT_JOB_OPENDESIGN` / `CTL_MODEL_JOB_OPENDESIGN` | pending |
+| `PI_THINKING` / `PI_COROUTE_THINKING` | high / xhigh | `CTL_EFFORT_JOB_OPENDESIGN` (override) | pending |
+| `CODEX_ROUTE` | luna | `CTL_MODEL_JOB_OPENAI=gpt-6-luna` | pending |
+| `CODEX_REVIEW_MODEL` / `CODEX_REVIEW_EFFORT` | gpt-6-sol / xhigh | `CTL_MODEL_REVIEW_OPENAI` / `CTL_EFFORT_REVIEW_OPENAI` | pending |
+| `OPENCODE_PROVIDER` | opendesign_github2 | `CTL_ACCOUNT_JOB_OPENDESIGN=github2` | pending |
+
+The `pending` rows are a MIGRATION package, not half-renamed now: each consumer name appears in
+run records and in another project's code (`nyxloom`), so the old key must read as a derived alias
+(`OLD=$NEW`) for one release. The rule for anything new: if a name contains a harness, a launcher or
+a transport, it is naming the wrong axis.

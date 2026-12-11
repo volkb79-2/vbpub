@@ -19,11 +19,14 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
 controller_load_config
-model=${4:-${CODEX_TMUX_MODEL:?CODEX_TMUX_MODEL is not configured (see .env.controller)}}
+model=${4:-${CTL_MODEL_WINDOW_OPENAI:?CTL_MODEL_WINDOW_OPENAI is not configured (see .env.controller)}}
 # NEVER inherit the ambient CODEX_HOME: the default-homed codex here is a different, rate-limited
 # ChatGPT account (measured 2026-12-11: "gpt-6.2-sol is not supported when using Codex with a
 # ChatGPT account"). The working account lives in the dedicated home below.
-codex_home=${CODEX_INTERACTIVE_HOME:-$HOME/.codex2}
+account=${CTL_ACCOUNT_WINDOW_OPENAI:?CTL_ACCOUNT_WINDOW_OPENAI is not configured (see .env.controller)}
+# The account label is resolved to a CODEX_HOME by the ONE registry, never hardcoded here.
+codex_home=${CODEX_INTERACTIVE_HOME:-$("$SCRIPT_DIR/account-home.py" "codex:$account")} || {
+  echo "ERROR unknown account: $account (see model-defaults.json)" >&2; exit 2; }
 [[ -n $name && -n $workdir && -n $brief ]] || {
   echo "usage: ${0##*/} <window-name> <workdir> <brief-file> [model]" >&2; exit 2; }
 [[ -r $brief ]] || { echo "ERROR brief file unreadable: $brief" >&2; exit 2; }
