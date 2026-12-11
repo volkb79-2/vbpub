@@ -53,9 +53,6 @@ readback_wait=${KEEPALIVE_READBACK_WAIT:-1}
 log=$home_dir/logs/keepalive.log
 # shellcheck source=resume-lib.sh
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/resume-lib.sh"
-# The cap is NOT a second copy of the forced-yield threshold: context-policy.json's
-# `controller.force_tokens` is the ONE owner (`controller_policy_threshold` reads it),
-# so the watcher and the hook cannot disagree about when a session must compact.
 # shellcheck source=lib.sh
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
 # The cap is NOT a second copy of the forced-yield threshold: context-policy.json's

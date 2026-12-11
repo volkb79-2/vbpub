@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC1091 # the shared config loader is sourced by path, not followed
+# The layering below MIRRORS lib.sh's controller_load_config (kept in sync by
+# tests/test-ctl.sh); ctl does not source lib, so it prints what it would read.
 # ctl — THE operator entry point. Verbs only; every verb is a pure pass-through
 # to the script that already implements it (nothing changes behaviour here).
 #
@@ -116,6 +117,8 @@ case $verb in
     elif [[ -r $host ]]; then
       printf 'host override: %s (readable)\n' "$host"
       [[ -e $legacy ]] && printf 'legacy file:    %s (IGNORED, new name wins)\n' "$legacy"
+    elif [[ -e $host ]]; then
+      printf 'host override: %s (exists but is UNREADABLE; lib.sh warns and does not fall through)\n' "$host"
     elif [[ -r $legacy ]]; then
       printf 'host override: %s (LEGACY name, read with a WARNING; move it to %s)\n' "$legacy" "$host"
     else
