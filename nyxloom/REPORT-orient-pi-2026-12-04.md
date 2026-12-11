@@ -25,6 +25,13 @@ rule and are not directly comparable.
 | `cmru-agewindow-20261204-y1` | `bash_write` — `tests/test_versions.py` | 9 | 17,746 | records complete; one unclassified path |
 | `cmru-agewindow-20261204-y2` | `edit` — `/workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/versions.py` | 32 | 39,012 | records complete; one unclassified path |
 
+All three streams were remeasured on 2026-12-11 with the committed metrics
+implementation at `df9bc2ab614d550e627781169e6beaa317236160`. The exact
+`orient-pi --json` summaries matched the table above: the first stream has
+complete records and paths; y1 and y2 each have complete records and one named
+unclassified path. This binds the values to a source revision rather than only
+to the date of the archived transcripts.
+
 These are direct `orient-pi --json` measurements of the three archived run
 streams. All have schema version 3, zero malformed records, zero unknown record
 types, and no unpaired or orphan tool calls. The incomplete y1/y2 status comes
@@ -68,7 +75,7 @@ cmru-agewindow-20261204-y1: orientation ends at call #9 (first recognized Bash-m
   Bash boundary scan is heuristic; unrecognized commands may also write files
   Pi record measurement: complete (schema version 3)
   Path report: 1 unclassified file path(s) reported
-  unclassified file paths: 1 across 1 calls
+  unclassified file paths from 1 calls:
     /workspaces/vbpub/artifacts/release-program-20261027/codex/runs/cmru-agewindow-20261204.prime.md
   tool split: bash 9 calls ~17,746 tok
 cmru-agewindow-20261204-y2: orientation ends at call #32 (first edit/write -> /workspaces/vbpub/.worktrees/cmru-versions-agewindow/cmru/src/cmru/versions.py); 32 tool calls before it, 12 distinct files/paths, ~39,012 tokens read (chars/4 estimate)
@@ -76,7 +83,7 @@ cmru-agewindow-20261204-y2: orientation ends at call #32 (first edit/write -> /w
   Bash boundary scan is heuristic; unrecognized commands may also write files
   Pi record measurement: complete (schema version 3)
   Path report: 1 unclassified file path(s) reported
-  unclassified file paths: 1 across 1 calls
+  unclassified file paths from 1 calls:
     /workspaces/vbpub/artifacts/release-program-20261027/codex/runs/cmru-agewindow-20261204-y1.prime.md
   tool split: bash 31 calls ~38,566 tok | read 1 calls ~445 tok
 ```

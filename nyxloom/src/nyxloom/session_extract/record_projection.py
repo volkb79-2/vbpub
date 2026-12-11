@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-PROJECTION_VERSION = 4
+PROJECTION_VERSION = 5
 
 PROJECTION_KINDS = frozenset({"conversation", "synthetic", "metadata", "lifecycle"})
 PROJECTION_ROLES = frozenset({
@@ -41,7 +41,7 @@ SOURCE_KINDS = frozenset({
 # query. source_path and source_kind are output provenance, never match text.
 SEARCHABLE_METADATA_FIELDS = frozenset({
     "session_id", "cwd", "project", "parent_session_id", "subagent_id",
-    "spawn_depth", "agent_type", "description", "title",
+    "spawn_depth", "agent_type", "description", "title", "tool_call_id",
 })
 METADATA_FIELDS = frozenset({
     *SEARCHABLE_METADATA_FIELDS, "source_kind", "source_path", "role",
@@ -314,6 +314,16 @@ def _project_claude(
                 kind="synthetic" if synthetic else "conversation", text=text,
                 synthetic=synthetic, metadata_fields=_clean_fields(fields),
             ))
+        elif block_type == "thinking" and rtype == "assistant":
+            thinking = block.get("thinking")
+            if isinstance(thinking, str) and thinking:
+                out.append(_record(
+                    client="claude", session_id=session_id, source_path=source_path,
+                    source_kind="claude-transcript", timestamp=timestamp,
+                    role="assistant", record_type="assistant_thinking",
+                    kind="conversation", text=thinking,
+                    metadata_fields=_clean_fields(fields),
+                ))
         elif block_type == "tool_use":
             name = block.get("name")
             tool_input = block.get("input")
@@ -322,17 +332,25 @@ def _project_claude(
             is_agent = name in {"Agent", "Task", "SendMessage"}
             selected = tool_input if isinstance(tool_input, (dict, list, str, int, float, bool)) else {}
             body = json.dumps({"name": name, "input": selected}, ensure_ascii=False, sort_keys=True)
+            call_fields = dict(fields)
+            call_id = block.get("id")
+            if isinstance(call_id, str) and call_id:
+                call_fields["tool_call_id"] = call_id
             out.append(_record(
                 client="claude", session_id=session_id, source_path=source_path,
                 source_kind="claude-transcript", timestamp=timestamp,
                 role="agent" if is_agent else "tool",
                 record_type="agent_input" if is_agent else "tool_input",
                 kind="conversation", text=body,
-                metadata_fields=_clean_fields(fields),
+                metadata_fields=_clean_fields(call_fields),
             ))
         elif block_type == "tool_result":
             body = _content_text(block.get("content"))
             if body:
+                call_fields = dict(fields)
+                call_id = block.get("tool_use_id")
+                if isinstance(call_id, str) and call_id:
+                    call_fields["tool_call_id"] = call_id
                 out.append(_record(
                     client="claude", session_id=session_id, source_path=source_path,
                     source_kind="claude-transcript", timestamp=timestamp,

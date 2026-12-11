@@ -148,14 +148,18 @@ within the same source session. JSON and text output include each hit's source,
 record type, role, timestamp, matched fields, and context, plus totals grouped
 by source kind, role, and record type. The projection's only searchable
 metadata fields are session ID, cwd/project, parent session ID, subagent ID,
-spawn depth, agent type, description, and title. Source paths and source-kind
-labels are provenance only and never match. `--view hits` uses the private
+spawn depth, agent type, description, title, and tool-call ID for correlating
+a client's tool input with its result. Source paths and source-kind labels are
+provenance only and never match. `--view hits` uses the private
 incremental index and rejects `--fast`, `--no-index`, `--table`, and options
 that only control ranked session cards.
 
 Search and extraction share the same closed record projection for declared
-prose, thinking, and lifecycle evidence. Extraction applies its own readback
-redaction and rendering policy after that classification. Pi `context_edit`
+prose, thinking, and lifecycle evidence. Claude thinking blocks are searchable
+as `assistant_thinking`; a lifecycle command in one text block does not consume
+prose in a later block. Extraction reads source prose independently when the
+search projection omits a valid readback record, then applies its own redaction
+and rendering policy. Pi `context_edit`
 records expose the target and remove/replace action without the replacement
 payload; Pi message timestamps override wrapper timestamps, and stored-session
 records remain distinct from `pi-run-stream` records.
@@ -409,7 +413,7 @@ The executable name is included in every valid command path. Each row is a comma
 | `nyxloom-harness search` | `--word-match` | string; choices: any, all; 1 value; repeat accepted; the last supplied value wins | `any` | Require any or all query words. | After the complete leaf path; may appear before or after query words. Effect: changes which matching sessions are included. |
 | `nyxloom-harness search` | `--term-match` | string; choices: exact, prefix; 1 value; repeat accepted; the last supplied value wins | `exact` | Match exact words or words beginning with each query word. | After the complete leaf path; may appear before or after query words. Effect: controls whether `qcow` matches `qcow2`; results still report the query token. |
 | `nyxloom-harness search` | `--phrase` | string; 1 value; repeat accepted; the last supplied value wins | omitted: no phrase constraint | Require this exact contiguous phrase after whitespace normalization. | After the complete leaf path; may appear before or after query words. Effect: the phrase must occur in one field of a record that matches at least one query word; with `--word-match all`, query words may match across the session. |
-| `nyxloom-harness search` | `--role` | string; session choices: user, assistant, any; hit choices: operator, assistant, tool, agent, system, document, metadata, any | omitted: operator for hit view; user for indexed session view; any for fast/no-index session view | Match the session role or normalized hit role. | After the complete leaf path. Effect: hit roles require `--view hits`, and session-only roles are checked by the session-view guard. Metadata remains available through its declared fields. |
+| `nyxloom-harness search` | `--role` | string; choices: user, assistant, any, operator, tool, agent, system, document, metadata; session view uses user/assistant/any and hit view uses operator/assistant/tool/agent/system/document/metadata/any | omitted: operator for hit view; user for indexed session view; any for fast/no-index session view | Match the session role or normalized hit role. | After the complete leaf path. Effect: hit roles require `--view hits`, and session-only roles are checked by the session-view guard. Metadata remains available through its declared fields. |
 | `nyxloom-harness search` | `--include-synthetic` | boolean flag; 0 values | false | Include marked synthetic summaries, framing, API errors, skill injections, and command echoes. | After the complete leaf path; may appear before or after query words. Effect: includes Codex `compacted`, Claude summary/framing/interrupt/API-error and tag-only slash-command echoes, and Pi extension/system records; synthetic records do not count as operator turns or add to the operator-breadth ranking bonus. |
 | `nyxloom-harness search` | `--on` | date string; 1 value; repeat accepted; the last supplied value wins | omitted: no day restriction | Restrict matching records to this UTC calendar day. | After the complete leaf path; may appear before or after query words. Effect: filters conversation-record timestamps; title and prompt metadata are excluded. |
 | `nyxloom-harness search` | `--from` | date string; 1 value; repeat accepted; the last supplied value wins | omitted: no lower date bound | Include matching records from this UTC date. | After the complete leaf path; may appear before or after query words. Effect: filters conversation-record timestamps; title and prompt metadata are excluded. |
