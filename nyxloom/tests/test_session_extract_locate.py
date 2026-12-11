@@ -616,6 +616,44 @@ def test_project_scope_collapses_hard_linked_pi_family_aliases(
     assert scope.families[0].members[0].session_id == "pi-session"
 
 
+@pytest.mark.parametrize(
+    ("stat_error", "expected_issue"),
+    [(FileNotFoundError, None), (PermissionError, "unreadable_pi_session")],
+)
+def test_project_pi_scope_handles_disappeared_or_unreadable_identity(
+    home, tmp_path, monkeypatch, stat_error, expected_issue,
+):
+    from types import SimpleNamespace
+
+    from nyxloom.session_extract import sessions
+
+    project = tmp_path / "pi-project"
+    project.mkdir()
+    path = tmp_path / "session.jsonl"
+    path.write_text("{}\n", encoding="utf-8")
+    headers = [SimpleNamespace(id="pi-session", path=str(path), cwd=str(project))]
+    monkeypatch.setattr(
+        sessions, "list_pi_session_headers_from_roots", lambda _roots: headers,
+    )
+    original_stat = Path.stat
+
+    def fail_identity(candidate, *args, **kwargs):
+        if candidate == path:
+            raise stat_error("fixture identity failure")
+        return original_stat(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_identity)
+    scope = locate.resolve_project_families(project, clients=("pi",))
+
+    assert scope.families == ()
+    if expected_issue is None:
+        assert scope.issues == ()
+    else:
+        assert len(scope.issues) == 1
+        assert scope.issues[0].code == expected_issue
+        assert scope.issues[0].disposition == "indeterminate"
+
+
 def test_pi_and_reasonix_family_resolution_use_native_session_ids(home, tmp_path):
     pi_path = tmp_path / "2026-12-10T00-00-00-000Z_pi-native-id.jsonl"
     pi_path.write_text(json.dumps({
