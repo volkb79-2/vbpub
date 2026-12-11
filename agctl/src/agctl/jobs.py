@@ -14,7 +14,9 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -61,11 +63,32 @@ def _read_record(path: Path) -> dict[str, Any]:
 
 def _write_record(path: Path, record: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".json.tmp")
-    with open(temporary, "w", encoding="utf-8") as target:
-        json.dump(record, target, sort_keys=True, indent=2)
-        target.write("\n")
-    os.replace(temporary, path)
+    # A FIXED temp name lets two writers rename each other's file; mkstemp does not.
+    descriptor, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as target:
+            json.dump(record, target, sort_keys=True, indent=2)
+            target.write("\n")
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+@contextmanager
+def _job_lock(path: Path):
+    """One writer at a time per job: the record and its event log must agree."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _append_event(path: Path, event: dict[str, Any]) -> None:
@@ -90,6 +113,21 @@ def register(
 ) -> dict[str, Any]:
     job_id = _validate_id(job_id)
     record_path, event_path = _paths(home, job_id)
+    lock_path = record_path.with_suffix(".json.lock")
+    with _job_lock(lock_path):
+        return _register_locked(job_id, record_path, event_path, run, pane, pid, source, note)
+
+
+def _register_locked(
+    job_id: str,
+    record_path: Path,
+    event_path: Path,
+    run: str | None,
+    pane: str | None,
+    pid: int | None,
+    source: str | None,
+    note: str | None,
+) -> dict[str, Any]:
     if record_path.exists():
         raise JobError(
             f"job {job_id!r} is already registered; use `agctl job event` to update it"
@@ -130,23 +168,25 @@ def emit(
     if state not in STATES:
         raise JobError(f"unknown job state {state!r}; expected one of: {', '.join(STATES)}")
     record_path, event_path = _paths(home, job_id)
-    record = _read_record(record_path)
-    if record.get("state") in TERMINAL:
-        raise JobError(f"job {job_id!r} is already {record['state']}; refusing to reopen it")
-    at = _now()
-    event: dict[str, Any] = {"schema": EVENT_SCHEMA, "id": job_id, "state": state, "at": at}
-    for key, value in (("exit_code", exit_code), ("note", note), ("output", output)):
-        if value is not None:
-            event[key] = value
-    _append_event(event_path, event)
-    record["state"] = state
-    record["updated"] = at
-    if exit_code is not None:
-        record["exit_code"] = exit_code
-    if note is not None:
-        record["note"] = note
-    _write_record(record_path, record)
-    return record
+    lock_path = record_path.with_suffix(".json.lock")
+    with _job_lock(lock_path):
+        record = _read_record(record_path)
+        if record.get("state") in TERMINAL:
+            raise JobError(f"job {job_id!r} is already {record['state']}; refusing to reopen it")
+        at = _now()
+        event: dict[str, Any] = {"schema": EVENT_SCHEMA, "id": job_id, "state": state, "at": at}
+        for key, value in (("exit_code", exit_code), ("note", note), ("output", output)):
+            if value is not None:
+                event[key] = value
+        _append_event(event_path, event)
+        record["state"] = state
+        record["updated"] = at
+        if exit_code is not None:
+            record["exit_code"] = exit_code
+        if note is not None:
+            record["note"] = note
+        _write_record(record_path, record)
+        return record
 
 
 def list_jobs(home: str | Path) -> list[dict[str, Any]]:
@@ -212,16 +252,18 @@ def follow(
     while True:
         base = offset
         try:
-            with open(event_path, encoding="utf-8") as source:
+            with open(event_path, "rb") as source:
                 source.seek(base)
                 chunk = source.read()
         except FileNotFoundError:
-            chunk = ""
-        # Only COMPLETE lines advance the offset: a reader that catches a
-        # half-written line must not skip it, or the event is lost for good.
-        complete = chunk[: chunk.rfind("\n") + 1] if "\n" in chunk else ""
+            chunk = b""
+        # Byte offsets on a text stream silently re-read after a non-ASCII note;
+        # and only COMPLETE lines may advance the offset, or a half-written line
+        # is skipped and its event lost for good.
+        end = chunk.rfind(b"\n") + 1
+        complete = chunk[:end] if end else b""
         offset = base + len(complete)
-        for line in complete.splitlines():
+        for line in complete.decode("utf-8", "replace").splitlines():
             line = line.strip()
             if not line:
                 continue
