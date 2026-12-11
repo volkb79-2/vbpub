@@ -2718,7 +2718,7 @@ def test_pi_search_discovery_rejects_headers_without_session_identity(
     root = tmp_path / "pi-sessions"
     _write_jsonl(root / "encoded-project" / "candidate.jsonl", header)
 
-    with pytest.raises(search.SearchError, match="no Pi sessions found"):
+    with pytest.raises(search.SearchError, match="invalid Pi session header"):
         search.search_sessions(
             "needle", client="pi", source_roots=(root,),
             index_path=tmp_path / "index" / "harness.db",
