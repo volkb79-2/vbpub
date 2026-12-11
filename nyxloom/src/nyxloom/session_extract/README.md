@@ -133,8 +133,10 @@ content-free row per parent/session, subagent, and linked controller run
 controller run directory is host-configured; pass `--runs-dir "$CONTROLLER_RUNS_DIR"`
 to supply that configured directory. A matching filename there resolves a
 missing sibling-path reference from a launch record, so the same run is counted
-once without marking the family incomplete. `--runs-dir DIR` also adds top-level
-Pi run-stream, Codex rollout, and `codex exec --json` files. OpenCode's
+once without marking the family incomplete. Only run names linked from family
+metadata are read; unrelated files in a shared run directory are ignored.
+Linked files may be Pi run streams, Codex rollouts, or `codex exec --json` logs.
+OpenCode's
 `opencode run --format json` stream has no usage adapter yet; it appears as an
 unsupported partial-coverage issue rather than a zero-usage run. `--json`
 emits the same data as structured JSON; `--every N` controls parent
@@ -155,11 +157,13 @@ input/output/cache token totals, peak context and last observed context. The
 parent curve includes each sampling interval, each compaction boundary and the
 final observed call; child rows retain their peak and last context values.
 Model and UTC-day totals follow, with source-reported costs when available.
-Codex exec usage is a cumulative thread snapshot: its final snapshot supplies
-the run totals, per-turn group totals use successive deltas, and it has no
-per-call context observation, so its context fields remain unknown. The first
-observed snapshot is attributed to its model and day; if a stream starts
-mid-thread, those group totals may include earlier usage.
+Codex exec usage is cumulative per thread: `thread_totals` exposes the final
+snapshot, while each run-file session row and model/day totals show successive
+deltas across linked files. It has no per-call context observation, so its
+context fields remain unknown. The first observed snapshot is attributed to its
+model and day; if a stream starts mid-thread, those group totals may include
+earlier usage. The text table includes first/last usage timestamps and their
+wall-time span.
 
 Transcripts are read line by line, and only usage metadata is retained. Message
 text, tool arguments, results, and compaction summaries are never included in

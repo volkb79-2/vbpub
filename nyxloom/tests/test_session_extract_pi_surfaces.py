@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from nyxloom.session_extract import ExtractConfig
-from nyxloom.session_extract import lossless, sessions, stats
+from nyxloom.session_extract import lossless, sessions, stats, usage_records
 from nyxloom.session_extract.adapters import pi
 from nyxloom.session_extract.events import EventKind
 from nyxloom.session_extract.follow import JsonlSource
@@ -887,7 +887,7 @@ def test_pi_token_dimension_accepts_only_nonnegative_integers(usage, key, expect
     ],
 )
 def test_pi_cost_dimensions_keep_only_finite_numeric_values(cost, key, expected):
-    assert stats._pi_cost_value(cost, key) == expected
+    assert usage_records._cost(cost.get(key) if cost is not None else None) == expected
 
 
 def test_pi_block_cost_stays_unknown_without_a_verified_currency(tmp_path):
@@ -908,4 +908,4 @@ def test_pi_block_cost_stays_unknown_without_a_verified_currency(tmp_path):
 
 
 def test_pi_cost_overflow_is_reported_as_unknown():
-    assert stats._pi_cost_value({"total": 10 ** 10000}, "total") is None
+    assert usage_records._cost(10 ** 10000) is None

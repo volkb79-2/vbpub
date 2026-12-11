@@ -230,14 +230,10 @@ def pi_usage_record(line_index: int, record: dict[str, Any]) -> UsageRecord | No
     from .adapters import pi
 
     message = pi.message_of(record)
+    # Pi may synthesize this summary from the stored compaction record. Count
+    # lifecycle records instead so one compaction is not reported twice.
     if message is not None and message.get("role") == "compactionSummary":
-        return UsageRecord(
-            marker=f"line{line_index}",
-            source_format="pi",
-            kind="compaction",
-            timestamp=_pi_timestamp(record, message),
-            compact_pre_tokens=_count(message.get("tokensBefore")),
-        )
+        return None
     if message is not None and message.get("role") == "assistant":
         usage = message.get("usage")
         costs = message.get("cost")

@@ -134,10 +134,7 @@ def test_pi_projection_keeps_usage_cost_and_real_stored_compaction_metadata(tmp_
         "message": {"role": "compactionSummary", "summary": "PRIVATE",
                     "tokensBefore": 45},
     })
-    assert compact_summary is not None and compact_summary.kind == "compaction"
-    assert compact_summary.timestamp == "wrapper-time"
-    assert compact_summary.compact_pre_tokens == 45
-    assert "PRIVATE" not in repr(compact_summary)
+    assert compact_summary is None
 
     compact_end = records.pi_usage_record(4, {
         "type": "compaction_end", "reason": "threshold", "aborted": False,

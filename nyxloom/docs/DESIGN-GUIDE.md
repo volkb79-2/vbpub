@@ -277,11 +277,18 @@ Codex model/day deltas begin at the first snapshot observed in the stream. If
 the stream starts mid-thread, that first row can include earlier cumulative
 usage and is not a precise per-model or per-day attribution.
 
+Each linked `codex exec --json` file remains a separate session row. Its token
+totals are the increment since the preceding linked snapshot for the same
+thread; `thread_totals` separately exposes the latest full cumulative snapshot.
+The family resolver's run-reference order is preserved when matching missing
+paths by filename in `--runs-dir`. Unlinked files in that directory are ignored.
+
 The controller owns `CONTROLLER_RUNS_DIR` in host configuration, so the
 consumer passes that configured directory with `--runs-dir`. Launch metadata
 can name a run, but the transcript does not control where the controller
 stores it. Matching filenames in the explicit directory resolve those launch
-references without marking a successfully read run incomplete. See the
+references without marking a successfully read run incomplete. The directory
+is not scanned for unrelated transcripts. See the
 [consumer recipe](CONSUMERS.md#extract-a-session-family-usage-report).
 
 ## Usage chart data
