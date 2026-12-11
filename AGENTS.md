@@ -808,6 +808,25 @@ compaction receipt is the footer percentage drop (`NN.N%/NNNk (auto)`, measured 
 rather than a changed receipt file. Pane logic and test seams: `pi-resume-lib.sh`; the markers were
 measured on pi 1.8.0.
 
+**pi honours `/compact <text>` (verified 2026-12-13).** The text after `/compact ` is passed as
+`customInstructions` to the summariser and appended to the compaction prompt as `Additional focus: …`
+(`modes/interactive/interactive-mode.js` `handleCompactCommand`, `core/compaction/compaction.js`), so
+guidance works in pi exactly as it does in Claude Code and needs no separate mechanism. pi has no
+smart-compaction endpoint of its own: it summarises with the session's own model, so the quality of the
+surviving summary tracks that model, and a long session compacted by a small one benefits more from a
+short, explicit guidance file than a narrative one. What does NOT survive is any state that was never in
+the conversation: write what the successor needs into the prompt file and assume only that typed text
+carries over.
+
+**pi drops literal newlines (2026-12-13, measured in a scratch pane).** A LF byte (0x0a) typed into the
+pi editor is discarded: it neither submits nor inserts a newline (`Insert newline` is shift+enter or
+ctrl+j, which arrive as CSI-u sequences, not 0x0a; Enter/CR is the only submit). Multi-line text sent
+with `send_text` therefore arrives fused into one line. Both pi helpers flatten guidance and prompt
+through `pi_send_text` before typing: blank-line runs become ` | `, single breaks a space, control bytes
+become spaces. Do not send a prompt file with `send_text` directly, and do not rely on indentation or
+line structure in guidance - it is a one-line message. The Claude helpers are unaffected (their TUI
+inserts pasted newlines).
+
 An interactive Claude Code session in a tmux pane can be restarted without the operator's
 click. Both helpers wait until the pane is idle (no busy marker for 3 checks, max 30 min), act,
 then type the prompt file's text and Enter. Exit codes are in each script header
