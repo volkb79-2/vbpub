@@ -21,11 +21,6 @@ environment = "tester-unified"       # central [environments.tester-unified]
 # argv (the judged command), not here.
 budget = "35m"                       # advisory; consumers may enforce
 
-[lanes.tester-unified.resources]
-# Full serial coverage run peaked at about 1.6 GiB after the nested-shell
-# fixture was bounded; retain room for runner and report generation.
-memory = "2g"
-
 # Internal vbpub lanes omit assay_command and pins deliberately. run-gate
 # installs assay from the selected worktree in the lane environment; the
 # verdict records the exact runtime assay version and source commit.
