@@ -426,11 +426,16 @@ def test_pi_session_file_rejects_missing_header_and_invalid_fields(tmp_path):
         sessions.list_agents(not_pi, fmt="pi")
 
 
-def test_pi_store_listing_refuses_malformed_headers_with_an_accurate_diagnostic(tmp_path):
+@pytest.mark.parametrize("header", [
+    {"type": "session", "version": 3, "id": "", "cwd": "/tmp"},
+    {"type": "session", "id": "missing-version", "cwd": "/tmp"},
+    {"type": "session", "version": 3, "id": "missing-cwd"},
+])
+def test_pi_store_listing_refuses_malformed_headers_with_an_accurate_diagnostic(
+    tmp_path, header,
+):
     root = tmp_path / "sessions"
-    malformed = _write(root / "broken.jsonl", {
-        "type": "session", "version": 3, "id": "", "cwd": "/tmp",
-    })
+    malformed = _write(root / "broken.jsonl", header)
 
     with pytest.raises(ValueError, match="invalid Pi session header") as exc_info:
         sessions.list_pi_sessions_from_roots([root])

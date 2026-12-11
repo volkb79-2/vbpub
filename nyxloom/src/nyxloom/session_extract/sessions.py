@@ -109,7 +109,6 @@ def list_agents(
             saw_jsonl: list[bool] = []
             nodes = _list_pi_directory(
                 path, recurse=recurse, candidate_jsonl_seen=saw_jsonl,
-                reject_malformed_headers=True,
             )
             if nodes:
                 return nodes
@@ -169,7 +168,6 @@ def list_pi_sessions_from_roots(
         nodes.extend(_list_pi_directory(
             root, recurse=recurse, project_identity=project_identity,
             seen_paths=seen_paths,
-            reject_malformed_headers=True,
         ))
     if not nodes:
         if project is not None:
@@ -195,7 +193,6 @@ def list_pi_session_headers_from_roots(
     for root in roots:
         nodes.extend(_list_pi_directory(
             root, recurse=recurse, seen_paths=seen_paths, header_only=True,
-            reject_malformed_headers=True,
         ))
     return sorted(nodes, key=lambda node: node.path)
 
@@ -205,7 +202,6 @@ def _list_pi_directory(
     seen_paths: set[tuple[int, int]] | None = None,
     candidate_jsonl_seen: list[bool] | None = None,
     header_only: bool = False,
-    reject_malformed_headers: bool = False,
 ) -> list[SessionNode | PiSessionHeader]:
     from .adapters import pi
     from .locate import LocateError, _entry_mode_if_present, _scan_directory
@@ -279,7 +275,7 @@ def _list_pi_directory(
                     header, saw_session_record = pi.session_header_info(
                         session_path, strict=True,
                     )
-                    if header is None and saw_session_record and reject_malformed_headers:
+                    if header is None and saw_session_record:
                         raise ValueError(
                             f"invalid Pi session header in {session_path}; "
                             "the session record must have a valid version, id, and cwd."
@@ -288,10 +284,7 @@ def _list_pi_directory(
                     header, saw_session_record = pi.session_header_info(
                         session_path, strict=True,
                     )
-                    if (
-                        header is None and saw_session_record
-                        and reject_malformed_headers
-                    ):
+                    if header is None and saw_session_record:
                         raise ValueError(
                             f"invalid Pi session header in {session_path}; "
                             "the session record must have a valid version, id, and cwd."
@@ -301,7 +294,7 @@ def _list_pi_directory(
                         or not header.get("id", "").strip()
                         or not isinstance(header.get("cwd"), str)
                         or not header.get("cwd", "").strip()
-                    ) and reject_malformed_headers:
+                    ):
                         raise ValueError(
                             f"invalid Pi session header in {session_path}; "
                             "the session record must have a valid version, id, and cwd."
@@ -311,8 +304,8 @@ def _list_pi_directory(
             except ValueError:
                 raise
             except FileNotFoundError:
-                # The candidate can vanish after resolution but before the
-                # adapter reads it. It no longer contributes a session.
+                # The candidate can vanish after identity inspection but
+                # before the adapter reads it. It no longer contributes a session.
                 continue
             except OSError as exc:
                 raise ValueError(
@@ -333,12 +326,10 @@ def _list_pi_directory(
                     not isinstance(session_id, str) or not session_id.strip()
                     or not isinstance(cwd, str) or not cwd.strip()
                 ):
-                    if reject_malformed_headers:
-                        raise ValueError(
-                            f"invalid Pi session header in {session_path}; "
-                            "the session record must have a valid version, id, and cwd."
-                        )
-                    continue
+                    raise ValueError(
+                        f"invalid Pi session header in {session_path}; "
+                        "the session record must have a valid version, id, and cwd."
+                    )
                 if project_identity is not None:
                     recorded_project = Path(cwd).expanduser().resolve(strict=False)
                     if recorded_project != project_identity:
