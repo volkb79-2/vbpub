@@ -4037,6 +4037,33 @@ def test_record_hit_family_search_combines_parent_subagent_run_log_and_extra(
     assert sum(results.counts_by_record_type.values()) == 4
 
 
+def test_record_hit_search_matches_tool_call_id_on_conversation_records(home, tmp_path):
+    project = tmp_path / "workspace"
+    project.mkdir()
+    root_id = "12345678-1234-1234-1234-123456789abc"
+    source = home / ".claude" / "projects" / "-workspace" / f"{root_id}.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "user", "sessionId": root_id, "parentUuid": None,
+         "cwd": str(project), "message": {"content": "run the command"}},
+        {"type": "assistant", "sessionId": root_id, "parentUuid": None,
+         "cwd": str(project), "message": {"content": [{
+             "type": "tool_use", "name": "Bash", "id": "call-42",
+             "input": {"command": "echo hello"},
+         }]}},
+    )
+
+    results = search.search_record_hits(
+        "call-42", scopes=("family",), session_ref=str(source), literal=True,
+        index_path=tmp_path / "index.db",
+    )
+
+    hit = next(hit for hit in results if hit.record_type == "tool_input")
+    assert hit.matched_fields == ("tool_call_id",)
+    assert "tool_call_id: call-42" in hit.text
+    assert "echo hello" not in hit.text
+
+
 def test_record_hit_project_scope_does_not_leak_other_opencode_sessions(
     tmp_path, monkeypatch,
 ):

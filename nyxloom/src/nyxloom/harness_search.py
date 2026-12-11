@@ -5047,13 +5047,13 @@ def search_record_hits(
         pending.clear()
 
     def matches_record(record: Any) -> tuple[str, ...]:
-        if record.projection_kind == "metadata":
-            fields = record.metadata_fields or {}
-            return tuple(
-                name for name in sorted(SEARCHABLE_METADATA_FIELDS)
-                if isinstance(fields.get(name), str) and matcher.search(fields[name])
-            )
-        return ("text",) if matcher.search(record.text) else ()
+        matched = ["text"] if matcher.search(record.text) else []
+        fields = record.metadata_fields or {}
+        matched.extend(
+            name for name in sorted(SEARCHABLE_METADATA_FIELDS)
+            if isinstance(fields.get(name), str) and matcher.search(fields[name])
+        )
+        return tuple(matched)
 
     for record in records:
         key = (record.client, record.session_id, record.source)
@@ -5093,12 +5093,12 @@ def search_record_hits(
         matched_fields = matches_record(record)
         if matched_fields:
             fields = record.metadata_fields or {}
-            if record.projection_kind == "metadata":
-                display_text = "\n".join(
-                    f"{name}: {fields[name]}" for name in matched_fields
-                )
-            else:
-                display_text = record.text
+            display_parts = ([record.text] if "text" in matched_fields else [])
+            display_parts.extend(
+                f"{name}: {fields[name]}"
+                for name in matched_fields if name != "text"
+            )
+            display_text = "\n".join(display_parts)
             hit = RecordSearchHit(
                 client=record.client,
                 session_id=record.session_id,
