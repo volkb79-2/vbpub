@@ -273,15 +273,26 @@ compaction is named only when all compaction timestamps carry timezones.
 Codex fresh input subtracts each cache subset that the source reports. If a
 subset is absent, the derived fresh-input value can be overstated; that cache
 dimension remains unknown in the report.
-Codex model/day deltas begin at the first snapshot observed in the stream. If
-the stream starts mid-thread, that first row can include earlier cumulative
-usage and is not a precise per-model or per-day attribution.
+Codex exec streams commonly omit model, effort, and timestamp on
+`turn.completed`, so model/day totals use `unknown` and the session timestamps
+remain unavailable. Codex model/day deltas begin at the first snapshot observed
+in the stream. If the stream starts mid-thread, that first row can include
+earlier cumulative usage and is not a precise per-model or per-day attribution.
+Cross-file snapshot deduplication requires a thread ID; unscoped snapshots are
+compared only within each source file and can overcount if the same thread
+resumes in another file. A successfully read source with no recognized usage
+records has unknown token totals and an informational `no_usage_recorded` note;
+explicit zero snapshots remain measured zeros.
 
 Each linked `codex exec --json` file remains a separate session row. Its token
 totals are the increment since the preceding linked snapshot for the same
 thread; `thread_totals` separately exposes the latest full cumulative snapshot.
-The family resolver's run-reference order is preserved when matching missing
-paths by filename in `--runs-dir`. Unlinked files in that directory are ignored.
+Session rows expose the source path and observed thread IDs so deltas can be
+traced. The family resolver's run-reference order is preserved when matching
+missing paths by filename in `--runs-dir`. A derived sibling path is preferred
+when it exists; otherwise a same-name path in the configured run directory
+resolves the reference and is recorded as a source resolution. Unlinked files
+in that directory are ignored.
 
 The controller owns `CONTROLLER_RUNS_DIR` in host configuration, so the
 consumer passes that configured directory with `--runs-dir`. Launch metadata
