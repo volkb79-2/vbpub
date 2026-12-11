@@ -1167,3 +1167,9 @@ The broad `tester-unified` lane is Assay-judged with 100% whole-source line and
 branch coverage. The `session-extract` lane additionally carries its declared
 mutation and canary checks. Invoke both through the project's `run-gate`
 entrypoint; local cockpit test results do not certify a release.
+
+For remote acceptance runs of `tester-unified`, pass
+`--base <reviewed SHA>` to `remote-gate.sh`. The lane uses the request's
+comparison base; a detached remote checkout has no upstream or CIU worktree
+record to derive one, so omitting `--base` is refused instead of falling back
+to the host's `origin/main`.

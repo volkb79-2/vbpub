@@ -332,3 +332,24 @@ This evidence update supersedes D-024's statement that OpenCode and secondary Co
 - Nyxloom matches each ID only against sessions for its owning client. Callers that invoke it from another wrapper must export the matching ID themselves. If no ID is available, the unique-recent-search heuristic remains the fallback.
 
 The OpenCode tool-call and result record shapes remain covered by local fixtures; the session ID contract is verified from the merged shell-tool implementation. Search-call records continue to be filtered even when the current session ID is unavailable.
+
+## D-025 · 2026-12-11 · nyxloom-tester-xdist-host-cap · DECIDED 2026-12-11
+**Question:** How should the Nyxloom tester lane bound pytest-xdist's `-n auto` worker count on a memory-constrained gate host?
+**Why it matters:** `-n auto` can select workers from the container's visible CPU count, while memory pressure can kill a gate before Assay writes a verdict. An OOM occurred during an earlier run, but its cause was not established. A repository default would hide host capacity and conflict with centralized host policy.
+**Options:**
+- Keep xdist's automatic worker selection on every host and accept that the gate may exceed memory.
+- Derive a default worker count from Run-Gate's resolved CPU budget, with an optional host override. This can align inherited lanes with their CPU declaration, but the CPU budget does not express per-worker memory and the shared environment makes the change visible to every inheriting consumer.
+- Allow the gate host to provide an optional cap, with no repository default; keep the lane's CPU declaration and host admission policy authoritative for their separate purposes.
+**Recommendation:** Use the optional host-owned cap. CPU budget does not encode per-worker memory, while a local host can set its own cap without changing repository policy.
+**Decision:** Forward `PYTEST_XDIST_AUTO_NUM_WORKERS` through the root tester-unified environment and Nyxloom's Assay lane. A host may supply a non-negative decimal integer through its remote-gate repository `env` map; `0` makes `-n auto` serial, while absent or empty values leave xdist's automatic selection. Do not ship a value in repository configuration. The root environment is shared, so other inheriting pytest command lanes also receive it. Run-Gate and Assay do not record the effective worker count; this setting is host policy input, not evidence of how many workers ran. Defer deriving the default from resolved `resources.cpus`: it affects every inherited lane and CPU allocation does not measure per-worker memory.
+**Context pointers:** `run-gate.root.toml`; `nyxloom/assay.toml`; `estate-lint/tests/test_host_environment_forwarding.py`; `estate-lint/tests/test_remote_gate_lane_binding.py`; `scripts/controller/docs/CONFIGURATION.md`.
+
+## D-026 · 2026-12-11 · nyxloom-tester-request-base · DECIDED 2026-12-11
+**Question:** Which comparison base should the Nyxloom tester lane use for a remote acceptance run?
+**Why it matters:** A remote worker's independently fetched `origin/main` can lag the reviewed local base. A detached remote checkout also has no upstream or CIU worktree record from which Run-Gate can safely derive that base.
+**Options:**
+- Keep `judge.base = "main"` and accept that the host's `main` can drift from the request.
+- Bind the lane to the request's explicit comparison base; refuse when a caller omits it.
+**Recommendation:** Use the request base so the judged diff is the one reviewed by the caller, with no remote-tracking fallback.
+**Decision:** Set the tester lane's `judge.base_source = "request"`. Callers using `remote-gate.sh` for this acceptance lane must pass `--base <reviewed SHA>`. If omitted, Run-Gate refuses with `no-base`; it does not guess from the remote host's `origin/main`.
+**Context pointers:** `nyxloom/assay.toml`; `nyxloom/run-gate.toml`; `nyxloom/docs/CONSUMERS.md`; `estate-lint/tests/test_remote_gate_lane_binding.py`.

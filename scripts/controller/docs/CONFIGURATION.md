@@ -254,13 +254,29 @@ Example shape (replace every placeholder locally):
 
 A host that runs gates through `remote-gate.py` may also carry `runner_home`
 (the runner account's home on the host), `cockpit` (the cockpit container name),
-`image` (the default tester image) and `repos.<name>` (per-repository overrides
-such as `run_gate_min`, `run_gate_bins`, `tester_image`); all four are optional
-and validated by `remote-gate.py`, never by the shell kit. Keep one table:
+`image` (the default tester image), and per-repository `repos.<name>` entries;
+these four fields are optional and validated by `remote-gate.py`, never by the
+shell kit. A repository entry may contain `run_gate_min`, `run_gate_bins`,
+`tester_image`, and the host-owned `env` map. Keep one table:
 `remote-gate.sh`, `hx.sh` and the queue read the same file. A sanitized walk-through
 of the identity-checked access flow (pin file, strict checking, on-host asserts) with
 two sample aliases is in [`runbooks/host-access-template.md`](runbooks/host-access-template.md);
 `ctl-doctor.sh` checks the table, key modes and pin files.
+
+The host table's `repos.<name>.env` map supplies host-owned environment values
+to that repository's gate container. For example, an operator may set
+`PYTEST_XDIST_AUTO_NUM_WORKERS` under `hosts.<alias>.repos.vbpub.env` to bound
+pytest-xdist when a lane uses `-n auto`. Its value must be a non-negative
+decimal integer; `0` runs that invocation serially. This is a private host
+setting, not a repository default. Omit it for xdist's normal automatic
+selection. Run-Gate treats an empty host value as absent at the
+container-forwarding boundary, so xdist also uses its normal automatic
+selection without receiving an empty string. The root tester-unified
+environment forwards the name, and Nyxloom's Assay lane explicitly passes it
+through to pytest. Other command lanes using the same environment receive the
+value too. Run-Gate and Assay do not record xdist's effective worker count, so
+the configured value is policy input, not evidence of the number of workers
+that ran.
 
 `api_check` performs the provider-side identity check (for example a netcup server-details
 call) and is consulted ONLY when `CONTROLLER_HOST_API_CHECK_REQUIRED` is on; the default is off,

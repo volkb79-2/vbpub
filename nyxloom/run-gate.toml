@@ -28,12 +28,11 @@ budget = "35m"                       # advisory; consumers may enforce
 # session-extract: a NARROW, package-scoped lane for
 # src/nyxloom/session_extract, added 2026-09-10
 # to carry R1 branch coverage and R2 mutation for that package without
-# touching tester-unified's existing R0+R1 contract. The full branch fork point
-# at this HEAD is main's merge-base 364945ddaaa528e4ca105bbe3af371d4d0360b04,
-# already owned by tester-unified's base = "main". This lane's judge.base stays
-# at the reviewed 3d27c67e boundary so its changed-line scope does not pull in
-# the earlier CLI-wide project-id/help wave; the old edc55648 pin had that
-# same overreach.
+# touching tester-unified's existing R0+R1 contract. The tester-unified
+# comparison base comes from its caller; remote acceptance callers must pass
+# the reviewed base explicitly. This lane's judge.base stays at the reviewed
+# 3d27c67e boundary so its changed-line scope does not pull in the earlier
+# CLI-wide project-id/help wave; the old edc55648 pin had that same overreach.
 [lanes.session-extract]
 kind = "assay"
 resource_observer = "cgprofile"
