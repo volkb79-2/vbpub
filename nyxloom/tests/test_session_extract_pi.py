@@ -1160,7 +1160,8 @@ def test_pi_user_message_skips_non_text_and_empty_blocks_without_losing_text():
     report = pi.PiSkipReport()
 
     events = pi.message_events(
-        {"type": "message"}, message, "multi-block", ExtractConfig(), {}, 1, report,
+        {"type": "message", "message": message}, message, "multi-block",
+        ExtractConfig(), {}, 1, report,
     )
 
     assert [(event.kind, event.text) for event in events] == [
