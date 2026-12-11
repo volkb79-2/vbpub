@@ -8,8 +8,8 @@ private to the invoking user.
 
 from __future__ import annotations
 
-import os
 import json
+import os
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .session_extract.record_projection import (
+    PROJECTION_ROLES,
     PROJECTION_VERSION,
     SEARCHABLE_METADATA_FIELDS,
 )
@@ -796,9 +797,21 @@ def _indexed_record(row: sqlite3.Row) -> IndexedRecord:
         value = json.loads(str(row["metadata_json"]))
     except (KeyError, TypeError, json.JSONDecodeError):
         value = {}
-    projection_role = "unknown"
-    if isinstance(value, dict):
-        projection_role = str(value.pop("_projection_role", row["role"]))
+    raw_projection_role = (
+        value.pop("_projection_role", None) if isinstance(value, dict) else None
+    )
+    if isinstance(raw_projection_role, str) and raw_projection_role in PROJECTION_ROLES:
+        projection_role = raw_projection_role
+    else:
+        # Older cache rows have no projection role. Their role column stores
+        # adapter-facing names (notably ``user``), so translate only the
+        # supported legacy values and reject placeholders such as ``other``.
+        legacy_role = str(row["role"])
+        projection_role = (
+            "operator" if legacy_role == "user"
+            else legacy_role if legacy_role in PROJECTION_ROLES
+            else "unknown"
+        )
     fields = (
         {
             key: item for key, item in value.items()

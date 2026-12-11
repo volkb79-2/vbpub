@@ -3402,6 +3402,9 @@ def _record_scope_sources(
         raise SearchUsageError("the selected scopes contain no searchable sources")
     deduplicated: dict[str, list[_DiscoveredSession]] = {}
     physical_session_ids: dict[tuple[str, tuple[int, int] | Path], str] = {}
+    sessions_by_identity: dict[
+        tuple[str, str, tuple[int, int] | Path], _DiscoveredSession
+    ] = {}
     for name in selected:
         for session in discovered.get(name, ()):
             path = Path(session.source).resolve(strict=False)
@@ -3415,7 +3418,30 @@ def _record_scope_sources(
                         f"ids {prior_id!r} and {session.session_id!r}"
                     )
                 physical_session_ids[physical_key] = session.session_id
-            deduplicated.setdefault(name, []).append(session)
+            key = (name, session.session_id, identity)
+            prior = sessions_by_identity.get(key)
+            if prior is None:
+                sessions_by_identity[key] = dataclasses.replace(
+                    session, source=str(path),
+                )
+                continue
+            # The same physical transcript can be selected by project, family,
+            # default-store, and explicit-extra scopes. Keep one source row,
+            # while retaining metadata discovered by any of those routes.
+            sessions_by_identity[key] = dataclasses.replace(
+                prior,
+                last_activity=prior.last_activity or session.last_activity,
+                parent_id=prior.parent_id or session.parent_id,
+                title=prior.title or session.title,
+                cwd=prior.cwd or session.cwd,
+                subagent_id=prior.subagent_id or session.subagent_id,
+                spawn_depth=prior.spawn_depth if prior.spawn_depth is not None
+                else session.spawn_depth,
+                agent_type=prior.agent_type or session.agent_type,
+                description=prior.description or session.description,
+            )
+    for (name, _session_id, _identity), session in sessions_by_identity.items():
+        deduplicated.setdefault(name, []).append(session)
     return selected, deduplicated, skipped
 
 

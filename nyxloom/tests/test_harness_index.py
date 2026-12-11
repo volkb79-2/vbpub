@@ -318,6 +318,15 @@ def test_projection_index_filters_metadata_fields_and_recovers_invalid_json(tmp_
     recovered = _indexed_record(row)
     assert recovered.metadata_fields == {}
     assert recovered.projection_role == "unknown"
+    user_row = connection.execute(
+        "SELECT 'pi' AS client, 'pi-1' AS session_id, '/session.jsonl' AS source, "
+        "1 AS ordinal, 'user' AS role, NULL AS timestamp, '' AS text, "
+        "0 AS synthetic, 'record' AS kind, '' AS title, '' AS prompt, "
+        "0 AS self_search, '' AS search_command, 'conversation' AS projection_kind, "
+        "'operator_text' AS record_type, 'pi-stored-session' AS source_kind, "
+        "'not-json' AS metadata_json",
+    ).fetchone()
+    assert _indexed_record(user_row).projection_role == "operator"
     connection.close()
 
 

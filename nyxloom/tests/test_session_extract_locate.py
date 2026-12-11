@@ -1710,9 +1710,12 @@ def test_claude_family_names_identityless_primary_and_run_log_resolution_gaps(
         "parentUuid": None, "cwd": "/workspaces/demo",
         "message": {"content": "text"}}) + "\n", encoding="utf-8")
     agent_id = "aaaaaaaaaaaaaaaaa"
-    child = _claude_family_file(project / parent_id / "subagents" / f"agent-{agent_id}.jsonl", agent_id)
+    child = _claude_family_file(
+        project / parent_id / "subagents" / f"agent-{agent_id}.jsonl",
+        agent_id, cwd="",
+    )
     child.write_text(json.dumps({"type": "assistant", "sessionId": agent_id,
-        "parentUuid": None, "cwd": "/workspaces/demo",
+        "parentUuid": None, "cwd": "",
         "message": {"content": [{"type": "tool_use",
         "name": "Bash", "input": {"command": "scripts/controller/codex-impl.sh brief run-1"}}]}})
         + "\n", encoding="utf-8")
@@ -1855,20 +1858,21 @@ def test_client_scoped_lookup_refuses_zero_and_multiple_native_matches(
         ("opencode", "_opencode_matches", "databases"),
     )
     for client, matcher_name, count_label in cases:
+        lookup_cwd = project if client == "claude" else None
+
+        def call(client=client, cwd=lookup_cwd):
+            return locate._resolve_session_ref_for_client("wanted", client, cwd)
+
         if client == "claude":
-            call = lambda client=client: locate._resolve_session_ref_for_client(
-                "wanted", client, project,
-            )
             monkeypatch.setattr(locate, matcher_name, lambda *_args: [])
         else:
-            call = lambda client=client: locate._resolve_session_ref_for_client(
-                "wanted", client, None,
-            )
             monkeypatch.setattr(locate, matcher_name, lambda _ref: [])
         with pytest.raises(LocateError, match=f"resolved to 0 {count_label}"):
             call()
         first = tmp_path / f"{client}-one.jsonl"
         second = tmp_path / f"{client}-two.jsonl"
+        first.write_text("candidate\n", encoding="utf-8")
+        second.write_text("candidate\n", encoding="utf-8")
         if client == "claude":
             monkeypatch.setattr(
                 locate, matcher_name,
@@ -1975,15 +1979,18 @@ def test_project_codex_discovery_skips_aliases_and_names_inspection_failures(
     unsupported = root / "rollout-unsupported.jsonl"
     vanished = root / "rollout-vanished.jsonl"
     unreadable = root / "rollout-unreadable.jsonl"
+    missing_id = root / "rollout-missing-id.jsonl"
     first = root / "rollout-first.jsonl"
     alias = root / "rollout-alias.jsonl"
-    for path in (unrelated, unsupported, vanished, unreadable, first):
+    for path in (unrelated, unsupported, vanished, unreadable, missing_id, first):
         path.write_text("fixture\n", encoding="utf-8")
     alias.hardlink_to(first)
     monkeypatch.setattr(locate, "_codex_sessions_roots", lambda: [root])
     monkeypatch.setattr(
         locate, "_walk_session_store_files",
-        lambda _roots: [unrelated, unsupported, vanished, unreadable, first, alias],
+        lambda _roots: [
+            unrelated, unsupported, vanished, unreadable, missing_id, first, alias,
+        ],
     )
 
     def source_metadata(path):
@@ -2269,6 +2276,6 @@ def test_agentcomms_launch_reference_fallbacks_preserve_run_identity(tmp_path, m
     monkeypatch.setattr(agentcomms, "_launch_run_reference", lambda *_args: None)
     events = agentcomms.launch_events(
         "/tmp/controller/codex-impl.sh brief.md run-3", None,
-        ExtractConfig(agent_comms="intent-or-call"), 1, "marker", "",
+        ExtractConfig(agent_comms="summary"), 1, "marker", "",
     )
     assert [event.kind for event in events] == [EventKind.AGENT_OUT]
