@@ -20,5 +20,8 @@ export WPSFIXTURE_EXPORT_MANIFEST=$manifest
 
 printf '[wpfixture-lane] origin %s\n' "$WPSFIXTURE_BASE_URL"
 cd "$project"
+# The runner mounts the project read-only; the package is imported from this
+# checkout, not installed into the image.
+export PYTHONPATH="$project/src${PYTHONPATH:+:$PYTHONPATH}"
 exec env PYTHONDONTWRITEBYTECODE=1 "${WPSFIXTURE_PYTHON:-/opt/tester-venv/bin/python}" -m pytest \
   tests/test_wpfixture_live.py -m wpfixture -q -rs -p no:cacheprovider "$@"
