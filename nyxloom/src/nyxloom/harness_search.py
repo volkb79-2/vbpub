@@ -56,6 +56,7 @@ CLIENTS = ("codex", "claude", "opencode", "pi")
 SORT_ORDERS = ("best", "date")
 WORD_MATCHES = ("any", "all")
 TERM_MATCHES = ("exact", "prefix")
+# Results are available, but at least one requested source or scope was incomplete.
 SEARCH_PARTIAL_EXIT = 3
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _NONASCII_BYTES = re.compile(rb"[\x80-\xff]")
@@ -3401,7 +3402,12 @@ def _record_scope_sources(
                         name, roots, require_compatible_roots=client is not None,
                     )
                     if not present:
-                        skipped.append(SkippedStore(name, "store is absent"))
+                        # The unselected default set includes stores a user may
+                        # never have created. An absent optional store contains
+                        # no searchable local history and is not a partial read;
+                        # an explicitly requested client remains a skipped source.
+                        if client is not None:
+                            skipped.append(SkippedStore(name, "store is absent"))
                         continue
                     sessions = preflight if preflight is not None else _store_sessions(
                         name, source_roots=roots, progress=progress,

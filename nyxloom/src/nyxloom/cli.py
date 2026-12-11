@@ -2274,6 +2274,7 @@ def cmd_search(args) -> int:
         raise
     skipped_stores = results.skipped
     scope_diagnostics = getattr(results, "scope_diagnostics", ())
+    search_incomplete = bool(skipped_stores or scope_diagnostics)
     searched_clients = results.searched_clients
     for skipped in skipped_stores:
         print(
@@ -2328,7 +2329,7 @@ def cmd_search(args) -> int:
         _warn_saved_handles_may_be_stale(handle_warning)
     if not results and not getattr(args, "json", False) and not hit_view:
         print(summary)
-        return SEARCH_PARTIAL_EXIT if skipped_stores else 0
+        return SEARCH_PARTIAL_EXIT if search_incomplete else 0
     limit = 0 if getattr(args, "all", False) else (
         getattr(args, "limit", None) if getattr(args, "limit", None) is not None else 10
     )
@@ -2354,6 +2355,7 @@ def cmd_search(args) -> int:
             "searched_clients": searched,
             "skipped_stores": [dataclasses.asdict(item) for item in skipped_stores],
             "scope_diagnostics": [dataclasses.asdict(item) for item in scope_diagnostics],
+            "complete": not search_incomplete,
             "results": [dataclasses.asdict(result) for result in display_results],
         }
         if hit_view:
@@ -2416,7 +2418,7 @@ def cmd_search(args) -> int:
         print(summary)
         for position, result in enumerate(display_results, 1):
             print(_render_search_card(position, result))
-    return SEARCH_PARTIAL_EXIT if skipped_stores else 0
+    return SEARCH_PARTIAL_EXIT if search_incomplete else 0
 
 
 def _render_record_hit(result) -> str:

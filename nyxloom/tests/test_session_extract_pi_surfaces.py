@@ -428,6 +428,8 @@ def test_pi_session_file_rejects_missing_header_and_invalid_fields(tmp_path):
 
 @pytest.mark.parametrize("header", [
     {"type": "session", "version": 3, "id": "", "cwd": "/tmp"},
+    {"type": "session", "version": 3, "id": "empty-cwd", "cwd": ""},
+    {"type": "session", "version": 3, "id": "blank-cwd", "cwd": "   "},
     {"type": "session", "id": "missing-version", "cwd": "/tmp"},
     {"type": "session", "version": 3, "id": "missing-cwd"},
 ])
@@ -448,8 +450,12 @@ def test_pi_store_listing_refuses_malformed_headers_with_an_accurate_diagnostic(
     with pytest.raises(ValueError, match="invalid Pi session header"):
         sessions.list_agents(root, fmt="pi")
 
+    with pytest.raises(ValueError, match="invalid Pi session header") as file_exc:
+        sessions.list_agents(malformed, fmt="pi")
+    assert str(malformed) in str(file_exc.value)
 
-def test_pi_session_file_reports_unreadable_sniff_instead_of_non_session(
+
+def test_pi_session_file_reports_unreadable_header_instead_of_non_session(
     tmp_path, monkeypatch,
 ):
     path = tmp_path / "candidate.jsonl"
@@ -457,12 +463,12 @@ def test_pi_session_file_reports_unreadable_sniff_instead_of_non_session(
 
     def unreadable(_path, *, strict=False):
         assert strict
-        raise PermissionError("fixture denied sniff")
+        raise PermissionError("fixture denied header read")
 
-    monkeypatch.setattr(pi, "sniff", unreadable)
+    monkeypatch.setattr(pi, "session_header_info", unreadable)
     with pytest.raises(
         ValueError,
-        match=r"could not read .*/candidate\.jsonl.*fixture denied sniff",
+        match=r"could not read .*/candidate\.jsonl.*fixture denied header read",
     ):
         sessions.list_agents(path, fmt="pi")
 

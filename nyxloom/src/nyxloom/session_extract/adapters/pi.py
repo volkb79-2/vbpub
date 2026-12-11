@@ -385,6 +385,20 @@ def session_header(path: Path, *, strict: bool = False) -> dict[str, Any] | None
     return header
 
 
+def valid_session_header(record: Any) -> bool:
+    """Whether a Pi session record has usable version, id, and project cwd."""
+    if not isinstance(record, dict) or record_type(record) != "session":
+        return False
+    version = record.get("version")
+    session_id = record.get("id")
+    cwd = record.get("cwd")
+    return (
+        isinstance(version, int) and not isinstance(version, bool)
+        and isinstance(session_id, str) and bool(session_id.strip())
+        and isinstance(cwd, str) and bool(cwd.strip())
+    )
+
+
 def session_header_info(
     path: Path, *, strict: bool = False,
 ) -> tuple[dict[str, Any] | None, bool]:
@@ -411,10 +425,7 @@ def session_header_info(
                 if not isinstance(rec, dict) or record_type(rec) != "session":
                     continue
                 session_record_seen = True
-                version = rec.get("version")
-                if isinstance(version, bool) or not isinstance(version, int):
-                    continue
-                if isinstance(rec.get("id"), str) and isinstance(rec.get("cwd"), str):
+                if valid_session_header(rec):
                     return rec, True
     except OSError:
         if strict:
