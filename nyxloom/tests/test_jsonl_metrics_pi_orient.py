@@ -465,6 +465,24 @@ def test_stored_pi_session_is_refused_instead_of_routed_as_a_run(metrics, monkey
         _run_cli(metrics, monkeypatch, capsys, "orient", str(stored))
 
 
+def test_stored_pi_compaction_records_do_not_turn_a_session_into_a_run(
+    metrics, monkeypatch, capsys, tmp_path,
+):
+    stored = _write(tmp_path, "stored-compaction.jsonl", [
+        _session(),
+        {"type": "compaction_start", "timestamp": "2026-12-04T06:00:00Z"},
+        {"type": "message", "message": {"role": "assistant", "content": [
+            {"type": "toolCall", "id": "call-1", "name": "read",
+             "arguments": {"path": "nyxloom/src/nyxloom/cli.py"}},
+        ]}},
+    ])
+
+    assert metrics._pi_stream_header(stored)["shape"] == "stored"
+    assert not metrics.is_pi_stream(stored)
+    with pytest.raises(SystemExit, match="stored pi session"):
+        _run_cli(metrics, monkeypatch, capsys, "orient", str(stored))
+
+
 def test_unknown_pi_record_types_mark_the_measurement_incomplete(metrics, monkeypatch, capsys, tmp_path):
     stream = _write(tmp_path, "unknown-event.jsonl", [
         _session(),
@@ -478,6 +496,24 @@ def test_unknown_pi_record_types_mark_the_measurement_incomplete(metrics, monkey
     out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
     assert "unrecognized pi record types" in out
     assert "whole stream is orientation" not in out
+
+
+def test_orient_refuses_unclassified_jsonl_but_accepts_zero_call_claude(
+    metrics, monkeypatch, capsys, tmp_path,
+):
+    unknown = _write(tmp_path, "unknown.jsonl", [
+        {"type": "candidate", "payload": "not a transcript"},
+    ])
+    with pytest.raises(SystemExit, match="unrecognized session JSONL"):
+        _run_cli(metrics, monkeypatch, capsys, "orient", str(unknown))
+
+    zero_call = _write(tmp_path, "zero-call-claude.jsonl", [
+        {"type": "assistant", "message": {"usage": {}, "content": []}},
+    ])
+    out = _run_cli(metrics, monkeypatch, capsys, "orient", str(zero_call), "--json")
+    payload = json.loads(out[out.index("{"):])
+    assert payload["engine"] == "claude"
+    assert payload["orientation_calls"] == 0
 
 
 def test_glob_patterns_are_not_counted_as_files(metrics):
@@ -745,6 +781,36 @@ def test_bash_mutation_heuristic_covers_common_writers_and_filters(metrics):
     # This mixed fixture includes a cp wildcard, which the shared extractor also sees.
     # Separate cases below pin the command-specific in-place and destructive scans.
     assert "src/*.py" in targets
+
+
+@pytest.mark.parametrize("command, expected", [
+    ("perl -pi -e 's/x/y/' src/a.py", "src/a.py"),
+    ("sed -ni 's/x/y/' src/b.py", "src/b.py"),
+    ("sed --in-place=.bak 's/x/y/' src/c.py", "src/c.py"),
+    ("git -C /tmp/checkout commit -m saved", "<git worktree>"),
+])
+def test_bash_mutation_heuristic_handles_compound_in_place_and_git_options(
+    metrics, command, expected,
+):
+    assert expected in metrics._bash_mutation_targets(command)
+
+
+def test_boundary_target_does_not_claim_to_be_first_write_in_a_bash_call(
+    metrics, monkeypatch, capsys, tmp_path,
+):
+    stream = _write(tmp_path, "redirect-order.jsonl", [
+        _session(),
+        _start("c1", "bash", {
+            "command": "sed -i 's/x/y/' nyxloom/src/first.py > nyxloom/log.txt",
+        }),
+        _end("c1", "bash", "changed"),
+    ])
+    d = metrics.compute_orientation_pi(stream)
+    assert d["boundary_target"] == "nyxloom/log.txt"
+
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream))
+    assert "recognized Bash-mediated write" in out
+    assert "first recognized Bash-mediated write" not in out
 
 
 @pytest.mark.parametrize(
@@ -1094,6 +1160,51 @@ def test_pi_cli_reports_malformed_records_and_refuses_unsupported_shapes(
     ])
     with pytest.raises(SystemExit, match="orient-pi requires a recognized"):
         _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(claude))
+
+
+def test_one_pi_record_with_multiple_bad_fields_counts_as_one_malformed_record(
+    metrics, monkeypatch, capsys, tmp_path,
+):
+    path = _write(tmp_path, "multi-defect-record.jsonl", [
+        _session(),
+        {"type": "tool_execution_start", "toolCallId": 7,
+         "toolName": 9, "args": []},
+    ])
+
+    d = metrics.compute_orientation_pi(path)
+    assert d["malformed_records"] == 1
+    out = _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(path))
+    assert "malformed pi records: 1" in out
+
+
+def test_missing_handoff_file_is_a_concise_refusal(metrics, monkeypatch, capsys, tmp_path):
+    stream = _write(tmp_path, "handoff-missing.jsonl", [_session()])
+    missing = tmp_path / "not-present.md"
+
+    with pytest.raises(SystemExit) as exc:
+        _run_cli(metrics, monkeypatch, capsys, "orient-pi", str(stream),
+                 "--handoff", str(missing))
+    assert "cannot read handoff file" in str(exc.value)
+    assert str(missing) in str(exc.value)
+
+
+def test_claude_printer_does_not_infer_engine_from_pi_only_fields(
+    metrics, capsys, tmp_path,
+):
+    transcript = _write(tmp_path, "claude-printer.jsonl", [
+        {"type": "assistant", "message": {"usage": {}, "content": []}},
+    ])
+    result = metrics.compute_orientation(transcript)
+    result.update(engine="claude", measurement_complete=True, records_complete=True,
+                  schema_version=3, unknown_record_types={}, malformed_records=0)
+
+    metrics._print_orientation(
+        transcript.name, result, None, False,
+        boundary_phrase="first Edit/Write/NotebookEdit",
+        calls_noun="read-tool calls", tool_split=False,
+        boundary_unit="assistant message",
+    )
+    assert "Pi record measurement:" not in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
