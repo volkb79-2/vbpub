@@ -1792,3 +1792,28 @@ inputs and outputs must be session-scoped, never generic paths:
   private working notes writes them in its own `sessions/<id>/` directory instead.
 * Pass the session directory's files explicitly to `pi-compact-resume.sh` and
   `pi-new-resume.sh` (they take paths as arguments and have no default that could collide).
+
+## Knowing your own pane and context size (interactive sessions)
+
+A controller session that was started by hand receives no context figure at all — pi has no
+hook that pushes it into the conversation. Two supported ways to stay aware:
+
+* `pi-ctx.sh [pane] [--json|--verbose]` reads the footer (`NN.N%/328k (auto)`) from the pane on
+  demand: one call whenever a compaction decision is near. Exit 3 means the footer showed `?`,
+  i.e. NO measurement — never read it as 0%.
+* `pi-ctx-note-extension.js` appends `[ctx] pane %87 · 77k/328k (23.6%) · every 15 calls / 10k step`
+  to a tool result every `PI_CTX_EVERY_CALLS` calls (default 15) and on every `PI_CTX_STEP_TOKENS`
+  boundary (default 10000), adding `consider /compact` at `PI_CTX_COMPACT_HINT` percent (default
+  60). It NEVER blocks (unlike `pi-ctx-extension.js`, which is the headless implementer guard).
+  Install once: `ln -sf <repo>/scripts/controller/pi-ctx-note-extension.js
+  ~/.pi/agent/extensions/`; pi discovers `~/.pi/agent/extensions/*.js` at session start, so the
+  CURRENT session does not get it until restarted — use `pi-ctx.sh` for this one.
+
+`codex-tmux.sh <window> <workdir> <brief> [model]` launches an INTERACTIVE codex in a new tmux
+window and pastes the brief, because a `codex exec` run cannot be steered afterwards and
+`codex exec resume` inherits the configured model unless `-m` is passed (measured: a resume
+announced `gpt-6-luna` against a sol-medium request). Read the run with
+`tmux capture-pane -p -t PANE`, steer it with `tmux load-buffer` + `paste-buffer` + `send-keys
+Enter`. The helper forces `CODEX_HOME=$HOME/.codex2` (`CODEX_INTERACTIVE_HOME` to override),
+never the ambient home: the default-homed account is rate-limited and refuses `gpt-6.2-sol`
+("not supported when using Codex with a ChatGPT account").
