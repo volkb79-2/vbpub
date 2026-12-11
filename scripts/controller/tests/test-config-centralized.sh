@@ -229,6 +229,19 @@ def py_findings(text):
             continue
         line = masked.count("\n", 0, match.start()) + 1
         findings.append((line, name, value))
+    # A named constant or a bare number is a default too; a DERIVATION (a value
+    # read from context-policy.json) is a call expression, not a name, and is
+    # deliberately not matched here.
+    bare = re.compile(
+        r"(?:os\.environ\.get|os\.getenv)\(\s*([\"'])([A-Z][A-Z0-9_]*)\1\s*,"
+        r"\s*(\d[\d_]*|[A-Z_][A-Z0-9_]*)"
+    )
+    for match in bare.finditer(masked):
+        name, value = match.group(2), match.group(3)
+        if name in ALLOWLISTED:
+            continue
+        line = masked.count("\n", 0, match.start()) + 1
+        findings.append((line, name, value))
     return findings
 
 
@@ -238,9 +251,22 @@ def js_findings(text):
     pattern = re.compile(
         r"env\.([A-Z][A-Z0-9_]*)\s*(?:\?\?|\|\|)\s*([\"'])(.*?)\2"
     )
+    # A fallback need not be a STRING to be a default: `|| 15` and
+    # `|| SOME_CONSTANT` invent policy just as much. Named DERIVATIONS are
+    # dotted and lowercase (`policy.note_every_calls`) or call expressions, so
+    # only numbers and shouty (ALL-CAPS, non-dotted) names are findings.
+    bare = re.compile(
+        r"process\.env\.([A-Z][A-Z0-9_]*)\s*(?:\?\?|\|\|)\s+(\d[\d_]*|[A-Z_][A-Z0-9_]*)"
+    )
     for match in pattern.finditer(masked):
         name, value = match.group(1), match.group(3)
         if name in ALLOWLISTED or not value.strip() or value.strip().startswith("$"):
+            continue
+        line = masked.count("\n", 0, match.start()) + 1
+        findings.append((line, name, value))
+    for match in bare.finditer(masked):
+        name, value = match.group(1), match.group(2)
+        if name in ALLOWLISTED:
             continue
         line = masked.count("\n", 0, match.start()) + 1
         findings.append((line, name, value))
@@ -308,6 +334,36 @@ def defaults_keys():
     return keys
 
 
+SCAN_FIXTURES = os.path.join(TESTS_DIR, "fixtures", "config-scan")
+
+
+def fixture_findings():
+    """RED-FIRST self-check: the scanners must FIND what they claim to find.
+
+    A scanner that quietly stopped matching would pass every real file; the
+    fixtures under tests/fixtures/config-scan/ are excluded from the sweep, so
+    their offenders can only be seen by this check. Named-constant DERIVATIONS
+    (a value read from context-policy.json) are legitimate and are not fixtures.
+    """
+    expected = {
+        "numeric-fallback.js": "PI_CTX_EVERY_CALLS",
+        "named-constant.py": "PI_CTL_COMPACT_AT",
+    }
+    failures = []
+    for name, key in expected.items():
+        path = os.path.join(SCAN_FIXTURES, name)
+        if not os.path.exists(path):
+            failures.append("%s: fixture is missing" % rel(path))
+            continue
+        found = [finding[1] for finding in scan(path)]
+        if found != [key]:
+            failures.append(
+                "%s: expected the scanner to find %s, got %r"
+                % (rel(path), key, found)
+            )
+    return failures
+
+
 def main():
     exceptions = read_exceptions()
     if exceptions is None:
@@ -371,6 +427,8 @@ def main():
                 "mark it `# @external <why>` if its consumer is outside these scripts)"
                 % (rel(DEFAULTS), key)
             )
+
+    failures.extend(fixture_findings())
 
     if failures:
         for failure in failures:

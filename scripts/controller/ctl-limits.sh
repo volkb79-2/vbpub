@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Report the limits of the four Codex routes from controller run evidence.
 #
 # This is read-only and never starts Codex unless --probe is requested. A
