@@ -208,7 +208,7 @@ gate wrappers, not a bare `run-gate` (which skips slot admission and refuses con
 on the main checkout). Locally, from this directory in a **linked worktree**:
 
 ```sh
-. "$HOME/controller/controller.local.env"
+. "$HOME/controller/.env.controller.local"
 <repo>/scripts/controller/gate-run.sh lint        # then selftest, assay-r1, conformance
 ```
 

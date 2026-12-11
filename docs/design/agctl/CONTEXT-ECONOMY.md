@@ -100,7 +100,7 @@ Idle gaps and the TTL (gaps.py and one extra check):
    listings (13-15k, mostly skills and connector tools).
 2. The compaction summary itself is small (2.7-3.7k). Claude Code adds up to five recently read files (3.2-9.5k)
    chosen by recency, not relevance: core and hostobs got their own STATE/successor files back (useful), main got
-   `controller.local.env` and `compact-resume.sh` (noise).
+   `.env.controller.local` and `compact-resume.sh` (noise).
 3. Orientation is the largest variable cost: +11k to +43k in ten requests. Whole-file reads of successor files,
    state files, scripts and a persisted tool output cost edge and rollback 34-43k; main at 10:53 oriented with one
    sliced call (3.1k result). `resume-read.sh <role>` (22a) with per-slice caps is the lever; a 15k orientation budget
