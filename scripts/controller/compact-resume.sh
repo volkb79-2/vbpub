@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
+# Compact a Claude Code session IN PLACE through its pane, then send the successor prompt.
+# Usage: compact-resume.sh <tmux-pane-id> <compact-guidance-file> <resume-prompt-file> <log-file>
+# shellcheck source=lib.sh
 # shellcheck disable=SC1091,SC2034,SC2154 # settings and helpers come from the sourced resume-lib.sh
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -u
 # compact-resume.sh <tmux-pane-id> <compact-guidance-file> <resume-prompt-file> <log-file>
 # DEFAULT restart of an interactive Claude Code session in a tmux pane: wait until the pane is

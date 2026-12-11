@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source=lib.sh
 # shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Start a round-1 pi review on the Open Design account the implementer did NOT
 # use, and prove the review left the reviewed worktree exactly as it found it.
@@ -81,7 +82,7 @@
 # records (--report is NOT passed to it, because the reviewer cannot write the
 # file; the wrapper persists the final message instead). The model and thinking
 # level are pi-impl.sh's defaults (the eco model at `high`) unless the caller
-# already set PI_MODEL / PI_THINKING, `controller.local.env` names a PI_THINKING,
+# already set PI_MODEL / PI_THINKING, `.env.controller.local` names a PI_THINKING,
 # or `start_job` passed `effort` for this launch. This wrapper itself sets only
 # PI_ROUTE and PI_REPORT, so a review that names none of those runs at `high`,
 # the same default as an implementer (operator rule of 2026-11-29, P-plat-CTX
@@ -110,6 +111,9 @@
 # is passed through unchanged (1, 2 refused, 3 both Open Design accounts
 # blocked). None of 4, 5, 6 is a pi-impl.sh code; pi itself can exit 5 too, so a
 # bare 5 is not the budget verdict -- the marker is.
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh

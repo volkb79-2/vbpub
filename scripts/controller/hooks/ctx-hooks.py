@@ -186,16 +186,34 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-STEP = 50_000          # the ladder's cadence
-ARM_AT = 100_000       # first note from this fill on
-INFORM_AT = 200_000    # controller: reach a voluntary stop for compaction (operator 2026-11-24)
-URGE_AT = 250_000      # the same reminder, stronger urge
-FORCE_AT = 300_000     # forced yield: after FORCE_GRACE more tool calls every call is denied
-FORCE_GRACE = 5        # tool calls that still pass once FORCE_AT is reached
-AGENT_SOFT_DEFAULT = 200_000
+# The ladder's numbers are NOT literals here: context-policy.json's `controller` block is the
+# ONE owner (the same keys pi-ctl/core.mjs and pi-ctx-note-extension.js read), so the four
+# consumers cannot drift. These module constants are DERIVATIONS of that file, not defaults:
+# a missing or invalid value refuses the hook instead of silently choosing a number.
+_POLICY_PATH = Path(__file__).resolve().parent.parent / "context-policy.json"
+
+
+def _controller_value(key: str) -> int:
+    try:
+        with open(_POLICY_PATH, encoding="utf-8") as source:
+            value = json.load(source).get("controller", {}).get(key)
+    except (OSError, json.JSONDecodeError) as error:
+        raise SystemExit(f"ctx-hooks: cannot read the controller policy {_POLICY_PATH}: {error}")
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise SystemExit(f"ctx-hooks: {_POLICY_PATH}: controller.{key} must be a positive integer")
+    return value
+
+
+STEP = _controller_value("pressure_step_tokens")      # the ladder's cadence
+ARM_AT = _controller_value("arm_tokens")           # first note from this fill on
+INFORM_AT = _controller_value("inform_tokens")     # controller: reach a voluntary stop for compaction
+URGE_AT = _controller_value("urge_tokens")         # the same reminder, stronger urge
+FORCE_AT = _controller_value("force_tokens")       # forced yield afterwards
+FORCE_GRACE = _controller_value("force_grace_calls")  # tool calls that still pass once FORCE_AT is reached
+AGENT_SOFT_DEFAULT = _controller_value("agent_soft_tokens")
 KEEP_READBACKS = 3     # newest readbacks kept per session
 PRUNE_DAYS = 14        # pressure/force/readback-state files untouched this long are removed
-STALE_FROM = 200_000   # a controller past this fill is warned about a stale HANDOFF.md
+STALE_FROM = _controller_value("inform_tokens")  # the fill where the ladder first says "plan a stop"
 STALE_MIN = 15         # minutes after which HANDOFF.md counts as stale
 HARD_TIMEOUT = 20.0    # a compaction must never wait longer than this
 PROBE_TIMEOUT = 5.0    # the `extract --help` probe's share of the ONE build timeout

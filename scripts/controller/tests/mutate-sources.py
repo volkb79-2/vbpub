@@ -675,7 +675,7 @@ mutant("scripts/controller/gate-run.sh", "gate-run-poll-second-slot.sh",
        '    poll_lock "$slot" "$@"\n    rc=$?',
        '    if [[ $slot == 2 ]]; then continue; fi\n    poll_lock "$slot" "$@"\n    rc=$?')
 mutant("scripts/controller/gate-run.sh", "gate-run-refusal-example.sh",
-       'gate-run: CONTROLLER_GATE_LOCK and CONTROLLER_GATE2_LOCK must both be configured as absolute paths; copy both names from controller.local.env.example and export them before running',
+       'gate-run: CONTROLLER_GATE_LOCK and CONTROLLER_GATE2_LOCK must both be configured as absolute paths; copy both names from .env.controller.local.example and export them before running',
        'gate-run: configure the gate lock paths before running')
 for _name, _before, _after in (
     ("slots-range", '[[ $slots =~ ^[12345678]$ ]] || {', '[[ $slots =~ ^[0-9]+$ ]] || {'),
