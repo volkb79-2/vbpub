@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Live-fixture lane for the `wpfixture` gate lane (host mode, opt-in).
 #
-# WHAT IT DOES NOT DO: it does not start or stop the WordPress stack. run-gate
-# gives an ephemeral lane container no Docker socket, and a lane's `network`
-# may only be "none" or "default" (run_gate.py `_validate_network`), so a
-# container lane can neither bring the stack up nor reach its loopback port.
-# The stack is therefore a separate, explicit step owned by the operator:
+# INTERIM wiring. The target is dstdns's pattern: an `exec`-mode environment
+# running this script (or pytest) inside a long-running `test-runner` ciu stack
+# that joins the dynamic per-worktree network (`{{ deploy.network_name }}`), so
+# `WPSFIXTURE_BASE_URL=http://wordpress:80` works by container DNS. This script
+# does not start the stack: an ephemeral lane container gets no Docker socket, so
+# bring-up stays an explicit operator step today:
 #
 #     cd <checkout>/wordpress-salvage
 #     ciu up --dir tests/wpfixture --healthcheck     # publishes 127.0.0.1:18085
