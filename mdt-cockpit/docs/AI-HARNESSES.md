@@ -273,3 +273,91 @@ aliases above resolved to the models named, `--effort low|high|max|xhigh` reache
 `output_config.effort` (captured with a local recording proxy), and a session written under one
 route resumed under the other without an auth error. `POST /v1/messages/count_tokens` answered
 404, and `/v1/v1/messages` (the `/v1` base mistake) answered 404 — hence the base rule above.
+
+## Controller lifecycle across harnesses: possible, implemented, proposed
+
+Routing (above) answers "which endpoint does the model come from". A *controller session* needs
+more: it must be startable and resumable from an existing shell, know its tmux pane and context
+size, be compactable with a machine-checkable receipt, and be steerable while it runs. This section
+is the honest comparison; every cell marked **verified** was measured on this host on 2026-12-11
+(commands in the last table).
+
+| capability | Claude Code | Codex | Pi |
+|---|---|---|---|
+| start interactively in the current shell | `claude`, `claude-od` | `codex` (TUI is the default command) | `pi` |
+| resume a session | `claude --resume` (shared `~/.claude`, both routes) | `codex exec resume <id> -` (headless); TUI resume exists via `codex resume` | `pi -r` / `--session <id>` |
+| headless job | `claude -p` | `codex exec` | `pi -p` |
+| provider/account selection | `claude-od` (`CLAUDE_OD_ACCOUNT=github2|volker` → one key from `~/.env.ai`); subscription = plain `claude` | one ChatGPT account per `CODEX_HOME` (`~/.codex`, `~/.codex2`) | `--provider opendesign_volker|opendesign_github2|google` from `~/.pi/agent/models.json` |
+| model selection | `--model` (forwarded) | `-m` on exec; config `model` in TUI | `--model provider/id[:level]` |
+| effort/thinking | harness default | `-c model_reasoning_effort="medium"` | `:max` suffix / `modelThinkingLevels` in settings |
+| context figure visible to the session | **no** (only the harness's own UI) | TUI status line shows `Context N% used`; not exposed to the model | footer `NN.N%/NNNk`; **implemented**: `pi-ctx.sh`, and `pi-ctx-note-extension.js` appends it to tool results |
+| compaction command | `/compact` | **unknown** (no documented slash command in 0.174's help) | `/compact <instructions>` |
+| compaction receipt a script can check | **no** | **no** | footer percentage drop; **implemented** in `pi-compact-resume.sh` |
+| tmux pane known to the session | no | no | `TMUX_PANE` env; **implemented** in the note |
+| live steering while running | tmux send-keys | tmux send-keys (verified: paste-buffer + Enter) | tmux send-keys |
+| per-session config isolation | shared `~/.claude` by design (resume works across routes) | `CODEX_HOME` per account | `~/.pi/agent` + per-cwd session store |
+| `--help` documenting the launcher's own env | **added** to `claude-od` (2026-12-11) | `codex --help` (flags only) | `pi --help` (flags only) |
+
+### Account inventory (as used by these three harnesses)
+
+| account | harness | selected by |
+|---|---|---|
+| Anthropic subscription | Claude Code | plain `claude` |
+| Open Design — Volker / Github2 | Claude Code (via gateway) | `CLAUDE_OD_ACCOUNT` + `~/.env.ai` |
+| OpenAI — two ChatGPT accounts | Codex | `CODEX_HOME=~/.codex` vs `~/.codex2` |
+| Open Design — Volker / Github2 | Pi | provider IDs in `~/.pi/agent/models.json` |
+| OpenRouter ×2 | **not wired** in these three | — |
+
+Only one of the two Codex homes is usable for `gpt-6.2-sol`: the default home answers
+`model_not_in_accessible_catalog` ("not supported when using Codex with a ChatGPT account"), so any
+launcher MUST force the working home instead of inheriting `CODEX_HOME`. The two homes are also
+rate-limited independently.
+
+### Gaps against the planned `agctl`
+
+1. **No single entry point.** Today: `claude-od`, `pi-impl.sh`, `codex-impl.sh`, `codex-review.sh`,
+   `pi-compact-resume.sh`, `pi-new-resume.sh`, `codex-tmux.sh`, each with its own argument
+   grammar. `agctl` is planned but not installed (`command -v agctl` → missing).
+2. **`--help` is not a contract.** Only `claude-od` now documents what it consumes. `pi-impl.sh`
+   and `codex-impl.sh` take positional arguments and read `.env.controller` keys implicitly
+   (`CODEX_ROUTE`, `CODEX_MODEL` are refused loudly with the file named, which is better than
+   silence, but not a help page).
+3. **Role-bound launchers.** `pi-impl.sh` is *deliberately* implementor-tailored: it owns the
+   YIELD/`.done` outcome contract (`SUCCESS`, `CONTEXT-FULL`, `EMPTY-COMPLETION`, ...) and the
+   context guard. That is a separate job from "start a controller", which has no launcher at all.
+   The role suffix is honest, not accidental.
+4. **No "start or resume a controller in an existing shell".** Every helper today launches a
+   *detached* job (`setsid nohup ... &`) or sends into an *existing* pane; neither is "open a
+   controller here, in this shell, now".
+5. **Context/compact parity** exists only for Pi. Codex shows a context line in its TUI but no
+   helper reads it and no automation confirms a compaction; Claude Code exposes neither.
+6. **No account registry.** Accounts are selected by three different mechanisms (env var, home
+   directory, provider ID), and two OpenRouter accounts are not wired anywhere.
+
+### Proposed `ctl` (the surface `agctl` should expose)
+
+```text
+ctl harness                 # what each harness supports on THIS host (the table above, live)
+ctl accounts                # registry: name → harness, mechanism, file/home, model allow-list
+ctl models -H codex         # models available to that account, from its own config
+ctl start  [-H pi|claude|codex] [-a ACCOUNT] [-m MODEL] [-e LEVEL] [--prompt FILE] [--tmux]
+ctl resume [-H ...] [SESSION_ID] [--tmux]
+ctl status [PANE]           # pane, session id, context %, model, account
+ctl compact [PANE]          # harness-specific compact + receipt (pi only today; others refuse by name)
+```
+
+Rules it must keep: the caller environment wins over `$CONTROLLER_HOME/controller.local.env`, which
+wins over the committed `scripts/controller/.env.controller`; `~/.env.ai` holds only API keys and is
+never sourced wholesale into a child; an unknown account/model is a **usage error (exit 2)** naming
+the valid values, and `--help` on every entry point prints the harness matrix line for itself, the
+account mechanism it honors, the env vars it consumes, and its exit codes.
+
+### Verification (2026-12-11)
+
+| claim | command |
+|---|---|
+| Codex TUI is the default command | `codex --help` → "If no subcommand is specified, options will be forwarded to the interactive CLI" |
+| Codex resume inherits the configured model | launched a resume without `-m`; header said `model: gpt-6-luna` |
+| default Codex home refuses sol | `codex` in a pane with the ambient `CODEX_HOME` → `model_not_in_accessible_catalog` |
+| Pi exposes no context to the model | `pi --help` lists no context option; the value exists only in the footer (hence the extension) |
+| `claude-od` shares `~/.claude` | its header: "this launcher sets no CLAUDE_CONFIG_DIR" |
