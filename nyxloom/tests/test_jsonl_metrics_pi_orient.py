@@ -889,7 +889,7 @@ def test_bash_write_scan_does_not_treat_sed_script_file_as_in_place_flag(metrics
 def test_in_place_option_parser_is_closed_and_respects_argument_boundaries(
     metrics, program, tokens, expected,
 ):
-    assert metrics._has_in_place_option(tokens, program) is expected
+    assert metrics._parse_in_place_options(tokens, program)[0] is expected
 
 
 @pytest.mark.parametrize("program, tokens, expected", [

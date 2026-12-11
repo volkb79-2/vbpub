@@ -160,6 +160,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   Multiple candidates remain visible and are reported as ambiguous. A
   historical command inside the window can still be mistaken for the current
   session, so an exported ID is the reliable choice.
+- Perl/sed in-place write detection parses option/value boundaries and reports
+  only input-file operands, so script text and sed program files are not
+  mistaken for modified targets.
 - Default search now uses a private incremental SQLite FTS5 index, refreshes
   changed sources, and prunes stale entries under explicit roots or, when none
   are supplied, all cached sources for each selected client (NL-49,
