@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 set -u
 # resume-read.sh <role>
 # ONE call after a restart or compaction: prints exactly the slices of the state files a restarted

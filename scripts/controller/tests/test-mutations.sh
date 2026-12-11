@@ -199,6 +199,7 @@ expect_killed ctl-status-pi-stall \
 expect_killed hx-provider-identity-guard \
   env HX_WRAPPER="$ROOT/mutants/scripts/controller/hx-identity.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
 # The opt-in switch itself, judged through a variant directory that carries the mutated lib.sh
+# shellcheck disable=SC2043 # a one-name list today; a second mutant needs no body change
 for hx_lib_mutant in provider-switch-inverted; do
   expect_killed "hx-lib-$hx_lib_mutant" \
     env HX_WRAPPER="$ROOT/mutants/scripts/controller/hx-lib-$hx_lib_mutant/hx.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
