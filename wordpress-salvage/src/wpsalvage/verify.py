@@ -53,7 +53,10 @@ def _resolve(rel_file: str, ref: str) -> str | None:
     joined = joined.lstrip("/")
     if ref.endswith("/"):
         joined += "/index.html"
-    return joined
+    # `joined` may be "/index.html" for the bare root; without this strip the
+    # caller's os.path.join(out_dir, target) treats it as ABSOLUTE and discards
+    # out_dir, so a legitimate href="/" is reported broken.
+    return joined.lstrip("/")
 
 
 def _refs(path: str, rel_file: str) -> list[tuple[str, str]]:
