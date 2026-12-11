@@ -299,6 +299,14 @@ def test_shared_usage_projection_matches_extract_report_and_jsonl_metrics(tmp_pa
     }, {
         "type": "tool_use", "name": "write", "input": {"file_path": "/tmp/b"},
     }]
+    naive_time = _claude_call(
+        "2026-12-10T00:00:01", "claude-opus-5", _usage(1, 0, 0, 1),
+    )
+    naive_time["uuid"] = "usage-naive-time"
+    naive_time["message"]["content"] = [{
+        "type": "tool_use", "id": "tool-naive-time", "name": "read",
+        "input": {"file_path": "/tmp/naive"},
+    }]
     last = _claude_call(
         "2026-12-10T00:00:02.000Z", "claude-opus-5", _usage(2, 0, 0, 1),
     )
@@ -314,7 +322,8 @@ def test_shared_usage_projection_matches_extract_report_and_jsonl_metrics(tmp_pa
     no_blocks["uuid"] = "usage-no-blocks"
     no_blocks["message"]["content"] = "PRIVATE TRANSCRIPT CONTENT"
     path = _write_jsonl(tmp_path / "claude.jsonl", [
-        {"type": "user", "uuid": "user-1"}, first, invalid_time, last, no_blocks,
+        {"type": "user", "uuid": "user-1"},
+        first, invalid_time, naive_time, last, no_blocks,
     ])
     report_row = next(
         row for row in stats.build_call_rows(path, fmt="claude-code")
@@ -659,10 +668,17 @@ def test_naive_compaction_timestamp_is_not_claimed_as_chronologically_last(tmp_p
 
 
 def test_missing_compaction_timestamp_keeps_latest_order_and_gap_unknown(tmp_path):
-    source = _write_jsonl(tmp_path / "root.jsonl", [{
-        "type": "system", "subtype": "compact_boundary",
-        "compactMetadata": {"trigger": "auto", "preTokens": 10, "postTokens": 2},
-    }])
+    source = _write_jsonl(tmp_path / "root.jsonl", [
+        {
+            "type": "system", "subtype": "compact_boundary",
+            "compactMetadata": {"trigger": "auto", "preTokens": 10, "postTokens": 2},
+        },
+        {
+            "type": "system", "subtype": "compact_boundary",
+            "timestamp": "not-a-timestamp",
+            "compactMetadata": {"trigger": "manual", "preTokens": 12, "postTokens": 3},
+        },
+    ])
     primary = FamilyMember("claude", "root", source, "primary")
     family = SessionFamily(
         client="claude", root_session_id="root", requested_path=source,
@@ -672,8 +688,25 @@ def test_missing_compaction_timestamp_keeps_latest_order_and_gap_unknown(tmp_pat
     report = build_usage_report(family)
     assert report["last_compaction"] is None
     assert report["last_compaction_status"] == "missing-or-invalid-timestamp"
-    assert report["compactions"][0]["since_previous_seconds"] is None
+    assert [row["since_previous_seconds"] for row in report["compactions"]] == [None, None]
     assert "timestamps are missing or invalid" in usage_report.render_usage_report(report)
+
+
+def test_unestimated_latest_compaction_renders_source_token_count_without_tilde(tmp_path):
+    source = _write_jsonl(tmp_path / "root.jsonl", [{
+        "type": "system", "subtype": "compact_boundary",
+        "timestamp": "2026-12-10T00:01:00Z",
+        "compactMetadata": {"trigger": "auto", "preTokens": 10, "postTokens": 2},
+    }])
+    primary = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=primary, members=(primary,),
+    )
+
+    report = build_usage_report(family)
+    assert report["last_compaction"]["after_estimated"] is False
+    assert "10→2 tokens" in usage_report.render_usage_report(report)
 
 
 def test_codex_exec_stream_as_primary_is_counted_as_a_codex_run(tmp_path):

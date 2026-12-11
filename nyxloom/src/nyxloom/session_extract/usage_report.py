@@ -616,7 +616,9 @@ def build_usage_report(
         item["_source_order"],
     ))
     qualified_compactions = [
-        item for item in compactions if _parse_time(item["timestamp"]) is not None
+        (item, parsed_time)
+        for item in compactions
+        if (parsed_time := _parse_time(item["timestamp"])) is not None
     ]
     naive_timestamp_count = sum(
         _is_naive_time(item["timestamp"]) for item in compactions
@@ -638,21 +640,20 @@ def build_usage_report(
     if last_compaction_status == "available":
         previous_time: datetime | None = None
         previous_id: str | None = None
-        for item in qualified_compactions:
-            current_time = _parse_time(item["timestamp"])
-            if current_time is not None and previous_time is not None:
+        for item, current_time in qualified_compactions:
+            if previous_time is not None:
                 item["since_previous_seconds"] = max(
                     0.0, (current_time - previous_time).total_seconds(),
                 )
                 item["previous_session_id"] = previous_id
-            if current_time is not None:
-                previous_time = current_time
-                previous_id = item["session_id"]
+            previous_time = current_time
+            previous_id = item["session_id"]
 
     parent = next((session for session in sessions if session.session_id == parent_identity), None)
     subagent_count = sum(session.role == "subagent" for session in sessions)
     last_compaction = (
-        qualified_compactions[-1] if last_compaction_status == "available" else None
+        qualified_compactions[-1][0]
+        if last_compaction_status == "available" else None
     )
     for item in compactions:
         item.pop("_source_order", None)
