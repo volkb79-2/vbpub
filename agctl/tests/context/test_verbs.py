@@ -411,3 +411,69 @@ def test_context_verbs_return_usage_errors_for_invalid_advice_replay_and_interva
     status, _, error = _run(_app(), ["context", "replay", "--config", str(replay_path)])
     assert status == 2
     assert "invalid replay config" in error
+
+
+def _profile_toml(tmp_path: Path, *, hint: str = "compact_hint_percent = 60") -> Path:
+    path = tmp_path / "agctl.toml"
+    path.write_text(
+        "[[role_profile]]\n"
+        'id = "impl-deepseek"\n'
+        'role = "implementer"\n'
+        'model = "illustrative-deepseek"\n'
+        'effort = "high"\n'
+        "context_window = 320000\n"
+        "output_reserve = 8000\n"
+        "fresh = 0.30\n"
+        "cache_read = 0.006\n"
+        "output = 1.20\n"
+        "history_miss_fraction = 0\n"
+        f"{hint}\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_hint_json_reports_the_declared_profile_percent_and_tokens(tmp_path, monkeypatch):
+    path = _profile_toml(tmp_path)
+    monkeypatch.setenv("AGCTL_TOML", str(path))
+    app = _app()
+    status, stdout, stderr = _run(app, ["context", "hint", "--profile", "impl-deepseek", "--json"])
+
+    assert status == 0 and stderr == ""
+    hint = json.loads(stdout)
+    assert hint["schema"] == "context-hint/1"
+    assert hint["percent"] == 60
+    assert hint["tokens"] == 192000
+    assert hint["source"] == "role_profile"
+    assert hint["profile"] == "impl-deepseek"
+
+
+def test_hint_env_prints_one_eval_able_assignment(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGCTL_TOML", str(_profile_toml(tmp_path)))
+    status, stdout, stderr = _run(_app(), ["context", "hint", "--profile", "impl-deepseek", "--env"])
+
+    assert status == 0 and stderr == ""
+    assert stdout == "AGCTL_CTX_COMPACT_HINT=60\n"
+
+
+def test_hint_refuses_an_unknown_profile_and_a_profile_without_a_hint(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGCTL_TOML", str(_profile_toml(tmp_path)))
+    status, stdout, stderr = _run(_app(), ["context", "hint", "--profile", "nope"])
+
+    assert status == 2 and stdout == ""
+    assert "does not declare profile" in stderr
+
+    monkeypatch.setenv("AGCTL_TOML", str(_profile_toml(tmp_path, hint="")))
+    status, stdout, stderr = _run(_app(), ["context", "hint", "--profile", "impl-deepseek"])
+
+    assert status == 2 and stdout == ""
+    assert "declares no compact_hint_percent" in stderr
+
+
+def test_hint_refuses_a_percent_that_crosses_the_output_reserve(tmp_path, monkeypatch):
+    path = _profile_toml(tmp_path, hint="compact_hint_percent = 99")
+    monkeypatch.setenv("AGCTL_TOML", str(path))
+    status, stdout, stderr = _run(_app(), ["context", "hint", "--profile", "impl-deepseek"])
+
+    assert status == 2 and stdout == ""
+    assert "above the usable window" in stderr

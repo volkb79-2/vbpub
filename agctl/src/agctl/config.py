@@ -62,9 +62,12 @@ ROLE_PROFILE_KEYS = frozenset(
         "cache_write",
         "write_fraction",
         "history_miss_fraction",
+        "compact_hint_percent",
     }
 )
-ROLE_PROFILE_REQUIRED = ROLE_PROFILE_KEYS - {"cache_write", "write_fraction"}
+# compact_hint_percent is optional: a profile that declares no hint is legal, and
+# `agctl context hint` then REFUSES rather than inventing a percentage.
+ROLE_PROFILE_REQUIRED = ROLE_PROFILE_KEYS - {"cache_write", "write_fraction", "compact_hint_percent"}
 
 
 class ConfigError(Exception):
@@ -110,6 +113,7 @@ class RoleProfile:
     history_miss_fraction: float
     cache_write: float | None = None
     write_fraction: float = 0.0
+    compact_hint_percent: int | None = None
 
     def advice_values(self) -> dict[str, object]:
         """Return a new mapping suitable for the live advice configuration."""
@@ -253,6 +257,18 @@ def _role_profile(raw: object, position: int, path: Path) -> RoleProfile:
         if write_fraction > 0 and cache_write is None:
             raise ConfigError(f"{path}: {label}.write_fraction requires cache_write")
 
+    hint = None
+    if "compact_hint_percent" in raw:
+        hint = _positive_integer(raw["compact_hint_percent"], path, label, "compact_hint_percent")
+        if hint > 100:
+            raise ConfigError(f"{path}: {label}.compact_hint_percent must be at most 100")
+        hint_tokens = round(context_window * hint / 100)
+        if hint_tokens > context_window - output_reserve:
+            raise ConfigError(
+                f"{path}: {label}.compact_hint_percent would put the hint at {hint_tokens} tokens, "
+                f"above the usable window {context_window - output_reserve}"
+            )
+
     return RoleProfile(
         id=profile_id,
         role=role,
@@ -266,6 +282,7 @@ def _role_profile(raw: object, position: int, path: Path) -> RoleProfile:
         history_miss_fraction=history_miss_fraction,
         cache_write=cache_write,
         write_fraction=write_fraction,
+        compact_hint_percent=hint,
     )
 
 

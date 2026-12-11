@@ -23,7 +23,7 @@ unset PI_CODING_AGENT_DIR FAKE_PIDNS_WRAPPER_RC FAKE_PI_AUTH_CHECK_RC
 # with the switch explicitly on. check_pidns_switch is the one that measures the off path.
 export PI_CTL_PIDNS=on
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-PI_IMPL_SOURCE=${PI_IMPL_SCRIPT:-$SCRIPT_DIR/../pi-impl.sh}
+PI_IMPL_SOURCE=${PI_IMPL_SCRIPT:-$SCRIPT_DIR/../h-pi-job.sh}
 JOB_STATUS=${JOB_STATUS_SCRIPT:-$SCRIPT_DIR/../job-status.sh}
 PILIVE=${PI_LIVE_SCRIPT:-$SCRIPT_DIR/../pi-live.py}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-pi-test.XXXXXX")
@@ -69,7 +69,9 @@ if [[ -d $PI_IMPL_SOURCE_DIR/pi-shims ]]; then
 else
   cp -a -- "$SCRIPT_DIR/../pi-shims" "$TEST_CONTROLLER/pi-shims"
 fi
-cp -a -- "$PI_IMPL_SOURCE" "$TEST_CONTROLLER/pi-impl.sh"
+# -L: the migrated old name is a SYMLINK; the copy must be the script, not a
+# dangling link resolved inside $TEST_CONTROLLER after h-pi-job.sh is renamed.
+cp -aL -- "$PI_IMPL_SOURCE" "$TEST_CONTROLLER/pi-impl.sh"
 cat > "$TEST_CONTROLLER/pi-pidns-bash" <<'SH'
 #!/usr/bin/env bash
 set -uo pipefail
