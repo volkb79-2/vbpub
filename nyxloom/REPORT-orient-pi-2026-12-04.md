@@ -507,5 +507,32 @@ Backlog entries NL-62 and NL-63 are closed as fixed in
 All tester runs used comparison base `44167c3593e7045139dee89824a732c8c074519b`.
 The estate suite reached its second step, `run-gate lanes --check --all
 --strict`; the earlier NL-62/63 estate-fact failure is resolved in the
-integrated tree. A fresh Codex2 GPT-6-Sol-medium series review of the final
-handover head follows.
+integrated tree.
+
+## Final Codex2 series-review follow-up — 2026-12-11
+
+The targeted Codex2 GPT-6-Sol review at `5d25d92eab85e203ae3cc06098702109636ed2fa`
+found one remaining Pi source-kind blocker: the classifier missed skipped
+stream-only lifecycle events such as `session_start`. The regression now
+exercises a Pi `session` header, `session_start`, and `compaction_end` through
+`search_record_hits`; the stored-session case contains the shared header and
+`compaction_end` only. The classifier uses the full declared stream-only
+vocabulary, excludes ambiguous `compaction_end` from discrimination, and
+documents that files with no distinguishing record fall back to the stored
+classification.
+
+The final Codex2 GPT-6-Sol review used route `sol`, effort `medium`, and was
+bound to `a3704585e5c2e571726f6916ee95b2f859e0dbe7`. Verdict: **non-blocking**;
+the remaining finding is closed, with no new blockers. The review notes that
+an `unknown` source kind would express ambiguous partial files more accurately
+if consumers later need that distinction. Captured report:
+`/tmp/nyxloom-series-reviews/codex2-sol-medium-recheck-20261211-07.review.txt`.
+
+The first Pi regression attempt queried summary prose although the index
+deliberately emits a generic compaction marker; that test was corrected. A
+test-only follow-up then confirmed the missing `session_start` discriminator
+before it was added. The exact final head passed the registered remote
+`tester-unified` lane on `v1001`, base
+`44167c3593e7045139dee89824a732c8c074519b`: R0 PASS; R1 PASS, 5,090/5,090
+executable lines and 1,500/1,500 branches. Receipt:
+`rgw-tester-unified-20261211T133123-v1001`.
