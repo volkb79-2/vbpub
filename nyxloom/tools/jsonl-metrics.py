@@ -116,7 +116,11 @@ class Call:
 
 
 def _parse_ts(s: str) -> datetime:
-    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%fZ")
+    value = f"{s[:-1]}+00:00" if s.endswith("Z") else s
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("timestamp must include a timezone")
+    return parsed
 
 
 def load_calls(path: Path) -> list[Call]:
