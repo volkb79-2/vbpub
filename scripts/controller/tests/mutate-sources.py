@@ -2,6 +2,7 @@
 """Create hand mutations in a disposable test tree."""
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 
@@ -71,9 +72,26 @@ def mutant(source: str, name: str, before: str, after: str, destination: Path = 
     count = original.count(before)
     if count != 1:
         raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
+    # A hook mutant must keep the hook's own directory: ctx-hooks.py resolves
+    # context-policy.json relative to __file__, and a mutant staged one directory
+    # shallower died at import -- a "kill" that proved nothing.
+    if "/hooks/" in source:
+        destination = controller / "hooks"
+        destination.mkdir(parents=True, exist_ok=True)
     target = destination / name
     target.write_text(original.replace(before, after, 1), encoding="utf-8")
     target.chmod(0o755)
+    if "/hooks/" in source:
+        # The mutant must be able to LOAD: a semantic mutation that also fails at
+        # import would be "killed" by every test for the wrong reason.
+        loaded = subprocess.run(
+            [sys.executable, str(target), "--help"], capture_output=True, text=True
+        )
+        if loaded.returncode != 0:
+            raise SystemExit(
+                f"{name}: the staged mutant cannot load: "
+                f"exit {loaded.returncode}: {loaded.stderr.strip()[:400]}"
+            )
     return target
 
 
