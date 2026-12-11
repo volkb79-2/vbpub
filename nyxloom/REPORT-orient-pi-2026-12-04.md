@@ -427,3 +427,22 @@ All four are Pi schema version 3 with zero malformed records, unknown record
 types, unpaired calls, or orphan tool outcomes. The three streams in the
 original table retain their counts under the wildcard-boundary implementation;
 y3 is included here because it is also present in the archive.
+
+## NL-62/NL-63 series review follow-up (2026-12-11)
+
+Pi Open Design Volker resumed the same review session (`nyx-search-series-volker-20261211-02`, route `deepseek-pi-volker`) and reviewed exact head `3bca3ea2e664fcbf9401ad53853b52fd0de72f39` against `bbab5f204c9f230e0dbc58d11dbeb2bda88d2a62`. The pre/post head and worktree status matched. Verdict: **CLEAR, no blocking findings**. The report is retained at `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyx-search-series-volker-20261211-02.last.txt`.
+
+| Finding | Follow-up review | Resolution in `eda3d84a2` / `5d486d722` |
+|---|---|---|
+| F1: malformed Pi header wording and listing strictness | Fixed; reviewer found an adjacent single-file gap (N1) | One adapter validator now requires a nonblank id and cwd plus an integer version. Store, root, and single-file listing refuse malformed headers with a path-specific diagnostic. |
+| F2: family diagnostics conflated with skipped stores | Fixed; reviewer asked that partial coverage remain machine-detectable | Scope diagnostics remain separate from skipped stores; either now yields exit 3 and JSON `complete: false`. |
+| F3: remeasurement cited a pre-wildcard metrics revision | Fixed; reviewer found the earlier paragraph still looked authoritative | The earlier citation is marked as superseded by the correction below it. |
+| F4: memory-cap wording | Fixed | The report distinguishes the tester-unified lane from the session-extract lane's cgprofile declaration. |
+| F5: Pi aliases deduplicated by path | Fixed | Physical identity and distinct session ids remain in the dedupe key; hard-link and filesystem-error cases are covered. |
+| F6: project scope's controller run logs were undocumented | Fixed in the CLI reference; the consumer guide still needed the same note | Both guides now state that project scope includes selected families' recorded controller launch logs. |
+| N1: blank Pi cwd accepted by direct-file listing | Fixed | Blank and whitespace-only cwd values are rejected on direct-file and store-listing paths. |
+| N2: absent optional stores made normal default searches partial | Fixed | Missing default stores are omitted; a missing explicitly selected client remains skipped. |
+
+The review also identified that partial or indeterminate family discovery had no process-status signal. The implementation uses exit 3 for incomplete coverage while preserving the distinct diagnostic channel, and exposes `complete` in JSON. The remaining recommendation to unify the Claude and Pi Bash read-path classifiers is a separate design follow-up; this series did not change those established adapter boundaries.
+
+Tester-unified on `5d486d7226a01918fc1304b336ae9ddf9d7e1dcc`, base `44167c3593e7045139dee89824a732c8c074519b`, passed R0 and R1: 4,771/4,771 executable lines and 1,386/1,386 branches (`rgw-tester-unified-20261211T091813-v1001`).

@@ -3,7 +3,7 @@ kind: backlog-entry
 schema_version: 1
 id: NL-63
 title: "search and extract cannot resolve a project directory or parent session id into its complete side-file family"
-status: open
+status: fixed
 type: "feature"
 severity: "medium"
 component: "session-extract"
@@ -11,6 +11,8 @@ provenance: "operator direction, 2026-11-10: one search/readback call had to fin
 filed_by: "Codex deepseek-v4.1-flash"
 spec_owner: "src/nyxloom/session_extract/locate.py"
 filed_date: "2026-11-11"
+closed_date: "2026-12-11"
+closed_reason: "Implemented the shared project and parent-session family resolver used by extraction and search, including sidecar diagnostics, physical identity deduplication, Pi flat sessions, and recorded run logs. Follow-up fixes made malformed Pi headers consistent across listing surfaces and documented project run-log inclusion in both guides. Tester-unified passed R0/R1 with 100% line and branch coverage on 5d486d7226a01918fc1304b336ae9ddf9d7e1dcc; Pi Open Design Volker follow-up found no blockers."
 ---
 
 ## Problem
