@@ -1146,3 +1146,24 @@ def test_pi_user_message_extracts_every_projected_text_block_in_order(tmp_path):
         (EventKind.OPERATOR_TEXT, "continue with the remaining task"),
     ]
     assert events[0].meta["boundary_type"] == "compact_command"
+
+
+def test_pi_user_message_skips_non_text_and_empty_blocks_without_losing_text():
+    message = {
+        "role": "user",
+        "content": [
+            {"type": "image", "data": "not carried by a text extract"},
+            _text(""),
+            _text("keep this operator text"),
+        ],
+    }
+    report = pi.PiSkipReport()
+
+    events = pi.message_events(
+        {"type": "message"}, message, "multi-block", ExtractConfig(), {}, 1, report,
+    )
+
+    assert [(event.kind, event.text) for event in events] == [
+        (EventKind.OPERATOR_TEXT, "keep this operator text"),
+    ]
+    assert report.blocks == {"image": 1}
