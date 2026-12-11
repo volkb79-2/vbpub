@@ -14,7 +14,12 @@ set -u
 # not available / not inside a tmux session; 3 the TUI never showed its composer within 60 s (or
 # asked to sign in). A missing brief in the transcript is a WARN, not a failure: the pane is open
 # and can be steered manually.
-name=${1:-}; workdir=${2:-}; brief=${3:-}; model=${4:-${CODEX_MODEL:-gpt-6.2-sol}}
+name=${1:-}; workdir=${2:-}; brief=${3:-}
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=lib.sh
+. "$SCRIPT_DIR/lib.sh"
+controller_load_config
+model=${4:-${CODEX_TMUX_MODEL:?CODEX_TMUX_MODEL is not configured (see .env.controller)}}
 # NEVER inherit the ambient CODEX_HOME: the default-homed codex here is a different, rate-limited
 # ChatGPT account (measured 2026-12-11: "gpt-6.2-sol is not supported when using Codex with a
 # ChatGPT account"). The working account lives in the dedicated home below.

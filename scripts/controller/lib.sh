@@ -102,6 +102,29 @@ controller_apply_config_file() {
   done < "$file"
 }
 
+
+controller_source_env_files() {
+  # Source the files named by CTL_SOURCE_FILES into the CURRENT shell (`set -a`
+  # so they export). Use this where a launcher creates a child whose environment
+  # will NOT inherit the caller's: a `tmux new-window` child inherits the tmux
+  # SERVER's environment, so a manually created shell sees ~/.env.ai and a pane
+  # created by a script does not. Secrets reach the child through the file, never
+  # through the command line (ps would show them there).
+  local files=${CTL_SOURCE_FILES:?CTL_SOURCE_FILES is not configured (see .env.controller; an empty value sources nothing)}
+  local file
+  for file in $files; do
+    file=${file/#\~/$HOME}
+    if [[ ! -r $file ]]; then
+      printf 'controller: WARNING: CTL_SOURCE_FILES entry is unreadable: %s\n' "$file" >&2
+      continue
+    fi
+    set -a
+    # shellcheck disable=SC1090
+    . "$file"
+    set +a
+  done
+}
+
 controller_load_config() {
   # Load the controller's configuration, centralised and layered. Precedence,
   # lowest first:
