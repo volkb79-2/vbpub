@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from nyxloom.harness_index import HarnessSearchIndex
 from nyxloom.session_extract.adapters import claude_code, codex, opencode, pi, reasonix
 from nyxloom.session_extract.config import ExtractConfig
@@ -301,3 +303,189 @@ def test_reasonix_and_controller_runs_use_source_declared_text(tmp_path):
     assert run_record[0].source_kind == "controller-run-log"
     assert run_record[0].metadata_fields["parent_session_id"] == "parent-1"
     assert run_record[0].text == "controller answer"
+
+
+def test_projection_rejects_values_outside_the_closed_contract():
+    import pytest
+
+    from nyxloom.session_extract.record_projection import ProjectedRecord
+
+    base = {
+        "client": "claude", "session_id": "s1", "source_path": "session.jsonl",
+        "source_kind": "claude-transcript", "timestamp": None,
+        "role": "assistant", "record_type": "assistant_prose",
+        "kind": "conversation", "text": "answer",
+    }
+    for field, value, message in (
+        ("kind", "unknown", "unknown projection kind"),
+        ("role", "unknown", "unknown projection role"),
+        ("record_type", "unknown", "unknown projected record type"),
+        ("source_kind", "unknown", "unknown projected source kind"),
+        ("metadata_fields", {"unregistered": "value"}, "unknown projection metadata field"),
+        ("context_action", "append", "unknown projected context action"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            ProjectedRecord(**(base | {field: value}))
+
+
+def test_projection_timestamp_content_and_empty_claude_metadata_cases(tmp_path):
+    from nyxloom.session_extract import record_projection
+
+    assert record_projection.normalize_timestamp(True) is None
+    assert record_projection.normalize_timestamp(object()) is None
+    assert record_projection.normalize_timestamp("2026-12-01T00:00:00") == (
+        "2026-12-01T00:00:00.000Z"
+    )
+    assert record_projection._content_text([
+        {"type": "text", "text": "first"},
+        {"type": "output_text", "text": "second"},
+        {"type": "image", "text": "not text"},
+        "not an object",
+        {"type": "text", "text": 7},
+    ]) == "first\nsecond"
+    assert record_projection._content_text({"text": "undeclared"}) == ""
+
+    assert claude_code.project_record(
+        {"type": "custom-title", "customTitle": ""},
+        source_path=tmp_path / "claude.jsonl", session_id="claude-1",
+    ) == ()
+    tool = claude_code.project_record({
+        "type": "assistant", "message": {"content": [
+            {"type": "tool_use", "input": {"command": "echo hi"}},
+        ]},
+    }, source_path=tmp_path / "claude.jsonl", session_id="claude-1")
+    assert tool == ()
+
+
+def test_codex_response_item_reasoning_and_tool_output_projection(tmp_path):
+    source = tmp_path / "rollout.jsonl"
+    reasoning = codex.project_record({
+        "type": "response_item", "payload": {
+            "type": "item_completed", "item": {
+                "type": "Reasoning", "raw_content": ["first", 4, "second"],
+            },
+        },
+    }, source_path=source, session_id="codex-1")
+    tool_result = codex.project_record({
+        "type": "response_item", "payload": {
+            "type": "function_call_output", "output": [
+                {"type": "text", "text": "tool output"},
+            ],
+        },
+    }, source_path=source, session_id="codex-1")
+
+    assert [(row.record_type, row.text) for row in reasoning] == [
+        ("assistant_thinking", "first\nsecond"),
+    ]
+    assert tool_result[0].record_type == "tool_result"
+    assert tool_result[0].text == "tool output"
+
+
+def test_pi_labels_and_bash_execution_have_declared_projection_types(tmp_path):
+    source = tmp_path / "pi.jsonl"
+    title = pi.project_record({
+        "type": "label", "label": "useful checkpoint",
+    }, source_path=source, session_id="pi-1")
+    bash = pi.project_record({
+        "type": "message", "message": {
+            "role": "bashExecution", "content": [
+                {"type": "text", "text": "printf hello"},
+            ],
+        },
+    }, source_path=source, session_id="pi-1")
+
+    assert title[0].kind == "metadata"
+    assert "title: useful checkpoint" in title[0].metadata_text
+    assert (bash[0].role, bash[0].record_type, bash[0].text) == (
+        "tool", "tool_input", "printf hello",
+    )
+
+
+def test_opencode_ignores_malformed_envelopes_and_preserves_structured_tool_results(
+    tmp_path,
+):
+    from nyxloom.session_extract.record_projection import project_jsonl_record
+
+    source = tmp_path / "opencode.db"
+    assert opencode.project_record(
+        {"role": "user", "message": "not an object", "parts": []},
+        source_path=source, session_id="ses-1",
+    ) == ()
+    rows = opencode.project_record({
+        "role": "assistant", "message": {"role": "assistant"},
+        "parts": ["not a part", {
+            "type": "tool", "tool": "read", "state": {"output": {"ok": True}},
+        }],
+    }, source_path=source, session_id="ses-1")
+    assert rows[0].record_type == "tool_result"
+    assert rows[0].text == '{"ok": true}'
+    with pytest.raises(ValueError, match="no session record projection"):
+        project_jsonl_record("unsupported", {}, source_path=source)
+
+
+def test_controller_run_projection_handles_each_declared_event_family(tmp_path):
+    from nyxloom.session_extract.record_projection import project_controller_run_record
+
+    common = {"source_path": tmp_path / "run.jsonl", "run_id": "run-1",
+              "parent_session_id": "parent-1"}
+    codex_message = project_controller_run_record({
+        "type": "event_msg", "payload": {
+            "type": "user_message", "message": "codex stream text",
+        },
+    }, **common)
+    reasoning = project_controller_run_record({
+        "type": "item.completed", "item": {
+            "type": "reasoning", "content": [
+                {"type": "text", "text": "thought one"},
+                {"type": "text", "text": "thought two"},
+            ],
+        },
+    }, **common)
+    command = project_controller_run_record({
+        "type": "item.completed", "item": {
+            "type": "command_execution", "command": "git status",
+        },
+    }, **common)
+    streamed_text = project_controller_run_record({
+        "type": "text", "timestamp": "2026-12-10T00:00:00Z",
+        "part": {"text": "OpenCode stream text"},
+    }, **common)
+    tool_input = project_controller_run_record({
+        "type": "tool_call", "timestamp": "2026-12-10T00:00:01Z",
+        "tool": {"name": "read", "args": {"path": "README.md"}},
+    }, **common)
+    tool_result = project_controller_run_record({
+        "type": "tool_output", "text": "read complete",
+    }, **common)
+    ignored = project_controller_run_record({"type": "unknown"}, **common)
+
+    assert (codex_message[0].client, codex_message[0].source_kind) == (
+        "controller", "controller-run-log",
+    )
+    assert reasoning[0].record_type == "assistant_thinking"
+    assert reasoning[0].text == "thought one\nthought two"
+    assert (command[0].record_type, command[0].text) == ("tool_input", "git status")
+    assert (streamed_text[0].timestamp, streamed_text[0].text) == (
+        "2026-12-10T00:00:00.000Z", "OpenCode stream text",
+    )
+    assert tool_input[0].record_type == "tool_input"
+    assert "README.md" in tool_input[0].text
+    assert (tool_result[0].record_type, tool_result[0].text) == (
+        "tool_result", "read complete",
+    )
+    assert ignored == ()
+
+
+def test_controller_projection_uses_empty_content_as_no_text(tmp_path):
+    from nyxloom.session_extract.record_projection import project_controller_run_record
+
+    common = {"source_path": tmp_path / "run.jsonl", "run_id": "run-1"}
+    assert project_controller_run_record({
+        "type": "item.completed", "item": {"type": "agent_message", "text": ""},
+    }, **common) == ()
+    assert project_controller_run_record({
+        "type": "tool_call", "name": 42,
+    }, **common) == ()
+    assert project_controller_run_record({
+        "type": "tool_result", "part": {"text": "result"},
+    }, **common)[0].text == "result"
