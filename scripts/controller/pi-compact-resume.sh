@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
+# Compact a pi session IN PLACE through its pane, then send the successor prompt.
+# Usage: pi-compact-resume.sh <tmux-pane-id> <compact-guidance-file> <resume-prompt-file> <log-file>
+# shellcheck source=lib.sh
 # shellcheck disable=SC1091,SC2034,SC2154 # settings and helpers come from the sourced pi-resume-lib.sh
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -u
 # pi-compact-resume.sh <tmux-pane-id> <compact-guidance-file> <resume-prompt-file> <log-file>
 # DEFAULT successor restart of an interactive pi session in a tmux pane, the pi parity of
@@ -53,12 +59,13 @@ pi_parse; pi_pre=${PI_PERCENT:-}
 say "pane idle, editor empty; context before: ${pi_pre:-?}% footer: $(pi_foot_of | tr '\n' '|')"
 guidance=$(cat -- "$guidance_file"); guidance=${guidance//$'\n'/ }
 if [[ -z $guidance ]]; then pi_send_text '/compact'; else pi_send_text "/compact $guidance"; fi
-resume_unconfirmed() { # $1 = why the compaction could not be confirmed
+resume_unconfirmed() { # $1 = why; $2 = exit when the fallback is disabled (default 4)
+  local why=$1 code=${2:-4}
   # A session that cannot compact must still be restarted: the successor needs the prompt, and the
   # old context is summarized by pi itself even when the footer gave no receipt. Refusing to send
   # leaves a dead pane and forces the operator to write the restart prompt by hand (CTL-113).
   if (( pi_fallback )); then
-    say "WARN $1; sending the resume prompt WITHOUT a confirmed compaction (fallback)"
+    say "WARN $why; sending the resume prompt WITHOUT a confirmed compaction (fallback)"
     idle_or_exit "$idle_tries" 5 "pane busy for 30 min after a failed compaction; nothing sent"
     pi_send_text "$(cat -- "$prompt_file")"
     sleep "$final_wait"
@@ -66,8 +73,8 @@ resume_unconfirmed() { # $1 = why the compaction could not be confirmed
 ' '|')"
     exit 9
   fi
-  say "ERROR $1; resume prompt NOT sent"
-  exit 4
+  say "ERROR $why; resume prompt NOT sent"
+  exit "$code"
 }
 
 start_attempt=0
@@ -94,7 +101,7 @@ if [[ -n ${pi_pre:-} ]] && (( ! confirmed )) && (( saw_busy == 0 )); then
 fi
 if (( confirmed || saw_busy )); then break; fi
 if (( start_attempt >= pi_retries )); then
-  resume_unconfirmed "no compaction started after ${pi_retries} attempts (no busy marker, no context drop)"
+  resume_unconfirmed "no compaction started after ${pi_retries} attempts (no busy marker, no context drop)" 8
 fi
 say "WARN no compaction started (attempt ${start_attempt}/${pi_retries}); re-sending /compact"
 sleep 5

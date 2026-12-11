@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source=lib.sh
 # shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Report the limits of the four Codex routes from controller run evidence.
 #
@@ -10,6 +11,9 @@
 #
 # Usage: ctl-limits.sh [--json] [--route NAME] [--max-age-hours N]
 #                      [--runs-dir DIR] [--probe ROUTE]
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -uo pipefail
 
 usage() {

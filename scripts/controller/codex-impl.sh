@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source=lib.sh
 # shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Launch one Codex implementation or review job and persist its run stream locally.
 # Usage: codex-impl.sh <worktree> <prompt-file> <run-name> [resume <session-id>] [--report <absolute-path>]
@@ -37,6 +38,9 @@
 # Not carried, deliberately: the `.live` progress sidecar and steering. pi's
 # sidecar parses pi's event stream; steering needs pi's RPC input channel, which
 # `codex exec` has no equivalent of. CTL-102 records both as open.
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh

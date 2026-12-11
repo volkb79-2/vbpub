@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
+# Start a CLEAN Claude Code session in a pane (the /clear path) and send the successor prompt.
+# Usage: clear-resume.sh <tmux-pane-id> <successor-prompt-file> <log-file>
+# shellcheck source=lib.sh
 # shellcheck disable=SC1091,SC2034,SC2154 # settings and helpers come from the sourced resume-lib.sh
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -u
 # clear-resume.sh <tmux-pane-id> <successor-prompt-file> <log-file>
 # CLEAN-SLATE restart of an interactive Claude Code session that runs in a tmux pane: wait until
