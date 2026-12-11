@@ -23,7 +23,6 @@ from pathlib import Path
 import pytest
 from nyxloom.session_extract.adapters import pi as pi_adapter
 
-
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 
 
@@ -358,7 +357,7 @@ def test_handoff_diff_works_on_a_pi_stream(metrics, monkeypatch, capsys, tmp_pat
     assert "[NOT in scope.touch]" in out              # the read-set is diffed, not just printed
     assert "nyxloom/docs/y.md" in out                 # read but not declared
     assert "nyxloom/docs/z.md" in out                 # declared but never read
-    head, _, tail = out.partition("READ BUT NOT IN scope.touch")
+    _, _, tail = out.partition("READ BUT NOT IN scope.touch")
     assert "nyxloom/docs/y.md" in tail               # y.md really is in the gap list
     assert "escalate_if" not in tail                 # only scope.touch entries enter the set
 
@@ -743,8 +742,34 @@ def test_bash_mutation_heuristic_covers_common_writers_and_filters(metrics):
             "src/e.py", "src/f.py", "<git worktree>", "src/g.py", "src/h.py",
             "src/i.py", "build", "old-build", "src/j.py"} <= targets
     assert "/dev/null" not in targets
-    # A wildcard write target is kept conservatively as a possible mutation.
+    # This mixed fixture includes a cp wildcard, which the shared extractor also sees.
+    # Separate cases below pin the command-specific in-place and destructive scans.
     assert "src/*.py" in targets
+
+
+@pytest.mark.parametrize(
+    ("command", "expected_target"),
+    [
+        ("perl -i -pe 's/x/y/' src/*.py", "src/*.py"),
+        ("rm src/*.py", "src/*.py"),
+        ("install source.py src/*.py", "src/*.py"),
+    ],
+)
+def test_bash_mutation_heuristic_keeps_glob_targets_for_mutating_commands(
+    metrics, command, expected_target,
+):
+    assert expected_target in metrics._bash_mutation_targets(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "perl -i -pe 's/x/y/' /dev/null",
+        "cp source.py /dev/null",
+    ],
+)
+def test_bash_mutation_heuristic_excludes_dev_targets(metrics, command):
+    assert "/dev/null" not in metrics._bash_mutation_targets(command)
 
 
 def test_bash_lexer_finds_writes_in_loops_wrappers_and_chains(metrics):
