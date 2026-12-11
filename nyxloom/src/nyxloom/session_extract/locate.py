@@ -1249,6 +1249,11 @@ def _project_pi_families(
         try:
             metadata = path.stat()
         except FileNotFoundError:
+            issues.append(FamilyIssue(
+                "missing_pi_session", path,
+                f"Pi session {header.id!r} disappeared after its header was discovered",
+                "partial", "pi",
+            ))
             continue
         except OSError as exc:
             issues.append(FamilyIssue(

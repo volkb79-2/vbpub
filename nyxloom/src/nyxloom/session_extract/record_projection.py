@@ -217,8 +217,7 @@ def _project_claude(
     rtype = record.get("type")
     timestamp = record.get("timestamp")
     fields = dict(inherited)
-    for key, field_name in (("cwd", "cwd"), ("sessionId", "session_id"),
-                            ("parentUuid", "parent_session_id")):
+    for key, field_name in (("cwd", "cwd"), ("sessionId", "session_id")):
         value = record.get(key)
         if isinstance(value, str) and value:
             fields[field_name] = value

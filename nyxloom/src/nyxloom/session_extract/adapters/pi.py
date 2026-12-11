@@ -27,10 +27,11 @@ reads both:
 
 What is read, and why:
 
-* ``user`` text content -> ``OPERATOR_TEXT``. pi's ``system`` message carries
-  the harness preamble/rules/skills, which is harness framing, never operator
-  intent (a real stored session records it as ``role: "system"`` with
-  ``sections``).
+* ``user`` text content blocks -> one event per projected block in content
+  order. A ``/compact`` block is a lifecycle event; adjacent prose remains an
+  operator-text event. pi's ``system`` message carries the harness
+  preamble/rules/skills, which is framing, never operator intent (a real stored
+  session records it as ``role: "system"`` with ``sections``).
 * ``assistant`` content blocks -> one event per block in content order:
   ``text`` -> ``ASSISTANT_TEXT``, ``thinking`` -> ``THINKING`` (only under
   ``--include-thinking``, like every other adapter), ``toolCall`` ->
@@ -710,19 +711,35 @@ def message_events(
     blocks_ = blocks(message)
     _count_blocks(blocks_, report)
     if role == "user":
-        projected = next((item for item in projected_records if item.role == "operator"), None)
-        if projected is None:
-            return []
-        if projected.kind == "lifecycle":
-            event = NormalizedEvent(
-                seq, marker, ts, EventKind.LIFECYCLE_MARKER, projected.text,
+        projected_operator = [
+            item for item in projected_records if item.role == "operator"
+        ]
+        events: list[NormalizedEvent] = []
+        for block in blocks_:
+            if block.get("type") != "text":
+                continue
+            text = block.get("text")
+            if not isinstance(text, str) or not text:
+                continue
+            match_index = next(
+                (index for index, item in enumerate(projected_operator)
+                 if item.text == text),
+                None,
             )
-            event.meta["boundary_type"] = "compact_command"
-            return [event]
-        return [NormalizedEvent(
-            seq, marker, ts, EventKind.OPERATOR_TEXT,
-            projected.text,
-        )]
+            if match_index is None:
+                continue
+            projected = projected_operator.pop(match_index)
+            if projected.kind == "lifecycle":
+                event = NormalizedEvent(
+                    seq, marker, ts, EventKind.LIFECYCLE_MARKER, projected.text,
+                )
+                event.meta["boundary_type"] = "compact_command"
+            else:
+                event = NormalizedEvent(
+                    seq, marker, ts, EventKind.OPERATOR_TEXT, projected.text,
+                )
+            events.append(event)
+        return events
     if role == "toolResult":
         event = tool_result_event(seq, marker, ts, message, config, calls)
         if event is None:

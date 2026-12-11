@@ -618,7 +618,10 @@ def test_project_scope_collapses_hard_linked_pi_family_aliases(
 
 @pytest.mark.parametrize(
     ("stat_error", "expected_issue"),
-    [(FileNotFoundError, None), (PermissionError, "unreadable_pi_session")],
+    [
+        (FileNotFoundError, "missing_pi_session"),
+        (PermissionError, "unreadable_pi_session"),
+    ],
 )
 def test_project_pi_scope_handles_disappeared_or_unreadable_identity(
     home, tmp_path, monkeypatch, stat_error, expected_issue,
@@ -646,12 +649,17 @@ def test_project_pi_scope_handles_disappeared_or_unreadable_identity(
     scope = locate.resolve_project_families(project, clients=("pi",))
 
     assert scope.families == ()
-    if expected_issue is None:
-        assert scope.issues == ()
-    else:
-        assert len(scope.issues) == 1
-        assert scope.issues[0].code == expected_issue
-        assert scope.issues[0].disposition == "indeterminate"
+    assert len(scope.issues) == 1
+    issue = scope.issues[0]
+    assert issue.code == expected_issue
+    assert issue.path == path
+    assert issue.client == "pi"
+    assert issue.disposition == (
+        "partial" if expected_issue == "missing_pi_session" else "indeterminate"
+    )
+    assert scope.status == (
+        "partial" if expected_issue == "missing_pi_session" else "indeterminate"
+    )
 
 
 def test_pi_and_reasonix_family_resolution_use_native_session_ids(home, tmp_path):

@@ -3,7 +3,7 @@ kind: backlog-entry
 schema_version: 1
 id: NL-62
 title: "`nyxloom-harness search` cannot query record-level evidence across a session, project stores, subagents, Codex run logs, and extra paths in one call"
-status: fixed
+status: open
 type: "feature"
 severity: "high"
 component: "session-extract"
@@ -11,8 +11,6 @@ provenance: "operator direction, 2026-11-10: search the whole session and agent 
 filed_by: "Codex deepseek-v4.1-flash"
 spec_owner: "src/nyxloom/harness_search.py; session-extract adapters and source resolution"
 filed_date: "2026-11-11"
-closed_date: "2026-12-11"
-closed_reason: "Implemented source-aware record search over current, family, project, default-store, run-log, and extra scopes. The Codex2 series-review gap for Claude content-row tool_call_id hits is fixed; broad session/project metadata remains one metadata-only hit per the existing contract. Tester-unified R0/R1 passed with 4,805/4,805 lines and 1,386/1,386 branches at 548e6c409a4edd5337f284feca729efc5205ea20; estate-lint suite passed the same head. Pi Open Design Volker follow-up found no blockers."
 ---
 
 ## Problem
