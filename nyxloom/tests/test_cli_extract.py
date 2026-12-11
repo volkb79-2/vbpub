@@ -1155,6 +1155,54 @@ def test_extract_family_fallbacks_for_unlabelled_children_and_empty_events(
     assert "family_spawn_depth" not in event.meta
 
 
+def test_extract_family_sorts_timestamps_as_instants_across_offsets(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from nyxloom.session_extract import locate
+    from nyxloom.session_extract.events import EventKind, NormalizedEvent
+
+    root = tmp_path / "parent.jsonl"
+    child = tmp_path / "child.jsonl"
+    family = locate.SessionFamily(
+        client="claude", root_session_id="parent", requested_path=root,
+        primary=locate.FamilyMember("claude", "parent", root, "primary"),
+        members=(
+            locate.FamilyMember("claude", "parent", root, "primary"),
+            locate.FamilyMember(
+                "claude", "child", child, "subagent", parent_id="parent",
+                subagent_id="agent-child",
+            ),
+        ),
+    )
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: family)
+
+    def fake_extract(path, _config, *, fmt, session_id):
+        is_parent = path == root
+        event = NormalizedEvent(
+            seq=1,
+            marker="parent-event" if is_parent else "child-event",
+            timestamp="2026-12-10T10:00:00+02:00" if is_parent else "2026-12-10T09:00:00Z",
+            kind=EventKind.ASSISTANT_TEXT,
+            text="parent event" if is_parent else "child event",
+        )
+        return SimpleNamespace(
+            events=[event], all_events=[event], format=fmt,
+            session_id=session_id or ("parent" if is_parent else "child"),
+            last_marker="cursor",
+        )
+
+    monkeypatch.setattr("nyxloom.session_extract.extract", fake_extract)
+
+    result = cli._extract_resolved_family(root, None, object(), None)
+
+    assert [event.text.splitlines()[-1] for event in result.events] == [
+        "parent event", "child event",
+    ]
+    assert [event.text.splitlines()[-1] for event in result.all_events] == [
+        "parent event", "child event",
+    ]
+
+
 def test_extract_include_subagents_rejects_live_and_partial_modes(tmp_path, capsys):
     root = _write_claude_code_family_fixture(tmp_path)
 

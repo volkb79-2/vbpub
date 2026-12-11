@@ -1524,6 +1524,11 @@ def _claude_session_family(requested_path: Path) -> SessionFamily:
         try:
             physical_transcript = transcript.resolve(strict=True)
         except FileNotFoundError:
+            issues.append(FamilyIssue(
+                "missing_subagent_transcript", transcript,
+                "the discovered subagent transcript disappeared during family resolution",
+                "partial", "claude",
+            ))
             continue
         except (OSError, RuntimeError) as exc:
             issues.append(FamilyIssue(

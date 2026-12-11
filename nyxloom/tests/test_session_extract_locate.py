@@ -2597,7 +2597,13 @@ def test_claude_family_handles_subagent_disappearing_at_resolution(
 
     assert all(member.path != child for member in family.members)
     if isinstance(failure, FileNotFoundError):
-        assert not any(issue.code == "unreadable_subagent_transcript" for issue in family.issues)
+        issue = next(
+            item for item in family.issues
+            if item.code == "missing_subagent_transcript"
+        )
+        assert issue.path == child
+        assert issue.disposition == "partial"
+        assert family.status == "partial"
     else:
         assert any(issue.code == "unreadable_subagent_transcript" for issue in family.issues)
 

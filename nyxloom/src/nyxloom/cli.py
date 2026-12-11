@@ -624,18 +624,41 @@ def _extract_resolved_family(path: Path, session_id: str | None, config, fmt: st
         (item for item in extracted if item[0].role == "primary"), extracted[0],
     )
     result = primary[1]
+
+    def event_sort_key(row):
+        event, member_order, event_order = row
+        instant = None
+        if isinstance(event.timestamp, str) and event.timestamp.strip():
+            try:
+                instant = datetime.fromisoformat(
+                    event.timestamp.strip().replace("Z", "+00:00")
+                )
+                if instant.tzinfo is None:
+                    instant = instant.replace(tzinfo=timezone.utc)
+                instant = instant.astimezone(timezone.utc)
+            except (OverflowError, OSError, TypeError, ValueError):
+                instant = None
+        return (
+            instant is None,
+            instant or datetime.max.replace(tzinfo=timezone.utc),
+            member_order,
+            event.seq,
+            event.marker,
+            event_order,
+        )
+
     event_rows = [
-        (event.timestamp or "9999", order, event.seq, event.marker, event)
+        (event, order, event_order)
         for _member, member_result, order in extracted
-        for event in member_result.events
+        for event_order, event in enumerate(member_result.events)
     ]
     full_rows = [
-        (event.timestamp or "9999", order, event.seq, event.marker, event)
+        (event, order, event_order)
         for _member, member_result, order in extracted
-        for event in (member_result.all_events or ())
+        for event_order, event in enumerate(member_result.all_events or ())
     ]
-    result.events = [item[-1] for item in sorted(event_rows)]
-    result.all_events = [item[-1] for item in sorted(full_rows)]
+    result.events = [row[0] for row in sorted(event_rows, key=event_sort_key)]
+    result.all_events = [row[0] for row in sorted(full_rows, key=event_sort_key)]
     result.session_id = family.root_session_id or result.session_id
     # One adapter cursor cannot identify the final event in several files.
     result.last_marker = None
