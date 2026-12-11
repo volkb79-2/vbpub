@@ -1167,4 +1167,4 @@ def test_pi_user_message_skips_non_text_and_empty_blocks_without_losing_text():
     assert [(event.kind, event.text) for event in events] == [
         (EventKind.OPERATOR_TEXT, "keep this operator text"),
     ]
-    assert report.unknown_blocks == {"image": 1}
+    assert report.blocks == {"image": 1}
