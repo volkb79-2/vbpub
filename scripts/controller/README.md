@@ -1366,7 +1366,7 @@ queue tests in `scripts/netcup/runner/tests/`. It runs `bash -n` on the kit and
 uses ShellCheck when the tester image provides it. The slot lock paths
 come from `CONTROLLER_GATE_LOCK` and `CONTROLLER_GATE2_LOCK`; see
 [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md). Copy those exact names from
-`controller.local.env.example` and export both before invoking the wrapper.
+`.env.controller.local.example` and export both before invoking the wrapper.
 
 `tests/test-mutations.sh` keeps its `expect_killed` checks and per-check logs,
 and runs up to three mutation checks at once. The `tester-unified` environment
