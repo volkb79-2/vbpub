@@ -65,3 +65,12 @@ mode = "host"
 
 # [environments.test-runner] belongs to dstdns's own root config when that
 # repo adopts run-gate (timed per dstdns D-111) — not declared speculatively.
+
+# wordpress-salvage's LIVE lane: docker-exec into the long-running runner stack
+# (tests/runner/) on the per-worktree bridge. Run-Gate 25.10.0 resolves the
+# container from the JUDGED worktree's rendered ciu.global.toml; the runner is
+# started by CIU (`ciu up --deploy --healthcheck`), never by the lane.
+[environments.wpsalvage-live-runner]
+mode = "exec"
+image = "tester-unified:local"
+forward_env = ["WPSFIXTURE_BASE_URL"]
