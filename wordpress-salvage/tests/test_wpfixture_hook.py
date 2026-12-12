@@ -191,3 +191,19 @@ def test_installed_keeps_a_failure_that_happened_before_the_probe(monkeypatch):
     monkeypatch.setattr(hook, "_wp", other_subcommand)
     with pytest.raises(hook.ProvisionError):
         hook._installed({}, None)
+
+    def docker_never_started(*args):
+        # `docker run` failed before WP-CLI ran, but `_wp` still stamps wp_args and
+        # the exit status can be 1: Docker's own diagnostic must not read as the
+        # probe's silent pristine verdict (review re-check, 2026-12-12).
+        raise _probe_error(
+            hook,
+            "docker run --rm ... wordpress:cli... wp --path=/var/www/html "
+            "core is-installed failed (exit 1)\n"
+            "stderr tail:\ndocker: Cannot connect to the Docker daemon at "
+            "unix:///var/run/docker.sock. Is the docker daemon running?",
+        )
+
+    monkeypatch.setattr(hook, "_wp", docker_never_started)
+    with pytest.raises(hook.ProvisionError):
+        hook._installed({}, None)
