@@ -2,8 +2,9 @@
 //! §4.13).
 //!
 //! One request names one systemd unit; the answer is `unit`, `control_group` and `slices`, and a
-//! refusal carries one of the three request codes. Every case here drives the same code a client
-//! reaches — `classify_with` for the level and schema rules, `Server` for the bytes — never a
+//! refusal carries one of the four request codes (`unit-unresolvable`, `unit-not-loaded`,
+//! `unit-not-running`, `cgroup-path-not-absolute`) or `internal`. Every case here drives the same
+//! code a client reaches — `classify_with` for the level and schema rules, `Server` for the bytes — never a
 //! handler called directly.
 //!
 //! # What each case is a witness for
@@ -14,7 +15,7 @@
 //!   `"max"` or a leaf state drifts (the encoder).
 //! - each refusal and each schema defect fails when its own guard is removed: the level guard
 //!   (`forbidden`), the row guard (`unknown-verb`), the schema reader (`bad-request`), and the
-//!   backend's unit resolution (the three request codes).
+//!   backend's unit resolution (the four request codes and `internal`).
 
 use std::collections::BTreeMap;
 

@@ -770,7 +770,7 @@ and `slices`. `unit` is the requested systemd unit; `control_group` is its absol
 `avg10`, `avg60`, `avg300`). Each leaf fact is `{"value":<u64|f64|"max"|null>,"state":<state>}`;
 `state` is `"value"` for a readable value, or one of `unsupported`, `not-implemented`, `unknown`
 when `value` is null. The six files of a slice are read at `/sys/fs/cgroup<ControlGroup>` — the
-cgroup mount systemd's relative `ControlGroup` is resolved against — and never below
+cgroup mount, where systemd's `ControlGroup` (an absolute path) is found — and never below
 `probe.cgroup_root` or any other subtree; a slice *directory* that is not there makes that slice's
 facts `unknown` (the resolver's cgroup was not under the tree that was read), while a missing *file*
 inside a directory that exists keeps the `unsupported` meaning above. For `cpu.max`, quota and period remain separate: quota `"max"` means no quota and is
