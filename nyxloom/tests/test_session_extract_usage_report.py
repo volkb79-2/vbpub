@@ -483,7 +483,8 @@ def test_shared_usage_projection_matches_extract_report_and_jsonl_metrics(tmp_pa
 def test_usage_reader_yields_before_consuming_later_records(monkeypatch, tmp_path):
     from nyxloom.session_extract import usage_records
 
-    def records(_path):
+    def records(_path, *, on_malformed_line=None):
+        assert on_malformed_line is None
         yield 0, {
             "type": "assistant", "uuid": "first", "timestamp": "2026-12-10T00:00:00.000Z",
             "message": {"role": "assistant", "usage": _usage(1, 0, 0, 1)},
