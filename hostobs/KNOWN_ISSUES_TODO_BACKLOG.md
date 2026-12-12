@@ -2051,8 +2051,8 @@ this verb may be issued back-to-back, and each request can hold the single serve
 two seconds while `bounded` polls its child, so every other observer client's reply and every
 subscription tick slips behind it. That defeats §(a)'s guarantee in the direction nobody expected:
 not a slow client delaying another, but a *fast* one — or any consumer retry loop during a slow
-systemd. It is also the only host contact on the request path, which a per-tick cache would remove
-entirely, at the cost of at most one tick of staleness on a verb that is explicitly
+systemd. It is also the only child process on the request path, which a per-tick cache would
+remove entirely, at the cost of at most one tick of staleness on a verb that is explicitly
 annotation-grade *current* rather than a window.
 
 **Proposal.** Two cheap shapes, either of which is enough: (a) cache the resolution (and even the

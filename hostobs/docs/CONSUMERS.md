@@ -67,12 +67,15 @@ A representative successful reply has these exact WIRE field names (ellipses sta
 ```
 
 Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, `unit-not-running` and
-`cgroup-path-not-absolute` identify distinct unit-resolution failures. `unit-not-running` means the
+`cgroup-path-not-absolute` identify distinct unit-resolution failures. `unit-unresolvable` is only
+systemd's own `LoadState=not-found`; when the probe cannot get an answer at all — no client, a
+deadline, an oversized or `LoadState`-less answer — the refusal is `internal` (WIRE §10), which
+is a statement about this build rather than about the unit. `unit-not-running` means the
 unit is loaded but is not running, so it has no cgroup right now: start it, or ask again while it runs. A fact state of `unsupported`
 means the kernel does not provide it; `not-implemented` means this build does not read it; `unknown`
 means it could not be determined. `budget` is not used for any of these. The verb is served at
-`observer` only: a request at `observe`, `operator` or `control` is `forbidden` (a known verb at
-the wrong level, WIRE §4.3). What the lanes prove is the adapter's seams and the refusal
+`observer` only: a request at `observe`, `operator` or `control` is `forbidden` (that level does
+not know the verb, so it is not `unknown-verb`; WIRE §4.2). What the lanes prove is the adapter's seams and the refusal
 vocabulary; no gate here runs a real systemd or reads a real cgroup tree, so a host or VM run is
 still the only proof of a real answer.
 

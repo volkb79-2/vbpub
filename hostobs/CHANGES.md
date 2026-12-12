@@ -47,7 +47,8 @@
   `unit-unresolvable`; any other state than `loaded`, a relative `FragmentPath` or one under no
   configured root is `unit-not-loaded`; a relative `ControlGroup` is
   `cgroup-path-not-absolute`; a child that never answered, or exited non-zero without printing
-  `not-found`, established nothing about the unit and is `internal`. `systemctl show` running here is the configured
+  `not-found`, established nothing about the unit and is `internal`. `systemctl show` running
+  here is the configured
   `[resource_limits].systemctl_path`, never a name looked up in `PATH`.
 - **Added (M5 / HOB-124):** the `[resource_limits]` table is required with both keys: a nonempty
   `authored_fragment_roots` list and an absolute `systemctl_path`. A configuration without the
