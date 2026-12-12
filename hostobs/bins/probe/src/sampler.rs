@@ -470,7 +470,9 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
     /// because a consumer must be able to tell them apart:
     ///
     /// - `ok`: `delta_busy / delta_total * 100` over that interval;
-    /// - `absent`: the first tick has no previous reading, so there is no interval yet;
+    /// - `absent`: the first tick has no previous reading, so there is no interval yet, and
+    ///   a `/proc/stat` with no aggregate `cpu` row at all (only per-CPU rows) has none of
+    ///   the aggregate keys the percentage divides;
     /// - `unsupported`: a known tick column the file does not list (an older kernel writes
     ///   fewer than ten columns, and the parser records the missing ones as unsupported);
     /// - `unreadable`: `/proc/stat` or one of the CPU tick fields did not parse;
@@ -1408,6 +1410,44 @@ mod tests {
             value(&tick, "cpu.busy_pct", 0),
             (0, Quality::Absent.code()),
             "a missing /proc/stat is an absence, not a measured zero"
+        );
+    }
+
+    #[test]
+    fn cpu_busy_pct_is_unsupported_when_a_known_tick_column_is_missing() {
+        // An older kernel writes seven columns and no `steal`; the parser records the
+        // known-but-unlisted columns as `unsupported`, so the percentage must say so on
+        // any tick — not `absent` (no reading yet) and not a zero it never measured.
+        let mut sampler = sampler(
+            proc_stat_tree("cpu 10 0 10 80 0 0 0\nctxt 1\n"),
+            "/cg",
+            16,
+            64,
+        );
+        let first = sampler.tick();
+        assert_eq!(
+            value(&first, "cpu.busy_pct", 0),
+            (0, Quality::Unsupported.code()),
+            "a known tick column the file does not list is unsupported, even on the first tick"
+        );
+    }
+
+    #[test]
+    fn cpu_busy_pct_is_absent_when_the_aggregate_row_is_missing() {
+        // `/proc/stat` with only per-CPU rows still parses (those readings are measured),
+        // but the aggregate `proc.cpu.*` keys the percentage divides are not there, so the
+        // cell is an absence — never an invented zero and never a parse failure.
+        let mut sampler = sampler(
+            proc_stat_tree("cpu0 1 0 1 8 0 0 0 0 0 0\ncpu1 2 0 2 16 0 0 0 0 0 0\nctxt 1\n"),
+            "/cg",
+            16,
+            64,
+        );
+        let tick = sampler.tick();
+        assert_eq!(
+            value(&tick, "cpu.busy_pct", 0),
+            (0, Quality::Absent.code()),
+            "no aggregate row is an absence, even though the per-CPU rows are measured"
         );
     }
 
