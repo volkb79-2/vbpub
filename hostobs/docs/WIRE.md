@@ -1312,8 +1312,8 @@ selector (§4.2) and the `resource-limits` verb (§4.13). `PROTO_MINOR` is 2 (`H
 `internal`, `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`,
 `unit-not-running` (the request refusals of `resource-limits/1`, §4.13; a code added to that
 capability later keeps the minor of the verb that introduced it, §9.1).
-The §5.4 fatal set is `unknown-mode`, `unsupported-version`, `hello-required`, `bad-frame`,
-`frame-too-large`, `deadline`, `idle`, `slow-client`, `shutting-down`, `binary-required`.
+The connection-fatal ones are the ten `Code::fatal()` marks, in §5.4's own order; they are a set,
+so that sentence does not define a second ordering.
 The codes after `internal` are `resource-limits/1`'s (§4.13), and they belong to minor 2 — the minor
 that introduced that verb; none of them is a minor of its own (§9.1). The list is closed for the
 server and not for the client: a client MUST carry a code it does not recognize as its raw text
