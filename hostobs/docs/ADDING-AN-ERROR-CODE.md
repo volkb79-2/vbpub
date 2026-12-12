@@ -12,15 +12,19 @@ code is a change to the registry **and** every copy in one commit.
 ordered, never sorted):
 
 ```json
-{"variant": "ExampleCode", "name": "example-code", "message": "the example code", "detail": []}
+{"position": 29, "variant": "ExampleCode", "name": "example-code", "message": "the example code", "detail": []}
 ```
 
+- `position` — the code's 1-based place in the list. The example appends to today's 28, so it
+  takes 29; insert at the slot the code takes and renumber every later entry. Both loaders assert
+  the positions are exactly `1..N` in the file's order, so a reorder that leaves the numbers
+  behind fails before any copy is compared.
 - `variant` — the Rust identifier, `Code::ExampleCode`.
 - `name` — the wire spelling: lower case and hyphens, unique in the list.
 - `message` — the code's fixed `message` (WIRE §4.1): one ASCII line of at most 256 bytes, distinct
   from every other code's.
-- `detail` — the keys of the code's `detail` object, `[]` for `{}`. A non-empty list obliges the
-  same key in §10's `detail` paragraph (step 5).
+- `detail` — the keys of the code's `detail` object, `[]` for `{}`; a key is a non-empty string.
+  A non-empty list obliges the same key in §10's `detail` paragraph (step 5).
 
 Nothing is generated from this file, and nothing may be: the copies are written by hand and the
 comparisons are what keep them one list. Do not add a length or a count anywhere — the lists are
@@ -33,11 +37,17 @@ slices and their lengths are compared to this file.
 - an arm in `Code::message()` holding the `message`;
 - an entry in `Code::ALL` at the same position;
 - an arm in `Code::fatal()` only if WIRE §5.4 makes the code connection-fatal; §5.4 owns that
-  list, not this registry.
+  list, not this registry. The arm turns `exactly_the_ten_section_5_4_codes_are_fatal`
+  (`crates/serve/src/codes.rs:297`) red: §5.4 owns the ten, so a new fatal code is a §5.4 change
+  first and this registry follows it.
 
 ## 3. `crates/client/src/error.rs`
 
-- an entry in `ERROR_CODES` at the same position, and in `FATAL_CODES` if the code is fatal.
+- an entry in `ERROR_CODES` at the same position, and in `FATAL_CODES` if the code is fatal. An
+  eleventh `FATAL_CODES` entry turns `fatal_codes_are_a_subset_of_the_closed_list`
+  (`crates/client/src/error.rs:238`, `len() == 10`) and `the_fatal_set_is_exactly_the_ten_codes`
+  (`crates/serve/tests/serving_hostile.rs:394`, `FATAL: [Code; 10]`) red: §5.4 owns the fatal
+  set, and `FATAL_CODES`' order is §5.4's order, not the registry's.
 
 ## 4. `python/tests/fake_probe.py`
 
@@ -65,6 +75,7 @@ never merely "the lists differ".
 | the Python fixture | `test_the_python_fixture_is_the_registrys_list` (`python/tests/test_closed_vocabularies.py`) | `fake_probe.ERROR_CODES` |
 | the §10 list | `test_the_wire_list_is_the_registry_in_order` (same file) | `WIRE section 10` |
 | the §10 `detail` key | `test_the_detail_keys_are_the_registrys` (same file) | the code and both texts |
+| a `position` left at its old number by a reorder | every test that loads the registry | the entry and both positions |
 
 ## The gate
 
