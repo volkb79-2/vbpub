@@ -33,7 +33,7 @@ pub const FATAL_CODES: [&str; 10] = [
 /// copy and the code. It is a slice, not an array: the length is the registry's and is compared
 /// to it, rather than a literal that a reorder of the same length would leave silent. Indexing
 /// and `.contains` are unaffected; iterating it yields `&&str`.
-pub const ERROR_CODES: &'static [&str] = &[
+pub const ERROR_CODES: &[&str] = &[
     "unknown-mode",
     "unsupported-version",
     "hello-required",

@@ -311,13 +311,15 @@ that fact and its copies (`FATAL_CODES` and `serving_hostile`'s `FATAL`) stay pi
 own tests.
 
 **The public surface: the vocabulary is the same, the container changed.** `Code::ALL` and
-`ERROR_CODES` became slices (`&'static [Code]`, `&'static [&str]`) so that neither `[Code; 28]`
-nor `[&str; 28]` remains: a reorder of the same length was silent under those counts, and the
-lists' lengths are now compared to the registry's. Indexing, `.len()`, `.contains()` and `.iter()`
-read the same; `for code in ERROR_CODES` and `for code in Code::ALL` now yield `&&str` and
-`&Code`. `Code`'s variants are unchanged, so an adopter's exhaustive `match` on `Code` is
-unaffected; and no document, README or example spelled the old array types (`ERROR_CODES` and
-`Code::ALL` appear in none of the three adopter documents, checked before this claim was written).
+`ERROR_CODES` became slices (`&[Code]`, `&[&str]`; a `const`'s reference is `'static` implicitly,
+and clippy's `redundant_static_lifetimes`, denied by the lint lane, rejects the spelled form) so
+that neither `[Code; 28]` nor `[&str; 28]` remains: a reorder of the same length was silent under
+those counts, and the lists' lengths are now compared to the registry's. Indexing, `.len()`,
+`.contains()` and `.iter()` read the same; `for code in ERROR_CODES` and `for code in Code::ALL`
+now yield `&&str` and `&Code`. `Code`'s variants are unchanged, so an adopter's exhaustive
+`match` on `Code` is unaffected; and no document, README or example spelled the old array types
+(`ERROR_CODES` and `Code::ALL` appear in none of the three adopter documents, checked before
+this claim was written).
 
 ## Data model: why identities are incarnations
 
