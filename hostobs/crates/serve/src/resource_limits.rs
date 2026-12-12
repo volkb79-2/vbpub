@@ -82,6 +82,17 @@ pub enum FactState {
 }
 
 impl FactState {
+    /// Every fact state, in the order WIRE §4.13 lists it.
+    //
+    // The kernel's `FACT_STATES` is the same vocabulary, and the kernel crate is not a dependency
+    // of this one, so `python/tests/test_closed_vocabularies.py` compares the two lists as text.
+    pub const ALL: [FactState; 4] = [
+        FactState::Value,
+        FactState::Unsupported,
+        FactState::NotImplemented,
+        FactState::Unknown,
+    ];
+
     /// The wire spelling of the state.
     #[must_use]
     pub const fn name(self) -> &'static str {

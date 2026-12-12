@@ -26,9 +26,9 @@ NS = 10**9
 ERROR_CODES = (
     "unknown-mode", "unsupported-version", "hello-required", "bad-frame", "frame-too-large", "deadline",
     "idle", "slow-client", "shutting-down", "bad-request", "unknown-verb", "forbidden", "binary-required",
-    "too-many-requests", "budget", "rate-limited", "not-found", "cursor-invalid", "span-unknown",
-    "unsupported-feature", "session-lost", "window-lost", "internal",
-    "unit-unresolvable", "unit-not-loaded", "cgroup-path-not-absolute",
+    "too-many-requests", "budget", "rate-limited", "not-found", "data-gap", "cursor-invalid",
+    "span-unknown", "unsupported-feature", "session-lost", "window-lost", "internal",
+    "unit-unresolvable", "unit-not-loaded", "cgroup-path-not-absolute", "unit-not-running",
 )
 REQ, REP, EVT, DICT, BLOCK, END = 1, 2, 3, 4, 5, 6
 
