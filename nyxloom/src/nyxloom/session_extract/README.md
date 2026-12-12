@@ -132,8 +132,12 @@ their usage, so no boundary row absorbs it. Those tokens are absent from
 block/session aggregates; numeric totals for usage that was assigned remain
 numeric. Later repeated content-block rows have blank usage fields without
 making aggregates unknown. Tool names and timestamps remain row facts, so
-tools on repeated content-block and boundary rows still appear in block and
-CSV summaries. Conflicting repeats,
+tool names from copies with distinct markers and from boundary rows still
+appear in block and CSV summaries. A repeated row with the same marker,
+message identity, and tool-name sequence contributes its tool names once;
+repeated tool blocks within one row remain separate occurrences. An `AskUserQuestion`
+tool name stays on that row's Q&A boundary even when the row also has prose.
+Conflicting repeats,
 row UUIDs mapping to multiple message IDs, and rows without a safe ID also have
 blank usage fields
 because their token and cost values are unknown.

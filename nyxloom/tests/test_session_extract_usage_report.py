@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import csv
 import importlib.util
+import io
 import itertools
 import json
 import sqlite3
@@ -20,6 +22,7 @@ from nyxloom.session_extract.usage_records import (
     UsageRecord,
     codex_usage_record,
     iter_usage_records,
+    iter_unique_claude_messages,
 )
 from nyxloom.session_extract.usage_report import build_usage_report
 
@@ -624,6 +627,62 @@ def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
     ambiguous_rows = stats.build_call_rows(ambiguous_path, fmt="claude-code")
     assert ambiguous_rows and all(row.input_tokens is None for row in ambiguous_rows)
     assert metrics.load_calls(ambiguous_path) == []
+
+
+def test_identical_claude_source_row_keeps_tool_occurrences_once(tmp_path):
+    call = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", _usage(12, 3, 5, 7),
+        message_id="same-message",
+    )
+    call["uuid"] = "same-source-row"
+    call["message"]["content"] = [{
+        "type": "text", "text": "Synthetic response.",
+    }, {
+        "type": "tool_use", "id": "read-one", "name": "read",
+        "input": {"file_path": "/tmp/private-a"},
+    }, {
+        "type": "tool_use", "id": "read-two", "name": "read",
+        "input": {"file_path": "/tmp/private-b"},
+    }]
+    repeated = json.loads(json.dumps(call))
+    prompt = {
+        "type": "user", "uuid": "prompt-before-duplicate",
+        "timestamp": "2026-12-09T23:59:59Z",
+        "message": {"role": "user", "content": "Please inspect this."},
+    }
+    source = _write_jsonl(tmp_path / "claude-same-row.jsonl", [prompt, call, repeated])
+
+    rows = stats.build_call_rows(source, fmt="claude-code")
+    source_rows = [row for row in rows if row.marker == "same-source-row"]
+
+    assert len(source_rows) == 2
+    assert source_rows[0].usage_duplicate is False
+    assert source_rows[1].usage_duplicate is True
+    assert source_rows[0].tools_called == ["read", "read"]
+    assert source_rows[1].tools_called == []
+    blocks = stats.build_blocks(rows)
+    assert blocks[0].n_trailing_calls == 0
+    assert blocks[0].tool_call_counts == {"read": 2}
+    csv_rows = list(
+        csv.DictReader(io.StringIO(stats.render_detailed_csv(rows)))
+    )
+    repeated_csv = [row for row in csv_rows if row["marker"] == "same-source-row"]
+    assert [row["tools_called"] for row in repeated_csv] == ["read;read", ""]
+
+
+def test_tool_name_collection_skips_records_without_source_sequence():
+    from nyxloom.session_extract.usage_records import ClaudeDedupeStats
+
+    record = UsageRecord(
+        marker="no-source-sequence", source_format="claude-code", kind="call",
+        message_id="safe-message", tool_names=("read",),
+    )
+    dedupe = ClaudeDedupeStats()
+
+    assert list(iter_unique_claude_messages(
+        [record], dedupe, collect_tool_names=True,
+    )) == [record]
+    assert dedupe.tool_names_by_source_seq == {}
 
 
 def test_usage_reader_yields_before_consuming_later_records(monkeypatch, tmp_path):
