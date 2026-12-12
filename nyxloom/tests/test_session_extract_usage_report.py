@@ -12,7 +12,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
 from nyxloom.cli_harness import main as harness_main
 from nyxloom.session_extract import locate, stats, usage_report
 from nyxloom.session_extract.locate import FamilyIssue, FamilyMember, SessionFamily
@@ -687,6 +686,8 @@ def test_claude_duplicate_usage_ignores_model_and_effort_metadata_differences(tm
         "detail": "2 repeated Claude message usage rows were collapsed by message ID",
     }]
     assert report["sessions"][0]["assistant_calls"] == 1
+    assert report["sessions"][0]["models"] == ["model-a"]
+    assert report["sessions"][0]["efforts"] == ["high"]
     assert report["sessions"][0]["tokens"]["input_tokens"]["total"] == 10
 
 
@@ -731,29 +732,33 @@ def test_claude_rows_without_safe_message_ids_are_counted_and_disclosed(tmp_path
     jsonschema.Draft202012Validator(schema).validate(report)
 
 
-def test_partial_claude_index_does_not_double_count_unindexed_duplicate_ids(
-    monkeypatch, tmp_path,
-):
+def test_claude_usage_is_deduplicated_in_one_ordered_source_pass(monkeypatch, tmp_path):
     root_path = tmp_path / "root.jsonl"
     root = FamilyMember("claude", "root", root_path, "primary")
     family = SessionFamily(
         client="claude", root_session_id="root", requested_path=root_path,
         primary=root, members=(root,),
     )
-    indexed = UsageRecord(
-        marker="indexed", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="indexed", input_tokens=1,
-        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+    first = UsageRecord(
+        marker="first", source_format="claude-code", kind="call",
+        assistant_call=True, message_id="message-1",
+        timestamp="2026-12-10T00:00:00Z", model="model-a",
+        input_tokens=10, cache_creation_tokens=0, cache_read_tokens=0,
+        output_tokens=2, context_tokens_override=10,
     )
-    late_first = UsageRecord(
-        marker="late-1", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="late", input_tokens=10,
-        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+    boundary = UsageRecord(
+        marker="compact", source_format="claude-code", kind="compaction",
+        timestamp="2026-12-10T00:00:01Z", compact_trigger="auto",
+        compact_pre_tokens=10, compact_post_tokens=4,
     )
-    late_duplicate = UsageRecord(
-        marker="late-2", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="late", input_tokens=20,
-        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+    conflicting_copy = replace(
+        first, marker="conflicting-copy", input_tokens=20,
+        timestamp="2026-12-10T00:00:02Z",
+    )
+    later = replace(
+        first, marker="later", message_id="message-2",
+        timestamp="2026-12-10T00:00:03Z", input_tokens=5,
+        context_tokens_override=5,
     )
     calls = 0
 
@@ -761,193 +766,27 @@ def test_partial_claude_index_does_not_double_count_unindexed_duplicate_ids(
         nonlocal calls
         calls += 1
         assert source_format == "claude-code"
-        if calls == 1:
-            yield indexed
-            raise OSError("synthetic index pass failure")
-        yield indexed
-        yield late_first
-        yield late_duplicate
+        yield first
+        yield boundary
+        yield conflicting_copy
+        yield later
 
     monkeypatch.setattr(usage_report, "iter_usage_records", records)
     report = build_usage_report(family)
 
     session = report["sessions"][0]
-    assert calls == 2
+    assert calls == 1
     assert session["assistant_calls"] == 2
     assert session["tokens"]["input_tokens"] == {
-        "total": 11, "recorded_total": 11, "missing_records": 0,
+        "total": None, "recorded_total": 5, "missing_records": 1,
+    }
+    assert report["compactions"][0]["timestamp"] == "2026-12-10T00:00:01Z"
+    assert report["parent_context_growth"]["points"][0] == {
+        "call": 1, "timestamp": "2026-12-10T00:00:01Z",
+        "context_tokens": 10, "after_tokens": 4,
+        "after_estimated": False, "kind": "compaction", "estimated": False,
     }
     assert report["family"]["status"] == "indeterminate"
-    assert report["family"]["issues"] == [{
-        "code": "unreadable_session", "disposition": "indeterminate",
-        "path": str(root_path),
-        "detail": (
-            "OSError: synthetic index pass failure; 1 message ID absent from the "
-            "incomplete index was retained once with observed usage; 1 repeated row "
-            "for unindexed IDs was collapsed after comparing usage signatures; "
-            "1 unindexed ID had conflicting usage signatures; first observed usage was retained"
-        ),
-    }]
-
-
-def test_new_claude_message_after_index_is_kept_as_measured_usage(monkeypatch, tmp_path):
-    root_path = tmp_path / "root.jsonl"
-    root = FamilyMember("claude", "root", root_path, "primary")
-    family = SessionFamily(
-        client="claude", root_session_id="root", requested_path=root_path,
-        primary=root, members=(root,),
-    )
-    existing = UsageRecord(
-        marker="existing", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="existing", input_tokens=1,
-        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
-    )
-    appended = replace(existing, marker="appended", message_id="appended", input_tokens=10)
-    appended_copy = replace(appended, marker="appended-copy")
-    calls = 0
-
-    def records(_path, source_format, *, session_id=None):
-        nonlocal calls
-        calls += 1
-        assert source_format == "claude-code"
-        yield existing
-        if calls == 2:
-            yield appended
-            yield appended_copy
-
-    monkeypatch.setattr(usage_report, "iter_usage_records", records)
-    report = build_usage_report(family)
-
-    assert calls == 2
-    assert report["family"]["status"] == "complete"
-    assert report["sessions"][0]["assistant_calls"] == 2
-    assert report["sessions"][0]["tokens"]["input_tokens"]["total"] == 11
-    assert report["family"]["issues"] == [{
-        "code": "duplicate_claude_usage", "disposition": "informational",
-        "path": str(root_path),
-        "detail": "1 repeated Claude message usage row was collapsed by message ID",
-    }]
-
-
-def test_claude_usage_changed_between_passes_is_unknown_and_deduplicated(
-    monkeypatch, tmp_path,
-):
-    import jsonschema
-
-    root_path = tmp_path / "root.jsonl"
-    root = FamilyMember("claude", "root", root_path, "primary")
-    family = SessionFamily(
-        client="claude", root_session_id="root", requested_path=root_path,
-        primary=root, members=(root,),
-    )
-    stable = UsageRecord(
-        marker="stable", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="stable", input_tokens=1,
-        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
-    )
-    late_first = UsageRecord(
-        marker="late-1", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="late", input_tokens=10,
-        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
-    )
-    late_duplicate = UsageRecord(
-        marker="late-2", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="late", input_tokens=10,
-        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
-    )
-    changed_index = UsageRecord(
-        marker="changed-index", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="changed",
-        timestamp="2026-12-10T00:00:02Z", model="model-a", input_tokens=5,
-        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
-    )
-    changed_read = replace(changed_index, marker="changed-read", input_tokens=50)
-    calls = 0
-
-    def records(_path, source_format, *, session_id=None):
-        nonlocal calls
-        calls += 1
-        assert source_format == "claude-code"
-        if calls == 1:
-            yield stable
-            yield changed_index
-        else:
-            yield stable
-            yield late_first
-            yield late_duplicate
-            yield changed_read
-
-    monkeypatch.setattr(usage_report, "iter_usage_records", records)
-    report = build_usage_report(family)
-    schema_path = (
-        Path(__file__).resolve().parents[1] / "src" / "nyxloom" / "schemas"
-        / "session-family-usage-v1.schema.json"
-    )
-    schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    jsonschema.Draft202012Validator(schema).validate(report)
-
-    session = report["sessions"][0]
-    assert calls == 2
-    assert session["assistant_calls"] == 3
-    assert session["tokens"]["input_tokens"] == {
-        "total": None, "recorded_total": 11, "missing_records": 1,
-    }
-    assert session["models"] == ["model-a"]
-    assert "2026-12-10" in {item["day"] for item in report["totals"]["by_day"]}
-    assert report["family"]["status"] == "indeterminate"
-    assert report["family"]["issues"] == [
-        {
-            "code": "claude_usage_index_mismatch", "disposition": "indeterminate",
-            "path": str(root_path),
-            "detail": (
-                "Claude usage indexing and aggregation passes disagreed; 1 message ID "
-                "changed between passes and was represented once with unknown usage; "
-                "1 new message ID was seen only during aggregation and retained once "
-                "with observed usage"
-            ),
-        },
-        {
-            "code": "duplicate_claude_usage", "disposition": "informational",
-            "path": str(root_path),
-            "detail": "1 repeated Claude message usage row was collapsed by message ID",
-        },
-    ]
-
-
-def test_new_claude_message_with_conflicting_duplicate_is_indeterminate(
-    monkeypatch, tmp_path,
-):
-    root_path = tmp_path / "root.jsonl"
-    root = FamilyMember("claude", "root", root_path, "primary")
-    family = SessionFamily(
-        client="claude", root_session_id="root", requested_path=root_path,
-        primary=root, members=(root,),
-    )
-    existing = UsageRecord(
-        marker="existing", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="existing", input_tokens=1,
-        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
-    )
-    appended = replace(existing, marker="appended", message_id="appended", input_tokens=10)
-    conflicting_copy = replace(appended, marker="conflicting-copy", input_tokens=20)
-    calls = 0
-
-    def records(_path, source_format, *, session_id=None):
-        nonlocal calls
-        calls += 1
-        assert source_format == "claude-code"
-        yield existing
-        if calls == 2:
-            yield appended
-            yield conflicting_copy
-
-    monkeypatch.setattr(usage_report, "iter_usage_records", records)
-    report = build_usage_report(family)
-
-    assert calls == 2
-    assert report["family"]["status"] == "indeterminate"
-    assert report["sessions"][0]["assistant_calls"] == 2
-    assert report["sessions"][0]["tokens"]["input_tokens"]["total"] == 11
     assert report["family"]["issues"] == [
         {
             "code": "duplicate_claude_usage", "disposition": "informational",
@@ -958,242 +797,143 @@ def test_new_claude_message_with_conflicting_duplicate_is_indeterminate(
             "code": "conflicting_claude_usage", "disposition": "indeterminate",
             "path": str(root_path),
             "detail": (
-                "1 new Claude message ID had conflicting repeated usage signatures; "
-                "first observed usage was retained"
+                "1 Claude message ID had conflicting repeated usage rows; token and "
+                "cost values for those calls are unknown"
             ),
         },
     ]
 
 
-def test_claude_usage_missing_from_aggregation_pass_is_disclosed(monkeypatch, tmp_path):
+def test_conflicts_for_all_claude_ids_make_usage_unknown_and_pluralize(monkeypatch, tmp_path):
     root_path = tmp_path / "root.jsonl"
     root = FamilyMember("claude", "root", root_path, "primary")
     family = SessionFamily(
         client="claude", root_session_id="root", requested_path=root_path,
         primary=root, members=(root,),
     )
-    retained = UsageRecord(
-        marker="retained", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="retained",
-        timestamp="2026-12-10T00:00:00Z", model="model-a", input_tokens=2,
+    first = UsageRecord(
+        marker="first-1", source_format="claude-code", kind="call",
+        assistant_call=True, message_id="message-1", input_tokens=5,
         cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+        cost_usd=0.25, cost_dimensions={"usd": 0.25}, cost_unit="USD",
     )
-    missing = replace(retained, marker="missing", message_id="missing", input_tokens=4)
+    second = replace(first, marker="first-2", message_id="message-2", input_tokens=10)
+    records_to_read = [
+        first,
+        replace(first, marker="conflict-1", input_tokens=6, cost_usd=0.3,
+                cost_dimensions={"usd": 0.3}),
+        second,
+        replace(second, marker="conflict-2", input_tokens=11, cost_usd=0.4,
+                cost_dimensions={"usd": 0.4}),
+    ]
     calls = 0
 
     def records(_path, source_format, *, session_id=None):
         nonlocal calls
         calls += 1
         assert source_format == "claude-code"
-        if calls == 1:
-            yield missing
-            yield retained
-        else:
-            yield retained
+        yield from records_to_read
 
     monkeypatch.setattr(usage_report, "iter_usage_records", records)
     report = build_usage_report(family)
 
-    assert calls == 2
-    assert report["sessions"][0]["assistant_calls"] == 2
-    assert report["sessions"][0]["tokens"]["input_tokens"] == {
-        "total": None, "recorded_total": 2, "missing_records": 1,
-    }
-    assert report["totals"]["by_model"] == [{
-        "model": "model-a", "usage_observed": True, "usage_records_observed": 2,
-        "assistant_calls": 2, "turns": 0,
-        "tokens": {
-            "input_tokens": {"total": None, "recorded_total": 2, "missing_records": 1},
-            "output_tokens": {"total": None, "recorded_total": 1, "missing_records": 1},
-            "cache_creation_tokens": {"total": None, "recorded_total": 0, "missing_records": 1},
-            "cache_read_tokens": {"total": None, "recorded_total": 0, "missing_records": 1},
-            "thinking_tokens": {"total": None, "recorded_total": 0, "missing_records": 2},
-        },
-        "recorded_cost_usd": {"total": None, "calls_reporting_usd": 0},
-        "recorded_cost_dimensions": {
-            "unit": None, "calls_reporting_dimensions": 0,
-            "calls_reporting_by_dimension": {}, "totals": {},
-        },
-    }]
-    assert report["totals"]["by_day"][0]["day"] == "2026-12-10"
-    assert report["family"]["status"] == "indeterminate"
-    assert report["family"]["issues"][0]["code"] == "claude_usage_index_mismatch"
-    assert "1 indexed message ID was missing from aggregation" in report["family"]["issues"][0]["detail"]
-
-
-def test_changed_claude_metadata_is_not_attributed_to_either_pass(monkeypatch, tmp_path):
-    root_path = tmp_path / "root.jsonl"
-    root = FamilyMember("claude", "root", root_path, "primary")
-    family = SessionFamily(
-        client="claude", root_session_id="root", requested_path=root_path,
-        primary=root, members=(root,),
-    )
-    indexed = UsageRecord(
-        marker="indexed", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="changed",
-        timestamp="2026-12-10T00:00:00Z", model="model-a", effort="high",
-        input_tokens=8, cache_creation_tokens=2,
-        cache_creation_1h_tokens=1, cache_creation_5m_tokens=1,
-        cache_read_tokens=3, output_tokens=4, thinking_tokens=1,
-        context_tokens_override=20, cost_usd=0.25,
-        cost_dimensions={"usd": 0.25}, cost_unit="USD",
-    )
-    aggregated = replace(
-        indexed, marker="aggregated", timestamp="2026-12-11T00:00:00Z",
-        model="model-b", effort="low", context_tokens_override=30,
-    )
-    calls = 0
-
-    def records(_path, source_format, *, session_id=None):
-        nonlocal calls
-        calls += 1
-        assert source_format == "claude-code"
-        yield indexed if calls == 1 else aggregated
-
-    monkeypatch.setattr(usage_report, "iter_usage_records", records)
-    report = build_usage_report(family)
-
-    assert calls == 2
     session = report["sessions"][0]
-    assert report["family"]["status"] == "indeterminate"
-    assert session["assistant_calls"] == 1
-    assert session["models"] == []
-    assert session["model"] is None
-    assert session["first_timestamp"] is None
-    assert session["last_timestamp"] is None
-    assert session["peak_context_tokens"] is None
-    assert session["tokens"] == {
-        dimension: {"total": None, "recorded_total": 0, "missing_records": 1}
-        for dimension in (
-            "input_tokens", "output_tokens", "cache_creation_tokens",
-            "cache_read_tokens", "thinking_tokens",
-        )
+    assert calls == 1
+    assert session["assistant_calls"] == 2
+    assert session["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 0, "missing_records": 2,
     }
     assert session["recorded_cost_usd"] == {
         "total": None, "calls_reporting_usd": 0,
     }
-    assert report["totals"]["by_model"][0]["model"] == "unknown"
-    assert report["totals"]["by_day"][0]["day"] == "unknown"
-    assert report["family"]["issues"] == [{
-        "code": "claude_usage_index_mismatch", "disposition": "indeterminate",
-        "path": str(root_path),
-        "detail": (
-            "Claude usage indexing and aggregation passes disagreed; 1 message ID "
-            "changed between passes and was represented once with unknown usage"
-        ),
-    }]
+    assert report["family"]["issues"] == [
+        {
+            "code": "duplicate_claude_usage", "disposition": "informational",
+            "path": str(root_path),
+            "detail": "2 repeated Claude message usage rows were collapsed by message ID",
+        },
+        {
+            "code": "conflicting_claude_usage", "disposition": "indeterminate",
+            "path": str(root_path),
+            "detail": (
+                "2 Claude message IDs had conflicting repeated usage rows; token and "
+                "cost values for those calls are unknown"
+            ),
+        },
+    ]
 
 
-def test_partial_claude_index_reports_distinct_failures_from_both_passes(
-    monkeypatch, tmp_path,
-):
+def test_claude_read_error_flushes_records_from_the_single_pass(monkeypatch, tmp_path):
     root_path = tmp_path / "root.jsonl"
     root = FamilyMember("claude", "root", root_path, "primary")
     family = SessionFamily(
         client="claude", root_session_id="root", requested_path=root_path,
         primary=root, members=(root,),
     )
+    first = UsageRecord(
+        marker="first", source_format="claude-code", kind="call",
+        assistant_call=True, message_id="message-1", input_tokens=2,
+        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+    )
+    second = replace(first, marker="second", message_id="message-2", input_tokens=4)
     calls = 0
 
     def records(_path, source_format, *, session_id=None):
         nonlocal calls
         calls += 1
         assert source_format == "claude-code"
-        if calls == 1:
-            raise OSError("index pass failure")
-        raise OSError("read pass failure")
-        yield  # pragma: no cover - make this an iterator
+        yield first
+        yield replace(first, marker="duplicate")
+        yield second
+        raise OSError("synthetic source read failure")
 
     monkeypatch.setattr(usage_report, "iter_usage_records", records)
     report = build_usage_report(family)
 
-    assert report["family"]["issues"] == [{
-        "code": "unreadable_session", "disposition": "indeterminate",
-        "path": str(root_path),
-        "detail": "OSError: read pass failure; indexing pass also failed with OSError: index pass failure",
-    }]
+    assert calls == 1
+    assert report["sessions"][0]["assistant_calls"] == 2
+    assert report["sessions"][0]["tokens"]["input_tokens"]["total"] == 6
+    assert report["family"]["status"] == "indeterminate"
+    assert report["family"]["issues"] == [
+        {
+            "code": "unreadable_session", "disposition": "indeterminate",
+            "path": str(root_path), "detail": "OSError: synthetic source read failure",
+        },
+        {
+            "code": "duplicate_claude_usage", "disposition": "informational",
+            "path": str(root_path),
+            "detail": "1 repeated Claude message usage row was collapsed by message ID",
+        },
+    ]
 
 
-def test_value_error_during_claude_index_makes_coverage_indeterminate(
-    monkeypatch, tmp_path,
-):
+def test_claude_parse_error_keeps_read_rows_and_marks_partial(monkeypatch, tmp_path):
     root_path = tmp_path / "root.jsonl"
     root = FamilyMember("claude", "root", root_path, "primary")
     family = SessionFamily(
         client="claude", root_session_id="root", requested_path=root_path,
         primary=root, members=(root,),
     )
-    record = UsageRecord(
+    observed = UsageRecord(
         marker="observed", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="message-1", input_tokens=4,
-        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=2,
+        assistant_call=True, message_id="message-1", input_tokens=3,
+        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
     )
-    changed_record = replace(record, marker="changed", input_tokens=40)
-    missing_record = replace(record, marker="missing", message_id="message-missing")
-    new_record = replace(record, marker="new", message_id="message-2", input_tokens=6)
-    calls = 0
 
     def records(_path, source_format, *, session_id=None):
-        nonlocal calls
-        calls += 1
         assert source_format == "claude-code"
-        if calls == 1:
-            yield record
-            yield missing_record
-            raise ValueError("synthetic malformed index record")
-        yield changed_record
-        yield new_record
+        yield observed
+        raise ValueError("synthetic malformed source record")
 
     monkeypatch.setattr(usage_report, "iter_usage_records", records)
     report = build_usage_report(family)
 
-    assert calls == 2
-    assert report["sessions"][0]["assistant_calls"] == 3
-    assert report["sessions"][0]["tokens"]["input_tokens"] == {
-        "total": None, "recorded_total": 6, "missing_records": 2,
-    }
-    assert report["family"]["status"] == "indeterminate"
+    assert report["sessions"][0]["assistant_calls"] == 1
+    assert report["sessions"][0]["tokens"]["input_tokens"]["total"] == 3
+    assert report["family"]["status"] == "partial"
     assert report["family"]["issues"] == [{
-        "code": "unsupported_session_source", "disposition": "indeterminate",
-        "path": str(root_path),
-        "detail": (
-            "synthetic malformed index record; 1 message ID absent from the "
-            "incomplete index was retained once with observed usage; 1 indexed ID "
-            "changed between passes and was represented once with unknown usage; "
-            "1 indexed ID was missing from aggregation and represented once with unknown usage"
-        ),
-    }]
-
-
-def test_distinct_value_errors_from_claude_passes_are_reported(
-    monkeypatch, tmp_path,
-):
-    root_path = tmp_path / "root.jsonl"
-    root = FamilyMember("claude", "root", root_path, "primary")
-    family = SessionFamily(
-        client="claude", root_session_id="root", requested_path=root_path,
-        primary=root, members=(root,),
-    )
-    calls = 0
-
-    def records(_path, source_format, *, session_id=None):
-        nonlocal calls
-        calls += 1
-        assert source_format == "claude-code"
-        raise ValueError(
-            "read pass failure" if calls == 2 else "index pass failure"
-        )
-        yield  # pragma: no cover - make this an iterator
-
-    monkeypatch.setattr(usage_report, "iter_usage_records", records)
-    report = build_usage_report(family)
-
-    assert calls == 2
-    assert report["family"]["status"] == "indeterminate"
-    assert report["family"]["issues"] == [{
-        "code": "unsupported_session_source", "disposition": "indeterminate",
-        "path": str(root_path),
-        "detail": "read pass failure; indexing pass also failed with ValueError: index pass failure",
+        "code": "unsupported_session_source", "disposition": "partial",
+        "path": str(root_path), "detail": "synthetic malformed source record",
     }]
 
 
