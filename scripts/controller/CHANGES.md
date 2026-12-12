@@ -6,6 +6,17 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Codex review launches are review-only and ephemeral
+- `codex-review.sh` now selects `CODEX_RUN_MODE=review` itself, so a caller's
+  implementer-mode default cannot append the implementer yield block or omit
+  the review rules. `h-codex-job.sh` passes `--ephemeral` for review runs,
+  while retaining the authorized `danger-full-access` sandbox. The review
+  prompt rules now state the actual contract: do not run commands or make
+  changes; the caller records the worktree state before and after.
+- `test-wrappers.sh` pins the selected review rules, the absence of the yield
+  block, `--ephemeral` on the primary and auto-resumed calls, the sandbox, and
+  the caller-selected medium effort.
+
 ### Resume text is flattened before it reaches pi's editor; compaction give-up is recorded
 - `pi-resume-lib.sh` gains `pi_send_text`: MEASURED against pi 1.8.0, a literal LF typed into the
   editor is dropped (neither submits nor inserts a newline), so multi-line resume prompts fused into

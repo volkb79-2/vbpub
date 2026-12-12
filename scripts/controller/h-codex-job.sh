@@ -93,6 +93,10 @@ case $run_mode in
   implementer|review) ;;
   *) echo "CODEX_RUN_MODE must be implementer or review (got '$run_mode')" >&2; exit 2 ;;
 esac
+codex_exec_flags=()
+if [[ $run_mode == review ]]; then
+  codex_exec_flags+=(--ephemeral)
+fi
 rule_file=$SCRIPT_DIR/implementer-prompt-rules.md
 [[ $run_mode != review ]] || rule_file=$SCRIPT_DIR/review-prompt-rules.md
 if [[ ! -r $rule_file ]]; then
@@ -534,7 +538,8 @@ if [[ $mode == resume ]]; then
   # ('owned by pid <dead>' forever, and later resumes refused with exit 2).
   if (cd -- "$worktree" && controller_close_ownership_fds && \
     nice codex exec resume -m "$model" -c "model_reasoning_effort=\"$effort\"" \
-    --skip-git-repo-check --json "$session_id" - <<< "$prompt_text" > "$out/$name.jsonl" 2> "$out/$name.err"); then
+    "${codex_exec_flags[@]}" --skip-git-repo-check --json "$session_id" - \
+    <<< "$prompt_text" > "$out/$name.jsonl" 2> "$out/$name.err"); then
     rc=0
   else
     rc=$?
@@ -547,7 +552,7 @@ else
   # Same rule as the resume above: the agent closes the ownership descriptor.
   if (controller_close_ownership_fds && \
     nice codex exec -C "$worktree" -m "$model" -c "model_reasoning_effort=\"$effort\"" \
-    -s danger-full-access --skip-git-repo-check --json - \
+    -s danger-full-access "${codex_exec_flags[@]}" --skip-git-repo-check --json - \
     <<< "$prompt_text" > "$out/$name.jsonl" 2> "$out/$name.err"); then
     rc=0
   else
@@ -622,7 +627,8 @@ while (( auto_count < auto_limit )) && reasoning_end "$out/$name.jsonl"; do
   attempt_stream=$(mktemp "$out/.${name}.autoresume.XXXXXX") || { echo 'could not create auto-resume stream' >&2; rc=1; break; }
   if (cd -- "$worktree" && controller_close_ownership_fds && \
     nice codex exec resume -m "$model" -c "model_reasoning_effort=\"$effort\"" \
-    --skip-git-repo-check --json "$thread_id" - <<< "$continue_prompt_text" > "$attempt_stream" 2>> "$out/$name.err"); then
+    "${codex_exec_flags[@]}" --skip-git-repo-check --json "$thread_id" - \
+    <<< "$continue_prompt_text" > "$attempt_stream" 2>> "$out/$name.err"); then
     attempt_rc=0
   else
     attempt_rc=$?
