@@ -543,7 +543,16 @@ class TranscriptMode(unittest.TestCase):
             self.assertEqual(out, "")
             self.assertIn(f"cannot read --assess-transcript {missing_link}", err)
             self.assertIn("(resolved: ", err)
-            # And when both spellings are the same file, only the typed path is printed.
+            self.assertIn(f"(resolved: {missing_link.resolve()})", err)
+            # When both spellings are the same path, a refusal carries the typed path alone: the
+            # suffix is what a caller sees only when the two spellings actually differ.
+            directory = Path(temporary) / "a-directory"
+            directory.mkdir()
+            status, out, err = mode(["--assess-transcript", str(directory), "--ticks", "2"])
+            self.assertEqual(status, 2)
+            self.assertIn(f"cannot read --assess-transcript {directory}:", err)
+            self.assertNotIn("(resolved:", err)
+            # And a readable recording at one spelling still passes.
             status, out, err = mode(["--assess-transcript", str(target), "--ticks", "2"])
             self.assertEqual(status, 0, err)
             self.assertEqual(out, "ASSESS PASS\n")

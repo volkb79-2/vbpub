@@ -1565,9 +1565,13 @@ What the run also produced, and what it could not: **nine of the model table's 5
 no column** — `cpu.busy_pct`, `zswap.*`, `ksm.*`, `memevl.oom_kill`, `probe.resets` (HOB-129),
 so criterion 2's "every registered metric appears in every tick's columns" did **not** hold.
 
-The run split the table rather than asking for every name on every entity, and the reason is
-output size, not `max_rows` (which bounds **entity rows**: the run served a 36-entity all-entity
-selection without any refusal, `current seq=75 rows=36`). A 54-name request on the root row
+The run split the table rather than asking for every name on every entity. That is a harness
+decision — nothing in the run forced it (no refusal is recorded anywhere), it is not `max_rows`
+(which bounds **entity rows**: a 36-entity all-entity selection was served, `current seq=75
+rows=36`), and its magnitude is arithmetic: the subtree watcher's 936 `tick` lines per tick
+already carried a judged transcript of 1,249,322 bytes, and the unsplit 36-entity × 45-column ×
+60-tick stream is ~97,000 tick lines, an order past the ~250 KB serial-console burst the harness
+drops (below). A 54-name request on the root row
 produced **45 columns** per tick; a 44-name request on `/system.slice` and its descendants — 7 of
 those names are host-scope, so it is not a cgroup-scope-only request — produced **36 columns** and
 **26 entity rows** per tick, 936 `tick` lines each. The units matter: 45 and 36 are served
@@ -1577,8 +1581,9 @@ columns, 26 is the entity count. `derived.cpu_pct` alone yielded a block of `row
 Criterion 5's per-cgroup half was not captured: the guest's absent-cell detector failed with
 `awk` syntax errors (five messages in the transcript, on its "line 4" and "line 6"), while the
 transcript itself shows an `absent` cell on `/system.slice/systemd-udevd.service/udev` — so that
-capture stays open with HOB-129's run; `derived.cpu_pct` was requested alone and yielded a zero-row block, which is WIRE
-§4.7's "derived metrics are not produced" witnessed rather than assumed; and `cpu.max`
+capture stays open with HOB-129's run; `derived.cpu_pct` was requested alone and yielded a
+block of `rows=36 columns=0` (WIRE §4.7's "derived metrics are not produced", witnessed rather
+than assumed); and `cpu.max`
 quota/period came back `unsupported` on this guest, which is the host's own answer rather than
 a defect.
 
