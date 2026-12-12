@@ -375,8 +375,8 @@ fn resolution_for(
 /// The unit is resolved before any cgroup file is read, and a chain that cannot be
 /// established is the resolver's own [`LimitsRefusal`] — never a guessed fact set. This
 /// function asks the resolver every time; the backend's per-tick cache
-/// ([`ProbeBackend`](crate::live::ProbeBackend)) is what makes a burst of requests naming
-/// one unit pay for one resolution.
+/// ([`ProbeBackend`]) is what makes a burst of requests naming one unit pay for one
+/// resolution.
 ///
 /// # Errors
 ///
