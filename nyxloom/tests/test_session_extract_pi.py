@@ -653,6 +653,21 @@ def test_record_timestamp_follows_the_record_that_carries_it(tmp_path):
     assert record_timestamp({}, {}) == ""
 
 
+def test_extracted_pi_message_keeps_the_message_epoch_timestamp(tmp_path):
+    message = {
+        "type": "message", "timestamp": "2026-12-01T00:00:01Z",
+        "message": {
+            "role": "user", "timestamp": 1796083200123,
+            "content": [_text("timestamped operator message")],
+        },
+    }
+    path = _stored(tmp_path / "epoch-message.jsonl", [_session_header(), message])
+
+    event = next(event for event in _events(path) if event.kind is EventKind.OPERATOR_TEXT)
+
+    assert event.timestamp == "2026-12-01T00:00:00.123000+00:00"
+
+
 def test_sniff_ignores_blank_lines_and_a_non_numeric_session_version(tmp_path):
     path = _stored(tmp_path / "blank.jsonl", [
         {},
@@ -1100,3 +1115,56 @@ def test_an_assistant_message_with_no_role_is_counted_as_MISSING(tmp_path):
     _, report = pi.parse_with_stats(path, str(path), ExtractConfig())
     assert report.unknown_roles == {"missing": 1}
 
+
+def test_pi_compact_command_projects_as_a_lifecycle_event(tmp_path):
+    path = _stored(tmp_path / "compact-command.jsonl", [
+        _session_header(),
+        _stored_message("user", [_text("/compact preserve the active task")]),
+    ])
+
+    events = _events(path)
+
+    assert [(event.kind, event.text) for event in events] == [
+        (EventKind.LIFECYCLE_MARKER, "/compact preserve the active task"),
+    ]
+    assert events[0].meta["boundary_type"] == "compact_command"
+
+
+def test_pi_user_message_extracts_every_projected_text_block_in_order(tmp_path):
+    path = _stored(tmp_path / "multi-block-user.jsonl", [
+        _session_header(),
+        _stored_message("user", [
+            _text("/compact"),
+            _text("continue with the remaining task"),
+        ]),
+    ])
+
+    events = _events(path)
+
+    assert [(event.kind, event.text) for event in events] == [
+        (EventKind.LIFECYCLE_MARKER, "/compact"),
+        (EventKind.OPERATOR_TEXT, "continue with the remaining task"),
+    ]
+    assert events[0].meta["boundary_type"] == "compact_command"
+
+
+def test_pi_user_message_skips_non_text_and_empty_blocks_without_losing_text():
+    message = {
+        "role": "user",
+        "content": [
+            {"type": "image", "data": "not carried by a text extract"},
+            _text(""),
+            _text("keep this operator text"),
+        ],
+    }
+    report = pi.PiSkipReport()
+
+    events = pi.message_events(
+        {"type": "message", "message": message}, message, "multi-block",
+        ExtractConfig(), {}, 1, report,
+    )
+
+    assert [(event.kind, event.text) for event in events] == [
+        (EventKind.OPERATOR_TEXT, "keep this operator text"),
+    ]
+    assert report.blocks == {"image": 1}

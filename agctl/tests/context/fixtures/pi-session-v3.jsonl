@@ -1,0 +1,8 @@
+{"type":"session","version":3,"id":"synthetic-pi-session","timestamp":"2026-01-02T03:04:05.000Z","cwd":"/tmp/synthetic"}
+{"type":"model_change","provider":"synthetic-provider","modelId":"synthetic-model"}
+{"type":"message","message":{"role":"user","content":"Read the instructions.\nAGCTL_STATE v1 orientation_read","timestamp":1760000000000}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"thinking","thinking":"synthetic thought"},{"type":"text","text":"Ready."}],"usage":{"input":10,"output":4,"cacheRead":0,"cacheWrite":3,"reasoning":2,"totalTokens":17,"cost":{"input":0.01,"output":0.01,"cacheRead":0,"cacheWrite":0.002,"total":0.022,"totalFromProvider":false}},"stopReason":"stop","timestamp":1760000001000}}
+{"type":"message","message":{"role":"user","content":[{"type":"text","text":"AGCTL_STATE v1 ready"}],"timestamp":1760000002000}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Working."}],"usage":{"input":6,"output":3,"cacheRead":14,"cacheWrite":1,"reasoning":1,"totalTokens":24,"cost":{"input":0.006,"output":0.003,"cacheRead":0.014,"cacheWrite":0.001,"total":0.024,"totalFromProvider":false}},"stopReason":"toolUse","timestamp":1760000003000}}
+{"type":"model_change","provider":"synthetic-provider","modelId":"synthetic-model"}
+{"type":"custom_future_entry","anything":{"ignored":true}}

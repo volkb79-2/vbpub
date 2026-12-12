@@ -246,7 +246,7 @@ The mode is therefore `pi-impl.sh`'s own switch:
   implementer session without review evidence or any matching review record
   resumes unchanged rather than being turned into a review by a refusal it
   never asked for.
-- **A host file is a default, not a request.** `controller.local.env` is sourced
+- **A host file is a default, not a request.** `.env.controller.local` is sourced
   with `set -a`, so a `PI_RUN_MODE=implementer` line in it would otherwise decide
   every launch. The caller's own value is saved before that file is sourced and
   re-applied after, so a caller's review is never flipped; a value that only the
@@ -742,7 +742,7 @@ operator wants to schedule work.
 `gate-run.sh` requires two distinct absolute lock paths from local controller
 configuration (`CONTROLLER_GATE_SLOTS`, 1 to 8, changes the count; the default
 stays 2 because the controller devcontainer is memory capped and was OOM-killed once;
-the slot lock rule is in the README). Its refusal names `controller.local.env.example`,
+the slot lock rule is in the README). Its refusal names `.env.controller.local.example`,
 `CONTROLLER_GATE_LOCK`, and `CONTROLLER_GATE2_LOCK`. It tries each slot without
 waiting; when all are occupied it polls all locks with non-blocking attempts
 every 5 seconds and takes whichever frees first. A progress line every 300
@@ -862,12 +862,27 @@ repeated queue retries against a lane that could never be dispatched.
 
 ## Gate each host action by identity
 
-`hx.sh` and the queue use the same local host table. `hx.sh` checks provider
-identity before each SSH call. The queue checks identity before each lane
-launch and standalone `probe` command; its periodic resource probe runs the
-configured host-side guard without a provider API check. This keeps addresses,
-key paths, server IDs, and provider credential locations local while making
-the queue's identity-check boundary explicit.
+`hx.sh`, the queue and the remote gate use the same local host table. Host identity rests on
+three things, and only the second is optional:
+
+1. **Always, on every remote command: the on-host `guard`.** It runs under `set -e` before the
+   requested command and fails closed (`GUARD-FAIL`, exit 98). It tests the host's canonical
+   hostname and the provider-assigned server identity against values FIXED IN THE HOST TABLE
+   beside the ssh argv.
+2. **Opt-in: the provider control-panel check (`api_check`).** It is ON only when
+   `CONTROLLER_HOST_API_CHECK_REQUIRED` says so, and OFF by default (operator decision
+   2026-12-10, after a provider HTTP 503 refused every remote gate while SSH and the hosts were
+   healthy). One switch governs all entry points through `controller_host_api_check` in
+   `lib.sh`; `remote-gate.py` applies the same vocabulary. `CONTROLLER_REMOTE_API_CHECK` selects
+   which command runs, it does not enable the check.
+3. **Transport binding.** The ssh argv names an explicit `user@address`, pins an
+   alias-bound `known_hosts` file and sets `StrictHostKeyChecking=yes`, so an answered SSH to
+   the alias proves it reached that address and that the host is alive.
+
+Adding a provider API call to that set adds a third party's AVAILABILITY to every host action;
+it adds no identity that (1) and (3) do not already prove for the addresses the table pins.
+The periodic resource probe in the queue (`probe`) uses the guard and skips the provider call
+even when the switch is on, because it is read-only and runs far more often than a lane launch.
 
 ## Replace live queue code only after draining it
 

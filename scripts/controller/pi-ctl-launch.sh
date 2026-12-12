@@ -69,7 +69,7 @@ MAIN_ROOT=$(dirname -- "$COMMON_GIT_DIR")
 : "${HOME:?HOME is required}"
 
 # Every default comes from the centralised config (`.env.controller`, then the
-# host's `controller.local.env`), never from an inline literal here: the same
+# host's `.env.controller.local`), never from an inline literal here: the same
 # values are read by pi-impl.sh and the pane, and an inline copy is how
 # `thinking` came to default to `max` in one launcher and `high` in the other.
 # shellcheck source=lib.sh
@@ -149,7 +149,8 @@ fi
 # The role's own launch (the non-pane path, `--print-command` and the direct
 # invocation) honours the same `PI_CTL_PIDNS` switch as the pane script, so the
 # two paths cannot disagree about whether the model-facing bash runs sandboxed.
-role_extensions=(-e "$controller_extension")
+note_extension=$SCRIPT_DIR/pi-ctx-note-extension.js
+role_extensions=(-e "$controller_extension" -e "$note_extension")
 pidns_mode=${PI_CTL_PIDNS:?PI_CTL_PIDNS is not configured (see .env.controller)}
 case $pidns_mode in
   off) printf 'pi-ctl-launch: PI_CTL_PIDNS=off, model bash runs WITHOUT the bwrap namespace\n' >&2 ;;
@@ -167,6 +168,11 @@ for env_name in PI_CTL_POLL_MS PI_CTL_MAX_MESSAGE_BYTES PI_CTL_MAX_SEND_BYTES \
   PI_CTL_COMPACT_AT PI_CTL_COMPACT_BACKOFF_SECONDS PI_CTL_PIDNS; do
   if [[ -v $env_name ]]; then controller_env+=("$env_name=${!env_name}"); fi
 done
+# Zero-overlap: every launched pi session gets its own storage directory and the
+# pane environment names it, so prompts/compact files/briefs never share a path.
+ctl_session_dir=$MAIN_ROOT/.controller-state/sessions/$session_id
+mkdir -p -- "$ctl_session_dir"/{compact,briefs,reviews,runs}
+controller_env+=("CTL_SESSION_DIR=$ctl_session_dir" "CTL_SESSION_ID=$session_id")
 ready_token=$session_id-$$
 ready_file=$root/sessions/.ready-$role-$ready_token
 pane_args=(env "${controller_env[@]}" "PI_CTL_READY_FILE=$ready_file" "PI_CTL_READY_TOKEN=$ready_token" "$pane_script" "$role" "$provider" "$model" "$thinking" \

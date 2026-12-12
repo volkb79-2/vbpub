@@ -3,11 +3,13 @@ kind: backlog-entry
 schema_version: 1
 id: NL-81
 title: "nyxloom-harness search ranking saturates at a 64-count cap, so long sessions tie and the newest wins"
-status: open
+status: fixed
 type: "bugfix"
 severity: "high"
 provenance: "vbpub session a8193e5d, 2026-11-17: finding the debian-rollback session"
 filed_date: "2026-11-17"
+closed_date: "2026-12-10"
+closed_reason: "The scorer removes frequency saturation with field-aware BM25 and family rollup; the real Claude-store acceptance session ranks first among 23 families."
 ---
 
 ## Observed mechanism and reproduction
@@ -50,3 +52,5 @@ Scoring is `harness_search.py`. The cap is a cost bound on counting. It is a rea
 ## Updates
 
 **2026-12-09** — Real Claude-store measurement on 2026-12-09: debian rollback with all-words matched 910 sessions in 24 s. Session 30cb3a5f-61a6-42f1-8f1c-07b095dc7506 ranked 22nd with subagent transcripts included and 3rd when subagent rows were omitted from the captured output. The P0 record-counting and length-normalized BM25 implementation does not meet the plan's rank-1/2 oracle, so NL-81 remains open for better field and family ranking.
+
+**2026-12-10** — The real Claude-store acceptance query `debian rollback --word-match all --client claude` ranks session `30cb3a5f-61a6-42f1-8f1c-07b095dc7506` first among 23 family-grouped results after current-session exclusion. The field-aware, length-normalized ranking, same-record evidence and family rollup are covered by the tester-unified gate at commit 210a56e0c72cb0e47e8adde2ddbe1b96e0a668ec.

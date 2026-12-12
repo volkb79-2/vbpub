@@ -142,23 +142,44 @@ def advise_view(
     config: Config | None = None,
     env: Mapping[str, str] | None = None,
 ) -> int:
-    """Advise from named normalized events and an explicit advice configuration."""
+    """Advise from named normalized events or one Pi session transcript."""
 
-    from .live import advise, read_events
+    from .live import Observer, advise, read_events
+    from .pi_session import read_pi_session_events
 
     try:
         advice_config, resolved, profile = _advice_inputs(args, config=config, env=env)
-        observer = read_events(args.events)
+        if args.pi_session is not None:
+            if args.role is None:
+                raise ValueError(f"{args.pi_session}: --role is required with --pi-session")
+            events = read_pi_session_events(args.pi_session, args.role)
+            observer = Observer()
+            for event in events:
+                observer.ingest(event)
+            session_id = events[0]["session_id"]
+            input_path = args.pi_session
+            if args.session is not None and args.session != session_id:
+                raise ValueError(
+                    f"{input_path}: session id is {session_id!r}, not {args.session!r}"
+                )
+        else:
+            if args.role is not None:
+                raise ValueError("--role requires --pi-session")
+            if args.session is None:
+                raise ValueError("--session is required with --events")
+            observer = read_events(args.events)
+            session_id = args.session
+            input_path = args.events
         if profile is not None:
-            session = observer.sessions.get(args.session)
+            session = observer.sessions.get(session_id)
             if session is None:
-                raise ValueError(f"unknown session {args.session!r} in {args.events}")
+                raise ValueError(f"unknown session {session_id!r} in {input_path}")
             if (session.role, session.model) != (profile.role, profile.model):
                 raise ConfigError(
                     f"{resolved.toml_path}: [[role_profile]] {profile.id!r} names "
-                    f"{profile.role}/{profile.model}, but events name {session.role}/{session.model}"
+                    f"{profile.role}/{profile.model}, but input names {session.role}/{session.model}"
                 )
-        report = advise(observer, args.session, advice_config)
+        report = advise(observer, session_id, advice_config)
     except (OSError, TypeError, ValueError) as error:
         raise CliFailure(str(error), exit_code=2) from error
     if profile is not None:
@@ -171,6 +192,60 @@ def advise_view(
     runtime.output.primary(
         report if runtime.json_mode else json.dumps(report, indent=2, allow_nan=False)
     )
+    return 0
+
+
+def hint_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    """Report the declared compaction hint for one explicit role profile."""
+
+    from .. import config as ag_config
+
+    try:
+        resolved = ag_config.load()
+    except ConfigError:
+        raise
+    profile = next((row for row in resolved.role_profiles if row.id == args.profile), None)
+    if profile is None:
+        raise CliFailure(
+            f"{resolved.toml_path}: [[role_profile]].id does not declare profile {args.profile!r}",
+            exit_code=2,
+        )
+    if profile.compact_hint_percent is None:
+        raise CliFailure(
+            f"{resolved.toml_path}: [[role_profile]] {profile.id!r} declares no "
+            "compact_hint_percent; hint from an explicit profile, never a default",
+            exit_code=2,
+        )
+    percent = profile.compact_hint_percent
+    tokens = round(profile.context_window * percent / 100)
+    payload = {
+        "schema": "context-hint/1",
+        "profile": profile.id,
+        "role": profile.role,
+        "model": profile.model,
+        "effort": profile.effort,
+        "percent": percent,
+        "tokens": tokens,
+        "context_window": profile.context_window,
+        "source": "role_profile",
+        "why": (
+            f"[[role_profile]] {profile.id!r} declares compact_hint_percent={percent}; "
+            f"{tokens} tokens of its {profile.context_window}-token window "
+            f"(output reserve {profile.output_reserve})"
+        ),
+    }
+    if args.env:
+        rendered: object = f"AGCTL_CTX_COMPACT_HINT={percent}"
+        payload["env"] = rendered
+    if runtime.json_mode:
+        runtime.output.primary(payload)
+    elif args.env:
+        runtime.output.primary(rendered)
+    else:
+        runtime.output.primary(
+            f"compact hint {percent}% = {tokens} of {profile.context_window} tokens "
+            f"(profile {profile.id}; source role_profile)"
+        )
     return 0
 
 
@@ -243,11 +318,13 @@ def build_context_cli(parent_identity: CliIdentity):
     registry.register(
         VerbSpec(
             "advise",
-            description="report advisory successor economics from named normalized events (read-only)",
+            description="report advisory successor economics from named events or a Pi session (read-only)",
             group="EXPLORATION",
             examples=(
                 "agctl context advise --config examples/context/advice.json "
                 "--events examples/context/events.jsonl --session impl-live --json",
+                "agctl context advise --config examples/context/advice.json "
+                "--pi-session /path/to/session.jsonl --role implementer --json",
             ),
             include_progress=False,
             options=(
@@ -263,14 +340,28 @@ def build_context_cli(parent_identity: CliIdentity):
                     "normalized session event JSONL",
                     group="INPUT",
                     metavar="FILE",
-                    parser_kwargs={"required": True},
+                    mutually_exclusive_group="session_input",
+                    mutually_exclusive_required=True,
+                ),
+                OptionSpec(
+                    ("--pi-session",),
+                    "Pi version 3 session JSONL (supply --role)",
+                    group="INPUT",
+                    metavar="FILE",
+                    mutually_exclusive_group="session_input",
+                    mutually_exclusive_required=True,
+                ),
+                OptionSpec(
+                    ("--role",),
+                    "required role for --pi-session; never inferred from prompts",
+                    group="INPUT",
+                    metavar="ROLE",
                 ),
                 OptionSpec(
                     ("--session",),
-                    "session id in the named event file",
+                    "session id in events; optional with --pi-session (must match its header)",
                     group="INPUT",
                     metavar="ID",
-                    parser_kwargs={"required": True},
                 ),
                 OptionSpec(
                     ("--profile",),
@@ -280,6 +371,34 @@ def build_context_cli(parent_identity: CliIdentity):
                 ),
             ),
             handler=advise_view,
+        )
+    )
+    registry.register(
+        VerbSpec(
+            "hint",
+            description="report the declared compaction hint of one role profile (read-only)",
+            group="EXPLORATION",
+            examples=(
+                "agctl context hint --profile impl-deepseek --json",
+                "agctl context hint --profile impl-deepseek --env",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--profile",),
+                    "role/model/effort profile whose compact_hint_percent is reported",
+                    group="INPUT",
+                    metavar="ID",
+                    parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--env",),
+                    "print AGCTL_CTX_COMPACT_HINT=<percent> for eval in a launcher",
+                    group="OUTPUT",
+                    parser_kwargs={"action": "store_true"},
+                ),
+            ),
+            handler=hint_view,
         )
     )
     registry.register(

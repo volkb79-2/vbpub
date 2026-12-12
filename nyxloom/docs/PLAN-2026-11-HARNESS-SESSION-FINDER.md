@@ -1,4 +1,4 @@
-# Plan: make `nyxloom-harness search` a usable session finder (P0 + P1 in detail)
+# Historical plan: make `nyxloom-harness search` a usable session finder (P0 + P1 in detail)
 
 Written 2026-11-17. Self-contained: a fresh agent can execute P0 and P1 from this file plus the
 backlog entries it names. Backlog is the requirement record; this file is the intent, the
@@ -7,14 +7,81 @@ reasoning, the code map and the order of work.
 Backlog entries: NL-79, NL-80, NL-81, NL-82 (new, 2026-11-17); NL-46..50, NL-62 (older, with
 2026-11-17 notes). Read NL-79..82 first, then the notes on NL-50.
 
-## Progress — 2026-12-09
+## Current series status — 2026-12-10
 
 - P0-A (NL-79) and P0-B (NL-80) are implemented and recorded fixed in the managed backlog.
-- P0-C (NL-81) now counts distinct matching records and ranks with length-normalized BM25.
-  The measured real-store target ranked 22nd with subagent rows present and 3rd after those
-  rows were omitted from the captured ranking, so it misses the rank-1/2 acceptance oracle;
-  NL-81 remains open. See the dated backlog update and the harness follow-up work log.
-- P1 session cards and the later family/field ranking work remain open; this plan stays active.
+- The accepted session-finder series adds Pi search, verified harness ID names, field-aware
+  BM25 ranking with family rollup, phrase and date filters, active-day evidence, result cards,
+  `show`, and a private incremental FTS5 index. The optional TUI remains out of scope.
+- The real Claude-store acceptance query `debian rollback --word-match all --client claude`
+  ranked session `30cb3a5f-61a6-42f1-8f1c-07b095dc7506` first in the family-grouped results.
+  The measured result included 23 families after excluding the invoking session.
+- Volker's first series review at `610e4277d2001f798767c1e2a02b22b197cbc794` returned
+  REVISE. Its Pi synthetic-evidence finding and follow-up F1–F3 adapter findings were
+  addressed. The r6 recheck at `b5df1e6720e15538116bc7c30c41c59855b1139e` confirmed F1–F3
+  and the broader search surfaces, then blocked on metadata rows counted as transcript
+  records and stale schema/adapter documentation. Those r6 blockers were fixed: Claude title
+  events and Codex `session_meta` update session metadata without becoming transcript rows;
+  tests cover title-only matching, `show` counts, Codex totals, and Pi paired-call counts.
+- Volker's r7 recheck at `dd6bf0efc060f7db3611482233707adf7b8f5757` confirmed the r6 blockers
+  and F1–F3, then found two more classification gaps: Pi records in its declared deliberate-skip
+  set were indexed as `other`, and Claude tag-only slash-command echoes were counted as ordinary
+  transcript evidence. Tests for both gaps were committed red-first at
+  `3dfaea206b7e6d85293a1f8fb638505eaa0b61aa`; gate run
+  `rgw-tester-unified-20261210T104154-v1001` failed only on those expected new behavior oracles.
+  The fix uses Pi's adapter skip set, marks Claude tag-only echoes synthetic, and bumps the
+  search schema to v9. Pi `context_edit` remains searchable lifecycle evidence: source inspection
+  confirmed it is not in the adapter's deliberate-skip set and is emitted as a lifecycle marker.
+- Code head `9c916ad66be8f4e6bdcb1cc2cb01fdd6386251a0`, based on local main
+  `9e757a6d9b985161c7fb573e8979aa071c115eef`, passed the registered `nyxloom` /
+  `tester-unified` gate (run `rgw-tester-unified-20261210T105102-v1001`): R0 and R1 PASS,
+  with 2,523/2,523 executable statements and 614/614 branches covered. The NL-62 design now
+  requires metadata-only `kind` values and a behavioral oracle before the next source-aware
+  search series.
+- Volker's r8 review at `c7c3cf6b9caaa23a81b61886e78b71746e39b216` returned PASS with no
+  blockers. It confirmed B-1 through B-4 and F1–F3 with revert-sensitive oracles. The report
+  recommends tightening the next series contract before implementation: define the metadata
+  field vocabulary and closed `kind`/lifecycle policy; add a Pi `context_edit` oracle that
+  distinguishes removal from replacement without indexing the replacement payload; align Pi
+  message-level timestamps; and document raw `/compact` plus streaming-mode classification.
+  Carry these into the NL-63-then-NL-62 source-aware search goal rather than expanding the
+  completed session-finder implementation.
+- The Codex2 GPT-6-Sol medium series review (run
+  `nyxloom-harness-codex2-series-r3-20261210`) found one blocker at
+  `b3a1f48e1483136ef9e03ee643939f7d1f0eebf0`: registry-level rejection of an invalid search
+  option could leave an earlier `#N` handle live. The behavioral test was committed red-first
+  at `e835b6de16634c7aa74edbfe0a9c0281646e62e9`; gate run
+  `rgw-tester-unified-20261210T113451-v1001` failed R0 on that new test as expected. The guard
+  now invalidates handles before rejecting any incompatible search options, using the same
+  module-level helper as `cmd_search` rather than a second cleanup implementation. A follow-up
+  test also asserts the warning when invalidation itself fails. Final code head
+  `dbb025913cf08142392a04f71f7601f29d6d1908` passed `tester-unified` in
+  `rgw-tester-unified-20261210T114532-v1001`: R0 and R1 PASS, 2,541/2,541 executable statements
+  and 616/616 branches. An intermediate R1 uncovered-lines result on the guard's warning path
+  was resolved by that failure-path oracle.
+- Volker's r9 recheck at `cca44f4366f44c0911047db9ec0aa71c74ac11ef` returned PASS with no
+  blockers and confirmed B-5 plus B-1 through B-4 and F1–F3. Its non-blocking follow-ups are
+  addressed here: CHANGES now limits handle-clearing claims to parsed requests reaching search
+  guard/handler validation; the warning-path oracle also asserts that the usage error survives;
+  the guard explains why it clears before rejecting; and this plan records the shared helper.
+  Parser-level errors remain outside the invalidation boundary by design, as the reviewer
+  recommended.
+- The managed backlog records NL-47, NL-81, NL-87, NL-88, and NL-89 as fixed. NL-46 retains
+  timezone selection; NL-48 retains date-scoped extraction; NL-49 retains real-store index
+  size/build/query measurements; NL-50 retains alternate views/export; NL-82 retains intent
+  presets; NL-86 retains validation against a live OpenCode invoking-call shape.
+- Codex2 GPT-6-Sol medium follow-up review r4 returned PASS at code head
+  `837dbcd5d5b7049cb53b602124da1e305f5efb7c`; its report is
+  `/home/vscode/controller/reports/nyxloom-harness-session-finder-codex2-final-20261210-r4.md`.
+  It resolved B-5, confirmed the four Volker r9 follow-ups, and found no blockers. The final
+  registered gate at that exact code head (`rgw-tester-unified-20261210T121134-v1001`) passed
+  R0/R1 with 2,542/2,542 executable statements and 616/616 branches. This status-recording
+  commit changes only this plan; the final review binds to the docs-inclusive head while the
+  gate remains bound to the unchanged code head. Local fast-forward and CIU cleanup follow the
+  review and do not alter project files.
+
+The sections below preserve the original 2026-11-17 reasoning and sequencing. Their P0/P1
+boundaries and later-phase ordering have been superseded by this accepted series.
 
 ## 1. Intention
 
@@ -29,8 +96,9 @@ ranks the topical session first, never returns the invoking session, and never f
 unrelated store is broken. Success test: the debian-rollback lookup is answered by reading the
 first screen, without opening a transcript.
 
-Non-goals for P0/P1: SQLite index, `show` verb, intent presets, TUI, subagent family rollup,
-field-weighted ranking (all in NL-82/NL-81 later phases; see section 8).
+Historical P0/P1 non-goals were the SQLite index, `show` verb, intent presets, TUI, subagent
+family rollup, and field-weighted ranking. The current accepted series includes these session
+finder surfaces except the optional TUI and intent presets.
 
 ## 2. Evidence the plan rests on (reproduce before changing code)
 
