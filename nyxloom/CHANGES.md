@@ -20,9 +20,11 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   logs use the host-configured `--runs-dir`, and repeated sources do not mark
   an otherwise complete report partial. Claude content-block rows collapse by
   safe `message.id`; rows without a safe ID retain call counts but make token
-  and cost totals unknown. New IDs seen during aggregation keep their observed
-  usage, while changed or missing IDs remain unknown and mark coverage
-  indeterminate.
+  and cost totals unknown. Unconflicted IDs first seen during aggregation keep
+  their observed usage without making coverage indeterminate; conflicting
+  repeats retain the first observed usage and mark the family indeterminate.
+  Changed or missing indexed IDs have unknown usage, and failed index passes
+  preserve rows absent from the partial index while disclosing the limitation.
 - `nyxloom-harness search --view hits` searches normalized source records with
   regex/literal matching, role and record-type filters, normalized context,
   counts, and JSON output across explicit session-family, project, store,
