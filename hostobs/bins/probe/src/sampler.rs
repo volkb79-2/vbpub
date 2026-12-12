@@ -1415,8 +1415,9 @@ mod tests {
         fs.file("/sys/kernel/debug/zswap/stored_pages", "3\n", 5);
         fs.file("/sys/kernel/mm/ksm/run", "1\n", 6);
         fs.file("/sys/kernel/mm/ksm/pages_sharing", "42\n", 7);
-        fs.directory("/proc/self", 8);
-        fs.file("/proc/self/auxv", auxv(4096), 9);
+        fs.directory("/cg/a.slice", 8);
+        fs.directory("/proc/self", 9);
+        fs.file("/proc/self/auxv", auxv(4096), 10);
 
         let mut sampler = sampler(fs, "/cg", 16, 64);
         let tick = sampler.tick();
