@@ -31,12 +31,11 @@ use std::path::Path;
 use hostobs_serve::classify::{classify, Mode, Phase, Prefix, Query};
 use hostobs_serve::limits::Level;
 
-/// The three documents that face an adopter, relative to the project root.
-const DOCUMENTS: [&str; 3] = [
-    "README.md",
-    "../../docs/DESIGN-GUIDE.md",
-    "../../docs/CONSUMERS.md",
-];
+/// The three documents that face an adopter, relative to the project root (`hostobs/`).
+///
+/// They are this project's own documents, not the monorepo's: `../../docs/CONSUMERS.md` would
+/// resolve to another checkout's copy of the name and certify a document nobody here wrote.
+const DOCUMENTS: [&str; 3] = ["README.md", "docs/DESIGN-GUIDE.md", "docs/CONSUMERS.md"];
 
 /// Examples a document shows *in order to be refused*, each with the reason it is shown that
 /// way. Empty: every request example in the three documents today is one a consumer is told to
