@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- **Fixed (HOB-130):** `assay-r1` loads again. M5b's `23c7ffd19` declared
+  `crates/act/src/command.rs` a judged target without adding `crates/act/src` to the lane's
+  `source_roots`, so assay 12.4.1 refused the whole lane with `ERROR/BAD_LANE_CONFIG` before
+  it judged anything — at every head from that commit on, while M5's and HOB-100's packets
+  claimed a four-lane gate that could not have run this lane. `crates/act/src` is declared
+  now, in both lanes: R1's 69 targets are unchanged and all inside a root, and `assay-r2`'s
+  changed-lines diff reaches `crates/act/src`, where it previously yielded no mutants. README,
+  `docs/CONSUMERS.md` and `docs/DESIGN-GUIDE.md` state the eight roots and the 69 targets.
+
 - **Added (HOB-100):** `tools/live-demo.py --assess-transcript PATH --ticks N` judges a
   **recorded** transcript with the same `assess()` the live demo uses, printing one line,
   `ASSESS PASS` or `ASSESS FAIL <reason>`, and exiting 0/1/2. It starts no process, opens no
