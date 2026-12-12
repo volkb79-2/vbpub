@@ -497,13 +497,18 @@ def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
         message_id="shared-message",
     )
     repeated["uuid"] = "claude-repeated-copy"
+    repeated["timestamp"] = "not-a-timestamp"
     repeated["message"]["content"] = [{
         "type": "text", "text": "Synthetic repeated response.",
     }, {
         "type": "tool_use", "id": "tool-repeated", "name": "edit",
         "input": {"file_path": "/tmp/private-b"},
     }]
-    identical_path = _write_jsonl(tmp_path / "claude-identical.jsonl", [first, repeated])
+    identical_path = _write_jsonl(tmp_path / "claude-identical.jsonl", [
+        {"type": "file-history-snapshot", "messageId": "metadata-before-calls"},
+        first,
+        repeated,
+    ])
 
     rows = stats.build_call_rows(identical_path, fmt="claude-code")
     first_rows = [row for row in rows if row.marker == "claude-first-copy"]
@@ -520,7 +525,7 @@ def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
     calls = metrics.load_calls(identical_path)
     assert len(calls) == 1
     assert calls[0].input_tokens == 12
-    tool_uses = list(metrics.iter_tool_uses_full_records(identical_path))
+    tool_uses = list(metrics.iter_tool_uses_full(identical_path))
     assert [(index, tool_id, name) for index, tool_id, name, _input in tool_uses] == [
         (0, "tool-first", "read"), (0, "tool-repeated", "edit"),
     ]
@@ -540,6 +545,22 @@ def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
     assert conflict_rows
     assert all(row.input_tokens is None for row in conflict_rows)
     assert metrics.load_calls(conflict_path) == []
+
+    ambiguous_first = _claude_call(
+        "2026-12-10T00:00:04Z", "model-a", _usage(12, 3, 5, 7),
+        message_id="first-message",
+    )
+    ambiguous_first["uuid"] = "ambiguous-marker"
+    ambiguous_second = _claude_call(
+        "2026-12-10T00:00:05Z", "model-a", _usage(12, 3, 5, 7),
+        message_id="second-message",
+    )
+    ambiguous_second["uuid"] = "ambiguous-marker"
+    ambiguous_path = _write_jsonl(
+        tmp_path / "claude-ambiguous-marker.jsonl",
+        [ambiguous_first, ambiguous_second],
+    )
+    assert metrics.load_calls(ambiguous_path) == []
 
 
 def test_usage_reader_yields_before_consuming_later_records(monkeypatch, tmp_path):
@@ -1388,12 +1409,20 @@ def test_pi_run_stream_as_primary_keeps_controller_run_role_and_counts(tmp_path)
     assert report["family"]["codex_run_count"] == 0
 
 
-def test_unresolvable_family_reference_is_reported_without_aborting(tmp_path):
+def test_unresolvable_family_reference_is_reported_without_aborting(monkeypatch, tmp_path):
     source = _write_jsonl(tmp_path / "claude.jsonl", [
         _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
     ])
     loop = tmp_path / "self-loop"
     loop.symlink_to(loop)
+    original_resolve = Path.resolve
+
+    def fail_loop_resolution(path, *args, **kwargs):
+        if path == loop:
+            raise RuntimeError("synthetic path resolution failure")
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", fail_loop_resolution)
     primary = FamilyMember("claude", "root", source, "primary")
     family = SessionFamily(
         client="claude", root_session_id="root", requested_path=source,
@@ -1404,7 +1433,7 @@ def test_unresolvable_family_reference_is_reported_without_aborting(tmp_path):
         ),),
     )
 
-    report = build_usage_report(family)
+    report = build_usage_report(family, runs_dir=loop)
 
     assert report["family"]["status"] == "indeterminate"
     assert any(issue["code"] == "path_resolution_failed" for issue in report["family"]["issues"])

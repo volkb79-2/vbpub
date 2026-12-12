@@ -15,6 +15,13 @@ from nyxloom.session_extract import stats
 def _rec(**kw):
     base = {"parentUuid": None, "sessionId": "s1", "isSidechain": False}
     base.update(kw)
+    message = base.get("message")
+    if base.get("type") == "assistant" and isinstance(message, dict):
+        # Usage projections require stable message identity. Synthetic records
+        # use message.id separately from the row uuid.
+        message = dict(message)
+        message.setdefault("id", f"message-{base['uuid']}")
+        base["message"] = message
     return base
 
 

@@ -176,12 +176,9 @@ def _iter_tool_uses_full_records(path: Path):
             or usage.message_id not in index_by_message_id
         ):
             continue
-        try:
-            timestamp = _parse_ts(usage.timestamp) if usage.timestamp else None
-        except ValueError:
-            timestamp = None
-        if timestamp is None:
-            continue
+        # Membership proves this message ID already has a representative that
+        # passed load_calls' timestamp and usage checks. Keep tool blocks from
+        # repeated copies even if that copy has a malformed timestamp.
         message = record.get("message")
         content = message.get("content") if isinstance(message, dict) else None
         if isinstance(content, list):

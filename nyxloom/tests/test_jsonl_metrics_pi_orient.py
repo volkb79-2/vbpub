@@ -66,6 +66,14 @@ def _partial(tid: str, name: str, args: dict, text: str) -> dict:
 
 
 def _write(tmp_path: Path, name: str, records: list[dict]) -> Path:
+    for index, record in enumerate(records):
+        message = record.get("message")
+        if (
+            record.get("type") == "assistant"
+            and isinstance(message, dict)
+            and isinstance(message.get("usage"), dict)
+        ):
+            message.setdefault("id", f"synthetic-message-{index}")
     path = tmp_path / name
     path.write_text("".join(json.dumps(r) + "\n" for r in records))
     return path
