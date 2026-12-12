@@ -7,9 +7,10 @@
 #
 # R0/R1/R3 here mirror the shape tls-edge's release-gate uses; R2 (mutation) is
 # deliberately absent: mutation needs a killed-mutant budget this project has not
-# earned yet (the suite measures 31.69% COMBINED line+branch, 85-of-536 branches), and an R2 lane that mostly
-# reports survivors trains people to ignore it. Add it once the ratchet below is
-# meaningfully raised.
+# earned yet, and an R2 lane that mostly reports survivors trains people to ignore
+# it. Add it once the ratchet below is meaningfully raised. The measured R1
+# figures live in the ratchet comment beside `fail_under`, so there is exactly one
+# place to maintain them.
 schema_version = 2
 
 [lanes.coverage]
