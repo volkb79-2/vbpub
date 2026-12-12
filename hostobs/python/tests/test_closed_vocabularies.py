@@ -145,9 +145,10 @@ ENTRY_FIELDS = frozenset(("position", "variant", "name", "message", "detail"))
 HEADER_FIELDS = frozenset(("version", "presented_in", "codes"))
 
 
-def check_entry(entry: object, where: str, source: Path = REGISTRY) -> None:
-    """One entry's shape: exactly ``ENTRY_FIELDS``, no empty field, and a non-empty ``detail``
-    key list. The position's value is the entry's place in the file and is checked separately."""
+def check_entry(entry: object, where: str, source: Path | str = REGISTRY) -> None:
+    """One entry's shape: exactly ``ENTRY_FIELDS``, no empty field, and a ``detail`` key list
+    whose every key is a non-empty string. The position's value is the entry's place in the
+    file and is checked separately."""
     if not isinstance(entry, dict):
         raise AssertionError(f"{source}: {where} is not an object")
     if set(entry) != ENTRY_FIELDS:
@@ -161,54 +162,61 @@ def check_entry(entry: object, where: str, source: Path = REGISTRY) -> None:
         if not isinstance(entry[key], str) or not entry[key]:
             raise AssertionError(f"{source}: {where} has no `{key}` string")
     detail = entry["detail"]
-    if not isinstance(detail, list) or not all(isinstance(key, str) and key for key in detail):
+    if not isinstance(detail, list):
         raise AssertionError(f"{source}: {where} has no `detail` key list")
+    for key in detail:
+        if not isinstance(key, str):
+            raise AssertionError(f"{source}: {where} has a `detail` key that is not a string")
+        if not key:
+            raise AssertionError(f"{source}: {where} has an empty `detail` key")
 
 
-def check_position(entry: dict, at: int) -> None:
+def check_position(entry: dict, at: int, source: Path | str = REGISTRY) -> None:
     """The file's order and the number the entry states for itself must agree, so a reorder that
     leaves the numbers behind fails before any copy is compared."""
     if entry["position"] != at:
-        raise AssertionError(f"{REGISTRY}: entry {at} states position {entry['position']}, not {at}")
+        raise AssertionError(
+            f"{source}: entry {at} states position {entry['position']}, not {at}"
+        )
 
 
-def validate_registry(spec: object) -> list[dict]:
+def validate_registry(spec: object, source: Path | str = REGISTRY) -> list[dict]:
     """The registry's structure: the header (`version` 1, `presented_in` naming a real section), the
     ``codes`` list, every entry's shape and position, and no repeated identifier or spelling. A
-    test may hand this a spec of its own."""
+    test may hand this a spec and the source its failures name."""
     if not isinstance(spec, dict):
-        raise AssertionError(f"{REGISTRY}: not a JSON object")
+        raise AssertionError(f"{source}: not a JSON object")
     if set(spec) != HEADER_FIELDS:
         raise AssertionError(
-            f"{REGISTRY}: the file has the fields {sorted(spec)}, not {sorted(HEADER_FIELDS)}"
+            f"{source}: the file has the fields {sorted(spec)}, not {sorted(HEADER_FIELDS)}"
         )
     version = spec["version"]
     if isinstance(version, bool) or not isinstance(version, int) or version != 1:
-        raise AssertionError(f"{REGISTRY}: `version` is {version!r}, not 1")
+        raise AssertionError(f"{source}: `version` is {version!r}, not 1")
     presented_in = spec["presented_in"]
     if not isinstance(presented_in, str) or " section " not in presented_in:
-        raise AssertionError(f"{REGISTRY}: `presented_in` is not `<path> section <n>`")
+        raise AssertionError(f"{source}: `presented_in` is not `<path> section <n>`")
     path, _, section = presented_in.rpartition(" section ")
     try:
         text = read(HOSTOBS / path)
     except OSError as error:
-        raise AssertionError(f"{REGISTRY}: `presented_in` names {path}: {error}") from None
+        raise AssertionError(f"{source}: `presented_in` names {path}: {error}") from None
     heading = f"## {section}."
     if not any(line.startswith(heading) for line in text.splitlines()):
         raise AssertionError(
-            f"{REGISTRY}: `presented_in` names section {section}, and {path} has no "
+            f"{source}: `presented_in` names section {section}, and {path} has no "
             f"`{heading}` heading"
         )
     codes = spec.get("codes")
     if not isinstance(codes, list) or not codes:
-        raise AssertionError(f"{REGISTRY}: no `codes` list")
+        raise AssertionError(f"{source}: no `codes` list")
     for at, entry in enumerate(codes, start=1):
-        check_entry(entry, f"entry {at}")
-        check_position(entry, at)
+        check_entry(entry, f"entry {at}", source)
+        check_position(entry, at, source)
     for field in ("variant", "name"):
         values = [entry[field] for entry in codes]
         if len(set(values)) != len(values):
-            raise AssertionError(f"{REGISTRY}: the `{field}` field repeats a value")
+            raise AssertionError(f"{source}: the `{field}` field repeats a value")
     return codes
 
 
@@ -296,37 +304,48 @@ class ClosedErrorCodes(unittest.TestCase):
 
 
 class RegistryShape(unittest.TestCase):
-    """The loader's own refusals, with a spec the test owns: each check must be able to fail."""
+    """The loader's own refusals, with a spec the test owns: each check witnessed here must be
+    able to fail, and its message names the source the test handed it."""
 
     def test_a_position_that_contradicts_the_file_order_is_rejected(self) -> None:
         spec = json.loads(read(REGISTRY))
         spec["codes"][1]["position"] = 1
-        with self.assertRaisesRegex(AssertionError, "entry 2 states position 1, not 2"):
-            validate_registry(spec)
+        with self.assertRaisesRegex(
+            AssertionError, "the test's registry: entry 2 states position 1, not 2"
+        ):
+            validate_registry(spec, "the test's registry")
 
     def test_an_entry_with_an_extra_field_is_rejected(self) -> None:
         spec = json.loads(read(REGISTRY))
         spec["codes"][0]["note"] = "no loader reads this"
-        with self.assertRaisesRegex(AssertionError, "entry 1 has the fields"):
-            validate_registry(spec)
+        with self.assertRaisesRegex(
+            AssertionError, "the test's registry: entry 1 has the fields"
+        ):
+            validate_registry(spec, "the test's registry")
 
     def test_a_version_that_is_not_one_is_rejected(self) -> None:
         spec = json.loads(read(REGISTRY))
         spec["version"] = 2
-        with self.assertRaisesRegex(AssertionError, "`version` is 2, not 1"):
-            validate_registry(spec)
+        with self.assertRaisesRegex(
+            AssertionError, "the test's registry: `version` is 2, not 1"
+        ):
+            validate_registry(spec, "the test's registry")
 
     def test_presented_in_must_name_a_section_the_document_has(self) -> None:
         spec = json.loads(read(REGISTRY))
         spec["presented_in"] = "docs/WIRE.md section 99"
-        with self.assertRaisesRegex(AssertionError, "no `## 99.` heading"):
-            validate_registry(spec)
+        with self.assertRaisesRegex(
+            AssertionError, "the test's registry: `presented_in` names section 99"
+        ):
+            validate_registry(spec, "the test's registry")
 
     def test_an_empty_detail_key_is_rejected(self) -> None:
         spec = json.loads(read(REGISTRY))
         spec["codes"][9]["detail"] = [""]
-        with self.assertRaisesRegex(AssertionError, "entry 10 has no `detail` key list"):
-            validate_registry(spec)
+        with self.assertRaisesRegex(
+            AssertionError, "the test's registry: entry 10 has an empty `detail` key"
+        ):
+            validate_registry(spec, "the test's registry")
 
 
 class RecipeExample(unittest.TestCase):
