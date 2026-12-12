@@ -16,6 +16,7 @@ use hostobs_kernel::clock::{Clock, SystemClock, Timeline};
 use hostobs_kernel::fs::{Fs, FsError, RealFs};
 use hostobs_kernel::identity::cgroup_identity;
 use hostobs_kernel::procfs::{self, HostSnapshot, Proc, Roots};
+use hostobs_kernel::sysfs;
 use hostobs_kernel::Bounds;
 use hostobs_model::identity::{
     CgroupKey, IdentityError as ModelIdentityError, IncarnationRegistry, DEFAULT_ACTIVE_MAX,
@@ -83,6 +84,11 @@ const METRIC_MAPPINGS: &[MetricMapping] = &[
     ("io.stat", "io.cost.indelay", "io.cost.indelay"),
     ("io.stat", "io.cost.vrate", "io.cost.vrate"),
     ("memory.events", "memev.oom_kill", "memev.oom_kill"),
+    (
+        "memory.events.local",
+        "memevl.oom_kill",
+        "memevl.oom_kill",
+    ),
     ("cpu.pressure", "psi.cpu.some.avg10", "psi.cpu.some.avg10"),
     ("cpu.pressure", "psi.cpu.full.avg10", "psi.cpu.full.avg10"),
     ("cpu.pressure", "psi.cpu.some.total", "psi.cpu.some.total"),
@@ -115,10 +121,16 @@ const METRIC_MAPPINGS: &[MetricMapping] = &[
     ("proc.stat", "proc.processes", "host.forks"),
     ("proc.stat", "proc.procs_running", "host.procs_running"),
     ("proc.stat", "proc.procs_blocked", "host.procs_blocked"),
+    ("proc.stat", "cpu.busy_pct", "cpu.busy_pct"),
     ("loadavg", "one", "host.load1"),
     ("loadavg", "five", "host.load5"),
     ("loadavg", "fifteen", "host.load15"),
-    ("sysfs.ksm", "run", "ksm.runs"),
+    ("sysfs.zswap", "enabled", "zswap.enabled"),
+    ("sysfs.zswap", "max_pool_percent", "zswap.max_pool_percent"),
+    ("sysfs.zswap.debugfs", "pool_total_size", "zswap.pool_bytes"),
+    ("sysfs.zswap.debugfs", "stored_pages", "zswap.stored_bytes"),
+    ("sysfs.ksm", "run", "ksm.run"),
+    ("sysfs.ksm", "pages_sharing", "ksm.pages_sharing"),
     ("daemon", "cgroups_skipped", "probe.cgroups_skipped"),
     ("daemon", "ticks_skipped", "probe.ticks_skipped"),
 ];
@@ -311,6 +323,7 @@ pub struct Sampler<F, C> {
     fs: F,
     clock: C,
     proc_root: Proc,
+    sys_root: PathBuf,
     cgroup_root: PathBuf,
     cfg: SamplerConfig,
     registry: IncarnationRegistry,
@@ -319,6 +332,7 @@ pub struct Sampler<F, C> {
     metric_columns: Arc<MetricColumnIndex>,
     seq: u64,
     ticks_skipped: u64,
+    prev_cpu: Option<(u64, u64)>,
     next_deadline_ns: u64,
 }
 
@@ -357,6 +371,7 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             fs,
             clock,
             proc_root: Proc::new(roots.proc),
+            sys_root: roots.sys,
             cgroup_root: roots.cgroup,
             cfg,
             registry: IncarnationRegistry::with_max(registry_max),
@@ -365,6 +380,7 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             metric_columns,
             seq: 0,
             ticks_skipped: 0,
+            prev_cpu: None,
             next_deadline_ns,
         })
     }
@@ -380,6 +396,9 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
 
         let (rows, cgroups_skipped) = self.walk();
         let host = procfs::read_host(&self.fs, &self.proc_root, Bounds::POLICY);
+        let busy = self.cpu_busy(&host);
+        let page_bytes = procfs::read_page_bytes(&self.fs, &self.proc_root, Bounds::POLICY)
+            .map_err(|error| error.quality());
         let topology = FixedTopology::with_default(DeviceTopology::Unknown);
         let mut all_samples = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -393,7 +412,15 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 &snapshot,
             );
             if row.label == "/" {
-                fill_host(&self.positions, &mut samples, &host);
+                fill_host(
+                    &self.fs,
+                    &self.sys_root,
+                    &self.positions,
+                    &mut samples,
+                    &host,
+                    busy,
+                    page_bytes,
+                );
                 set(
                     &self.positions,
                     &mut samples,
@@ -587,7 +614,7 @@ fn facts(metric: Metric) -> MetricFacts {
 fn value_type(name: &str) -> MetricValueType {
     if matches!(
         name,
-        "io.cost.vrate" | "host.load1" | "host.load5" | "host.load15"
+        "io.cost.vrate" | "host.load1" | "host.load5" | "host.load15" | "cpu.busy_pct"
     ) || name.starts_with("psi.") && name.ends_with(".avg10")
     {
         MetricValueType::F64
@@ -627,7 +654,10 @@ fn fill_cgroup<F: Fs>(
     let mut failure_quality = Quality::Absent;
     let mut pressure = None;
     for &(file, reader, published) in METRIC_MAPPINGS {
-        if matches!(file, "proc.stat" | "loadavg" | "daemon") {
+        if matches!(
+            file,
+            "proc.stat" | "loadavg" | "daemon" | "sysfs.zswap" | "sysfs.zswap.debugfs" | "sysfs.ksm"
+        ) {
             continue;
         }
         if current_file != Some(file) {
@@ -683,20 +713,103 @@ fn pressure_resource(file: &str) -> Option<cgroup::PressureResource> {
     }
 }
 
-fn fill_host(
+/// The aggregate CPU tick totals from `/proc/stat`: `(busy, total)`.
+///
+/// `total` is `busy + idle + iowait`. `guest` and `guest_nice` are left out on purpose:
+/// the kernel already counts them inside `user`/`nice` (proc(5)), so adding them would
+/// double-count a guest's time. A field that is not a measurement keeps its own quality,
+/// and a field the successfully read file does not list is `absent`.
+fn cpu_ticks(readings: &cgroup::Readings) -> Result<(u64, u64), Quality> {
+    let field = |name: &str| -> Result<u64, Quality> {
+        let metric = format!("proc.cpu.{name}");
+        match readings.get(&metric) {
+            Some(reading) => reading.u64().ok_or_else(|| reading.quality()),
+            None => Err(Quality::Absent),
+        }
+    };
+    let busy = ["user", "nice", "system", "irq", "softirq", "steal"]
+        .into_iter()
+        .try_fold(0u64, |sum, name| {
+            field(name).map(|ticks| sum.saturating_add(ticks))
+        })?;
+    let idle = field("idle")?;
+    let iowait = field("iowait")?;
+    Ok((
+        busy,
+        busy.saturating_add(idle).saturating_add(iowait),
+    ))
+}
+
+/// `cpu.busy_pct` over the sampler's own two readings of `/proc/stat`.
+///
+/// The interval is the sampler's tick period, widened by any skipped deadline: the delta
+/// is between the previous tick's aggregate ticks and this one's, and a host with no
+/// skipped tick is measured over exactly one period. The states a cell can take, enumerated
+/// because a consumer must be able to tell them apart:
+///
+/// - `ok`: `delta_busy / delta_total * 100` over that interval;
+/// - `absent`: the first tick has no previous reading, so there is no interval yet; a
+///   `proc.cpu.*` key missing from a successfully read file is an absence too;
+/// - `unreadable`: `/proc/stat` or one of the CPU tick fields did not parse;
+/// - `reset`: a tick counter went backwards between the two readings, so there is no
+///   non-negative delta to divide;
+/// - `not-sampled`: no tick advanced between the two readings, so `0/0` has no rate.
+fn cpu_busy(&mut self, host: &HostSnapshot) -> Sample {
+    let current = match &host.stat {
+        Ok(readings) => match cpu_ticks(readings) {
+            Ok(totals) => totals,
+            Err(quality) => return missing(quality),
+        },
+        Err(error) => return missing(error.quality()),
+    };
+    let previous = self.prev_cpu.replace(current);
+    let Some((previous_busy, previous_total)) = previous else {
+        // The first tick is a baseline, not a measurement: there is no interval to divide
+        // by, and a zero here would be an invented reading.
+        return missing(Quality::Absent);
+    };
+    if current.0 < previous_busy || current.1 < previous_total {
+        return missing(Quality::Reset);
+    }
+    let total = current.1 - previous_total;
+    if total == 0 {
+        return missing(Quality::NotSampled);
+    }
+    let busy = current.0 - previous_busy;
+    Sample::measured(Value::F64(100.0 * busy as f64 / total as f64))
+}
+
+fn sample_of(reading: Result<Sample, KernelError>) -> Sample {
+    match reading {
+        Ok(reading) => reading,
+        Err(error) => missing(error.quality()),
+    }
+}
+
+fn fill_host<F: Fs>(
+    fs: &F,
+    sys: &Path,
     positions: &BTreeMap<&'static str, usize>,
     samples: &mut [Sample],
     host: &HostSnapshot,
+    busy: Sample,
+    page_bytes: Result<u64, Quality>,
 ) {
     for &(file, reader, published) in METRIC_MAPPINGS {
         let sample = match file {
-            "proc.stat" => match &host.stat {
-                Ok(readings) => readings
-                    .get(reader)
-                    .copied()
-                    .unwrap_or_else(|| missing(Quality::Unsupported)),
-                Err(error) => missing(error.quality()),
-            },
+            "proc.stat" => {
+                if reader == "cpu.busy_pct" {
+                    busy
+                } else {
+                    match &host.stat {
+                        Ok(readings) => readings
+                            .get(reader)
+                            .copied()
+                            .unwrap_or_else(|| missing(Quality::Unsupported)),
+                        Err(error) => missing(error.quality()),
+                    }
+                }
+            }
             "loadavg" => match &host.loadavg {
                 Ok(load) => measured(Value::F64(match reader {
                     "one" => load.one,
@@ -706,6 +819,22 @@ fn fill_host(
                 })),
                 Err(error) => missing(error.quality()),
             },
+            "sysfs.zswap" => sample_of(match reader {
+                "enabled" => sysfs::zswap_enabled(fs, sys, Bounds::POLICY),
+                "max_pool_percent" => sysfs::zswap_max_pool_percent(fs, sys, Bounds::POLICY),
+                _ => continue,
+            }),
+            "sysfs.zswap.debugfs" => sample_of(match reader {
+                "pool_total_size" => sysfs::zswap_pool_bytes(fs, sys, Bounds::POLICY),
+                "stored_pages" => sysfs::zswap_stored_bytes(fs, sys, page_bytes, Bounds::POLICY),
+                _ => continue,
+            }),
+            "sysfs.ksm" => sample_of(match reader {
+                "run" => sysfs::ksm_run(fs, sys, Bounds::POLICY),
+                "pages_sharing" => sysfs::ksm_pages_sharing(fs, sys, Bounds::POLICY),
+                _ => continue,
+            }),
+            "daemon" => continue,
             _ => continue,
         };
         set(positions, samples, published, sample);
@@ -912,7 +1041,8 @@ mod tests {
     };
     use hostobs_kernel::clock::{Clock, ManualClock};
     use hostobs_kernel::procfs::Roots;
-    use hostobs_model::metric::{sampler_baseline, Source};
+    use hostobs_kernel::sysfs::Switch;
+    use hostobs_model::metric::{sampler_baseline, MetricKind, Source};
     use hostobs_serve::backend::TickData as Data;
 
     const WALL: i64 = 1_700_000_000_000_000_000;
@@ -1182,6 +1312,211 @@ mod tests {
             sampler_only.is_empty(),
             "METRIC_MAPPINGS publishes names the registry does not declare, so the sampler \
              refuses to start: {sampler_only:?}"
+        );
+    }
+
+    fn proc_stat_tree(cpu_line: &str) -> MemFs {
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        fs.file("/proc/stat", cpu_line, 2);
+        fs
+    }
+
+    /// One auxiliary vector carrying `AT_PAGESZ` and terminated by `AT_NULL`, in the
+    /// target's own `usize` words. The test builds a real `/proc/self/auxv` rather than
+    /// hardcoding 4096, so a page size is a measured fact here too.
+    fn auxv(page_bytes: u64) -> Vec<u8> {
+        fn push_word(out: &mut Vec<u8>, value: u64) {
+            if core::mem::size_of::<usize>() == 8 {
+                out.extend_from_slice(&value.to_ne_bytes());
+            } else {
+                let word = u32::try_from(value).expect("a 32-bit auxiliary-vector word");
+                out.extend_from_slice(&word.to_ne_bytes());
+            }
+        }
+        let mut out = Vec::new();
+        for (kind, value) in [(6u64, page_bytes), (0, 0)] {
+            push_word(&mut out, kind);
+            push_word(&mut out, value);
+        }
+        out
+    }
+
+    #[test]
+    fn cpu_busy_pct_needs_two_ticks_and_names_every_state_it_can_hold() {
+        let mut sampler = sampler(
+            proc_stat_tree("cpu 10 0 10 80 0 0 0 0 0 0\nctxt 1\n"),
+            "/cg",
+            16,
+            64,
+        );
+        let first = sampler.tick();
+        assert_eq!(
+            value(&first, "cpu.busy_pct", 0),
+            (0, Quality::Absent.code()),
+            "the first tick is a baseline: no interval, so no percentage"
+        );
+
+        sampler.fs = proc_stat_tree("cpu 20 0 10 100 0 0 0 0 0 0\nctxt 2\n");
+        let second = sampler.tick();
+        let (bits, quality) = value(&second, "cpu.busy_pct", 0);
+        assert_eq!(quality, Quality::Ok.code());
+        assert!(
+            (f64::from_bits(bits) - 100.0 * 10.0 / 30.0).abs() < 1e-12,
+            "busy 10 of 30 ticks between the readings"
+        );
+
+        let unchanged = sampler.tick();
+        assert_eq!(
+            value(&unchanged, "cpu.busy_pct", 0),
+            (0, Quality::NotSampled.code()),
+            "no tick advanced between the readings: 0/0 has no rate"
+        );
+
+        sampler.fs = proc_stat_tree("cpu 5 0 10 100 0 0 0 0 0 0\nctxt 3\n");
+        let backwards = sampler.tick();
+        assert_eq!(
+            value(&backwards, "cpu.busy_pct", 0),
+            (0, Quality::Reset.code()),
+            "a tick counter that went backwards has no non-negative delta"
+        );
+    }
+
+    #[test]
+    fn cpu_busy_pct_keeps_the_quality_of_a_refused_proc_stat() {
+        let mut unreadable = sampler(proc_stat_tree("not a status file\n"), "/cg", 16, 64);
+        let tick = unreadable.tick();
+        for name in ["cpu.busy_pct", "host.ctxt"] {
+            assert_eq!(
+                value(&tick, name, 0),
+                (0, Quality::Unreadable.code()),
+                "{name}: a present file that does not parse is unreadable"
+            );
+        }
+
+        let mut empty = MemFs::new();
+        empty.directory("/cg", 1);
+        let mut missing = sampler(empty, "/cg", 16, 64);
+        let tick = missing.tick();
+        assert_eq!(
+            value(&tick, "cpu.busy_pct", 0),
+            (0, Quality::Absent.code()),
+            "a missing /proc/stat is an absence, not a measured zero"
+        );
+    }
+
+    #[test]
+    fn sysfs_features_are_state_codes_and_measured_numbers_on_the_root_row() {
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        fs.file("/sys/module/zswap/parameters/enabled", "Y\n", 2);
+        fs.file("/sys/module/zswap/parameters/max_pool_percent", "20\n", 3);
+        fs.file("/sys/kernel/debug/zswap/pool_total_size", "8192\n", 4);
+        fs.file("/sys/kernel/debug/zswap/stored_pages", "3\n", 5);
+        fs.file("/sys/kernel/mm/ksm/run", "1\n", 6);
+        fs.file("/sys/kernel/mm/ksm/pages_sharing", "42\n", 7);
+        fs.directory("/proc/self", 8);
+        fs.file("/proc/self/auxv", auxv(4096), 9);
+
+        let mut sampler = sampler(fs, "/cg", 16, 64);
+        let tick = sampler.tick();
+        for (name, expected, quality) in [
+            ("zswap.enabled", u64::from(Switch::On.code()), Quality::Ok),
+            ("zswap.max_pool_percent", 20, Quality::Ok),
+            ("zswap.pool_bytes", 8192, Quality::Ok),
+            ("zswap.stored_bytes", 3 * 4096, Quality::Ok),
+            ("ksm.run", u64::from(Switch::On.code()), Quality::Ok),
+            ("ksm.pages_sharing", 42, Quality::Ok),
+        ] {
+            assert_eq!(
+                value(&tick, name, 0),
+                (expected, quality.code()),
+                "{name} is a measured host fact on the root row"
+            );
+        }
+        for name in ["zswap.enabled", "ksm.run"] {
+            let (_, column) = tick.metric_column(name).expect("state column");
+            let kind = MetricKind::from_code(column.kind.code()).expect("a model metric kind");
+            assert_eq!(
+                kind,
+                MetricKind::State,
+                "{name} is a state fact and publishes a code, not a string"
+            );
+            let (cell, quality) = value(&tick, name, 0);
+            assert_eq!(quality, Quality::Ok.code());
+            assert_eq!(
+                Switch::from_code(u8::try_from(cell).expect("a state code byte")),
+                Some(Switch::On),
+                "{name}'s cell is matched through the closed code table"
+            );
+        }
+
+        assert_eq!(
+            value(&tick, "zswap.enabled", 1),
+            (0, Quality::Absent.code()),
+            "host facts are root-row only"
+        );
+    }
+
+    #[test]
+    fn absent_sysfs_sources_are_unsupported_and_an_absent_page_size_is_its_own_reason() {
+        let mut bare = MemFs::new();
+        bare.directory("/cg", 1);
+        let mut empty = sampler(bare, "/cg", 16, 64);
+        let tick = empty.tick();
+        for name in [
+            "zswap.enabled",
+            "zswap.max_pool_percent",
+            "zswap.pool_bytes",
+            "zswap.stored_bytes",
+            "ksm.run",
+            "ksm.pages_sharing",
+        ] {
+            assert_eq!(
+                value(&tick, name, 0),
+                (0, Quality::Unsupported.code()),
+                "{name}: a kernel feature that is not there is unsupported, not zero"
+            );
+        }
+
+        // The debugfs page count exists, but the page size does not: the cell is absent
+        // with the page-size read's own reason, never the page count wearing a byte unit.
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        fs.file("/sys/kernel/debug/zswap/stored_pages", "3\n", 2);
+        let mut pages_only = sampler(fs, "/cg", 16, 64);
+        let tick = pages_only.tick();
+        assert_eq!(
+            value(&tick, "zswap.stored_bytes", 0),
+            (0, Quality::Absent.code()),
+            "an absent AT_PAGESZ is an absence, not a 4096-byte guess"
+        );
+    }
+
+    #[test]
+    fn a_local_oom_kill_comes_from_memory_events_local_on_every_cgroup_row() {
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        fs.file("/cg/memory.events.local", "oom_kill 0\n", 2);
+        fs.directory("/cg/a.slice", 3);
+        fs.file("/cg/a.slice/memory.events.local", "oom_kill 2\n", 4);
+
+        let mut sampler = sampler(fs, "/cg", 16, 64);
+        let tick = sampler.tick();
+        assert_eq!(
+            value(&tick, "memevl.oom_kill", 0),
+            (0, Quality::Ok.code()),
+            "a measured zero is a value"
+        );
+        assert_eq!(
+            value(&tick, "memevl.oom_kill", 1),
+            (2, Quality::Ok.code()),
+            "a child cgroup reads its own local count"
+        );
+        assert_eq!(
+            value(&tick, "memev.oom_kill", 0),
+            (0, Quality::Absent.code()),
+            "the hierarchical file is not read here, and its absence is `absent`"
         );
     }
 
