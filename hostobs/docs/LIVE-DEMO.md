@@ -120,17 +120,17 @@ python3 -I tools/live-demo.py --assess-transcript /tmp/hostobs-live-demo.txt --t
 
 It prints exactly one line, `ASSESS PASS` or `ASSESS FAIL <reason>`, where `<reason>` is
 `assess()`'s own text, and exits **0** on PASS, **1** on FAIL and **2** on a usage refusal: a
-missing or unreadable `--assess-transcript` path (the message names it), a missing or
-non-positive `--ticks`, or any run option (`--probe`, `--watch`, `--cgroup-root`, `--out`)
+missing or unreadable `--assess-transcript` path (the message names it), a missing, non-integer
+or non-positive `--ticks`, or any run option (`--probe`, `--watch`, `--cgroup-root`, `--out`)
 given beside the mode. The mode reads the file and does nothing else — no probe process, no
 socket, no temporary directory — so it needs no dev/lane container marker.
 
-**Why it exists.** The P-11(b) guest checker was bash, because the Debian cloud image has no
-`python3`, and it matched substrings: `blocks=60` anywhere on a line, `closed<TAB>blocks=1` for
-the operator stream, distinct sequence numbers without a row count. A transcript that
-duplicated a tick, lost ten rows of one tick or replayed a sequence replayed PASS. Judging the
-recording here gives a guest's transcript — or an old run — the verdict its rows imply, with
-`assess()` as the only rule set.
+**Why it exists.** The P-11(b) guest checker is bash, because the Debian cloud image has no
+`python3`, and it matches substrings: `blocks=60` anywhere on a line, `closed<TAB>blocks=1` for
+the operator stream, distinct sequence numbers without a row count. In that run a transcript
+that duplicated a tick, lost ten rows of one tick or replayed a sequence replayed PASS.
+Judging the recording here gives a guest's transcript — or an old run — the verdict its rows
+imply, with `assess()` as the only rule set.
 
 **A full-table selection.** The demo's default selection asks three metrics. A run that should
 exercise the model table passes `--selection` explicitly, naming every metric

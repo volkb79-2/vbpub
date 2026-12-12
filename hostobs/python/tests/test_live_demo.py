@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The live-demo verdict, plus an opt-in run over the static cgroup fixture."""
+"""The live-demo verdict, the recorded-transcript mode, plus an opt-in fixture run."""
 
 from __future__ import annotations
 
@@ -108,6 +108,7 @@ def judged(text: str, ticks: int = 2) -> tuple[int, str, str]:
         path = Path(temporary) / "transcript.txt"
         path.write_text(text, encoding="utf-8")
         return mode(["--assess-transcript", str(path), "--ticks", str(ticks)])
+
 
 class Verdict(unittest.TestCase):
     def test_demo_config_uses_required_store_table_and_separate_tiers(self):
@@ -389,7 +390,7 @@ class TranscriptMode(unittest.TestCase):
     def test_a_clean_recording_passes(self):
         status, out, err = judged(transcript(f"{cpu(1, 100)}\n{cpu(2, 200)}"))
         self.assertEqual(status, 0, err)
-        self.assertEqual(out.strip(), "ASSESS PASS")
+        self.assertEqual(out, "ASSESS PASS\n")
         self.assertEqual(err, "")
 
     def test_a_duplicated_tick_block_fails(self):
@@ -421,7 +422,7 @@ class TranscriptMode(unittest.TestCase):
             transcript(f"{cpu(1, 100)}\n{cpu(2, 200)}", closed_observe=closed(600))
         )
         self.assertEqual(status, 0, err)
-        self.assertEqual(out.strip(), "ASSESS PASS")
+        self.assertEqual(out, "ASSESS PASS\n")
 
     def test_a_malformed_closed_line_fails(self):
         for closed_observe, message in (
@@ -494,7 +495,7 @@ class TranscriptMode(unittest.TestCase):
         with mock.patch.object(DEMO, "CONTAINER_MARKER", Path("/nonexistent/hostobs-marker")):
             status, out, err = judged(transcript(f"{cpu(1, 100)}\n{cpu(2, 200)}"))
         self.assertEqual(status, 0, err)
-        self.assertEqual(out.strip(), "ASSESS PASS")
+        self.assertEqual(out, "ASSESS PASS\n")
 
 
 @unittest.skipUnless(
