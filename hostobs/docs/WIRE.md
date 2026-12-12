@@ -802,8 +802,12 @@ inside a directory that exists keeps the `unsupported` meaning above. For `cpu.m
 never converted to a large number. A returned unit must resolve through systemd to `LoadState =
 loaded`, with a `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`; it
 must not be inferred from a name or cgroup directory alone. The resolved unit belongs to the
-turn's published tick, so `control_group` may have been resolved earlier in that tick, while the
-`slices` facts are read for the request itself. The allowed roots come from the required,
+turn's published tick: the resolution — a `control_group` or one of the refusals below — is what
+the probe established for that tick, so it may have been resolved earlier in that tick, and a
+unit that starts or stops inside a tick keeps answering with that tick's resolution (an earlier
+`unit-not-running`, or a `control_group` the unit has since left, whose slice facts are then
+`unknown`) until a request is served under the next published tick; the `slices` facts are read
+for the request itself. The allowed roots come from the required,
 nonempty `[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml`, and the
 systemd client the probe executes comes from the required, absolute `[resource_limits].systemctl_path`
 beside it (there is no `PATH` lookup); there is no
@@ -811,8 +815,9 @@ code fallback for an absent list, and a missing or empty list is a probe start-u
 
 The refusal vocabulary is closed: `unit-unresolvable` means systemd cannot resolve the named unit;
 `unit-not-loaded` means it is not `loaded` from an authored fragment root (including a transient or
-typo-created slice); `unit-not-running` means it is `loaded` and its `ControlGroup` is empty — systemd
-knows the unit and it is not running, so it has no cgroup now; `cgroup-path-not-absolute` means the
+typo-created slice); `unit-not-running` means it is `loaded` and its `ControlGroup` was empty when
+the tick's resolution was made — systemd knows the unit and it was not running, so it had no
+cgroup at that resolution; `cgroup-path-not-absolute` means the
 non-empty `ControlGroup` systemd returned is not absolute. An answer that established nothing about
 the unit — the child never answered, exited non-zero without printing `LoadState`, or printed any
 state other than `not-found` after a failed exit — is `internal`, never `unit-unresolvable`:
