@@ -11,7 +11,12 @@ from pathlib import Path
 from typing import Any
 
 from .locate import FamilyMember, SessionFamily
-from .usage_records import UsageRecord, iter_usage_records
+from .usage_records import (
+    ClaudeDedupeStats,
+    UsageRecord,
+    iter_unique_claude_messages,
+    iter_usage_records,
+)
 
 _TOKEN_FIELDS = {
     "input_tokens": "input_tokens",
@@ -478,6 +483,25 @@ def _append_issue(
     })
 
 
+def _try_resolve_path(path: Path) -> tuple[Path, str | None]:
+    try:
+        return path.resolve(strict=False), None
+    except (OSError, RuntimeError, ValueError) as exc:
+        return path.absolute(), f"{type(exc).__name__}: {exc}"
+
+
+def _resolved_path(
+    path: Path, issues: list[dict[str, str]], seen_issues: set[tuple[str, ...]],
+) -> Path:
+    resolved, error = _try_resolve_path(path)
+    if error is not None:
+        _append_issue(
+            issues, seen_issues, code="path_resolution_failed",
+            disposition="indeterminate", path=path, detail=error,
+        )
+    return resolved
+
+
 def _count_phrase(count: int, singular: str, plural: str) -> str:
     return f"{count} {singular if count == 1 else plural}"
 
@@ -492,13 +516,6 @@ def _malformed_source_detail(
         f"{reason_singular if count == 1 else reason_plural}; "
         f"first at {location}. Reported usage may be incomplete"
     )
-
-
-@dataclass
-class _ClaudeDedupeStats:
-    duplicate_rows: int = 0
-    conflicting_ids: set[str] = field(default_factory=set)
-    unidentified_rows: int = 0
 
 
 @dataclass
@@ -538,7 +555,7 @@ def _read_source(
 ) -> None:
     read_completed = False
     source_stats = _SourceReadStats()
-    claude_stats = _ClaudeDedupeStats()
+    claude_stats = ClaudeDedupeStats()
     read_error: OSError | sqlite3.Error | ValueError | None = None
     try:
         if source_format == "opencode":
@@ -557,7 +574,7 @@ def _read_source(
             )
         records = _count_source_records(records, source_stats)
         if source_format == "claude-code":
-            records = _iter_unique_claude_messages(records, claude_stats)
+            records = iter_unique_claude_messages(records, claude_stats)
         _read_call_records(
             session,
             records,
@@ -655,103 +672,6 @@ def _read_source(
         )
 
 
-def _claude_usage_signature(record: UsageRecord) -> tuple[Any, ...]:
-    return (
-        record.input_tokens,
-        record.cache_creation_tokens,
-        record.cache_creation_1h_tokens,
-        record.cache_creation_5m_tokens,
-        record.cache_read_tokens,
-        record.output_tokens,
-        record.thinking_tokens,
-        record.cost_usd,
-        record.cost_unit,
-        tuple(sorted((record.cost_dimensions or {}).items())),
-    )
-
-
-def _unknown_claude_usage(record: UsageRecord) -> UsageRecord:
-    """Keep row metadata but avoid presenting possibly duplicated usage as total."""
-    return replace(
-        record,
-        input_tokens=None,
-        cache_creation_tokens=None,
-        cache_read_tokens=None,
-        output_tokens=None,
-        thinking_tokens=None,
-        cost_usd=None,
-        cost_dimensions=None,
-        cost_unit=None,
-    )
-
-
-def _claude_message_id(record: UsageRecord) -> str | None:
-    if (
-        record.source_format == "claude-code"
-        and record.kind == "call"
-        and record.assistant_call
-    ):
-        return record.message_id
-    return None
-
-
-def _iter_unique_claude_messages(
-    records: Iterable[UsageRecord],
-    stats: _ClaudeDedupeStats,
-) -> Iterable[UsageRecord]:
-    """Deduplicate one Claude source pass while retaining only usage metadata.
-
-    Events preserve source order for context and compaction reporting. Message
-    IDs are resolved after EOF so every observed conflict makes the single
-    emitted call unknown, including conflicts separated by other records.
-    """
-    messages: dict[str, UsageRecord] = {}
-    signatures: dict[str, tuple[Any, ...]] = {}
-    conflicts: set[str] = set()
-    events: list[tuple[str, str | UsageRecord]] = []
-    read_error: OSError | sqlite3.Error | ValueError | None = None
-    try:
-        for record in records:
-            message_id = _claude_message_id(record)
-            if message_id is None:
-                if (
-                    record.source_format == "claude-code"
-                    and record.kind == "call"
-                    and record.assistant_call
-                ):
-                    stats.unidentified_rows += 1
-                    events.append(("record", _unknown_claude_usage(record)))
-                else:
-                    events.append(("record", record))
-                continue
-
-            signature = _claude_usage_signature(record)
-            if message_id not in messages:
-                messages[message_id] = record
-                signatures[message_id] = signature
-                events.append(("message", message_id))
-                continue
-
-            stats.duplicate_rows += 1
-            if signatures[message_id] != signature:
-                conflicts.add(message_id)
-    except (OSError, sqlite3.Error, ValueError) as exc:
-        read_error = exc
-
-    stats.conflicting_ids.update(conflicts)
-    for event_kind, value in events:
-        if event_kind == "record":
-            assert isinstance(value, UsageRecord)
-            yield value
-            continue
-        assert isinstance(value, str)
-        record = messages[value]
-        yield _unknown_claude_usage(record) if value in conflicts else record
-
-    if read_error is not None:
-        raise read_error
-
-
 def build_usage_report(
     family: SessionFamily, *, runs_dir: Path | None = None, every: int = 25,
 ) -> dict[str, Any]:
@@ -759,21 +679,25 @@ def build_usage_report(
     if every < 1:
         raise ValueError("--every must be at least 1")
 
+    issues: list[dict[str, str]] = []
+    seen_issues: set[tuple[str, ...]] = set()
     requested_runs_dir = Path(runs_dir).expanduser() if runs_dir is not None else None
     resolved_runs_dir = None
     runs_dir_issue: str | None = None
     runs_dir_paths: list[Path] = []
     if requested_runs_dir is not None:
-        resolved_runs_dir = requested_runs_dir.absolute()
-        try:
-            resolved_runs_dir = requested_runs_dir.resolve(strict=False)
-            runs_dir_paths = _list_run_dir(resolved_runs_dir)
-        except (OSError, RuntimeError, ValueError) as exc:
+        resolved_runs_dir, runs_dir_issue = _try_resolve_path(requested_runs_dir)
+        if runs_dir_issue is None:
+            try:
+                runs_dir_paths = _list_run_dir(resolved_runs_dir)
+            except (OSError, RuntimeError, ValueError) as exc:
+                runs_dir_paths = []
+                runs_dir_issue = f"{type(exc).__name__}: {exc}"
+        else:
             runs_dir_paths = []
-            runs_dir_issue = f"{type(exc).__name__}: {exc}"
     runs_dir_by_name = {path.name: path for path in runs_dir_paths}
     missing_run_paths = {
-        issue.path.resolve(strict=False) for issue in family.issues
+        _resolved_path(issue.path, issues, seen_issues) for issue in family.issues
         if issue.code == "missing_run_log"
     }
     resolved_missing_run_paths = {
@@ -786,8 +710,6 @@ def build_usage_report(
     compactions: list[dict[str, Any]] = []
     by_model: dict[str, _Totals] = {}
     by_day: dict[str, _Totals] = {}
-    issues: list[dict[str, str]] = []
-    seen_issues: set[tuple[str, ...]] = set()
     if runs_dir_issue is not None and resolved_runs_dir is not None:
         _append_issue(
             issues, seen_issues, code="runs_dir_unavailable", disposition="indeterminate",
@@ -796,7 +718,7 @@ def build_usage_report(
     for issue in family.issues:
         if (
             issue.code == "missing_run_log"
-            and issue.path.resolve(strict=False) in resolved_missing_run_paths
+            and _resolved_path(issue.path, issues, seen_issues) in resolved_missing_run_paths
         ):
             continue
         _append_issue(
@@ -823,7 +745,8 @@ def build_usage_report(
             continue
         seen_members.add(member_key)
         counted_member_ids.add(member_key)
-        member_paths.add(str(member.path.resolve(strict=False)))
+        resolved_member_path = _resolved_path(member.path, issues, seen_issues)
+        member_paths.add(str(resolved_member_path))
         role = _member_role(member, member.client)
         source_format = "claude-code" if member.client == "claude" else member.client
         session = _Session(
@@ -833,7 +756,7 @@ def build_usage_report(
             parent_id=member.parent_id,
             source_format=source_format,
             every=every,
-            source_path=str(member.path.resolve(strict=False)),
+            source_path=str(resolved_member_path),
         )
         _read_source(
             session, member.path, source_format, is_parent=member is parent_member,
@@ -850,7 +773,7 @@ def build_usage_report(
     listed_run_refs: set[Path] = set()
     for original_path in family.run_logs:
         reference = Path(original_path).expanduser()
-        reference_key = reference.resolve(strict=False)
+        reference_key = _resolved_path(reference, issues, seen_issues)
         listed_run_refs.add(reference_key)
         if reference_key in resolved_missing_run_paths:
             replacement = runs_dir_by_name[reference.name]
@@ -859,7 +782,7 @@ def build_usage_report(
                 issues, seen_issues, code="run_source_relocated", disposition="informational",
                 path=reference,
                 detail=(
-                    f"resolved to {replacement.resolve(strict=False)} by filename match only; "
+                    f"resolved to {_resolved_path(replacement, issues, seen_issues)} by filename match only; "
                     "source identity is unverified"
                 ),
             )
@@ -869,7 +792,7 @@ def build_usage_report(
         if issue.code != "missing_run_log":
             continue
         reference = issue.path.expanduser()
-        reference_key = reference.resolve(strict=False)
+        reference_key = _resolved_path(reference, issues, seen_issues)
         if reference_key in listed_run_refs:
             continue
         replacement = runs_dir_by_name.get(reference.name)
@@ -879,7 +802,7 @@ def build_usage_report(
                 issues, seen_issues, code="run_source_relocated", disposition="informational",
                 path=reference,
                 detail=(
-                    f"resolved to {replacement.resolve(strict=False)} by filename match only; "
+                    f"resolved to {_resolved_path(replacement, issues, seen_issues)} by filename match only; "
                     "source identity is unverified"
                 ),
             )
@@ -887,7 +810,8 @@ def build_usage_report(
     seen_run_ids: set[tuple[str, str]] = set()
     for original_path in run_paths:
         path = Path(original_path).expanduser()
-        path_key = str(path.resolve(strict=False))
+        resolved_path = _resolved_path(path, issues, seen_issues)
+        path_key = str(resolved_path)
         if path_key in seen_run_paths:
             _append_issue(
                 issues, seen_issues, code="duplicate_run", disposition="informational",
@@ -910,7 +834,7 @@ def build_usage_report(
                 path=path, detail="run log does not exist",
             )
             continue
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             _append_issue(
                 issues, seen_issues, code="unreadable_run_log", disposition="indeterminate",
                 path=path, detail=f"{type(exc).__name__}: {exc}",
@@ -925,7 +849,7 @@ def build_usage_report(
         try:
             with path.open("rb"):
                 pass
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             _append_issue(
                 issues, seen_issues, code="unreadable_run_log", disposition="indeterminate",
                 path=path, detail=f"{type(exc).__name__}: {exc}",
@@ -996,7 +920,7 @@ def build_usage_report(
             parent_id=parent_identity,
             source_format=source_format,
             every=every,
-            source_path=str(path.resolve(strict=False)),
+            source_path=str(resolved_path),
         )
         _read_source(
             run, path, source_format, is_parent=False,

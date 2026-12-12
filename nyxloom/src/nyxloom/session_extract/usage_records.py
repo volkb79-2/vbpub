@@ -12,8 +12,8 @@ import json
 import math
 import re
 import sqlite3
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -72,6 +72,121 @@ class UsageRecord:
             self.cache_read_tokens,
         )
         return None if any(value is None for value in values) else sum(values)
+
+
+@dataclass
+class ClaudeDedupeStats:
+    """Content-free Claude duplicate accounting for shared usage surfaces."""
+
+    duplicate_rows: int = 0
+    conflicting_ids: set[str] = field(default_factory=set)
+    unidentified_rows: int = 0
+    unknown_markers: set[str] = field(default_factory=set)
+    duplicate_markers: set[str] = field(default_factory=set)
+    ambiguous_markers: set[str] = field(default_factory=set)
+
+
+def _claude_usage_signature(record: UsageRecord) -> tuple[Any, ...]:
+    return (
+        record.input_tokens,
+        record.cache_creation_tokens,
+        record.cache_creation_1h_tokens,
+        record.cache_creation_5m_tokens,
+        record.cache_read_tokens,
+        record.output_tokens,
+        record.thinking_tokens,
+        record.cost_usd,
+        record.cost_unit,
+        tuple(sorted((record.cost_dimensions or {}).items())),
+    )
+
+
+def _unknown_claude_usage(record: UsageRecord) -> UsageRecord:
+    """Keep row metadata but avoid presenting possibly duplicated usage as total."""
+    return replace(
+        record,
+        input_tokens=None,
+        cache_creation_tokens=None,
+        cache_creation_1h_tokens=None,
+        cache_creation_5m_tokens=None,
+        cache_read_tokens=None,
+        output_tokens=None,
+        thinking_tokens=None,
+        cost_usd=None,
+        cost_dimensions=None,
+        cost_unit=None,
+    )
+
+
+def iter_unique_claude_messages(
+    records: Iterable[UsageRecord], stats: ClaudeDedupeStats,
+) -> Iterator[UsageRecord]:
+    """Collapse repeated Claude message IDs before usage aggregation.
+
+    Identical repeated usage records emit once. A conflicting signature or
+    missing safe ID emits the row with usage dimensions withheld. Source order
+    and non-call events are retained for compaction reporting.
+    """
+    messages: dict[str, UsageRecord] = {}
+    signatures: dict[str, tuple[Any, ...]] = {}
+    conflicts: set[str] = set()
+    seen_markers: set[str] = set()
+    events: list[tuple[str, str | UsageRecord]] = []
+    read_error: OSError | sqlite3.Error | ValueError | None = None
+    try:
+        for record in records:
+            is_call = (
+                record.source_format == "claude-code"
+                and record.kind == "call"
+                and record.assistant_call
+            )
+            if is_call:
+                if record.marker in seen_markers:
+                    stats.ambiguous_markers.add(record.marker)
+                seen_markers.add(record.marker)
+
+            message_id = (
+                record.message_id
+                if is_call and record.message_id is not None else None
+            )
+            if message_id is None:
+                if is_call:
+                    stats.unidentified_rows += 1
+                    stats.unknown_markers.add(record.marker)
+                    events.append(("record", _unknown_claude_usage(record)))
+                else:
+                    events.append(("record", record))
+                continue
+
+            signature = _claude_usage_signature(record)
+            if message_id not in messages:
+                messages[message_id] = record
+                signatures[message_id] = signature
+                events.append(("message", message_id))
+                continue
+
+            stats.duplicate_rows += 1
+            stats.duplicate_markers.add(record.marker)
+            if signatures[message_id] != signature:
+                conflicts.add(message_id)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        read_error = exc
+
+    stats.conflicting_ids.update(conflicts)
+    stats.unknown_markers.update(
+        messages[message_id].marker for message_id in conflicts
+    )
+    for event_kind, value in events:
+        if event_kind == "record":
+            assert isinstance(value, UsageRecord)
+            yield value
+            continue
+        assert isinstance(value, str)
+        record = messages[value]
+        yield _unknown_claude_usage(record) if value in conflicts else record
+
+    if read_error is not None:
+        raise read_error
 
 
 def iter_jsonl_records(
@@ -227,9 +342,12 @@ def _pi_cost_map(source: Any, keys: tuple[str, ...]) -> dict[str, int | float] |
     result: dict[str, int | float] = {}
     for key in keys:
         value = source.get(key)
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        parsed = _cost(value)
+        if parsed is None:
+            continue
+        if isinstance(value, int) and not isinstance(value, bool):
             result[key] = value
-        elif (parsed := _cost(value)) is not None:
+        else:
             result[key] = parsed
     return result
 

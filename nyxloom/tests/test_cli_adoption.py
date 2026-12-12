@@ -485,12 +485,21 @@ def test_option_matrix_covers_each_local_option_with_placement_and_effect():
                         assert "integer" in declaration, key
                     elif action.type is not None and getattr(action.type, "__name__", "") == "_usage_share":
                         assert "string percentage" in declaration, key
+                        assert action.type("25%") == 0.25, key
+                        with pytest.raises(argparse.ArgumentTypeError):
+                            action.type("not-a-percentage")
                     elif action.type is not None and getattr(action.type, "__name__", "") == "_nonempty_path":
                         assert "non-empty string path" in declaration, key
+                        assert action.type("report.json") == "report.json", key
+                        with pytest.raises(argparse.ArgumentTypeError):
+                            action.type("")
                     elif _converts_to_decimal(action.type):
                         assert "decimal" in declaration, key
                     elif action.type is not None and getattr(action.type, "__name__", "") == "_finding_field":
                         assert "string" in declaration and "key=value" in declaration, key
+                        assert action.type("kind=bug") == "kind=bug", key
+                        with pytest.raises(argparse.ArgumentTypeError):
+                            action.type("missing-separator")
                     elif action.type is None or action.type is str:
                         assert "string" in declaration, key
                     else:

@@ -16,11 +16,22 @@ filed_date: "2026-12-12"
 
 ## Problem
 
-`iter_jsonl_records` silently skips invalid JSON and non-object JSON when its optional malformed-line callback is not supplied. The session-family usage report now passes that callback, but other consumers still call it without one. In particular, the Codex readers in `session_extract/stats.py` and `tools/jsonl-metrics.py` can produce numeric output without disclosing skipped source rows. `tools/jsonl-metrics.py` also has raw JSONL readers in `_tool_result_lengths`, `_pi_stream_header`, `_pi_relevant_lines`, `_pi_stream_prefixes`, `compute_orientation_pi`, and `load_tool_results`; these bypass the shared reader, and `compute_orientation_pi` already has a separate malformed-position counter that should be made part of a consistent contract. The SQLite reader `session_extract/stats.py::_opencode_raw_scan` parses `message.data` independently and also skips malformed rows. `extract-report` may have adapter-level parse diagnostics; this entry is about ensuring every consumer's own totals and tables carry an honest coverage status.
+`iter_jsonl_records` silently skips invalid JSON and non-object JSON when its optional malformed-line callback is not supplied. The session-family usage report now passes that callback, but other consumers still call it without one. In particular, the Codex readers in `session_extract/stats.py` and `tools/jsonl-metrics.py` can produce numeric output without disclosing skipped source rows. `tools/jsonl-metrics.py` also has raw JSONL readers in `_tool_result_lengths`, `_pi_stream_header`, `_pi_relevant_lines`, `_pi_stream_prefixes`, `compute_orientation_pi`, and `load_tool_results`; these bypass the shared reader, and `compute_orientation_pi` already has a separate malformed-position counter that should be made part of a consistent contract. Include raw readers added since this entry was filed. The SQLite reader `session_extract/stats.py::_opencode_raw_scan` parses `message.data` independently: invalid JSON is skipped, while valid non-object JSON raises when the reader attaches `_id`. `extract-report` may have adapter-level parse diagnostics; this entry is about ensuring every consumer's own totals and tables carry an honest coverage status.
+
+The shared Claude reader now deduplicates `jsonl-metrics.py` calls by safe
+`message.id` and omits conflicting or unidentified usage, but the tool does not
+yet report those intentional omissions as a count. Include them in the same
+coverage contract.
 
 ## Wanted
 
 Define and implement a content-free malformed-source coverage contract for the remaining shared-reader consumers. Preserve valid rows around malformed input, disclose counts and source positions without printing row contents, and ensure the output cannot be mistaken for a complete measured total. Keep the existing default behavior only where a caller explicitly documents why it does not report coverage.
+
+Also report intentional row exclusions separately from malformed input where
+they affect measurement scope. In particular, retain counts for timestamp-
+unqualified and conflicting or unidentified Claude usage excluded from
+`jsonl-metrics.py` indices, and consider excluded-row counts in readset,
+orientation, and boundary reports.
 
 ## Close when
 

@@ -625,6 +625,15 @@ def test_compaction_label_omits_detail_when_only_one_token_count_is_present():
     assert stats._compaction_label(b2) == "[Auto, LLM-Endpoint]"
 
 
+def test_compaction_label_does_not_invent_missing_duration():
+    b = _minimal_block(
+        compact_trigger="auto", compact_pre_tokens=500000,
+        compact_post_tokens=10000, compact_duration_ms=None,
+    )
+    assert stats._compaction_label(b) == "[Auto, LLM-Endpoint, 500,000→10,000 tok]"
+    assert "0.0s" not in stats._compaction_label(b)
+
+
 def test_row_duration_s_is_none_when_either_timestamp_is_unparseable():
     assert stats._row_duration_s("2026-01-01T00:00:00Z", "2026-01-01T00:01:00Z") == 60.0
     assert stats._row_duration_s("", "2026-01-01T00:01:00Z") is None
