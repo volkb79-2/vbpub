@@ -193,6 +193,9 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
         message={**shared_message, "content": [{
             "type": "text", "text": "Before I answer, one question.",
         }, {
+            "type": "tool_use", "id": "read-2", "name": "read",
+            "input": {"file_path": "/tmp/private-read-path"},
+        }, {
             "type": "tool_use", "id": "ask-2", "name": "AskUserQuestion",
             "input": {"questions": [{
                 "question": "Which host?", "header": "Host",
@@ -205,10 +208,49 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
     mixed_rows = stats.build_call_rows(mixed_path, fmt="claude-code")
     prose_row = next(row for row in mixed_rows if row.kind != "qa")
     question_row = next(row for row in mixed_rows if row.kind == "qa")
-    assert prose_row.tools_called == []
+    assert prose_row.tools_called == ["read"]
     assert question_row.tools_called == ["AskUserQuestion"]
     mixed_blocks = stats.build_blocks(mixed_rows)
+    assert mixed_blocks[0].tool_call_counts == {"read": 1}
     assert mixed_blocks[-1].tool_call_counts == {"AskUserQuestion": 1}
+
+    import csv
+    import io
+
+    csv_rows = list(csv.DictReader(io.StringIO(stats.render_detailed_csv(mixed_rows))))
+    assert [row["tools_called"] for row in csv_rows] == ["read", "AskUserQuestion"]
+
+
+def test_claude_tool_names_survive_matching_discarded_sidechain_copy(tmp_path):
+    message = {
+        "role": "assistant",
+        "id": "same-message",
+        "model": "claude-sonnet-5",
+        "usage": _usage(),
+        "content": [
+            {"type": "text", "text": "I will inspect the file."},
+            {
+                "type": "tool_use", "id": "read-sidechain", "name": "read",
+                "input": {"file_path": "/tmp/private-sidechain-path"},
+            },
+        ],
+    }
+    sidechain = _rec(
+        type="assistant", uuid="same-row", timestamp="2026-01-01T00:00:04Z",
+        isSidechain=True, message=message,
+    )
+    primary = {**sidechain, "isSidechain": False}
+    path = tmp_path / "sidechain-copy.jsonl"
+    path.write_text(
+        "\n".join(json.dumps(record) for record in (sidechain, primary)) + "\n",
+        encoding="utf-8",
+    )
+
+    rows = stats.build_call_rows(path, fmt="claude-code")
+
+    assert len(rows) == 1
+    assert rows[0].marker == "same-row"
+    assert rows[0].tools_called == ["read"]
 
 
 def test_elapsed_since_prev_tracks_real_gaps(tmp_path):

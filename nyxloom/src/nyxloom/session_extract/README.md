@@ -134,7 +134,8 @@ numeric. Later repeated content-block rows have blank usage fields without
 making aggregates unknown. Tool names and timestamps remain row facts, so
 tool names from copies with distinct markers and from boundary rows still
 appear in block and CSV summaries. A repeated row with the same marker,
-message identity, and tool-name sequence contributes its tool names once;
+message identity, sidechain status, and tool-name sequence contributes its
+tool names once;
 repeated tool blocks within one row remain separate occurrences. An `AskUserQuestion`
 tool name stays on that row's Q&A boundary even when the row also has prose.
 Conflicting repeats,

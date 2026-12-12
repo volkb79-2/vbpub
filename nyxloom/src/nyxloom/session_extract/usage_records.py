@@ -60,6 +60,7 @@ class UsageRecord:
     compact_cost: float | None = None
     message_id: str | None = None
     source_seq: int | None = None
+    is_sidechain: bool = False
 
     @property
     def context_tokens(self) -> int | None:
@@ -129,13 +130,13 @@ def iter_unique_claude_messages(
     missing safe ID emits the row with usage dimensions withheld. Source order
     and non-call events are retained for compaction reporting. Extract-report
     may also request row tool names, keyed by source sequence; identical
-    marker/message/name rows collapse without collapsing repeated names inside
-    one row.
+    marker/message/sidechain/name rows collapse without collapsing repeated
+    names inside one row.
     """
     messages: dict[str, UsageRecord] = {}
     signatures: dict[str, tuple[Any, ...]] = {}
     conflicts: set[str] = set()
-    seen_tool_rows: set[tuple[str, str | None, tuple[str, ...]]] = set()
+    seen_tool_rows: set[tuple[str, str | None, bool, tuple[str, ...]]] = set()
     events: list[tuple[str, str | UsageRecord]] = []
     read_error: OSError | sqlite3.Error | ValueError | None = None
     try:
@@ -159,9 +160,12 @@ def iter_unique_claude_messages(
                 # A repeated UUID identifies the same source row, even if the
                 # transcript physically repeats that record. Keep repeated
                 # names within one record, but don't count an identical row
-                # twice. Distinct message copies have distinct markers and
-                # remain row-level tool occurrences.
-                tool_row = (record.marker, record.message_id, record.tool_names)
+                # twice. Sidechain state affects whether the adapter renders
+                # the row, so it is part of the row identity here.
+                tool_row = (
+                    record.marker, record.message_id, record.is_sidechain,
+                    record.tool_names,
+                )
                 if tool_row not in seen_tool_rows:
                     seen_tool_rows.add(tool_row)
                     stats.tool_names_by_source_seq.setdefault(
@@ -322,6 +326,7 @@ def claude_usage_record(
         source_format="claude-code",
         kind="call",
         source_seq=source_seq,
+        is_sidechain=record.get("isSidechain") is True,
         message_id=(
             message.get("id")
             if isinstance(message.get("id"), str)
