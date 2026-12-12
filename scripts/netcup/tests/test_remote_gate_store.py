@@ -443,6 +443,45 @@ def test_a_cancel_after_the_lane_client_is_reaped_does_not_wait_on_the_stale_pid
     store_archive_sums(sandbox)
 
 
+def test_an_interrupted_lane_wait_keeps_the_real_rc_when_the_pid_slot_is_reused():
+    """B1: bash returns 143 from the interrupted wait, then 3 once the lane exits. The reaped pid now answers `kill -0` for a
+    stranger. The old loop overwrote the lane rc with 127; the rendered block must keep 3 and never probe the pid slot."""
+    begin, end = "# lane-client wait begin\n", "# lane-client wait end\n"
+    job = rg.render_job(hosts()["r1002"], "wait", {"sha": SHA, "base": None, "tags": []}, "docs", ".", "", 0, [])
+    assert job.count(begin) == 1 and job.count(end) == 1, "the lane-wait block has no unique test seam"
+    block = job.split(begin, 1)[1].split(end, 1)[0]
+    script = f'''set -u
+STORE_CANCEL_STOP_CAP_S=7
+lanepid=42
+rc=70
+wait_calls=0
+kill_probes=0
+log() {{ printf 'LOG %s\\n' "$*"; }}
+wait() {{
+  wait_calls=$((wait_calls + 1))
+  case $wait_calls in
+    1) return 143 ;;
+    2) return 3 ;;
+    *) return 127 ;;
+  esac
+}}
+jobs() {{ printf '%s\\n' "$lanepid"; }}
+kill() {{
+  if [[ $1 == -0 && $2 == $lanepid ]]; then
+    kill_probes=$((kill_probes + 1))
+    (( kill_probes <= 2 ))
+    return
+  fi
+  return 1
+}}
+{block}
+printf 'RESULT rc=%s wait_calls=%s kill_probes=%s lanepid=%s\\n' "$rc" "$wait_calls" "$kill_probes" "${{lanepid:-empty}}"
+'''
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.splitlines()[-1] == "RESULT rc=3 wait_calls=2 kill_probes=0 lanepid=empty", r.stdout + r.stderr
+
+
 def blocking_docker(sandbox, ready, go):
     """A fake docker that blocks the job's pre-lane cockpit probe (`exec ... true`) on flag files: the deterministic cancel point
     before any checkout exists. Every other call goes to the sandbox's own fake docker."""
