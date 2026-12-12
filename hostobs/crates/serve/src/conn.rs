@@ -1370,16 +1370,14 @@ impl Conn {
                     .push((dispatch.corr, QueryPending::Series(Box::new(args.clone()))));
                 return;
             }
-            Call::ResourceLimits(args) => {
-                match backend.resource_limits(args) {
-                    Ok(facts) => limits_result(&facts),
-                    Err(refusal) => {
-                        let bytes = self.error_bytes(dispatch.corr, refusal.code(), &Detail::Empty);
-                        self.push(hub, bytes, now_ns);
-                        return;
-                    }
+            Call::ResourceLimits(args) => match backend.resource_limits(args) {
+                Ok(facts) => limits_result(&facts),
+                Err(refusal) => {
+                    let bytes = self.error_bytes(dispatch.corr, refusal.code(), &Detail::Empty);
+                    self.push(hub, bytes, now_ns);
+                    return;
                 }
-            }
+            },
             Call::Procs(args) => {
                 self.pending
                     .push((dispatch.corr, QueryPending::Procs(Box::new(args.clone()))));

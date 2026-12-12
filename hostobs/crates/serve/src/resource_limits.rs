@@ -541,7 +541,10 @@ mod tests {
 
     #[test]
     fn each_refusal_maps_to_its_wire_code() {
-        assert_eq!(LimitsRefusal::UnitUnresolvable.code(), Code::UnitUnresolvable);
+        assert_eq!(
+            LimitsRefusal::UnitUnresolvable.code(),
+            Code::UnitUnresolvable
+        );
         assert_eq!(LimitsRefusal::UnitNotLoaded.code(), Code::UnitNotLoaded);
         assert_eq!(
             LimitsRefusal::CgroupPathNotAbsolute.code(),
