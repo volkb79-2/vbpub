@@ -20,6 +20,7 @@ of passing on an empty match.
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 import unittest
@@ -30,6 +31,7 @@ CODES = HOSTOBS / "crates" / "serve" / "src" / "codes.rs"
 SERVE_LIMITS = HOSTOBS / "crates" / "serve" / "src" / "resource_limits.rs"
 KERNEL_LIMITS = HOSTOBS / "crates" / "kernel" / "src" / "resource_limits.rs"
 WIRE = HOSTOBS / "docs" / "WIRE.md"
+REGISTRY = HOSTOBS / "fixtures" / "registry" / "error-codes.json"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -62,6 +64,14 @@ SECTION_10_END = "request refusals of"
 #: A wire code as section 10 spells it: lower case and hyphens only, so an explanation, a path or
 #: a `detail` key added to the sentence is not read as a code.
 SECTION_10_CODE = re.compile(r"`([a-z][a-z0-9-]*)`")
+#: WIRE section 10's `detail` paragraph, delimited by its own opening phrase and by the sentence
+#: that follows it. Every `` `code` → `{"key" `` pair it names is a per-code fact the registry
+#: carries, and its closing clause (`` every other code `{}` ``) is asserted rather than read, so
+#: a paragraph that dropped it fails here instead of leaving every other code unexplained.
+DETAIL_KEYS = "`detail` keys: "
+DETAIL_KEYS_END = "Mapping of local errors: "
+DETAIL_KEY = re.compile(r'`([a-z][a-z0-9-]*)`\s*→\s*`\{"([a-z_]+)"')
+DETAIL_EMPTY = re.compile(r"every other\s+code `\{\}`")
 
 
 def read(path: Path) -> str:
@@ -121,6 +131,78 @@ def section_10_codes() -> list[str]:
     return codes
 
 
+def section_10_details() -> dict[str, list[str]]:
+    """The `detail` keys WIRE section 10 gives each code, keyed by the wire code."""
+    body = between(read(WIRE), DETAIL_KEYS, DETAIL_KEYS_END, WIRE)
+    details: dict[str, list[str]] = {}
+    for match in DETAIL_KEY.finditer(body):
+        code, key = match.group(1), match.group(2)
+        if code in details:
+            raise AssertionError(f"{WIRE}: `{code}` is given `detail` keys twice")
+        details[code] = [key]
+    if not details:
+        raise AssertionError(f"{WIRE}: no `code` → `{{key}}` pair after `{DETAIL_KEYS}`")
+    if DETAIL_EMPTY.search(body) is None:
+        raise AssertionError(f"{WIRE}: the `detail` paragraph has no `every other code` clause")
+    return details
+
+
+def registry_entries() -> list[dict]:
+    """The one registry every copy is compared to, with its own shape asserted first."""
+    try:
+        spec = json.loads(read(REGISTRY))
+    except json.JSONDecodeError as error:
+        raise AssertionError(f"{REGISTRY}: {error}") from None
+    codes = spec.get("codes")
+    if not isinstance(codes, list) or not codes:
+        raise AssertionError(f"{REGISTRY}: no `codes` list")
+    for entry in codes:
+        for key in ("variant", "name", "message"):
+            if not isinstance(entry.get(key), str) or not entry[key]:
+                raise AssertionError(f"{REGISTRY}: an entry has no `{key}` string")
+        if not isinstance(entry.get("detail"), list) or not all(
+            isinstance(key, str) and key for key in entry["detail"]
+        ):
+            raise AssertionError(f"{REGISTRY}: an entry has no `detail` key list")
+    for field in ("variant", "name"):
+        values = [entry[field] for entry in codes]
+        if len(set(values)) != len(values):
+            raise AssertionError(f"{REGISTRY}: the `{field}` field repeats a value")
+    return codes
+
+
+def registry_names() -> list[str]:
+    return [entry["name"] for entry in registry_entries()]
+
+
+def compare_copy(copy: str, actual: list[str], expected: list[str]) -> None:
+    """Fail naming the copy and the code: the counts, the first disagreement with both sides'
+    text, and every name one side has and the other lacks. """
+    if list(actual) == list(expected):
+        return
+    parts = [
+        f"{copy} is not {REGISTRY}: the registry lists {len(expected)} codes, "
+        f"{copy} lists {len(actual)}"
+    ]
+    first = next(
+        (at for at, (want, got) in enumerate(zip(expected, actual)) if want != got), None
+    )
+    if first is not None:
+        parts.append(
+            f"first difference at position {first}: the registry has `{expected[first]}`, "
+            f"{copy} has `{actual[first]}`"
+        )
+    missing = [name for name in expected if name not in actual]
+    extra = [name for name in actual if name not in expected]
+    parts.append(f"in the registry only: {quoted(missing)}")
+    parts.append(f"in {copy} only: {quoted(extra)}")
+    raise AssertionError("; ".join(parts))
+
+
+def quoted(names: list[str]) -> str:
+    return ", ".join(f"`{name}`" for name in names) or "(none)"
+
+
 def served_state_names() -> list[str]:
     """The identifiers of the serving side's `FactState::name` arms, in the order they appear."""
     text = read(SERVE_LIMITS)
@@ -140,6 +222,14 @@ class ClosedErrorCodes(unittest.TestCase):
             "fixture test proves only the codes both lists happen to share",
         )
 
+    def test_the_python_fixture_is_the_registrys_list(self) -> None:
+        compare_copy("fake_probe.ERROR_CODES", list(ERROR_CODES), registry_names())
+
+    def test_the_registry_is_a_non_empty_list_of_distinct_codes(self) -> None:
+        # `registry_entries` asserts the distinctness; the count is the list's own guard against
+        # a registry that shrank to one entry and would then agree with anything.
+        self.assertGreater(len(registry_entries()), 1, "the registry is the closed list")
+
 
 class SectionTenOrder(unittest.TestCase):
     def test_the_wire_list_is_the_enum_in_order(self) -> None:
@@ -152,6 +242,31 @@ class SectionTenOrder(unittest.TestCase):
             "every code copy in the tree (this document is one of the copies; the comparison "
             "covers the section-10 list only)",
         )
+
+    def test_the_wire_list_is_the_registry_in_order(self) -> None:
+        compare_copy("WIRE section 10", section_10_codes(), registry_names())
+
+    def test_the_detail_keys_are_the_registrys(self) -> None:
+        documented = section_10_details()
+        entries = registry_entries()
+        details = {entry["name"]: entry["detail"] for entry in entries}
+        for code, keys in documented.items():
+            if code not in details:
+                raise AssertionError(
+                    f"{WIRE}: the `detail` paragraph gives `{code}` the key(s) {keys}, but "
+                    f"{REGISTRY} has no such code"
+                )
+            if details[code] != keys:
+                raise AssertionError(
+                    f"{WIRE} and {REGISTRY} disagree on `{code}`'s `detail` keys: the "
+                    f"paragraph says {keys}, the registry says {details[code]}"
+                )
+        for code, keys in details.items():
+            if keys and code not in documented:
+                raise AssertionError(
+                    f"{REGISTRY} gives `{code}` the `detail` key(s) {keys}, but {WIRE}'s "
+                    f"`detail` paragraph does not name it"
+                )
 
 
 class ClosedFactStates(unittest.TestCase):

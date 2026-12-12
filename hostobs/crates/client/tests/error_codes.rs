@@ -10,6 +10,14 @@
 use hostobs_client::ERROR_CODES;
 use hostobs_serve::codes::Code;
 
+#[path = "../../../test-support/error-codes.rs"]
+mod registry;
+
+#[test]
+fn the_clients_closed_list_is_the_registry_in_order() {
+    registry::assert_names("`ERROR_CODES`", &ERROR_CODES, &registry::load());
+}
+
 #[test]
 fn the_clients_closed_list_is_the_servers() {
     let server: Vec<&str> = Code::ALL.iter().map(|code| code.name()).collect();
