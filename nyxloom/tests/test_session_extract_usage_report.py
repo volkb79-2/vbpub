@@ -378,6 +378,10 @@ def test_extract_usage_rejects_an_explicitly_empty_runs_dir(capsys, monkeypatch)
     assert "path must not be empty" in output.err
 
 
+@pytest.mark.cli_case(
+    "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/"
+    "option:route:entrypoint:nyxloom-harness/extract-usage/--every/--every",
+)
 def test_extract_usage_rejects_nonpositive_every_before_session_resolution(capsys, monkeypatch):
     def should_not_resolve(*_args, **_kwargs):
         raise AssertionError("argument validation must happen before session resolution")
