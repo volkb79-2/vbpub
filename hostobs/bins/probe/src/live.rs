@@ -387,14 +387,15 @@ fn resolution_for(
     resolved
 }
 
-/// The answer to one `resource-limits/1` request: resolve the unit, then read the facts of
-/// the slices that enclose it (WIRE §4.13).
+/// The answer to one `resource-limits/1` request for a cache that has not answered for this
+/// unit yet: resolve the unit, then read the facts of the slices that enclose it (WIRE §4.13).
 ///
 /// The unit is resolved before any cgroup file is read, and a chain that cannot be
-/// established is the resolver's own [`LimitsRefusal`] — never a guessed fact set. This
-/// function asks the resolver every time; the backend's per-tick cache
-/// ([`ProbeBackend`]) is what makes a burst of requests naming one unit pay for one
-/// resolution.
+/// established is the resolver's own [`LimitsRefusal`] — never a guessed fact set. This entry
+/// point exists for `bins/probe/tests/resource_limits.rs`, which drives the refusals through
+/// a canned resolver; the serving path answers through `limits_facts_cached`. Both go through
+/// `resolution_for`, so there is one resolution path, and this call keeps its own throwaway
+/// cache: it can neither see nor change a backend's tick cache.
 ///
 /// # Errors
 ///
@@ -402,9 +403,10 @@ fn resolution_for(
 /// [`LimitsRefusal::UnitNotRunning`], [`LimitsRefusal::CgroupPathNotAbsolute`] or
 /// [`LimitsRefusal::Internal`].
 pub fn limits_facts(host_facts: &HostFacts, unit: &str) -> Result<LimitsFacts, LimitsRefusal> {
-    let resolution = host_facts.resolver.show(unit)?;
-    let resolved = crate::systemd::resolve(&resolution, &host_facts.authored_fragment_roots)?;
-    Ok(answer_with(host_facts, unit, &resolved))
+    // Sequence 0 is the published state before the first tick; a fresh map has no answer for
+    // any name, so this is the answer a tick's first request gets.
+    let cache = Mutex::new(LimitsResolutions::default());
+    limits_facts_cached(host_facts, &cache, 0, unit)
 }
 
 /// One request's fact set: the slice reads happen for every request, cached or not.
