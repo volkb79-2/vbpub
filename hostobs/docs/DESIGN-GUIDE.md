@@ -57,7 +57,8 @@ result rather than an omission. `ProtectSystem=strict` mounts the whole hierarch
 `/sys/fs/cgroup`; read-only is enough for a reader. `RestrictAddressFamilies=AF_UNIX` already
 covers the pathname unix socket `systemctl` connects to and the three listening sockets, and
 `PrivateNetwork=yes` costs the resolver nothing because a network namespace does not unshare a
-filesystem socket. No `ReadOnlyPaths=`, `BindPaths=`, `BindReadOnlyPaths=`, `TemporaryFileSystem=`
+filesystem socket, and `SystemCallFilter=@system-service` already includes `@process`, so starting
+the child needs no change either. No `ReadOnlyPaths=`, `BindPaths=`, `BindReadOnlyPaths=`, `TemporaryFileSystem=`
 or `InaccessiblePaths=` entry is added: a path exception would be a second place to keep the
 deployment's paths in sync with the configuration, and it would buy nothing that a read-only
 mount does not already give. `python/tests/test_deploy_units.py` pins the argument (ProtectSystem
