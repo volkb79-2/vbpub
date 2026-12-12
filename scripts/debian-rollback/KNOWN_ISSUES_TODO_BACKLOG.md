@@ -80,9 +80,13 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 ## DR-97 — Release matrix on an ISO-built disk
 
-**State:** open · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-40, L5
+**State:** closed (verified on an ISO-built disk 2026-12-10 — see §Resolution) · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-40, L5
 
 **Problem.** The current-source matrix ran on the NoCloud builder disk and the M2 ISO evidence is older. **Wanted.** "Matrix on an ISO-built disk" is the release criterion.
+
+### Resolution, verified on an ISO-built disk 2026-12-10 (vbpub-rollback)
+
+The release matrix ran against a disk installed by the **combined ISO** built from `f6c231b32` (GRUB target; `target-filesystem=combined`, chosen `btrfs` by the seed → subvol `@os-000001-20261210-054920Z-install`), driven by `poc/dr-serial.py` on the guest host with the PoC `root`/`root` login: `boot-check` (9), `s2-s3` (21), and `backports` (17) — **47 PASS, 0 FAIL**. It covers state subvolume booted from `/proc/cmdline`, apt pre-change snapshot + metadata capture, exactly-one-snapshot hook, boot-once to an earlier state, `/home` and service-data survival, `/etc` rollback, one-shot auto-return to default, `set-default`, and a trixie-backports kernel upgrade (`6.12.117`→`7.3.4+deb13-amd64`, both kernels bootable with module-matching, ESP untouched by the upgrade, no grub-install side effect). The systemd-boot-only scenarios (`sdboot-esp`, `sdboot-oneshot-consumed`, recovery) are N/A for a GRUB-target image and are covered by the dated M2 systemd-boot reports. Record: `.controller-state/rollback/reports/TIER15-dr97-20261210.md`.
 
 ## DR-98 — kernel-install plugin instead of dpkg-divert
 
@@ -653,7 +657,7 @@ On the SB guest run 2026-12-05, `python3-cryptography` failed to configure (rc=1
 
 ## DR-189 — An installed system hangs at `networking.service` when the NIC gets no DHCP answer
 
-**State:** open · **Severity:** high · **Owner:** rollback · **Links:** poc/install-btrfs.sh (`/etc/network/interfaces.d/eth0`), DR-186
+**State:** closed (merged `f6c231b32` for the btrfs image and `3d7129111` for the ZFS image; verified on real installed btrfs AND ZFS disks, 2026-12-09 / 2026-12-12 — see §Resolution and §Scope correction) · **Severity:** high · **Owner:** rollback · **Links:** poc/install-btrfs.sh (`install_network_boot_policy`, `install_cloud_init_identity`), poc/zfs-network-config.sh, poc/install-zfs.sh (`install_zfs_network_boot_policy`), DR-186, DR-195
 
 **Problem (measured 2026-12-05 on the SB guest run 3).** The installed system boots to
 `Starting networking.service - Raise network interfaces...` and does not proceed: no
@@ -694,6 +698,71 @@ installed system does not need — its `datasource_list` is `[ NoCloud, None ]`,
 `cloud-config.service.d` drop-in with an empty `Wants=` is the candidate fix (do not disable cloud-init:
 `debian-install-v2`'s first-boot seed is NoCloud). Filed alongside DR-195, whose ordering cycle is independent
 and only suppresses the report unit.
+
+### Resolution, merged `f6c231b32` and verified on a real installed disk 2026-12-09 (vbpub-rollback)
+
+The fix has
+BOTH halves, in `poc/install-btrfs.sh`, and the earlier "candidate" (`cloud-config.service.d` with empty `Wants=`)
+was NOT what shipped — do not look for that drop-in:
+- **Bounded DHCP wait** (`install_network_boot_policy`): `dhclient` `timeout 15`/`retry 15` in
+  `/etc/dhcp/dhclient.conf` (preserving the package's other directives), `WAIT_ONLINE_TIMEOUT=5` in
+  `/etc/default/networking`, `TimeoutStartSec=20s`/`TimeoutStopSec=2s` in
+  `networking.service.d/10-dr-dhcp-timeout.conf`, and an `ifupdown-wait-online.service` drop-in `After=networking.service`.
+- **cloud-init bounded** (`install_cloud_init_identity`): `TimeoutStartSec=12s`/`TimeoutStopSec=2s` in
+  `cloud-init-network.service.d/10-dr-network-timeout.conf`, and `datasource_list: [ NoCloud, None ]` / `network: {config: disabled}`.
+  Nominal foreground boot budget ≈ `20 + max(5,12) = 32 s`.
+
+**Measured on a REAL installed btrfs disk (not a fixture):** WITH a DHCP answer the disk booted media-free to `rbm2 login:`
+and got a real lease `10.0.2.15/24` on eth0 (`ci-info`: `eth0 | True | 10.0.2.15 | 255.255.255.0 | global`, default
+route via `10.0.2.2`); WITH no DHCP answer (a `tc` device-layer egress/ingress drop, self-proof
+`TIER12_TC_BLOCK_APPLIED=OK EGRESS_DROP=1 INGRESS_DROP=1 LEASES_LEFT=0`) `networking.service` **`Finished`** within its
+bound (no hang, no failure), eth0 had **no IPv4** (`grep -c 10.0.2.15`=0), `No DHCPOFFERS received`, and the **console
+reached `rbm2 login:`** anyway. So the original ~7-minute block is GONE in both cases on a real install, which is DR-189's
+acceptance. Records: `.controller-state/rollback/reports/TIER11-btrfs-with-dhcp-20261209.md`, `.controller-state/rollback/reports/TIER12-btrfs-no-dhcp-20261209.md`, and
+`.controller-state/rollback/reports/VERIFIED-N1-installed-target-20261209.md` (loop-mounted proof of `/etc/default/networking` 34 lines, exactly one
+active line `WAIT_ONLINE_TIMEOUT=5` inside its sentinel, package file preserved). This closes the DR-189 row for the
+btrfs image; the remaining wire-level case (SLIRP always answers DHCP, a truly silent L2 segment) is DR-193 and the
+offline INSTALL is DR-194, both separate rows.
+
+### Scope correction (ZFS gap)
+
+The `f6c231b32` fix landed ONLY in
+`poc/install-btrfs.sh`. The **ZFS** installer was never given it: `poc/zfs-network-config.sh` renders the installed
+`/etc/network/interfaces` as bare `allow-hotplug <if>` + `iface <if> inet dhcp`, and `poc/install-zfs.sh` (writing it
+directly) never applied `install_network_boot_policy` — there is no `dhclient timeout`, no `networking.service`
+`TimeoutStartSec`, no `WAIT_ONLINE_TIMEOUT`, and the ZFS debootstrap carries no cloud-init. The ZFS image (and the
+combined image installed as ZFS) therefore lacked the bounded wait entirely. That conclusion was **derived from the
+installer source, not observed in a boot**: the pre-fix ZFS no-DHCP boot was never run, so no measurement of the
+hang exists. It was closed by the later fix, whose proof on both ZFS images is recorded in §ZFS parity resolution
+immediately below.
+
+### ZFS parity resolution, merged `3d7129111` and verified on real installed ZFS disks 2026-12-12 (vbpub-rollback)
+
+This gap has no backlog id of its own: `docs/BACKLOG-FORMAT.md` allows a trailing letter but forbids creating a
+new suffixed id ("no new ones are created"), and `iso/test-dr-ssh-docs.sh`'s duplicate check truncates a suffix so
+`DR-189b` would read as `DR-189`. It is recorded here, inside DR-189, rather than under a new id.
+The gap above is closed. The fix is a port of `install_network_boot_policy` into the ZFS installer, as
+`install_zfs_network_boot_policy "$T" "$NETWORK_INTERFACE"` (sentinelled `# BEGIN/END network boot policy`, matching
+the btrfs reference so the existing extraction convention works), plus `zfs-network-config.sh` emitting `auto <if>`
+instead of `allow-hotplug <if>` so `networking.service` owns interface startup and its `TimeoutStartSec` bound applies.
+It writes `dhclient timeout 15`/`retry 15`, `WAIT_ONLINE_TIMEOUT=5`, `networking.service
+TimeoutStartSec=20s`/`TimeoutStopSec=2s`, the `ifupdown-wait-online.service` `After=networking.service` drop-in, and
+enables `ifupdown-wait-online.service` (visible on the target as `Created symlink
+'/etc/systemd/system/network-online.target.wants/ifupdown-wait-online.service'`).
+
+**Measured on REAL installed ZFS disks, both ZFS images, both boot faces:**
+
+| Image | WITH DHCP | WITHOUT DHCP |
+|---|---|---|
+| combined image installed as ZFS (`contract=combined selected=zfs`) | `ADDR=10.0.2.15/24` on `enp0s2`, `networking.service Result=success` | `ADDR`/`ANYIPV4` empty, `Result=success`, 0.117 s |
+| ZFS-only image (`target-filesystem=zfs`) | `ADDR=10.0.2.15/24` on `enp0s2`, `Result=success` | `ADDR`/`ANYIPV4` empty, `Result=success`, 0.133 s |
+
+No-DHCP was genuine: a `tc` device-layer drop (`qdisc add dev <if> clsact`, egress `dst_port 67` drop, ingress
+`dst_port 68` drop) plus stale-lease deletion, injected in-guest (the host has no ZFS), self-proving on the serial as
+`TIER17_TC_BLOCK_APPLIED=OK IFACE=enp0s2 EGRESS_DROP=1 INGRESS_DROP=1 LEASES_LEFT=0`. Each run was a reboot to a new
+boot id, and the only IPv4 lease in the log belongs to the with-DHCP boot. The long hang at `networking.service` is
+GONE on ZFS in both cases. Records: `.controller-state/sessions/bd4e7b45-184e-48a6-9f3b-506bfdd0b2c6/reports/TIER17-combined-zfs-20261212.md`
+and `…/TIER18-zfs-only-20261212.md` (session `bd4e7b45` reports dir — session state, not the frozen rollback dir).
 
 ## DR-190 — Under the signed chain `load_env`/`save_env` read and write `/EFI/debian/grubenv`, but dr-state only ever creates `/EFI/dr/grubenv`
 
