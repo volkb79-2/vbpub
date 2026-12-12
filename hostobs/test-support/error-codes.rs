@@ -75,12 +75,8 @@ pub fn load() -> Vec<Entry> {
 /// failure, so a test can hand this its own text without the message claiming the committed file.
 #[must_use]
 pub fn check(text: &str, source: &str) -> Vec<Entry> {
-    let parsed = json::parse(text.as_bytes()).unwrap_or_else(|error| {
-        panic!(
-            "parse {source} at {}: {}",
-            error.position, error.message
-        )
-    });
+    let parsed = json::parse(text.as_bytes())
+        .unwrap_or_else(|error| panic!("parse {source} at {}: {}", error.position, error.message));
     assert_header(&parsed, source);
     let codes = parsed
         .field("codes")
@@ -116,8 +112,7 @@ fn assert_header(parsed: &json::Json, source: &str) {
     let keys: Vec<&str> = map.keys().map(String::as_str).collect();
     const HEADER_FIELDS: [&str; 3] = ["codes", "presented_in", "version"];
     assert_eq!(
-        keys,
-        HEADER_FIELDS,
+        keys, HEADER_FIELDS,
         "{source}: the file has the fields {keys:?}, not {HEADER_FIELDS:?}"
     );
     let version = parsed
@@ -213,10 +208,7 @@ fn assert_unique(entries: &[Entry], field: &str, source: &str) {
         } else {
             &entry.name
         };
-        assert!(
-            seen.insert(value),
-            "{source}: `{value}` appears twice"
-        );
+        assert!(seen.insert(value), "{source}: `{value}` appears twice");
     }
 }
 

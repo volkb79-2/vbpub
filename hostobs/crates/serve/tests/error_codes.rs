@@ -42,10 +42,11 @@ fn a_position_that_contradicts_the_file_order_is_rejected() {
 }
 
 /// One entry with a non-empty `detail` key, for the header and `detail` cases.
-const ONE_CODE: &str = r#"{"position": 1, "variant": "Idle", "name": "idle", "message": "two", "detail": ["key"]}"#;
+const ONE_CODE: &str =
+    r#"{"position": 1, "variant": "Idle", "name": "idle", "message": "two", "detail": ["key"]}"#;
 
 /// A registry text of `version` and one or more entries, with the committed header's shape.
-fn registry(version: u8, codes: &str) -> String {
+fn registry_text(version: u8, codes: &str) -> String {
     format!(
         r#"{{"version": {version}, "presented_in": "docs/WIRE.md section 10", "codes": [{codes}]}}"#
     )
@@ -54,19 +55,20 @@ fn registry(version: u8, codes: &str) -> String {
 #[test]
 #[should_panic(expected = "`version` is 2, not 1")]
 fn a_version_that_is_not_one_is_rejected() {
-    registry::check(&registry(2, ONE_CODE), "the test's registry");
+    let text = registry_text(2, ONE_CODE);
+    registry::check(&text, "the test's registry");
 }
 
 #[test]
 #[should_panic(expected = "`presented_in` names section 99")]
 fn presented_in_must_name_a_section_the_document_has() {
-    let text = registry(1, ONE_CODE).replace("section 10", "section 99");
+    let text = registry_text(1, ONE_CODE).replace("section 10", "section 99");
     registry::check(&text, "the test's registry");
 }
 
 #[test]
 #[should_panic(expected = "entry 1 has an empty `detail` key")]
 fn an_empty_detail_key_is_rejected() {
-    let text = registry(1, &ONE_CODE.replace("\"key\"", "\"\""));
+    let text = registry_text(1, &ONE_CODE.replace("\"key\"", "\"\""));
     registry::check(&text, "the test's registry");
 }
