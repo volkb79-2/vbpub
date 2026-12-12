@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- **Removed (HOB-129, D-HOB129-1):** `probe.resets` is un-declared from the model table. The
+  daemon has no reset event to count: the sampler's own skip counters are
+  `probe.cgroups_skipped` and `probe.ticks_skipped`, and the events ring's `displaced`
+  (`crates/store/src/events.rs`) is event loss, not a reset, with no path into the sampler.
+  A counter with no producer would publish a zero that means nothing, which the decision
+  forbids; `crates/model/src/metric.rs` states the reason beside the remaining `probe.*`
+  declarations, and `docs/LIVE-DEMO.md`'s full-table selection no longer names it.
+
 - **Added (HOB-100):** `tools/live-demo.py --assess-transcript PATH --ticks N` judges a
   **recorded** transcript with the same `assess()` the live demo uses, printing one line,
   `ASSESS PASS` or `ASSESS FAIL <reason>`, and exiting 0/1/2. It starts no process, opens no
