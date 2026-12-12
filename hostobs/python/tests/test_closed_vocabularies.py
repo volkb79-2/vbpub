@@ -9,9 +9,11 @@ WIRE section 10's prose list, the copy ``Code::ALL``'s own doc comment says it f
 compared with nothing.
 The crates do not depend on one another (``serve`` is ``proto``-only, ``kernel`` is
 ``model``-only), so no Rust test can see both sides of either Rust list; these read the Rust
-sources and ``docs/WIRE.md`` as text and state the one thing each holds equal. Every comparison
-asserts its own anchor first and its count second, so a moved, renamed or shortened list fails
-here instead of passing on an empty match.
+sources and ``docs/WIRE.md`` as text and state the one thing each holds equal. For the two
+fact-state lists that one thing is the identifiers and their order, never the wire spellings:
+those are pinned on the serving side by its own reply-bytes tests. Every comparison asserts its
+own anchor first and its count second, so a moved, renamed or shortened list fails here instead
+of passing on an empty match.
 
     python3 -I -m unittest discover -s python/tests -p 'test_closed_vocabularies.py' -v
 """
@@ -40,6 +42,9 @@ NAME_ARM = re.compile(r'Code::(\w+)\s*=>\s*"(\w[\w-]*)"')
 CODE_COUNT = re.compile(r"pub const ALL: \[Code; (\d+)\]")
 #: `FactState::X`, the identifier half of a fact-state list.
 FACT_STATE = re.compile(r"FactState::(\w+)")
+#: The `FactState::X => "x-y"` arms of the serving side's `FactState::name`: one arm per variant
+#: that can reach the wire, in the enum's own order.
+STATE_ARM = re.compile(r'FactState::(\w+)\s*=>\s*"(\w[\w-]*)"')
 #: The declared lengths of the two fact-state lists.
 KERNEL_COUNT = re.compile(r"pub const FACT_STATES: \[FactState; (\d+)\]")
 SERVE_COUNT = re.compile(r"pub const ALL: \[FactState; (\d+)\]")
@@ -112,6 +117,16 @@ def section_10_codes() -> list[str]:
     return codes
 
 
+def served_state_names() -> list[str]:
+    """The identifiers of the serving side's `FactState::name` arms, in the order they appear."""
+    text = read(SERVE_LIMITS)
+    body = between(text, "pub const fn name(", "\n    }", SERVE_LIMITS)
+    names = [match.group(1) for match in STATE_ARM.finditer(body)]
+    if not names:
+        raise AssertionError(f"{SERVE_LIMITS}: `FactState::name` has no arms")
+    return names
+
+
 class ClosedErrorCodes(unittest.TestCase):
     def test_the_python_fixture_is_the_servers_list(self) -> None:
         self.assertEqual(
@@ -136,11 +151,21 @@ class SectionTenOrder(unittest.TestCase):
 
 class ClosedFactStates(unittest.TestCase):
     def test_the_kernel_and_the_server_spell_one_vocabulary(self) -> None:
+        kernel = fact_states(KERNEL_LIMITS, "pub const FACT_STATES: [FactState;", KERNEL_COUNT)
         self.assertEqual(
-            fact_states(KERNEL_LIMITS, "pub const FACT_STATES: [FactState;", KERNEL_COUNT),
+            kernel,
             fact_states(SERVE_LIMITS, "pub const ALL: [FactState;", SERVE_COUNT),
             "the kernel's `FACT_STATES` is not the serving side's `FactState` list, so a state "
-            "gained on one side is orphaned on the other",
+            "gained on one side is orphaned on the other (identifiers and order only: the wire "
+            "spellings are pinned on the serving side by its own reply-bytes tests)",
+        )
+        self.assertEqual(
+            kernel,
+            served_state_names(),
+            "the serving side's `FactState::name` renders one state more or fewer than the "
+            "kernel's `FACT_STATES`: a state added to `FactState` and to `name()` and left out of "
+            "`FactState::ALL` compiles (that list's length is a literal), and the reply-byte tests "
+            "only see states the enum can reach",
         )
 
 

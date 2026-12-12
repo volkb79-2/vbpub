@@ -85,7 +85,9 @@ impl FactState {
     /// Every fact state, in the order WIRE §4.13 lists it.
     //
     // The kernel's `FACT_STATES` is the same vocabulary, and the kernel crate is not a dependency
-    // of this one, so `python/tests/test_closed_vocabularies.py` compares the two lists as text.
+    // of this one, so `python/tests/test_closed_vocabularies.py` compares the two lists as text:
+    // the identifiers and their order only. The wire spellings are pinned by this crate's reply-bytes
+    // tests (`a_missing_fact_keeps_a_null_and_its_own_state`), not by that text comparison.
     pub const ALL: [FactState; 4] = [
         FactState::Value,
         FactState::Unsupported,
@@ -582,6 +584,30 @@ mod tests {
         );
         assert_eq!(LimitsRefusal::UnitNotRunning.code(), Code::UnitNotRunning);
         assert_eq!(LimitsRefusal::Internal.code(), Code::Internal);
+    }
+
+    #[test]
+    fn every_variant_is_a_listed_state() {
+        // One arm per variant and no wildcard: a variant added to `FactState` does not compile
+        // until it is named here, and each arm answers for itself whether `ALL` carries it. `ALL`'s
+        // declared length is a literal, so this match — not that number — is what makes an added
+        // variant a compile error; the count itself is held on the serving side by
+        // `python/tests/test_closed_vocabularies.py`, which compares `name()`'s arms with the
+        // kernel's `FACT_STATES`.
+        fn listed(state: super::FactState) -> bool {
+            let all: [super::FactState; 4] = super::FactState::ALL;
+            match state {
+                super::FactState::Value => all.contains(&super::FactState::Value),
+                super::FactState::Unsupported => all.contains(&super::FactState::Unsupported),
+                super::FactState::NotImplemented => {
+                    all.contains(&super::FactState::NotImplemented)
+                }
+                super::FactState::Unknown => all.contains(&super::FactState::Unknown),
+            }
+        }
+        for state in super::FactState::ALL {
+            assert!(listed(state), "{state:?} is missing from `FactState::ALL`");
+        }
     }
 
     #[test]
