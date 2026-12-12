@@ -25,6 +25,26 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 [[ -r $LIB ]] || fail 'lib.sh is missing'
 [[ -r $DEFAULTS ]] || fail '.env.controller (the committed default set) is missing'
 
+expect_config_refusal() {
+  # $1 label, $2 controller home, $3 required stderr text.
+  local label=$1 home=$2 expected=$3 status=0 output=''
+  output=$(
+    set -u
+    # shellcheck source=/dev/null
+    . "$LIB"
+    CONTROLLER_HOME=$home
+    controller_load_config
+  ) 2>&1 || status=$?
+  if (( status != 2 )); then
+    echo "FAIL: $label exited $status, expected the loader's refusal (2): $output" >&2
+    return 1
+  fi
+  [[ $output == *"$expected"* ]] || {
+    echo "FAIL: $label did not name the uninterpretable line as '$expected': $output" >&2
+    return 1
+  }
+}
+
 # 1. The committed default set alone decides every unset key.
 RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=print ROUTE=deepseek-pi-volker GATE_PROFILE=<unset>'
 (
@@ -118,6 +138,30 @@ RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=pri
   [[ $PI_SESSION_DIR == "$HOME/.pi/agent/sessions" && $PI_SESSION_DIR != *\$HOME* ]] \
     || { echo "FAIL: a configured value did not expand at load time ($PI_SESSION_DIR)" >&2; exit 1; }
 ) || fail 'a $VAR value in the host file was not expanded at load time'
+
+# 5f. The parser implements assignments and comments, not shell statements. A
+#     command hidden in the host file must refuse the load rather than disappear:
+#     a `set -u` failure under `:` is exactly the broken-file shape assay plants.
+mkdir -p "$ROOT/h5f"
+printf '%s\n' \
+  'CONTROLLER_CONFIG_TEST_PROBE=keep' \
+  ': "${CONTROLLER_CONFIG_TEST_MISSING:?the controller file needs an unset variable}"' \
+  > "$ROOT/h5f/.env.controller.local"
+expect_config_refusal \
+  'unsupported shell construct' \
+  "$ROOT/h5f" \
+  "cannot interpret configuration line 2 of $ROOT/h5f/.env.controller.local: unsupported shell construct ':'" \
+  || fail 'an unsupported shell construct was skipped instead of refused'
+
+# 5g. An assignment the shell cannot parse is not a value to carry forward. The
+#     old parser kept the raw text after a failed expansion, so defaults ran on.
+mkdir -p "$ROOT/h5g"
+printf '%s\n' 'CONTROLLER_CONFIG_TEST_BROKEN="unterminated' > "$ROOT/h5g/.env.controller.local"
+expect_config_refusal \
+  'uninterpretable assignment value' \
+  "$ROOT/h5g" \
+  "cannot interpret the value of CONTROLLER_CONFIG_TEST_BROKEN on configuration line 1 of $ROOT/h5g/.env.controller.local" \
+  || fail 'an unparseable assignment value was retained instead of refused'
 
 # 5c. The LEGACY host-file name is still read (with a WARNING naming the move),
 #     so an upgrade does not silently drop a host's overrides.

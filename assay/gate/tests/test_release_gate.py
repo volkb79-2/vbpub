@@ -1351,23 +1351,20 @@ def _controller_home(
     return controller
 
 
-BROKEN_CONTROLLER_VARIABLE = "ASSAY_TEST_CONTROLLER_FILE_NEEDS_THIS"
-BROKEN_CONTROLLER_REASON = "the controller file needs an unset variable"
-
-
 def _broken_controller_home(tmp_path: Path) -> Path:
-    """A controller file that aborts the reader while its values would be usable.
+    """A controller file with a shell construct the assignment parser does not read.
 
-    `: "${VAR:?message}"` is a fatal `set -u` expansion, so the reader exits
-    non-zero with the message on stderr even under `set -uo pipefail` (no `-e`).
-    Its last stderr line is the reason the refusal must quote (M1).
+    `: "${VAR:?message}"` was a fatal `set -u` expansion when the file was
+    sourced. The line parser implements assignments, not shell statements, so it
+    must refuse the line explicitly instead of skipping it (B658).
     """
     controller = tmp_path / "broken-controller-home"
     controller.mkdir()
     (controller / "controller-hosts.json").write_text("{}", encoding="utf-8")
     (controller / "controller.local.env").write_text(
         "CONTROLLER_HOSTS_FILE=controller-hosts.json\n"
-        f': "${{{BROKEN_CONTROLLER_VARIABLE}:?{BROKEN_CONTROLLER_REASON}}}"\n',
+        ': "${ASSAY_TEST_CONTROLLER_FILE_NEEDS_THIS:?'
+        'the controller file needs an unset variable}"\n',
         encoding="utf-8",
     )
     return controller
@@ -1515,52 +1512,48 @@ def test_release_gate_names_the_exit_status_of_a_silent_defaults_import(
     assert _remote_calls(env) == []
 
 
-def _probe_controller_home(tmp_path: Path) -> Path:
-    """A controller file whose bare probe fails but whose values are usable (finding 4).
-
-    The reader must run `set -uo pipefail` WITHOUT `-e` (tools/release-gate.sh:109,
-    matching scripts/controller/remote-gate.sh:24): a `command -v` for a tool this
-    cockpit lacks, or a failing `cd`, exits non-zero without being fatal, and the
-    values the file already defined stay usable. `_broken_controller_home` above
-    pins the FATAL half (a `set -u` expansion error, which kills the reader under
-    `-u` alone); this file pins the half that only `-e` would kill.
-    """
-    controller = tmp_path / "probe-controller-home"
+def _shell_command_controller_home(tmp_path: Path) -> Path:
+    """A controller file with bare shell commands the assignment parser must refuse."""
+    controller = tmp_path / "shell-command-controller-home"
     controller.mkdir()
     (controller / "controller-hosts.json").write_text("{}", encoding="utf-8")
     (controller / "controller.local.env").write_text(
         "CONTROLLER_HOSTS_FILE=controller-hosts.json\n"
-        # A bare probe this host does not satisfy: exit 1, not fatal.
+        # A quoting probe: failing it non-fatally under `set -e` must not license
+        # skipping the command once the parser owns interpretation (B658).
         "command -v assay-absent-probe-tool >/dev/null\n"
-        # ... and a failing `cd`, the other shape the comment names.
+        # A second leading shell token proves the refusal is not special-cased to
+        # `command` or to the first stray line.
         "cd -- /nonexistent-assay-probe-dir 2>/dev/null\n",
         encoding="utf-8",
     )
     return controller
 
 
-def test_release_gate_reads_a_controller_file_whose_bare_probe_fails(
+def test_release_gate_refuses_a_controller_file_with_shell_commands(
     tmp_path: Path,
 ) -> None:
-    # Finding 4: the reader was changed to `set -uo pipefail` (no `-e`) so a
-    # controller file with a failing-but-non-fatal line is not reported as
-    # unreadable. Neither earlier test covers that half: `_broken_controller_home`
-    # fails fatally under `-u` alone. Re-adding `-e` to the reader turns this run
-    # into a "cannot read the controller configuration" refusal.
+    # B658: the parser cannot execute or reliably emulate shell statements. It
+    # must report the first leading token it does not implement; otherwise a
+    # gate runs with defaults while an intended setting sits in the file.
     env = _environment(tmp_path)
-    controller = _probe_controller_home(tmp_path)
+    controller = _shell_command_controller_home(tmp_path)
     env["CONTROLLER_HOME"] = str(controller)
     env.pop("REMOTE_GATE_HOSTS", None)
     proc = _run(tmp_path, "tester-unified", env)
 
-    assert proc.returncode == 0, proc.stderr
-    assert "cannot read the controller configuration" not in proc.stderr
-    # The child is the witness that the values survived the failing probe, and that
-    # the controller's host table is the one the wrapper handed it (remote-gate.sh:24
-    # parity is the comment's claim).
-    selection = _remote_selection_at(Path(env["REMOTE_GATE_OUT"]))
-    assert selection["REMOTE_GATE_HOSTS"] == str(controller / "controller-hosts.json")
-    assert len(_remote_calls(env)) == 1
+    assert proc.returncode == 2
+    assert proc.stderr == _combined_refusal(
+        [
+            "cannot read the controller configuration "
+            "(../scripts/controller/lib.sh controller_init: "
+            f"cannot interpret configuration line 2 of "
+            f"{controller / 'controller.local.env'}: "
+            "unsupported shell construct 'command'; only blank/comment and "
+            "NAME=value assignment lines are supported)"
+        ]
+    )
+    assert _remote_calls(env) == []
 
 
 def test_release_gate_reads_the_controller_config_only_when_a_setting_is_missing(
@@ -1602,8 +1595,10 @@ def test_release_gate_refuses_an_unreadable_controller_config_with_its_reason(
         [
             "cannot read the controller configuration "
             "(../scripts/controller/lib.sh controller_init: "
-            f"{controller / 'controller.local.env'}: line 2: "
-            f"{BROKEN_CONTROLLER_VARIABLE}: {BROKEN_CONTROLLER_REASON})"
+            f"cannot interpret configuration line 2 of "
+            f"{controller / 'controller.local.env'}: "
+            "unsupported shell construct ':'; only blank/comment and "
+            "NAME=value assignment lines are supported)"
         ]
     )
     assert _remote_calls(env) == []
