@@ -552,10 +552,10 @@ mod tests {
     fn a_non_finite_float_is_an_unknown_fact() {
         for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let fact = Fact::f64(value);
-            assert_eq!(fact.value, super::FactValue::Null);
-            assert_eq!(fact.state, super::FactState::Unknown);
+            assert_eq!(fact.value(), super::FactValue::Null);
+            assert_eq!(fact.state(), super::FactState::Unknown);
         }
-        assert_eq!(Fact::f64(0.5).state, super::FactState::Value);
+        assert_eq!(Fact::f64(0.5).state(), super::FactState::Value);
     }
 
     #[test]
