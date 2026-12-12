@@ -197,6 +197,10 @@ def validate_registry(spec: object, source: Path | str = REGISTRY) -> list[dict]
     if not isinstance(presented_in, str) or " section " not in presented_in:
         raise AssertionError(f"{source}: `presented_in` is not `<path> section <n>`")
     path, _, section = presented_in.rpartition(" section ")
+    if Path(path).is_absolute():
+        raise AssertionError(
+            f"{source}: `presented_in` names the absolute path {path}; its path is repo-relative"
+        )
     try:
         text = read(HOSTOBS / path)
     except OSError as error:
@@ -336,6 +340,15 @@ class RegistryShape(unittest.TestCase):
         spec["presented_in"] = "docs/WIRE.md section 99"
         with self.assertRaisesRegex(
             AssertionError, "the test's registry: `presented_in` names section 99"
+        ):
+            validate_registry(spec, "the test's registry")
+
+    def test_presented_in_must_be_repo_relative(self) -> None:
+        spec = json.loads(read(REGISTRY))
+        spec["presented_in"] = "/tmp/WIRE.md section 10"
+        with self.assertRaisesRegex(
+            AssertionError,
+            "the test's registry: `presented_in` names the absolute path /tmp/WIRE.md",
         ):
             validate_registry(spec, "the test's registry")
 

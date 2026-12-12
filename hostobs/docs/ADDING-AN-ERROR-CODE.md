@@ -15,8 +15,9 @@ ordered, never sorted):
 {"position": 29, "variant": "ExampleCode", "name": "example-code", "message": "the example code", "detail": []}
 ```
 
-- `position` — the code's 1-based place in the list. The example appends to today's 28, so it
-  takes 29; insert at the slot the code takes and renumber every later entry. Both loaders assert
+- `position` — the code's 1-based place in the list. The example appends to the registry's list,
+  so its `position` is one more than the number of codes in it; insert at the slot the code takes
+  and renumber every later entry. Both loaders assert
   the positions are exactly `1..N` in the file's order, so a reorder that leaves the numbers
   behind fails before any copy is compared.
 - `variant` — the Rust identifier, `Code::ExampleCode`.
