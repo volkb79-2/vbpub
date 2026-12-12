@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The `tests` lane writes its pytest coverage JSON to `.assay/tests-coverage.json`, not
+  `coverage.json`: that path is reserved for the R1 lane's declared artifact, and a second
+  producer there made run-gate's closeout re-verify the R1 verdict from the wrong
+  measurement.
 - `assay.toml`'s `judge.targets` list is kept in sorted order **on purpose**: assay
   records `judgment.r1.targets` sorted, and its campaign closeout compares the
   recorded policy against the declaration verbatim, so an unsorted declaration is
