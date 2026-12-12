@@ -1092,10 +1092,12 @@ coverage indeterminate. Claude sources are read twice: a first streaming pass
 builds a compact, content-free usage index by safe message ID, and a second
 pass aggregates rows. Index memory grows with the number of unique safe IDs.
 Rows without a safe ID remain separate and produce an informational issue
-because they cannot be deduplicated reliably. If indexing stops early, IDs
-absent from the partial index are retained once with unknown usage and coverage
-is indeterminate. An unavailable or non-directory `--runs-dir` also
-produces an indeterminate issue while readable session data is preserved;
+because they cannot be deduplicated reliably. If the passes disagree, newly
+seen or changed IDs are retained once with unknown usage, and indexed IDs
+missing from the second pass are represented once with unknown usage;
+`claude_usage_index_mismatch` marks coverage indeterminate. An unavailable or
+non-directory `--runs-dir` also produces an indeterminate issue while readable
+session data is preserved;
 `--every` must be a positive integer and fails during argument parsing.
 
 The `--json` contract is `session-family-usage-v1`, defined in
@@ -1110,10 +1112,12 @@ that dimension. `usage_observed` and `usage_records_observed` distinguish
 missing usage from an observed zero. Each issue has `code`, `disposition`,
 `path`, and `detail`; dispositions are `informational`, `partial`, or
 `indeterminate`. The vocabulary includes `no_usage_recorded`,
-`unidentified_claude_usage`,
+`unidentified_claude_usage`, `claude_usage_index_mismatch`,
 `run_source_relocated`, duplicate-source codes, missing/unsupported-source
 codes, and unreadable-source codes; the session-extract README lists the full
-code set by disposition. The schema also closes the issue-code, disposition,
+code set by disposition. An unsupported-source issue from a failed Claude
+indexing pass is indeterminate because coverage may be incomplete. The schema
+also closes the issue-code, disposition,
 session-role, compaction-status, and context-point-kind enums.
 
 `--runs-dir` matches a linked missing path by filename only. A same-basename
