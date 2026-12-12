@@ -105,6 +105,7 @@ holds the full bodies.
 | HOB-127 | A reply carrying a code outside `ERROR_CODES` has no witness in either client: WIRE §9.1/§10's client MUST (raw text, never a protocol error) is stated and unexercised | Minor | OPEN (M5 fix round's delta review, item 2) |
 | HOB-129 | Nine registered model metrics are never served: the model table and the sampler's `METRIC_MAPPINGS` disagree | Minor | OPEN (HOB-100 VM run, 2026-12-12) |
 | HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | OPEN (M5 fix round's delta review, design critique) |
+| HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | FIXED in this package (`crates/act/src` declared in both lanes); OPEN until the lane renders a real R1 verdict at a head |
 
 ---
 
@@ -2206,3 +2207,59 @@ place instead of in whichever pair nobody wrote.
 rewrites a fixture other tests import, so it is a reviewable change of its own and not a merge
 blocker. Source: the M5 fix round's delta review, section 5 ("One generated source of truth"),
 `runs/hobs-m5-deltareview-20261212.md`.
+
+## HOB-130 — `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` from M5b on: a judged target sat outside every source root
+
+**Where:** `assay.toml` — `[lanes.assay-r1.judge]`'s `source_roots` beside its `targets`, and
+`[lanes.assay-r2.judge].source_roots`. The offending target is `crates/act/src/command.rs`, added
+by M5b's `23c7ffd19`.
+
+**Measured:** `assay-r1` at any head from `23c7ffd19` on exits 2 before it judges anything. At
+this worktree's base (`ea783c5c6`):
+
+```
+assay: ERROR/BAD_LANE_CONFIG: judge.targets entry 'crates/act/src/command.rs' resolves to
+…/hostobs/crates/act/src/command.rs, which is not contained beneath any declared source root
+['crates/model/src', 'crates/proto/src', 'crates/serve/src', 'crates/kernel/src',
+ 'crates/store/src', 'crates/client/src', 'bins/probe/src']
+```
+
+`23c7ffd19` ("M5b: the systemd resolver seam and its one bounded child") added
+`bins/probe/src/systemd.rs` and `crates/act/src/command.rs` to `judge.targets` and added no
+source root. Assay 12.4.1 resolves each declared target against the roots at judge time and
+refuses `ERROR`/`BAD_LANE_CONFIG` before the lane's argv runs
+(`assay/src/assay/evaluate.py:1093-1105`), so neither half of this lane's R0+R1 was rendered at
+those heads. The gate's R0 still came from the separate `selftest` lane; what was missing is
+this lane's own verdict.
+
+**Why nothing caught it.** The target is right and the root is what was missing: `crates/act` is
+a judged package in `coverage-floors.toml` (`line = 90.0`, `region = 85.0`) and
+`tools/crate-floors.py` reads its coverage from the one `cov-summary.json`, so `judge.targets`
+correctly named the file. What never ran is the lane: M5's and HOB-100's packets were merged on
+`lint`, `selftest` and `conformance`, and none of those three reads an assay declaration. `assay
+lanes` validates the declaration's shape, not target containment, because containment is a fact
+about the commit being judged and is therefore resolved per run by design
+(`evaluate.py:1030-1042`), so a lane whose root list drifted stays "valid" until something runs
+it. The two packets' four-lane claim was false for this lane, and R1 has not run for M5's or
+HOB-100's evidence.
+
+**Fix (this package).** `crates/act/src` is an `assay-r1` source root, placed after the other
+crate roots and before `bins/probe/src`; no target changed, and all 69 declared targets are now
+inside a root (checked as a set comparison over both tables, and `assay lanes` prints the eight
+roots). `assay-r2` declares the same crate roots, so `crates/act/src` is its seventh: that lane is
+`mode = "changed_lines"` with `base_source = "request"`, so a diff touching `crates/act/src` now
+enters the `cargo-mutants` `--in-diff` set where before it produced no mutants at all; `assay-r1`
+is `mode = "whole_target"`, so its judged set is unchanged. The judged-surface sentences in
+`README.md`, `docs/CONSUMERS.md` and `docs/DESIGN-GUIDE.md` state the eight roots and the 69
+targets; their "61" had gone stale for the same reason — nothing ran the lane to contradict it.
+
+**Named and deliberately not changed:** `crates/act/src/lib.rs` carries `package_name`, so the
+coverage artifact DOES record it, and it is still undeclared; the package's 90.0/85.0 floor in
+`coverage-floors.toml` bounds it from the same summary. A later run decides whether a whole-target
+entry belongs there instead of discovering the omission.
+
+**Exit criteria.** At a head, `assay-r1` returns `R1 PASS` or a real judge verdict for its artifact
+(`FAIL/UNCOVERED_LINES`, a floor refusal, ...) — never `ERROR/BAD_LANE_CONFIG`. The controller
+gates it at the head that lands this fix.
+
+Source: the HOB-130 handoff; `23c7ffd19`; assay `evaluate.py:1093-1105`.
