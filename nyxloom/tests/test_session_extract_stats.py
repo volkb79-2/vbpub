@@ -184,9 +184,26 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
     assert len(boundary_only) == 1
     assert boundary_only[0].kind == "qa"
     assert boundary_only[0].usage_duplicate is False
+    assert boundary_only[0].usage_unowned is True
+    assert boundary_only[0].input_tokens is None
+    assert boundary_only[0].cache_creation_tokens is None
+    assert boundary_only[0].cache_read_tokens is None
+    assert boundary_only[0].output_tokens is None
     assert boundary_only[0].tools_called == ["AskUserQuestion"]
     boundary_only_blocks = stats.build_blocks(boundary_only)
     assert boundary_only_blocks[0].tool_call_counts == {"AskUserQuestion": 1}
+    assert boundary_only_blocks[0].first_response_input_tokens is None
+    assert boundary_only_blocks[0].peak_context_size is None
+
+    import csv
+    import io
+
+    csv_row = next(csv.DictReader(io.StringIO(stats.render_detailed_csv(boundary_only))))
+    assert csv_row["usage_unowned"] == "True"
+    assert csv_row["input_tokens"] == ""
+    text_report = stats.render_detailed_text(boundary_only)
+    assert "USAGE_STATE" in text_report
+    assert "unowned" in text_report
 
     mixed_question = _rec(
         type="assistant", uuid="mixed-question", timestamp="2026-01-01T00:00:03Z",
@@ -222,6 +239,12 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
 
 
 def test_claude_tool_names_survive_matching_discarded_sidechain_copy(tmp_path):
+    from nyxloom.session_extract.usage_records import (
+        ClaudeDedupeStats,
+        iter_unique_claude_messages,
+        iter_usage_records,
+    )
+
     message = {
         "role": "assistant",
         "id": "same-message",
@@ -235,22 +258,78 @@ def test_claude_tool_names_survive_matching_discarded_sidechain_copy(tmp_path):
             },
         ],
     }
-    sidechain = _rec(
-        type="assistant", uuid="same-row", timestamp="2026-01-01T00:00:04Z",
-        isSidechain=True, message=message,
-    )
-    primary = {**sidechain, "isSidechain": False}
-    path = tmp_path / "sidechain-copy.jsonl"
-    path.write_text(
-        "\n".join(json.dumps(record) for record in (sidechain, primary)) + "\n",
-        encoding="utf-8",
-    )
+    for flag_index, sidechain_flag in enumerate((True, "truthy-sidechain")):
+        sidechain = _rec(
+            type="assistant", uuid="same-row", timestamp="2026-01-01T00:00:04Z",
+            isSidechain=sidechain_flag, message=message,
+        )
+        primary = {**sidechain, "isSidechain": False}
+        for order_index, order in enumerate(((sidechain, primary), (primary, sidechain))):
+            path = tmp_path / f"sidechain-copy-{flag_index}-{order_index}.jsonl"
+            path.write_text(
+                "\n".join(json.dumps(record) for record in order) + "\n",
+                encoding="utf-8",
+            )
+
+            rows = stats.build_call_rows(path, fmt="claude-code")
+            assert len(rows) == 1
+            assert rows[0].marker == "same-row"
+            assert rows[0].tools_called == ["read"]
+
+            observations = list(iter_usage_records(path, "claude-code"))
+            dedupe = ClaudeDedupeStats()
+            list(iter_unique_claude_messages(
+                observations, dedupe, collect_tool_names=True,
+            ))
+            primary_seq = next(
+                row.source_seq for row in observations if not row.is_sidechain
+            )
+            assert dedupe.tool_names_by_source_seq[primary_seq] == ["read"]
+
+
+def test_condensed_marks_duplicate_only_response_as_a_copy_not_a_zero_answer(tmp_path):
+    message = {
+        "role": "assistant",
+        "id": "shared-answer",
+        "model": "claude-sonnet-5",
+        "usage": _usage(input_tokens=12, output_tokens=7),
+        "content": [{"type": "text", "text": "The first answer."}],
+    }
+    records = [
+        _rec(
+            type="user", uuid="first-prompt", timestamp="2026-01-01T00:00:00Z",
+            message={"role": "user", "content": "First ask."},
+        ),
+        _rec(
+            type="assistant", uuid="first-answer", timestamp="2026-01-01T00:00:01Z",
+            message=message,
+        ),
+        _rec(
+            type="user", uuid="second-prompt", timestamp="2026-01-01T00:00:02Z",
+            message={"role": "user", "content": "Second ask."},
+        ),
+        _rec(
+            type="assistant", uuid="second-copy", timestamp="2026-01-01T00:00:03Z",
+            message=message,
+        ),
+    ]
+    path = tmp_path / "duplicate-only-block.jsonl"
+    path.write_text("\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8")
 
     rows = stats.build_call_rows(path, fmt="claude-code")
+    assert next(row for row in rows if row.marker == "second-copy").usage_duplicate
+    blocks = stats.build_blocks(rows)
+    assert len(blocks) == 2
+    assert blocks[1].has_response is False
+    assert blocks[1].n_duplicate_rows == 1
 
-    assert len(rows) == 1
-    assert rows[0].marker == "same-row"
-    assert rows[0].tools_called == ["read"]
+    condensed = stats.render_condensed(blocks)
+    second_line = next(line for line in condensed.splitlines() if "Second ask." in line)
+    fields = second_line.partition("Second ask.")[0].split()
+    assert fields[3:5] == ["0", "1"]  # zero unique calls, one duplicate usage row
+    assert fields[7:12] == ["—"] * 5  # no measured zero response is printed
+    assert "duplicates" in condensed
+    assert "duplicate rows excluded: 1" in condensed
 
 
 def test_elapsed_since_prev_tracks_real_gaps(tmp_path):

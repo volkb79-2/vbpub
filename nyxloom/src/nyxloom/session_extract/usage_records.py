@@ -326,7 +326,7 @@ def claude_usage_record(
         source_format="claude-code",
         kind="call",
         source_seq=source_seq,
-        is_sidechain=record.get("isSidechain") is True,
+        is_sidechain=bool(record.get("isSidechain")),
         message_id=(
             message.get("id")
             if isinstance(message.get("id"), str)
@@ -665,6 +665,9 @@ def iter_usage_records(
         for _line_index, record in jsonl_records():
             if not claude_code.is_conversation_record(record):
                 continue
+            # This is the same filtered index as enumerate(_load_records(path)):
+            # both readers count only Claude conversation records before the
+            # adapter assigns abs_i/source_seq.
             source_seq = filtered_position
             marker = str(record.get("uuid") or f"line{filtered_position}")
             filtered_position += 1
