@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The seed hook's `_installed` now decides from the probe's **exit status** and the
+  absence of WP-CLI's own `Error:` line, not from the words "not installed" in the
+  message. Measured against the pinned `wordpress:cli-3.0.1`: a pristine database
+  exits 1 with NO diagnostic (the old substring test therefore aborted the hook
+  before `core install`), while a bad password or an absent database exits 1 with
+  `Error: …`. Both are now told apart, and a failure before WP-CLI runs (docker,
+  network, secret) propagates.
+- Coverage raw data files are per lane: `tests` writes `.assay/.coverage-tests`, the
+  R1 lane `.assay/.coverage-r1`, so one lane can no longer combine or delete the
+  other's data in the same worktree.
+- The fixture guide names `tests/wpfixture/ensure-run-gate-root.sh` as a required
+  step; without it `run-gate wpfixture` refuses before running anything.
 - The `tests` lane writes its pytest coverage JSON to `.assay/tests-coverage.json`, not
   `coverage.json`: that path is reserved for the R1 lane's declared artifact, and a second
   producer there made run-gate's closeout re-verify the R1 verdict from the wrong

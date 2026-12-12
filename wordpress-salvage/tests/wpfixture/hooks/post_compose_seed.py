@@ -36,7 +36,17 @@ _MARKER = "wpfixture_seed_revision"
 
 
 class ProvisionError(RuntimeError):
-    """A setup or export operation failed without exposing a credential."""
+    """A setup or export operation failed without exposing a credential.
+
+    ``returncode`` and ``wp_args`` are the STRUCTURAL facts about a failed
+    WP-CLI call: which subcommand ran and how it exited. Callers discriminate on
+    those, never on the prose of our own composed message.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.returncode: int | None = None
+        self.wp_args: tuple[str, ...] | None = None
 
 
 def _root(config: dict) -> dict:
@@ -69,7 +79,9 @@ def _run(args: list[str], *, input: bytes | None = None, env: dict | None = None
         detail = f"{command} failed (exit {result.returncode})"
         if stderr:
             detail += f"\nstderr tail:\n{stderr}"
-        raise ProvisionError(detail)
+        error = ProvisionError(detail)
+        error.returncode = result.returncode
+        raise error
     return result.stdout
 
 
@@ -138,7 +150,15 @@ def _wp(config: dict, ctx, *args: str, stdin: bytes | None = None) -> bytes:
     ):
         command.extend(("--env", key))
     command.extend((root["cli_image"], "wp", "--path=/var/www/html", *args))
-    return _run(command, input=stdin, env=env_values)
+    try:
+        return _run(command, input=stdin, env=env_values)
+    except ProvisionError as exc:
+        # Which subcommand failed is a fact about this call, not a judgement on
+        # the child's output: `_installed` needs it to tell the probe's own
+        # verdict from a docker/secret/network failure that happened before
+        # WP-CLI ever ran.
+        exc.wp_args = tuple(args)
+        raise
 
 
 def _png(width: int, height: int, colors: tuple[bytes, bytes]) -> bytes:
@@ -214,21 +234,49 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 
 def _installed(config: dict, ctx) -> bool:
-    # `wp core is-installed` is the truth: exit 0 installed, exit 1 not. The
-    # previous `eval get_option(siteurl)` raised on exit 1 ("The site you have
-    # requested is not installed"), so a pristine stack could never reach `core
-    # install` -- the B1 stderr tail made that visible. A connection failure is
-    # still a real error and must not be read as "just not installed".
+    # `wp core is-installed` answers with its EXIT STATUS: installed, or not. It
+    # is the truth; the pre-B1 `eval get_option(siteurl)` raised on a pristine
+    # stack and no fixture could ever reach `core install`.
+    #
+    # The not-installed verdict prints NOTHING, and every real failure prints
+    # WP-CLI's own `Error:` line. MEASURED 2026-12-12 through this hook's own
+    # docker invocation, against the pinned wordpress:cli-3.0.1 image:
+    #   pristine (tables absent) : exit 1, no `Error:` (one unrelated PHP warning)
+    #   bad database password    : exit 1, "Error: Error establishing a database connection."
+    #   named database absent    : exit 1, "Error: Cannot select database."
+    #   installed                : exit 0, no output
+    # The old test matched the WORDS "not installed" in the message, which the
+    # real pristine verdict does not contain -- so it aborted the hook before
+    # `core install` -- and which an unrelated error could contain.
     try:
         _wp(config, ctx, "core", "is-installed")
     except ProvisionError as exc:
-        # ONLY WordPress's own "not installed" verdict means a pristine site.
-        # A database/auth/image failure is a real error: returning False there
-        # would send run() into the destructive fresh-install branch.
-        if "not installed" in str(exc).lower():
+        # ONLY this probe, and only its silent non-zero verdict. A WP-CLI
+        # failure that reports itself, or anything that failed before WP-CLI
+        # ran (docker inspect, the private network, the secret read), is a real
+        # error and must propagate: returning False here would send run() into
+        # the destructive fresh-install branch.
+        if exc.wp_args == ("core", "is-installed") and exc.returncode == 1 and not _wp_error_line(exc):
             return False
         raise
     return True
+
+
+_WP_CLI_ERROR = "Error:"
+
+
+def _wp_error_line(exc: ProvisionError) -> bool:
+    """Whether the child reported a WP-CLI failure (`Error: ...`).
+
+    WP-CLI prints fatal errors as `Error:` and returns non-zero; the pristine
+    `is_installed` verdict is `WP_CLI::halt(1)` with no message (the pinned
+    image's `vendor/wp-cli/core-command/src/Core_Command.php`). A PHP warning
+    (`PHP Warning:` / `Warning:`) is not an error line.
+    """
+    for line in str(exc).splitlines():
+        if line.strip().startswith(_WP_CLI_ERROR):
+            return True
+    return False
 
 
 def validate_config(config: dict, ctx) -> list:

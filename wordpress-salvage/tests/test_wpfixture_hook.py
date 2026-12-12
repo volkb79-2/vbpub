@@ -88,32 +88,78 @@ def test_wxr_counts_distinct_menu_terms_not_occurrences():
     assert counts["menu_items"] == 1
 
 
-def test_installed_reads_exit_status_and_keeps_connection_errors(monkeypatch):
+def _probe_error(hook, message, *, returncode=1, wp_args=("core", "is-installed")):
+    error = hook.ProvisionError(message)
+    error.returncode = returncode
+    error.wp_args = wp_args
+    return error
+
+
+def test_installed_reads_the_probe_exit_status_not_the_message_prose(monkeypatch):
+    # The pristine verdict is the one the old substring test could NOT see: the
+    # pinned WP-CLI halts 1 with no diagnostic, and the only stderr line is an
+    # unrelated PHP warning. Measured 2026-12-12 through this hook's own docker
+    # invocation (pristine 1/silent, bad password 1/"Error: ...", absent database
+    # 1/"Error: ...", installed 0/silent).
     hook = _hook()
-    calls = []
-
-    def installed(*args):
-        calls.append(args)
-
-    monkeypatch.setattr(hook, "_wp", installed)
+    monkeypatch.setattr(hook, "_wp", lambda *args: b"")
     assert hook._installed({}, None) is True
 
-    def not_installed(*args):
-        raise hook.ProvisionError("wp core is-installed failed (exit 1): not installed")
+    pristine = (
+        "docker run ... wp --path=/var/www/html core is-installed failed (exit 1)\n"
+        "stderr tail:\n"
+        '[12-Dec-2026 01:57:27 UTC] PHP Warning:  Undefined array key "HTTP_HOST" '
+        "in /var/www/html/wp-includes/functions.php on line 6344"
+    )
 
-    monkeypatch.setattr(hook, "_wp", not_installed)
+    def pristine_site(*args):
+        raise _probe_error(hook, pristine)
+
+    monkeypatch.setattr(hook, "_wp", pristine_site)
     assert hook._installed({}, None) is False
 
-    def authentication(*args):
-        raise hook.ProvisionError("wp core is-installed failed (exit 1): database authentication failed")
+    for message in (
+        "wp --path=/var/www/html core is-installed failed (exit 1)\n"
+        "stderr tail:\nError: Error establishing a database connection.",
+        "wp --path=/var/www/html core is-installed failed (exit 1)\n"
+        "stderr tail:\nError: Cannot select database.",
+    ):
+        def reported(*args, _message=message):
+            raise _probe_error(hook, _message)
 
-    monkeypatch.setattr(hook, "_wp", authentication)
+        monkeypatch.setattr(hook, "_wp", reported)
+        with pytest.raises(hook.ProvisionError):
+            hook._installed({}, None)
+
+
+def test_installed_keeps_a_failure_that_happened_before_the_probe(monkeypatch):
+    # Two conditions used to collapse into "pristine": any error whose TEXT
+    # contained "not installed", and any error at all from `_wp` (which also
+    # fails in docker inspect, the private-network identity and the secret read,
+    # before WP-CLI runs). Only this probe, and only its silent exit 1, is the
+    # not-installed verdict.
+    hook = _hook()
+
+    def docker_trouble(*args):
+        raise _probe_error(
+            hook,
+            "docker inspect failed (exit 1)\nstderr tail:\n"
+            "Error response from daemon: image is not installed on this host",
+            wp_args=None,
+        )
+
+    monkeypatch.setattr(hook, "_wp", docker_trouble)
     with pytest.raises(hook.ProvisionError):
         hook._installed({}, None)
 
-    def database(*args):
-        raise hook.ProvisionError("wp core is-installed failed (exit 1): database connection refused")
+    def other_subcommand(*args):
+        raise _probe_error(
+            hook,
+            "wp --path=/var/www/html core version failed (exit 1)\n"
+            "stderr tail:\nError: WordPress is not installed.",
+            wp_args=("core", "version"),
+        )
 
-    monkeypatch.setattr(hook, "_wp", database)
+    monkeypatch.setattr(hook, "_wp", other_subcommand)
     with pytest.raises(hook.ProvisionError):
         hook._installed({}, None)

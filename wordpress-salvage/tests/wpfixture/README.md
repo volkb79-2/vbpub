@@ -24,16 +24,21 @@ ciu up --dir tests/wpfixture --deploy --healthcheck
 # runner: the image that carries requests/beautifulsoup4 (see tests/runner/README.md)
 RUN_GATE_TESTER_UNIFIED_IMAGE=tester-unified:local \
   ciu up --dir tests/runner --deploy --healthcheck
+# exec prerequisite: Run-Gate reads ONLY <git-worktree>/ciu.global.toml (CIU-247),
+# while CIU renders the identity file in this project directory
+tests/wpfixture/ensure-run-gate-root.sh
 # from the judged worktree, with the canonical origin:
 WPSFIXTURE_BASE_URL=http://wordpress run-gate wpfixture
 ```
 
-CIU requires a repository-level `ciu.global.defaults.toml.j2` above this
-stack. The current `/workspaces/vbpub` checkout has generated CIU identity
-files but no such defaults template, so the commands above currently stop at
-CIU root discovery. Once the checkout's CIU root configuration is present,
-the commands operate on this stack directory; do not point this stack at a
-different nested project's CIU root.
+The `ensure-run-gate-root.sh` step is NOT optional and not a gate step: it
+creates the machine-local, gitignored `ciu.global.toml` symlink at the judged
+worktree root. Without it the exec resolver cannot derive the runner's
+container name and `run-gate wpfixture` refuses before running anything.
+
+CIU discovers its root through `ciu.global.defaults.toml.j2` in this project
+directory, which is committed here; the commands above operate on this stack
+directory. Do not point this stack at a different nested project's CIU root.
 
 `ciu up` starts the database and WordPress services, then runs
 [`hooks/post_compose_seed.py`](hooks/post_compose_seed.py). That hook installs

@@ -17,11 +17,18 @@ if [[ $python == */* ]]; then
 else
   command -v "$python" >/dev/null 2>&1 || { echo "coverage lane: $python is not on PATH (set COVERAGE_PYTHON)" >&2; exit 2; }
 fi
-rm -f -- .coverage .coverage.* coverage.json
+# Each lane owns its OWN data-file prefix. The `tests` lane runs `pytest --cov` in
+# this same project directory, so a shared `.coverage` basename let one lane's
+# `combine()` read (or this lane's cleanup delete) the other's raw data — the
+# R1 verdict could then describe another run's measurement. The final JSON is
+# still the lane-declared artifact path at the project root.
+mkdir -p "$project/.assay"
+rm -f -- "$project/coverage.json"
+rm -f -- "$project/.assay/.coverage-r1" "$project/.assay"/.coverage-r1.*
 # The contract test child runs with cwd=<tmp_path>; without an ABSOLUTE data
 # file every child would write its parallel data into a different temporary
 # directory and combine would never see it.
-export COVERAGE_FILE="$project/.coverage"
+export COVERAGE_FILE="$project/.assay/.coverage-r1"
 export COVERAGE_RCFILE="$project/tests/coverage.rc"
 export COVERAGE_PROCESS_START="$project/tests/coverage.rc"
 # The hermetic lane uses libraries/cli-extended/src from the worktree; if this
