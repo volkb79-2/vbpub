@@ -206,6 +206,16 @@ def _iter_indexed_claude_calls(path: Path):
             continue
         usage_records.append(usage)
 
+    first_qualified_ts_by_message_id: dict[str, datetime] = {}
+    for usage in usage_records:
+        if not usage.assistant_call or usage.message_id is None or not usage.timestamp:
+            continue
+        try:
+            timestamp = _parse_ts(usage.timestamp)
+        except ValueError:
+            continue
+        first_qualified_ts_by_message_id.setdefault(usage.message_id, timestamp)
+
     dedupe_stats = ClaudeDedupeStats()
     index = 0
     token_fields = (
@@ -222,6 +232,8 @@ def _iter_indexed_claude_calls(path: Path):
             timestamp = _parse_ts(usage.timestamp) if usage.timestamp else None
         except ValueError:
             timestamp = None
+        if timestamp is None and usage.message_id is not None:
+            timestamp = first_qualified_ts_by_message_id.get(usage.message_id)
         if timestamp is None:
             continue
         yield index, usage, timestamp

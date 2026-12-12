@@ -497,6 +497,8 @@ def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
     repeated["uuid"] = "claude-tool-copy"
     repeated["timestamp"] = "not-a-timestamp"
     repeated["message"]["content"] = [{
+        "type": "text", "text": "Synthetic tool-call row.",
+    }, {
         "type": "tool_use", "id": "tool-first", "name": "read",
         "input": {"file_path": "/tmp/private-a"},
     }]
@@ -541,9 +543,12 @@ def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
     assert blocks[0].n_trailing_calls == 0
     assert blocks[0].n_checkpoints == 0
     assert blocks[0].n_minor_updates == 1
-    assert "↳agents" not in stats.render_condensed(blocks)
+    assert blocks[0].tool_call_counts == {"read": 1, "edit": 1}
+    condensed = stats.render_condensed(blocks)
+    assert "↳agents" in condensed
+    assert "read×1" in condensed and "edit×1" in condensed
     footer = next(
-        line for line in stats.render_condensed(blocks).splitlines()
+        line for line in condensed.splitlines()
         if "rows shown" in line
     )
     assert footer.split()[3] == "12"
@@ -566,6 +571,19 @@ def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
     assert [(index, tool_id, name) for index, tool_id, name, _input in tool_uses] == [
         (0, "tool-first", "read"), (0, "tool-repeated", "edit"),
     ]
+    malformed_first_path = _write_jsonl(
+        tmp_path / "claude-malformed-timestamp-first.jsonl",
+        [repeated, first, last],
+    )
+    malformed_first_calls = metrics.load_calls(malformed_first_path)
+    assert len(malformed_first_calls) == 1
+    assert malformed_first_calls[0].idx == 0
+    assert malformed_first_calls[0].ts.isoformat() == "2026-12-10T00:00:00+00:00"
+    malformed_first_tools = list(metrics.iter_tool_uses_full(malformed_first_path))
+    assert [
+        (index, tool_id, name)
+        for index, tool_id, name, _input in malformed_first_tools
+    ] == [(0, "tool-first", "read"), (0, "tool-repeated", "edit")]
 
     conflict = _claude_call(
         "2026-12-10T00:00:02Z", "model-c", _usage(99, 3, 5, 7),
@@ -860,6 +878,73 @@ def test_claude_rows_without_safe_message_ids_are_counted_and_disclosed(tmp_path
             "are unknown because safe IDs are required for reliable deduplication"
         ),
     }]
+    schema_path = (
+        Path(__file__).resolve().parents[1] / "src" / "nyxloom" / "schemas"
+        / "session-family-usage-v1.schema.json"
+    )
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    jsonschema.Draft202012Validator(schema).validate(report)
+
+
+def test_single_claude_row_without_safe_message_id_is_disclosed(tmp_path):
+    import jsonschema
+
+    call = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", _usage(10, 0, 0, 2),
+        include_message_id=False,
+    )
+    source = _write_jsonl(tmp_path / "claude-unidentified.jsonl", [call])
+    member = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=member, members=(member,),
+    )
+
+    report = build_usage_report(family)
+
+    assert report["family"]["status"] == "indeterminate"
+    assert report["sessions"][0]["tokens"]["input_tokens"]["missing_records"] == 1
+    issue_codes = {issue["code"] for issue in report["family"]["issues"]}
+    assert "unidentified_claude_usage" in issue_codes
+    assert "ambiguous_claude_usage" not in issue_codes
+    unidentified = next(
+        issue for issue in report["family"]["issues"]
+        if issue["code"] == "unidentified_claude_usage"
+    )
+    assert unidentified["detail"].startswith("1 Claude usage row lacked")
+    schema_path = (
+        Path(__file__).resolve().parents[1] / "src" / "nyxloom" / "schemas"
+        / "session-family-usage-v1.schema.json"
+    )
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    jsonschema.Draft202012Validator(schema).validate(report)
+
+
+def test_reused_claude_uuid_with_missing_and_safe_message_ids_reports_both(tmp_path):
+    import jsonschema
+
+    safe = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", _usage(10, 0, 0, 2),
+        message_id="safe-message",
+    )
+    unidentified = _claude_call(
+        "2026-12-10T00:00:01Z", "model-a", _usage(10, 0, 0, 2),
+        include_message_id=False,
+    )
+    safe["uuid"] = unidentified["uuid"] = "safe-and-missing-message-uuid"
+    source = _write_jsonl(tmp_path / "claude-mixed-identity.jsonl", [safe, unidentified])
+    member = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=member, members=(member,),
+    )
+
+    report = build_usage_report(family)
+
+    assert report["family"]["status"] == "indeterminate"
+    assert report["sessions"][0]["tokens"]["input_tokens"]["missing_records"] == 2
+    issue_codes = {issue["code"] for issue in report["family"]["issues"]}
+    assert {"unidentified_claude_usage", "ambiguous_claude_usage"} <= issue_codes
     schema_path = (
         Path(__file__).resolve().parents[1] / "src" / "nyxloom" / "schemas"
         / "session-family-usage-v1.schema.json"

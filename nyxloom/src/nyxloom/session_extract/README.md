@@ -128,14 +128,18 @@ the sessions. Directory discovery recurses by default; for example,
 Claude `report-detailed`/CSV rows retain their source markers, but usage is
 counted once per safe `message.id` and attributed to the first rendered
 non-boundary row for that message. Boundary-only messages have no row to own
-their usage, so no boundary row absorbs it. Later repeated content-block rows
-have blank usage fields
-without making the block or session aggregate unknown. Conflicting repeats,
+their usage, so no boundary row absorbs it. Those tokens are absent from
+block/session aggregates; numeric totals for usage that was assigned remain
+numeric. Later repeated content-block rows have blank usage fields without
+making aggregates unknown. Tool names and timestamps remain row facts, so
+tools on repeated rows still appear in block and CSV summaries. Conflicting repeats,
 row UUIDs mapping to multiple message IDs, and rows without a safe ID also have
 blank usage fields
 because their token and cost values are unknown.
 `jsonl-metrics.py curve` uses the same ID and conflict policy for its call
-indices, and tool indices stay aligned with those unique calls.
+indices, and tool indices stay aligned with those unique calls. If the first
+copy of a safe message ID has an unusable timestamp, a later timestamp-qualified
+copy supplies that call's index timestamp.
 
 ## Session-family usage report
 
@@ -210,8 +214,9 @@ and has `schema_version`, `family`,
 fields, assistant/turn counts, context values, and token/cost dimensions. Each
 token dimension has `total`, `recorded_total`, and `missing_records`; `total`
 is `null` when no usage was observed or any record omitted that dimension.
-Rows withheld because their Claude ID is unidentified or conflicted also
-increment `missing_records`; `family.issues` gives the reason.
+Rows withheld because their Claude ID is unidentified, conflicted, or mapped
+from an ambiguous row UUID also increment `missing_records`; `family.issues`
+gives the reason.
 Skipped malformed source rows do not increment `missing_records` or null
 numeric dimension totals. Check `family.status` and `family.issues` before
 treating a numeric total as a complete family total.

@@ -83,6 +83,7 @@ class ClaudeDedupeStats:
     unidentified_rows: int = 0
     ambiguous_markers: set[str] = field(default_factory=set)
     message_ids_by_marker: dict[str, set[str | None]] = field(default_factory=dict)
+    tool_names_by_marker: dict[str, list[str]] = field(default_factory=dict)
 
 
 def _claude_usage_signature(record: UsageRecord) -> tuple[Any, ...]:
@@ -142,6 +143,10 @@ def iter_unique_claude_messages(
                 record.message_id
                 if is_call and record.message_id is not None else None
             )
+            if record.source_format == "claude-code" and record.kind == "call":
+                stats.tool_names_by_marker.setdefault(record.marker, []).extend(
+                    record.tool_names,
+                )
             if is_call:
                 stats.message_ids_by_marker.setdefault(record.marker, set()).add(message_id)
             if message_id is None:
