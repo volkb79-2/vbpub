@@ -144,7 +144,7 @@ could not run this" is not the reason; the reason is that a rule set written twi
 
 **A full-table selection.** The demo's default selection asks three metrics. A run that should
 exercise the model table passes `--selection` explicitly, naming every metric
-`sampler_baseline()` declares (`crates/model/src/metric.rs:665-996`, 55 names, inside §4.2's
+`sampler_baseline()` declares (`crates/model/src/metric.rs:665-996`, 54 names, inside §4.2's
 64-name bound):
 
 ```sh
@@ -160,7 +160,7 @@ hostobs-watch --socket /run/hostobs/observe/hostobs.sock --level observe --ticks
   "io.wios", "ksm.pages_sharing", "ksm.run", "limit.cpu.max.period",
   "limit.cpu.max.quota", "mem.anon", "mem.current", "mem.file",
   "mem.swap_current", "memev.oom_kill", "memevl.oom_kill", "pids.current",
-  "probe.cgroups_skipped", "probe.resets", "probe.ticks_skipped", "psi.cpu.full.avg10",
+  "probe.cgroups_skipped", "probe.ticks_skipped", "psi.cpu.full.avg10",
   "psi.cpu.full.total", "psi.cpu.some.avg10", "psi.cpu.some.total", "psi.io.full.avg10",
   "psi.io.full.total", "psi.io.some.avg10", "psi.io.some.total", "psi.memory.full.avg10",
   "psi.memory.full.total", "psi.memory.some.avg10", "psi.memory.some.total", "zswap.enabled",
@@ -175,7 +175,7 @@ empty-column form is the exception: `watch` prints one compact `tick<TAB>seq=N<T
 row; the full-row rule is what refuses it, because a line without a value and a quality is not a
 measurement.
 
-A full-table selection is a superset request, not a promise of 55 columns. Every tick publishes
+A full-table selection is a superset request, not a promise of 54 columns. Every tick publishes
 all of its metric columns, so a selection naming `host.*` or the daemon's own `probe.*` on a
 subtree still gets those columns — their cells are simply `absent` on every row but the root
 (`docs/WIRE.md` §4.7: "absent on every other row"). Derived metrics are not produced at all,
