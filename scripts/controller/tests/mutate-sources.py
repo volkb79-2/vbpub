@@ -325,6 +325,36 @@ mutant("scripts/controller/job-check.sh", "job-check-mid-wait-resolution.sh",
        "            pending_wait = None", "            pending_wait = pending_wait")
 mutant("scripts/controller/hx.sh", "hx-identity.sh",
        'if ! controller_host_api_check "$host" >/dev/null; then', 'if false; then')
+# The switch lives in lib.sh, sourced from SCRIPT_DIR, so a lib mutant is judged through a
+# variant DIRECTORY holding the caller and the mutated library (the same shape as
+# gate_with_lib_mutant). Two defects that the old `-n` test had: OFF read as ON, and any
+# non-empty value (including `0`) read as ON.
+def remote_gate_with_lib_mutant(name: str, before: str, after: str) -> Path:
+    variant = controller / name
+    variant.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(repo / "scripts/controller/remote-gate.sh", variant / "remote-gate.sh")
+    copy_config(variant)
+    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
+    return variant / "remote-gate.sh"
+
+
+def hx_with_lib_mutant(name: str, before: str, after: str) -> Path:
+    variant = controller / name
+    variant.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(repo / "scripts/controller/hx.sh", variant / "hx.sh")
+    copy_config(variant)
+    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
+    return variant / "hx.sh"
+
+
+_SWITCH_OFF = "    ''|0|false|no|off) printf 'off\\n'; return 0 ;;"
+remote_gate_with_lib_mutant("remote-gate-lib-provider-switch-inverted", _SWITCH_OFF,
+                            "    ''|0|false|no|off) printf 'on\\n'; return 0 ;;")
+# The exact defect the vocabulary prevents: `0`/`false` read as ON by a non-empty test.
+remote_gate_with_lib_mutant("remote-gate-lib-provider-switch-nonempty", _SWITCH_OFF,
+                            "    ''|0|false|no|off) if [[ -n ${!key-} ]]; then printf 'on\\n'; return 0; fi; printf 'off\\n'; return 0 ;;")
+hx_with_lib_mutant("hx-lib-provider-switch-inverted", _SWITCH_OFF,
+                   "    ''|0|false|no|off) printf 'on\\n'; return 0 ;;")
 mutant("scripts/controller/release-from-wt.sh", "release-archive.sh",
        'if [[ $archive_mode == auto && $branch == rel-* ]] || [[ $archive_mode == on ]]; then',
        'if [[ $archive_mode == off ]]; then')
@@ -1894,6 +1924,14 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-base-forward.sh",
        '[[ -z $base ]] || run_args+=(--base "$base")', ': # base dropped')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-api-override.sh",
        'if [[ -n ${CONTROLLER_REMOTE_API_CHECK:-} ]]; then', 'if false; then')
+# The switch, as remote-gate.sh reads it: ignoring the value (always off) and accepting any
+# non-boolean value (the `maybe` refusal is what pins the vocabulary).
+mutant("scripts/controller/remote-gate.sh", "remote-gate-api-switch-ignored.sh",
+       'provider_api_check=$(controller_flag_state CONTROLLER_HOST_API_CHECK_REQUIRED) || exit 2',
+       'provider_api_check=off')
+mutant("scripts/controller/remote-gate.sh", "remote-gate-api-switch-lax.sh",
+       'provider_api_check=$(controller_flag_state CONTROLLER_HOST_API_CHECK_REQUIRED) || exit 2',
+       "case ${CONTROLLER_HOST_API_CHECK_REQUIRED:-} in ''|*[!0a-zA-Z]*) provider_api_check=off ;; *) provider_api_check=on ;; esac")
 mutant("scripts/controller/remote-gate.sh", "remote-gate-runner-ref.sh",
        '    die "cannot read scripts/netcup/runner/remote-gate.py from $runner_ref" 3', '    : # unreadable runner ignored')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-base-passthrough.sh",

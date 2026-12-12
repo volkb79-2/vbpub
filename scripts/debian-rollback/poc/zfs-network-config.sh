@@ -8,4 +8,4 @@ die() { echo "zfs-network-config: $*" >&2; exit 2; }
 interface=$1
 [[ "$interface" =~ ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$ ]] \
   || die "invalid interface name"
-printf 'allow-hotplug %s\niface %s inet dhcp\n' "$interface" "$interface"
+printf 'auto %s\niface %s inet dhcp\n' "$interface" "$interface"

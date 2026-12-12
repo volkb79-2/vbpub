@@ -135,7 +135,8 @@ Useful settings:
 | `REMOTE_GATE_HOSTS` | Host table used by `remote-gate.py` when it is run directly; defaults to `hosts.local.json`. `remote-gate.sh` passes its own host table explicitly. |
 | `CONTROLLER_REMOTE_GATE_HOSTS` | Required by `remote-gate.sh`: space-separated aliases that may receive a gate. The host table also names acceptance hosts, so the allow-list is local policy, never inferred from the table. |
 | `CONTROLLER_REMOTE_HOSTS_FILE` | Host table for `remote-gate.sh`; defaults to `CONTROLLER_HOSTS_FILE`. A relative path resolves under `CONTROLLER_HOME`. |
-| `CONTROLLER_REMOTE_API_CHECK` | Optional executable run as `<command> <alias>` instead of the host table's `api_check`; exit 0 means the provider-side identity matches. |
+| `CONTROLLER_HOST_API_CHECK_REQUIRED` | Turns the provider control-panel identity check (`api_check`) ON for every host entry point: `on`/`1`/`true`/`yes` enable, `off`/`0`/`false`/`no` disable, unset means off; any other value refuses. Default `off` (operator decision 2026-12-10: a provider API outage must not block host access); identity is then proven by DNS, the pinned `known_hosts` and the on-host `guard`. Read by `hx.sh`, `host-sat-queue.sh`, `remote-gate.sh` and `remote-gate.py` through one vocabulary (`controller_flag_state`). |
+| `CONTROLLER_REMOTE_API_CHECK` | Optional executable run as `<command> <alias>` INSTEAD of the host table's `api_check`. It only selects WHICH provider check runs: it does not enable one, so it has an effect only when `CONTROLLER_HOST_API_CHECK_REQUIRED` is on. Exit 0 means the provider-side identity matches. |
 | `CONTROLLER_REMOTE_PYTHON` | Interpreter for the weight calculation and `remote-gate.py`; needs `tomllib` (Python 3.11+). Defaults to `python3`. |
 | `CONTROLLER_REMOTE_GATE_WORKROOT` | Directory of the per-run throwaway worktree of `remote-gate.sh` (default `$CONTROLLER_HOME/remote-gate-work`). Set it outside every IDE workspace folder, for example `/tmp/ctl-remote-gate-work`; a relative value is made absolute. After a hard stop the worktree directory may remain: remove it with `git -C <repo> worktree remove --force <path>`; after a reboot or `/tmp` clear (directory gone) run `git -C <repo> worktree prune`. |
 | `CONTROLLER_REMOTE_GATE_PY`, `CONTROLLER_REMOTE_GATE_PY_REF` | Explicit `remote-gate.py` path, or the git ref (default `origin/main`) its `scripts/netcup/runner/remote-gate.py` is snapshotted from into `$CONTROLLER_HOME/tools/`. The runner never comes from the commit under test. |
@@ -261,12 +262,24 @@ of the identity-checked access flow (pin file, strict checking, on-host asserts)
 two sample aliases is in [`runbooks/host-access-template.md`](runbooks/host-access-template.md);
 `ctl-doctor.sh` checks the table, key modes and pin files.
 
-`api_check` must perform the provider-side identity check before remote work.
-Use an absolute command path so it works from the controller home and from a
-temporary worktree when `remote-gate.py` repeats the check.
-`hx.sh` runs it on every invocation; the queue runs it before starting a lane.
-The remote `guard` must check the host's canonical hostname and server identity.
-Every host command runs through that guard. Do not put private key contents,
+`api_check` performs the provider-side identity check (for example a netcup server-details
+call) and is consulted ONLY when `CONTROLLER_HOST_API_CHECK_REQUIRED` is on; the default is off,
+because a provider control-panel outage must not block hosts that SSH reaches (operator decision
+2026-12-10). When it does run, use an absolute command path so it works from the controller home
+and from a temporary worktree. All three entry points consult the SAME switch through
+`controller_host_api_check` in `lib.sh`: `hx.sh` (every invocation), `host-sat-queue.sh` (before
+a lane launch and for `probe`) and `remote-gate.sh` / `remote-gate.py`. A caller that resolves its
+own host table and calls `remote-gate.py` directly (the queue's `run`) inherits the switch from
+`remote-gate.py`.
+
+The remote `guard` is the check that runs ALWAYS, on every remote command, and it is the
+fail-closed one: it must test the host's canonical hostname AND the provider-assigned server
+identity (for example `test "$(hostname -f)" = <alias>; test "$(cat /etc/vbpub/server-id)" = <id>`),
+with the expected values FIXED IN THE HOST TABLE beside the ssh argv -- never values the far side
+reports back and compares with themselves. The alias-specific expectations in the table, the
+explicit `user@address` in the ssh argv and the alias-bound pinned `known_hosts` file are what
+tie the switch-off path to the intended host: an answered SSH to that alias proves DNS/address
+and liveness, and the guard then proves the machine behind it is that host. Do not put private key contents,
 provider token contents, or real server addresses in the example file.
 
 The queue's resource limits are environment overrides for operator policy,

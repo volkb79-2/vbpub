@@ -13,15 +13,15 @@ All notable changes to scripts/netcup are recorded here.
   only the wait for the stopped lane, and `STORE_CANCEL_PACK_CAP_S` = 90 s is a FRESH window opened once that lane is gone (or
   once the stop window expired) and bounds the pack — the store is then packed as it stands inside its own window, and a pack that
   hits that bound reports `STORE-COLLECT-CUT-SHORT <rel> cancel-window`. A cut is reported as a cut where the pack window is what
-  ended the step (a tree error landing in the same wall second as expiry can still be reported as a cut, NC-77); a tree error
+  ended the step (a tree error landing in the same wall second as expiry can still be reported as a cut, NC-78); a tree error
   itself keeps `STORE-COLLECT-FAILED`, and a cancel that found no checkout left reports `STORE-COLLECT-SKIPPED no-checkout`. The
-  cockpit-side `kill` is one local docker client call and stays unbounded (NC-72). 0 in both caps means no bound at all, exactly
+  cockpit-side `kill` is one local docker client call and stays unbounded (NC-73). 0 in both caps means no bound at all, exactly
   as the single `STORE_CANCEL_CAP_S` = 0 meant before this change. `.part` is renamed only after a successful pack, so no
   half-written archive and no successful `.sha256` can be left behind. A signal that arrives while the run's own collection is
   already packing is recorded and the collection finishes untouched (the job then exits 143); a second TERM/INT is ignored, so a
-  job stuck in its own collection cannot be cancelled again (NC-75). After the lane's `docker exec` client is reaped the handler
+  job stuck in its own collection cannot be cancelled again (NC-76). After the lane's `docker exec` client is reaped the handler
   waits on no pid at all, so a pid slot the kernel has reused cannot burn the stop window on a false "the lane did not stop";
-  the cockpit-side lane stop itself can still TERM a reused container pid, which is pre-existing (NC-76). `collect` prints the
+  the cockpit-side lane stop itself can still TERM a reused container pid, which is pre-existing (NC-77). `collect` prints the
   `STORE-*` lines and exits 143 (verdict `CANCELLED`) for a cancelled run: a cut-short store is a line, never a `STORE_RC` (77)
   checksum failure, which stays the code of a run that ended 0. Tests: `tests/test_remote_gate_store.py`.
 - `run-gate.toml` `[lanes.suite]` budget 5m -> 11m (P-plat-25): measured need, not a flakiness margin. Of 22 registered runs on 2026-11-24 before this change, 17 completed in 127-289 s and 5 on v1001 ended BUDGET_EXCEEDED at 300 s at 75-88% of their tests (slowest extrapolated need about 390 s); 11m = that need x 1.6, rounded up.

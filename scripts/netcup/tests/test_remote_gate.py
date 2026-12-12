@@ -127,12 +127,43 @@ def test_auto_takes_the_only_host_below_the_memory_limit_whatever_its_cpu(tmp_pa
     assert rg.choose_host(ctx, "auto").name == "v1001"
 
 
-def test_identity_check_runs_before_any_ssh_and_failure_aborts(tmp_path):
+def test_identity_check_runs_before_any_ssh_and_failure_aborts(tmp_path, monkeypatch):
+    # OPT-IN (operator decision 2026-12-10): with the switch on, a failing provider call aborts
+    # before any ssh; the on-host guard is unchanged and still runs on every remote command.
+    monkeypatch.setenv("CONTROLLER_HOST_API_CHECK_REQUIRED", "on")
     ctx, _ = ctx_for(tmp_path, [("apicheck", rg.Result(1, "", "IDENTITY MISMATCH"))])
     with pytest.raises(rg.GateError) as e:
         rg.choose_host(ctx, "v1001")
     assert e.value.code == 3
     assert ctx.runner.calls == [(["apicheck", "v1001"], None)]
+    assert "v1001" not in ctx.provider_verified  # a failed check never records the host
+
+
+def test_identity_provider_check_is_off_by_default(tmp_path, monkeypatch):
+    # Normal operation must not depend on a third party's availability: a BROKEN provider
+    # command cannot block a host whose ssh answers and whose guard passes.
+    monkeypatch.delenv("CONTROLLER_HOST_API_CHECK_REQUIRED", raising=False)
+    ctx, _ = ctx_for(tmp_path, [("apicheck", rg.Result(1, "", "IDENTITY MISMATCH"))])
+    host = rg.choose_host(ctx, "v1001")
+    assert host.name == "v1001"
+    assert ctx.runner.calls == []          # the provider API was never consulted
+    assert "v1001" not in ctx.provider_verified  # ... and so nothing claims it was verified
+
+
+@pytest.mark.parametrize("value, enabled", [
+    ("on", True), ("1", True), ("true", True), ("YES", True), (" On ", True),
+    ("off", False), ("0", False), ("false", False), ("no", False), ("", False),
+])
+def test_identity_switch_speaks_one_boolean_vocabulary(value, enabled, monkeypatch):
+    # `0`/`false` must DISABLE the check: a bare truthiness test would enable it.
+    monkeypatch.setenv("CONTROLLER_HOST_API_CHECK_REQUIRED", value)
+    assert rg.provider_check_enabled() is enabled
+
+
+def test_identity_switch_refuses_an_unrecognised_value(monkeypatch):
+    monkeypatch.setenv("CONTROLLER_HOST_API_CHECK_REQUIRED", "maybe")
+    with pytest.raises(rg.GateError, match="is not a boolean"):
+        rg.provider_check_enabled()
 
 
 def test_only_allowlisted_hosts_exist(tmp_path):
@@ -164,8 +195,8 @@ def test_run_detached_ships_bundle_verifies_checksum_and_starts_job(tmp_path):
     rc = rg.cmd_run(ctx, run_args(tmp_path, "v1001", "/wt", "suite", "--detach", "--name", "t1", "--base", "origin/main", "--", "--fresh"))
     assert rc == 0
     flat = [" ".join(c[0]) for c in ctx.runner.calls]
-    first_ssh = next(i for i, c in enumerate(flat) if c.startswith("ssh"))
-    assert flat.index("apicheck v1001") < first_ssh  # identity before any write
+    # the provider call is opt-in (off by default), so the binding to check here is the guard
+    assert all("guard-v1001" in c for c in flat if c.startswith("ssh"))
     assert any("cat > /home/runner/rg/t1/in.bundle" in c and ctx.runner.calls[i][1].endswith("in.bundle") for i, c in enumerate(flat))
     assert any("/home/runner/bin/run-job rg-t1 -- bash /home/runner/rg/t1/job.sh" in c for c in flat)
     assert all("guard-v1001" in c for c in flat if c.startswith("ssh"))

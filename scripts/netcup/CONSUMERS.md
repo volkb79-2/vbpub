@@ -566,7 +566,7 @@ the store an interrupted mutation campaign would resume from. What `cancel <id>`
 Two windows bound the two steps that can take time, so a slow lane cannot eat the pack's time: `STORE_CANCEL_STOP_CAP_S` = 120 s
 (`runner/remote-gate.py:96-97`) bounds **only** the wait for the stopped lane, and `STORE_CANCEL_PACK_CAP_S` = 90 s is a **fresh**
 window opened once that lane is confirmed gone — or once the stop window has expired — and bounds the pack (the cockpit-side `kill`
-itself is one local docker client call and stays unbounded, backlog NC-72). A lane that ignores TERM is therefore waited for until
+itself is one local docker client call and stays unbounded, backlog NC-73). A lane that ignores TERM is therefore waited for until
 the stop window is spent, and the store is then packed **as it stands** inside its own pack window; a store tree too large to pack
 inside that window is reported as cut short. `0` in both caps means no bound at all, exactly as the single `STORE_CANCEL_CAP_S` = 0
 meant before this change. An **uncancelled** run is byte-for-byte unchanged: same `STORE-*` lines, same archive, same rc, no new
@@ -576,13 +576,13 @@ Two `STORE-*` lines are new and say how a cancelled collection ended:
 
 - `STORE-COLLECT-CUT-SHORT <rel> cancel-window` — the pack window, not the store tree, ended this step; `<rel>` is left out of the
   archive. A cut is reported as a cut where the window is what ended the step (a tree error that lands in the same wall second as
-  expiry can still be reported as a cut, backlog NC-77).
+  expiry can still be reported as a cut, backlog NC-78).
 - `STORE-COLLECT-SKIPPED no-checkout` — the checkout was already gone, so there was nothing to pack.
 
 `STORE-COLLECTED <rels>` (packed), `STORE-ABSENT <rel>`, `STORE-TOO-LARGE <rel> <bytes>` and `STORE-COLLECT-FAILED <rel> <why>`
 keep their meaning. A signal that arrives while the run's **own** collection is already packing is recorded and the collection
 finishes untouched (the job then exits 143); a second TERM/INT during the handler is ignored, so nothing can kill the job mid-pack —
-which also means a job stuck in its own collection cannot be cancelled again (backlog NC-75).
+which also means a job stuck in its own collection cannot be cancelled again (backlog NC-76).
 
 **Resume an interrupted run.** The cancelled run kept its store; take it from the run dir and seed the next run with it:
 
