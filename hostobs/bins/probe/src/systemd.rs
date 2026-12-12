@@ -145,7 +145,9 @@ pub fn resolve(
     })
 }
 
-/// The production resolver: one bounded `systemctl show` per request.
+/// The production resolver: one bounded `systemctl show` per `show` call. How many `show`
+/// calls one `resource-limits` request costs is the backend's per-tick cache, not this type's
+/// contract.
 ///
 /// It runs the program the required `[resource_limits].systemctl_path` names, never a bare
 /// name looked up in `PATH`: under the installed unit `PATH` starts at `/usr/local/bin`,
