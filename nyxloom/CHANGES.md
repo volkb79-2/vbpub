@@ -11,8 +11,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - Claude `extract-report` keeps tool names and timestamps on source rows even
   when repeated content-block usage is counted once, including tool names on
   boundary rows such as `AskUserQuestion`. Identical tool-name sequences on
-  repeated rows with the same marker and message identity count once, while
-  repeated tool blocks within one row remain separate occurrences. Boundary-
+  repeated rows with the same marker, message identity, and sidechain status
+  count once, while repeated tool blocks within one row remain separate
+  occurrences. Boundary-
   only message usage has no owning row and is absent from block/session
   aggregates. The
   `jsonl-metrics.py` call index now uses a later qualified timestamp when the

@@ -308,10 +308,10 @@ indeterminate. Boundary-only message usage has no owning row and is absent
 from block/session aggregates; those omissions do not null the numeric totals
 for usage that was assigned. Usage is message-level, while tool names and
 timestamps remain source-row facts. Distinct marker copies retain their tool
-occurrences; identical tool-name sequences for the same marker and message
-identity collapse once, while repeated tool blocks within one row remain
-separate occurrences. An `AskUserQuestion` tool name stays on its Q&A boundary
-row when the same source row also contains prose.
+occurrences; identical tool-name sequences for the same marker, message
+identity, and sidechain status collapse once, while repeated tool blocks
+within one row remain separate occurrences. An `AskUserQuestion` tool name
+stays on its Q&A boundary row when the same source row also contains prose.
 Rows without a safe ID remain separate calls with unknown token and cost values.
 In `jsonl-metrics.py`, if the first copy of a safe message ID has no usable
 timestamp, the first timestamp-qualified copy supplies its call-index time.
