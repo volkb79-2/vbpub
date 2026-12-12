@@ -119,7 +119,7 @@ impl Code {
     /// naming the copy. It is a slice, not an array: the count is the registry's and is checked
     /// against it, rather than a literal repeated here where a reorder of the same length would
     /// be silent.
-    pub const ALL: &'static [Code] = &[
+    pub const ALL: &[Code] = &[
         Code::UnknownMode,
         Code::UnsupportedVersion,
         Code::HelloRequired,

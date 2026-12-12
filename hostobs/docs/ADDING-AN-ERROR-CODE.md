@@ -1,10 +1,10 @@
 # Adding a wire error code
 
 WIRE §10's closed list has one source: `fixtures/registry/error-codes.json`. Four copies are
-compared to it — `Code::ALL`'s order and `Code::name`'s spellings, `Code::message`, the client's
-`ERROR_CODES`, the Python fixture, and §10's own list and `detail` paragraph — and each has one
-test that fails when it disagrees. Adding a code is a change to the registry **and** every copy in
-one commit; the comparisons that fail if you miss one are in the table below.
+compared to it — `crates/serve/src/codes.rs` (`Code::ALL`'s order, `Code::name`'s spellings and
+`Code::message`), the client's `ERROR_CODES`, the Python fixture, and §10's own list and `detail`
+paragraph — and each has a test that fails when it disagrees, named in the table below. Adding a
+code is a change to the registry **and** every copy in one commit.
 
 ## 1. The registry: the source
 
