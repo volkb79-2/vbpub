@@ -488,33 +488,65 @@ def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
     first["uuid"] = "claude-first-copy"
     first["message"]["content"] = [{
         "type": "text", "text": "Synthetic first response.",
-    }, {
-        "type": "tool_use", "id": "tool-first", "name": "read",
-        "input": {"file_path": "/tmp/private-a"},
     }]
     repeated = _claude_call(
         "2026-12-10T00:00:01Z", "model-b", _usage(12, 3, 5, 7),
         message_id="shared-message",
     )
-    repeated["uuid"] = "claude-repeated-copy"
+    repeated["uuid"] = "claude-tool-copy"
     repeated["timestamp"] = "not-a-timestamp"
     repeated["message"]["content"] = [{
-        "type": "text", "text": "Synthetic repeated response.",
+        "type": "tool_use", "id": "tool-first", "name": "read",
+        "input": {"file_path": "/tmp/private-a"},
+    }]
+    last = _claude_call(
+        "2026-12-10T00:00:02Z", "model-b", _usage(12, 3, 5, 7),
+        message_id="shared-message",
+    )
+    last["uuid"] = "claude-last-copy"
+    last["message"]["content"] = [{
+        "type": "text", "text": "Synthetic final response.",
     }, {
         "type": "tool_use", "id": "tool-repeated", "name": "edit",
         "input": {"file_path": "/tmp/private-b"},
     }]
     identical_path = _write_jsonl(tmp_path / "claude-identical.jsonl", [
         {"type": "file-history-snapshot", "messageId": "metadata-before-calls"},
+        {
+            "type": "user", "uuid": "operator-prompt",
+            "timestamp": "2026-12-09T23:59:59Z",
+            "message": {"role": "user", "content": "Please inspect this."},
+        },
         first,
         repeated,
+        last,
     ])
 
     rows = stats.build_call_rows(identical_path, fmt="claude-code")
     first_rows = [row for row in rows if row.marker == "claude-first-copy"]
-    repeated_rows = [row for row in rows if row.marker == "claude-repeated-copy"]
-    assert first_rows and all(row.input_tokens == 12 for row in first_rows)
+    repeated_rows = [
+        row for row in rows
+        if row.marker in {"claude-tool-copy", "claude-last-copy"}
+    ]
+    assert len(first_rows) == 1 and first_rows[0].input_tokens == 12
     assert repeated_rows and all(row.input_tokens is None for row in repeated_rows)
+    assert all(row.usage_duplicate for row in repeated_rows)
+    blocks = stats.build_blocks(rows)
+    assert len(blocks) == 1
+    assert blocks[0].first_response_input_tokens == 12
+    assert blocks[0].sum_input_tokens == 0
+    assert blocks[0].sum_cache_read_tokens == 0
+    assert blocks[0].peak_context_size == 20
+    footer = next(
+        line for line in stats.render_condensed(blocks).splitlines()
+        if "rows shown" in line
+    )
+    assert footer.split()[3] == "12"
+    counted_row = replace(first_rows[0], cost_usd=0.25)
+    duplicate_row = replace(repeated_rows[0], cost_usd=None)
+    assert stats._sum_recorded([counted_row, duplicate_row], "input_tokens") == 12
+    assert stats._block_cost([counted_row, duplicate_row]) == 0.25
+    assert stats._peak_context([counted_row, duplicate_row]) == 20
 
     metrics_path = Path(__file__).resolve().parents[1] / "tools" / "jsonl-metrics.py"
     spec = importlib.util.spec_from_file_location("nl70_jsonl_metrics_dedupe", metrics_path)
@@ -560,6 +592,8 @@ def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
         tmp_path / "claude-ambiguous-marker.jsonl",
         [ambiguous_first, ambiguous_second],
     )
+    ambiguous_rows = stats.build_call_rows(ambiguous_path, fmt="claude-code")
+    assert ambiguous_rows and all(row.input_tokens is None for row in ambiguous_rows)
     assert metrics.load_calls(ambiguous_path) == []
 
 
@@ -811,6 +845,48 @@ def test_claude_rows_without_safe_message_ids_are_counted_and_disclosed(tmp_path
         "detail": (
             "2 Claude usage rows lacked a safe message.id. Token and cost usage "
             "are unknown because safe IDs are required for reliable deduplication"
+        ),
+    }]
+    schema_path = (
+        Path(__file__).resolve().parents[1] / "src" / "nyxloom" / "schemas"
+        / "session-family-usage-v1.schema.json"
+    )
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    jsonschema.Draft202012Validator(schema).validate(report)
+
+
+def test_claude_rows_with_reused_uuid_are_withheld_and_disclosed(tmp_path):
+    import jsonschema
+
+    first = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", _usage(10, 0, 0, 2),
+        message_id="message-a",
+    )
+    second = _claude_call(
+        "2026-12-10T00:00:01Z", "model-a", _usage(10, 0, 0, 2),
+        message_id="message-b",
+    )
+    first["uuid"] = second["uuid"] = "reused-row-uuid"
+    source = _write_jsonl(tmp_path / "claude-ambiguous.jsonl", [first, second])
+    member = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=member, members=(member,),
+    )
+
+    report = build_usage_report(family)
+
+    assert report["family"]["status"] == "indeterminate"
+    assert report["sessions"][0]["assistant_calls"] == 2
+    assert report["sessions"][0]["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 0, "missing_records": 2,
+    }
+    assert report["family"]["issues"] == [{
+        "code": "ambiguous_claude_usage", "disposition": "indeterminate",
+        "path": str(source),
+        "detail": (
+            "1 Claude usage marker was reused across assistant rows; token and "
+            "cost values for those calls are unknown"
         ),
     }]
     schema_path = (

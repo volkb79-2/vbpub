@@ -646,6 +646,17 @@ def _read_source(
                 "for reliable deduplication"
             ),
         )
+    if claude_stats.ambiguous_markers:
+        count = len(claude_stats.ambiguous_markers)
+        _append_issue(
+            issues, seen_issues, code="ambiguous_claude_usage",
+            disposition="indeterminate", path=path,
+            detail=(
+                f"{_count_phrase(count, 'Claude usage marker', 'Claude usage markers')} "
+                f"{'was' if count == 1 else 'were'} reused across assistant rows; "
+                "token and cost values for those calls are unknown"
+            ),
+        )
     if claude_stats.duplicate_rows:
         _append_issue(
             issues, seen_issues, code="duplicate_claude_usage", disposition="informational",

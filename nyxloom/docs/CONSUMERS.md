@@ -1098,7 +1098,9 @@ buffered so duplicates can be resolved before aggregation without changing
 context or compaction order. Memory grows with unique safe IDs and retained
 non-ID events, O(normalized source rows) in the worst case.
 `extract-report` applies the same identity and conflict rules to its usage
-columns while preserving source rows. `jsonl-metrics.py` counts a Claude call
+columns while preserving source rows; it attributes usage to the first
+rendered row for a safe message ID and ignores later copies in aggregates.
+`jsonl-metrics.py` counts a Claude call
 once per safe ID and keeps tool blocks from every copy on that call's index.
 Identical copies collapse informationally. Conflicting usage signatures make
 that call's token and cost values unknown, keep metadata from the first row,
@@ -1118,7 +1120,8 @@ Its top-level keys are
 for traceability. Token dimensions carry `total`, `recorded_total`, and
 `missing_records`; `total` is `null` when usage is absent or a record omitted
 that dimension. Rows withheld because their Claude ID is unidentified or
-conflicted also count in `missing_records`; `family.issues` gives the reason.
+conflicted, or their row UUID is ambiguous, also count in `missing_records`;
+`family.issues` gives the reason.
 Skipped malformed source rows do not increment `missing_records` or null
 numeric dimension totals. Check `family.status` and `family.issues` before
 treating a numeric total as a complete family total.
@@ -1127,12 +1130,12 @@ missing usage from an observed zero; they can be true while one or more token
 dimensions remain unknown. `recorded_cost_usd.total` sums only costs reported
 by sources, and `calls_reporting_usd` counts those calls; it is not an
 estimated full-family cost when some calls report no cost. That count does not
-distinguish a source omission from cost withheld for a conflict; consult
-`family.issues` for the conflict. Each issue has
+distinguish a source omission from cost withheld for an ambiguous UUID or
+conflict; consult `family.issues` for the reason. Each issue has
 `code`, `disposition`, `path`, and `detail`; dispositions are `informational`, `partial`, or
 `indeterminate`. The vocabulary includes `malformed_source_record`, `no_usage_recorded`,
 `unidentified_claude_usage`,
-`conflicting_claude_usage`,
+`ambiguous_claude_usage`, `conflicting_claude_usage`,
 `run_source_relocated`, duplicate-source codes, missing/unsupported-source
 codes, and unreadable-source codes; the session-extract README lists the full
 code set by disposition. A `malformed_source_record` detail gives the number of

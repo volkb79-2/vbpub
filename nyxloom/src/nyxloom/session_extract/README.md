@@ -126,9 +126,11 @@ the sessions. Directory discovery recurses by default; for example,
 `~/.codex2/sessions` and its dated subdirectories.
 
 Claude `report-detailed`/CSV rows retain their source markers, but usage is
-counted once per safe `message.id`. Identical repeated rows after the first
-have blank usage fields. Conflicting repeats and rows without a safe ID also
-have blank usage fields because their token and cost values are unknown.
+counted once per safe `message.id` and attributed to the first rendered row
+for that message. Later repeated content-block rows have blank usage fields
+without making the block or session aggregate unknown. Conflicting repeats,
+ambiguous row UUIDs, and rows without a safe ID also have blank usage fields
+because their token and cost values are unknown.
 `jsonl-metrics.py curve` uses the same ID and conflict policy for its call
 indices, and tool indices stay aligned with those unique calls.
 
@@ -238,11 +240,13 @@ the shared reader has no requestId projection, and a message ID is the stable
 identity available across content-block copies. `extract-report` now applies
 the same deduplication to usage columns while retaining its source rows;
 `jsonl-metrics.py` counts one call per ID and retains tool blocks from every
-copy. Conflicts and missing IDs remain unknown on all three surfaces.
+copy. Conflicts, ambiguous row UUIDs, and missing IDs remain unknown on all
+three surfaces.
 Rows without a safe ID remain separate calls, but their token and cost values
 are unknown and the family is indeterminate because they cannot be reliably
-deduplicated. A conflict or missing ID withholds its cost as unknown: it is
-excluded from the reported-cost subtotal, not counted as an observed zero.
+deduplicated. An ambiguous row UUID, conflict, or missing ID withholds its
+cost as unknown: it is excluded from the reported-cost subtotal, not counted
+as an observed zero.
 Informational codes include `duplicate_member`, `duplicate_run`,
 `duplicate_claude_usage` (repeated Claude usage rows collapsed by message ID
 after comparing signatures; conflicts have a separate issue),
@@ -264,12 +268,15 @@ Partial codes include `duplicate_file_alias`, `duplicate_sidecar_id`,
 `unreadable_pi_session`, `unreadable_pi_store`, `unreadable_primary`,
 `unreadable_run_log`, `unreadable_session`, `unreadable_sidecar`,
 `unreadable_subagent_directory`, and `unreadable_subagent_transcript`,
-`unidentified_claude_usage`, `conflicting_claude_usage`, and
+`unidentified_claude_usage`, `ambiguous_claude_usage`,
+`conflicting_claude_usage`, and
 `runs_dir_unavailable`, and `path_resolution_failed`.
 `unidentified_claude_usage` marks rows whose missing safe ID makes token and
 cost totals indeterminate. `conflicting_claude_usage` marks repeated IDs with
 different usage signatures; their token and cost values are unknown under an
-indeterminate family status. `unsupported_session_source` and
+indeterminate family status. `ambiguous_claude_usage` marks row UUIDs reused
+across assistant usage rows; usage for those rows is unknown because the
+events cannot be associated with one message ID. `unsupported_session_source` and
 `unsupported_run_log` remain partial when a source reader raises a parse or
 format error; any normalized records read before the error are preserved and
 counted in the issue detail. `malformed_source_record` marks skipped nonblank
