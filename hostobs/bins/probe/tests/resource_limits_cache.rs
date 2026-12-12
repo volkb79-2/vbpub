@@ -39,6 +39,9 @@ enum Answer {
     /// A loaded, authored unit whose `ControlGroup` is empty: `systemd::resolve` refuses
     /// `unit-not-running` from the chain, after the seam answered.
     NotRunning,
+    /// A loaded, authored unit whose `ControlGroup` is not absolute: `systemd::resolve`
+    /// refuses `cgroup-path-not-absolute` from the chain, before any slice is read.
+    Relative,
     /// Every name is refused with this refusal, before any slice is read.
     Refused(LimitsRefusal),
 }
@@ -82,6 +85,11 @@ impl UnitResolver for CountingResolver {
                 load_state: String::from("loaded"),
                 fragment_path: String::from("/usr/lib/systemd/system/foo.service"),
                 control_group: String::new(),
+            }),
+            Answer::Relative => Ok(Resolution {
+                load_state: String::from("loaded"),
+                fragment_path: String::from("/usr/lib/systemd/system/foo.service"),
+                control_group: String::from("system.slice/foo.service"),
             }),
             Answer::Refused(refusal) => Err(refusal),
         }
@@ -145,12 +153,12 @@ fn args(unit: &str) -> LimitsArgs {
 /// The fixture cgroup tree: `system.slice` below `/`.
 fn slices() -> MemFs {
     let mut fs = MemFs::new();
-    add_slice(&mut fs, "/system.slice", "4096\n", 10);
-    add_slice(&mut fs, "", "8192\n", 20);
+    add_slice(&mut fs, "/system.slice", "4096\n", "20000 100000\n", 10);
+    add_slice(&mut fs, "", "8192\n", "max 100000\n", 20);
     fs
 }
 
-fn add_slice(fs: &mut MemFs, path: &str, memory: &str, inode: u64) {
+fn add_slice(fs: &mut MemFs, path: &str, memory: &str, quota: &str, inode: u64) {
     fs.directory(format!("{CGROUP_MOUNT}{path}"), inode);
     fs.file(
         format!("{CGROUP_MOUNT}{path}/memory.current"),
@@ -162,11 +170,7 @@ fn add_slice(fs: &mut MemFs, path: &str, memory: &str, inode: u64) {
         "max\n",
         inode + 1,
     );
-    fs.file(
-        format!("{CGROUP_MOUNT}{path}/cpu.max"),
-        "20000 100000\n",
-        inode + 2,
-    );
+    fs.file(format!("{CGROUP_MOUNT}{path}/cpu.max"), quota, inode + 2);
     fs.file(
         format!("{CGROUP_MOUNT}{path}/cpu.pressure"),
         "some avg10=1.00 avg60=0.50 avg300=0.25 total=1\n\
@@ -447,4 +451,69 @@ fn the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts() 
         "the cache is keyed by the published sequence: a newer turn's clock alone resolves \
          nothing"
     );
+}
+
+#[test]
+fn an_authored_unit_answers_with_its_cgroup_and_each_enclosing_slice() {
+    let temp = TempDir::new("limits-cache-facts");
+    let published = Arc::new(Published::new(1_000_000, WALL));
+    let (backend, _log) = backend_for(Answer::Unit, SharedFs::new(slices()), &temp, &published);
+
+    let facts = backend
+        .resource_limits(&args("foo.service"))
+        .expect("an authored unit");
+    assert_eq!(facts.unit, "foo.service");
+    assert_eq!(facts.control_group, "/system.slice/foo.service");
+    let units: Vec<&str> = facts.slices.iter().map(|row| row.unit.as_str()).collect();
+    assert_eq!(units, vec!["system.slice", "-.slice"]);
+    assert_eq!(facts.slices[0].control_group, "/system.slice");
+    assert_eq!(facts.slices[0].memory.current, Fact::u64(4096));
+    assert_eq!(facts.slices[0].memory.max, Fact::max());
+    assert_eq!(facts.slices[0].cpu.max.quota, Fact::u64(20_000));
+    assert_eq!(facts.slices[0].psi.cpu.some.avg10, Fact::f64(1.0));
+    assert_eq!(facts.slices[1].control_group, "/");
+    assert_eq!(facts.slices[1].memory.current, Fact::u64(8192));
+    assert_eq!(facts.slices[1].cpu.max.quota, Fact::max());
+}
+
+#[test]
+fn a_relative_control_group_is_refused_before_any_slice_is_read() {
+    let temp = TempDir::new("limits-cache-relative-cgroup");
+    let published = Arc::new(Published::new(1_000_000, WALL));
+    let (backend, log) = backend_for(
+        Answer::Relative,
+        SharedFs::new(MemFs::new()),
+        &temp,
+        &published,
+    );
+
+    assert_eq!(
+        backend.resource_limits(&args("foo.service")),
+        Err(LimitsRefusal::CgroupPathNotAbsolute),
+        "a relative control group is not a cgroup"
+    );
+    assert_eq!(
+        log.calls.load(Ordering::SeqCst),
+        1,
+        "the refusal comes from the resolver's chain, before any slice is read"
+    );
+}
+
+#[test]
+fn a_resolver_that_systemd_cannot_answer_with_refuses_the_request() {
+    let temp = TempDir::new("limits-cache-unresolvable");
+    let published = Arc::new(Published::new(1_000_000, WALL));
+    let (backend, log) = backend_for(
+        Answer::Refused(LimitsRefusal::UnitUnresolvable),
+        SharedFs::new(MemFs::new()),
+        &temp,
+        &published,
+    );
+
+    assert_eq!(
+        backend.resource_limits(&args("foo.service")),
+        Err(LimitsRefusal::UnitUnresolvable),
+        "no resolution"
+    );
+    assert_eq!(log.calls.load(Ordering::SeqCst), 1);
 }
