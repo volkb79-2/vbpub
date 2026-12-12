@@ -2,9 +2,10 @@
 //!
 //! The cache belongs to the published tick, not to the request clock: every request naming
 //! one unit inside one tick is answered from the one bounded resolution the first request
-//! paid for, and a refusal is kept the same way, so a retry loop cannot multiply the
-//! `systemctl show` children either. The slice facts are deliberately not cached: each
-//! request reads its own memory, `cpu.max` and PSI files.
+//! paid for, and a refusal is kept the same way, while the tick's cache keeps the name — so a
+//! retry loop cannot multiply the `systemctl show` children either. Past the map's cap
+//! (`MAX_CACHED_UNITS`) a name is resolved per request and not kept. The slice facts are
+//! deliberately not cached: each request reads its own memory, `cpu.max` and PSI files.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -270,10 +271,22 @@ fn the_tick_cache_is_capped_and_never_evicts_an_answer_it_served() {
     let published = Arc::new(Published::new(1_000_000, WALL));
     let (backend, log) = backend_for(Answer::Unit, SharedFs::new(slices()), &temp, &published);
 
-    // Two names past the cap: the map fills at `MAX_CACHED_UNITS` and the rest are answered
-    // without being kept.
-    let names = MAX_CACHED_UNITS + 2;
-    for index in 0..names {
+    // The documented cap is 128 (`CHANGES.md`, HOB-126's row): one hot unit name per live
+    // observer, and the observer level admits 128 connections (`crates/serve/src/limits.rs`, the
+    // observer's `max_connections`). This literal is written here, not read from the constant
+    // under test, so a cap moved to any other number is a red test rather than a test that moves
+    // with the code. The bound on one name (`MAX_UNIT_BYTES`, 256 B) is why 128 names are about
+    // 40 KiB, a fraction of the observer level's control queue.
+    const DOCUMENTED_CAP: usize = 128;
+    assert_eq!(
+        MAX_CACHED_UNITS, DOCUMENTED_CAP,
+        "the cap is the observer level's distinct-name count, not a free number"
+    );
+
+    // Fill the map with exactly the names it keeps: `unit0` .. `unit127`. Every first request
+    // pays its own bounded resolution whatever the cap is, so this loop alone cannot tell a cap
+    // from no cap.
+    for index in 0..MAX_CACHED_UNITS {
         let facts = backend
             .resource_limits(&args(&format!("unit{index}.service")))
             .expect("an authored unit");
@@ -281,30 +294,71 @@ fn the_tick_cache_is_capped_and_never_evicts_an_answer_it_served() {
     }
     assert_eq!(
         log.calls.load(Ordering::SeqCst),
-        names,
-        "past the cap every distinct name still pays its own bounded resolution"
+        MAX_CACHED_UNITS,
+        "each distinct name inside the cap pays one bounded resolution"
     );
 
-    // `unit0` was kept before the map filled: a later name did not evict it, so a request the
-    // tick already answered from the cache keeps that answer.
+    // The last name that filled the map is kept: repeating it must not call. A cap of 1 would
+    // have kept only `unit0`, so this repeat would pay and the count would be `MAX + 1`.
+    let last_kept = format!("unit{}.service", MAX_CACHED_UNITS - 1);
+    let facts = backend
+        .resource_limits(&args(&last_kept))
+        .expect("an authored unit");
+    assert_eq!(facts.control_group, format!("/system.slice/{last_kept}"));
+    assert_eq!(
+        log.calls.load(Ordering::SeqCst),
+        MAX_CACHED_UNITS,
+        "the name that filled the map is kept and answered from the tick's cache"
+    );
+
+    // A name from the middle of the fill proves filling did not evict an older entry: repeating
+    // it must not call either, so "never evicts" names an entry other than the first one.
+    let middle = format!("unit{}.service", MAX_CACHED_UNITS / 2);
     backend
-        .resource_limits(&args("unit0.service"))
+        .resource_limits(&args(&middle))
         .expect("an authored unit");
     assert_eq!(
         log.calls.load(Ordering::SeqCst),
-        names,
-        "a served entry is never evicted inside its tick"
+        MAX_CACHED_UNITS,
+        "filling the map evicts no name it already kept"
     );
 
-    // The last name was past the cap, so it was not kept: repeating it resolves again.
-    let over = format!("unit{}.service", names - 1);
-    backend
+    // The first name past the cap is answered, and its call count is what proves it was not
+    // kept: the first request pays its resolution, then the repeat pays again. A cap of
+    // `MAX + 1` (or no cap) would have kept this name, so the repeat would not call and the
+    // count would stay at `MAX + 1`.
+    let over = format!("unit{MAX_CACHED_UNITS}.service");
+    let facts = backend
+        .resource_limits(&args(&over))
+        .expect("an authored unit");
+    assert_eq!(facts.unit, over, "the first name past the cap is answered");
+    assert_eq!(
+        log.calls.load(Ordering::SeqCst),
+        MAX_CACHED_UNITS + 1,
+        "the first name past the cap pays its bounded resolution"
+    );
+    let facts = backend
         .resource_limits(&args(&over))
         .expect("an authored unit");
     assert_eq!(
+        facts.unit, over,
+        "past the cap every distinct name still pays its own bounded resolution and is answered correctly"
+    );
+    assert_eq!(
         log.calls.load(Ordering::SeqCst),
-        names + 1,
+        MAX_CACHED_UNITS + 2,
         "past `MAX_CACHED_UNITS` a name is resolved and not stored"
+    );
+
+    // The names kept before those unkept requests are still kept: a policy that evicted on
+    // overflow would have dropped them, and this repeat would pay again.
+    backend
+        .resource_limits(&args(&last_kept))
+        .expect("an authored unit");
+    assert_eq!(
+        log.calls.load(Ordering::SeqCst),
+        MAX_CACHED_UNITS + 2,
+        "a name answered while the map was full never evicts a name the tick already served"
     );
 }
 
