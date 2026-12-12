@@ -7,6 +7,8 @@ these two commands own.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import sqlite3
 from pathlib import Path
@@ -15,8 +17,8 @@ import pytest
 from nyxloom.cli_harness import main as harness_main
 from nyxloom.session_extract import follow as follow_mod
 from nyxloom.session_extract import read_since_marker
-from nyxloom.session_extract.locate import escape_cwd
 from nyxloom.session_extract import stats as stats_mod
+from nyxloom.session_extract.locate import escape_cwd
 
 from nyxloom import cli
 
@@ -659,6 +661,76 @@ def test_extract_report_json_output(tmp_path, capsys):
     parsed = json.loads(out)
     assert isinstance(parsed, list)
     assert parsed  # at least one block
+
+
+def test_extract_report_report_sheet_json_publishes_null_for_boundary_only_block(tmp_path, capsys):
+    question = _rec(
+        type="assistant", uuid="ask-user-copy", timestamp="2026-01-01T00:00:01Z",
+        effort="high",
+        message={"role": "assistant", "content": [{
+            "type": "tool_use", "id": "ask-1", "name": "AskUserQuestion",
+            "input": {"questions": [{
+                "question": "Which host?", "header": "Host",
+                "options": [{"label": "A", "description": "The first host."}],
+            }]},
+        }]},
+    )
+    fp = tmp_path / "boundary-only.jsonl"
+    fp.write_text(json.dumps(question) + "\n", encoding="utf-8")
+
+    assert harness_main([
+        "extract-report", str(fp), "--type", "report-sheet", "--json",
+    ]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert len(payload) == 1
+    assert payload[0]["n_trailing_calls"] == 0
+    assert payload[0]["first_response_input_tokens"] is None
+    assert payload[0]["sum_input_tokens"] is None
+
+
+def test_extract_report_csv_appends_usage_columns_after_existing_columns(tmp_path, capsys):
+    base_headers = [
+        "marker", "timestamp", "elapsed_since_prev_s", "kind", "text_preview", "words",
+        "input_tokens", "cache_creation_tokens", "cache_creation_1h_tokens",
+        "cache_creation_5m_tokens", "cache_read_tokens", "output_tokens", "thinking_tokens",
+        "cost_usd", "context_size", "model", "effort", "tools_called", "checkpoint_score",
+        "is_real_lifecycle", "compact_trigger", "compact_pre_tokens", "compact_post_tokens",
+        "compact_duration_ms",
+    ]
+    profile_headers = [f"profile_{profile}_words" for profile in sorted(stats_mod.PROFILES)]
+    usage_headers = ["usage_duplicate", "usage_unowned"]
+
+    claude_path = _write_claude_code_fixture(tmp_path)
+    assert harness_main(["extract-report", str(claude_path), "--type", "csv"]) == 0
+    claude_rows = list(csv.reader(io.StringIO(capsys.readouterr().out)))
+    claude_header = claude_rows[0]
+    assert claude_header == base_headers + profile_headers + usage_headers
+    assert len(claude_rows[1]) == len(claude_header)
+    assert claude_rows[1][-2:] == ["False", "False"]
+
+    pi_path = tmp_path / "pi-csv.jsonl"
+    pi_records = [
+        {"type": "session", "version": 3, "id": "pi-csv", "cwd": str(tmp_path)},
+        {"type": "message", "id": "p1", "timestamp": "2026-01-01T00:00:00Z",
+         "message": {"role": "user", "content": "Synthetic prompt."}},
+        {"type": "message", "id": "p2", "parentId": "p1",
+         "timestamp": "2026-01-01T00:00:01Z", "message": {
+             "role": "assistant", "content": [{"type": "text", "text": "Synthetic answer."}],
+             "usage": {"input": 7, "output": 2}, "cost": {"total": 0.125},
+         }},
+    ]
+    pi_path.write_text(
+        "\n".join(json.dumps(record) for record in pi_records) + "\n", encoding="utf-8",
+    )
+    assert harness_main(["extract-report", str(pi_path), "--type", "csv"]) == 0
+    pi_rows = list(csv.reader(io.StringIO(capsys.readouterr().out)))
+    pi_header = pi_rows[0]
+    assert pi_header == (
+        base_headers + ["pi_usage_input", "pi_usage_output", "pi_cost_total"]
+        + profile_headers + usage_headers
+    )
+    assert len(pi_rows[1]) == len(pi_header)
+    assert pi_rows[1][-2:] == ["False", "False"]
 
 
 def test_empty_pi_report_keeps_the_pi_json_shape_when_format_is_detected(tmp_path, capsys):
