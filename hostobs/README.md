@@ -128,11 +128,11 @@ The normative `hostobs/1` protocol (connection, frames, verbs, budgets, the Pyth
 The closed wire error-code list is not one of those fixture cases: its one source is
 `fixtures/registry/error-codes.json`, and the four copies — `Code::ALL`'s order and `Code::name`'s
 spellings, `ERROR_CODES`, the Python fixture and WIRE §10 — are each compared to it. Both lists are
-slices, `Code::ALL` is `&[Code]` and `ERROR_CODES` is `&[&str]`, so iterating `ERROR_CODES` yields
+slices: `Code::ALL` is `&[Code]` and `ERROR_CODES` is `&[&str]`, so iterating `ERROR_CODES` yields
 `&&str` (indexing, `.len()` and `.contains()` read as before); `Code`'s variants are unchanged, so
-an exhaustive `match` on `Code` still compiles. A contributor
-adding a code follows [`docs/ADDING-AN-ERROR-CODE.md`](docs/ADDING-AN-ERROR-CODE.md); the reason it
-is one file rather than pairwise pins is
+an exhaustive `match` on `Code` still compiles. A contributor adding a code follows
+[`docs/ADDING-AN-ERROR-CODE.md`](docs/ADDING-AN-ERROR-CODE.md); the reason it is one file rather
+than pairwise pins is
 [`docs/DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md#wire-one-registry-for-the-closed-code-list-d-hob128-1).
 
 The test-quality record includes hand mutation campaigns, recorded in
