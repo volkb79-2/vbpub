@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- **Added (HOB-100):** `tools/live-demo.py --assess-transcript PATH --ticks N` judges a
+  **recorded** transcript with the same `assess()` the live demo uses, printing one line,
+  `ASSESS PASS` or `ASSESS FAIL <reason>`, and exiting 0/1/2. It starts no process, opens no
+  socket and creates no temporary directory, so it needs no dev/lane container marker; it
+  refuses to be combined with any run option rather than silently preferring a mode. This is
+  what makes a recorded run re-judgeable: a guest writes its transcript, a host judges it, and
+  a checker that matched substrings cannot pass a duplicated tick, a short tick block or a
+  replayed sequence — the three cases r1's `grep`-based checker let through.
+
 - **Added (HOB-99):** `tools/hob99-overhead.py` measures the probe's own CPU cost over a
   `--ticks`-interval window (`tick_ms = 1000`) and prints one machine-readable block: the
   probe-reported `cpu.usage_usec` delta of the sampled entity (`ENTITY_CPU_USEC`; in a
