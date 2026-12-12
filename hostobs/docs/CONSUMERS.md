@@ -711,6 +711,40 @@ negotiated minor is below 2 refuses it as `unsupported-feature` with `detail.fea
 `cgroup_id`. A container has to receive the host key from its launcher; no launcher passes one
 yet (HOB-105). This document makes no claim about a container-local `stat`.
 
+### Select every metric the sampler serves
+
+A selection that names the whole served table is pasteable. It carries the **53** non-derived
+names `sampler_baseline()` registers, in the canonical sorted order the server stores
+(`crates/serve/src/selection.rs` sorts the metric list); `derived.cpu_pct` is deliberately not
+among them, because the sampler produces no column for a derived metric (WIRE §4.7). Naming it
+anyway is not a refusal: the selection is accepted and the block simply has no column for that
+name — a selection naming only it returns `rows=<n> columns=0`.
+
+```sh
+hostobs-watch --socket /run/hostobs/observe/hostobs.sock --level observe --ticks 60 \
+  --selection '{
+  "entities":[{"all":true}],"metrics":[
+  "cgevents.frozen", "cgevents.populated", "cgroup.freeze", "cpu.busy_pct", "cpu.system_usec",
+  "cpu.usage_usec", "cpu.user_usec", "host.ctxt", "host.forks", "host.load1",
+  "host.load15", "host.load5", "host.procs_blocked", "host.procs_running", "io.cost.indelay",
+  "io.cost.usage", "io.cost.vrate", "io.cost.wait", "io.dbytes", "io.dios",
+  "io.rbytes", "io.rios", "io.wbytes", "io.wios", "ksm.pages_sharing",
+  "ksm.run", "limit.cpu.max.period", "limit.cpu.max.quota", "mem.anon", "mem.current",
+  "mem.file", "mem.swap_current", "memev.oom_kill", "memevl.oom_kill", "pids.current",
+  "probe.cgroups_skipped", "probe.ticks_skipped", "psi.cpu.full.avg10", "psi.cpu.full.total", "psi.cpu.some.avg10",
+  "psi.cpu.some.total", "psi.io.full.avg10", "psi.io.full.total", "psi.io.some.avg10", "psi.io.some.total",
+  "psi.memory.full.avg10", "psi.memory.full.total", "psi.memory.some.avg10", "psi.memory.some.total", "zswap.enabled",
+  "zswap.max_pool_percent", "zswap.pool_bytes", "zswap.stored_bytes"
+]}'
+```
+
+Every one of those names has a column on every tick. Whether a cell is a measurement is the
+host's answer, not the column's presence: the host/daemon facts are `absent` on every row but
+the root (WIRE §4.7), and a host without zswap debugfs, without KSM or without a readable
+`/proc/self/auxv` answers `unsupported`/`absent` in those cells with its reason. A narrower
+entity selector (`{"path":"/system.slice"}`, `{"prefix":"/system.slice"}`, an `inc`, or the
+`cgroup_id` pair above) reads the same columns for its rows.
+
 ## Status: the live slice
 
 The hostobs live slice is on `main`. It is **not** a versioned release: no tag, package or

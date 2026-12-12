@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+- **Added (HOB-129, D-HOB129-1):** the sampler now serves the eight declared names it had no
+  column for: `cpu.busy_pct` from its own two `/proc/stat` readings; four `zswap.*` facts
+  from `/sys/module/zswap/parameters` and `/sys/kernel/debug/zswap` (an unmounted debugfs is
+  `unsupported` by reason, never a zero); `ksm.run`/`ksm.pages_sharing` from
+  `/sys/kernel/mm/ksm` (the on/off fact is a closed `Switch` code, never the file's `Y`/`N`);
+  `zswap.stored_bytes` as `stored_pages × AT_PAGESZ` with the page size read from
+  `/proc/self/auxv`; and `memevl.oom_kill` from the cgroup's own `memory.events.local`.
+  `cpu.busy_pct`'s interval is the tick period widened by a skipped deadline; its first tick
+  is `absent`, an interval with no advanced tick is `not-sampled`, and a backwards tick counter
+  is `reset`. One test,
+  `the_registry_and_the_sampler_publish_one_set_of_names_in_both_directions`, compares the model
+  table's names with `METRIC_MAPPINGS` in both directions, so the drift that hid these names is
+  a test failure from now on. The table declares 54 names and the sampler serves 53, with
+  `derived.cpu_pct` the one designed exception (WIRE §4.7). **Nothing here measured a real
+  host:** every reader is exercised through `MemFs` fixtures and the drift test compares
+  tables, so a host's zswap, KSM and page-size answers are still unmeasured.
+
 - **Removed (HOB-129, D-HOB129-1):** `probe.resets` is un-declared from the model table. The
   daemon has no reset event to count: the sampler's own skip counters are
   `probe.cgroups_skipped` and `probe.ticks_skipped`, and the events ring's `displaced`
