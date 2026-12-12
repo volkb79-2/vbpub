@@ -68,7 +68,11 @@ fn the_memory_and_cpu_facts_are_the_kernel_values() {
     let fs = complete_slice("system.slice/foo.service");
     let slice = facts(&fs, "/system.slice/foo.service");
     assert_eq!(slice.memory.current, Fact::u64(1_048_576));
-    assert_eq!(slice.memory.max, Fact::max(), "memory.max == `max`: no limit");
+    assert_eq!(
+        slice.memory.max,
+        Fact::max(),
+        "memory.max == `max`: no limit"
+    );
     assert_eq!(slice.memory.high, Fact::u64(524_288));
     assert_eq!(slice.cpu_max.quota, Fact::u64(20_000));
     assert_eq!(slice.cpu_max.period, Fact::u64(100_000));
@@ -95,7 +99,11 @@ fn the_pressure_facts_are_the_kernel_ratios_window_by_window() {
 #[test]
 fn a_max_quota_is_the_word_max_and_the_period_stays_its_own_fact() {
     let mut fs = MemFs::new();
-    fs.file(below("system.slice/bar.slice").join("cpu.max"), "max 100000\n", 2);
+    fs.file(
+        below("system.slice/bar.slice").join("cpu.max"),
+        "max 100000\n",
+        2,
+    );
     let slice = facts(&fs, "/system.slice/bar.slice");
     assert_eq!(slice.cpu_max.quota, Fact::max());
     assert_eq!(slice.cpu_max.period, Fact::u64(100_000));
@@ -104,7 +112,11 @@ fn a_max_quota_is_the_word_max_and_the_period_stays_its_own_fact() {
 #[test]
 fn absent_controller_files_are_unsupported_and_never_a_zero() {
     let mut fs = MemFs::new();
-    fs.file(below("system.slice/foo.service").join("memory.current"), "4096\n", 2);
+    fs.file(
+        below("system.slice/foo.service").join("memory.current"),
+        "4096\n",
+        2,
+    );
     let slice = facts(&fs, "/system.slice/foo.service");
     assert_eq!(slice.memory.current, Fact::u64(4096));
     assert_eq!(slice.memory.max, Fact::unsupported());
@@ -159,7 +171,11 @@ fn an_unparsable_file_is_unknown_for_every_fact_it_would_carry() {
 #[test]
 fn an_over_long_file_is_unknown_and_not_a_prefix() {
     let mut fs = MemFs::new();
-    fs.file(below("system.slice/foo.service").join("memory.current"), "1048576\n", 2);
+    fs.file(
+        below("system.slice/foo.service").join("memory.current"),
+        "1048576\n",
+        2,
+    );
     // Four bytes is less than the file: the reader refuses it instead of truncating it.
     let tiny = Bounds::new(4, 4096, 4096);
     let slice = read_slice(&fs, &root(), "/system.slice/foo.service", tiny);
@@ -183,10 +199,7 @@ fn the_enclosing_slices_are_nearest_first_and_the_root_slice_is_last() {
     assert_eq!(slice_ancestors("/"), vec![root_slice()]);
     assert_eq!(
         slice_ancestors("/system.slice/foo.service"),
-        vec![
-            ancestor("system.slice", "/system.slice"),
-            root_slice(),
-        ]
+        vec![ancestor("system.slice", "/system.slice"), root_slice(),]
     );
     assert_eq!(
         slice_ancestors("/system.slice/foo.slice/bar.service"),
@@ -232,5 +245,9 @@ fn the_slice_file_list_is_the_six_file_contract() {
             FactState::Unknown,
         ]
     );
-    assert_eq!(Fact::max().value, FactValue::Max, "`max` is a value, not a null");
+    assert_eq!(
+        Fact::max().value,
+        FactValue::Max,
+        "`max` is a value, not a null"
+    );
 }
