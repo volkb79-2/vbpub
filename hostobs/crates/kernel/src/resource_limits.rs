@@ -344,12 +344,7 @@ pub fn read_slice<F: Fs + ?Sized>(
     }
 }
 
-fn read_u64_fact<F: Fs + ?Sized>(
-    fs: &F,
-    dir: &Path,
-    file: &'static str,
-    bounds: Bounds,
-) -> Fact {
+fn read_u64_fact<F: Fs + ?Sized>(fs: &F, dir: &Path, file: &'static str, bounds: Bounds) -> Fact {
     let bytes = match read_file(fs, dir, file, bounds, Absence::Controller) {
         Ok(bytes) => bytes,
         Err(error) => return Fact::from_error(&error),
@@ -360,12 +355,7 @@ fn read_u64_fact<F: Fs + ?Sized>(
     }
 }
 
-fn read_limit_fact<F: Fs + ?Sized>(
-    fs: &F,
-    dir: &Path,
-    file: &'static str,
-    bounds: Bounds,
-) -> Fact {
+fn read_limit_fact<F: Fs + ?Sized>(fs: &F, dir: &Path, file: &'static str, bounds: Bounds) -> Fact {
     let bytes = match read_file(fs, dir, file, bounds, Absence::Controller) {
         Ok(bytes) => bytes,
         Err(error) => return Fact::from_error(&error),

@@ -177,7 +177,10 @@ mod tests {
         )
         .expect("a complete answer");
         assert_eq!(resolution.load_state, "loaded");
-        assert_eq!(resolution.fragment_path, "/usr/lib/systemd/system/foo.service");
+        assert_eq!(
+            resolution.fragment_path,
+            "/usr/lib/systemd/system/foo.service"
+        );
         assert_eq!(resolution.control_group, "/system.slice/foo.service");
     }
 
