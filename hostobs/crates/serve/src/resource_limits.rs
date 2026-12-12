@@ -124,7 +124,7 @@ impl Eq for FactValue {}
 
 /// One fact leaf: `{"value": <u64|f64|"max"|null>, "state": <state>}`.
 ///
-/// The value and the state cannot disagree, because they are one private [`Leaf`]: a readable
+/// The value and the state cannot disagree, because they are one private `Leaf`: a readable
 /// leaf carries a value and reports state `value`, and a leaf with no value carries one of the
 /// three reasons. WIRE §4.13 states that invariant; a pair of public fields could only uphold
 /// it with an assertion the release binary does not compile in (review F8).
