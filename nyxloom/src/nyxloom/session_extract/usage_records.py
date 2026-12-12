@@ -81,9 +81,8 @@ class ClaudeDedupeStats:
     duplicate_rows: int = 0
     conflicting_ids: set[str] = field(default_factory=set)
     unidentified_rows: int = 0
-    unknown_markers: set[str] = field(default_factory=set)
-    duplicate_markers: set[str] = field(default_factory=set)
     ambiguous_markers: set[str] = field(default_factory=set)
+    message_ids_by_marker: dict[str, set[str | None]] = field(default_factory=dict)
 
 
 def _claude_usage_signature(record: UsageRecord) -> tuple[Any, ...]:
@@ -140,19 +139,18 @@ def iter_unique_claude_messages(
                 and record.kind == "call"
                 and record.assistant_call
             )
-            if is_call:
-                if record.marker in seen_markers:
-                    stats.ambiguous_markers.add(record.marker)
-                seen_markers.add(record.marker)
-
             message_id = (
                 record.message_id
                 if is_call and record.message_id is not None else None
             )
+            if is_call:
+                if record.marker in seen_markers:
+                    stats.ambiguous_markers.add(record.marker)
+                seen_markers.add(record.marker)
+                stats.message_ids_by_marker.setdefault(record.marker, set()).add(message_id)
             if message_id is None:
                 if is_call:
                     stats.unidentified_rows += 1
-                    stats.unknown_markers.add(record.marker)
                     events.append(("record", _unknown_claude_usage(record)))
                 else:
                     events.append(("record", record))
@@ -166,16 +164,12 @@ def iter_unique_claude_messages(
                 continue
 
             stats.duplicate_rows += 1
-            stats.duplicate_markers.add(record.marker)
             if signatures[message_id] != signature:
                 conflicts.add(message_id)
     except (OSError, sqlite3.Error, ValueError) as exc:
         read_error = exc
 
     stats.conflicting_ids.update(conflicts)
-    stats.unknown_markers.update(
-        messages[message_id].marker for message_id in conflicts
-    )
     for event_kind, value in events:
         if event_kind == "record":
             assert isinstance(value, UsageRecord)
@@ -183,7 +177,11 @@ def iter_unique_claude_messages(
             continue
         assert isinstance(value, str)
         record = messages[value]
-        yield _unknown_claude_usage(record) if value in conflicts else record
+        yield (
+            _unknown_claude_usage(record)
+            if value in conflicts or record.marker in stats.ambiguous_markers
+            else record
+        )
 
     if read_error is not None:
         raise read_error

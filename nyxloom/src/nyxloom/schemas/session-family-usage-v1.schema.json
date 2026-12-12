@@ -46,7 +46,7 @@
       "required": ["code", "disposition", "path", "detail"],
       "properties": {
         "code": {"enum": [
-          "conflicting_claude_usage", "duplicate_claude_usage", "duplicate_file_alias",
+          "ambiguous_claude_usage", "conflicting_claude_usage", "duplicate_claude_usage", "duplicate_file_alias",
           "duplicate_member", "duplicate_run", "duplicate_sidecar_id", "duplicate_subagent_id",
           "incomplete_claude_family", "invalid_subagent_transcript", "lineage_gap",
           "malformed_sidecar", "malformed_source_record", "missing_family_entry", "missing_member_cwd", "missing_parent",

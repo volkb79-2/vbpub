@@ -191,6 +191,9 @@ class CallRow:
     # including) this one; None if this row would not have survived under
     # that profile at all.
     profile_running_words: dict[str, int | None] = field(default_factory=dict)
+    # This transcript row repeats a message whose usage is attributed to an
+    # earlier rendered row. It is not evidence that the usage is missing.
+    usage_duplicate: bool = False
 
     @property
     def context_size(self) -> int | None:
@@ -589,21 +592,41 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
     profile_running = {name: _simulate_profile(events, cfg) for name, cfg in PROFILES.items()}
 
     claude_dedupe = ClaudeDedupeStats()
-    usage_by_marker = {
-        record.marker: record for record in iter_unique_claude_messages(
-            iter_usage_records(path, "claude-code"), claude_dedupe,
-        )
+    usage_records = list(iter_unique_claude_messages(
+        iter_usage_records(path, "claude-code"), claude_dedupe,
+    ))
+    usage_by_marker = {record.marker: record for record in usage_records}
+    usage_by_message_id = {
+        record.message_id: record
+        for record in usage_records
+        if record.kind == "call" and record.assistant_call and record.message_id is not None
     }
+    message_id_by_marker = {
+        marker: next(iter(message_ids))
+        for marker, message_ids in claude_dedupe.message_ids_by_marker.items()
+        if marker not in claude_dedupe.ambiguous_markers
+        and len(message_ids) == 1
+        and None not in message_ids
+    }
+    first_rendered_row_by_message_id: dict[str, int] = {}
+    for row_index, event in enumerate(events):
+        message_id = message_id_by_marker.get(event.marker)
+        if message_id is not None:
+            first_rendered_row_by_message_id.setdefault(message_id, row_index)
 
     rows: list[CallRow] = []
     prev_ts: datetime | None = None
 
-    for ev in events:
-        usage = usage_by_marker.get(ev.marker)
-        duplicate_usage = (
-            ev.marker in claude_dedupe.duplicate_markers
-            or ev.marker in claude_dedupe.ambiguous_markers
-        )
+    for row_index, ev in enumerate(events):
+        message_id = message_id_by_marker.get(ev.marker)
+        usage_duplicate = False
+        if ev.marker in claude_dedupe.ambiguous_markers:
+            usage = usage_by_marker.get(ev.marker)
+        elif message_id is not None:
+            usage_duplicate = first_rendered_row_by_message_id[message_id] != row_index
+            usage = None if usage_duplicate else usage_by_message_id.get(message_id)
+        else:
+            usage = usage_by_marker.get(ev.marker)
 
         ts = _parse_ts(ev.timestamp)
         elapsed = (ts - prev_ts).total_seconds() if ts and prev_ts else None
@@ -618,31 +641,31 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
             text_preview=ev.text[:80].replace("\n", " "),
             words=len(ev.text.split()),
             input_tokens=(
-                None if duplicate_usage else usage.input_tokens
+                None if usage_duplicate else usage.input_tokens
                 if usage is not None else 0
             ),
             cache_creation_tokens=(
-                None if duplicate_usage else usage.cache_creation_tokens
+                None if usage_duplicate else usage.cache_creation_tokens
                 if usage is not None else 0
             ),
             cache_creation_1h_tokens=(
-                None if duplicate_usage else usage.cache_creation_1h_tokens
+                None if usage_duplicate else usage.cache_creation_1h_tokens
                 if usage is not None else 0
             ),
             cache_creation_5m_tokens=(
-                None if duplicate_usage else usage.cache_creation_5m_tokens
+                None if usage_duplicate else usage.cache_creation_5m_tokens
                 if usage is not None else 0
             ),
             cache_read_tokens=(
-                None if duplicate_usage else usage.cache_read_tokens
+                None if usage_duplicate else usage.cache_read_tokens
                 if usage is not None else 0
             ),
             output_tokens=(
-                None if duplicate_usage else usage.output_tokens
+                None if usage_duplicate else usage.output_tokens
                 if usage is not None else 0
             ),
             thinking_tokens=(
-                None if duplicate_usage else usage.thinking_tokens
+                None if usage_duplicate else usage.thinking_tokens
                 if usage is not None else 0
             ),
             model=usage.model if usage else None,
@@ -659,6 +682,7 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
             compact_post_tokens=usage.compact_post_tokens if usage else None,
             compact_duration_ms=usage.compact_duration_ms if usage else None,
             profile_running_words={name: profile_running[name].get(ev.marker) for name in PROFILES},
+            usage_duplicate=usage_duplicate,
         )
         rows.append(row)
 
@@ -1022,19 +1046,23 @@ def _build_call_rows_opencode(path: Path, session_id: str | None) -> list[CallRo
 _BOUNDARY_KINDS = {"operator", "qa", "lifecycle"}
 
 
-def _sum_recorded(values: list[int | None]) -> int | None:
-    """Sum a dimension only when every contributing value was recorded."""
+def _sum_recorded(rows: list[CallRow], field_name: str) -> int | None:
+    """Sum a row dimension, ignoring copies already attributed to a message."""
+    values = [
+        getattr(row, field_name) for row in rows if not row.usage_duplicate
+    ]
     return None if any(value is None for value in values) else sum(values)
 
 
 def _block_cost(rows: list[CallRow]) -> float | None:
-    pi_rows = [row for row in rows if isinstance(row, PiCallRow)]
+    counted_rows = [row for row in rows if not row.usage_duplicate]
+    pi_rows = [row for row in counted_rows if isinstance(row, PiCallRow)]
     if pi_rows:
         # Pi records a numeric total but the schema does not establish units;
         # retain it in the Pi ledger and leave the generic USD aggregate blank.
         return None
     cost_rows = [
-        row for row in rows
+        row for row in counted_rows
         if row.kind in {"api_call", "checkpoint", "assistant_minor", "thinking_only", "qa"}
     ]
     costs = [row.cost_usd for row in cost_rows]
@@ -1044,8 +1072,8 @@ def _block_cost(rows: list[CallRow]) -> float | None:
 
 
 def _peak_context(rows: list[CallRow]) -> int | None:
-    sizes = [row.context_size for row in rows]
-    return None if any(size is None for size in sizes) else max(sizes, default=0)
+    sizes = [row.context_size for row in rows if not row.usage_duplicate]
+    return None if not sizes or any(size is None for size in sizes) else max(sizes)
 
 
 def _add_recorded(left: int | None, right: int | None) -> int | None:
@@ -1100,10 +1128,10 @@ def build_blocks(rows: list[CallRow]) -> list[Block]:
             n_checkpoints=sum(1 for r in current if r.kind == "checkpoint"),
             n_minor_updates=sum(1 for r in current if r.kind == "assistant_minor"),
             tool_call_counts=tool_counts,
-            sum_input_tokens=_sum_recorded([r.input_tokens for r in trailing]),
-            sum_cache_creation_tokens=_sum_recorded([r.cache_creation_tokens for r in trailing]),
-            sum_cache_read_tokens=_sum_recorded([r.cache_read_tokens for r in trailing]),
-            sum_output_tokens=_sum_recorded([r.output_tokens for r in trailing]),
+            sum_input_tokens=_sum_recorded(trailing, "input_tokens"),
+            sum_cache_creation_tokens=_sum_recorded(trailing, "cache_creation_tokens"),
+            sum_cache_read_tokens=_sum_recorded(trailing, "cache_read_tokens"),
+            sum_output_tokens=_sum_recorded(trailing, "output_tokens"),
             sum_cost_usd=_block_cost(current),
             peak_context_size=_peak_context(current),
             contains_real_lifecycle_marker=is_real,

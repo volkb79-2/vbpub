@@ -191,9 +191,11 @@ Thresholds come from `scripts/controller/context-policy.json` (soft 120 000, har
   are assigned only to usage rows with timezone-qualified timestamps and a
   valid token dimension. Conflicting or unidentified usage rows are omitted;
   tool blocks from all copies of a message share its unique call index.
-  Missing, invalid, and naive timestamps are excluded from both call and tool indices.
-  Their tool uses are also omitted from readset, orientation, and boundary
-  measurements; those outputs do not currently report an excluded-row count.
+  Missing, invalid, and naive timestamps are excluded from call and tool
+  indices. Tool uses from those rows are omitted unless another copy of the
+  same `message.id` has a timezone-qualified timestamp, in which case they
+  share that message's call index. Readset, orientation, and boundary outputs
+  do not currently report an excluded-row count.
 - `pi-impl.sh` appends `implementer-prompt-rules.md` (which carries the batching rule) and
   the yield block. It does **not** append `implementer-run-and-selfcheck-block.md` — the
   caller must. Rendered, with the package's own project and lanes.
