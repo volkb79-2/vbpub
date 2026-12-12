@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import json
 import sqlite3
 import sys
@@ -20,6 +21,8 @@ from nyxloom.session_extract.usage_records import (
 )
 from nyxloom.session_extract.usage_report import build_usage_report
 
+_SYNTHETIC_MESSAGE_IDS = itertools.count(1)
+
 
 def _write_jsonl(path: Path, records: list[dict]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -27,7 +30,23 @@ def _write_jsonl(path: Path, records: list[dict]) -> Path:
     return path
 
 
-def _claude_call(ts: str, model: str, usage: dict, *, effort: str = "high") -> dict:
+def _claude_call(
+    ts: str,
+    model: str,
+    usage: dict,
+    *,
+    effort: str = "high",
+    message_id: str | None = None,
+    include_message_id: bool = True,
+) -> dict:
+    message = {
+        "role": "assistant",
+        "model": model,
+        "usage": usage,
+        "content": [{"type": "text", "text": "PRIVATE TRANSCRIPT CONTENT"}],
+    }
+    if include_message_id:
+        message["id"] = message_id or f"synthetic-message-{next(_SYNTHETIC_MESSAGE_IDS)}"
     return {
         "type": "assistant",
         "uuid": f"call-{ts[-9:-1]}-{model}",
@@ -35,12 +54,7 @@ def _claude_call(ts: str, model: str, usage: dict, *, effort: str = "high") -> d
         "parentUuid": None,
         "timestamp": ts,
         "effort": effort,
-        "message": {
-            "role": "assistant",
-            "model": model,
-            "usage": usage,
-            "content": [{"type": "text", "text": "PRIVATE TRANSCRIPT CONTENT"}],
-        },
+        "message": message,
     }
 
 
@@ -195,6 +209,37 @@ def test_usage_report_v1_matches_published_json_schema(tmp_path):
     invalid_point = json.loads(json.dumps(report))
     invalid_point["parent_context_growth"]["points"][0]["kind"] = "future-point"
     assert not validator.is_valid(invalid_point)
+
+
+def test_usage_report_v1_schema_accepts_a_linked_claude_run(tmp_path):
+    import jsonschema
+
+    root_record = _claude_call(
+        "2026-12-10T00:00:00Z", "model-root", _usage(1, 0, 0, 1),
+    )
+    root_record["sessionId"] = "root-session"
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [root_record])
+    linked_record = _claude_call(
+        "2026-12-10T00:01:00Z", "model-linked", _usage(2, 0, 0, 1),
+    )
+    linked_record["sessionId"] = "linked-session"
+    linked_path = _write_jsonl(tmp_path / "claude-run.jsonl", [linked_record])
+    root = FamilyMember("claude", "root-session", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root-session", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(linked_path,),
+    )
+    report = build_usage_report(family)
+    schema_path = (
+        Path(__file__).resolve().parents[1] / "src" / "nyxloom" / "schemas"
+        / "session-family-usage-v1.schema.json"
+    )
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+
+    jsonschema.Draft202012Validator(schema).validate(report)
+    linked = next(row for row in report["sessions"] if row["id"] == "linked-session")
+    assert linked["client"] == "claude"
+    assert linked["source_format"] == "claude-code"
 
 
 def test_family_usage_summarizes_sessions_compactions_curve_and_model_day_totals(tmp_path):
@@ -589,6 +634,145 @@ def test_claude_content_block_rows_count_one_message_usage(
     assert session["tokens"]["input_tokens"]["total"] == expected_total
     assert session["tokens"]["input_tokens"]["missing_records"] == expected_missing
     assert issue_code in {issue["code"] for issue in report["family"]["issues"]}
+
+
+def test_claude_duplicate_usage_ignores_model_and_effort_metadata_differences(tmp_path):
+    first = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", _usage(10, 2, 3, 4),
+        message_id="shared-message",
+    )
+    second = _claude_call(
+        "2026-12-10T00:00:00Z", "model-b", _usage(10, 2, 3, 4),
+        effort="low", message_id="shared-message",
+    )
+    source = _write_jsonl(tmp_path / "claude.jsonl", [first, second])
+    member = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=member, members=(member,),
+    )
+
+    report = build_usage_report(family)
+
+    assert report["family"]["status"] == "complete"
+    assert report["family"]["issues"] == [{
+        "code": "duplicate_claude_usage", "disposition": "informational",
+        "path": str(source),
+        "detail": "1 repeated Claude message usage rows were collapsed by message ID",
+    }]
+    assert report["sessions"][0]["assistant_calls"] == 1
+    assert report["sessions"][0]["tokens"]["input_tokens"]["total"] == 10
+
+
+def test_claude_rows_without_safe_message_ids_are_counted_and_disclosed(tmp_path):
+    first = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", _usage(10, 0, 0, 2),
+        include_message_id=False,
+    )
+    second = _claude_call(
+        "2026-12-10T00:00:01Z", "model-a", _usage(10, 0, 0, 2),
+        include_message_id=False,
+    )
+    source = _write_jsonl(tmp_path / "claude.jsonl", [first, second])
+    member = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=member, members=(member,),
+    )
+
+    report = build_usage_report(family)
+
+    assert report["family"]["status"] == "complete"
+    assert report["sessions"][0]["assistant_calls"] == 2
+    assert report["sessions"][0]["tokens"]["input_tokens"]["total"] == 20
+    assert report["family"]["issues"] == [{
+        "code": "unidentified_claude_usage", "disposition": "informational",
+        "path": str(source),
+        "detail": "2 Claude usage rows lacked a safe message.id and were retained as separate observations",
+    }]
+
+
+def test_partial_claude_index_does_not_double_count_unindexed_duplicate_ids(
+    monkeypatch, tmp_path,
+):
+    root_path = tmp_path / "root.jsonl"
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,),
+    )
+    indexed = UsageRecord(
+        marker="indexed", source_format="claude-code", kind="call",
+        assistant_call=True, message_id="indexed", input_tokens=1,
+        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+    )
+    late_first = UsageRecord(
+        marker="late-1", source_format="claude-code", kind="call",
+        assistant_call=True, message_id="late", input_tokens=10,
+        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+    )
+    late_duplicate = UsageRecord(
+        marker="late-2", source_format="claude-code", kind="call",
+        assistant_call=True, message_id="late", input_tokens=10,
+        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+    )
+    calls = 0
+
+    def records(_path, source_format, *, session_id=None):
+        nonlocal calls
+        calls += 1
+        assert source_format == "claude-code"
+        if calls == 1:
+            yield indexed
+            raise OSError("synthetic index pass failure")
+        yield indexed
+        yield late_first
+        yield late_duplicate
+
+    monkeypatch.setattr(usage_report, "iter_usage_records", records)
+    report = build_usage_report(family)
+
+    session = report["sessions"][0]
+    assert calls == 2
+    assert session["assistant_calls"] == 2
+    assert session["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 1, "missing_records": 1,
+    }
+    assert report["family"]["status"] == "indeterminate"
+    assert report["family"]["issues"] == [{
+        "code": "unreadable_session", "disposition": "indeterminate",
+        "path": str(root_path), "detail": "OSError: synthetic index pass failure",
+    }]
+
+
+def test_partial_claude_index_reports_distinct_failures_from_both_passes(
+    monkeypatch, tmp_path,
+):
+    root_path = tmp_path / "root.jsonl"
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,),
+    )
+    calls = 0
+
+    def records(_path, source_format, *, session_id=None):
+        nonlocal calls
+        calls += 1
+        assert source_format == "claude-code"
+        if calls == 1:
+            raise OSError("index pass failure")
+        raise OSError("read pass failure")
+        yield  # pragma: no cover - make this an iterator
+
+    monkeypatch.setattr(usage_report, "iter_usage_records", records)
+    report = build_usage_report(family)
+
+    assert report["family"]["issues"] == [{
+        "code": "unreadable_session", "disposition": "indeterminate",
+        "path": str(root_path),
+        "detail": "OSError: read pass failure; indexing pass also failed with OSError: index pass failure",
+    }]
 
 
 def test_codex_missing_cache_subsets_do_not_become_zeroes():
@@ -1240,7 +1424,7 @@ def test_bad_member_stream_keeps_prior_rows_and_reports_indeterminate_source(mon
     def records(path, source_format, *, session_id=None):
         yield UsageRecord(
             marker="first", source_format=source_format, kind="call",
-            assistant_call=True, model="model-a", input_tokens=1,
+            assistant_call=True, message_id="first-message", model="model-a", input_tokens=1,
             cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
         )
         if path == root_path:
@@ -1650,11 +1834,13 @@ def test_parent_compaction_without_source_count_carries_estimated_context(monkey
     )
     call = UsageRecord(
         marker="call", source_format="claude-code", kind="call", assistant_call=True,
+        message_id="call-message",
         timestamp="2026-12-10T00:00:00Z", model="model-a", effort="high", input_tokens=8,
         cache_creation_tokens=1, cache_read_tokens=2, output_tokens=3,
     )
     other_call = UsageRecord(
         marker="call-2", source_format="claude-code", kind="call", assistant_call=True,
+        message_id="other-call-message",
         timestamp="2026-12-10T00:00:01Z", model="model-b", effort="medium", input_tokens=5,
         cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
     )
