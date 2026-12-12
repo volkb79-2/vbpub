@@ -294,7 +294,9 @@ the reasons do not collapse into one another.
 
 **The base page size is read, not assumed.** `/sys/kernel/debug/zswap/stored_pages` counts pages
 and the model declares `zswap.stored_bytes` in bytes, so the conversion is
-`stored_pages × AT_PAGESZ`, with the page size read from `/proc/self/auxv` on every tick. A
+`stored_pages × AT_PAGESZ`, with the page size read once from `/proc/self/auxv` in
+`Sampler::new` and carried for the process's life (a constant of the process, not of a tick; a
+failed read is the same honest state on every tick rather than flickering). A
 literal `4096` is correct only on a 4 KiB-page kernel and under-reports on the 16 KiB and 64 KiB
 page targets by a factor of 4 or 16; publishing the page count under a byte name is the same
 error without the multiplication. When the page size cannot be read, the cell takes that read's
