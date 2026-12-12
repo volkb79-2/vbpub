@@ -63,6 +63,7 @@ const METRIC_MAPPINGS: &[MetricMapping] = &[
     ("cpu.max", "limit.cpu.max.period", "limit.cpu.max.period"),
     ("cpu.stat", "cpu.usage_usec", "cpu.usage_usec"),
     ("cpu.stat", "cpu.user_usec", "cpu.user_usec"),
+    ("cpu.stat", "cpu.system_usec", "cpu.system_usec"),
     ("memory.current", "mem.current", "mem.current"),
     ("memory.stat", "mem.stat.anon", "mem.anon"),
     ("memory.stat", "mem.stat.file", "mem.file"),
