@@ -36,7 +36,12 @@ send status config accounts models doctor harness`), `ctl-<noun>.sh` are tools a
 they are symlinks to the existing scripts, and for the MIGRATION set (impl/review
 launchers, the claude resume helpers) the h- name is now the REAL script while the
 old path stays as a deprecation symlink. `docs/CONFIGURATION.md` has the full
-naming table and the pass-through contract.
+naming table and the pass-through contract. `ctl-session-dir.sh <role>` is the session
+storage factory: it resolves `CTL_SESSION_DIR` (launcher export), an explicit `--id`, or a new
+`<role>-<stamp>-<pid>` id, creates `compact/briefs/reviews/runs` beneath
+`.controller-state/sessions/<id>/`, and prints the path (or an export line). Harness launchers
+must export `CTL_SESSION_DIR`/`CTL_SESSION_ID` into the pane; the pi launcher does, and
+`resume-read.sh` uses that export before any role table.
 
 ## Set up once
 

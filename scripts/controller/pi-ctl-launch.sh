@@ -168,6 +168,11 @@ for env_name in PI_CTL_POLL_MS PI_CTL_MAX_MESSAGE_BYTES PI_CTL_MAX_SEND_BYTES \
   PI_CTL_COMPACT_AT PI_CTL_COMPACT_BACKOFF_SECONDS PI_CTL_PIDNS; do
   if [[ -v $env_name ]]; then controller_env+=("$env_name=${!env_name}"); fi
 done
+# Zero-overlap: every launched pi session gets its own storage directory and the
+# pane environment names it, so prompts/compact files/briefs never share a path.
+ctl_session_dir=$MAIN_ROOT/.controller-state/sessions/$session_id
+mkdir -p -- "$ctl_session_dir"/{compact,briefs,reviews,runs}
+controller_env+=("CTL_SESSION_DIR=$ctl_session_dir" "CTL_SESSION_ID=$session_id")
 ready_token=$session_id-$$
 ready_file=$root/sessions/.ready-$role-$ready_token
 pane_args=(env "${controller_env[@]}" "PI_CTL_READY_FILE=$ready_file" "PI_CTL_READY_TOKEN=$ready_token" "$pane_script" "$role" "$provider" "$model" "$thinking" \
