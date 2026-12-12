@@ -1659,6 +1659,21 @@ fixtures and the drift test compares tables, so whether this or any other guest 
 zswap, KSM and page-size facts is still unmeasured; the next VM run (HOB-100) is what would
 witness it.
 
+**The guard's own red, recorded.** Two demonstration commits showed it on 2026-12-12:
+`1999dbcb0` deleted exactly one `METRIC_MAPPINGS` row for a declared name (`cpu.system_usec`;
+not `zswap.pool_bytes`, which two sampler tests assert and whose panics the lane's fail-fast
+could schedule ahead of the guard), and `d19333c15` restored it verbatim. The controller's
+`selftest` lane at `1999dbcb0` (`rgw-selftest-20261212T104637-v1001`) printed the registry-only
+assertion alone:
+
+    the registry declares names with no METRIC_MAPPINGS row, so they never become a column: ["cpu.system_usec"]
+
+`291/1280 tests run: 290 passed, 1 failed, 0 skipped`. The earlier red-first commit
+`90338f39b` did **not** show this guard: it added a sampler-only name (`ksm.runs`), which makes
+`Sampler::new` refuse at startup, and fail-fast stopped after three other sampler fixtures
+panicked — the drift test never ran and 996 of 1269 tests were not run. That commit is a
+startup-refusal demonstration only; the guard's red is the demonstration above.
+
 ## HOB-101 — `watch` prints the client's own loop count in its `closed` line
 
 **Where:** `crates/client/examples/watch.rs:307-317` (`read_subscription`), and
