@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -323,8 +324,10 @@ def sandbox(tmp_path):
 
 
 def _source_bundle(tmp_path: Path):
-    src = tmp_path / "src"
-    src.mkdir()
+    # A single test may exercise more than one rendered job. Give every call its
+    # own source repository and bundle so the second invocation does not inherit
+    # the first invocation's fixture paths.
+    src = Path(tempfile.mkdtemp(dir=tmp_path, prefix="src-"))
     env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     run = lambda *a: subprocess.run(a, cwd=src, env=env, check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
     run("git", "init", "-q", "-b", "main")
@@ -332,8 +335,9 @@ def _source_bundle(tmp_path: Path):
     run("git", "add", "f.txt")
     run("git", "commit", "-q", "-m", "one")
     sha = run("git", "rev-parse", "HEAD")
-    run("git", "bundle", "create", str(tmp_path / "in.bundle"), "HEAD")
-    return sha, tmp_path / "in.bundle"
+    bundle = src / "in.bundle"
+    run("git", "bundle", "create", str(bundle), "HEAD")
+    return sha, bundle
 
 
 def _job(sb, repo, extra=("--x",), profile=None, lane="docs", proj=".", base=False):
