@@ -38,7 +38,7 @@ const TWO_CODES: &str = r#"{"version": 1, "presented_in": "docs/WIRE.md section 
 #[test]
 #[should_panic(expected = "entry 1 states position 2, not 1")]
 fn a_position_that_contradicts_the_file_order_is_rejected() {
-    registry::check(TWO_CODES, "the test's registry");
+    let _ = registry::check(TWO_CODES, "the test's registry");
 }
 
 /// One entry with a non-empty `detail` key, for the header and `detail` cases.
@@ -56,19 +56,19 @@ fn registry_text(version: u8, codes: &str) -> String {
 #[should_panic(expected = "`version` is 2, not 1")]
 fn a_version_that_is_not_one_is_rejected() {
     let text = registry_text(2, ONE_CODE);
-    registry::check(&text, "the test's registry");
+    let _ = registry::check(&text, "the test's registry");
 }
 
 #[test]
 #[should_panic(expected = "`presented_in` names section 99")]
 fn presented_in_must_name_a_section_the_document_has() {
     let text = registry_text(1, ONE_CODE).replace("section 10", "section 99");
-    registry::check(&text, "the test's registry");
+    let _ = registry::check(&text, "the test's registry");
 }
 
 #[test]
 #[should_panic(expected = "entry 1 has an empty `detail` key")]
 fn an_empty_detail_key_is_rejected() {
     let text = registry_text(1, &ONE_CODE.replace("\"key\"", "\"\""));
-    registry::check(&text, "the test's registry");
+    let _ = registry::check(&text, "the test's registry");
 }
