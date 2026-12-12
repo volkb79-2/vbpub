@@ -7,7 +7,7 @@
 //! systemd's own client for three properties with a bounded wait and no fallback — when the
 //! child cannot answer, the request is refused `unit-unresolvable` rather than guessed
 //! (DESIGN-GUIDE.md §"Observer host facts", PROBE-PROCESS.md §(b)).
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hostobs_serve::resource_limits::LimitsRefusal;
@@ -23,6 +23,12 @@ pub const RESOLVE_DEADLINE: Duration = Duration::from_secs(2);
 
 /// How often the resolver checks whether its child has finished.
 pub const RESOLVE_POLL: Duration = Duration::from_millis(10);
+
+/// `LoadState: loaded` is the only state that names an authored unit.
+const LOADED: &str = "loaded";
+
+/// `LoadState: not-found` means systemd could not resolve the name at all.
+const NOT_FOUND: &str = "not-found";
 
 /// The three systemd properties one request needs, exactly as `systemctl show` printed them.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -93,16 +99,36 @@ fn property(line: &[u8]) -> Option<(&[u8], String)> {
 
 /// Decide whether one systemd answer names an authored, loaded unit.
 ///
-/// The refusal predicate lands with the resolution tests; until it does, this returns
-/// whatever `systemctl show` printed.
+/// The chain fails closed, one refusal per broken link (DESIGN-GUIDE.md §"Observer host
+/// facts"): `not-found` is `unit-unresolvable` (systemd does not know the name), any other
+/// state than `loaded` and a fragment that is not an absolute unit file below one of the
+/// authored roots are `unit-not-loaded` (a transient, masked or foreign unit looks live but
+/// proves nothing), and an empty or relative `ControlGroup` is `cgroup-path-not-absolute`.
 ///
 /// # Errors
 ///
-/// [`LimitsRefusal`] for a chain that cannot be established.
+/// [`LimitsRefusal::UnitUnresolvable`], [`LimitsRefusal::UnitNotLoaded`] or
+/// [`LimitsRefusal::CgroupPathNotAbsolute`] for a chain that cannot be established.
 pub fn resolve(
     resolution: &Resolution,
-    _authored_roots: &[PathBuf],
+    authored_roots: &[PathBuf],
 ) -> Result<ResolvedUnit, LimitsRefusal> {
+    if resolution.load_state == NOT_FOUND {
+        return Err(LimitsRefusal::UnitUnresolvable);
+    }
+    if resolution.load_state != LOADED {
+        return Err(LimitsRefusal::UnitNotLoaded);
+    }
+    let fragment = Path::new(&resolution.fragment_path);
+    if resolution.fragment_path.is_empty()
+        || !fragment.is_absolute()
+        || !authored_roots.iter().any(|root| fragment.starts_with(root))
+    {
+        return Err(LimitsRefusal::UnitNotLoaded);
+    }
+    if resolution.control_group.is_empty() || !resolution.control_group.starts_with('/') {
+        return Err(LimitsRefusal::CgroupPathNotAbsolute);
+    }
     Ok(ResolvedUnit {
         control_group: resolution.control_group.clone(),
     })
