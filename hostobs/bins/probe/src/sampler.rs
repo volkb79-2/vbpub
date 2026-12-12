@@ -1436,19 +1436,23 @@ mod tests {
     fn cpu_busy_pct_is_absent_when_the_aggregate_row_is_missing() {
         // `/proc/stat` with only per-CPU rows still parses (those readings are measured),
         // but the aggregate `proc.cpu.*` keys the percentage divides are not there, so the
-        // cell is an absence — never an invented zero and never a parse failure.
+        // cell is an absence — never an invented zero and never a parse failure. The second
+        // tick tells the two apart: if the aggregate keys were invented as zeros, the
+        // interval would be `0/0` and the cell would turn `not-sampled`, not stay `absent`.
         let mut sampler = sampler(
             proc_stat_tree("cpu0 1 0 1 8 0 0 0 0 0 0\ncpu1 2 0 2 16 0 0 0 0 0 0\nctxt 1\n"),
             "/cg",
             16,
             64,
         );
-        let tick = sampler.tick();
-        assert_eq!(
-            value(&tick, "cpu.busy_pct", 0),
-            (0, Quality::Absent.code()),
-            "no aggregate row is an absence, even though the per-CPU rows are measured"
-        );
+        for tick_number in 1..=2 {
+            let tick = sampler.tick();
+            assert_eq!(
+                value(&tick, "cpu.busy_pct", 0),
+                (0, Quality::Absent.code()),
+                "tick {tick_number}: no aggregate row is an absence, even though the per-CPU rows are measured"
+            );
+        }
     }
 
     #[test]
