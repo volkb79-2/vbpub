@@ -274,9 +274,9 @@ hostobs_serve::unavailable_query_backend!(
 /// [`Fs`], so no test needs the host's systemd or its cgroup tree.
 pub struct HostFacts {
     /// The unit resolver (systemd's own client in production).
-    pub resolver: Box<dyn UnitResolver>,
+    pub resolver: Box<dyn UnitResolver + Send>,
     /// The cgroup tree each slice's six files are read from.
-    pub fs: Box<dyn Fs>,
+    pub fs: Box<dyn Fs + Send>,
     /// The cgroup mount root the slice paths are joined below.
     pub cgroup_root: PathBuf,
     /// The authored systemd fragment roots from the required configuration list.
