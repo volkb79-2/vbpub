@@ -106,6 +106,8 @@ usage() {
 # RESUME_SESSION_DIR overrides it for a one-off read.
 session_dir() {
   local role=$1 state=$2 dir
+  # The launcher's export is authoritative: one session, one directory, no table.
+  if [[ -n ${CTL_SESSION_DIR:-} ]]; then printf '%s\n' "$CTL_SESSION_DIR"; return; fi
   if [[ -n ${RESUME_SESSION_DIR:-} ]]; then printf '%s\n' "$RESUME_SESSION_DIR"; return; fi
   local index=$state/sessions/index.tsv
   [[ -r $index ]] || return 0
