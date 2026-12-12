@@ -245,8 +245,8 @@ fixture env-substitution; printf 'SUBST=$(echo ran > %s)\n' "$ROOT/SUBST-RAN" >>
 run_doctor --
 [[ -e $ROOT/SUBST-RAN ]] || fail 'the documented limit changed: an assignment with a command substitution is no longer executed when sourced'
 ! grep -qE 'refused, never executed|runs nothing' "$SCRIPT_DIR/../README.md" "$SCRIPT_DIR/../docs/CONFIGURATION.md" "$DOCTOR" || fail 'the docs claim the env file is never executed'
-grep -qF 'shell-SOURCED by lib.sh' "$DOCTOR" || fail 'the doctor header must say that controller.local.env is sourced'
-grep -qF 'SOURCED by `scripts/controller/lib.sh`' "$SCRIPT_DIR/../docs/CONFIGURATION.md" || fail 'CONFIGURATION must say that controller.local.env is sourced'
+grep -qF 'PARSED as NAME=value assignments by lib.sh' "$DOCTOR" || fail 'the doctor header must say that the host file is parsed, not sourced'
+grep -qF 'PARSED (not sourced as a script) by' "$SCRIPT_DIR/../docs/CONFIGURATION.md" || fail 'CONFIGURATION must say that the host file is parsed, not sourced'
 
 # --- host table
 fixture hosts-missing; rm "$H/hosts.local.json"
