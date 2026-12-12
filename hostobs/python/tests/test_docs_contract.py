@@ -41,10 +41,17 @@ VOCABULARY = {
     "resource-limits refusals": (
         "unit-unresolvable",
         "unit-not-loaded",
+        "unit-not-running",
         "cgroup-path-not-absolute",
     ),
+    # The wire-visible bound and the grammar the reader enforces (WIRE §4.13), which is
+    # systemd's own charset rather than §4.2's `name` grammar.
+    "resource-limits unit-name grammar": (r"[A-Za-z0-9:_.@\-]",),
     "resource-limits fact states": ("value", "unsupported", "not-implemented", "unknown"),
-    "required resource-limits config": ("[resource_limits].authored_fragment_roots",),
+    "required resource-limits config": (
+        "[resource_limits].authored_fragment_roots",
+        "[resource_limits].systemctl_path",
+    ),
 }
 
 #: A markdown link target: `[text](target)` and `![alt](target)`.
@@ -182,11 +189,20 @@ class DeployedConfig(unittest.TestCase):
         for key in ("annotate_rate_per_s", "annotate_burst"):
             self.assertIn(key, data["limits"], f"[limits] lost {key}")
         self.assertIn("events_ring_bytes", data["store"], "[store] lost events_ring_bytes")
-        # HOB-124's documented key is deferred until M5: the shipped parser is
-        # `deny_unknown_fields` with only probe/limits/store, so installing
-        # `[resource_limits]` now exits 2. Keep the installed example clean.
-        self.assertNotIn(
-            "resource_limits", data, "[resource_limits] must not be installed before M5"
+        # HOB-124's required table ships with M5: the parser refuses a configuration
+        # without it, and the installed roots are the ones the documents name.
+        self.assertIn("resource_limits", data, "[resource_limits] is required")
+        self.assertEqual(
+            data["resource_limits"]["authored_fragment_roots"],
+            ["/usr/lib/systemd/system", "/etc/systemd/system"],
+            "[resource_limits] authored_fragment_roots",
+        )
+        # The program the resolver executes is a deployment fact, named here rather than
+        # resolved from PATH inside the probe; the shipped value is the distro's location.
+        self.assertEqual(
+            data["resource_limits"]["systemctl_path"],
+            "/usr/bin/systemctl",
+            "[resource_limits] systemctl_path",
         )
 
 

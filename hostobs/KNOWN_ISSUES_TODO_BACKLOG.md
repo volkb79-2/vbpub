@@ -101,6 +101,9 @@ holds the full bodies.
 | HOB-107 | Inferred span ends lose the initiating event's event/1 fields | Minor | RESOLVED (M3 B5) |
 | HOB-108 | Build the writer thread when measured seal stalls exceed one tick interval in practice | Major | OPEN (M3 B5 decision) |
 | HOB-109 | `SpanTable` has no production caller after M3 B5 | Minor | CLOSED (S3 removal) |
+| HOB-126 | The `resource-limits` resolver blocks the single serve turn for up to 2 s with no meter, so one client's retry loop slips every other client's reply and subscription tick | Minor | OPEN (M5 fix round review F9; per-tick cache and/or a per-uid credit) |
+| HOB-127 | A reply carrying a code outside `ERROR_CODES` has no witness in either client: WIRE §9.1/§10's client MUST (raw text, never a protocol error) is stated and unexercised | Minor | OPEN (M5 fix round's delta review, item 2) |
+| HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | OPEN (M5 fix round's delta review, design critique) |
 
 ---
 
@@ -1957,10 +1960,18 @@ Source: M3 B560 closure review finding L1 (`.controller-state/hostobs/reviews/m3
 
 ## HOB-124: Host facts for containerised consumers: the requirement is hostobs's, `resource-limits` is the delivery, vm-lab is the first consumer
 
-**Where:** `docs/WIRE.md` §4.3 (verb table: `resource-limits` is *reserved for M5* at the observer
-level); `deploy/systemd/hostobs-observe.socket` (`0660 root:hostobs-observe`); consumers: `vm-lab`
+**Where:** `docs/WIRE.md` §4.3 (verb table: `resource-limits` is served at the observer level
+since M5); `deploy/systemd/hostobs-observe.socket` (`0660 root:hostobs-observe`); consumers: `vm-lab`
 (containerised inspector and its `hostctx-bridge`, deployed from `mdt-cockpit/host-setup`) and, today,
 `cgprofile`'s `host` verb (`cgprofilectl host`).
+
+**Status:** the delivery is built — `resource-limits/1` served at `observer`, the six slice-file
+readers and the four fact states in `crates/kernel/src/resource_limits.rs`, the bounded
+`systemctl show` adapter in `crates/act`, and the required `[resource_limits]` table (authored
+fragment roots and the absolute `systemctl_path`). What is NOT delivered is host proof: no gate
+runs a real systemd or reads a real cgroup tree, so acceptance on a host or VM is still owed,
+and vm-lab's retarget (`hostctx-bridge`'s D-Bus mount and `/hostproc` dropped) is the next
+consumer step.
 
 **IDs 121–123** are held for the three parked drafts in `.controller-state/hostobs/prompts/` (see the
 topic state); this entry therefore starts at 124.
@@ -2042,3 +2053,81 @@ tests are deleted, not kept as a fallback.
 Source: the HOB-99 round-2 independent review's design critique
 (`artifacts/release-program-20261027/logs/hob99-recipe-review-20261210.md`, "Design critique"),
 and `tools/live-demo.py:332-365`.
+
+## HOB-126 — `resource-limits` blocks the single serve turn for up to two seconds with no meter
+
+**Where:** `bins/probe/src/systemd.rs:23` (`RESOLVE_DEADLINE`), `crates/act/src/command.rs:30-52`
+(`bounded`'s `thread::sleep(poll)` loop), `bins/probe/src/live.rs:402` (`resource_limits`, handled
+inline on the serve turn).
+
+`resource-limits` is the second exception to PROBE-PROCESS §(b) rule 1, and the only one with no
+meter. `annotate`, the other blocking call, is bounded by a per-uid token bucket (WIRE §4.12);
+this verb may be issued back-to-back, and each request can hold the single serve turn for up to
+two seconds while `bounded` polls its child, so every other observer client's reply and every
+subscription tick slips behind it. That defeats §(a)'s guarantee in the direction nobody expected:
+not a slow client delaying another, but a *fast* one — or any consumer retry loop during a slow
+systemd. It is also the only child process on the request path, which a per-tick cache would
+remove entirely, at the cost of at most one tick of staleness on a verb that is explicitly
+annotation-grade *current* rather than a window.
+
+**Proposal.** Two cheap shapes, either of which is enough: (a) cache the resolution (and even the
+six slice reads) per tick in the probe's backend, so a burst of N requests for one unit resolves
+once and is answered from the published tick afterwards; (b) give the verb a per-uid credit like
+`annotate`'s, so a retry loop spends its own budget instead of every client's turn time. (a) is the
+smaller change and the better one for a consumer that queries one unit per tick; (b) covers the
+unit-churn case (a) does not.
+
+**Not this round.** Not a merge blocker: each request is bounded, and the finding is about what
+that bound costs the *other* clients. A cache needs one decision first — which tick a resolution
+belongs to (the sampler's published tick, not the request's clock).
+
+Source: the M5 fix round's independent review, finding F9, and `docs/PROBE-PROCESS.md` §(b) rule 2.
+
+---
+
+## HOB-127 — the client MUST on an unrecognized wire code has no witness in either client
+
+**Where:** the behaviour is `crates/client/src/client.rs:161-167` (`ClientError::Server` built from
+`object.string("code").unwrap_or_default()`, with no membership test), `crates/client/src/error.rs:113-116`
+(`code: String`, "any text: the client does not trust the server to stay in the list") and
+`python/hostobs_client/conn.py:584,656,712` (`ServerError(error["code"], …)` with the frame's raw text).
+`python/hostobs_client/wire.py:82-88` stores the code and never checks it, and `conn.py:654` closes only
+for a member of `FATAL_CODES`. `ERROR_CODES` (`crates/client/src/error.rs:34-61`) is read by tests only.
+
+**The MUST.** WIRE §9.1 and §10 state it twice: "a client MUST carry a code it does not recognize as
+its raw text and MUST NOT treat it as a protocol error", and "validating a received code against this
+list is not a check a client may perform — it breaks on a code the server is entitled to send".
+
+**Witness to add.** A scripted reply carrying a code outside `ERROR_CODES` must surface as
+`ClientError::Server { code }` / `ServerError` with the raw text, and must not close the connection as a
+protocol error: the same connection answers the next request. One case in each client's existing
+scripted-transport harness.
+
+**Not a blocker.** The behaviour holds in the tree today; only the witness is missing. Source: the M5
+fix round's delta review, section 4 item 2 (`runs/hobs-m5-deltareview-20261212.md`).
+
+## HOB-128 — one generated source of truth for the wire error-code list
+
+**Where:** `crates/serve/src/codes.rs:115-146` (`Code::ALL`), `:150-178` (`Code::name`),
+`crates/client/src/error.rs:34-61` (`ERROR_CODES`), `python/tests/fake_probe.py:26-31` (the fixture) and
+`docs/WIRE.md` §10 (the prose list).
+
+Four copies of one closed list, joined pairwise by text pins: `ERROR_CODES` is compared with
+`Code::ALL` (`crates/client/tests/error_codes.rs`), the fixture with `Code::name`'s arms
+(`python/tests/test_closed_vocabularies.py`), WIRE §10 with `Code::name`'s arms (the same file), and
+`Code::ALL` with `name()` (`codes.rs`'s own test). Pairwise pins are how the drift this round fixed
+survived: no test compared WIRE §10 to anything, so its order (`data-gap`'s place, and
+`binary-required`'s) disagreed with the enum; the fixture missed `data-gap` and `unit-not-running`
+while a test asserted it held every code; and `unit-not-running` reached the server list with no
+counterpart at the client end.
+
+**Proposal.** One append-only registry, `fixtures/wire/error-codes.json`, the pattern
+`fixtures/wire/event-names.json` already uses, and every copy compared to it: `Code::name`, the
+client's `ERROR_CODES`, the Python fixture, and WIRE §10 (rendered or compared from it). That
+collapses four copies to one source and makes an added, reordered or misspelled code fail in one
+place instead of in whichever pair nobody wrote.
+
+**A separate wave.** It changes crate layout (a build-time `include!` or a generated `.rs`) and
+rewrites a fixture other tests import, so it is a reviewable change of its own and not a merge
+blocker. Source: the M5 fix round's delta review, section 5 ("One generated source of truth"),
+`runs/hobs-m5-deltareview-20261212.md`.

@@ -10,7 +10,8 @@
 //! owns the one send hub, the connections and the per-level counters); the drivers arrive in
 //! later packages. P5b-2a adds [`selection`], the checked canonical stream key. P5b-2b adds
 //! [`tick`] (backend tick validation and encoding) and [`registry`] (the shared selection
-//! streams). [`hub`] owns every outgoing queue (WIRE.md §5.3).
+//! streams). [`hub`] owns every outgoing queue (WIRE.md §5.3). [`resource_limits`] owns the
+//! `resource-limits/1` request schema, its typed result and the closed fact vocabulary.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -31,6 +32,7 @@ pub mod limits;
 pub mod lines;
 pub mod query;
 pub mod registry;
+pub mod resource_limits;
 pub mod selection;
 pub mod server;
 #[cfg(test)]

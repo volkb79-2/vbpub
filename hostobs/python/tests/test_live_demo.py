@@ -95,7 +95,21 @@ class Verdict(unittest.TestCase):
             Path("/dev/shm/hostobs-demo-tiers"),
         )
         config = tomllib.loads(text)
-        self.assertEqual(set(config), {"probe", "limits", "store"})
+        self.assertEqual(
+            set(config), {"probe", "limits", "store", "resource_limits"}
+        )
+        # The shipped parser requires the table, so the demo's own configuration carries it even
+        # though the demo never asks `resource-limits`; its values are the deployed shape.
+        self.assertEqual(
+            config["resource_limits"],
+            {
+                "authored_fragment_roots": [
+                    "/usr/lib/systemd/system",
+                    "/etc/systemd/system",
+                ],
+                "systemctl_path": "/usr/bin/systemctl",
+            },
+        )
         self.assertEqual(
             config["limits"],
             {"max_rows": 1024, "annotate_rate_per_s": 50, "annotate_burst": 64},

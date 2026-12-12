@@ -89,7 +89,9 @@ use crate::write::Writer;
 pub const MAGIC: [u8; 4] = *b"HOB\x01";
 /// The protocol major this codec speaks.
 pub const PROTO_MAJOR: u16 = 1;
-/// The protocol minor this codec speaks; an additive change raises it.
+/// The protocol minor this codec speaks; a new verb, section, reply or kind raises it. A refusal
+/// code added to a capability that already exists does not: it belongs to the minor that
+/// introduced the verb (WIRE §9.1).
 pub const PROTO_MINOR: u16 = 2;
 /// The frame header size in bytes.
 pub const FRAME_HEADER_LEN: usize = 12;

@@ -454,12 +454,13 @@ than data, and the fixed backend behind the unit tests is bring-up data only.
 | procs | ✓ (no cmdline) | ✓ (+cmdline) | | | JSON | P5b-3 |
 | annotate | | | ✓ | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
 | export | reserved for M6 | reserved for M6 | | | BLK | M6 reserved |
-| resource-limits, window-open, window-close | | | reserved for M5 | | JSON | `resource-limits/1`: observer-only when served; reserved/unserved now |
+| resource-limits | | | ✓ | | JSON | `resource-limits/1`, M5 |
+| window-open, window-close | | | reserved for M5 | | JSON | M5 reserved |
 | version, host, session.start/stop/status/watch/list/spans, gc, reload | | | | reserved for M6 | JSON (`watch`: REP + EVT* + END) | M6 reserved |
 
 A known verb at the wrong level is `forbidden`; an unknown verb is `unknown-verb`. Observe and
-operator serve `events`, `spans`, `snapshot_at`, `series_batch` and `procs`; observer keeps
-`hello, annotate`.
+operator serve `events`, `spans`, `snapshot_at`, `series_batch` and `procs`; observer serves
+`hello, annotate, resource-limits`.
 
 4.4 **hello** — args `{"client": str ≤ 64, "proto": {"major": 1, "minor": u16}}` (binary: `proto` MUST
 equal the client's own prefix, major 1 and its highest minor C, not the negotiated N, else `bad-request`
@@ -739,45 +740,62 @@ A segment seal can fsync inside an append and stall this server turn. Every clie
 subscription tick waits for that turn: a stall shorter than a tick interval delays the tick, while a longer
 stall lets the sampler publish several ticks and the server delivers only the newest one on the next turn.
 
-4.13 **M5/M6 reserved.** `resource-limits`, `window-open`, `window-close`, `export`, `version`, `host`,
-`session.*`, `gc`, `reload` use the envelopes, strictness, errors and budgets of this document now;
-their `args`/`result` keys are fixed by the M5/M6 packages (`resource-limits/1`, `window/1`, `summary/2`,
-`spans/1`, `host/1`), which MUST add them here before code lands. Until then the server answers
-`unknown-verb`. `session.watch` streams EVT frames with its corr and ends with END.
+4.13 **M5/M6 reserved.** `window-open`, `window-close`, `export`, `version`, `host`, `session.*`, `gc`
+and `reload` use the envelopes, strictness, errors and budgets of this document now; their
+`args`/`result` keys are fixed by the M5/M6 packages (`window/1`, `summary/2`, `spans/1`, `host/1`),
+which MUST add them here before code lands. Until then the server answers `unknown-verb`.
+`resource-limits` left this list with M5 (its contract is below). `session.watch` streams EVT frames
+with its corr and ends with END.
 
-`resource-limits` is reserved for M5: its declared `resource-limits/1` contract serves observer-level
-host facts (memory limits, `cpu.max` quota/period, cpu and memory PSI for the slice and ancestors, plus
-fail-closed systemd unit resolution); it is unserved in this build. It is not a metric column, sample
-or window. Its closed refusal vocabulary is `unit-unresolvable`, `unit-not-loaded`,
-`cgroup-path-not-absolute`, `unsupported`, `not-implemented`, `unknown`; `budget` is not used. Once served,
-a request at `observe`, `operator` or `control` is `forbidden`; while this build reserves it, the classifier
-returns `unknown-verb` before the level check at every level.
+`resource-limits` is served by M5: its `resource-limits/1` contract serves observer-level host facts
+(memory limits, `cpu.max` quota/period, cpu and memory PSI for the slice and ancestors, plus fail-closed
+systemd unit resolution). It is not a metric column, sample or window. Its closed refusal vocabulary is
+`unit-unresolvable`, `unit-not-loaded`, `unit-not-running`, `cgroup-path-not-absolute`, or `internal`
+when the request established nothing about the unit (below), plus the fact states `unsupported`,
+`not-implemented`, `unknown`; `budget` is not used. A request at `observe`, `operator` or `control` is
+`forbidden`: the level does not know that verb (§4.2 step 6), which is not the `unknown-verb` of §4.2
+step 9 (a verb the level knows and this build does not serve there).
 
-**`resource-limits/1` — declared consumer contract, unserved in this build.** It is an annotation-grade
+**`resource-limits/1` — served at `observer`.** It is an annotation-grade
 host-fact surface, not a metric column: one request reads a fact set and is neither sampled nor a window.
 The request is `{"verb":"resource-limits","corr":<non-zero>,"args":{"unit":<systemd-unit-name>}}` on the observer
-socket selected by `HOSTOBS_OBSERVER_SOCKET`. The exact result keys are `unit`, `control_group`
+socket selected by `HOSTOBS_OBSERVER_SOCKET`. `unit` is the only client string in the request: 1..256
+bytes of systemd's own charset — the class `[A-Za-z0-9:_.@\-]` plus the backslash `\` systemd uses
+to escape a character — with no leading `-` because the name reaches the resolver as one argv
+element. This is not §4.2's `name` grammar: unit names are case-sensitive and carry `@` and `:`.
+A name outside that shape is `bad-request` with `detail.key` `"unit"`, judged before any resolver
+sees it. The exact result keys are `unit`, `control_group`
 and `slices`. `unit` is the requested systemd unit; `control_group` is its absolute `ControlGroup`; `slices` contains the nearest slice containing the requested unit's cgroup (or the requested unit itself when it is a slice), followed by each ancestor, nearest first. Each `slices` item has `unit`, `control_group`, `memory` (`current`, `max`, `high`), `cpu`
 (`max.quota`, `max.period`) and `psi` (`cpu` and `memory`, each with `some` and `full`, each with
 `avg10`, `avg60`, `avg300`). Each leaf fact is `{"value":<u64|f64|"max"|null>,"state":<state>}`;
 `state` is `"value"` for a readable value, or one of `unsupported`, `not-implemented`, `unknown`
-when `value` is null. For `cpu.max`, quota and period remain separate: quota `"max"` means no quota and is
+when `value` is null. The six files of a slice are read at `/sys/fs/cgroup<ControlGroup>` — the
+cgroup mount, where systemd's `ControlGroup` (an absolute path) is found — and never below
+`probe.cgroup_root` or any other subtree; a slice *directory* that is not there makes that slice's
+facts `unknown` (the resolver's cgroup was not under the tree that was read), while a missing *file*
+inside a directory that exists keeps the `unsupported` meaning above. For `cpu.max`, quota and period remain separate: quota `"max"` means no quota and is
 never converted to a large number. A returned unit must resolve through systemd to `LoadState =
 loaded`, with a `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`; it
 must not be inferred from a name or cgroup directory alone. The allowed roots come from the required,
-nonempty `[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml` when the verb
-is served; there is no code fallback for an absent list. Do not add this list before M5: the shipped
-parser refuses unknown tables (exit 2).
+nonempty `[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml`, and the
+systemd client the probe executes comes from the required, absolute `[resource_limits].systemctl_path`
+beside it (there is no `PATH` lookup); there is no
+code fallback for an absent list, and a missing or empty list is a probe start-up refusal.
 
 The refusal vocabulary is closed: `unit-unresolvable` means systemd cannot resolve the named unit;
 `unit-not-loaded` means it is not `loaded` from an authored fragment root (including a transient or
-typo-created slice); `cgroup-path-not-absolute` means the resolved `ControlGroup` is not absolute.
+typo-created slice); `unit-not-running` means it is `loaded` and its `ControlGroup` is empty — systemd
+knows the unit and it is not running, so it has no cgroup now; `cgroup-path-not-absolute` means the
+non-empty `ControlGroup` systemd returned is not absolute. An answer that established nothing about
+the unit — the child never answered, exited non-zero without printing `LoadState`, or printed any
+state other than `not-found` after a failed exit — is `internal`, never `unit-unresolvable`:
+`unit-unresolvable` is reserved for `LoadState=not-found`, the one state systemd itself reports for
+a name it does not know.
 For an individual fact, `unsupported` means the kernel does not provide it, `not-implemented` means
 this build does not read it, and `unknown` means it could not be determined. These meanings are
-distinct; `budget` MUST NOT stand for any of them. Once served, the verb is served at `observer`;
-asking for it at `observe`, `operator` or `control` is `forbidden`. In this build it remains reserved and unserved, so the
-classifier answers `unknown-verb` before the level check at every level. This is not a metric column,
-a sample, or a time window.
+distinct; `budget` MUST NOT stand for any of them. The verb is served at `observer` only; asking for it
+at `observe`, `operator` or `control` is `forbidden`. This is not a metric column, a sample, or a time
+window.
 
 ## 5. Budgets, streams and state machines
 
@@ -1273,21 +1291,35 @@ reads one reply line, exits 0 (`--require`: non-zero on any failure; otherwise a
 9.1 `hostobs/1` = major 1. A minor is additive: new optional sections, new required sections only
 inside replies to requests that asked for them under the negotiated minor, new verbs, new optional
 request keys, new reply keys, new quality codes, new error codes. Nothing of minor *m* is sent to a
-peer that negotiated `< m`.
+peer that negotiated `< m`. An error code added to a capability that already exists is not a minor
+of its own: its minor is the one that introduced the verb (or the code's own verb row), and a code
+for a new verb belongs to the minor that adds the verb. A client MUST carry a code it does not
+recognize as its raw text and MUST NOT treat it as a protocol error.
 9.2 A section's layout is frozen at version 1; a change gets a **new kind code** (a known kind with an
 unknown version is refused, `frame.rs` `decode_block`). Unknown optional sections are skipped by
 `len`; unknown required ones are refused, surfaced to the client caller as `unsupported-section`.
 9.3 A major change changes the frame grammar; only the 8-byte prefix survives it.
 9.4 Minor 1 = kind 6 `subject` (and `series_batch`, which needs it); minor 2 = the `cgroup_id`
-selector (§4.2). `PROTO_MINOR` is 2 (`HOB-48`, B9). The §3.6 time length is not a minor: it is layout
-version 1 (§13 V-1).
+selector (§4.2) and the `resource-limits` verb (§4.13). `PROTO_MINOR` is 2 (`HOB-48`, B9). The
+§3.6 time length is not a minor: it is layout version 1 (§13 V-1).
 
 ## 10. Wire error codes (closed list, minor 0 + 1 + 2)
 
-`unknown-mode`, `binary-required`, `unsupported-version`, `hello-required`, `bad-frame`,
-`frame-too-large`, `deadline`, `idle`, `slow-client`, `shutting-down` (the §5.4 fatal set),
-`bad-request`, `unknown-verb`, `forbidden`, `too-many-requests`, `budget`, `rate-limited`, `not-found`,
-`cursor-invalid`, `span-unknown`, `unsupported-feature`, `session-lost`, `window-lost`, `internal`.
+`unknown-mode`, `unsupported-version`, `hello-required`, `bad-frame`, `frame-too-large`,
+`deadline`, `idle`, `slow-client`, `shutting-down`, `bad-request`, `unknown-verb`, `forbidden`,
+`binary-required`, `too-many-requests`, `budget`, `rate-limited`, `not-found`, `data-gap`,
+`cursor-invalid`, `span-unknown`, `unsupported-feature`, `session-lost`, `window-lost`,
+`internal`, `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`,
+`unit-not-running` (the request refusals of `resource-limits/1`, §4.13; a code added to that
+capability later keeps the minor of the verb that introduced it, §9.1).
+The connection-fatal ones are the ten `Code::fatal()` marks, in §5.4's own order; they are a set,
+so that sentence does not define a second ordering.
+The codes after `internal` are `resource-limits/1`'s (§4.13), and they belong to minor 2 — the minor
+that introduced that verb; none of them is a minor of its own (§9.1). The list is closed for the
+server and not for the client: a client MUST carry a code it does not recognize as its raw text
+and MUST NOT treat it as a protocol error. `internal` and every code a later minor adds reach a
+client the same way, so validating a received code against this list is not a check a client may
+perform — it breaks on a code the server is entitled to send.
 `detail` keys: `budget` → `{"pool": "subscriptions"|"uid-selections"|"selections"|"rows"|"query"|"spans"}`
 `rate-limited` → `{"retry_after_ms": u32}`; `bad-request` → `{"key": str}` (dotted path of the
 offending key, `""` for a JSON text error); `unsupported-feature` → `{"feature": str}`; every other
