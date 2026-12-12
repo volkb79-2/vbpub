@@ -130,3 +130,15 @@ Smallest correction: either delete the line (and keep `internal = true` as the s
 The delta is the honest version of what R22/R23 asked for: a distinct third usage state with blank cells and no fabricated aggregate, counters and `—` placeholders that make exclusion visible at the level where the consequence appears, model/effort retained exactly where identity is unambiguous, duplicate counts that survive compaction-cluster merging, tests for each of those shapes, a bound R0/R1 receipt at this exact head, and documentation that names every new identifier in every place an adopter looks. No regression I can reach in schema, privacy, attribution, index alignment, unknown-vs-zero semantics or aggregate totals; the one shipped-shape change (`0 → null` in block JSON) is correct but undisclosed (L1).
 
 Carry into the release record, in the order I would spend the effort: **L1** (one CHANGES clause — before the release note, because it is a JSON shape fact); **M1** (close or file the no-event-message class; it is the last instance of the class this series set out to make visible, and it makes `calls = unique responses` false); **L2** (delete the false comparison in `assay.toml:85`); **L3** (decide the `cmru.toml` line and say why); then the NITs (`per API call` in three generated sites, the `usage_unowned` JSON sentence in CHANGES, `duplicate_claude_usage` in CONSUMERS' vocabulary list, the "unambiguous identity" sentence, the CSV order wording). R2 remains pending for this lane by the estate rule, and **M1** plus the `usage_state` collapse are the shapes I would name as R2 inspection points — a mutant that deletes the flag, the counter, or the `—` guard survives every oracle that exists today at the *no-row* level.
+
+## Controller follow-up (2026-12-12)
+
+After this review, the explicit `age_window_days = 0` target setting was removed
+to address L3. The registered tester-unified gate at commit
+`bce1e76c8718a466fa9e46ee8d5137f106f7898f` then failed R0 at
+`tests/test_versions_image_pins.py::test_mdt_base_opts_out_of_the_age_window_at_target_level`; R1 still passed at
+2261/2261 changed lines and 480/480 branches. The test requires the target-level
+pin, matching the test module's stated contract that this rolling input is not
+age-windowed. The setting is restored and the adjacent comment now explains why
+it remains explicit even though `internal = true` currently defaults to zero
+days. The follow-up gate on the restored commit is pending.
