@@ -326,7 +326,13 @@ pub fn read_slice<F: Fs>(fs: &F, root: &Path, control_group: &str, bounds: Bound
     let cpu_max = read_cpu_max_fact(fs, &dir, bounds);
     let psi = PsiFacts {
         cpu: read_psi(fs, &dir, "cpu.pressure", PressureResource::Cpu, bounds),
-        memory: read_psi(fs, &dir, "memory.pressure", PressureResource::Memory, bounds),
+        memory: read_psi(
+            fs,
+            &dir,
+            "memory.pressure",
+            PressureResource::Memory,
+            bounds,
+        ),
     };
     SliceFacts {
         memory,
@@ -334,7 +340,6 @@ pub fn read_slice<F: Fs>(fs: &F, root: &Path, control_group: &str, bounds: Bound
         psi,
     }
 }
-
 
 fn read_u64_fact<F: Fs>(fs: &F, dir: &Path, file: &'static str, bounds: Bounds) -> Fact {
     let bytes = match read_file(fs, dir, file, bounds, Absence::Controller) {
@@ -400,7 +405,9 @@ fn psi_window(readings: &Readings, resource: PressureResource, kind: &str) -> Ps
 
 fn psi_fact(readings: &Readings, resource: PressureResource, kind: &str, suffix: &str) -> Fact {
     let metric = format!("psi.{}.{kind}.{suffix}", resource.name());
-    readings.get(&metric).map_or(Fact::unknown(), Fact::from_reading)
+    readings
+        .get(&metric)
+        .map_or(Fact::unknown(), Fact::from_reading)
 }
 
 fn read_cpu_max_fact<F: Fs>(fs: &F, dir: &Path, bounds: Bounds) -> CpuMaxFacts {
