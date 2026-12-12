@@ -87,7 +87,8 @@ and [HOB-124](../KNOWN_ISSUES_TODO_BACKLOG.md#hob-124-host-facts-for-containeris
 # Using the hostobs Rust lanes
 
 `model`, `proto`, `serve`, `kernel`, `store`, `client` and `bins/probe` are functional;
-`eval`, `act` and `bins/act` are still the M0 scaffold. The registered default lanes are `lint`, `selftest`, `assay-r1`
+`eval` and `bins/act` are still the M0 scaffold (`crates/act` is a judged package now: its
+`command.rs` is the probe's one child-process wrapper and the R1/R2 lanes carry its root). The registered default lanes are `lint`, `selftest`, `assay-r1`
 and `conformance` (the Python tests). The estate wraps every lane run in the controller's gate wrappers, which take the
 shared gate slots and the lane's lock (see `scripts/controller/README.md`, "Running the
 registered gate" and "Run one lane on a remote gate worker"); a bare `run-gate <lane>` skips
@@ -252,7 +253,7 @@ B549 records the same finding from the judge's side.
   a drop of the 629-line headroom lands almost entirely on product code, so 95.0 % is looser
   on product code than it reads (the sampled uncovered line `store/src/tier.rs:1553` is a test
   `assert!` message argument). The per-crate floors in the lane's argv carry the same bias.
-- **Five of the seven judged `crates/*/src/lib.rs` files** (`model`, `proto`, `serve`, `store`,
+- **Five of the seven `crates/*/src/lib.rs` files** (`model`, `proto`, `serve`, `store`,
   `client`) are module declarations and `//!` documentation only, so cargo-llvm-cov emits no
   LCOV record for them and they are not declared targets; Assay refuses a declared target it
   cannot measure rather than excusing it. `crates/kernel/src/lib.rs` does carry `Bounds`
