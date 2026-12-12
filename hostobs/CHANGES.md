@@ -2,14 +2,41 @@
 
 ## [Unreleased]
 
+- **Added (HOB-129, D-HOB129-1):** the sampler now serves the eight declared names it had no
+  column for: `cpu.busy_pct` from its own two `/proc/stat` readings; four `zswap.*` facts
+  from `/sys/module/zswap/parameters` and `/sys/kernel/debug/zswap` (an unmounted debugfs is
+  `unsupported` by reason, never a zero); `ksm.run`/`ksm.pages_sharing` from
+  `/sys/kernel/mm/ksm` (the on/off fact is a closed `Switch` code, never the file's `Y`/`N`);
+  `zswap.stored_bytes` as `stored_pages × AT_PAGESZ` with the page size read from
+  `/proc/self/auxv`; and `memevl.oom_kill` from the cgroup's own `memory.events.local`.
+  `cpu.busy_pct`'s interval is the tick period widened by a skipped deadline; its first tick
+  is `absent`, an interval with no advanced tick is `not-sampled`, and a backwards tick counter
+  is `reset`. One test,
+  `the_registry_and_the_sampler_publish_one_set_of_names_in_both_directions`, compares the model
+  table's names with `METRIC_MAPPINGS` in both directions, so the drift that hid these names is
+  a test failure from now on. The table declares 54 names and the sampler serves 53, with
+  `derived.cpu_pct` the one designed exception (WIRE §4.7). **Nothing here measured a real
+  host:** the new readers are exercised through `MemFs` fixtures — a few tests drive `RealFs`
+  over the committed fixture trees, which are still not a host — and the drift test compares
+  tables, so a host's zswap, KSM and page-size answers are still unmeasured.
+
+- **Removed (HOB-129, D-HOB129-1):** `probe.resets` is un-declared from the model table. The
+  daemon has no reset event to count: the sampler's own skip counters are
+  `probe.cgroups_skipped` and `probe.ticks_skipped`, and the events ring's `displaced`
+  (`crates/store/src/events.rs`) is event loss, not a reset, with no path into the sampler.
+  A counter with no producer would publish a zero that means nothing, which the decision
+  forbids; `crates/model/src/metric.rs` states the reason beside the remaining `probe.*`
+  declarations, and `docs/LIVE-DEMO.md`'s full-table selection no longer names it.
 - **Fixed (HOB-130):** `assay-r1` loads again. M5b's `23c7ffd19` declared
   `crates/act/src/command.rs` a judged target without adding `crates/act/src` to the lane's
   `source_roots`, so assay 12.4.1 refused the whole lane with `ERROR/BAD_LANE_CONFIG` before
   it judged anything — at every head from that commit on, while M5's and HOB-100's packets
   claimed a four-lane gate that could not have run this lane. `crates/act/src` is declared
-  now, in both lanes: R1's 69 targets are unchanged and all inside a root, and `assay-r2`'s
-  changed-lines diff reaches `crates/act/src`, where it previously yielded no mutants. README,
-  `docs/CONSUMERS.md` and `docs/DESIGN-GUIDE.md` state the eight roots and the 69 targets.
+  now, in both lanes: R1's target set is unchanged by HOB-130 (69 at its own head, all inside a
+  root), and `assay-r2`'s changed-lines diff reaches `crates/act/src`, where it previously
+  yielded no mutants. The restacked head judges 70, because HOB-129 added and declared
+  `crates/kernel/src/sysfs.rs`. README, `docs/CONSUMERS.md` and `docs/DESIGN-GUIDE.md` state
+  the eight roots and the 70 targets.
 
 - **Added (HOB-100):** `tools/live-demo.py --assess-transcript PATH --ticks N` judges a
   **recorded** transcript with the same `assess()` the live demo uses, printing one line,
