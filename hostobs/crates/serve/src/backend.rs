@@ -516,7 +516,13 @@ pub trait Backend {
     /// Read one unit's host facts through systemd and the cgroup tree (WIRE §4.13
     /// `resource-limits/1`). The backend resolves the unit before it reads any cgroup file and
     /// answers a [`LimitsRefusal`] when the chain cannot be established.
-    fn resource_limits(&self, args: &LimitsArgs) -> Result<LimitsFacts, LimitsRefusal>;
+    ///
+    /// A backend with no host-fact reader inherits this one answer: an explicit `internal`
+    /// refusal, never an invented fact set. The probe's own backend overrides it with the
+    /// systemd adapter; a wire-level test pins the inherited answer so the branch cannot rot.
+    fn resource_limits(&self, _args: &LimitsArgs) -> Result<LimitsFacts, LimitsRefusal> {
+        Err(LimitsRefusal::Internal)
+    }
     /// Close spans owned by a connection that the server is removing.
     fn connection_closed(&mut self, conn: ConnId);
     /// The server has stopped serving and closed every connection; a backend with buffered
@@ -710,10 +716,6 @@ impl Backend for FixedBackend {
             |item| (item.t_mono_ns, item.ordinal),
         )?;
         Ok(window)
-    }
-
-    fn resource_limits(&self, _args: &LimitsArgs) -> Result<LimitsFacts, LimitsRefusal> {
-        Err(LimitsRefusal::Internal)
     }
 
     fn connection_closed(&mut self, _conn: ConnId) {}
