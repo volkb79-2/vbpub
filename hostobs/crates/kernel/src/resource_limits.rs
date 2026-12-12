@@ -38,20 +38,77 @@ use crate::quality::QualityCode;
 use crate::value::{Reading, Value};
 use crate::Bounds;
 
-/// The cgroup files one slice is read from, with their absence semantics.
+/// Which leaf of one slice a [`SliceFile`]'s bytes feed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SliceReader {
+    /// `memory.current`: one unsigned integer.
+    MemoryCurrent,
+    /// `memory.max`: a limit, a number or the word `max`.
+    MemoryMax,
+    /// `memory.high`: the same limit reader as `memory.max`.
+    MemoryHigh,
+    /// `cpu.max`: the quota and the period, kept apart.
+    CpuMax,
+    /// `cpu.pressure`: both PSI lines, for the CPU resource.
+    CpuPressure,
+    /// `memory.pressure`: both PSI lines, for the memory resource.
+    MemoryPressure,
+}
+
+/// One file of the slice contract: the name, what its absence means, and the leaf it feeds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SliceFile {
+    /// The file name, read below the slice directory.
+    pub file: &'static str,
+    /// What an absence of this file means ([`Absence`]).
+    pub absence: Absence,
+    /// The leaf reader this file's bytes feed.
+    pub reader: SliceReader,
+}
+
+/// The cgroup files one slice is read from, with their absence semantics and their readers.
+///
+/// **This table is the only place the six names are spelled**: [`read_slice`] walks it, so a
+/// file added, renamed or given another absence here changes what is read (a table the reader
+/// does not consult would let a test certify a contract production ignores — F6 of the M5
+/// series review).
 ///
 /// The memory and CPU limits are a controller's files, so their absence is `absent`; a
 /// pressure file is a kernel feature, so its absence is `unsupported` ([`Absence`]).
 /// `memory.high`, `cpu.pressure` and `memory.pressure` are deliberately not part of
 /// [`CGROUP_FILES`](crate::cgroup::CGROUP_FILES): that list is the per-tick sampler set,
 /// and a tick that never stored a pressure file cannot carry one.
-pub const SLICE_FILES: [(&str, Absence); 6] = [
-    ("memory.current", Absence::Controller),
-    ("memory.max", Absence::Controller),
-    ("memory.high", Absence::Controller),
-    ("cpu.max", Absence::Controller),
-    ("cpu.pressure", Absence::Feature),
-    ("memory.pressure", Absence::Feature),
+pub const SLICE_FILES: [SliceFile; 6] = [
+    SliceFile {
+        file: "memory.current",
+        absence: Absence::Controller,
+        reader: SliceReader::MemoryCurrent,
+    },
+    SliceFile {
+        file: "memory.max",
+        absence: Absence::Controller,
+        reader: SliceReader::MemoryMax,
+    },
+    SliceFile {
+        file: "memory.high",
+        absence: Absence::Controller,
+        reader: SliceReader::MemoryHigh,
+    },
+    SliceFile {
+        file: "cpu.max",
+        absence: Absence::Controller,
+        reader: SliceReader::CpuMax,
+    },
+    SliceFile {
+        file: "cpu.pressure",
+        absence: Absence::Feature,
+        reader: SliceReader::CpuPressure,
+    },
+    SliceFile {
+        file: "memory.pressure",
+        absence: Absence::Feature,
+        reader: SliceReader::MemoryPressure,
+    },
 ];
 
 /// The state of one fact leaf: WIRE §4.13's closed vocabulary, in order.
@@ -363,27 +420,25 @@ pub fn read_slice<F: Fs + ?Sized>(
     if !dir_is_present(fs, &dir) {
         return SliceFacts::undetermined();
     }
-    let memory = MemoryFacts {
-        current: read_u64_fact(fs, &dir, "memory.current", bounds),
-        max: read_limit_fact(fs, &dir, "memory.max", bounds),
-        high: read_limit_fact(fs, &dir, "memory.high", bounds),
-    };
-    let cpu_max = read_cpu_max_fact(fs, &dir, bounds);
-    let psi = PsiFacts {
-        cpu: read_psi(fs, &dir, "cpu.pressure", PressureResource::Cpu, bounds),
-        memory: read_psi(
-            fs,
-            &dir,
-            "memory.pressure",
-            PressureResource::Memory,
-            bounds,
-        ),
-    };
-    SliceFacts {
-        memory,
-        cpu_max,
-        psi,
+    // Every leaf starts `unknown` and each row of `SLICE_FILES` fills the leaf its reader
+    // names, so a row that went missing leaves a state that says so rather than an invented
+    // value — and a seventh reader cannot be added without a row to drive it.
+    let mut slice = SliceFacts::undetermined();
+    for spec in SLICE_FILES {
+        match spec.reader {
+            SliceReader::MemoryCurrent => slice.memory.current = read_u64_fact(fs, &dir, spec, bounds),
+            SliceReader::MemoryMax => slice.memory.max = read_limit_fact(fs, &dir, spec, bounds),
+            SliceReader::MemoryHigh => slice.memory.high = read_limit_fact(fs, &dir, spec, bounds),
+            SliceReader::CpuMax => slice.cpu_max = read_cpu_max_fact(fs, &dir, spec, bounds),
+            SliceReader::CpuPressure => {
+                slice.psi.cpu = read_psi(fs, &dir, spec, PressureResource::Cpu, bounds);
+            }
+            SliceReader::MemoryPressure => {
+                slice.psi.memory = read_psi(fs, &dir, spec, PressureResource::Memory, bounds);
+            }
+        }
     }
+    slice
 }
 
 /// Whether the slice directory itself is there.
@@ -395,23 +450,23 @@ fn dir_is_present<F: Fs + ?Sized>(fs: &F, dir: &Path) -> bool {
     matches!(fs.meta(dir), Ok(meta) if meta.is_directory)
 }
 
-fn read_u64_fact<F: Fs + ?Sized>(fs: &F, dir: &Path, file: &'static str, bounds: Bounds) -> Fact {
-    let bytes = match read_file(fs, dir, file, bounds, Absence::Controller) {
+fn read_u64_fact<F: Fs + ?Sized>(fs: &F, dir: &Path, spec: SliceFile, bounds: Bounds) -> Fact {
+    let bytes = match read_file(fs, dir, spec.file, bounds, spec.absence) {
         Ok(bytes) => bytes,
         Err(error) => return Fact::from_error(&error),
     };
-    match parse_single_u64(file, &bytes) {
+    match parse_single_u64(spec.file, &bytes) {
         Ok(reading) => Fact::from_reading(&reading),
         Err(_) => Fact::unknown(),
     }
 }
 
-fn read_limit_fact<F: Fs + ?Sized>(fs: &F, dir: &Path, file: &'static str, bounds: Bounds) -> Fact {
-    let bytes = match read_file(fs, dir, file, bounds, Absence::Controller) {
+fn read_limit_fact<F: Fs + ?Sized>(fs: &F, dir: &Path, spec: SliceFile, bounds: Bounds) -> Fact {
+    let bytes = match read_file(fs, dir, spec.file, bounds, spec.absence) {
         Ok(bytes) => bytes,
         Err(error) => return Fact::from_error(&error),
     };
-    match parse_limit(file, &bytes) {
+    match parse_limit(spec.file, &bytes) {
         Ok(limit) => Fact::from_limit(&limit),
         Err(_) => Fact::unknown(),
     }
@@ -420,11 +475,11 @@ fn read_limit_fact<F: Fs + ?Sized>(fs: &F, dir: &Path, file: &'static str, bound
 fn read_psi<F: Fs + ?Sized>(
     fs: &F,
     dir: &Path,
-    file: &'static str,
+    spec: SliceFile,
     resource: PressureResource,
     bounds: Bounds,
 ) -> PsiDomain {
-    let bytes = match read_file(fs, dir, file, bounds, Absence::Feature) {
+    let bytes = match read_file(fs, dir, spec.file, bounds, spec.absence) {
         Ok(bytes) => bytes,
         Err(error) => return domain_of(Fact::from_error(&error)),
     };
@@ -464,8 +519,8 @@ fn psi_fact(readings: &Readings, resource: PressureResource, kind: &str, suffix:
         .map_or(Fact::unknown(), Fact::from_reading)
 }
 
-fn read_cpu_max_fact<F: Fs + ?Sized>(fs: &F, dir: &Path, bounds: Bounds) -> CpuMaxFacts {
-    let bytes = match read_file(fs, dir, "cpu.max", bounds, Absence::Controller) {
+fn read_cpu_max_fact<F: Fs + ?Sized>(fs: &F, dir: &Path, spec: SliceFile, bounds: Bounds) -> CpuMaxFacts {
+    let bytes = match read_file(fs, dir, spec.file, bounds, spec.absence) {
         Ok(bytes) => bytes,
         Err(error) => {
             let fact = Fact::from_error(&error);
