@@ -9,18 +9,29 @@
 //! is generated from the registry: the copies are hand-written and the comparisons are what
 //! keep them one list.
 //!
-//! This module is included by a test file with `#[path = ".../test-support/error-codes.rs"]`;
-//! it reads the registry beside `CARGO_MANIFEST_DIR`, so it works from any crate under
-//! `crates/` and needs no build step and no repo-relative `build.rs`.
+//! A test file includes this module with `#[path = ".../test-support/error-codes.rs"]`; it reads
+//! the registry beside `CARGO_MANIFEST_DIR`, so it works from any crate under `crates/` and
+//! needs no build step and no repo-relative `build.rs`.
+
+#![allow(
+    dead_code,
+    reason = "a consumer crate compares the copies it owns, not all of them"
+)]
 
 #[path = "json.rs"]
 mod json;
+
+use std::collections::BTreeSet;
 
 /// The committed registry every copy of the list is compared to.
 pub const REGISTRY_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../fixtures/registry/error-codes.json"
 );
+
+/// The registry as a comparison failure names it: the same text in every build tree, where
+/// `REGISTRY_PATH` is an absolute build-time path.
+pub const REGISTRY_FILE: &str = "fixtures/registry/error-codes.json";
 
 /// One code of the registry, in the registry's order.
 #[derive(Clone, Debug)]
@@ -43,8 +54,12 @@ pub struct Entry {
 pub fn load() -> Vec<Entry> {
     let text = std::fs::read_to_string(REGISTRY_PATH)
         .unwrap_or_else(|error| panic!("read {REGISTRY_PATH}: {error}"));
-    let parsed = json::parse(text.as_bytes())
-        .unwrap_or_else(|error| panic!("parse {REGISTRY_PATH} at {}: {}", error.position, error.message));
+    let parsed = json::parse(text.as_bytes()).unwrap_or_else(|error| {
+        panic!(
+            "parse {REGISTRY_PATH} at {}: {}",
+            error.position, error.message
+        )
+    });
     let codes = parsed
         .field("codes")
         .as_array()
@@ -88,14 +103,17 @@ fn detail_keys(code: &json::Json) -> Vec<String> {
 }
 
 fn assert_unique(entries: &[Entry], field: &str) {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for entry in entries {
         let value = if field == "variant" {
             &entry.variant
         } else {
             &entry.name
         };
-        assert!(seen.insert(value), "{REGISTRY_PATH}: `{value}` appears twice");
+        assert!(
+            seen.insert(value),
+            "{REGISTRY_PATH}: `{value}` appears twice"
+        );
     }
 }
 
@@ -107,13 +125,19 @@ pub fn assert_names(copy: &str, actual: &[&str], registry: &[Entry]) {
 
 /// `copy`'s identifiers are the registry's identifiers, in order.
 pub fn assert_variants(copy: &str, actual: &[&str], registry: &[Entry]) {
-    let expected: Vec<&str> = registry.iter().map(|entry| entry.variant.as_str()).collect();
+    let expected: Vec<&str> = registry
+        .iter()
+        .map(|entry| entry.variant.as_str())
+        .collect();
     assert_list(copy, "variant", actual, &expected);
 }
 
 /// `copy`'s fixed messages are the registry's messages, in order.
 pub fn assert_messages(copy: &str, actual: &[&str], registry: &[Entry]) {
-    let expected: Vec<&str> = registry.iter().map(|entry| entry.message.as_str()).collect();
+    let expected: Vec<&str> = registry
+        .iter()
+        .map(|entry| entry.message.as_str())
+        .collect();
     assert_list(copy, "message", actual, &expected);
 }
 
@@ -124,17 +148,14 @@ fn assert_list(copy: &str, field: &str, actual: &[&str], expected: &[&str]) {
     if actual == expected {
         return;
     }
+    let expected_len = expected.len();
+    let actual_len = actual.len();
     let mut text = format!(
-        "{copy} is not {REGISTRY_PATH}: the registry lists {} codes with `{field}`, {copy} lists {}",
-        expected.len(),
-        actual.len()
+        "{copy} is not {REGISTRY_FILE}: the registry lists {expected_len} codes with \
+         `{field}`, and {copy} lists {actual_len}"
     );
-    if let Some(at) = expected
-        .iter()
-        .copied()
-        .zip(actual.iter().copied())
-        .position(|(want, got)| want != got)
-    {
+    let shared = actual_len.min(expected_len);
+    if let Some(at) = (0..shared).find(|&at| actual[at] != expected[at]) {
         let (want, got) = (expected[at], actual[at]);
         text.push_str(&format!(
             "; first difference at position {at}: the registry has `{want}`, {copy} has `{got}`"

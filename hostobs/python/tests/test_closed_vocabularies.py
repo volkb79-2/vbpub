@@ -32,6 +32,7 @@ SERVE_LIMITS = HOSTOBS / "crates" / "serve" / "src" / "resource_limits.rs"
 KERNEL_LIMITS = HOSTOBS / "crates" / "kernel" / "src" / "resource_limits.rs"
 WIRE = HOSTOBS / "docs" / "WIRE.md"
 REGISTRY = HOSTOBS / "fixtures" / "registry" / "error-codes.json"
+REGISTRY_FILE = "fixtures/registry/error-codes.json"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -181,7 +182,7 @@ def compare_copy(copy: str, actual: list[str], expected: list[str]) -> None:
     if list(actual) == list(expected):
         return
     parts = [
-        f"{copy} is not {REGISTRY}: the registry lists {len(expected)} codes, "
+        f"{copy} is not {REGISTRY_FILE}: the registry lists {len(expected)} codes, "
         f"{copy} lists {len(actual)}"
     ]
     first = next(
@@ -254,17 +255,17 @@ class SectionTenOrder(unittest.TestCase):
             if code not in details:
                 raise AssertionError(
                     f"{WIRE}: the `detail` paragraph gives `{code}` the key(s) {keys}, but "
-                    f"{REGISTRY} has no such code"
+                    f"{REGISTRY_FILE} has no such code"
                 )
             if details[code] != keys:
                 raise AssertionError(
-                    f"{WIRE} and {REGISTRY} disagree on `{code}`'s `detail` keys: the "
+                    f"{WIRE} and {REGISTRY_FILE} disagree on `{code}`'s `detail` keys: the "
                     f"paragraph says {keys}, the registry says {details[code]}"
                 )
         for code, keys in details.items():
             if keys and code not in documented:
                 raise AssertionError(
-                    f"{REGISTRY} gives `{code}` the `detail` key(s) {keys}, but {WIRE}'s "
+                    f"{REGISTRY_FILE} gives `{code}` the `detail` key(s) {keys}, but {WIRE}'s "
                     f"`detail` paragraph does not name it"
                 )
 
