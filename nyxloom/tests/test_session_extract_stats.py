@@ -201,7 +201,7 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
     condensed_boundary_only = stats.render_condensed(boundary_only_blocks)
     agent_line = next(line for line in condensed_boundary_only.splitlines() if "↳agents" in line)
     agent_fields = agent_line.split()
-    assert agent_fields[3] == "—" and agent_fields[6:10] == ["—"] * 4
+    assert agent_fields[2] == "—" and agent_fields[5:10] == ["—"] * 5
     assert "unowned rows excluded: 1" in condensed_boundary_only
     assert "unowned" in condensed_boundary_only.splitlines()[2]
 
