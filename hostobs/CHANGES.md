@@ -4,7 +4,8 @@
 
 - **Fixed (HOB-128, D-HOB128-1):** the closed wire error-code list has one source,
   `fixtures/registry/error-codes.json` — the Rust identifier, the wire spelling, the fixed
-  `message` and the `detail` keys per code, in WIRE §10's published order — and every copy is
+  `message`, the `detail` keys and the 1-based `position` per code, in WIRE §10's published
+  order — and every copy is
   compared to it by one test that names the copy and the code (the counts, the first position
   whose order or spelling disagrees with both sides' text, and every name one side has and the
   other lacks): `the_enum_list_is_the_registry_in_order`, `the_wire_spellings_are_the_registry_in_order`
@@ -15,8 +16,8 @@
   (`python/tests/test_closed_vocabularies.py`). §10 was pinned only to the enum, pairwise — a
   WIRE-side edit and an enum-side edit could agree while both drifted from the published list —
   and the fixture was pinned to `Code::name`'s arms, never to §10. The pairwise pins are gone:
-  `Code::ALL` compared
-  to a 28-name literal, `ERROR_CODES` compared to `Code::ALL` and to `Code::from_name`, and this
+  `Code::ALL` compared to a 28-name literal, `ERROR_CODES` compared to `Code::ALL` and to
+  `Code::from_name`, and this
   suite's reading of `Code::name`'s arms out of the Rust source. `Code::ALL` and `ERROR_CODES` are
   now slices (`&[Code]`, `&[&str]`; a `const`'s reference is `'static` implicitly, and the
   spelled form trips `redundant_static_lifetimes`, which the lint lane denies), so no `28`
@@ -24,7 +25,9 @@
   unchanged, so an exhaustive `match` is unaffected. The registry sits under
   `fixtures/registry/`, not `fixtures/wire/`, so the five hand-maintained non-case allowlists
   there do not grow a third name, and §5.4's fatality stays out of it (§10 defers it to
-  `Code::fatal()`). The red pair `517881840`/`7f16c5025` put one code in the registry only and
+  `Code::fatal()`). Each entry states its 1-based `position`, and both loaders assert the numbers
+  are exactly `1..N` in the file's order, so a reorder that leaves them behind fails before a
+  copy is compared. The red pair `517881840`/`7f16c5025` put one code in the registry only and
   showed all four comparisons failing, then restored the list. Recipe:
   `docs/ADDING-AN-ERROR-CODE.md`; the rationale and the rejected alternatives are `D-HOB128-1`
   in `docs/DESIGN-GUIDE.md`.

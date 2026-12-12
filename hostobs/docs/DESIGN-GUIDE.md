@@ -271,17 +271,34 @@ held together by pairwise text pins (`ERROR_CODES` against `Code::ALL`, the fixt
 WIRE-side edit and an enum-side edit could agree while both drifted from the published list — and
 the fixture was pinned to `Code::name`'s arms, never to §10. The drift survived in the pairs
 nobody spanned: the fixture was missing `data-gap` and `unit-not-running` while a test asserted
-it held every code, and `unit-not-running` reached the server with no client counterpart. A pairwise pin covers the pair somebody wrote, and the
-pair nobody wrote is where the list drifts.
+it held every code, and `unit-not-running` reached the server with no client counterpart. A
+pairwise pin covers the pair somebody wrote, and the pair nobody wrote is where the list drifts.
 
 **`D-HOB128-1`: the list is one data file, and every copy is compared to it.**
 `fixtures/registry/error-codes.json` holds the Rust identifier, the wire spelling, the fixed
-`message` and the `detail` keys, in §10's published order. Each copy has one comparison to that
-file, one test per copy, and a failure names the copy and the code — the counts, the first
-position whose order or spelling disagrees with both sides' text, and every name one side has and
-the other lacks. Nothing is generated from the file: the enum, the Rust lists and §10 are written
+`message`, the `detail` keys and the 1-based `position`, in §10's published order. Each copy has
+one comparison to that file, one test per copy, and a failure names the copy and the code — the
+counts, the first position whose order or spelling disagrees with both sides' text, and every
+name one side has and the other lacks. Nothing is generated from the file: the enum, the Rust lists and §10 are written
 by hand, and the comparisons are what keep them one list. Add a code to the registry first;
 [the recipe](ADDING-AN-ERROR-CODE.md) is the five-file change.
+
+**The order has a witness of its own.** Every entry states its 1-based `position`, and both
+loaders (`test-support/error-codes.rs`, `python/tests/test_closed_vocabularies.py`) assert the
+positions are exactly `1..N` in the file's order: a reorder that leaves the numbers behind
+fails, and so does a renumbering that contradicts the order, naming the entry and both numbers.
+Without it a reorder applied to the registry *and* every copy would be green, because every
+comparison reads the registry. `position` does not catch that coordinated edit: moving every
+entry, renumbering `1..N` and reordering every copy changes the published contract itself, and
+nothing outside the registry records the list's order. The obvious external anchor is not one:
+§5.4's connection-fatal sentence and §4.13's refusal vocabulary are set presentations with
+orders of their own that differ from this list's (§10 says the fatal codes "are a set, so that
+sentence does not define a second ordering"), and the fatal ten are not the first ten positions
+— `bad-request`, `unknown-verb` and `forbidden` sit between `shutting-down` and
+`binary-required`. `Code::fatal()`'s order is the enum's copy, not a third fact. That anchor
+would have encoded a false statement; what `position` does not cover is named here instead of
+implied, and the coordinated reorder is a change to the published contract that only review
+can catch.
 
 **Alternatives, and why they lost.**
 

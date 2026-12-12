@@ -132,28 +132,63 @@ def section_10_details() -> dict[str, list[str]]:
     return details
 
 
-def registry_entries() -> list[dict]:
-    """The one registry every copy is compared to, with its own shape asserted first."""
-    try:
-        spec = json.loads(read(REGISTRY))
-    except json.JSONDecodeError as error:
-        raise AssertionError(f"{REGISTRY}: {error}") from None
+#: The fields an entry carries, and only these: a field no loader reads would be a claim
+#: without a witness.
+ENTRY_FIELDS = frozenset(("position", "variant", "name", "message", "detail"))
+
+
+def check_entry(entry: object, where: str) -> None:
+    """One entry's shape: exactly ``ENTRY_FIELDS``, no empty field, and a non-empty ``detail``
+    key list. The position's value is the entry's place in the file and is checked separately."""
+    if not isinstance(entry, dict):
+        raise AssertionError(f"{REGISTRY}: {where} is not an object")
+    if set(entry) != ENTRY_FIELDS:
+        raise AssertionError(
+            f"{REGISTRY}: {where} has the fields {sorted(entry)}, not {sorted(ENTRY_FIELDS)}"
+        )
+    position = entry["position"]
+    if isinstance(position, bool) or not isinstance(position, int):
+        raise AssertionError(f"{REGISTRY}: {where} has no `position` integer")
+    for key in ("variant", "name", "message"):
+        if not isinstance(entry[key], str) or not entry[key]:
+            raise AssertionError(f"{REGISTRY}: {where} has no `{key}` string")
+    detail = entry["detail"]
+    if not isinstance(detail, list) or not all(isinstance(key, str) and key for key in detail):
+        raise AssertionError(f"{REGISTRY}: {where} has no `detail` key list")
+
+
+def check_position(entry: dict, at: int) -> None:
+    """The file's order and the number the entry states for itself must agree, so a reorder that
+    leaves the numbers behind fails before any copy is compared."""
+    if entry["position"] != at:
+        raise AssertionError(f"{REGISTRY}: entry {at} states position {entry['position']}, not {at}")
+
+
+def validate_registry(spec: object) -> list[dict]:
+    """The registry's structure: the ``codes`` list, every entry's shape and position, and no
+    repeated identifier or spelling. A test may hand this a spec of its own."""
+    if not isinstance(spec, dict):
+        raise AssertionError(f"{REGISTRY}: not a JSON object")
     codes = spec.get("codes")
     if not isinstance(codes, list) or not codes:
         raise AssertionError(f"{REGISTRY}: no `codes` list")
-    for entry in codes:
-        for key in ("variant", "name", "message"):
-            if not isinstance(entry.get(key), str) or not entry[key]:
-                raise AssertionError(f"{REGISTRY}: an entry has no `{key}` string")
-        if not isinstance(entry.get("detail"), list) or not all(
-            isinstance(key, str) and key for key in entry["detail"]
-        ):
-            raise AssertionError(f"{REGISTRY}: an entry has no `detail` key list")
+    for at, entry in enumerate(codes, start=1):
+        check_entry(entry, f"entry {at}")
+        check_position(entry, at)
     for field in ("variant", "name"):
         values = [entry[field] for entry in codes]
         if len(set(values)) != len(values):
             raise AssertionError(f"{REGISTRY}: the `{field}` field repeats a value")
     return codes
+
+
+def registry_entries() -> list[dict]:
+    """The one registry every copy is compared to, read from the committed file."""
+    try:
+        spec = json.loads(read(REGISTRY))
+    except json.JSONDecodeError as error:
+        raise AssertionError(f"{REGISTRY}: {error}") from None
+    return validate_registry(spec)
 
 
 def registry_names() -> list[str]:
@@ -207,6 +242,22 @@ class ClosedErrorCodes(unittest.TestCase):
         self.assertGreater(len(entries), 1, "the registry is the closed list, not one code")
         names = [entry["name"] for entry in entries]
         self.assertEqual(len(set(names)), len(names), f"{REGISTRY_FILE}: a code name repeats")
+
+
+class RegistryShape(unittest.TestCase):
+    """The loader's own refusals, with a spec the test owns: each check must be able to fail."""
+
+    def test_a_position_that_contradicts_the_file_order_is_rejected(self) -> None:
+        spec = json.loads(read(REGISTRY))
+        spec["codes"][1]["position"] = 1
+        with self.assertRaisesRegex(AssertionError, "entry 2 states position 1, not 2"):
+            validate_registry(spec)
+
+    def test_an_entry_with_an_extra_field_is_rejected(self) -> None:
+        spec = json.loads(read(REGISTRY))
+        spec["codes"][0]["note"] = "no loader reads this"
+        with self.assertRaisesRegex(AssertionError, "entry 1 has the fields"):
+            validate_registry(spec)
 
 
 class SectionTenOrder(unittest.TestCase):

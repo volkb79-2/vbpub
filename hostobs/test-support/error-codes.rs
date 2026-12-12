@@ -9,6 +9,11 @@
 //! is generated from the registry: the copies are hand-written and the comparisons are what
 //! keep them one list.
 //!
+//! Each entry also states the 1-based `position` it takes in that order, and [`load`] asserts the
+//! positions are exactly `1..N` against the file's own order: a reorder that leaves the numbers
+//! behind, or a renumbering that contradicts the order, fails before any copy is compared. A test
+//! may hand [`check`] a registry of its own.
+//!
 //! A test file includes this module with `#[path = ".../test-support/error-codes.rs"]`; it reads
 //! the registry beside `CARGO_MANIFEST_DIR`, so it works from any crate under `crates/` and
 //! needs no build step and no repo-relative `build.rs`.
@@ -29,13 +34,17 @@ pub const REGISTRY_PATH: &str = concat!(
     "/../../fixtures/registry/error-codes.json"
 );
 
-/// The registry as a comparison failure names it: the same text in every build tree, where
+/// The registry as every failure names it: the same text in every build tree, where
 /// `REGISTRY_PATH` is an absolute build-time path.
 pub const REGISTRY_FILE: &str = "fixtures/registry/error-codes.json";
 
 /// One code of the registry, in the registry's order.
 #[derive(Clone, Debug)]
 pub struct Entry {
+    /// The 1-based position the entry states for itself in WIRE.md section 10's list. The file's
+    /// order and this number are asserted to agree, so a reorder that leaves the numbers behind
+    /// fails instead of moving the published contract silently.
+    pub position: usize,
     /// The Rust identifier of the code (`Code::UnknownMode`). It is carried so `Code::ALL` is
     /// compared as identifiers and `Code::name` as spellings: one comparison then names which
     /// of the two copies in `codes.rs` disagrees, instead of both through the same strings.
@@ -48,61 +57,110 @@ pub struct Entry {
     pub detail: Vec<String>,
 }
 
-/// Read and structurally assert the registry. A missing, unparsable or incomplete registry is a
-/// failure in every consumer, naming the file, rather than a comparison that passes on nothing.
+/// Read and structurally assert the committed registry. A missing, unparsable or incomplete
+/// registry is a failure in every consumer, naming the file, rather than a comparison that
+/// passes on nothing.
 #[must_use]
 pub fn load() -> Vec<Entry> {
     let text = std::fs::read_to_string(REGISTRY_PATH)
         .unwrap_or_else(|error| panic!("read {REGISTRY_PATH}: {error}"));
+    check(&text, REGISTRY_FILE)
+}
+
+/// Assert `text` is a registry and return its entries in file order. `source` names it in every
+/// failure, so a test can hand this its own text without the message claiming the committed file.
+#[must_use]
+pub fn check(text: &str, source: &str) -> Vec<Entry> {
     let parsed = json::parse(text.as_bytes()).unwrap_or_else(|error| {
         panic!(
-            "parse {REGISTRY_PATH} at {}: {}",
+            "parse {source} at {}: {}",
             error.position, error.message
         )
     });
     let codes = parsed
         .field("codes")
         .as_array()
-        .unwrap_or_else(|| panic!("{REGISTRY_PATH}: no `codes` array"));
-    assert!(!codes.is_empty(), "{REGISTRY_PATH}: the list is empty");
+        .unwrap_or_else(|| panic!("{source}: no `codes` array"));
+    assert!(!codes.is_empty(), "{source}: the list is empty");
     let entries: Vec<Entry> = codes
         .iter()
-        .map(|code| Entry {
-            variant: text_field(code, "variant"),
-            name: text_field(code, "name"),
-            message: text_field(code, "message"),
-            detail: detail_keys(code),
+        .enumerate()
+        .map(|(at, code)| Entry {
+            position: check_entry(at, code, source),
+            variant: text_field(code, "variant", at, source),
+            name: text_field(code, "name", at, source),
+            message: text_field(code, "message", at, source),
+            detail: detail_keys(code, at, source),
         })
         .collect();
-    assert_unique(&entries, "variant");
-    assert_unique(&entries, "name");
+    assert_unique(&entries, "variant", source);
+    assert_unique(&entries, "name", source);
     entries
 }
 
-fn text_field(code: &json::Json, key: &str) -> String {
+/// The fields an entry carries, and only these: an added field would be a claim no loader reads.
+const FIELDS: [&str; 5] = ["detail", "message", "name", "position", "variant"];
+
+/// One entry's shape: exactly [`FIELDS`] (the object's keys are sorted, so the lists compare),
+/// the 1-based `position` of its place in the file, and no empty field. Returns the position.
+fn check_entry(at: usize, code: &json::Json, source: &str) -> usize {
+    let json::Json::Object(map) = code else {
+        panic!("{source}: entry {} is not an object", at + 1);
+    };
+    let keys: Vec<&str> = map.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        FIELDS,
+        "{source}: entry {} has the fields {keys:?}, not {FIELDS:?}",
+        at + 1
+    );
+    let position = code
+        .field("position")
+        .as_u64()
+        .unwrap_or_else(|| panic!("{source}: entry {} has no `position` number", at + 1));
+    assert_eq!(
+        position,
+        (at + 1) as u64,
+        "{source}: entry {} states position {position}, not {}",
+        at + 1,
+        at + 1
+    );
+    usize::try_from(position).unwrap_or_else(|_| panic!("{source}: a `position` is out of range"))
+}
+
+fn text_field(code: &json::Json, key: &str, at: usize, source: &str) -> String {
     let value = code
         .get(key)
         .and_then(json::Json::as_str)
-        .unwrap_or_else(|| panic!("{REGISTRY_PATH}: a code has no `{key}` string"));
-    assert!(!value.is_empty(), "{REGISTRY_PATH}: `{key}` is empty");
+        .unwrap_or_else(|| panic!("{source}: entry {} has no `{key}` string", at + 1));
+    assert!(
+        !value.is_empty(),
+        "{source}: entry {} has an empty `{key}`",
+        at + 1
+    );
     value.to_string()
 }
 
-fn detail_keys(code: &json::Json) -> Vec<String> {
+fn detail_keys(code: &json::Json, at: usize, source: &str) -> Vec<String> {
     let keys = code
         .get("detail")
         .and_then(json::Json::as_array)
-        .unwrap_or_else(|| panic!("{REGISTRY_PATH}: a code has no `detail` array"));
+        .unwrap_or_else(|| panic!("{source}: entry {} has no `detail` array", at + 1));
     keys.iter()
         .map(|key| {
             key.as_str()
-                .unwrap_or_else(|| panic!("{REGISTRY_PATH}: a `detail` key is not a string"))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{source}: entry {} has a `detail` key that is not a string",
+                        at + 1
+                    )
+                })
                 .to_string()
         })
         .collect()
 }
 
-fn assert_unique(entries: &[Entry], field: &str) {
+fn assert_unique(entries: &[Entry], field: &str, source: &str) {
     let mut seen = BTreeSet::new();
     for entry in entries {
         let value = if field == "variant" {
@@ -112,7 +170,7 @@ fn assert_unique(entries: &[Entry], field: &str) {
         };
         assert!(
             seen.insert(value),
-            "{REGISTRY_PATH}: `{value}` appears twice"
+            "{source}: `{value}` appears twice"
         );
     }
 }
