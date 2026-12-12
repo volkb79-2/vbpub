@@ -103,6 +103,14 @@ and `budget` is never used for them. The verb is served at `observer`: the probe
 unit through systemd and reads each enclosing slice. No gate proves a real host's systemd or
 cgroup answer; only a host run does (the adapter's seams are what the gate tests).
 
+**The unit name is shaped before any resolver sees it.** `unit` is 1..256 bytes of systemd's own
+charset: the class `[A-Za-z0-9:_.@\-]` plus the backslash `\` systemd uses to escape a
+character. It is deliberately not §4.2's 64-byte lower-case `name` grammar — unit names are
+case-sensitive and carry `@`, `:` and `\` — and it may not start with `-`: the name is handed to
+the configured client as one argv element, so a leading dash is refused before it can look like an
+option. A name outside that shape is `bad-request` with `detail.key` `unit`, and systemd is never
+asked; the shape decides only that the name is spellable, never that the unit exists.
+
 **One vocabulary for fact states.** A leaf `state` is not a second quality language: it maps the
 `model` quality vocabulary to the four `resource-limits/1` states once, here. `value` is the
 readable case (`Quality::Ok`). `absent` maps to `unsupported`: the kernel does not provide the fact
