@@ -20,7 +20,9 @@ paths are not retained together. HOB-124 records the evidence and delivery crite
 
 The observer-level request uses `HOSTOBS_OBSERVER_SOCKET`. Trusted systemd fragment roots come
 from the required, nonempty `[resource_limits].authored_fragment_roots` list in
-`/etc/hostobs/hostobsd.toml`; the reader has no inline fallback, and since M5 the table is
+`/etc/hostobs/hostobsd.toml`, and the systemd client the reader executes comes from the required,
+absolute `[resource_limits].systemctl_path` key beside it; the reader has no inline fallback for
+either, and since M5 the table is
 required: the parser refuses a configuration without it and a start-up refuses an empty list
 (an empty list would accept no unit while the observer advertises the verb). It is an annotation-grade host fact: a
 caller reads a current answer and writes its own annotation. The result carries facts directly, not
@@ -39,12 +41,38 @@ The systemd read is one bounded `systemctl show` child (three properties, a two-
 and a 16 KiB output bound) started in `crates/act`, the one package `tools/check-lints.py` lets
 start a process. It runs on the server thread, so `resource-limits` is the second backend call
 allowed to block after `annotate` (PROBE-PROCESS.md §(b)); what bounds it is the deadline itself
-plus six byte-bounded file reads per slice. Two alternatives stay rejected: a system-bus client
+plus six byte-bounded file reads per slice. The program is the configured
+`[resource_limits].systemctl_path`, never a compiled-in name looked up in `PATH`. Two alternatives stay rejected: a system-bus client
 of our own (no such crate is in the lock file, and a hand-rolled bus is a second protocol to
 keep correct) and a worker pool with completion events (PROBE-PROCESS.md §(b), lost with D5).
 The unit's quality vocabulary is translated to the four wire states in exactly one place,
 `crates/kernel/src/resource_limits.rs`; the probe copies the four states variant for variant and
 adds no second interpretation.
+
+**The deployment grants the reader reads and nothing else.** The installed unit
+(`deploy/systemd/hostobs-probe.service`) needed no change for this adapter, and that is a
+result rather than an omission. `ProtectSystem=strict` mounts the whole hierarchy except
+`/dev`, `/proc` and `/sys` read-only, so the configured program, both fragment roots and
+`/etc/hostobs/hostobsd.toml` stay readable, and `ProtectControlGroups=yes` does the same for
+`/sys/fs/cgroup`; read-only is enough for a reader. `RestrictAddressFamilies=AF_UNIX` already
+covers the pathname unix socket `systemctl` connects to and the three listening sockets, and
+`PrivateNetwork=yes` costs the resolver nothing because a network namespace does not unshare a
+filesystem socket. No `ReadOnlyPaths=`, `BindPaths=`, `BindReadOnlyPaths=`, `TemporaryFileSystem=`
+or `InaccessiblePaths=` entry is added: a path exception would be a second place to keep the
+deployment's paths in sync with the configuration, and it would buy nothing that a read-only
+mount does not already give. `python/tests/test_deploy_units.py` pins the argument (ProtectSystem
+is `strict`, none of those five keys is set, `AF_UNIX` is the only address family,
+`PrivateNetwork` is present and the configured program and roots live under `/usr` and `/etc`).
+Two facts stay host facts, and no gate here proves them: whether the configured program exists
+and can reach a running systemd, and whether a real cgroup tree answers the six reads.
+
+**The child's program is a deployment fact.** `systemctl_path` is required, absolute and
+without `..`; the probe validates its shape at start-up and never its existence, so a host with
+no systemd client still starts and refuses each `resource-limits` request with
+`unit-unresolvable`. A bare `systemctl` resolved from `PATH` was rejected: the installed unit's
+`PATH` begins at `/usr/local/bin`, where a stray program would silently replace systemd's own
+client, and an inline name in code is a deployment fact hidden from the review that owns the
+configuration.
 
 `cpu.max` stays as quota and period. Dividing them into one derived number would lose the kernel's
 inputs, make `max` look numeric, and hide how callers should compare a child with its ancestors. A

@@ -6,14 +6,13 @@
 //! canned [`Resolution`] and never runs `systemctl`. The production resolver asks
 //! systemd's own client for three properties with a bounded wait and no fallback — when the
 //! child cannot answer, the request is refused `unit-unresolvable` rather than guessed
-//! (DESIGN-GUIDE.md §"Observer host facts", PROBE-PROCESS.md §(b)).
+//! (DESIGN-GUIDE.md §"Observer host facts", PROBE-PROCESS.md §(b)). The program it runs is
+//! not a compiled-in name: it is the deployment's `[resource_limits].systemctl_path`, so no
+//! `PATH` entry can substitute a different client.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hostobs_serve::resource_limits::LimitsRefusal;
-
-/// The program the production resolver runs (systemd's own, never a hand-rolled client).
-pub const SYSTEMCTL: &str = "systemctl";
 
 /// The longest accepted `systemctl show` answer, in bytes.
 pub const MAX_SHOW_BYTES: usize = 16 * 1024;
@@ -135,8 +134,25 @@ pub fn resolve(
 }
 
 /// The production resolver: one bounded `systemctl show` per request.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemctlResolver;
+///
+/// It runs the program the required `[resource_limits].systemctl_path` names, never a bare
+/// name looked up in `PATH`: under the installed unit `PATH` starts at `/usr/local/bin`,
+/// where a stray program would silently replace systemd's own client.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SystemctlResolver {
+    /// The absolute program path this resolver executes.
+    program: String,
+}
+
+impl SystemctlResolver {
+    /// A resolver that runs `program`, the configured absolute `systemctl` path.
+    #[must_use]
+    pub fn new(program: &Path) -> SystemctlResolver {
+        SystemctlResolver {
+            program: program.to_string_lossy().into_owned(),
+        }
+    }
+}
 
 impl UnitResolver for SystemctlResolver {
     fn show(&self, unit: &str) -> Result<Resolution, LimitsRefusal> {
@@ -151,7 +167,7 @@ impl UnitResolver for SystemctlResolver {
             unit,
         ];
         let answer = hostobs_act::command::bounded(
-            SYSTEMCTL,
+            &self.program,
             &args,
             RESOLVE_DEADLINE,
             RESOLVE_POLL,

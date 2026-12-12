@@ -29,6 +29,15 @@ FIXTURE_CGROUP = HOSTOBS_ROOT / "crates/kernel/tests/fixtures/cgroupfs"
 SELECTION = {"entities": [{"all": True}], "metrics": ["cpu.usage_usec"]}
 CHILD_WAIT_S = 30
 
+#: The `[resource_limits]` table this real-probe test configures. The table and both keys are
+#: required by the shipped parser. The resolver program is deliberately one that cannot exist:
+#: the tester image has no systemd, so this also pins that the probe STARTS on a host without a
+#: systemd client, and refuses the `resource-limits` request rather than the start-up. The
+#: fragment roots are never read here and only have to be absolute.
+RESOLVER_PROGRAM = "/nonexistent/systemctl"
+AUTHORED_ROOTS = ("/usr/lib/systemd/system", "/etc/systemd/system")
+AUTHORED_ROOTS_TOML = "[" + ", ".join(f'"{root}"' for root in AUTHORED_ROOTS) + "]"
+
 
 def import_reference():
     """The `python/reference/` decoders, with that directory on `sys.path`.
@@ -108,7 +117,11 @@ class RealProbeSocket(unittest.TestCase):
             f'dir = "{store_dir}"\n'
             f'tmpfs_dir = "{tmpfs_dir}"\n'
             "events_cap_bytes = 67108864\n"
-            "events_ring_bytes = 4194304\n",
+            "events_ring_bytes = 4194304\n"
+            "\n"
+            "[resource_limits]\n"
+            f"authored_fragment_roots = {AUTHORED_ROOTS_TOML}\n"
+            f'systemctl_path = "{RESOLVER_PROGRAM}"\n',
             encoding="utf-8",
         )
 

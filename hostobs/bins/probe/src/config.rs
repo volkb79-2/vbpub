@@ -38,6 +38,7 @@ const KEY_STORE_TMPFS_DIR: &str = "store.tmpfs_dir";
 const KEY_EVENTS_CAP_BYTES: &str = "store.events_cap_bytes";
 const KEY_EVENTS_RING_BYTES: &str = "store.events_ring_bytes";
 const KEY_AUTHORED_ROOTS: &str = "resource_limits.authored_fragment_roots";
+const KEY_SYSTEMCTL_PATH: &str = "resource_limits.systemctl_path";
 const EVENT_MAX_PAYLOAD: u32 = 16 * 1024;
 
 /// A parsed probe configuration.
@@ -51,6 +52,8 @@ pub(crate) struct Config {
     pub(crate) cgroup_root: PathBuf,
     /// The authored systemd fragment roots `resource-limits` trusts.
     pub(crate) authored_fragment_roots: Vec<PathBuf>,
+    /// The systemd client program `resource-limits` runs, named by the deployment.
+    pub(crate) systemctl_path: PathBuf,
     /// The largest row count a selection may resolve to.
     pub(crate) max_rows: u32,
     /// Sustained annotation rate per uid.
@@ -294,6 +297,7 @@ struct Limits {
 #[serde(deny_unknown_fields)]
 struct ResourceLimits {
     authored_fragment_roots: Spanned<Vec<String>>,
+    systemctl_path: Spanned<String>,
 }
 
 #[derive(Deserialize)]
@@ -369,17 +373,54 @@ fn parse(text: &str) -> Result<Config, ConfigError> {
     }
     let store = parse_store(text, document.store)?;
     let authored_fragment_roots = parse_authored_roots(text, &document.resource_limits)?;
+    let systemctl_path = parse_systemctl_path(text, &document.resource_limits)?;
 
     Ok(Config {
         levels,
         tick_ms,
         cgroup_root: PathBuf::from(cgroup_root),
         authored_fragment_roots,
+        systemctl_path,
         max_rows,
         annotate_rate_per_s,
         annotate_burst,
         store,
     })
+}
+
+/// The required `[resource_limits] systemctl_path`: the program the resolver executes.
+///
+/// The program is a deployment fact, not a probe one: an absolute path with no `..` component
+/// and no control character, the same rules `probe.cgroup_root` has. A bare name would be
+/// resolved from the service's `PATH` (which puts `/usr/local/bin` first), so a program placed
+/// there would silently replace systemd's own client. The shipped value is the distro's
+/// location, `/usr/bin/systemctl`. Only the shape is checked here: whether the program exists
+/// and can reach systemd is a host fact, and a resolver that cannot answer refuses the request
+/// `unit-unresolvable` instead of failing the start-up.
+fn parse_systemctl_path(source: &str, table: &ResourceLimits) -> Result<PathBuf, ConfigError> {
+    let program = table.systemctl_path.get_ref();
+    let path = Path::new(program);
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| component == Component::ParentDir)
+    {
+        return Err(ConfigError::semantic(
+            source,
+            &table.systemctl_path.span(),
+            KEY_SYSTEMCTL_PATH,
+            "must be an absolute path and contain no .. component",
+        ));
+    }
+    if program.chars().any(char::is_control) {
+        return Err(ConfigError::semantic(
+            source,
+            &table.systemctl_path.span(),
+            KEY_SYSTEMCTL_PATH,
+            "must contain no NUL or control character",
+        ));
+    }
+    Ok(path.to_path_buf())
 }
 
 /// The required `[resource_limits] authored_fragment_roots` list: the roots a unit's
@@ -711,11 +752,13 @@ events_ring_bytes = 4194304
 
 [resource_limits]
 authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
+systemctl_path = "/usr/bin/systemctl"
 "#;
 
     const TEST_RESOURCE_LIMITS: &str = r#"
 [resource_limits]
 authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
+systemctl_path = "/usr/bin/systemctl"
 "#;
 
     const TEST_STORE: &str = r#"
@@ -797,6 +840,7 @@ events_ring_bytes = 4194304
                     "/usr/lib/systemd/system".into(),
                     "/etc/systemd/system".into(),
                 ],
+                systemctl_path: "/usr/bin/systemctl".into(),
                 max_rows: 1_024,
                 annotate_rate_per_s: 50,
                 annotate_burst: 64,

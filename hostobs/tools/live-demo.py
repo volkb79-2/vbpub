@@ -32,6 +32,10 @@ WATCH_OBSERVE = "=== watch observe ==="
 WATCH_OPERATOR = "=== watch operator ==="
 WATCH_TIMEOUT_FLOOR_S = 20
 PROBE_STOP_S = 10
+#: `[resource_limits]` is required by the shipped parser; the demo never asks the verb, so
+#: the deployed shape is what it writes.
+DEMO_AUTHORED_ROOTS = '["/usr/lib/systemd/system", "/etc/systemd/system"]'
+DEMO_RESOLVER_PROGRAM = "/usr/bin/systemctl"
 
 
 class Arguments:
@@ -408,7 +412,13 @@ def stop_probe(child: subprocess.Popen[str]) -> tuple[int | None, bool]:
 
 
 def config_text(cgroup_root: Path, store_dir: Path, tmpfs_dir: Path) -> str:
-    """The strict runtime configuration, including separate durable and tmpfs paths."""
+    """The strict runtime configuration, including separate durable and tmpfs paths.
+
+    `[resource_limits]` is required by the shipped parser even though this demo never asks
+    `resource-limits`: the demo starts the same installed probe, so a configuration without
+    it would be refused at start-up. The resolver program is the distro's own client; the
+    fragment roots are the deployed ones.
+    """
     return (
         '[probe]\nlevels = ["observe", "operator"]\ntick_ms = 1000\n'
         f"cgroup_root = {json.dumps(str(cgroup_root))}\n\n[limits]\nmax_rows = 1024\n"
@@ -418,6 +428,9 @@ def config_text(cgroup_root: Path, store_dir: Path, tmpfs_dir: Path) -> str:
         f"tmpfs_dir = {json.dumps(str(tmpfs_dir))}\n"
         "events_cap_bytes = 67108864\n"
         "events_ring_bytes = 4194304\n"
+        "\n[resource_limits]\n"
+        f"authored_fragment_roots = {DEMO_AUTHORED_ROOTS}\n"
+        f"systemctl_path = {json.dumps(DEMO_RESOLVER_PROGRAM)}\n"
     )
 
 
