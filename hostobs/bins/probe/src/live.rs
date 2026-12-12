@@ -362,12 +362,9 @@ fn resolution_for(
     if let Some(resolution) = lock_limits(cache).get(tick, unit) {
         return resolution;
     }
-    let resolved = host_facts
-        .resolver
-        .show(unit)
-        .and_then(|resolution| {
-            crate::systemd::resolve(&resolution, &host_facts.authored_fragment_roots)
-        });
+    let resolved = host_facts.resolver.show(unit).and_then(|resolution| {
+        crate::systemd::resolve(&resolution, &host_facts.authored_fragment_roots)
+    });
     lock_limits(cache).store(tick, unit, resolved.clone());
     resolved
 }

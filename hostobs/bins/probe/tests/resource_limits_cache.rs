@@ -50,10 +50,7 @@ struct CountingResolver {
 impl UnitResolver for CountingResolver {
     fn show(&self, unit: &str) -> Result<Resolution, LimitsRefusal> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.units
-            .lock()
-            .expect("unit log")
-            .push(unit.to_owned());
+        self.units.lock().expect("unit log").push(unit.to_owned());
         match self.answer {
             Answer::Unit => Ok(Resolution {
                 load_state: String::from("loaded"),
@@ -140,7 +137,11 @@ fn add_slice(fs: &mut MemFs, path: &str, memory: &str, inode: u64) {
         "max\n",
         inode + 1,
     );
-    fs.file(format!("{CGROUP_MOUNT}{path}/cpu.max"), "20000 100000\n", inode + 2);
+    fs.file(
+        format!("{CGROUP_MOUNT}{path}/cpu.max"),
+        "20000 100000\n",
+        inode + 2,
+    );
     fs.file(
         format!("{CGROUP_MOUNT}{path}/cpu.pressure"),
         "some avg10=1.00 avg60=0.50 avg300=0.25 total=1\n\
@@ -198,12 +199,8 @@ impl Fs for SharedFs {
 fn one_tick_resolves_a_unit_once_however_many_requests_name_it() {
     let temp = TempDir::new("limits-cache-one-tick");
     let published = Arc::new(Published::new(1_000_000, WALL));
-    let (backend, calls, units) = backend_for(
-        Answer::Unit,
-        SharedFs::new(slices()),
-        &temp,
-        &published,
-    );
+    let (backend, calls, units) =
+        backend_for(Answer::Unit, SharedFs::new(slices()), &temp, &published);
 
     for _ in 0..5 {
         let facts = backend
