@@ -22,9 +22,13 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   safe `message.id`; rows without a safe ID retain call counts but make token
   and cost totals unknown. Claude usage rows are read in one pass and duplicate
   usage is resolved before aggregation while preserving compaction order.
-  Skipped malformed JSONL lines are disclosed as partial coverage. Conflicting
-  repeats make token and cost values unknown, retain the first row's metadata,
-  and mark the family indeterminate.
+  Skipped malformed JSONL lines and OpenCode message rows are disclosed as
+  partial coverage without including row content. Those skips do not change
+  numeric token totals or `missing_records`; consumers should check
+  `family.status` before treating totals as complete. A live JSONL transcript
+  can be partial while its last write is in progress. Conflicting repeats make
+  token and cost values unknown, retain the first row's metadata, and mark the
+  family indeterminate.
 - `nyxloom-harness search --view hits` searches normalized source records with
   regex/literal matching, role and record-type filters, normalized context,
   counts, and JSON output across explicit session-family, project, store,

@@ -303,10 +303,15 @@ unidentified costs are withheld from the reported-cost subtotal, not counted as
 observed zeroes. A source-reader IO failure produces an indeterminate
 `unreadable_*` issue and reports how many normalized records were read before
 it; a parse or format error produces a partial `unsupported_*` issue with the
-same count. Skipped malformed JSONL lines produce a partial
-`malformed_source_record` issue with their count and first physical line. An
-unavailable `--runs-dir` is reported as an indeterminate issue without
-discarding readable family sessions.
+same count. Skipped malformed JSONL lines and malformed OpenCode message rows
+produce a partial `malformed_source_record` issue with their count and first
+one-based physical line or per-session query row; the issue contains no row
+content. Skips do not increment `missing_records` or null numeric dimension
+totals, so consumers should check `family.status` before treating those totals
+as complete. A live JSONL transcript can end while its final write is in
+progress, making `partial` expected during an active session. An unavailable
+`--runs-dir` is reported as an indeterminate issue without discarding readable
+family sessions.
 The CLI rejects nonpositive `--every` values during argument parsing.
 
 Each linked `codex exec --json` file remains a separate session row. Its token

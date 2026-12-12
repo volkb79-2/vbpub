@@ -77,7 +77,10 @@ class UsageRecord:
 def iter_jsonl_records(
     path: Path, *, on_malformed_line: Callable[[int], None] | None = None,
 ) -> Iterator[tuple[int, dict[str, Any]]]:
-    """Yield object records and optionally report skipped malformed line indexes."""
+    """Yield object records and optionally report skipped malformed lines.
+
+    Callback indexes are zero-based physical line positions.
+    """
     with Path(path).open("r", encoding="utf-8", errors="replace") as stream:
         for line_index, line in enumerate(stream):
             line = line.strip()
@@ -417,7 +420,10 @@ def _opencode_timestamp(value: Any, fallback: Any) -> str:
         return ""
 
 
-def _opencode_usage_records(path: Path, session_id: str | None) -> Iterator[UsageRecord]:
+def _opencode_usage_records(
+    path: Path, session_id: str | None, *,
+    on_malformed_row: Callable[[int], None] | None = None,
+) -> Iterator[UsageRecord]:
     from .adapters import opencode
 
     db_path = opencode._db_path(path)
@@ -441,12 +447,18 @@ def _opencode_usage_records(path: Path, session_id: str | None) -> Iterator[Usag
             (session_id,),
         )
         try:
-            for marker, time_created, data_json in cursor:
+            for row_index, (marker, time_created, data_json) in enumerate(cursor):
                 try:
                     message = json.loads(data_json)
                 except (json.JSONDecodeError, TypeError):
+                    if on_malformed_row is not None:
+                        on_malformed_row(row_index)
                     continue
-                if not isinstance(message, dict) or message.get("role") != "assistant":
+                if not isinstance(message, dict):
+                    if on_malformed_row is not None:
+                        on_malformed_row(row_index)
+                    continue
+                if message.get("role") != "assistant":
                     continue
                 tokens = message.get("tokens")
                 tokens = tokens if isinstance(tokens, dict) else {}
@@ -478,15 +490,18 @@ def _opencode_usage_records(path: Path, session_id: str | None) -> Iterator[Usag
 def iter_usage_records(
     path: Path, source_format: str, *, session_id: str | None = None,
     on_malformed_line: Callable[[int], None] | None = None,
+    on_malformed_row: Callable[[int], None] | None = None,
 ) -> Iterator[UsageRecord]:
-    """Yield content-free usage, compaction, and identity metadata incrementally."""
+    """Yield content-free records incrementally.
+
+    ``on_malformed_line`` receives zero-based physical JSONL line indexes;
+    ``on_malformed_row`` receives zero-based OpenCode rows in the selected
+    session query. Both callbacks report invalid JSON and JSON non-objects.
+    """
     path = Path(path)
 
     def jsonl_records() -> Iterator[tuple[int, dict[str, Any]]]:
-        if on_malformed_line is None:
-            yield from iter_jsonl_records(path)
-        else:
-            yield from iter_jsonl_records(path, on_malformed_line=on_malformed_line)
+        yield from iter_jsonl_records(path, on_malformed_line=on_malformed_line)
 
     if source_format == "claude-code":
         from .adapters import claude_code
@@ -571,7 +586,9 @@ def iter_usage_records(
         return
 
     if source_format == "opencode":
-        yield from _opencode_usage_records(path, session_id)
+        yield from _opencode_usage_records(
+            path, session_id, on_malformed_row=on_malformed_row,
+        )
         return
 
     raise ValueError(f"unsupported usage source format: {source_format!r}")

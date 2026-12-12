@@ -1112,6 +1112,9 @@ for traceability. Token dimensions carry `total`, `recorded_total`, and
 `missing_records`; `total` is `null` when usage is absent or a record omitted
 that dimension. Rows withheld because their Claude ID is unidentified or
 conflicted also count in `missing_records`; `family.issues` gives the reason.
+Skipped malformed source rows do not increment `missing_records` or null
+numeric dimension totals. Check `family.status` and `family.issues` before
+treating a numeric total as a complete family total.
 `usage_observed` and `usage_records_observed` distinguish
 missing usage from an observed zero; they can be true while one or more token
 dimensions remain unknown. `recorded_cost_usd.total` sums only costs reported
@@ -1126,8 +1129,11 @@ distinguish a source omission from cost withheld for a conflict; consult
 `run_source_relocated`, duplicate-source codes, missing/unsupported-source
 codes, and unreadable-source codes; the session-extract README lists the full
 code set by disposition. A `malformed_source_record` detail gives the number of
-skipped malformed JSONL lines and the first physical line. Read errors report
-how many normalized source records were delivered before the failure. The
+skipped malformed JSONL lines or OpenCode message rows and the first one-based
+physical line or per-session query row. It does not include row content. A live
+JSONL transcript can end while its final write is in progress, so a `partial`
+status during an active session is expected. Read errors report how many
+normalized source records were delivered before the failure. The
 schema also closes the issue-code, disposition,
 session-role, compaction-status, and context-point-kind enums.
 

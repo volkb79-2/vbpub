@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
 from nyxloom.cli_harness import main as harness_main
 from nyxloom.session_extract import locate, stats, usage_report
 from nyxloom.session_extract.locate import FamilyIssue, FamilyMember, SessionFamily
@@ -534,7 +535,10 @@ def test_open_code_family_members_can_share_a_database_path(monkeypatch, tmp_pat
     )
     seen: list[str | None] = []
 
-    def records(_path, source_format, *, session_id=None, on_malformed_line=None):
+    def records(
+        _path, source_format, *, session_id=None, on_malformed_line=None,
+        on_malformed_row=None,
+    ):
         assert source_format == "opencode"
         seen.append(session_id)
         yield UsageRecord(
@@ -966,7 +970,7 @@ def test_malformed_jsonl_lines_are_disclosed_as_partial_source_coverage(tmp_path
         "code": "malformed_source_record", "disposition": "partial",
         "path": str(root_path),
         "detail": (
-            "2 nonblank JSONL lines were skipped because each was invalid or non-object; "
+            "2 nonblank JSONL lines were skipped because they were invalid JSON or a non-object; "
             "first at physical line 3. "
             "Reported usage may be incomplete"
         ),
@@ -977,6 +981,82 @@ def test_malformed_jsonl_lines_are_disclosed_as_partial_source_coverage(tmp_path
     )
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     jsonschema.Draft202012Validator(schema).validate(report)
+
+
+def test_one_malformed_jsonl_line_uses_singular_detail_and_physical_line_number(tmp_path):
+    first = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", _usage(3, 0, 0, 1),
+        message_id="message-1",
+    )
+    second = _claude_call(
+        "2026-12-10T00:00:02Z", "model-a", _usage(4, 0, 0, 1),
+        message_id="message-2",
+    )
+    source = tmp_path / "root.jsonl"
+    source.write_text(
+        f"{json.dumps(first)}\nnot-json\n{json.dumps(second)}\n",
+        encoding="utf-8",
+    )
+    root = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=root, members=(root,),
+    )
+
+    report = build_usage_report(family)
+
+    assert report["family"]["status"] == "partial"
+    assert report["sessions"][0]["assistant_calls"] == 2
+    assert report["family"]["issues"] == [{
+        "code": "malformed_source_record", "disposition": "partial",
+        "path": str(source),
+        "detail": (
+            "1 nonblank JSONL line was skipped because it was invalid JSON or a non-object; "
+            "first at physical line 2. Reported usage may be incomplete"
+        ),
+    }]
+
+
+def test_malformed_jsonl_and_source_read_error_are_both_disclosed(monkeypatch, tmp_path):
+    source = tmp_path / "root.jsonl"
+    root = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=root, members=(root,),
+    )
+    observed = UsageRecord(
+        marker="observed", source_format="claude-code", kind="call",
+        assistant_call=True, message_id="message-1", input_tokens=3,
+        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+    )
+
+    def records(_path, source_format, *, session_id=None, on_malformed_line=None):
+        assert source_format == "claude-code"
+        assert on_malformed_line is not None
+        on_malformed_line(0)
+        yield observed
+        raise OSError("synthetic read failure")
+
+    monkeypatch.setattr(usage_report, "iter_usage_records", records)
+    report = build_usage_report(family)
+
+    assert report["sessions"][0]["assistant_calls"] == 1
+    assert report["family"]["status"] == "indeterminate"
+    assert report["family"]["issues"] == [
+        {
+            "code": "unreadable_session", "disposition": "indeterminate",
+            "path": str(source),
+            "detail": "OSError: synthetic read failure; after 1 normalized source record",
+        },
+        {
+            "code": "malformed_source_record", "disposition": "partial",
+            "path": str(source),
+            "detail": (
+                "1 nonblank JSONL line was skipped because it was invalid JSON or a non-object; "
+                "first at physical line 1. Reported usage may be incomplete"
+            ),
+        },
+    ]
 
 
 def test_claude_parse_error_keeps_read_rows_and_marks_partial(monkeypatch, tmp_path):
@@ -1073,6 +1153,64 @@ def test_opencode_family_reads_calls_without_inventing_missing_token_dimensions(
         "total": None, "recorded_total": 0, "missing_records": 1,
     }
     assert child_row["tokens"]["cache_read_tokens"]["total"] is None
+
+
+def test_opencode_malformed_rows_are_disclosed_for_each_family_session(tmp_path):
+    store = tmp_path / "opencode.db"
+    conn = sqlite3.connect(store)
+    conn.execute(
+        "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, "
+        "time_created INTEGER, data TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO message VALUES (?, ?, ?, ?)",
+        [
+            ("root-bad-json", "root", 1000, "PRIVATE OPENCODE BAD JSON"),
+            ("root-non-object", "root", 2000, json.dumps(["PRIVATE OPENCODE ARRAY"])),
+            ("root-call", "root", 3000, json.dumps({
+                "role": "assistant", "modelID": "model-root", "tokens": {"input": 5},
+            })),
+            ("child-bad-json", "child", 4000, "PRIVATE CHILD BAD JSON"),
+            ("child-call", "child", 5000, json.dumps({
+                "role": "assistant", "modelID": "model-child", "tokens": {"input": 7},
+            })),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    root = FamilyMember("opencode", "root", store, "primary")
+    child = FamilyMember("opencode", "child", store, "subagent", parent_id="root")
+    family = SessionFamily(
+        client="opencode", root_session_id="root", requested_path=store,
+        primary=root, members=(root, child),
+    )
+
+    report = build_usage_report(family)
+    assert report["family"]["status"] == "partial"
+    assert [row["assistant_calls"] for row in report["sessions"]] == [1, 1]
+    assert [row["tokens"]["input_tokens"]["total"] for row in report["sessions"]] == [5, 7]
+    assert report["family"]["issues"] == [
+        {
+            "code": "malformed_source_record", "disposition": "partial",
+            "path": str(store),
+            "detail": (
+                "2 OpenCode message rows for session root were skipped because their data was invalid JSON or a non-object; "
+                "first at one-based query row 1. Reported usage may be incomplete"
+            ),
+        },
+        {
+            "code": "malformed_source_record", "disposition": "partial",
+            "path": str(store),
+            "detail": (
+                "1 OpenCode message row for session child was skipped because its data was invalid JSON or a non-object; "
+                "first at one-based query row 1. Reported usage may be incomplete"
+            ),
+        },
+    ]
+    rendered = usage_report.render_usage_report(report)
+    assert "PRIVATE OPENCODE" not in rendered
+    assert "PRIVATE CHILD" not in rendered
 
 
 def test_pi_synthetic_compaction_summary_is_ignored_and_curve_keeps_source_order(tmp_path):
@@ -1781,6 +1919,45 @@ def test_runs_dir_resolves_controller_launches_from_the_configured_run_location(
             "source identity is unverified"
         ),
     }]
+
+
+def test_relative_runs_dir_issue_paths_match_resolved_session_sources(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    relative_runs_dir = Path("controller-state") / "runs"
+    run_path = _write_jsonl(tmp_path / relative_runs_dir / "resumed-run.jsonl", [
+        {"type": "thread.started", "thread_id": "thread-resumed"},
+        {"type": "turn.completed", "usage": {
+            "input_tokens": 30, "cached_input_tokens": 10,
+            "output_tokens": 4,
+        }},
+    ])
+    with run_path.open("a", encoding="utf-8") as stream:
+        stream.write("not-json\n")
+
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    missing_reference = tmp_path / "project-runs" / "resumed-run.jsonl"
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,),
+        issues=(FamilyIssue(
+            "missing_run_log", missing_reference,
+            "controller launch names a missing run log", "partial",
+        ),),
+    )
+
+    report = build_usage_report(family, runs_dir=relative_runs_dir)
+
+    run = next(row for row in report["sessions"] if row["role"] == "codex-run")
+    malformed = next(
+        issue for issue in report["family"]["issues"]
+        if issue["code"] == "malformed_source_record"
+    )
+    assert report["family"]["status"] == "partial"
+    assert run["source_path"] == str(run_path.resolve())
+    assert malformed["path"] == run["source_path"]
 
 
 def test_unmatched_runs_dir_keeps_unlisted_missing_reference_partial(tmp_path):
