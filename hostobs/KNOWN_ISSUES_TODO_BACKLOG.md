@@ -106,7 +106,8 @@ holds the full bodies.
 | HOB-129 | Nine registered model metrics are never served: the model table and the sampler's `METRIC_MAPPINGS` disagree | Minor | CLOSED (2026-12-12): the drift test compares both directions, the eight names get columns and `probe.resets` is un-declared; a guest answered all eight (HOB-131), `cpu.busy_pct` `ok`, `ksm.*` `ok = 0`, `zswap.*` `unsupported`, `memevl.oom_kill` `absent` |
 | HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | OPEN (M5 fix round's delta review, design critique) |
 | HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | CLOSED (2026-12-12): `crates/act/src` is declared in both lanes, and `assay-r1` rendered a real R1 verdict at `08660e7d9` — PASS, 70 considered, 48320/49776 = 97.07 % (`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json`) |
-| HOB-131 | No host had answered the eight metric readers HOB-129 added; HOB-100's criterion 2 (45 columns against a table of 53) and criterion 5's per-cgroup half were open | Major | CLOSED (2026-12-12 third VM run): 60 ticks of 53 dense columns, all eight readers answered on a guest, 7 named + 36 enumerated cgroup captures, `resource-limits` unchanged, `ASSESS PASS` (`evidence/hob131-vm-20261212/REPORT.md`) |
+| HOB-131 | No host had answered the eight metric readers HOB-129 added; HOB-100's criterion 2 (45 columns for 54 requested names) and criterion 5's per-cgroup half were open | Major | CLOSED (2026-12-12 third VM run): 60 ticks of 53 dense columns, all eight readers answered on a guest, 7 named + 36 enumerated cgroup captures, `resource-limits` unchanged, `ASSESS PASS` (`.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob131-vm-20261212/REPORT.md`) |
+| HOB-132 | Two host answers whose **values** are still only unit-tested: the `zswap` value path (needs a guest with zswap and a swap device) and `cpu.max`'s readable quota/period branch (needs a real `CPUQuota=` unit) | Minor | OPEN (filed 2026-12-12 by the HOB-131 external review, design finding 8) |
 
 ---
 
@@ -1560,8 +1561,9 @@ verdict that can pass a transcript it should reject.
   and for each cgroup that carries an `absent` cell, so `docs/LIVE-DEMO.md`'s `absent` table is
   shown by the kernel rather than inferred (final review F7).
 
-**Partly closed 2026-12-12; criterion 2 resolves in tree but is unmeasured on a host, and half of
-criterion 5 remains open (HOB-129).** A VM
+**Closed 2026-12-12 by two runs.** The first run (below) satisfied the verdict, boot, identity and
+root-controller criteria; the third run (HOB-131) witnessed criterion 2 (53 dense columns on 60
+consecutive ticks) and criterion 5's per-cgroup controller capture. A VM
 run on v1001 (Debian 13 cloud image, kernel 6.12.121, product from `33d9cda78`) installed the
 shipped units, rebooted once, and measured the rest: the verdict stream is `assess()`'s
 (`tools/live-demo.py --assess-transcript`, `ASSESS PASS`, 60 ticks × 45 columns, transcript
@@ -1582,10 +1584,13 @@ Criterion 2's "every registered metric appears in every tick's columns" did **no
 the drift test compares the two tables in both directions, and `derived.cpu_pct` is the one name
 without a column by WIRE §4.7's own rule. No run since then has measured a host, so criterion 2
 was **satisfied by construction and not yet witnessed** at the time of that run; the third run
-(**HOB-131**, 2026-12-12, `evidence/hob131-vm-20261212/REPORT.md`) has since witnessed it: a
+(**HOB-131**, 2026-12-12, `.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob131-vm-20261212/REPORT.md`) has since witnessed it: a
 53-name request produced **53 dense columns on every one of 60 ticks**, and the per-cgroup
 controller capture ran for seven named cgroups plus every cgroup the kernel exposes (36 rows),
-with 27 entities in the stream carrying an `absent` cell. Criterion 2 and criterion 5's
+with 27 entities in the stream carrying an `absent` cell — arithmetically the root plus the 26
+cgroup entities of the separately requested stream, where `absent` is what WIRE §4.7 makes host
+facts on every non-root row, so that count is a shape, not a finding; the capture's real witness is
+`CGROUP_CAPTURED=7` with the kernel's own 36 `CGROUP_ROW` lines. Criterion 2 and criterion 5's
 per-cgroup half are therefore **closed**; what remains open below is only the harness notes.
 
 The run split the table rather than asking for every name on every entity. That is a harness
@@ -1660,11 +1665,15 @@ because the daemon has no reset event to count: the sampler's counters are
 `probe.cgroups_skipped`/`probe.ticks_skipped` and the events ring's `displaced` is event loss
 with no path into the sampler, so a stub zero would be a fabricated measurement. The table
 therefore declares 54 names and the sampler serves 53, one column each, with `derived.cpu_pct`
-the expected exception. **No host was measured:** the new readers are exercised through `MemFs`
-fixtures — a few tests drive `RealFs` over the committed fixture trees, which is still not a
-host — and the drift test compares tables, so whether this or any other guest answers the
-zswap, KSM and page-size facts is still unmeasured; the next VM run (HOB-100) is what would
-witness it.
+the expected exception. The drift test compares tables; the new readers are exercised through
+`MemFs` fixtures — a few tests also drive `RealFs` over the committed fixture trees. **A guest has
+since answered them** (HOB-131, third VM run 2026-12-12; `.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob131-vm-20261212/REPORT.md`), each in the state
+`D-HOB129-1` predicts, **on the root row** (WIRE §4.7 makes host facts root-only): `cpu.busy_pct`
+`ok` from the first published tick, `ksm.run`/`ksm.pages_sharing` `ok = 0` with KSM present and
+switched off, four `zswap.*` `unsupported` (no `/sys/module/zswap/parameters` and no debugfs
+directory on that cloud kernel), `memevl.oom_kill` `absent`. The page-size read is still exercised
+only at 4096 on a host; the zswap value path (`pool_bytes`, `stored_bytes × AT_PAGESZ`) is only
+unit-tested (HOB-132).
 
 **The guard's own red, recorded.** Two demonstration commits showed it on 2026-12-12:
 `1999dbcb0` deleted exactly one `METRIC_MAPPINGS` row for a declared name (`cpu.system_usec`;
@@ -2321,3 +2330,37 @@ entry belongs there instead of discovering the omission.
 gates it at the head that lands this fix.
 
 Source: the HOB-130 handoff; `23c7ffd19`; assay `evaluate.py:1101-1108`.
+
+## HOB-132 — Two value paths in the host answers are still only unit-tested
+
+**Where:** `bins/probe/src/sampler.rs` (the `zswap` fact path: `pool_bytes`, and `stored_bytes`
+rendered as `stored_pages × AT_PAGESZ`), `crates/kernel/src/resource_limits.rs` (the `cpu.max`
+quota/period branch), against `docs/WIRE.md` §4.7 and §4.13.
+
+HOB-131 measured the eight HOB-129 **states** on a guest, and that is what its criteria asked. Two
+**values** remain unmeasured, because that guest offered no way to reach them:
+
+- **The zswap value path.** The Debian 13 cloud kernel in the run exposes neither
+  `/sys/module/zswap/parameters` nor a `zswap` debugfs directory (transcript `:14880`–`:14881`),
+  so all four `zswap.*` cells are `unsupported` and the multiplication
+  `stored_bytes = stored_pages × AT_PAGESZ` is exercised by unit tests only. Reaching it needs a
+  guest with zswap **enabled and a swap device**, not a parameter toggle — a different image, which
+  is why the run could not claim it.
+- **`cpu.max`'s readable branch.** On that guest every slice answers `cpu.max` `unsupported`
+  (`/`, `/system.slice`, `/user.slice`, `/init.scope`; transcript `:14807`, `:14811`), so the
+  `Q P` rendering and the quota/period arithmetic are unit-tested only. This one is cheap to
+  witness: a transient unit with `CPUQuota=50%` on any real-systemd host answers it without a new
+  boot, and HOB-99's own-cgroup variant would have it for free.
+
+Neither is a HOB-131 criterion and nothing in that package needed to wait for them; the package
+states both as "not this run".
+
+**Exit criteria.** (1) A guest or host with zswap plus swap answers `zswap.pool_bytes` and
+`zswap.stored_bytes` `ok`, and `stored_bytes` equals `stored_pages × AT_PAGESZ` for that guest's
+page size. (2) A `CPUQuota=` transient unit answers `cpu.max` with a real `Q P`, and the same unit's
+`cpu.usage_usec` window agrees. (3) Each figure lands in the report that cites it, with the
+transcript line or the command that produced it.
+
+Source: the HOB-131 external review's design finding 8
+(`.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/runs/hob131-review-20261212.md`).
+

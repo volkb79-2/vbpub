@@ -150,10 +150,12 @@ resolves to a column on every tick; the host feature names (`zswap.*`, `ksm.*`, 
 resolve too, and a host without the feature answers `unsupported`/`absent` in that cell rather
 than dropping the column. That resolution is true **by construction** (the table and the mapping
 are compared as sets in both directions), and a guest has since answered it (HOB-131,
-`evidence/hob131-vm-20261212/REPORT.md`): on Debian 13's cloud kernel `cpu.busy_pct` is `ok`
-from the first tick, `ksm.*` is `ok = 0` with KSM present but off, every `zswap.*` is
-`unsupported` because neither the module parameters nor the debugfs directory exist, and
-`memevl.oom_kill` is `absent` where `memory.events.local` does not.
+`REPORT.md` in `.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/
+hob131-vm-20261212/`): on Debian 13's cloud kernel, **on the root row** where §4.7 puts the host
+facts, `cpu.busy_pct` is `ok` from the first tick, `ksm.*` is `ok = 0` with KSM present but off,
+every `zswap.*` is `unsupported` because neither the module parameters nor the debugfs directory
+exist, and `memevl.oom_kill` is `absent` where `memory.events.local` does not (a memory-enabled
+cgroup answers `0`, as §4.7 requires).
 
 ```sh
 hostobs-watch --socket /run/hostobs/observe/hostobs.sock --level observe --ticks 60 \

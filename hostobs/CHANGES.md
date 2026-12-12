@@ -16,13 +16,16 @@
   table's names with `METRIC_MAPPINGS` in both directions, so the drift that hid these names is
   a test failure from now on. The table declares 54 names and the sampler serves 53, with
   `derived.cpu_pct` the one designed exception (WIRE §4.7). **A guest host has now answered
-  them** (HOB-131, 2026-12-12, Debian 13 `6.12.121+deb13-cloud-amd64`): `cpu.busy_pct` `ok`
-  from the first published tick at 4.1–26.8 %, `ksm.run`/`ksm.pages_sharing` `ok = 0` on a
-  kernel with KSM present and switched off, four `zswap.*` `unsupported` because the module
-  parameters and the debugfs directory are both absent, and `memevl.oom_kill` `absent` because
-  `/sys/fs/cgroup/memory.events.local` does not exist there — each state the one `D-HOB129-1`
-  predicts. The page-size read is still exercised only at 4096, so a hardcoded literal would
-  pass an oracle on that guest; that limit is stated, not closed.
+  them** (HOB-131, 2026-12-12, Debian 13 `6.12.121+deb13-cloud-amd64`), in the states
+  `D-HOB129-1` predicts, **on the root row** — WIRE §4.7 makes the host feature facts root-only,
+  so on a cgroup row those cells are `absent` by design: `cpu.busy_pct` `ok` from the first
+  published tick at 4.1–26.8 %, `ksm.run`/`ksm.pages_sharing` `ok = 0` on a kernel with KSM
+  present and switched off, four `zswap.*` `unsupported` because the module parameters and the
+  debugfs directory are both absent on that kernel, and `memevl.oom_kill` `absent` where
+  `/sys/fs/cgroup/memory.events.local` does not exist (it answers `0` on a memory-enabled
+  cgroup). The page-size read is still exercised only at 4096, so a hardcoded literal would
+  pass an oracle on that guest; that limit is stated, not closed (HOB-132 shows the same for the
+  `zswap` value path and `cpu.max`'s readable branch).
 
 - **Removed (HOB-129, D-HOB129-1):** `probe.resets` is un-declared from the model table. The
   daemon has no reset event to count: the sampler's own skip counters are

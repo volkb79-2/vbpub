@@ -143,7 +143,8 @@ Open items found while building these packages are in
 `HOB-42` and `HOB-43` are FIXED by the P0 bug fold-in, `HOB-55` … `HOB-58` by the P0b store
 follow-ups, `HOB-46` … `HOB-48` and `HOB-50` … `HOB-53` by the P2a1 wire codec; `HOB-54` is the
 closed live slice shown on a VM 2026-11-24 (see its closure and the HOB-63 split); `HOB-49` was
-the Python-reference citation issue, now archived as closed): the remaining live-slice coverage is HOB-99/HOB-100,
+the Python-reference citation issue, now archived as closed): the remaining live-slice coverage is HOB-99 and HOB-63's history half
+(HOB-100 closed 2026-12-12 with the third VM run),
 and HOB-63's history half awaits P-17. The sharpest other open items are
 `HOB-21`/`HOB-29` (no `/sys` device-topology source, and `store`'s tmpfs check reads the mount
 table rather than `statfs`), `HOB-39` (a store range answer is still the stored payload, not
