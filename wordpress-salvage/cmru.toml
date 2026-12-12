@@ -1,0 +1,56 @@
+schema_version = 1
+
+[runtime]
+kind = "none"
+
+# Release credentials: `gh` is the estate's source (no secret file in a worktree).
+# CMRU refuses a project without this table (mandatory since 7.0).
+# Release credentials and targets are CENTRAL orchestration facts: the root
+# cmru.orchestration.toml declares [github] token_source = "gh" and [targets]
+# host/registry. A project-local duplicate is refused by CMRU 8.
+
+[env]
+
+[project]
+id = "wordpress-salvage"
+description = "consumer-side WordPress salvage: static mirror + CMS-agnostic content kit"
+template_revision = 1
+prefix = "wordpress-salvage-v"
+artifacts = ["wheel"]
+scm_dist = "wordpress-salvage"
+
+# SCM release: the version comes from the `wordpress-salvage-v*` tag this contract
+# mints. The FIRST release must pass `--set-version` (a brand-new tag prefix has
+# nothing to bump from). Release is not cut until the blockers from the external
+# review (path containment, mirror publication) are closed and the fixture lane
+# is green.
+[project.version]
+strategy = "scm"
+bump = "conventional"
+
+[project.release]
+git_tag = true
+build_step = "build"
+artifact_dirs = ["dist"]
+
+# Release gate: the declared `tests` lane (pytest, line+branch coverage).
+# The containerised WordPress fixture lane (`wpfixture`) is a separate, slower
+# lane; it is NOT a release step until the image digests are pinned and the lane
+# has a recorded green run.
+[steps.run-tests]
+quiet = true
+commands = [
+  { label = "wordpress-salvage: tests (pytest, coverage)", argv = ["run-gate", "tests"], cwd = "." },
+]
+
+[steps.build]
+quiet = true
+commands = [
+  { label = "wordpress-salvage: build wheel", argv = ["cmru", "handler", "wheel-build", "--cwd", "."], cwd = "." },
+]
+
+[steps.push]
+quiet = true
+commands = [
+  { label = "wordpress-salvage: publish wheel", argv = ["cmru", "handler", "wheel-publish", "--prefix", "wordpress-salvage", "--cwd", "."], cwd = "." },
+]

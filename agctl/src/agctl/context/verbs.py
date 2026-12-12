@@ -195,6 +195,60 @@ def advise_view(
     return 0
 
 
+def hint_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    """Report the declared compaction hint for one explicit role profile."""
+
+    from .. import config as ag_config
+
+    try:
+        resolved = ag_config.load()
+    except ConfigError:
+        raise
+    profile = next((row for row in resolved.role_profiles if row.id == args.profile), None)
+    if profile is None:
+        raise CliFailure(
+            f"{resolved.toml_path}: [[role_profile]].id does not declare profile {args.profile!r}",
+            exit_code=2,
+        )
+    if profile.compact_hint_percent is None:
+        raise CliFailure(
+            f"{resolved.toml_path}: [[role_profile]] {profile.id!r} declares no "
+            "compact_hint_percent; hint from an explicit profile, never a default",
+            exit_code=2,
+        )
+    percent = profile.compact_hint_percent
+    tokens = round(profile.context_window * percent / 100)
+    payload = {
+        "schema": "context-hint/1",
+        "profile": profile.id,
+        "role": profile.role,
+        "model": profile.model,
+        "effort": profile.effort,
+        "percent": percent,
+        "tokens": tokens,
+        "context_window": profile.context_window,
+        "source": "role_profile",
+        "why": (
+            f"[[role_profile]] {profile.id!r} declares compact_hint_percent={percent}; "
+            f"{tokens} tokens of its {profile.context_window}-token window "
+            f"(output reserve {profile.output_reserve})"
+        ),
+    }
+    if args.env:
+        rendered: object = f"AGCTL_CTX_COMPACT_HINT={percent}"
+        payload["env"] = rendered
+    if runtime.json_mode:
+        runtime.output.primary(payload)
+    elif args.env:
+        runtime.output.primary(rendered)
+    else:
+        runtime.output.primary(
+            f"compact hint {percent}% = {tokens} of {profile.context_window} tokens "
+            f"(profile {profile.id}; source role_profile)"
+        )
+    return 0
+
+
 def replay_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
     """Replay explicitly configured semantic work units."""
 
@@ -317,6 +371,34 @@ def build_context_cli(parent_identity: CliIdentity):
                 ),
             ),
             handler=advise_view,
+        )
+    )
+    registry.register(
+        VerbSpec(
+            "hint",
+            description="report the declared compaction hint of one role profile (read-only)",
+            group="EXPLORATION",
+            examples=(
+                "agctl context hint --profile impl-deepseek --json",
+                "agctl context hint --profile impl-deepseek --env",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--profile",),
+                    "role/model/effort profile whose compact_hint_percent is reported",
+                    group="INPUT",
+                    metavar="ID",
+                    parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--env",),
+                    "print AGCTL_CTX_COMPACT_HINT=<percent> for eval in a launcher",
+                    group="OUTPUT",
+                    parser_kwargs={"action": "store_true"},
+                ),
+            ),
+            handler=hint_view,
         )
     )
     registry.register(

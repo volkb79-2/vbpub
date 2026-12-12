@@ -3,7 +3,7 @@ kind: backlog-entry
 schema_version: 1
 id: NL-88
 title: "Verify secondary harness ID variables for current-session search exclusion"
-status: open
+status: fixed
 type: bugfix
 severity: medium
 component: session-extract
@@ -11,6 +11,8 @@ context_estimate: small
 provenance: "Independent Volker review, 2026-12-09: CODEX_SESSION_ID and CODEX_THREAD_ID are recognized but not verified against Codex's invocation contract."
 filed_by: "Codex"
 filed_date: "2026-12-09"
+closed_date: "2026-12-10"
+closed_reason: "Supported current-session identity variables are documented and the tests pin the Codex thread ID contract without accepting the unsupported alias."
 ---
 
 ## Problem

@@ -30,20 +30,34 @@ dev tool (`dev`, about 530 lines including the moved host-side scripts; the
 profile resolution is already Python, `dev_profile.py`), whose full Python port
 follows with the fleetd host agent.
 
+`ctl` is the operator entry point (verbs only: `start resume restart job review
+send status config accounts models doctor harness`), `ctl-<noun>.sh` are tools and
+`h-<harness>-<role>.sh` are the harness-bound launchers; for the A3 SAFE-ALIAS set
+they are symlinks to the existing scripts, and for the MIGRATION set (impl/review
+launchers, the claude resume helpers) the h- name is now the REAL script while the
+old path stays as a deprecation symlink. `docs/CONFIGURATION.md` has the full
+naming table and the pass-through contract. `ctl-session-dir.sh <role>` is the session
+storage factory: it resolves `CTL_SESSION_DIR` (launcher export), an explicit `--id`, or a new
+`<role>-<stamp>-<pid>` id, creates `compact/briefs/reviews/runs` beneath
+`.controller-state/sessions/<id>/`, and prints the path (or an export line). Harness launchers
+must export `CTL_SESSION_DIR`/`CTL_SESSION_ID` into the pane; the pi launcher does, and
+`resume-read.sh` uses that export before any role table.
+
 ## Set up once
 
 ```bash
 mkdir -p "$HOME/controller"
-cp scripts/controller/controller.local.env.example "$HOME/controller/controller.local.env"
+cp scripts/controller/.env.controller.local.example "$HOME/controller/.env.controller.local"
 cp scripts/controller/hosts.local.json.example "$HOME/controller/hosts.local.json"
-chmod 600 "$HOME/controller/controller.local.env" "$HOME/controller/hosts.local.json"
+chmod 600 "$HOME/controller/.env.controller.local" "$HOME/controller/hosts.local.json"
 ```
 
 Fill in the controller environment, host SSH argv, remote `guard` (and the provider
-identity command only if you want the opt-in provider API check), and account homes. `controller.local.env` holds only YOUR overrides: the shipped
+identity command only if you want the opt-in provider API check), and account homes. `.env.controller.local` holds only YOUR overrides the shipped
 defaults are in `scripts/controller/.env.controller` (committed, versioned) and are
 read first, so a key you do not set there is already configured. Precedence is
-caller environment > `controller.local.env` > `.env.controller`; the full table,
+caller environment > `.env.controller.local` > `.env.controller` (the legacy
+`controller.local.env` is read once with a WARNING); the full table,
 including the keys that deliberately live elsewhere (per-route Codex values, the
 gate profile, the gate slots, the gate host pool, the context-policy thresholds),
 is in `docs/CONFIGURATION.md`. `tests/test-config-centralized.sh` fails the suite
@@ -64,10 +78,12 @@ For the host-table schema and the additional `queue_lanes` field, see
 `scripts/controller/ctl-doctor.sh [--json] [--scan <dir>]...` checks a controller
 machine without changing it and exits non-zero on any failure. Each finding is one
 `OK|WARN|FAIL|INFO <check>: <message>` line, with an indented `fix:` line under
-every WARN and FAIL. It checks: `$CONTROLLER_HOME` and `controller.local.env`
-(the env file is shell-sourced by `lib.sh` like for every controller tool and must
-hold assignments only: the doctor flags any other line but cannot make a value
-inert, `A=$(cmd)` runs when sourced); every
+every WARN and FAIL. It checks: `$CONTROLLER_HOME` and the host override file
+(the new name, the legacy name while it is still accepted, or the explicit
+`CONTROLLER_CONFIG_HOST_FILE`)
+(the env file is PARSED as NAME=value assignments by `lib.sh` like for every
+controller tool: the doctor flags any other line, which the loader skips rather
+than executes, but a value's `A=$(cmd)` substitution still runs); every
 host-table alias (`ssh`, `api_check`, `guard`, `queue_lanes`, the SSH key file with
 mode 600, the pinned `known_hosts` file, `StrictHostKeyChecking=yes`, and -- when the
 `api_check` column is filled in, which the table validator requires -- that the identity
@@ -136,6 +152,8 @@ does not match it is not consulted.
 `compact-resume.sh <tmux-pane-id> <guidance-file> <prompt-file> <log-file>` (default: `/compact`, background work survives) and `clear-resume.sh <tmux-pane-id> <prompt-file> <log-file>` (clean slate: `/clear`) restart an interactive Claude Code session in a tmux pane and type the prompt file; both share `resume-lib.sh`.
 
 The pi parity is `pi-compact-resume.sh <tmux-pane-id> <guidance-file> <prompt-file> <log-file>` and `pi-new-resume.sh <tmux-pane-id> <prompt-file> <log-file>`: same arguments, exit codes and detached launch, and the same per-pane lock as the Claude helpers and `ctl-keepalive.sh`. pi has no `/clear`, so the clean-slate verb is `/new` (a fresh session; the previous one stays resumable by id). A bare pi session has no `SessionStart` hook, so the compaction receipt is the footer percentage drop (`NN.N%/NNNk (auto)`) instead of a receipt file. Both share `pi-resume-lib.sh`; the markers were measured on pi 1.8.0.
+
+pi honours `/compact <text>`: the text becomes `customInstructions` on the summariser prompt (`Additional focus: …`), so guidance works as in Claude Code; compaction itself uses the session's own model. Unlike Claude's TUI, pi's editor DROPS a literal LF byte (it is neither submit nor newline), so both pi helpers pass guidance and prompt through `pi_send_text`, which flattens them to one line (` | ` marks a blank-line run) before typing. Never send a prompt file with `send_text` directly.
 
 `ctl-keepalive.sh [--once]` is the prompt-cache keep-alive watcher: one detached process (`setsid nohup`, singleton lock, log `~/controller/logs/keepalive.log`) that types a short ping into the idle, empty prompt box of the named controller panes 55-59 min after their last API request, at most `KEEPALIVE_MAX` (3) in a row; spec `docs/design/agctl/CONTEXT-ECONOMY.md` section 2. It takes the same per-pane lock as the two resume helpers.
 
@@ -1128,7 +1146,7 @@ stops its review when either limit is exceeded. Watch for the `pi-ctl-job` end n
 after a restart or when you need the recorded result. `start_job` prints this
 complete shell-quoted command; the route is the launcher's effective route, and
 the optional report argument is included when supplied.
-`controller.local.env` is sourced by `controller_init`, but route precedence is
+`.env.controller.local` is parsed by `controller_load_config`, but route precedence is
 launcher-specific. `codex-impl.sh` sources it after launch setup, so its
 `CODEX_ROUTE` overrides an inherited or `start_job` route. `pi-impl.sh` restores
 nonempty caller values for `PI_ROUTE`, `PI_MODEL`, `PI_THINKING`, and
@@ -1356,7 +1374,7 @@ queue tests in `scripts/netcup/runner/tests/`. It runs `bash -n` on the kit and
 uses ShellCheck when the tester image provides it. The slot lock paths
 come from `CONTROLLER_GATE_LOCK` and `CONTROLLER_GATE2_LOCK`; see
 [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md). Copy those exact names from
-`controller.local.env.example` and export both before invoking the wrapper.
+`.env.controller.local.example` and export both before invoking the wrapper.
 
 `tests/test-mutations.sh` keeps its `expect_killed` checks and per-check logs,
 and runs up to three mutation checks at once. The `tester-unified` environment
@@ -1775,3 +1793,63 @@ Why the kit owns a copy step instead of each tool owning a `skills` verb is in
 [the design guide](docs/DESIGN-GUIDE.md#copy-hand-written-skills-instead-of-giving-them-a-skills-verb);
 the paste-ready procedure is in
 [the consumer guide](docs/CONSUMERS.md#install-the-tool-skills-an-agent-will-read).
+
+## Session-scoped resume state (avoid cross-session collisions)
+
+`.controller-state/` is SHARED by every controller session in this checkout, so helper
+inputs and outputs must be session-scoped, never generic paths:
+
+* `compact-prompt.txt` / `compact-guidance.txt` / `<topic>-resume-detail.md` and the compaction
+  logs belong in `.controller-state/sessions/<PI_SESSION_ID>/` (the id is exported by pi as
+  `PI_SESSION_ID`; `session.json` in that directory records pane, topic and handover pointer).
+* `.controller-state/HANDOFF.md` stays the single, append-only handover LINEAGE because
+  `resume-read.sh <role>` reads it by that fixed path. Each session appends its OWN block
+  header (`(#<n> ...)`) and never rewrites another session's block; a session that needs
+  private working notes writes them in its own `sessions/<id>/` directory instead.
+* Pass the session directory's files explicitly to `pi-compact-resume.sh` and
+  `pi-new-resume.sh` (they take paths as arguments and have no default that could collide).
+
+## Knowing your own pane and context size (interactive sessions)
+
+A controller session that was started by hand receives no context figure at all — pi has no
+hook that pushes it into the conversation. Two supported ways to stay aware:
+
+* `pi-ctx.sh [pane] [--json|--verbose]` reads the footer (`NN.N%/328k (auto)`) from the pane on
+  demand: one call whenever a compaction decision is near. Exit 3 means the footer showed `?`,
+  i.e. NO measurement — never read it as 0%.
+* `pi-ctx-note-extension.js` appends `[ctx] pane %87 · 77k/328k (23.6%) · every 15 calls / 10k step`
+  to a tool result every `PI_CTX_EVERY_CALLS` calls (default 15) and on every `PI_CTX_STEP_TOKENS`
+  boundary (default 10000), adding `consider /compact` at `PI_CTX_COMPACT_HINT` percent (default
+  60). It NEVER blocks (unlike `pi-ctx-extension.js`, which is the headless implementer guard).
+  Install once: `ln -sf <repo>/scripts/controller/pi-ctx-note-extension.js
+  ~/.pi/agent/extensions/`; pi discovers `~/.pi/agent/extensions/*.js` at session start, so the
+  CURRENT session does not get it until restarted — use `pi-ctx.sh` for this one.
+
+`codex-tmux.sh <window> <workdir> <brief> [model]` launches an INTERACTIVE codex in a new tmux
+window and pastes the brief, because a `codex exec` run cannot be steered afterwards and
+`codex exec resume` inherits the configured model unless `-m` is passed (measured: a resume
+announced `gpt-6-luna` against a sol-medium request). Read the run with
+`tmux capture-pane -p -t PANE`, steer it with `tmux load-buffer` + `paste-buffer` + `send-keys
+Enter`. The helper forces `CODEX_HOME=$HOME/.codex2` (`CODEX_INTERACTIVE_HOME` to override),
+never the ambient home: the default-homed account is rate-limited and refuses `gpt-6.2-sol`
+("not supported when using Codex with a ChatGPT account").
+
+## Which launcher, which harness, which account
+
+The per-harness capability comparison (what each harness can and cannot give a controller session:
+existing-shell start/resume, context figure, compaction receipt, live steering, account selection)
+lives in `mdt-cockpit/docs/AI-HARNESSES.md`, section "Controller lifecycle across harnesses".
+The account registry there is the authority for which home/env var selects which account.
+`codex-tmux.sh` is an INTERIM probe-quality launcher: the unified `ctl` surface described in that
+section (`agctl`) is intended to supersede it, so prefer it only until `ctl start` exists.
+
+`pi-ctx-note-extension.js` is MODE-AGNOSTIC: interactive sessions show `pane %87`, headless ones
+show `pane n/a` (plus `run <name>` when `PI_CTX_RUN` is set), and the compaction hint comes from
+`PI_CTX_COMPACT_HINT`, else `AGCTL_CTX_COMPACT_HINT`, else 60. Headless implementer runs already
+receive a context note from the guard extension (`pi-ctx-extension.js`, loaded with `-e` and
+`--no-extensions`), so the two are complements, not alternatives: the guard decides WHEN TO YIELD,
+the note keeps the session continuously aware.
+
+`model-defaults.json` is the ONE place model effort defaults and account entitlement live. The rule
+recorded with it: effort is MODEL-specific, availability is ACCOUNT-specific, and a catalog listing
+is not an entitlement (`codex-models.sh` asks `model/list`; `account/read` says who you are).

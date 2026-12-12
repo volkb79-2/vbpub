@@ -430,6 +430,7 @@ def render_json(
                 "text": ev.text,
                 "gap_after": int(ev.meta["gap_after"]) if ev.meta.get("gap_after") else 0,
                 "epoch": int(ev.meta["epoch"]) if ev.meta.get("epoch") else None,
+                **_family_event_metadata(ev),
             }
             for ev in events
         ],
@@ -441,3 +442,21 @@ def render_json(
     if adapter_notes:
         payload["adapter_notes"] = list(adapter_notes)
     return json.dumps(payload, indent=2)
+
+
+def _family_event_metadata(event: NormalizedEvent) -> dict[str, str | int]:
+    fields = {
+        "family_role": "family_role",
+        "family_parent_session_id": "parent_session_id",
+        "family_subagent_id": "subagent_id",
+        "family_agent_type": "agent_type",
+        "family_description": "description",
+    }
+    result: dict[str, str | int] = {
+        output: event.meta[source]
+        for source, output in fields.items()
+        if event.meta.get(source)
+    }
+    if event.meta.get("family_spawn_depth"):
+        result["spawn_depth"] = int(event.meta["family_spawn_depth"])
+    return result

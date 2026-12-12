@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 # Shared local configuration and host-table helpers for the controller kit.
 
+controller_help_page() {
+  # $1 = a controller entry point (usually "${BASH_SOURCE[0]}"). Prints that
+  # script's OWN leading comment block -- the header states its usage, outcomes
+  # and exit vocabulary -- so every entry point answers `--help` from the one
+  # documentation it already carries instead of a growing per-script copy.
+  local file=${1:?controller_help_page needs a script path}
+  awk 'NR==1{next} /^#/{sub(/^# ?/,""); if ($0 ~ /^shellcheck /) next; print; next} {exit}' "$file"
+}
+
 controller_init_resolve() {
   # $1 = variable name. Replaces its value with the physical path. With CONTROLLER_INIT_READONLY=1 (ctl-doctor.sh) a
   # directory that does not exist keeps its configured spelling, so a read-only caller can still report on it.
@@ -102,6 +111,29 @@ controller_apply_config_file() {
   done < "$file"
 }
 
+
+controller_source_env_files() {
+  # Source the files named by CTL_SOURCE_FILES into the CURRENT shell (`set -a`
+  # so they export). Use this where a launcher creates a child whose environment
+  # will NOT inherit the caller's: a `tmux new-window` child inherits the tmux
+  # SERVER's environment, so a manually created shell sees ~/.env.ai and a pane
+  # created by a script does not. Secrets reach the child through the file, never
+  # through the command line (ps would show them there).
+  local files=${CTL_SOURCE_FILES:?CTL_SOURCE_FILES is not configured (see .env.controller; an empty value sources nothing)}
+  local file
+  for file in $files; do
+    file=${file/#\~/$HOME}
+    if [[ ! -r $file ]]; then
+      printf 'controller: WARNING: CTL_SOURCE_FILES entry is unreadable: %s\n' "$file" >&2
+      continue
+    fi
+    set -a
+    # shellcheck disable=SC1090
+    . "$file"
+    set +a
+  done
+}
+
 controller_load_config() {
   # Load the controller's configuration, centralised and layered. Precedence,
   # lowest first:
@@ -109,17 +141,21 @@ controller_load_config() {
   #   1. `scripts/controller/.env.controller` -- the COMMITTED default set. The
   #      default is estate policy, so it is versioned and reviewable in one place
   #      instead of scattered as inline `${VAR:-literal}` fallbacks.
-  #   2. `$CONTROLLER_HOME/controller.local.env` -- the host's overrides, never
-  #      committed (a host owns its machines, gate slots and account homes).
+  #   2. `$CONTROLLER_HOME/.env.controller.local` -- the host's overrides, never
+  #      committed (a host owns its machines, gate slots and account homes). The
+  #      LEGACY name `$CONTROLLER_HOME/controller.local.env` is read too, once,
+  #      with a WARNING; the new name wins when both exist. An explicit
+  #      `CONTROLLER_CONFIG_HOST_FILE` replaces the search entirely.
   #   3. The caller's real environment, which always wins.
   #
   # A missing default set is reported, not tolerated silently: without it a script
   # would fall back to whatever literal it still carries, which is the sprawl this
   # replaced.
-  local lib_dir defaults_file host_file
+  local lib_dir defaults_file host_file legacy_file
   lib_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 0
   defaults_file=$lib_dir/.env.controller
-  host_file=${CONTROLLER_CONFIG_HOST_FILE:-"${CONTROLLER_HOME:-$HOME/controller}/controller.local.env"}
+  host_file=${CONTROLLER_CONFIG_HOST_FILE:-"${CONTROLLER_HOME:-$HOME/controller}/.env.controller.local"}
+  legacy_file=${CONTROLLER_HOME:-$HOME/controller}/controller.local.env
   if [[ -r $defaults_file ]]; then
     controller_apply_config_file "$defaults_file" 0
   else
@@ -132,6 +168,15 @@ controller_load_config() {
     controller_apply_config_file "$host_file" 1
   elif [[ -e $host_file ]]; then
     printf 'controller: WARNING: the host config file is unreadable: %s\n' "$host_file" >&2
+  elif [[ -z ${CONTROLLER_CONFIG_HOST_FILE:-} && -r $legacy_file ]]; then
+    # The old name is still honoured for one release: a host that upgrades the kit
+    # must not silently lose its gate slots and account homes. The warning names
+    # both files so the fix is a `mv`, not a search.
+    printf 'controller: WARNING: %s uses the LEGACY host-file name; move it to %s (the legacy name is read for one release)\n' "$legacy_file" "$host_file" >&2
+    controller_apply_config_file "$legacy_file" 1
+  fi
+  if [[ -z ${CONTROLLER_CONFIG_HOST_FILE:-} && -e $host_file && -e $legacy_file ]]; then
+    printf 'controller: WARNING: ignoring the LEGACY host file %s; the new name wins: %s\n' "$legacy_file" "$host_file" >&2
   fi
 }
 
@@ -185,7 +230,9 @@ except OSError as error:
     raise SystemExit(f"cannot read {path}: {error}")
 except json.JSONDecodeError as error:
     raise SystemExit(f"{path} is not valid JSON: {error}")
-value = policy.get(key) if isinstance(policy, dict) else None
+value = policy
+for part in key.split("."):
+    value = value.get(part) if isinstance(value, dict) else None
 if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
     raise SystemExit(f"{path}: {key} must be a positive integer (got {value!r})")
 if value > 999999999:

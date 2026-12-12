@@ -3,7 +3,7 @@ kind: backlog-entry
 schema_version: 1
 id: NL-62
 title: "`nyxloom-harness search` cannot query record-level evidence across a session, project stores, subagents, Codex run logs, and extra paths in one call"
-status: open
+status: fixed
 type: "feature"
 severity: "high"
 component: "session-extract"
@@ -11,6 +11,8 @@ provenance: "operator direction, 2026-11-10: search the whole session and agent 
 filed_by: "Codex deepseek-v4.1-flash"
 spec_owner: "src/nyxloom/harness_search.py; session-extract adapters and source resolution"
 filed_date: "2026-11-11"
+closed_date: "2026-12-11"
+closed_reason: "Implemented record-level search across session families with fail-closed scope diagnostics and regression coverage."
 ---
 
 ## Problem
@@ -77,10 +79,20 @@ Extend the existing search surface rather than add another top-level tool:
    `--literal` for literal matching and `--case-sensitive` as an explicit opt-in.
    Compile and refuse an invalid regex before scanning any source.
 4. Normalize every supported JSONL, SQLite, reasonix, and text artifact through
-   its adapter. Emit timestamp, source kind, project, source path, parent session
-   id when applicable, subagent id when applicable, role, record type, and the
-   matching text. A `--context N` value adds up to N normalized neighbor records,
-   never raw multi-line JSON envelopes.
+   its adapter. Each conversation adapter exposes a shared projection with role,
+   searchable text, synthetic/kind classification, timestamp, and source
+   metadata; extraction and indexed search consume that projection instead of
+   inferring prose from arbitrary JSON keys. The projection explicitly settles
+   thinking/reasoning and tool-call/result handling for each client. Its `kind`
+   must identify conversation, synthetic, and metadata-only records, including
+   Pi file-entry metadata and Claude/Codex title/session metadata. Those metadata
+   records must not count as conversation rows or BM25 length and must remain
+   reachable only through their declared metadata fields. Lifecycle records
+   such as Pi `context_edit` stay distinct from file-entry metadata because the
+   adapter emits them as lifecycle evidence. Emit timestamp, source kind,
+   project, source path, parent session id when applicable, subagent id when
+   applicable, role, record type, and the matching text. A `--context N` value
+   adds up to N normalized neighbor records, never raw multi-line JSON envelopes.
 5. Filter with closed role and record-type values. The record-type vocabulary
    must distinguish operator text, assistant prose, tool input, tool result,
    agent input/prompt, agent result/notification, system metadata, and persisted
@@ -118,6 +130,10 @@ investigations do not pay the full traversal again.
 - A controlled implementation that still sends all matching through
   `--tool-calls intent-or-call` misses the task-notification and separate-run-log
   fixtures, so the new path must fail that negative.
+- For each conversation adapter, its declared file-entry metadata fixtures
+  produce no transcript hit, do not increment `record_count` or BM25 length,
+  and remain available only through the specified metadata fields; lifecycle
+  events such as Pi `context_edit` retain their declared projection.
 - A source that cannot be narrowed by a safe raw prefilter still returns every
   normalized match; a prefilter that drops a regex match is a failed optimization,
   not an acceptable approximation.
@@ -163,3 +179,12 @@ extract communication modes, and source-family resolution respectively.
 ## Updates
 
 **2026-11-17** — 2026-11-17: intent presets (resume/decision/incident/touched/usage) are the user-facing shape of record-level search; see the session-finder entry.
+
+**2026-12-10** — Volker's session-finder review found search still combines generic
+recursive text extraction with per-client classification, leaving Claude thinking and
+Codex reasoning with different visibility rules. Include the shared adapter projection
+as an explicit design step in this source-aware search series; keep it outside the
+completed session-finder package. A follow-up review also found that the projection
+contract must name client file-entry metadata as a distinct `kind` and give that
+invariant a behavioral oracle; Pi `context_edit` is an adapter-emitted lifecycle marker,
+not a declared file-entry skip.

@@ -3,7 +3,7 @@ kind: backlog-entry
 schema_version: 1
 id: NL-87
 title: "Pi sessions are not searchable with nyxloom-harness search"
-status: open
+status: fixed
 type: "feature"
 severity: "medium"
 component: "session-extract"
@@ -11,6 +11,8 @@ context_estimate: "medium"
 provenance: "Independent Volker review, 2026-12-09; Pi extraction now supported, while search clients remain Codex/Claude/OpenCode."
 filed_by: "Codex"
 filed_date: "2026-12-09"
+closed_date: "2026-12-10"
+closed_reason: "Pi session discovery and transcript search are implemented for explicit and default client selection, with behavioral coverage."
 ---
 
 ## Problem

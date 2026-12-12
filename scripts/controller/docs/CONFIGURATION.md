@@ -13,7 +13,7 @@ lowest first:
 | layer | file | owner | committed |
 |---|---|---|---|
 | the shipped default | `scripts/controller/.env.controller` | this repository | **yes** — the default is estate policy, so changing it is a reviewable change |
-| the host's overrides | `$CONTROLLER_HOME/controller.local.env` | each host | no |
+| the host's overrides | `$CONTROLLER_HOME/.env.controller.local` (legacy: `controller.local.env`, read once with a WARNING) | each host | no |
 | the caller's environment | whatever a command sets or exports | the caller | — |
 
 The caller's environment always wins, and then the host file, and then the shipped
@@ -65,7 +65,7 @@ that derives it or validates it elsewhere:
   key must stay UNSET rather than carry a committed `off`
 - `CONTROLLER_GATE_SLOTS` — a host-owned resource limit; the shipped value is
   `controller_gate_slots_default` in `lib.sh`, read by `gate-run.sh` and
-  `ctl-doctor.sh`, and a host sets the key in `controller.local.env`
+  `ctl-doctor.sh`, and a host sets the key in `.env.controller.local`
 - `CONTROLLER_REMOTE_GATE_HOSTS` — owned by the host table, which `ctl-doctor.sh`
   validates it against
 - `E021_SOFT` / `E021_HARD` — caller overrides of the implementer context thresholds;
@@ -73,12 +73,19 @@ that derives it or validates it elsewhere:
   (`lib.sh`) by BOTH bash launchers and directly by `pi-ctx-extension.js`
 - platform variables and test seams — the two classes above
 
-## `controller.local.env`
+## `.env.controller.local` (and the legacy `controller.local.env`)
 
-This is shell syntax, SOURCED by `scripts/controller/lib.sh` in every controller
-tool (so also by `ctl-doctor.sh`): it must contain plain `NAME=value` assignment
-lines only. `ctl-doctor.sh` flags any other line, but it cannot make a value
-inert: an assignment such as `A=$(cmd)` still runs when the file is sourced.
+This is shell-assignment syntax PARSED (not sourced as a script) by
+`controller_load_config` (`scripts/controller/lib.sh`) in every controller tool:
+one `NAME=value` per line; a value is expanded with `eval`, so a substitution
+such as `A=$(cmd)` still runs, while a line that is not an assignment is SKIPPED
+(a setting written as an `if` block is silently lost). The LEGACY name `$CONTROLLER_HOME/controller.local.env` is read for one
+release, with a WARNING naming the `mv`; the new name wins when both exist, and
+`CONTROLLER_CONFIG_HOST_FILE` replaces the search entirely) (also read by
+`ctl-doctor.sh`): it must contain plain `NAME=value` assignment lines only.
+`ctl-doctor.sh` flags any other line, which the loader would SKIP (never execute
+as a statement); an assignment such as `A=$(cmd)` still runs when its value is
+expanded.
 Set the selected
 Codex profile directories, shared Codex session database, controller checkout,
 OpenCode command if needed, chosen CMRU engine venv, and provider token-file
@@ -254,13 +261,29 @@ Example shape (replace every placeholder locally):
 
 A host that runs gates through `remote-gate.py` may also carry `runner_home`
 (the runner account's home on the host), `cockpit` (the cockpit container name),
-`image` (the default tester image) and `repos.<name>` (per-repository overrides
-such as `run_gate_min`, `run_gate_bins`, `tester_image`); all four are optional
-and validated by `remote-gate.py`, never by the shell kit. Keep one table:
+`image` (the default tester image), and per-repository `repos.<name>` entries;
+these four fields are optional and validated by `remote-gate.py`, never by the
+shell kit. A repository entry may contain `run_gate_min`, `run_gate_bins`,
+`tester_image`, and the host-owned `env` map. Keep one table:
 `remote-gate.sh`, `hx.sh` and the queue read the same file. A sanitized walk-through
 of the identity-checked access flow (pin file, strict checking, on-host asserts) with
 two sample aliases is in [`runbooks/host-access-template.md`](runbooks/host-access-template.md);
 `ctl-doctor.sh` checks the table, key modes and pin files.
+
+The host table's `repos.<name>.env` map supplies host-owned environment values
+to that repository's gate container. For example, an operator may set
+`PYTEST_XDIST_AUTO_NUM_WORKERS` under `hosts.<alias>.repos.vbpub.env` to bound
+pytest-xdist when a lane uses `-n auto`. Its value must be a non-negative
+decimal integer; `0` runs that invocation serially. This is a private host
+setting, not a repository default. Omit it for xdist's normal automatic
+selection. Run-Gate treats an empty host value as absent at the
+container-forwarding boundary, so xdist also uses its normal automatic
+selection without receiving an empty string. The root tester-unified
+environment forwards the name, and Nyxloom's Assay lane explicitly passes it
+through to pytest. Other command lanes using the same environment receive the
+value too. Run-Gate and Assay do not record xdist's effective worker count, so
+the configured value is policy input, not evidence of the number of workers
+that ran.
 
 `api_check` performs the provider-side identity check (for example a netcup server-details
 call) and is consulted ONLY when `CONTROLLER_HOST_API_CHECK_REQUIRED` is on; the default is off,
@@ -286,3 +309,38 @@ The queue's resource limits are environment overrides for operator policy,
 not host identity data. They are optional; defaults are documented in the
 runner README and can be changed through the local environment file when the
 operator's policy changes.
+
+## Naming model/account/provider keys: (ROLE, PROVIDER), never the harness
+
+A key that names a tool or a launcher (`CODEX_TMUX_MODEL`) names the wrong thing: `sol` is reachable
+through codex AND through pi, and `tmux` is how a process is started, not what it runs. A model choice
+is a function of the **role** a session plays and the **provider/account** it draws from:
+
+```
+CTL_ACCOUNT_<ROLE>_<PROVIDER>   account label within the provider (model-defaults.json resolves it)
+CTL_MODEL_<ROLE>_<PROVIDER>     model slug, must be ENTITLED for that account
+CTL_EFFORT_<ROLE>_<PROVIDER>    OVERRIDE only; the default is the model's own (model-defaults.json)
+CTL_HARNESS_<ROLE>              separate axis: which binary runs the session (pi|codex|claude)
+```
+
+`<ROLE>` = `CONTROLLER` (the long-lived session), `JOB` (implementer/headless work), `REVIEW`
+(adversarial review), `WINDOW` (a manually opened interactive session). `<PROVIDER>` =
+`OPENAI` | `OPENDESIGN` | `ANTHROPIC` | `OPENROUTER`. Effort is NOT duplicated per provider: it is a
+property of the model, measured in `model-defaults.json`; a role key exists only to override it.
+
+| current key | value | proposed key | status |
+|---|---|---|---|
+| `CTL_ACCOUNT_WINDOW_OPENAI` / `CTL_MODEL_WINDOW_OPENAI` | github2 / gpt-6-sol | (already conformant) | **MIGRATED** |
+| `PI_CTL_PROVIDER` | opendesign_volker | `CTL_ACCOUNT_CONTROLLER_OPENDESIGN=volker` | pending |
+| `PI_CTL_MODEL` | deepseek-v4.1-flash-eco | `CTL_MODEL_CONTROLLER_OPENDESIGN` | pending |
+| `PI_CTL_THINKING` | high | derived (deepseek default high) | pending |
+| `PI_ROUTE` / `PI_MODEL` | deepseek-pi-volker / deepseek… | `CTL_ACCOUNT_JOB_OPENDESIGN` / `CTL_MODEL_JOB_OPENDESIGN` | pending |
+| `PI_THINKING` / `PI_COROUTE_THINKING` | high / xhigh | `CTL_EFFORT_JOB_OPENDESIGN` (override) | pending |
+| `CODEX_ROUTE` | luna | `CTL_MODEL_JOB_OPENAI=gpt-6-luna` | pending |
+| `CODEX_REVIEW_MODEL` / `CODEX_REVIEW_EFFORT` | gpt-6-sol / xhigh | `CTL_MODEL_REVIEW_OPENAI` / `CTL_EFFORT_REVIEW_OPENAI` | pending |
+| `OPENCODE_PROVIDER` | opendesign_github2 | `CTL_ACCOUNT_JOB_OPENDESIGN=github2` | pending |
+
+The `pending` rows are a MIGRATION package, not half-renamed now: each consumer name appears in
+run records and in another project's code (`nyxloom`), so the old key must read as a derived alias
+(`OLD=$NEW`) for one release. The rule for anything new: if a name contains a harness, a launcher or
+a transport, it is naming the wrong axis.

@@ -1,2 +1,4 @@
+.env.controller.local
+# legacy host-file name, still read with a WARNING for one release
 controller.local.env
 hosts.local.json

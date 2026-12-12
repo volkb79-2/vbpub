@@ -527,7 +527,13 @@ def build(
         while True:
             kept_events, plan.tail = select_tail(candidates, budget, config)
             taken = plan.exclude_keys | {key_of(event) for event in kept_events}
-            protected = select.protected_readback_tokens(delta_events, config, taken)
+            # Tail prose has not been carried before this pass. Count protected
+            # operator/interview material even when a candidate was tentatively
+            # selected into the tail, so it moves back to the delta as the tail
+            # yields room for it.
+            protected = select.protected_readback_tokens(
+                delta_events, config, plan.exclude_keys,
+            )
             excess = plan.tail.kept_tokens + protected - available
             if excess <= 0 or plan.tail.kept_tokens == 0:
                 break

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source=lib.sh
 # shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Run ONE registered run-gate lane on a remote gate worker through the host table.
 #
@@ -25,6 +26,9 @@
 #    at the line start. The lane's free output (test stderr in lane.log) never decides: it may print OOMKilled, Killed,
 #    exit 137 or BUDGET_EXCEEDED anywhere.
 # Never prints secrets. Host, SSH key, pin and identity command come only from the private host table (README, docs/CONFIGURATION.md).
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
@@ -101,7 +105,7 @@ controller_validate_host_alias "$host" || exit 2
 # Which aliases may receive a gate is local policy: the host table also names acceptance hosts that must never get one.
 case " ${CONTROLLER_REMOTE_GATE_HOSTS:-} " in
   *" $host "*) ;;
-  *) die "host '$host' is not in CONTROLLER_REMOTE_GATE_HOSTS (space-separated aliases allowed to receive gates; set it in controller.local.env)" ;;
+  *) die "host '$host' is not in CONTROLLER_REMOTE_GATE_HOSTS (space-separated aliases allowed to receive gates; set it in .env.controller.local)" ;;
 esac
 hosts_file=${CONTROLLER_REMOTE_HOSTS_FILE:-$CONTROLLER_HOSTS_FILE}
 [[ $hosts_file == /* ]] || hosts_file=$CONTROLLER_HOME/$hosts_file

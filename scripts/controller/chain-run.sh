@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck source=lib.sh
 # shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Run a fixed list of gate lanes one after another, detached-friendly, and leave a marker file for the controller.
 #
@@ -20,6 +21,9 @@
 # gate-run.sh REQUIRES CONTROLLER_GATE_LOCK and, from two slots on (CONTROLLER_GATE_SLOTS, default 2), CONTROLLER_GATE2_LOCK (it exits
 # 2 for every local lane when one is unset). The chain does not read verdicts, so it still ends with CHAIN-DONE in that case, by
 # design: read the lane logs, and run ctl-doctor.sh, which FAILs when the slot locks are not configured.
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
