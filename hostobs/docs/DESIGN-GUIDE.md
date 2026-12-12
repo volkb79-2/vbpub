@@ -317,9 +317,9 @@ that neither `[Code; 28]` nor `[&str; 28]` remains: a reorder of the same length
 those counts, and the lists' lengths are now compared to the registry's. Indexing, `.len()`,
 `.contains()` and `.iter()` read the same; `for code in ERROR_CODES` and `for code in Code::ALL`
 now yield `&&str` and `&Code`. `Code`'s variants are unchanged, so an adopter's exhaustive
-`match` on `Code` is unaffected; and no document, README or example spelled the old array types
-(`ERROR_CODES` and `Code::ALL` appear in none of the three adopter documents, checked before
-this claim was written).
+`match` on `Code` is unaffected; and no document or example spelled the old array types. The
+compatibility fact is where an adopter meets the list: the README's registry paragraph states
+both slice types and the `&&str` an iteration yields.
 
 ## Data model: why identities are incarnations
 
