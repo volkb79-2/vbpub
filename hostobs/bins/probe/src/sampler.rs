@@ -118,6 +118,7 @@ const METRIC_MAPPINGS: &[MetricMapping] = &[
     ("loadavg", "one", "host.load1"),
     ("loadavg", "five", "host.load5"),
     ("loadavg", "fifteen", "host.load15"),
+    ("sysfs.ksm", "run", "ksm.runs"),
     ("daemon", "cgroups_skipped", "probe.cgroups_skipped"),
     ("daemon", "ticks_skipped", "probe.ticks_skipped"),
 ];
@@ -907,10 +908,11 @@ mod tests {
 
     use super::{
         advance_deadline, publish, signal, spawn, supported_metrics, Published, Sampler,
-        SamplerConfig, SamplerError, StopGuard, Tick, Timeline,
+        SamplerConfig, SamplerError, StopGuard, Tick, Timeline, METRIC_MAPPINGS,
     };
     use hostobs_kernel::clock::{Clock, ManualClock};
     use hostobs_kernel::procfs::Roots;
+    use hostobs_model::metric::{sampler_baseline, Source};
     use hostobs_serve::backend::TickData as Data;
 
     const WALL: i64 = 1_700_000_000_000_000_000;
@@ -1144,6 +1146,42 @@ mod tests {
         assert_eq!(
             value(&tick, "cgevents.populated", 0),
             (0, Quality::Ok.code())
+        );
+    }
+
+    #[test]
+    fn the_registry_and_the_sampler_publish_one_set_of_names_in_both_directions() {
+        let registry = sampler_baseline().expect("the compiled metric baseline is valid");
+        // `derived.cpu_pct` is the one deliberate exception: WIRE §4.7 says derived
+        // metrics are not produced, and its `Source` is what says so here rather than a
+        // hand-kept list of names.
+        let registered: std::collections::BTreeSet<String> = registry
+            .metrics()
+            .iter()
+            .filter(|metric| metric.source() != Source::Derived)
+            .map(|metric| metric.name().to_string())
+            .collect();
+        let published: std::collections::BTreeSet<String> = METRIC_MAPPINGS
+            .iter()
+            .map(|&(_, _, name)| name.to_string())
+            .collect();
+        let registry_only: Vec<&str> = registered
+            .difference(&published)
+            .map(String::as_str)
+            .collect();
+        let sampler_only: Vec<&str> = published
+            .difference(&registered)
+            .map(String::as_str)
+            .collect();
+        assert!(
+            registry_only.is_empty(),
+            "the registry declares names with no METRIC_MAPPINGS row, so they never become \
+             a column: {registry_only:?}"
+        );
+        assert!(
+            sampler_only.is_empty(),
+            "METRIC_MAPPINGS publishes names the registry does not declare, so the sampler \
+             refuses to start: {sampler_only:?}"
         );
     }
 
