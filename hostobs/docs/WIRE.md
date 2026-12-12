@@ -750,7 +750,8 @@ with its corr and ends with END.
 `resource-limits` is served by M5: its `resource-limits/1` contract serves observer-level host facts
 (memory limits, `cpu.max` quota/period, cpu and memory PSI for the slice and ancestors, plus fail-closed
 systemd unit resolution). It is not a metric column, sample or window. Its closed refusal vocabulary is
-`unit-unresolvable`, `unit-not-loaded`, `unit-not-running`, `cgroup-path-not-absolute`, `unsupported`,
+`unit-unresolvable`, `unit-not-loaded`, `unit-not-running`, `cgroup-path-not-absolute`, or `internal`
+when the request established nothing about the unit (below), plus the fact states `unsupported`,
 `not-implemented`, `unknown`; `budget` is not used. A request at `observe`, `operator` or `control` is
 `forbidden`: the level does not know that verb (§4.2 step 6), which is not the `unknown-verb` of §4.2
 step 9 (a verb the level knows and this build does not serve there).
@@ -1290,7 +1291,10 @@ reads one reply line, exits 0 (`--require`: non-zero on any failure; otherwise a
 9.1 `hostobs/1` = major 1. A minor is additive: new optional sections, new required sections only
 inside replies to requests that asked for them under the negotiated minor, new verbs, new optional
 request keys, new reply keys, new quality codes, new error codes. Nothing of minor *m* is sent to a
-peer that negotiated `< m`.
+peer that negotiated `< m`. An error code added to a capability that already exists is not a minor
+of its own: its minor is the one that introduced the verb (or the code's own verb row), and a code
+for a new verb belongs to the minor that adds the verb. A client MUST carry a code it does not
+recognize as its raw text and MUST NOT treat it as a protocol error.
 9.2 A section's layout is frozen at version 1; a change gets a **new kind code** (a known kind with an
 unknown version is refused, `frame.rs` `decode_block`). Unknown optional sections are skipped by
 `len`; unknown required ones are refused, surfaced to the client caller as `unsupported-section`.
@@ -1308,6 +1312,12 @@ version 1 (§13 V-1).
 `internal`, `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`, `unit-not-running` (the
 request refusals of `resource-limits/1`, §4.13; the list grows only with a verb's own capability, never
 inside one).
+The codes after `internal` are `resource-limits/1`'s (§4.13), and they belong to minor 2 — the minor
+that introduced that verb; none of them is a minor of its own (§9.1). The list is closed for the
+server and not for the client: a client MUST carry a code it does not recognize as its raw text
+and MUST NOT treat it as a protocol error. `internal` and every code a later minor adds reach a
+client the same way, so validating a received code against this list is not a check a client may
+perform — it breaks on a code the server is entitled to send.
 `detail` keys: `budget` → `{"pool": "subscriptions"|"uid-selections"|"selections"|"rows"|"query"|"spans"}`
 `rate-limited` → `{"retry_after_ms": u32}`; `bad-request` → `{"key": str}` (dotted path of the
 offending key, `""` for a JSON text error); `unsupported-feature` → `{"feature": str}`; every other

@@ -62,8 +62,8 @@
   (a network namespace does not unshare it) — `python/tests/test_deploy_units.py` pins that
   argument rather than leaving it prose. README, `docs/CONSUMERS.md`, `docs/DESIGN-GUIDE.md`,
   `docs/WIRE.md` and `docs/PROBE-PROCESS.md` now say the verb is served and name the key.
-- **Fixed (M5 fix round / HOB-124):** the slice facts are read at the absolute
-  `/sys/fs/cgroup<ControlGroup>` systemd's relative `ControlGroup` resolves against, no longer below
+- **Fixed (M5 fix round / HOB-124):** the slice facts are read at `/sys/fs/cgroup<ControlGroup>`
+  — the cgroup mount, where systemd's absolute `ControlGroup` is found — not below
   `probe.cgroup_root`; and a slice *directory* that is not there now makes that slice's facts
   `unknown` ("could not be determined"), while a missing file inside a directory that exists keeps
   its `unsupported`/`absent` meaning. `probe.cgroup_root` is the sampler's subtree root
@@ -72,14 +72,16 @@
   plausible reply that said the kernel lacked six files it has. `[resource_limits]` gains no key:
   the read root is the cgroup mount, a host fact the adapter states.
 - **Changed (M5 fix round / HOB-124):** WIRE §10's closed list gains `unit-not-running`. A `loaded`
-  unit whose `ControlGroup` is empty — an inactive, failed or still-activating unit, which is the
-  commonest state of most units on a healthy host — has no cgroup to read, so it is now answered
-  `unit-not-running` instead of `cgroup-path-not-absolute`; the latter keeps its literal meaning, a
-  non-empty `ControlGroup` that is not absolute. The §10 list is wire vocabulary, so the change is
-  recorded here and in WIRE §4.13/§10, `serve::Code::ALL`, `client::ERROR_CODES` (compared by
-  `crates/client/tests/error_codes.rs`) and the adopter trio; `PROTO_MINOR` stays 2, because no
-  frame, section or request grammar changed. A peer that has not updated still reads the code as its
-  raw text: the Rust and Python clients deliberately do not refuse a code outside its own list.
+  unit whose `ControlGroup` is empty — an inactive unit, or a failed one with no processes left —
+  has no cgroup to read, so it is now answered `unit-not-running` instead of
+  `cgroup-path-not-absolute`; the latter keeps its literal meaning, a non-empty `ControlGroup` that
+  is not absolute. The §10 list is wire vocabulary, so the change is recorded here and in WIRE
+  §4.13/§10, `serve::Code::ALL`, `client::ERROR_CODES` (compared by
+  `crates/client/tests/error_codes.rs`), the Python fixture (compared by
+  `python/tests/test_closed_vocabularies.py`) and the adopter trio. `PROTO_MINOR` stays 2, because an
+  error code added to a capability that already exists is not a minor of its own — its minor is the
+  one that introduced the verb — and WIRE §9.1/§10 now state that rule together with the client
+  rule that makes a closed server list safe.
 - **Note (M5 / HOB-124):** no gate runs a real systemd or reads a real cgroup tree. What the lanes
   prove is the seams, the refusal mapping and the configuration contract; a host or VM acceptance
   run is still the only proof of a real answer, and none was made.
