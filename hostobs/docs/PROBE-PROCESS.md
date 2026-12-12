@@ -372,7 +372,8 @@ systemctl_path = "/usr/bin/systemctl"
 - Every other bound stays at its compiled default (WIRE §5.1 as amended by P-06) and is announced
   in `hello.limits`. A package that needs a key adds it, required from then on.
 - `cgroup_root` is configurable so the probe can watch a subtree, or a fixture tree in a test.
-  `/proc` is fixed.
+  `/proc` is fixed. It is the sampler's root and nothing else: `resource-limits` reads systemd's
+  absolute `ControlGroup` paths below `/sys/fs/cgroup` and never below this key (WIRE §4.13).
 
 **Alternative: a full `[limits.<level>]` table mirroring `Limits`.** Lost: 69 keys (23 per level,
 three levels) that nobody changes in the slice, and P-06 is moving the unified ones to probe-wide

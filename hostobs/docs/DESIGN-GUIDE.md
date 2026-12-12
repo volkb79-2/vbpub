@@ -64,8 +64,20 @@ deployment's paths in sync with the configuration, and it would buy nothing that
 mount does not already give. `python/tests/test_deploy_units.py` pins the argument (ProtectSystem
 is `strict`, none of those five keys is set, `AF_UNIX` is the only address family,
 `PrivateNetwork` is present and the configured program and roots live under `/usr` and `/etc`).
+The slice reads are anchored at the cgroup mount, not at the sampler's root. systemd's
+`ControlGroup` is by definition the path below the cgroup mount, so the six files are read at
+`/sys/fs/cgroup<ControlGroup>`. Reusing `probe.cgroup_root` for them was the alternative, and it is
+rejected: PROBE-PROCESS.md §(g) licenses that key to be a subtree or a fixture tree, so re-rooting
+systemd's absolute paths under it makes a healthy slice answer `unsupported` for six files that
+exist — a complete, plausible reply that says the wrong thing. The read root is therefore a fixed
+host fact and not a configuration key.
+
 Two facts stay host facts, and no gate here proves them: whether the configured program exists
-and can reach a running systemd, and whether a real cgroup tree answers the six reads.
+and can reach a running systemd, and whether a real cgroup tree answers the six reads. A third
+assumption is the cgroup namespace: the probe must read the same cgroup tree systemd answers from.
+A probe whose cgroup namespace differs (the containerised deployment HOB-124 exists for) answers
+`unknown` for a slice it cannot see — "could not be determined" — and never `unsupported`, which
+would claim the kernel lacks the files.
 
 **The child's program is a deployment fact.** `systemctl_path` is required, absolute and
 without `..`; the probe validates its shape at start-up and never its existence, so a host with

@@ -60,6 +60,15 @@
   (a network namespace does not unshare it) — `python/tests/test_deploy_units.py` pins that
   argument rather than leaving it prose. README, `docs/CONSUMERS.md`, `docs/DESIGN-GUIDE.md`,
   `docs/WIRE.md` and `docs/PROBE-PROCESS.md` now say the verb is served and name the key.
+- **Fixed (M5 fix round / HOB-124):** the slice facts are read at the absolute
+  `/sys/fs/cgroup<ControlGroup>` systemd's relative `ControlGroup` resolves against, no longer below
+  `probe.cgroup_root`; and a slice *directory* that is not there now makes that slice's facts
+  `unknown` ("could not be determined"), while a missing file inside a directory that exists keeps
+  its `unsupported`/`absent` meaning. `probe.cgroup_root` is the sampler's subtree root
+  (PROBE-PROCESS.md §(g) licenses it as a subtree or a fixture tree), so re-rooting systemd's
+  absolute paths under it turned every leaf of a healthy slice `unsupported` — a complete,
+  plausible reply that said the kernel lacked six files it has. `[resource_limits]` gains no key:
+  the read root is the cgroup mount, a host fact the adapter states.
 - **Changed (M5 fix round / HOB-124):** WIRE §10's closed list gains `unit-not-running`. A `loaded`
   unit whose `ControlGroup` is empty — an inactive, failed or still-activating unit, which is the
   commonest state of most units on a healthy host — has no cgroup to read, so it is now answered

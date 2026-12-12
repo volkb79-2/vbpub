@@ -52,6 +52,17 @@ fn facts(fs: &MemFs, control_group: &str) -> SliceFacts {
     read_slice(fs, &root(), control_group, Bounds::POLICY)
 }
 
+/// A slice directory that exists and holds no files.
+///
+/// The per-file absence tests assert what a missing *file* means, so the directory they read
+/// must be there: a directory that is not there makes every fact `unknown`, which is a
+/// different fact and is asserted by its own test.
+fn empty_slice(control_group: &str) -> MemFs {
+    let mut fs = MemFs::new();
+    fs.directory(below(control_group), 1);
+    fs
+}
+
 fn ancestor(unit: &str, control_group: &str) -> SliceAncestor {
     SliceAncestor {
         unit: String::from(unit),
@@ -98,7 +109,7 @@ fn the_pressure_facts_are_the_kernel_ratios_window_by_window() {
 
 #[test]
 fn a_max_quota_is_the_word_max_and_the_period_stays_its_own_fact() {
-    let mut fs = MemFs::new();
+    let mut fs = empty_slice("system.slice/bar.slice");
     fs.file(
         below("system.slice/bar.slice").join("cpu.max"),
         "max 100000\n",
@@ -111,7 +122,7 @@ fn a_max_quota_is_the_word_max_and_the_period_stays_its_own_fact() {
 
 #[test]
 fn absent_controller_files_are_unsupported_and_never_a_zero() {
-    let mut fs = MemFs::new();
+    let mut fs = empty_slice("system.slice/foo.service");
     fs.file(
         below("system.slice/foo.service").join("memory.current"),
         "4096\n",
@@ -127,7 +138,7 @@ fn absent_controller_files_are_unsupported_and_never_a_zero() {
 
 #[test]
 fn absent_pressure_files_are_unsupported_and_a_missing_full_line_is_unsupported_too() {
-    let mut fs = MemFs::new();
+    let mut fs = empty_slice("system.slice/foo.service");
     // A kernel with PSI but no `full` line for CPU: `some` is a fact, `full` is not.
     fs.file(
         below("system.slice/foo.service").join("cpu.pressure"),
@@ -149,7 +160,7 @@ fn absent_pressure_files_are_unsupported_and_a_missing_full_line_is_unsupported_
 
 #[test]
 fn an_unparsable_file_is_unknown_for_every_fact_it_would_carry() {
-    let mut fs = MemFs::new();
+    let mut fs = empty_slice("system.slice/foo.service");
     let path = below("system.slice/foo.service");
     fs.file(path.join("memory.current"), "not-a-number\n", 2);
     fs.file(path.join("memory.max"), "12 34\n", 3);
@@ -170,7 +181,7 @@ fn an_unparsable_file_is_unknown_for_every_fact_it_would_carry() {
 
 #[test]
 fn an_over_long_file_is_unknown_and_not_a_prefix() {
-    let mut fs = MemFs::new();
+    let mut fs = empty_slice("system.slice/foo.service");
     fs.file(
         below("system.slice/foo.service").join("memory.current"),
         "1048576\n",
@@ -185,6 +196,8 @@ fn an_over_long_file_is_unknown_and_not_a_prefix() {
 #[test]
 fn the_read_is_root_anchored_below_the_given_root() {
     let mut fs = MemFs::new();
+    fs.directory("/cg/system.slice", 1);
+    fs.directory("/system.slice", 4);
     fs.file("/cg/system.slice/memory.current", "4096\n", 2);
     // A cgroup with the same path *outside* the root the reader was given is invisible.
     fs.file("/system.slice/memory.current", "1\n", 3);

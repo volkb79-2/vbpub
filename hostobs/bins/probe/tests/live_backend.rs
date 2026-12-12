@@ -52,7 +52,7 @@ fn fixture_annotator() -> Annotator {
 fn host_facts() -> HostFacts {
     // This file never asks a host fact; a `resource-limits` request here would be refused
     // `internal` rather than answered from a fixture that is not a host.
-    HostFacts::refusing(fixture_base().join("cgroupfs"))
+    HostFacts::refusing()
 }
 
 fn identity() -> Identity {

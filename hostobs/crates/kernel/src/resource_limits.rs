@@ -16,6 +16,11 @@
 //! - **The read is bounded and root-anchored.** Every file is read through
 //!   [`read_file`] with the caller's [`Bounds`], below [`cgroup_dir`], so a reader never
 //!   touches a path outside the root the probe gave it.
+//! - **A slice directory that is not there is `unknown`, not `unsupported`.** A missing
+//!   *file* inside an existing directory is a controller or feature absence and keeps its own
+//!   state; a missing *directory* means the cgroup the resolver named is not below the tree
+//!   that was read (a cgroup-namespace mismatch, or a root that is not the cgroup mount), so
+//!   not one of its facts was established.
 //! - **The slice walk is structural.** systemd places a unit's cgroup below the
 //!   directories of its enclosing slices, so the enclosing slices are exactly the path
 //!   components that end in `.slice`, nearest first, with the root slice `-.slice` at
@@ -268,6 +273,40 @@ pub struct SliceFacts {
     pub psi: PsiFacts,
 }
 
+impl SliceFacts {
+    /// The facts of a slice whose directory could not be reached at all: every leaf `unknown`
+    /// ("could not be determined") and never `unsupported`, which would claim the kernel does
+    /// not provide a file that was never looked at.
+    #[must_use]
+    pub const fn undetermined() -> SliceFacts {
+        let fact = Fact::unknown();
+        let window = PsiWindow {
+            avg10: fact,
+            avg60: fact,
+            avg300: fact,
+        };
+        let domain = PsiDomain {
+            some: window,
+            full: window,
+        };
+        SliceFacts {
+            memory: MemoryFacts {
+                current: fact,
+                max: fact,
+                high: fact,
+            },
+            cpu_max: CpuMaxFacts {
+                quota: fact,
+                period: fact,
+            },
+            psi: PsiFacts {
+                cpu: domain,
+                memory: domain,
+            },
+        }
+    }
+}
+
 /// One enclosing slice: its unit name and its absolute `ControlGroup`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SliceAncestor {
@@ -321,6 +360,9 @@ pub fn read_slice<F: Fs + ?Sized>(
     bounds: Bounds,
 ) -> SliceFacts {
     let dir = cgroup_dir(root, control_group);
+    if !dir_is_present(fs, &dir) {
+        return SliceFacts::undetermined();
+    }
     let memory = MemoryFacts {
         current: read_u64_fact(fs, &dir, "memory.current", bounds),
         max: read_limit_fact(fs, &dir, "memory.max", bounds),
@@ -342,6 +384,15 @@ pub fn read_slice<F: Fs + ?Sized>(
         cpu_max,
         psi,
     }
+}
+
+/// Whether the slice directory itself is there.
+///
+/// A directory that cannot be stat'ed is not a fact either: a permission failure and a
+/// missing directory both leave every fact undetermined, while a missing *file* inside a
+/// directory that exists keeps the absence code its reader asked for.
+fn dir_is_present<F: Fs + ?Sized>(fs: &F, dir: &Path) -> bool {
+    matches!(fs.meta(dir), Ok(meta) if meta.is_directory)
 }
 
 fn read_u64_fact<F: Fs + ?Sized>(fs: &F, dir: &Path, file: &'static str, bounds: Bounds) -> Fact {
