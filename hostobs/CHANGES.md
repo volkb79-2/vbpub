@@ -34,7 +34,8 @@
   domains with their kernel-provided `avg10`/`avg60`/`avg300` windows. Each fact is `value` or
   one of `unsupported` (the kernel does not provide it), `not-implemented` (this build does not
   read it) or `unknown` (it could not be determined); `budget` never stands for any of them.
-  The refusals are `unit-unresolvable`, `unit-not-loaded` and `cgroup-path-not-absolute`, and a
+  The refusals are `unit-unresolvable`, `unit-not-loaded`, `unit-not-running` and
+  `cgroup-path-not-absolute`, and a
   request at `observe`, `operator` or `control` is `forbidden` (WIRE §4.13).
 - **Added (M5 / HOB-124):** the kernel reader (`crates/kernel/src/resource_limits.rs`) reads the
   six slice files with the four fact states and the one quality→state mapping, and
@@ -59,6 +60,15 @@
   (a network namespace does not unshare it) — `python/tests/test_deploy_units.py` pins that
   argument rather than leaving it prose. README, `docs/CONSUMERS.md`, `docs/DESIGN-GUIDE.md`,
   `docs/WIRE.md` and `docs/PROBE-PROCESS.md` now say the verb is served and name the key.
+- **Changed (M5 fix round / HOB-124):** WIRE §10's closed list gains `unit-not-running`. A `loaded`
+  unit whose `ControlGroup` is empty — an inactive, failed or still-activating unit, which is the
+  commonest state of most units on a healthy host — has no cgroup to read, so it is now answered
+  `unit-not-running` instead of `cgroup-path-not-absolute`; the latter keeps its literal meaning, a
+  non-empty `ControlGroup` that is not absolute. The §10 list is wire vocabulary, so the change is
+  recorded here and in WIRE §4.13/§10, `serve::Code::ALL`, `client::ERROR_CODES` (compared by
+  `crates/client/tests/error_codes.rs`) and the adopter trio; `PROTO_MINOR` stays 2, because no
+  frame, section or request grammar changed. A peer that has not updated still reads the code as its
+  raw text: the Rust and Python clients deliberately do not refuse a code outside its own list.
 - **Note (M5 / HOB-124):** no gate runs a real systemd or reads a real cgroup tree. What the lanes
   prove is the seams, the refusal mapping and the configuration contract; a host or VM acceptance
   run is still the only proof of a real answer, and none was made.

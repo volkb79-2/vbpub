@@ -82,7 +82,8 @@ quota of `max` is no quota, not a very large quota; period remains its own value
 
 The public refusal vocabulary is closed: `unit-unresolvable` (systemd cannot resolve the unit),
 `unit-not-loaded` (not loaded from an authored fragment root, including transient or typo-created
-slices), `cgroup-path-not-absolute` (resolved `ControlGroup` is not absolute), `unsupported` (the
+slices), `unit-not-running` (loaded, and its `ControlGroup` is empty because it is not running),
+`cgroup-path-not-absolute` (the `ControlGroup` it did resolve is not absolute), `unsupported` (the
 kernel does not provide a fact), `not-implemented` (this build does not read a fact), and `unknown`
 (the fact could not be determined). The last three are fact states; they are not interchangeable,
 and `budget` is never used for them. The verb is served at `observer`: the probe resolves one

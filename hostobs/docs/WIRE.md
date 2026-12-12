@@ -750,8 +750,8 @@ with its corr and ends with END.
 `resource-limits` is served by M5: its `resource-limits/1` contract serves observer-level host facts
 (memory limits, `cpu.max` quota/period, cpu and memory PSI for the slice and ancestors, plus fail-closed
 systemd unit resolution). It is not a metric column, sample or window. Its closed refusal vocabulary is
-`unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`, `unsupported`, `not-implemented`,
-`unknown`; `budget` is not used. A request at `observe`, `operator` or `control` is `forbidden` (the
+`unit-unresolvable`, `unit-not-loaded`, `unit-not-running`, `cgroup-path-not-absolute`, `unsupported`,
+`not-implemented`, `unknown`; `budget` is not used. A request at `observe`, `operator` or `control` is `forbidden` (the
 verb is known there and served at neither of those levels).
 
 **`resource-limits/1` — served at `observer`.** It is an annotation-grade
@@ -773,7 +773,9 @@ code fallback for an absent list, and a missing or empty list is a probe start-u
 
 The refusal vocabulary is closed: `unit-unresolvable` means systemd cannot resolve the named unit;
 `unit-not-loaded` means it is not `loaded` from an authored fragment root (including a transient or
-typo-created slice); `cgroup-path-not-absolute` means the resolved `ControlGroup` is not absolute.
+typo-created slice); `unit-not-running` means it is `loaded` and its `ControlGroup` is empty — systemd
+knows the unit and it is not running, so it has no cgroup now; `cgroup-path-not-absolute` means the
+non-empty `ControlGroup` systemd returned is not absolute.
 For an individual fact, `unsupported` means the kernel does not provide it, `not-implemented` means
 this build does not read it, and `unknown` means it could not be determined. These meanings are
 distinct; `budget` MUST NOT stand for any of them. The verb is served at `observer` only; asking for it
@@ -1289,8 +1291,9 @@ version 1 (§13 V-1).
 `frame-too-large`, `deadline`, `idle`, `slow-client`, `shutting-down` (the §5.4 fatal set),
 `bad-request`, `unknown-verb`, `forbidden`, `too-many-requests`, `budget`, `rate-limited`, `not-found`,
 `cursor-invalid`, `span-unknown`, `unsupported-feature`, `session-lost`, `window-lost`, `data-gap`,
-`internal`, `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute` (the three request refusals of
-`resource-limits/1`, §4.13; the list grows only with a verb's own capability, never inside one).
+`internal`, `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`, `unit-not-running` (the
+request refusals of `resource-limits/1`, §4.13; the list grows only with a verb's own capability, never
+inside one).
 `detail` keys: `budget` → `{"pool": "subscriptions"|"uid-selections"|"selections"|"rows"|"query"|"spans"}`
 `rate-limited` → `{"retry_after_ms": u32}`; `bad-request` → `{"key": str}` (dotted path of the
 offending key, `""` for a JSON text error); `unsupported-feature` → `{"feature": str}`; every other
