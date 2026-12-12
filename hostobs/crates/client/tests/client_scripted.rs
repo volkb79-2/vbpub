@@ -430,7 +430,7 @@ fn request_returns_the_validated_reply() {
 
 #[test]
 fn every_server_error_code_is_a_typed_server_error() {
-    for code in ERROR_CODES {
+    for &code in ERROR_CODES {
         let mut tail = rep_err(2, code, "{\"pool\":\"rows\"}");
         tail.extend(rep_ok(3, "{}"));
         let (mut client, rig) = session(&tail);

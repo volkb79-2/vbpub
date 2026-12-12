@@ -26,12 +26,14 @@ pub const FATAL_CODES: [&str; 10] = [
     "shutting-down",
 ];
 
-/// The closed list of wire error codes (WIRE.md §10).
+/// The closed list of wire error codes (WIRE.md §10), in the published order.
 ///
-/// `crates/client/tests/error_codes.rs` compares this list with `hostobs_serve::codes::Code::ALL`
-/// in this order, so a code added to one copy and not the other is a test failure rather than a
-/// consumer that cannot classify a code a real server sends.
-pub const ERROR_CODES: [&str; 28] = [
+/// `fixtures/registry/error-codes.json` is the list's source, and `tests/error_codes.rs` compares
+/// this copy to it name by name, so a code added, reordered or misspelled here fails naming this
+/// copy and the code. It is a slice, not an array: the length is the registry's and is compared
+/// to it, rather than a literal that a reorder of the same length would leave silent. Indexing
+/// and `.contains` are unaffected; iterating it yields `&&str`.
+pub const ERROR_CODES: &'static [&str] = &[
     "unknown-mode",
     "unsupported-version",
     "hello-required",
