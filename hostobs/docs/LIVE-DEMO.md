@@ -118,19 +118,28 @@ again. `tools/live-demo.py` has a second mode that reads one and judges it with 
 python3 -I tools/live-demo.py --assess-transcript /tmp/hostobs-live-demo.txt --ticks 10
 ```
 
-It prints exactly one line, `ASSESS PASS` or `ASSESS FAIL <reason>`, where `<reason>` is
+It prints one line on stdout, `ASSESS PASS` or `ASSESS FAIL <reason>`, where `<reason>` is
 `assess()`'s own text, and exits **0** on PASS, **1** on FAIL and **2** on a usage refusal: a
-missing or unreadable `--assess-transcript` path (the message names it), a missing, non-integer
+missing or unreadable `--assess-transcript` path (the message names the path it resolved), a missing, non-integer
 or non-positive `--ticks`, or any run option (`--probe`, `--watch`, `--cgroup-root`, `--out`)
 given beside the mode. The mode reads the file and does nothing else — no probe process, no
 socket, no temporary directory — so it needs no dev/lane container marker.
 
-**Why it exists.** The P-11(b) guest checker is bash, because the Debian cloud image has no
-`python3`, and it matches substrings: `blocks=60` anywhere on a line, `closed<TAB>blocks=1` for
-the operator stream, distinct sequence numbers without a row count. In that run a transcript
-that duplicated a tick, lost ten rows of one tick or replayed a sequence replayed PASS.
-Judging the recording here gives a guest's transcript — or an old run — the verdict its rows
-imply, with `assess()` as the only rule set.
+**What the recording must be.** `assess()` finds its streams by section marker, so the file must
+carry the demo's own headings: `=== watch observe ===`, `=== watch operator ===` and a
+`=== probe exit ===` section with `probe exit: 0 (graceful SIGTERM)`; `=== probe stderr ===` is
+read for a panic. A recording without them is refused as `watch observe did not exit 0`, which
+names neither the missing section nor the expected shape — a limitation of `assess()`, not of
+this mode. `--ticks N` must equal the recording's observe block count: a 60-block recording
+judged with `--ticks 10` fails `expected 10 ticks, got 60`.
+
+**Why it exists.** The P-11(b) guest checker matched substrings in bash: `blocks=60` anywhere on
+a line, `closed<TAB>blocks=1` for the operator stream, distinct sequence numbers without a row
+count. In that run a transcript that duplicated a tick, lost ten rows of one tick or replayed a
+sequence replayed PASS. Judging the recording here gives a recording — a guest's transcript, or
+an old run — the verdict its rows imply, with `assess()` as the only rule set. (The 2026-12-12
+Debian 13 run shows the cloud image does ship `python3` — 3.13.5 first boot — so "the guest
+could not run this" is not the reason; the reason is that a rule set written twice drifts.)
 
 **A full-table selection.** The demo's default selection asks three metrics. A run that should
 exercise the model table passes `--selection` explicitly, naming every metric
@@ -158,13 +167,20 @@ hostobs-watch --socket /run/hostobs/observe/hostobs.sock --level observe --ticks
 ]}'
 ```
 
-Each tick line is one `(entity, metric)` cell, so a block printed with fewer metric columns has
-fewer rows and the equal-row-count rule fails it. A full-table selection is a superset request,
-not a promise of 55 columns: the `host.*` columns and the daemon's own `probe.*` are `absent` on
-every row but the root, derived metrics are not produced, and a metric the turn has no column
-for yields no column (`docs/WIRE.md` §4.7). Those `absent` cells are legitimate rows — the
-quality rule accepts any non-`ok` code whose value is `<not-measured>`, so `absent` is not a
-`FAIL` by itself, and a recording that carries them passes when the rest of the rules hold.
+Each tick line is one `(entity, metric)` cell, so a block printed with a **non-empty** column
+set and fewer metric columns has fewer rows, and the equal-row-count rule fails it. The
+empty-column form is the exception: `watch` prints one compact `tick<TAB>seq=N<TAB>rows=<n>
+<TAB>columns=0` line carrying no value and no quality, which the row-count rule counts as one
+row; the full-row rule is what refuses it, because a line without a value and a quality is not a
+measurement.
+
+A full-table selection is a superset request, not a promise of 55 columns. The `host.*` and the
+daemon's own `probe.*` metrics appear **only** on the root row — a selection naming them on a
+subtree produces no such rows at all, never a row with an `absent` cell — while derived metrics
+are not produced and a metric the turn has no column for yields no column (`docs/WIRE.md` §4.7).
+The `absent` cells a recording does carry are legitimate rows: the quality rule accepts any
+non-`ok` code whose value is `<not-measured>`, so `absent` is not a `FAIL` by itself, and a
+recording that carries them passes when the rest of the rules hold.
 
 ## Part (b): Debian VM/systemd outline
 

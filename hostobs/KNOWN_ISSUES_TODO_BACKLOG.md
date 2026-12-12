@@ -91,7 +91,7 @@ holds the full bodies.
 | HOB-97 | `watch`'s hello-derived interval default loses its reason and can refuse a legal hello | Minor | OPEN (P-hostobs-11(a) r2) |
 | HOB-98 | P-hostobs-11/P-12 residual doc, lane-comment and coverage-header nits | Minor | PARTLY FIXED, rest OPEN ((e) closed by the P-11(b) follow-ups; (a)-(d) open) |
 | HOB-99 | The probe's self-overhead was unmeasured on native hardware with a release build | Major | PARTLY MEASURED (native release figure in a container, 2026-12-10, 1 entity); host own-cgroup variant OPEN |
-| HOB-100 | The next VM run must check the tightened verdict rules, the full model table, a reboot, a non-root operator member and the cgroup controller files | Minor | FIXED (2026-12-12 VM run: checker hands its transcript to `assess()`, full table, second boot, non-root operator, controller files) |
+| HOB-100 | The next VM run must check the tightened verdict rules, the full model table, a reboot, a non-root operator member and the cgroup controller files | Minor | PARTLY FIXED (2026-12-12 VM run: `assess()` judge, second boot, non-root operator, `/` controllers; criterion 2 and the per-cgroup controller capture OPEN, HOB-129) |
 | HOB-101 | `watch` prints the client's own loop count in its `closed` line, not the server's END `blocks`/`dropped` | Minor | OPEN (P-11(b) final review F6) |
 | HOB-102 | Freeze state is not a sampled metric | Major | FIXED in tree (M3 B8); live frozen-scope evidence open |
 | HOB-103 | Effective CPU time needs server-side M5 window verbs and event attribution | Major | OPEN (M5 window/1) |
@@ -1547,11 +1547,12 @@ verdict that can pass a transcript it should reject.
   and for each cgroup that carries an `absent` cell, so `docs/LIVE-DEMO.md`'s `absent` table is
   shown by the kernel rather than inferred (final review F7).
 
-**Closed 2026-12-12.** A VM run on v1001 (Debian 13 cloud image, kernel 6.12.121) installed the
-shipped units, rebooted once, and measured all five: the verdict stream is `assess()`'s
+**Partly closed 2026-12-12; criterion 2 and half of criterion 5 remain open (HOB-129).** A VM
+run on v1001 (Debian 13 cloud image, kernel 6.12.121, product from `33d9cda78`) installed the
+shipped units, rebooted once, and measured the rest: the verdict stream is `assess()`'s
 (`tools/live-demo.py --assess-transcript`, `ASSESS PASS`, 60 ticks × 45 columns, transcript
-sha256 verified against the guest's own declaration); the three sockets were active at
-08:33:32 with `ActiveEnterTimestamp` before this unit's first read at 08:33:35; a non-root
+sha256 `49e659a6…` verified against the guest's own declaration); the three sockets entered
+`active` at 08:42:27 with this unit's first read at 08:42:29, before any connection; a non-root
 `hostobs-operator` member completed one operator tick (`exit 0`) while a non-root non-member
 was refused (`exit 1`); and `cgroup.controllers`/`cgroup.subtree_control` were captured for
 `/` (`cpuset cpu io memory hugetlb pids rdma misc` / `memory pids`). The same run answered
@@ -1559,11 +1560,16 @@ was refused (`exit 1`); and `cgroup.controllers`/`cgroup.subtree_control` were c
 its control group, slice chain and live memory/PSI facts; a loaded-but-inactive unit returned
 `unit-not-running`; an unresolvable name returned `unit-unresolvable`.
 
-What the run also produced, and what it could not: **nine of the model table's 55 names
-yielded no column** — `cpu.busy_pct`, `zswap.*`, `ksm.*`, `memevl.oom_kill`, `probe.resets`
-(HOB-129); the full-table selection was split (all 54 produced metrics on the root row, 44
-cgroup-scope metrics on `/system.slice`) because `max_rows` is 1024 and 54 × 36 entities does
-not fit; `derived.cpu_pct` was requested alone and yielded a zero-row block, which is WIRE
+What the run also produced, and what it could not: **nine of the model table's 55 names yielded
+no column** — `cpu.busy_pct`, `zswap.*`, `ksm.*`, `memevl.oom_kill`, `probe.resets` (HOB-129),
+so criterion 2's "every registered metric appears in every tick's columns" did **not** hold; the
+full-table selection was split because `max_rows` is 1024 and 54 names × every entity does not
+fit — a 54-name request on the root row produced **45** columns per tick, and a 44-metric
+cgroup-scope request on `/system.slice` produced **36** rows per tick (the request counts, not
+the served counts, are 54 and 44); and criterion 5's per-cgroup half was not captured: the
+guest's absent-cell detector failed with `awk` syntax errors (four of them in the transcript),
+while the transcript itself shows an `absent` cell on `/system.slice/systemd-udevd.service/udev`
+— so that capture stays open with HOB-129's run; `derived.cpu_pct` was requested alone and yielded a zero-row block, which is WIRE
 §4.7's "derived metrics are not produced" witnessed rather than assumed; and `cpu.max`
 quota/period came back `unsupported` on this guest, which is the host's own answer rather than
 a defect.
@@ -1594,11 +1600,12 @@ that guest: `cpu.busy_pct`, `zswap.enabled`, `zswap.max_pool_percent`, `zswap.po
 **Why it matters:** a consumer that reads the model table to build a selection — which is what
 `docs/LIVE-DEMO.md` now tells it to do — gets a selection whose columns silently shrink. The
 same class as the four copies of the error-code list: two tables that must agree, with no
-comparison between them. `supported_metrics` fails loudly only on a *missing* mapping, not on
-an extra registration.
+comparison between them. `supported_metrics` fails loudly only when a **mapping** has no
+registration (`registry.get(name)`), never when a **registration** has no mapping — which is
+exactly the direction the nine fall in.
 
-**Exit criteria.** One test compares `metric::registry()`'s names against `METRIC_MAPPINGS` and
-names both directions (`registry-only` vs `sampler-only`, the derived name excepted by its
+**Exit criteria.** One test compares `sampler_baseline()`'s (`crates/model/src/metric.rs:665`)
+registered names against `METRIC_MAPPINGS` and names both directions (`registry-only` vs `sampler-only`, the derived name excepted by its
 `Source`), so a registration without a mapping and a mapping without a registration are both
 red; or the nine are declared deliberately unmapped with a reason in the table itself, and the
 comparison asserts that set exactly. `docs/LIVE-DEMO.md`'s full-table paragraph then says which

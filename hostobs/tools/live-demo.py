@@ -50,10 +50,16 @@ class Arguments:
 
 
 class Assessment:
-    """`--assess-transcript`: the recorded transcript to judge and the ticks it was asked for."""
+    """`--assess-transcript`: the recording to judge, as typed and as resolved, and its ticks.
 
-    def __init__(self, transcript: Path, ticks: int):
+    The refusal names the path **as the caller typed it** and adds the resolved path only when
+    they differ, so a transcript behind a symlink is reported under the name the caller used and
+    not under one it never typed.
+    """
+
+    def __init__(self, transcript: Path, resolved: Path, ticks: int):
         self.transcript = transcript
+        self.resolved = resolved
         self.ticks = ticks
 
 
@@ -102,7 +108,8 @@ def parse_args(argv: list[str]) -> Arguments | Assessment | int:
         transcript = values["--assess-transcript"]
         if not transcript:
             return usage_error("--assess-transcript requires a path")
-        return Assessment(Path(transcript).resolve(), ticks)
+        resolved = Path(transcript).resolve()
+        return Assessment(Path(transcript), resolved, ticks)
     for required in ("--probe", "--watch", "--ticks"):
         if required not in values:
             return usage_error(f"{required} is required")
@@ -364,10 +371,13 @@ def assess_transcript(assessment: Assessment) -> int:
     The mode reads the file and nothing else: it starts no process, opens no socket and
     creates no temporary directory, so it is safe outside a container.
     """
+    where = str(assessment.transcript)
+    if assessment.resolved != assessment.transcript:
+        where = f"{where} (resolved: {assessment.resolved})"
     try:
-        text = assessment.transcript.read_text(encoding="utf-8")
+        text = assessment.resolved.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
-        return usage_error(f"cannot read --assess-transcript {assessment.transcript}: {error}")
+        return usage_error(f"cannot read --assess-transcript {where}: {error}")
     passed, reason = assess(text, assessment.ticks)
     print("ASSESS PASS" if passed else f"ASSESS FAIL {reason}")
     return 0 if passed else 1
