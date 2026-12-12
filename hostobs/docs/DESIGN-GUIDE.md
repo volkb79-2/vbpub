@@ -52,9 +52,9 @@ of our own (no such crate is in the lock file, and a hand-rolled bus is a second
 keep correct) and a worker pool with completion events (PROBE-PROCESS.md §(b), lost with D5).
 
 **`D-HOB126-1`: the resolution is keyed by the published sequence, never by a clock.** A tick is
-this protocol's unit of published state: every turn answers from exactly one published tick
-(`status` names its `seq`), so a resolution — a `control_group` or a refusal — carries that tick's
-attribution and nothing else. A wall-clock TTL was the alternative: it expires inside a tick, so
+this protocol's unit of published state: every turn answers from exactly one published tick, so
+a resolution — a `control_group` or a refusal — carries that tick's attribution and nothing
+else. A wall-clock TTL was the alternative: it expires inside a tick, so
 two requests served under one tick could answer from two different resolutions with no published
 event between them to explain the difference, and a retry inside the tick could not be told
 whether it repeats the tick's answer. A `now_ns` key is the same mistake in a smaller shape: the
@@ -72,7 +72,7 @@ the child without making the fact set stale.
 
 **The cache is process-wide, and refusals are shared like successes.** It sits on
 `ProbeBackend`, one per probe, so one observer's resolution — a refusal included — is every other
-observer's answer for the rest of that tick. That is accepted because the resolution is a host
+observer's answer for the rest of that tick while the cache keeps it (the cap above). That is accepted because the resolution is a host
 fact about a name, not about the caller: the verb is served at `observer` only, where every
 allowed client may read the same fact, and a refusal is exactly as shareable as a `control_group`.
 A per-connection cache was rejected: it would multiply the children by observers and let two
