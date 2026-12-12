@@ -1,0 +1,400 @@
+//! Slice facts for `resource-limits/1` (WIRE §4.3, §4.13): the cgroup files one slice
+//! answers with, the closed state vocabulary those files are mapped to, and the
+//! enclosing-slice walk.
+//!
+//! # Contracts
+//!
+//! - **A fact that was not established keeps its own state, never a zero.** The mapping
+//!   from the model quality vocabulary to the four wire states is made here, once
+//!   (`DESIGN-GUIDE.md` §"One vocabulary for fact states"): `ok` is `value`, `absent` and
+//!   `unsupported` are `unsupported`, `unreadable` and `unknown-topology` are `unknown`.
+//!   `not-implemented` is a build capability with no model code, so this module never
+//!   derives it from a quality; it is the answer for a fact this build does not read.
+//! - **A limit's `max` is the word `max`, not a number.** `memory.max == "max"` is a
+//!   readable "no limit", so it keeps `state: value` and the value `"max"`; `cpu.max`'s
+//!   quota and period stay two facts, and only the quota can be `max`.
+//! - **The read is bounded and root-anchored.** Every file is read through
+//!   [`read_file`](crate::cgroup::read_file) with the caller's [`Bounds`], below
+//!   [`cgroup_dir`](crate::cgroup::cgroup_dir), so a reader never touches a path outside
+//!   the root the probe gave it.
+//! - **The slice walk is structural.** systemd places a unit's cgroup below the
+//!   directories of its enclosing slices, so the enclosing slices are exactly the path
+//!   components that end in `.slice`, nearest first, with the root slice `-.slice` at
+//!   `/` last. The walk decides no membership and no trust: it reports the cgroup tree
+//!   the resolver already returned (WIRE §4.13).
+
+use std::path::Path;
+
+use crate::cgroup::{
+    cgroup_dir, parse_cpu_max, parse_limit, parse_single_u64, read_file, Absence, KernelError,
+    Limit,
+};
+use crate::fs::Fs;
+use crate::quality::QualityCode;
+use crate::value::{Reading, Value};
+use crate::Bounds;
+
+/// The cgroup files one slice is read from, with their absence semantics.
+///
+/// The memory and CPU limits are a controller's files, so their absence is `absent`;
+/// a pressure file is a kernel feature, so its absence is `unsupported`
+/// ([`Absence`](crate::cgroup::Absence)). `memory.high`, `cpu.pressure` and
+/// `memory.pressure` are deliberately not part of
+/// [`CGROUP_FILES`](crate::cgroup::CGROUP_FILES): that list is the per-tick sampler
+/// set, and a tick that never stored a pressure file cannot carry one.
+pub const SLICE_FILES: [(&str, Absence); 4] = [
+    ("memory.current", Absence::Controller),
+    ("memory.max", Absence::Controller),
+    ("memory.high", Absence::Controller),
+    ("cpu.max", Absence::Controller),
+];
+
+/// The state of one fact leaf: WIRE §4.13's closed vocabulary, in order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FactState {
+    /// The fact was read.
+    Value,
+    /// The kernel does not provide this fact on this host.
+    Unsupported,
+    /// This build does not read this fact.
+    NotImplemented,
+    /// The fact could not be determined.
+    Unknown,
+}
+
+/// The closed fact-state vocabulary, in the order WIRE §4.13 lists it.
+pub const FACT_STATES: [FactState; 4] = [
+    FactState::Value,
+    FactState::Unsupported,
+    FactState::NotImplemented,
+    FactState::Unknown,
+];
+
+/// One fact's value: a number, the kernel's own word `max`, or no value at all.
+#[derive(Clone, Copy, Debug)]
+pub enum FactValue {
+    /// An unsigned integer fact (bytes, microseconds).
+    U64(u64),
+    /// A ratio fact (a PSI `avg` percentage).
+    F64(f64),
+    /// The kernel's word `max`: "no limit", not a number.
+    Max,
+    /// No value; the leaf's state says why.
+    Null,
+}
+
+impl PartialEq for FactValue {
+    fn eq(&self, other: &FactValue) -> bool {
+        match (self, other) {
+            (FactValue::U64(left), FactValue::U64(right)) => left == right,
+            // Bit-exact, as every float in hostobs is compared: the same bytes are the
+            // same fact.
+            (FactValue::F64(left), FactValue::F64(right)) => left.to_bits() == right.to_bits(),
+            (FactValue::Max, FactValue::Max) | (FactValue::Null, FactValue::Null) => true,
+            _ => false,
+        }
+    }
+}
+
+// No fact carries a `NaN` past [`Fact::f64`], so comparing the bits is an equivalence.
+impl Eq for FactValue {}
+
+/// One fact leaf: a value and the state that says whether to believe it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Fact {
+    /// The value, or [`FactValue::Null`] when the state is not `value`.
+    pub value: FactValue,
+    /// What the value means.
+    pub state: FactState,
+}
+
+impl Fact {
+    /// A readable unsigned integer.
+    #[must_use]
+    pub const fn u64(value: u64) -> Fact {
+        Fact {
+            value: FactValue::U64(value),
+            state: FactState::Value,
+        }
+    }
+
+    /// A readable ratio; a non-finite one becomes `unknown`, because `NaN` and the
+    /// infinities are not numbers a consumer can use.
+    #[must_use]
+    pub fn f64(value: f64) -> Fact {
+        if value.is_finite() {
+            Fact {
+                value: FactValue::F64(value),
+                state: FactState::Value,
+            }
+        } else {
+            Fact::unknown()
+        }
+    }
+
+    /// The kernel's word `max`: a readable "no limit".
+    #[must_use]
+    pub const fn max() -> Fact {
+        Fact {
+            value: FactValue::Max,
+            state: FactState::Value,
+        }
+    }
+
+    /// The kernel does not provide this fact on this host.
+    #[must_use]
+    pub const fn unsupported() -> Fact {
+        Fact {
+            value: FactValue::Null,
+            state: FactState::Unsupported,
+        }
+    }
+
+    /// This build does not read this fact.
+    #[must_use]
+    pub const fn not_implemented() -> Fact {
+        Fact {
+            value: FactValue::Null,
+            state: FactState::NotImplemented,
+        }
+    }
+
+    /// The fact could not be determined.
+    #[must_use]
+    pub const fn unknown() -> Fact {
+        Fact {
+            value: FactValue::Null,
+            state: FactState::Unknown,
+        }
+    }
+
+    /// The leaf for one kernel reading, through the one quality→state table.
+    #[must_use]
+    pub fn from_reading(reading: &Reading) -> Fact {
+        match (reading.value(), reading.quality()) {
+            (Some(Value::U64(raw)), _) => Fact::u64(raw),
+            (Some(Value::F64(raw)), _) => Fact::f64(raw),
+            (_, quality) => Fact::from_quality(quality),
+        }
+    }
+
+    /// The leaf for one quality code, the table `DESIGN-GUIDE.md` fixes.
+    ///
+    /// `stale`, `reset` and `not-sampled` cannot arise from a current-file read (there is
+    /// no stored sample, interval or counter), and an `ok` code without a usable value is
+    /// not a fact either; all of them are `unknown` rather than an invented meaning.
+    #[must_use]
+    pub fn from_quality(quality: QualityCode) -> Fact {
+        match quality {
+            QualityCode::Absent | QualityCode::Unsupported => Fact::unsupported(),
+            _ => Fact::unknown(),
+        }
+    }
+
+    /// The leaf for one failed read, through the same table.
+    #[must_use]
+    pub fn from_error(error: &KernelError) -> Fact {
+        Fact::from_quality(error.quality())
+    }
+
+    /// The leaf for one parsed limit: a number, or the word `max`.
+    #[must_use]
+    pub fn from_limit(limit: &Limit) -> Fact {
+        match (limit.value, limit.quality) {
+            (Some(raw), QualityCode::Ok) => Fact::u64(raw),
+            (_, QualityCode::Unsupported) => Fact::max(),
+            (_, _) => Fact::unknown(),
+        }
+    }
+}
+
+/// One slice's memory facts (`memory.current`, `memory.max`, `memory.high`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MemoryFacts {
+    /// `memory.current`.
+    pub current: Fact,
+    /// `memory.max`.
+    pub max: Fact,
+    /// `memory.high`.
+    pub high: Fact,
+}
+
+/// One slice's `cpu.max`, quota and period apart.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CpuMaxFacts {
+    /// The quota in microseconds, or the word `max` for no quota.
+    pub quota: Fact,
+    /// The period in microseconds.
+    pub period: Fact,
+}
+
+/// One PSI line's three kernel windows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PsiWindow {
+    /// `avg10`.
+    pub avg10: Fact,
+    /// `avg60`.
+    pub avg60: Fact,
+    /// `avg300`.
+    pub avg300: Fact,
+}
+
+/// One PSI resource's `some` and `full` lines.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PsiDomain {
+    /// The `some` line.
+    pub some: PsiWindow,
+    /// The `full` line.
+    pub full: PsiWindow,
+}
+
+/// One slice's two pressure domains.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PsiFacts {
+    /// The `cpu.pressure` facts.
+    pub cpu: PsiDomain,
+    /// The `memory.pressure` facts.
+    pub memory: PsiDomain,
+}
+
+/// One slice's facts: the three file groups, each fact a leaf of its own state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SliceFacts {
+    /// `memory.current`, `memory.max` and `memory.high`.
+    pub memory: MemoryFacts,
+    /// `cpu.max`'s quota and period.
+    pub cpu_max: CpuMaxFacts,
+    /// `cpu.pressure` and `memory.pressure`.
+    pub psi: PsiFacts,
+}
+
+/// One enclosing slice: its unit name and its absolute `ControlGroup`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SliceAncestor {
+    /// The slice's systemd unit name (`foo.slice`, or `-.slice` for the root).
+    pub unit: String,
+    /// The slice's absolute cgroup path (`/system.slice/foo.slice`, or `/` for the root).
+    pub control_group: String,
+}
+
+/// The slices enclosing one unit's cgroup, nearest first, the root slice last.
+///
+/// A cgroup path names its enclosing slices: a unit's own directory is below the
+/// directories of the slices it belongs to, so every path component that ends in
+/// `.slice` is an enclosing slice (and the last component is the unit itself when the
+/// unit is a slice). The root slice `-.slice` is always the outermost ancestor, at `/`.
+/// `control_group` is the resolved, absolute path (WIRE §4.13), so a relative one is the
+/// resolver's refusal, not this walk's guess.
+#[must_use]
+pub fn slice_ancestors(control_group: &str) -> Vec<SliceAncestor> {
+    let components: Vec<&str> = control_group
+        .split('/')
+        .filter(|component| !component.is_empty())
+        .collect();
+    let mut ancestors: Vec<SliceAncestor> = Vec::new();
+    for (index, component) in components.iter().enumerate() {
+        if !component.ends_with(".slice") {
+            continue;
+        }
+        ancestors.push(SliceAncestor {
+            unit: (*component).to_string(),
+            control_group: format!("/{}", components[..=index].join("/")),
+        });
+    }
+    ancestors.reverse();
+    ancestors.push(SliceAncestor {
+        unit: String::from("-.slice"),
+        control_group: String::from("/"),
+    });
+    ancestors
+}
+
+/// Read one slice's facts from `root`/`control_group`.
+///
+/// The result always carries every fact: a file that is absent, unreadable or unparsable
+/// keeps its own state, so a consumer never sees an invented zero. `not-implemented` is
+/// the answer for a fact this build does not read yet.
+#[must_use]
+pub fn read_slice<F: Fs>(fs: &F, root: &Path, control_group: &str, bounds: Bounds) -> SliceFacts {
+    let dir = cgroup_dir(root, control_group);
+    let memory = MemoryFacts {
+        current: read_u64_fact(fs, &dir, "memory.current", bounds),
+        max: read_limit_fact(fs, &dir, "memory.max", bounds),
+        high: read_limit_fact(fs, &dir, "memory.high", bounds),
+    };
+    let cpu_max = read_cpu_max_fact(fs, &dir, bounds);
+    let psi = PsiFacts {
+        cpu: PsiDomain::not_implemented(),
+        memory: PsiDomain::not_implemented(),
+    };
+    SliceFacts {
+        memory,
+        cpu_max,
+        psi,
+    }
+}
+
+impl PsiDomain {
+    /// The domain of a fact this build does not read.
+    #[must_use]
+    pub const fn not_implemented() -> PsiDomain {
+        let window = PsiWindow {
+            avg10: Fact::not_implemented(),
+            avg60: Fact::not_implemented(),
+            avg300: Fact::not_implemented(),
+        };
+        PsiDomain {
+            some: window,
+            full: window,
+        }
+    }
+}
+
+
+fn read_u64_fact<F: Fs>(fs: &F, dir: &Path, file: &'static str, bounds: Bounds) -> Fact {
+    let bytes = match read_file(fs, dir, file, bounds, Absence::Controller) {
+        Ok(bytes) => bytes,
+        Err(error) => return Fact::from_error(&error),
+    };
+    match parse_single_u64(file, &bytes) {
+        Ok(reading) => Fact::from_reading(&reading),
+        Err(_) => Fact::unknown(),
+    }
+}
+
+fn read_limit_fact<F: Fs>(fs: &F, dir: &Path, file: &'static str, bounds: Bounds) -> Fact {
+    let bytes = match read_file(fs, dir, file, bounds, Absence::Controller) {
+        Ok(bytes) => bytes,
+        Err(error) => return Fact::from_error(&error),
+    };
+    match parse_limit(file, &bytes) {
+        Ok(limit) => Fact::from_limit(&limit),
+        Err(_) => Fact::unknown(),
+    }
+}
+
+fn read_cpu_max_fact<F: Fs>(fs: &F, dir: &Path, bounds: Bounds) -> CpuMaxFacts {
+    let bytes = match read_file(fs, dir, "cpu.max", bounds, Absence::Controller) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let fact = Fact::from_error(&error);
+            return CpuMaxFacts {
+                quota: fact,
+                period: fact,
+            };
+        }
+    };
+    match parse_cpu_max(&bytes) {
+        Ok(max) => CpuMaxFacts {
+            quota: match max.quota_usec {
+                Some(quota) => Fact::u64(quota),
+                None => Fact::max(),
+            },
+            period: Fact::u64(max.period_usec),
+        },
+        Err(_) => CpuMaxFacts {
+            quota: Fact::unknown(),
+            period: Fact::unknown(),
+        },
+    }
+}
