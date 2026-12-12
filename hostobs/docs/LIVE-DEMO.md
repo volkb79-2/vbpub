@@ -144,8 +144,11 @@ could not run this" is not the reason; the reason is that a rule set written twi
 
 **A full-table selection.** The demo's default selection asks three metrics. A run that should
 exercise the model table passes `--selection` explicitly, naming every metric
-`sampler_baseline()` declares (`crates/model/src/metric.rs:665-996`, 54 names, inside §4.2's
-64-name bound):
+`sampler_baseline()` declares (`crates/model/src/metric.rs:665-992`): 54 names, the 53
+non-derived ones and `derived.cpu_pct`, inside §4.2's 64-name bound. Every non-derived name
+resolves to a column on every tick; the host feature names (`zswap.*`, `ksm.*`, `cpu.busy_pct`)
+resolve too, and a host without the feature answers `unsupported`/`absent` in that cell rather
+than dropping the column.
 
 ```sh
 hostobs-watch --socket /run/hostobs/observe/hostobs.sock --level observe --ticks 60 \
@@ -175,14 +178,21 @@ empty-column form is the exception: `watch` prints one compact `tick<TAB>seq=N<T
 row; the full-row rule is what refuses it, because a line without a value and a quality is not a
 measurement.
 
-A full-table selection is a superset request, not a promise of 54 columns. Every tick publishes
-all of its metric columns, so a selection naming `host.*` or the daemon's own `probe.*` on a
-subtree still gets those columns — their cells are simply `absent` on every row but the root
-(`docs/WIRE.md` §4.7: "absent on every other row"). Derived metrics are not produced at all,
-and a metric the turn has no column for yields no column.
+A full-table selection is a superset request, not a promise of one column per declared name.
+Every tick publishes all of its metric columns, so a selection naming `host.*` or the daemon's
+own `probe.*` on a subtree still gets those columns — their cells are simply `absent` on every
+row but the root (`docs/WIRE.md` §4.7: "absent on every other row"). The table declares **54**
+names and the sampler serves **53** of them, one column each; `derived.cpu_pct` is the one that
+yields no column at all (WIRE §4.7's "derived metrics are not produced" — the 2026-12-12 VM run
+requested it alone and got `rows=36 columns=0`). A selection is not refused for naming it: a
+metric the turn has no column for simply yields no column.
+
 The `absent` cells a recording does carry are legitimate rows: the quality rule accepts any
 non-`ok` code whose value is `<not-measured>`, so `absent` is not a `FAIL` by itself, and a
-recording that carries them passes when the rest of the rules hold.
+recording that carries them passes when the rest of the rules hold. A host whose zswap debugfs
+is not mounted, whose kernel has no KSM or whose `/proc/self/auxv` cannot be read answers
+`unsupported`/`absent` with its reason on the root row — that is the designed answer, not a
+missing column.
 
 ## Part (b): Debian VM/systemd outline
 

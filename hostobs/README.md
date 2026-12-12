@@ -25,9 +25,18 @@ functional:
   `cgroup.freeze` (the cgroup's own setting), `cgroup.events` (`populated` says whether the
   cgroup or any descendant has a live process, and `frozen` is the effective state that a
   frozen ancestor also sets), the three PSI files) and `/proc` (`stat`, `meminfo`, `vmstat`,
-  `loadavg`, one process's `stat`/`statm`/`status`/`cmdline`, the boot id and the host
-  `/proc/pressure/*` files), plus the identity inputs (`(device, inode)`, boot id,
-  `starttime` ticks) and an injectable clock. Every file access goes through one
+  `loadavg`, one process's `stat`/`statm`/`status`/`cmdline`, the boot id, the host
+  `/proc/pressure/*` files and the base page size `AT_PAGESZ` from `/proc/self/auxv`), `/sys`
+  (`module/zswap/parameters/{enabled,max_pool_percent}`,
+  `kernel/debug/zswap/{pool_total_size,stored_pages}` and `kernel/mm/ksm/{run,pages_sharing}`,
+  where a missing module, an unmounted debugfs or absent KSM is `unsupported` by reason, never a
+  zero), the cgroup's own `memory.events.local`, plus the identity inputs (`(device, inode)`,
+  boot id, `starttime` ticks) and an injectable clock. The sampler publishes `cpu.busy_pct` from
+  its own two `/proc/stat` aggregate readings (the interval is its tick period, the first tick is
+  `absent`), and one test compares the model table's registered names against the sampler's
+  `METRIC_MAPPINGS` in **both** directions, so a registered name with no column and a mapping with
+  no registration are both red ([design rationale](docs/DESIGN-GUIDE.md#data-model-the-sampler-serves-the-table-and-absence-carries-a-reason)).
+  Every file access goes through one
   root-anchored, read-only `Fs` trait carrying a byte bound, a line bound and an
   entry bound; every parse failure is a typed error carrying a quality code, never a zero.
 - **`store`** — the on-disk history and events store: a segment file is a sequence of

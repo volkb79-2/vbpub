@@ -259,6 +259,76 @@ interval → `not-sampled`; reversed interval → `stale`; reset → `reset`; a 
 propagates its own code; a value of the wrong type → `unsupported` (a caller defect
 visible in the quality column instead of a panic).
 
+## Data model: the sampler serves the table, and absence carries a reason
+
+`HOB-129` found nine names the model table declared and the sampler never published: a consumer
+that built a selection from the table (which [`LIVE-DEMO.md`](LIVE-DEMO.md) tells it to do) got a
+silently shorter column set. `D-HOB129-1` decided that the sampler grows to serve the table, not
+that the table shrinks to what the sampler happened to read. Three reasons.
+
+**A column is not a promise of a value.** A fact the kernel does not expose on this host still
+gets a column, with an `unsupported` or `absent` quality; a name with no column is
+indistinguishable from a name the server has never heard of, so the consumer cannot tell "this
+host has no zswap" from "this build has no zswap column". The table is the vocabulary and the
+quality byte is the answer; folding the two together loses one of them.
+
+**The vocabulary is what the estate acts on.** zswap and KSM state, the OOM-kill count and the
+host's busy share are facts a host decision is written against, so their names belong in the
+model whatever one kernel version answers.
+
+**Shrinking the table is a compatibility change.** A stored selection, a recorded transcript or
+a consumer's own config names metrics; removing a declared name breaks any of them that still
+names it. The one name that did leave (`probe.resets`) left because it could never have a correct
+producer, not because it was inconvenient to serve.
+
+**Three reasons a cell can be missing, and they stay distinct.** `unsupported` is a feature the
+kernel does not provide here (zswap not loaded, debugfs unmounted, KSM not compiled in);
+`unreadable` is a file that is present but does not parse; `absent`/`not-sampled` is a fact the
+sampler took no reading for in that tick. A measured zero is a fourth thing, and only a read that
+produced `0` may say it. The sysfs readers map a missing feature file through the same
+`Absence::Feature` the cgroup readers use, and a parse failure keeps its own `unreadable` code, so
+the reasons do not collapse into one another.
+
+**The base page size is read, not assumed.** `/sys/kernel/debug/zswap/stored_pages` counts pages
+and the model declares `zswap.stored_bytes` in bytes, so the conversion is
+`stored_pages × AT_PAGESZ`, with the page size read from `/proc/self/auxv` on every tick. A
+literal `4096` is correct only on a 4 KiB-page kernel and under-reports on the 16 KiB and 64 KiB
+page targets by a factor of 4 or 16; publishing the page count under a byte name is the same
+error without the multiplication. When the page size cannot be read, the cell takes that read's
+own code instead of choosing a factor.
+
+**A switch is a closed code, not the file's text.** `/sys/module/zswap/parameters/enabled` writes
+`Y`/`N` and KSM's `run` writes `0`/`1`: one two-state fact in two spellings, and a State column
+carries `Switch`'s code (`0` off, `1` on). Rejected: passing the text through and letting each
+consumer map it, which turns one closed table into as many vocabularies as there are consumers,
+and makes a third spelling of the state unrepresentable rather than a refusal.
+
+**`probe.resets` was un-declared, not stubbed.** `D-HOB129-1` forbids a counter with no producer:
+a stub zero cannot be told from a measured "nothing was reset". The daemon's own counters are
+`probe.cgroups_skipped` and `probe.ticks_skipped`; the events ring's `EventsStats::displaced` is
+event loss and has no path into the sampler. Rejected: declaring the name with an always-`absent`
+column (a column that can never carry a value answers no question), and reporting `displaced`
+under a reset name (a different fact with a different meaning).
+
+**`cpu.busy_pct` measures its own interval.** The fact is computed from the sampler's own two
+`/proc/stat` aggregate readings, so the interval is the tick period widened by any skipped
+deadline. The first tick is `absent` (no previous reading, no interval); an interval in which no
+tick advanced is `not-sampled` (`0/0` has no rate); a tick counter that went backwards is `reset`;
+and a key missing from a successfully read file is `absent`. Rejected: carrying the previous
+value through a skipped tick (an interval that was not measured would publish a measurement),
+clamping a backwards counter, and dividing by the nominal period instead of the actual one — the
+rule §C.3 already states for every rate. `guest`/`guest_nice` are excluded from the sum because
+the kernel counts them inside `user`/`nice` already (proc(5)); adding them would double-count a
+guest's time.
+
+**The drift cannot recur.**
+`the_registry_and_the_sampler_publish_one_set_of_names_in_both_directions` compares the two
+tables as sets and fails naming `registry-only` and `sampler-only` separately (`derived.cpu_pct`
+is excepted by its `Source::Derived`, not by a hand-kept list). A registration with no mapping is
+the failure that made nine names invisible for a release; a mapping with no registration makes
+`Sampler::new` refuse at startup. Either direction is now a test failure, not a silent column
+count.
+
 ## Dictionary decoding: the wire list is the sender's numbering
 
 `Dictionary::intern` de-duplicates and re-labels, which is correct for a *live* table
