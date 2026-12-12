@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Run a real activated probe and two real hostobs clients in one PID namespace.
 
-This sends `SIGTERM`, so it runs only in the `tools/dev` container or a lane
+The run sends `SIGTERM`, so it runs only in the `tools/dev` container or a lane
 container. The Rust gate/dev image marker is checked before any process starts.
+`--assess-transcript PATH --ticks N` judges a recorded transcript with `assess()`
+only: it starts nothing, so it needs no container marker.
 """
 
 from __future__ import annotations
@@ -47,14 +49,33 @@ class Arguments:
         self.out = out
 
 
+class Assessment:
+    """`--assess-transcript`: the recorded transcript to judge and the ticks it was asked for."""
+
+    def __init__(self, transcript: Path, ticks: int):
+        self.transcript = transcript
+        self.ticks = ticks
+
+
 def usage_error(message: str) -> int:
     print(f"live-demo: {message}", file=sys.stderr)
     return 2
 
 
-def parse_args(argv: list[str]) -> Arguments | int:
+def tick_count(text: str) -> int | str:
+    """The requested tick count, or the refusal message for it."""
+    try:
+        ticks = int(text)
+    except ValueError:
+        return f"invalid tick count {text!r}"
+    if ticks <= 0:
+        return "--ticks must be greater than zero"
+    return ticks
+
+
+def parse_args(argv: list[str]) -> Arguments | Assessment | int:
     values: dict[str, str] = {}
-    known = {"--probe", "--watch", "--ticks", "--cgroup-root", "--out"}
+    known = {"--probe", "--watch", "--ticks", "--cgroup-root", "--out", "--assess-transcript"}
     index = 0
     while index < len(argv):
         option = argv[index]
@@ -67,15 +88,27 @@ def parse_args(argv: list[str]) -> Arguments | int:
             return usage_error(f"{option} requires a value")
         values[option] = argv[index]
         index += 1
+    if "--assess-transcript" in values:
+        # Judging a recording starts nothing, so a run option would only mean the caller
+        # expected a run; say so instead of silently preferring one mode.
+        for exclusive in ("--probe", "--watch", "--cgroup-root", "--out"):
+            if exclusive in values:
+                return usage_error(f"{exclusive} cannot be combined with --assess-transcript")
+        if "--ticks" not in values:
+            return usage_error("--ticks is required")
+        ticks = tick_count(values["--ticks"])
+        if isinstance(ticks, str):
+            return usage_error(ticks)
+        transcript = values["--assess-transcript"]
+        if not transcript:
+            return usage_error("--assess-transcript requires a path")
+        return Assessment(Path(transcript).resolve(), ticks)
     for required in ("--probe", "--watch", "--ticks"):
         if required not in values:
             return usage_error(f"{required} is required")
-    try:
-        ticks = int(values["--ticks"])
-    except ValueError:
-        return usage_error(f"invalid tick count {values['--ticks']!r}")
-    if ticks <= 0:
-        return usage_error("--ticks must be greater than zero")
+    ticks = tick_count(values["--ticks"])
+    if isinstance(ticks, str):
+        return usage_error(ticks)
     probe = Path(values["--probe"]).resolve()
     watch = Path(values["--watch"]).resolve()
     for label, path in (("probe", probe), ("watch", watch)):
@@ -325,6 +358,21 @@ def assess(transcript: str, expected_ticks: int) -> tuple[bool, str]:
     return True, "PASS"
 
 
+def assess_transcript(assessment: Assessment) -> int:
+    """Judge a recorded transcript with `assess()` and print its one-line verdict.
+
+    The mode reads the file and nothing else: it starts no process, opens no socket and
+    creates no temporary directory, so it is safe outside a container.
+    """
+    try:
+        text = assessment.transcript.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        return usage_error(f"cannot read --assess-transcript {assessment.transcript}: {error}")
+    passed, reason = assess(text, assessment.ticks)
+    print("ASSESS PASS" if passed else f"ASSESS FAIL {reason}")
+    return 0 if passed else 1
+
+
 def listener(directory: Path, name: str) -> tuple[socket.socket, Path]:
     path = directory / f"{name}.sock"
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -448,6 +496,8 @@ def main(argv: list[str]) -> int:
     parsed = parse_args(argv)
     if isinstance(parsed, int):
         return parsed
+    if isinstance(parsed, Assessment):
+        return assess_transcript(parsed)
     if not CONTAINER_MARKER.is_file():
         return usage_error(f"refusing outside a dev/lane container: marker {CONTAINER_MARKER} is absent")
 
