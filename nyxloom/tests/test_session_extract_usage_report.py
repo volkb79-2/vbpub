@@ -7,6 +7,7 @@ import itertools
 import json
 import sqlite3
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -763,6 +764,109 @@ def test_partial_claude_index_does_not_double_count_unindexed_duplicate_ids(
         "code": "unreadable_session", "disposition": "indeterminate",
         "path": str(root_path), "detail": "OSError: synthetic index pass failure",
     }]
+
+
+def test_claude_usage_changed_between_passes_is_unknown_and_deduplicated(
+    monkeypatch, tmp_path,
+):
+    root_path = tmp_path / "root.jsonl"
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,),
+    )
+    stable = UsageRecord(
+        marker="stable", source_format="claude-code", kind="call",
+        assistant_call=True, message_id="stable", input_tokens=1,
+        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+    )
+    late_first = UsageRecord(
+        marker="late-1", source_format="claude-code", kind="call",
+        assistant_call=True, message_id="late", input_tokens=10,
+        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+    )
+    late_duplicate = UsageRecord(
+        marker="late-2", source_format="claude-code", kind="call",
+        assistant_call=True, message_id="late", input_tokens=10,
+        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+    )
+    changed_index = UsageRecord(
+        marker="changed-index", source_format="claude-code", kind="call",
+        assistant_call=True, message_id="changed", input_tokens=5,
+        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+    )
+    changed_read = replace(changed_index, marker="changed-read", input_tokens=50)
+    calls = 0
+
+    def records(_path, source_format, *, session_id=None):
+        nonlocal calls
+        calls += 1
+        assert source_format == "claude-code"
+        if calls == 1:
+            yield stable
+            yield changed_index
+        else:
+            yield stable
+            yield late_first
+            yield late_duplicate
+            yield changed_read
+
+    monkeypatch.setattr(usage_report, "iter_usage_records", records)
+    report = build_usage_report(family)
+
+    session = report["sessions"][0]
+    assert calls == 2
+    assert session["assistant_calls"] == 3
+    assert session["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 1, "missing_records": 2,
+    }
+    assert report["family"]["status"] == "indeterminate"
+    assert report["family"]["issues"] == [{
+        "code": "claude_usage_index_mismatch", "disposition": "indeterminate",
+        "path": str(root_path),
+        "detail": (
+            "Claude usage indexing and aggregation passes disagreed: 1 new message IDs, "
+            "1 changed message IDs, 0 indexed message IDs missing from aggregation; "
+            "new or changed usage was retained once with unknown dimensions, and "
+            "missing indexed usage was not counted"
+        ),
+    }]
+
+
+def test_claude_usage_missing_from_aggregation_pass_is_disclosed(monkeypatch, tmp_path):
+    root_path = tmp_path / "root.jsonl"
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,),
+    )
+    retained = UsageRecord(
+        marker="retained", source_format="claude-code", kind="call",
+        assistant_call=True, message_id="retained", input_tokens=2,
+        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
+    )
+    missing = replace(retained, marker="missing", message_id="missing", input_tokens=4)
+    calls = 0
+
+    def records(_path, source_format, *, session_id=None):
+        nonlocal calls
+        calls += 1
+        assert source_format == "claude-code"
+        if calls == 1:
+            yield missing
+            yield retained
+        else:
+            yield retained
+
+    monkeypatch.setattr(usage_report, "iter_usage_records", records)
+    report = build_usage_report(family)
+
+    assert calls == 2
+    assert report["sessions"][0]["assistant_calls"] == 1
+    assert report["sessions"][0]["tokens"]["input_tokens"]["total"] == 2
+    assert report["family"]["status"] == "indeterminate"
+    assert report["family"]["issues"][0]["code"] == "claude_usage_index_mismatch"
+    assert "1 indexed message IDs missing" in report["family"]["issues"][0]["detail"]
 
 
 def test_partial_claude_index_reports_distinct_failures_from_both_passes(
