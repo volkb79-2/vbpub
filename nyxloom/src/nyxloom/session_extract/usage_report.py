@@ -26,6 +26,8 @@ _TOKEN_FIELDS = {
     "thinking_tokens": "thinking_tokens",
 }
 
+DEFAULT_USAGE_REPORT_EVERY = 25
+
 def _parse_time(value: str | None) -> datetime | None:
     if not value:
         return None
@@ -684,7 +686,8 @@ def _read_source(
 
 
 def build_usage_report(
-    family: SessionFamily, *, runs_dir: Path | None = None, every: int = 25,
+    family: SessionFamily, *, runs_dir: Path | None = None,
+    every: int = DEFAULT_USAGE_REPORT_EVERY,
 ) -> dict[str, Any]:
     """Aggregate a resolved family without retaining transcript records."""
     if every < 1:

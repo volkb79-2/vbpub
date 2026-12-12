@@ -305,8 +305,11 @@ same safe ID remain ordinary message duplicates. Identical copies collapse
 informationally. Conflicting usage signatures make that call's token and cost
 values unknown, retain metadata from its first row, and make the family
 indeterminate. Boundary-only message usage has no owning row and is absent
-from block/session aggregates; those omissions do not null the numeric totals
-for usage that was assigned. Usage is message-level, while tool names and
+from block/session aggregates. The condensed table reports the number of
+unowned boundary rows in each block and in its footer; a block with no counted
+trailing calls shows `—` for those agent-row totals instead of numeric zeroes.
+Those omissions do not null totals for usage assigned to rendered rows. Usage
+is message-level, while tool names and
 timestamps remain source-row facts. Distinct marker copies retain their tool
 occurrences; identical tool-name sequences for the same marker, message
 identity, and sidechain status collapse once, while repeated tool blocks
@@ -724,7 +727,7 @@ and `OPENCODE_DB`/XDG); directory discovery recurses by default so nested
 Codex rollouts are found.
 
 Report output types make the audience explicit. `report-sheet` is the compact
-operator overview, `report-detailed` is a readable row per API call, and `csv`
+operator overview, `report-detailed` is a readable row per rendered event, and `csv`
 is the stable-column form for spreadsheets or scripts. The legacy
 `--detailed` flag remains an alias for CSV.
 

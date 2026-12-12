@@ -484,6 +484,56 @@ def test_shared_usage_projection_matches_extract_report_and_jsonl_metrics(tmp_pa
     ]
 
 
+def test_jsonl_metrics_skips_non_calls_and_all_unknown_usage_without_shifting_indices(tmp_path):
+    unknown = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", {
+            "input_tokens": "invalid",
+            "cache_creation_input_tokens": "invalid",
+            "cache_read_input_tokens": "invalid",
+            "output_tokens": "invalid",
+        }, message_id="unknown-message",
+    )
+    unknown["uuid"] = "unknown-usage"
+    unknown["message"]["content"] = [{
+        "type": "tool_use", "id": "unknown-tool", "name": "read",
+        "input": {"file_path": "/tmp/unknown"},
+    }]
+    counted = _claude_call(
+        "2026-12-10T00:00:01Z", "model-a", _usage(12, 3, 5, 7),
+        message_id="counted-message",
+    )
+    counted["uuid"] = "counted-usage"
+    counted["message"]["content"] = [{
+        "type": "tool_use", "id": "counted-tool", "name": "edit",
+        "input": {"file_path": "/tmp/counted"},
+    }]
+    compaction = {
+        "type": "system", "subtype": "compact_boundary", "uuid": "compact",
+        "timestamp": "2026-12-10T00:00:02Z",
+        "compactMetadata": {"trigger": "auto", "preTokens": 20, "postTokens": 5},
+    }
+    path = _write_jsonl(tmp_path / "claude-metrics-filters.jsonl", [
+        {"type": "file-history-snapshot", "messageId": "metadata"},
+        unknown, compaction, counted,
+    ])
+
+    metrics_path = Path(__file__).resolve().parents[1] / "tools" / "jsonl-metrics.py"
+    spec = importlib.util.spec_from_file_location("nl70_jsonl_metrics_filters", metrics_path)
+    assert spec is not None and spec.loader is not None
+    metrics = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = metrics
+    spec.loader.exec_module(metrics)
+
+    calls = metrics.load_calls(path)
+    assert len(calls) == 1
+    assert calls[0].idx == 0
+    assert calls[0].input_tokens == 12
+    tool_uses = list(metrics.iter_tool_uses_full(path))
+    assert [(index, tool_id, name) for index, tool_id, name, _input in tool_uses] == [
+        (0, "counted-tool", "edit"),
+    ]
+
+
 def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
     first = _claude_call(
         "2026-12-10T00:00:00Z", "model-a", _usage(12, 3, 5, 7),
@@ -540,8 +590,8 @@ def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
     blocks = stats.build_blocks(rows)
     assert len(blocks) == 1
     assert blocks[0].first_response_input_tokens == 12
-    assert blocks[0].sum_input_tokens == 0
-    assert blocks[0].sum_cache_read_tokens == 0
+    assert blocks[0].sum_input_tokens is None
+    assert blocks[0].sum_cache_read_tokens is None
     assert blocks[0].peak_context_size == 20
     assert blocks[0].n_trailing_calls == 0
     assert blocks[0].n_checkpoints == 0
@@ -560,7 +610,8 @@ def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
         line for line in condensed.splitlines()
         if "rows shown" in line
     )
-    assert footer.split()[3] == "12"
+    assert "1 rows shown, 1 blocks total)" in footer
+    assert "duplicate rows excluded: 2" in footer
     counted_row = replace(first_rows[0], cost_usd=0.25)
     duplicate_row = replace(repeated_rows[0], cost_usd=None)
     assert stats._sum_recorded([counted_row, duplicate_row], "input_tokens") == 12

@@ -35,6 +35,7 @@ except ImportError as exc:
 from . import __version__, backlog_entries, cli, findings
 from .harness_errors import SearchUsageError
 from .session_extract import presets as presets_mod
+from .session_extract.usage_report import DEFAULT_USAGE_REPORT_EVERY
 
 
 def _identity(command: str) -> CliIdentity:
@@ -1442,7 +1443,7 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
             _opt("--opencode-session", "Select an OpenCode session id", default=None),
             _opt("--format", "Session source format", choices=("claude-code", "codex", "pi", "opencode"), default=None),
             _opt("--runs-dir", "Resolve linked run-log names from this directory; ignore unrelated files", metavar="DIR", type=_nonempty_path, default=None),
-            _opt("--every", "Sample the parent context curve every N assistant calls", type=_positive_int, default=25),
+            _opt("--every", "Sample the parent context curve every N assistant calls", type=_positive_int, default=DEFAULT_USAGE_REPORT_EVERY),
             _opt("--json", "Emit structured JSON output", action="store_true"),
         )))
     registry.register(_leaf("nyxloom-harness", "extract-sessions", "Discover sessions and available lineage; Pi can list session files from a store or match a project's recorded cwd, but its results are flat because it records no parent/child agent relationships.", cli.cmd_extract_sessions,

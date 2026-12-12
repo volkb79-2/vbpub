@@ -115,7 +115,7 @@ changing the rendering mode. The two render modes cannot be combined, and
 JSON output contains no ANSI styling.
 
 `extract-report --type report-sheet` is the compact operator overview;
-`report-detailed` is a readable row per API call; `csv` is for spreadsheets
+`report-detailed` is a readable row per rendered event; `csv` is for spreadsheets
 and scripts. The old `--detailed` spelling aliases `csv`. `extract-sessions`
 accepts `claude`, `codex`, `opencode`, or `pi` to infer environment-aware
 roots, or a path. Pi sessions are listed flat because its one-file-per-session
@@ -127,13 +127,15 @@ the sessions. Directory discovery recurses by default; for example,
 
 Claude `report-detailed`/CSV rows retain their source markers, but usage is
 counted once per safe `message.id` and attributed to the first rendered
-non-boundary row for that message. Boundary-only messages have no row to own
-their usage, so no boundary row absorbs it. Those tokens are absent from
-block/session aggregates; numeric totals for usage that was assigned remain
-numeric. Later repeated content-block rows have blank usage fields without
-making aggregates unknown. Tool names and timestamps remain row facts, so
-tool names from copies with distinct markers and from boundary rows still
-appear in block and CSV summaries. A repeated row with the same marker,
+non-boundary row for that message. Later repeated content-block rows have
+blank usage fields; boundary-only messages have no row to own their usage, so
+their boundary rows also have blank usage fields. Both are excluded from block
+aggregates, with separate `n_duplicate_rows` and `n_unowned_rows` counters in
+report-sheet JSON and matching `duplicates`/`unowned` columns and footer counts
+in the condensed table. When a block has no counted trailing calls, its
+`↳agents` call and token sums show `—` instead of a measured zero. Source
+`model`, `effort`, tool names, and timestamps remain row facts when the source
+message identity is unambiguous. A repeated row with the same marker,
 message identity, sidechain status, and tool-name sequence contributes its
 tool names once;
 repeated tool blocks within one row remain separate occurrences. An `AskUserQuestion`
@@ -146,6 +148,14 @@ because their token and cost values are unknown.
 indices, and tool indices stay aligned with those unique calls. If the first
 copy of a safe message ID has an unusable timestamp, a later timestamp-qualified
 copy supplies that call's index timestamp.
+
+The CSV columns `usage_duplicate` and `usage_unowned` identify the two withheld
+usage states; `report-detailed` exposes them as `USAGE_STATE=duplicate` or
+`USAGE_STATE=unowned`, and per-call JSON uses the same boolean field names.
+The two fixed CSV columns precede optional Pi and profile columns, so positional
+CSV readers must account for them. `extract-usage` counts boundary-only source
+usage that `extract-report` cannot assign to a rendered row; family totals can
+therefore be higher than extract-report's block totals.
 
 ## Session-family usage report
 
@@ -1499,8 +1509,8 @@ remaining bullets are still open:
   default for the newest epoch; `all` relaxes stop limits and selects every
   epoch for broad prose extraction. Explicit selection and gap flags override
   matching profile values. `extract-report --type csv` includes per-profile
-  running-word columns; the human-readable report shapes remain oriented to
-  per-call review.
+  running-word columns; `report-detailed` remains oriented to rendered-event
+  review.
 - **CLI-version-aware schema-drift detection** — every adapter's docstring
   already states its verified `cli_version`/`version` range (see
   `adapters/codex.py`'s 0.147.0 schema-break finding). Nothing today checks

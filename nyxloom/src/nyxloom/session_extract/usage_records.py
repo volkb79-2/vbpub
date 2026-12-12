@@ -160,8 +160,9 @@ def iter_unique_claude_messages(
                 # A repeated UUID identifies the same source row, even if the
                 # transcript physically repeats that record. Keep repeated
                 # names within one record, but don't count an identical row
-                # twice. Sidechain state affects whether the adapter renders
-                # the row, so it is part of the row identity here.
+                # twice. In a file with a primary thread, sidechain state
+                # affects whether the adapter renders the row, so it is part
+                # of the row identity here.
                 tool_row = (
                     record.marker, record.message_id, record.is_sidechain,
                     record.tool_names,

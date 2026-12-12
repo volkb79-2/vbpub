@@ -1043,7 +1043,7 @@ nyxloom-harness extract-debug /path/to/session.jsonl --profile all --no-color | 
 ```
 
 `extract-report` has three text shapes: `report-sheet` (default) is the
-compact overview, `report-detailed` is a readable one-row-per-call table, and
+compact overview, `report-detailed` is a readable one-row-per-rendered-event table, and
 `csv` is for spreadsheet/script ingestion. JSON is available for the two
 report shapes. The old `--detailed` spelling selects CSV. Pi output retains
 known finite numeric usage and cost dimensions; missing values stay unknown,
@@ -1100,6 +1100,12 @@ non-ID events, O(normalized source rows) in the worst case.
 `extract-report` applies the same identity and conflict rules to its usage
 columns while preserving source rows; it attributes usage to the first
 rendered row for a safe message ID and ignores later copies in aggregates.
+Its CSV adds `usage_duplicate` and `usage_unowned`; the detailed text form
+shows these states as `USAGE_STATE=duplicate` or `USAGE_STATE=unowned`. The
+condensed report counts duplicate and unowned rows in its footer. Boundary-only
+Claude usage is counted by `extract-usage` but has no rendered row to include
+in `extract-report` block aggregates, so the two commands can report different
+totals for that source.
 Tool names remain row-level: identical tool-name sequences on repeated rows
 with the same marker, message identity, and sidechain status count once;
 `AskUserQuestion` stays with its Q&A boundary row when its source row also has
