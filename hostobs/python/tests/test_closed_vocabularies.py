@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Every copy of a closed vocabulary is compared to its one source, and the comparison can go red.
+"""Every copy of the wire error-code list is compared to its one source, and the comparison can go red.
 
 The wire error-code list exists as four copies: ``Code::ALL``'s order and ``Code::name``'s
 spellings in ``crates/serve/src/codes.rs``, ``client::ERROR_CODES``, this suite's
 ``fake_probe.ERROR_CODES`` and WIRE section 10. They used to agree only through pairwise text
-pins, and pairwise pins are how the drift survived: no test compared section 10 to anything, so
-its order disagreed with the enum, and the fixture was missing two codes while a test asserted
-it held every code. The one source is ``fixtures/registry/error-codes.json``, and every copy is
+pins, and pairwise pins are how the drift survived: §10 was pinned only to the enum, pairwise —
+a WIRE-side edit and an enum-side edit could agree while both drifted from the published list —
+and the fixture was pinned to ``Code::name``'s arms, never to §10. The fixture was missing two
+codes while a test asserted it held every code. The one source is
+``fixtures/registry/error-codes.json``, and every copy is
 compared to it — one test per copy, each naming the copy and the code (the Rust copies are
 compared by the Rust tests beside them; this file owns the fixture, section 10 and section 10's
-``detail`` paragraph).
+``detail`` paragraph). The one pairwise pin left in this file is ``ClosedFactStates``: the
+kernel's ``FACT_STATES``, the serving side's ``FactState::ALL`` and ``FactState::name``'s arms
+still compare only to one another, because that vocabulary has no registry (it is HOB-129's, and
+predates this package) and is out of scope here.
 The crates do not depend on one another (``serve`` is ``proto``-only, ``kernel`` is
 ``model``-only), so these read the registry, the Rust sources and ``docs/WIRE.md`` as text and
 state the one thing each holds equal. For the two fact-state lists that one thing is the
