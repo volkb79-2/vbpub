@@ -1115,7 +1115,9 @@ max_rows = 1
             "[\"/usr/../lib/systemd/system\"]",
         ] {
             let text = format!(
-                "{without}{TEST_STORE}[resource_limits]\nauthored_fragment_roots = {roots}\n"
+                "{without}{TEST_STORE}[resource_limits]\n\
+                 systemctl_path = \"/usr/bin/systemctl\"\n\
+                 authored_fragment_roots = {roots}\n"
             );
             let error = one_line(parse(&text).expect_err("a bad root list is refused"));
             assert!(
