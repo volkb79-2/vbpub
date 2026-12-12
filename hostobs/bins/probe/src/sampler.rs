@@ -329,6 +329,7 @@ pub struct Sampler<F, C> {
     seq: u64,
     ticks_skipped: u64,
     prev_cpu: Option<(u64, u64)>,
+    page_bytes: Result<u64, Quality>,
     next_deadline_ns: u64,
 }
 
@@ -363,10 +364,16 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 .collect(),
         );
         let next_deadline_ns = clock.mono_ns();
+        // `AT_PAGESZ` is a fact of the process, not of a tick: read it once here and carry
+        // its own code, so a host whose vector cannot be read answers the same state on
+        // every tick instead of flickering with a per-tick read.
+        let proc_root = Proc::new(roots.proc);
+        let page_bytes = procfs::read_page_bytes(&fs, &proc_root, Bounds::POLICY)
+            .map_err(|error| error.quality());
         Ok(Sampler {
             fs,
             clock,
-            proc_root: Proc::new(roots.proc),
+            proc_root,
             sys_root: roots.sys,
             cgroup_root: roots.cgroup,
             cfg,
@@ -377,6 +384,7 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             seq: 0,
             ticks_skipped: 0,
             prev_cpu: None,
+            page_bytes,
             next_deadline_ns,
         })
     }
@@ -393,8 +401,6 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
         let (rows, cgroups_skipped) = self.walk();
         let host = procfs::read_host(&self.fs, &self.proc_root, Bounds::POLICY);
         let busy = self.cpu_busy(&host);
-        let page_bytes = procfs::read_page_bytes(&self.fs, &self.proc_root, Bounds::POLICY)
-            .map_err(|error| error.quality());
         let topology = FixedTopology::with_default(DeviceTopology::Unknown);
         let mut all_samples = Vec::with_capacity(rows.len());
         for row in &rows {
@@ -415,7 +421,7 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                     &mut samples,
                     &host,
                     busy,
-                    page_bytes,
+                    self.page_bytes,
                 );
                 set(
                     &self.positions,
@@ -464,8 +470,9 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
     /// because a consumer must be able to tell them apart:
     ///
     /// - `ok`: `delta_busy / delta_total * 100` over that interval;
-    /// - `absent`: the first tick has no previous reading, so there is no interval yet; a
-    ///   `proc.cpu.*` key missing from a successfully read file is an absence too;
+    /// - `absent`: the first tick has no previous reading, so there is no interval yet;
+    /// - `unsupported`: a known tick column the file does not list (an older kernel writes
+    ///   fewer than ten columns, and the parser records the missing ones as unsupported);
     /// - `unreadable`: `/proc/stat` or one of the CPU tick fields did not parse;
     /// - `reset`: a tick counter went backwards between the two readings, so there is no
     ///   non-negative delta to divide;
@@ -757,8 +764,9 @@ fn pressure_resource(file: &str) -> Option<cgroup::PressureResource> {
 ///
 /// `total` is `busy + idle + iowait`. `guest` and `guest_nice` are left out on purpose:
 /// the kernel already counts them inside `user`/`nice` (proc(5)), so adding them would
-/// double-count a guest's time. A field that is not a measurement keeps its own quality,
-/// and a field the successfully read file does not list is `absent`.
+/// double-count a guest's time. A field that is not a measurement keeps its own quality;
+/// a known column the file does not list is `unsupported` (the parser records it so), and
+/// a field whose text does not parse keeps `unreadable`.
 fn cpu_ticks(readings: &cgroup::Readings) -> Result<(u64, u64), Quality> {
     let field = |name: &str| -> Result<u64, Quality> {
         let metric = format!("proc.cpu.{name}");
@@ -1415,7 +1423,7 @@ mod tests {
         fs.file("/sys/kernel/mm/ksm/pages_sharing", "42\n", 7);
         fs.directory("/cg/a.slice", 8);
         fs.directory("/proc/self", 9);
-        fs.file("/proc/self/auxv", auxv(4096), 10);
+        fs.file("/proc/self/auxv", auxv(16_384), 10);
 
         let mut sampler = sampler(fs, "/cg", 16, 64);
         let tick = sampler.tick();
@@ -1423,7 +1431,7 @@ mod tests {
             ("zswap.enabled", u64::from(Switch::On.code()), Quality::Ok),
             ("zswap.max_pool_percent", 20, Quality::Ok),
             ("zswap.pool_bytes", 8192, Quality::Ok),
-            ("zswap.stored_bytes", 3 * 4096, Quality::Ok),
+            ("zswap.stored_bytes", 3 * 16_384, Quality::Ok),
             ("ksm.run", u64::from(Switch::On.code()), Quality::Ok),
             ("ksm.pages_sharing", 42, Quality::Ok),
         ] {
@@ -1489,6 +1497,16 @@ mod tests {
             value(&tick, "zswap.stored_bytes", 0),
             (0, Quality::Absent.code()),
             "an absent AT_PAGESZ is an absence, not a 4096-byte guess"
+        );
+        // The page size is read once at construction and carried: a vector that appears
+        // later must not turn the cell into a measurement without a restart, and a
+        // per-tick read would.
+        pages_only.fs.file("/proc/self/auxv", auxv(16_384), 4);
+        let second = pages_only.tick();
+        assert_eq!(
+            value(&second, "zswap.stored_bytes", 0),
+            (0, Quality::Absent.code()),
+            "the construction-time absence is stable across ticks"
         );
     }
 
