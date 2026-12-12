@@ -426,7 +426,9 @@ pub fn read_slice<F: Fs + ?Sized>(
     let mut slice = SliceFacts::undetermined();
     for spec in SLICE_FILES {
         match spec.reader {
-            SliceReader::MemoryCurrent => slice.memory.current = read_u64_fact(fs, &dir, spec, bounds),
+            SliceReader::MemoryCurrent => {
+                slice.memory.current = read_u64_fact(fs, &dir, spec, bounds)
+            }
             SliceReader::MemoryMax => slice.memory.max = read_limit_fact(fs, &dir, spec, bounds),
             SliceReader::MemoryHigh => slice.memory.high = read_limit_fact(fs, &dir, spec, bounds),
             SliceReader::CpuMax => slice.cpu_max = read_cpu_max_fact(fs, &dir, spec, bounds),
@@ -519,7 +521,12 @@ fn psi_fact(readings: &Readings, resource: PressureResource, kind: &str, suffix:
         .map_or(Fact::unknown(), Fact::from_reading)
 }
 
-fn read_cpu_max_fact<F: Fs + ?Sized>(fs: &F, dir: &Path, spec: SliceFile, bounds: Bounds) -> CpuMaxFacts {
+fn read_cpu_max_fact<F: Fs + ?Sized>(
+    fs: &F,
+    dir: &Path,
+    spec: SliceFile,
+    bounds: Bounds,
+) -> CpuMaxFacts {
     let bytes = match read_file(fs, dir, spec.file, bounds, spec.absence) {
         Ok(bytes) => bytes,
         Err(error) => {
