@@ -140,6 +140,8 @@ def section_10_details() -> dict[str, list[str]]:
 #: The fields an entry carries, and only these: a field no loader reads would be a claim
 #: without a witness.
 ENTRY_FIELDS = frozenset(("position", "variant", "name", "message", "detail"))
+#: The file's top-level fields, likewise closed.
+HEADER_FIELDS = frozenset(("version", "presented_in", "codes"))
 
 
 def check_entry(entry: object, where: str) -> None:
@@ -170,10 +172,32 @@ def check_position(entry: dict, at: int) -> None:
 
 
 def validate_registry(spec: object) -> list[dict]:
-    """The registry's structure: the ``codes`` list, every entry's shape and position, and no
-    repeated identifier or spelling. A test may hand this a spec of its own."""
+    """The registry's structure: the header (`version` 1, `presented_in` naming a real section), the
+    ``codes`` list, every entry's shape and position, and no repeated identifier or spelling. A
+    test may hand this a spec of its own."""
     if not isinstance(spec, dict):
         raise AssertionError(f"{REGISTRY}: not a JSON object")
+    if set(spec) != HEADER_FIELDS:
+        raise AssertionError(
+            f"{REGISTRY}: the file has the fields {sorted(spec)}, not {sorted(HEADER_FIELDS)}"
+        )
+    version = spec["version"]
+    if isinstance(version, bool) or not isinstance(version, int) or version != 1:
+        raise AssertionError(f"{REGISTRY}: `version` is {version!r}, not 1")
+    presented_in = spec["presented_in"]
+    if not isinstance(presented_in, str) or " section " not in presented_in:
+        raise AssertionError(f"{REGISTRY}: `presented_in` is not `<path> section <n>`")
+    path, _, section = presented_in.rpartition(" section ")
+    try:
+        text = read(HOSTOBS / path)
+    except OSError as error:
+        raise AssertionError(f"{REGISTRY}: `presented_in` names {path}: {error}") from None
+    heading = f"## {section}."
+    if not any(line.startswith(heading) for line in text.splitlines()):
+        raise AssertionError(
+            f"{REGISTRY}: `presented_in` names section {section}, and {path} has no "
+            f"`{heading}` heading"
+        )
     codes = spec.get("codes")
     if not isinstance(codes, list) or not codes:
         raise AssertionError(f"{REGISTRY}: no `codes` list")
@@ -262,6 +286,24 @@ class RegistryShape(unittest.TestCase):
         spec = json.loads(read(REGISTRY))
         spec["codes"][0]["note"] = "no loader reads this"
         with self.assertRaisesRegex(AssertionError, "entry 1 has the fields"):
+            validate_registry(spec)
+
+    def test_a_version_that_is_not_one_is_rejected(self) -> None:
+        spec = json.loads(read(REGISTRY))
+        spec["version"] = 2
+        with self.assertRaisesRegex(AssertionError, "`version` is 2, not 1"):
+            validate_registry(spec)
+
+    def test_presented_in_must_name_a_section_the_document_has(self) -> None:
+        spec = json.loads(read(REGISTRY))
+        spec["presented_in"] = "docs/WIRE.md section 99"
+        with self.assertRaisesRegex(AssertionError, "no `## 99.` heading"):
+            validate_registry(spec)
+
+    def test_an_empty_detail_key_is_rejected(self) -> None:
+        spec = json.loads(read(REGISTRY))
+        spec["codes"][9]["detail"] = [""]
+        with self.assertRaisesRegex(AssertionError, "entry 10 has no `detail` key list"):
             validate_registry(spec)
 
 
