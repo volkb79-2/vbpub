@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+- **Fixed (HOB-126, D-HOB126-1):** `resource-limits` now resolves a unit at most once per
+  published sampler tick while the tick's cache keeps the name, and answers every request
+  naming that unit inside the tick from that resolution; refusals are kept the same way, so a
+  retry loop cannot multiply the bounded `systemctl show` children either. The slice facts
+  (`memory.current/max/high`, `cpu.max` and the PSI windows) are still read on every request.
+  The per-tick map is capped at `MAX_CACHED_UNITS` (128 distinct names, the observer level's
+  connection count; each name is at most 256 B): past the cap a name is still resolved but
+  not kept, and no entry the tick already served is evicted, so a cached answer stays that
+  tick's answer. A consumer walking
+  many distinct units still pays one bounded resolution per distinct name per tick, with no
+  meter, and a resolution — a refusal included — answers for the rest of the tick while it is
+  kept (up to 60 s);
+  the per-uid credit that would meter that churn is filed as HOB-133. Witnesses:
+  `one_tick_resolves_a_unit_once_however_many_requests_name_it`,
+  `a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver`,
+  `the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts` and
+  `the_tick_cache_is_capped_and_never_evicts_an_answer_it_served`.
+
+- **Fixed (HOB-127):** both clients now carry a scripted witness for WIRE §9.1/§10's client
+  MUST: a reply carrying a code outside the closed list (`no-such-code-xyz`) surfaces as
+  `ClientError::Server` / `ServerError` with the raw text, does not close the connection as a
+  protocol error, and the same connection answers the next request. The behaviour was already
+  correct; the witness is what was missing.
+
 - **Added (HOB-129, D-HOB129-1):** the sampler now serves the eight declared names it had no
   column for: `cpu.busy_pct` from its own two `/proc/stat` readings; four `zswap.*` facts
   from `/sys/module/zswap/parameters` and `/sys/kernel/debug/zswap` (an unmounted debugfs is

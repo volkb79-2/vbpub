@@ -58,7 +58,10 @@ archive: `Arc` publish, the sampler's deadline schedule and the stall evidence (
 1. Read verbs use **only the turn's published immutable state**: the `Arc<Tick>` and the turn's
    `now_ns`, which the driver sets before the turn's first core call (`Turn::begin_turn`, §(b)
    seam). `current` stops at `max_rows + 1` rows (`TooManyRows`), as it does now.
-2. `annotate` and `resource-limits` are the two backend exceptions, and each is bounded.
+2. `annotate` and `resource-limits` are the two backend exceptions. `resource-limits` is
+   bounded by its child's deadline; `annotate` carries no bound — an append can block the turn
+   on an fsync when it seals a segment or evicts, and the clock measures that stall without
+   capping it (rule 3 below, WIRE §4.12).
    `annotate` synchronously calls `Store::record_event` on the
    server thread and may perform filesystem I/O. It does not fsync for an ordinary append; sealing
    a segment and any eviction done by that append can fsync. The injected monotonic clock measures
@@ -71,7 +74,9 @@ archive: `Arc` publish, the sampler's deadline schedule and the stall evidence (
    by `Bounds::POLICY`. A resolver that never answered, or answered with output that
    established nothing about the unit, refuses `internal`; only `LoadState=not-found` (which
    systemd prints itself, even on a failed exit) is `unit-unresolvable`. It never falls
-   back to a guess. Both exceptions still finish in the turn that parsed the request.
+   back to a guess. The resolution is kept for the rest of the published tick while the tick
+   cache holds the name (it holds 128 distinct names at most), so a burst naming one unit pays
+   one bounded resolution while every request still reads its slice facts. Both exceptions still finish in the turn that parsed the request.
 3. The sampler publishes the newest `Arc<Tick>` under `Published`'s short mutex, and `begin_turn`
    clones that pointer before the turn's core calls. A seal stall blocks the server loop, including
    every client's reply and subscription tick. A stall shorter than a tick interval delays that
