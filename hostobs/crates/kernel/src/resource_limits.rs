@@ -14,9 +14,8 @@
 //!   readable "no limit", so it keeps `state: value` and the value `"max"`; `cpu.max`'s
 //!   quota and period stay two facts, and only the quota can be `max`.
 //! - **The read is bounded and root-anchored.** Every file is read through
-//!   [`read_file`](crate::cgroup::read_file) with the caller's [`Bounds`], below
-//!   [`cgroup_dir`](crate::cgroup::cgroup_dir), so a reader never touches a path outside
-//!   the root the probe gave it.
+//!   [`read_file`] with the caller's [`Bounds`], below [`cgroup_dir`], so a reader never
+//!   touches a path outside the root the probe gave it.
 //! - **The slice walk is structural.** systemd places a unit's cgroup below the
 //!   directories of its enclosing slices, so the enclosing slices are exactly the path
 //!   components that end in `.slice`, nearest first, with the root slice `-.slice` at
@@ -36,12 +35,11 @@ use crate::Bounds;
 
 /// The cgroup files one slice is read from, with their absence semantics.
 ///
-/// The memory and CPU limits are a controller's files, so their absence is `absent`;
-/// a pressure file is a kernel feature, so its absence is `unsupported`
-/// ([`Absence`](crate::cgroup::Absence)). `memory.high`, `cpu.pressure` and
-/// `memory.pressure` are deliberately not part of
-/// [`CGROUP_FILES`](crate::cgroup::CGROUP_FILES): that list is the per-tick sampler
-/// set, and a tick that never stored a pressure file cannot carry one.
+/// The memory and CPU limits are a controller's files, so their absence is `absent`; a
+/// pressure file is a kernel feature, so its absence is `unsupported` ([`Absence`]).
+/// `memory.high`, `cpu.pressure` and `memory.pressure` are deliberately not part of
+/// [`CGROUP_FILES`](crate::cgroup::CGROUP_FILES): that list is the per-tick sampler set,
+/// and a tick that never stored a pressure file cannot carry one.
 pub const SLICE_FILES: [(&str, Absence); 6] = [
     ("memory.current", Absence::Controller),
     ("memory.max", Absence::Controller),
