@@ -587,7 +587,11 @@ fn current_all_path_prefix_and_inc_decode_fixture_values() {
             _ => None,
         })
         .collect();
-    assert_eq!(names.len(), 45, "36 cgroup + 7 host + 2 daemon metrics");
+    assert_eq!(
+        names.len(),
+        53,
+        "37 cgroup + 14 host + 2 daemon metrics: every METRIC_MAPPINGS row is a column"
+    );
     let (complete, _) = current(
         &mut server,
         id,
