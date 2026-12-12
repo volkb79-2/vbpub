@@ -105,7 +105,7 @@ controller_validate_host_alias "$host" || exit 2
 # Which aliases may receive a gate is local policy: the host table also names acceptance hosts that must never get one.
 case " ${CONTROLLER_REMOTE_GATE_HOSTS:-} " in
   *" $host "*) ;;
-  *) die "host '$host' is not in CONTROLLER_REMOTE_GATE_HOSTS (space-separated aliases allowed to receive gates; set it in controller.local.env)" ;;
+  *) die "host '$host' is not in CONTROLLER_REMOTE_GATE_HOSTS (space-separated aliases allowed to receive gates; set it in .env.controller.local)" ;;
 esac
 hosts_file=${CONTROLLER_REMOTE_HOSTS_FILE:-$CONTROLLER_HOSTS_FILE}
 [[ $hosts_file == /* ]] || hosts_file=$CONTROLLER_HOME/$hosts_file
