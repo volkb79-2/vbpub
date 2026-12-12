@@ -460,6 +460,45 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
         Tick::with_metric_columns(data, scan_ms, Arc::clone(&self.metric_columns), entity_key)
     }
 
+    /// `cpu.busy_pct` over the sampler's own two readings of `/proc/stat`.
+    ///
+    /// The interval is the sampler's tick period, widened by any skipped deadline: the delta
+    /// is between the previous tick's aggregate ticks and this one's, and a host with no
+    /// skipped tick is measured over exactly one period. The states a cell can take, enumerated
+    /// because a consumer must be able to tell them apart:
+    ///
+    /// - `ok`: `delta_busy / delta_total * 100` over that interval;
+    /// - `absent`: the first tick has no previous reading, so there is no interval yet; a
+    ///   `proc.cpu.*` key missing from a successfully read file is an absence too;
+    /// - `unreadable`: `/proc/stat` or one of the CPU tick fields did not parse;
+    /// - `reset`: a tick counter went backwards between the two readings, so there is no
+    ///   non-negative delta to divide;
+    /// - `not-sampled`: no tick advanced between the two readings, so `0/0` has no rate.
+    fn cpu_busy(&mut self, host: &HostSnapshot) -> Sample {
+        let current = match &host.stat {
+            Ok(readings) => match cpu_ticks(readings) {
+                Ok(totals) => totals,
+                Err(quality) => return missing(quality),
+            },
+            Err(error) => return missing(error.quality()),
+        };
+        let previous = self.prev_cpu.replace(current);
+        let Some((previous_busy, previous_total)) = previous else {
+            // The first tick is a baseline, not a measurement: there is no interval to divide
+            // by, and a zero here would be an invented reading.
+            return missing(Quality::Absent);
+        };
+        if current.0 < previous_busy || current.1 < previous_total {
+            return missing(Quality::Reset);
+        }
+        let total = current.1 - previous_total;
+        if total == 0 {
+            return missing(Quality::NotSampled);
+        }
+        let busy = current.0 - previous_busy;
+        Sample::measured(Value::F64(100.0 * busy as f64 / total as f64))
+    }
+
     fn absent_samples(&self) -> Vec<Sample> {
         self.metrics
             .iter()
@@ -738,45 +777,6 @@ fn cpu_ticks(readings: &cgroup::Readings) -> Result<(u64, u64), Quality> {
         busy,
         busy.saturating_add(idle).saturating_add(iowait),
     ))
-}
-
-/// `cpu.busy_pct` over the sampler's own two readings of `/proc/stat`.
-///
-/// The interval is the sampler's tick period, widened by any skipped deadline: the delta
-/// is between the previous tick's aggregate ticks and this one's, and a host with no
-/// skipped tick is measured over exactly one period. The states a cell can take, enumerated
-/// because a consumer must be able to tell them apart:
-///
-/// - `ok`: `delta_busy / delta_total * 100` over that interval;
-/// - `absent`: the first tick has no previous reading, so there is no interval yet; a
-///   `proc.cpu.*` key missing from a successfully read file is an absence too;
-/// - `unreadable`: `/proc/stat` or one of the CPU tick fields did not parse;
-/// - `reset`: a tick counter went backwards between the two readings, so there is no
-///   non-negative delta to divide;
-/// - `not-sampled`: no tick advanced between the two readings, so `0/0` has no rate.
-fn cpu_busy(&mut self, host: &HostSnapshot) -> Sample {
-    let current = match &host.stat {
-        Ok(readings) => match cpu_ticks(readings) {
-            Ok(totals) => totals,
-            Err(quality) => return missing(quality),
-        },
-        Err(error) => return missing(error.quality()),
-    };
-    let previous = self.prev_cpu.replace(current);
-    let Some((previous_busy, previous_total)) = previous else {
-        // The first tick is a baseline, not a measurement: there is no interval to divide
-        // by, and a zero here would be an invented reading.
-        return missing(Quality::Absent);
-    };
-    if current.0 < previous_busy || current.1 < previous_total {
-        return missing(Quality::Reset);
-    }
-    let total = current.1 - previous_total;
-    if total == 0 {
-        return missing(Quality::NotSampled);
-    }
-    let busy = current.0 - previous_busy;
-    Sample::measured(Value::F64(100.0 * busy as f64 / total as f64))
 }
 
 fn sample_of(reading: Result<Sample, KernelError>) -> Sample {
