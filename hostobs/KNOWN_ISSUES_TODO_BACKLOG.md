@@ -101,7 +101,7 @@ holds the full bodies.
 | HOB-107 | Inferred span ends lose the initiating event's event/1 fields | Minor | RESOLVED (M3 B5) |
 | HOB-108 | Build the writer thread when measured seal stalls exceed one tick interval in practice | Major | OPEN (M3 B5 decision) |
 | HOB-109 | `SpanTable` has no production caller after M3 B5 | Minor | CLOSED (S3 removal) |
-| HOB-126 | The `resource-limits` resolver blocks the single serve turn for up to 2 s with no meter, so one client's retry loop slips every other client's reply and subscription tick | Minor | CLOSED (2026-12-12): one resolution per published tick per unit name (refusals kept too), slice facts still per request — `one_tick_resolves_a_unit_once_however_many_requests_name_it`, `a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver`, `the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts` and `the_tick_cache_is_capped_and_never_evicts_an_answer_it_served`; the churn residual remains — N distinct names still run N bounded resolutions on the serve turn with no meter, and a resolution (refusal or stale `control_group`) answers for the rest of the tick for names the cap keeps, up to 60 s — the cache bounds the map at `MAX_CACHED_UNITS` (128) rather than the work, and the per-uid credit that would meter the churn is HOB-133 |
+| HOB-126 | The `resource-limits` resolver blocks the single serve turn for up to 2 s with no meter, so one client's retry loop slips every other client's reply and subscription tick | Minor | CLOSED (2026-12-12): one resolution per published tick per unit name while the tick's cache keeps the name (refusals kept too), slice facts still per request — `one_tick_resolves_a_unit_once_however_many_requests_name_it`, `a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver`, `the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts` and `the_tick_cache_is_capped_and_never_evicts_an_answer_it_served`; the churn residual remains — N distinct names still run N bounded resolutions on the serve turn with no meter, and a resolution (refusal or stale `control_group`) answers for the rest of the tick for names the cap keeps, up to 60 s — the cache bounds the map at `MAX_CACHED_UNITS` (128) rather than the work, and the per-uid credit that would meter the churn is HOB-133 |
 | HOB-127 | A reply carrying a code outside `ERROR_CODES` has no witness in either client: WIRE §9.1/§10's client MUST (raw text, never a protocol error) is stated and unexercised | Minor | CLOSED (2026-12-12): `a_code_outside_the_known_list_is_carried_as_raw_text_and_keeps_the_connection` in the Rust scripted-transport tests (`crates/client/tests/client_scripted.rs`) and the Python fake-probe tests (`python/tests/test_client_conn.py`) |
 | HOB-129 | Nine registered model metrics are never served: the model table and the sampler's `METRIC_MAPPINGS` disagree | Minor | CLOSED (2026-12-12): the drift test compares both directions, the eight names get columns and `probe.resets` is un-declared; a guest answered all eight (HOB-131), `cpu.busy_pct` `ok`, `ksm.*` `ok = 0`, `zswap.*` `unsupported`, `memevl.oom_kill` `absent` |
 | HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | OPEN (M5 fix round's delta review, design critique) |
@@ -2299,9 +2299,13 @@ the churn the cap leaves unmetered.
 **Exit criteria.**
 
 1. A burst of distinct unit names from one uid is refused after its credit, and a second uid's
-   request in the same turn is still answered: a test spends one uid's credit and then gets a
-   reply for another uid on the same backend, so the burst costs at most its credit in children
-   rather than one child per name.
+   request in the same turn is still answered. The seam carries no uid today:
+   `Backend::resource_limits(&self, args)` (`bins/probe/src/live.rs`) receives only the args,
+   which `crates/serve/src/conn.rs` passes, while `annotate` is handed the connection and its
+   peer. Thread the peer/uid into the backend call as `annotate` is threaded (or meter in the
+   conn/server layer instead), then have a test spend one uid's credit and get a reply for
+   another uid on the same backend, so the burst costs at most its credit in children rather
+   than one child per name.
 2. The credit is configurable and refuses a bad value loudly: absent, zero, negative and
    unparsable all fail start-up naming the key, and a legal value is what the burst test spends.
 
