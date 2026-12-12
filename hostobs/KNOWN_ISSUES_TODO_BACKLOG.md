@@ -71,7 +71,7 @@ holds the full bodies.
 | HOB-77 | `hello.epoch` exceeds 2^53 after about 104 days of uptime | Minor | OPEN (P-hostobs-10 review) |
 | HOB-78 | A missing or unreadable `cgroup_root` looks like an empty tree | Major | OPEN (P-hostobs-09 start-up check) |
 | HOB-79 | A metric's value type is derived from its name, not carried by the registry | Minor | OPEN (P-hostobs-10 review) |
-| HOB-80 | Registered metrics without a producer have no explicit unsupported state | Minor | OPEN (P-hostobs-10 review) |
+| HOB-80 | Registered metrics without a producer have no explicit unsupported state | Minor | CLOSED by HOB-129 (2026-12-12): the nine have a producer or are un-declared; `derived.cpu_pct` has no column by WIRE §4.7's own rule |
 | HOB-81 | The reverse-index rebuild holds memory at the configured bound, not the live set | Minor | OPEN (P-hostobs-10 review) |
 | HOB-82 | Cgroups with non-UTF-8 names can never be published | Minor | OPEN (P-hostobs-10 review) |
 | HOB-83 | Sampler hygiene: skip double-count, `Tick::new` duplicate rows, shared test harness | Minor | OPEN (P-hostobs-10 review) |
@@ -91,7 +91,7 @@ holds the full bodies.
 | HOB-97 | `watch`'s hello-derived interval default loses its reason and can refuse a legal hello | Minor | OPEN (P-hostobs-11(a) r2) |
 | HOB-98 | P-hostobs-11/P-12 residual doc, lane-comment and coverage-header nits | Minor | PARTLY FIXED, rest OPEN ((e) closed by the P-11(b) follow-ups; (a)-(d) open) |
 | HOB-99 | The probe's self-overhead was unmeasured on native hardware with a release build | Major | PARTLY MEASURED (native release figure in a container, 2026-12-10, 1 entity); host own-cgroup variant OPEN |
-| HOB-100 | The next VM run must check the tightened verdict rules, the full model table, a reboot, a non-root operator member and the cgroup controller files | Minor | PARTLY FIXED (2026-12-12 VM run: `assess()` judge, second boot, non-root operator, `/` controllers; criterion 2 and the per-cgroup controller capture OPEN, HOB-129) |
+| HOB-100 | The next VM run must check the tightened verdict rules, the full model table, a reboot, a non-root operator member and the cgroup controller files | Minor | PARTLY FIXED (2026-12-12 VM run: `assess()` judge, second boot, non-root operator, `/` controllers; criterion 2 resolves in tree since HOB-129 but is unmeasured on a host, and the per-cgroup controller capture stays OPEN) |
 | HOB-101 | `watch` prints the client's own loop count in its `closed` line, not the server's END `blocks`/`dropped` | Minor | OPEN (P-11(b) final review F6) |
 | HOB-102 | Freeze state is not a sampled metric | Major | FIXED in tree (M3 B8); live frozen-scope evidence open |
 | HOB-103 | Effective CPU time needs server-side M5 window verbs and event attribution | Major | OPEN (M5 window/1) |
@@ -103,9 +103,9 @@ holds the full bodies.
 | HOB-109 | `SpanTable` has no production caller after M3 B5 | Minor | CLOSED (S3 removal) |
 | HOB-126 | The `resource-limits` resolver blocks the single serve turn for up to 2 s with no meter, so one client's retry loop slips every other client's reply and subscription tick | Minor | OPEN (M5 fix round review F9; per-tick cache and/or a per-uid credit) |
 | HOB-127 | A reply carrying a code outside `ERROR_CODES` has no witness in either client: WIRE §9.1/§10's client MUST (raw text, never a protocol error) is stated and unexercised | Minor | OPEN (M5 fix round's delta review, item 2) |
-| HOB-129 | Nine registered model metrics are never served: the model table and the sampler's `METRIC_MAPPINGS` disagree | Minor | OPEN (HOB-100 VM run, 2026-12-12) |
+| HOB-129 | Nine registered model metrics are never served: the model table and the sampler's `METRIC_MAPPINGS` disagree | Minor | CLOSED in tree (2026-12-12): the drift test compares both directions, the eight names get columns and `probe.resets` is un-declared; no host was measured |
 | HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | OPEN (M5 fix round's delta review, design critique) |
-| HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | FIXED in this package (`crates/act/src` declared in both lanes); OPEN until the lane renders a real R1 verdict at a head |
+| HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | CLOSED (2026-12-12): `crates/act/src` is declared in both lanes, and `assay-r1` rendered a real R1 verdict at `08660e7d9` — PASS, 70 considered, 48320/49776 = 97.07 % (`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json`) |
 
 ---
 
@@ -1072,6 +1072,17 @@ Source: `reviews/p10-r1-26db62e8c.md` backlog 6 (the implementer's candidate too
 
 **Exit criteria.** Each one either has a producer or is published as an explicit `unsupported` column, documented in WIRE.
 
+**Closed 2026-12-12 (HOB-129).** Every non-derived name it lists now has a producer:
+`cpu.busy_pct`, `memevl.oom_kill`, the four zswap facts and the two KSM facts are served, and
+`probe.resets` is un-declared with its reason recorded (HOB-129 below). `derived.cpu_pct` is
+the one registered name with no
+producer, and that is deliberate rather than a gap: it is `Source::Derived`, and WIRE §4.7's
+live-block rule says derived metrics are not produced. Publishing it as an `unsupported`
+column would be a second rule set opposite to §4.7, so the exit criterion's "every" is read as
+"every non-derived registered metric". Nothing here measured a real host: the producers' files
+are exercised through `MemFs` fixtures and the drift test compares tables, not a host's
+answers.
+
 Source: `reviews/p10-r1-26db62e8c.md` backlog 7; `.controller-state/hostobs/runs/p10-sampler.report.md`.
 
 ## HOB-81 — The reverse-index rebuild holds memory at the configured bound, not the live set
@@ -1548,7 +1559,8 @@ verdict that can pass a transcript it should reject.
   and for each cgroup that carries an `absent` cell, so `docs/LIVE-DEMO.md`'s `absent` table is
   shown by the kernel rather than inferred (final review F7).
 
-**Partly closed 2026-12-12; criterion 2 and half of criterion 5 remain open (HOB-129).** A VM
+**Partly closed 2026-12-12; criterion 2 resolves in tree but is unmeasured on a host, and half of
+criterion 5 remains open (HOB-129).** A VM
 run on v1001 (Debian 13 cloud image, kernel 6.12.121, product from `33d9cda78`) installed the
 shipped units, rebooted once, and measured the rest: the verdict stream is `assess()`'s
 (`tools/live-demo.py --assess-transcript`, `ASSESS PASS`, 60 ticks × 45 columns, transcript
@@ -1563,8 +1575,13 @@ its control group, slice chain and live memory/PSI facts; a loaded-but-inactive 
 `unit-not-running`; an unresolvable name returned `unit-unresolvable`.
 
 What the run also produced, and what it could not: **nine of the model table's 55 names yielded
-no column** — `cpu.busy_pct`, `zswap.*`, `ksm.*`, `memevl.oom_kill`, `probe.resets` (HOB-129),
-so criterion 2's "every registered metric appears in every tick's columns" did **not** hold.
+no column** — `cpu.busy_pct`, `zswap.*`, `ksm.*`, `memevl.oom_kill`, `probe.resets` (HOB-129).
+Criterion 2's "every registered metric appears in every tick's columns" did **not** hold at
+`33d9cda78`. HOB-129 closes that gap in tree: the sampler now serves the 53 non-derived names,
+the drift test compares the two tables in both directions, and `derived.cpu_pct` is the one name
+without a column by WIRE §4.7's own rule. No run since then has measured a host, so criterion 2
+is **satisfied by construction and not yet witnessed**: a VM run's full-table request is what
+has to show it.
 
 The run split the table rather than asking for every name on every entity. That is a harness
 decision — nothing in the run forced it (no refusal is recorded anywhere), it is not `max_rows`
@@ -1602,7 +1619,8 @@ Source: `reviews/p11b-final-opus.md` F2, F5, F7; `reviews/p11b-r1-evidence.md` N
 
 ## HOB-129 — Nine registered model metrics are never served, so the model table and the selection disagree
 
-**Where:** `crates/model/src/metric.rs` (55 `declare` calls, one of them `Source::Derived`) and
+**Where:** `crates/model/src/metric.rs` (55 `declare` calls at filing — 54 after
+`probe.resets` left, see the closing note — one of them `Source::Derived`) and
 `bins/probe/src/sampler.rs` (`METRIC_MAPPINGS`, the table `supported_metrics` reads).
 
 **Measured (2026-12-12, HOB-100 VM run):** a selection naming all 54 non-derived registered
@@ -1624,6 +1642,39 @@ registered names against `METRIC_MAPPINGS` and names both directions (`registry-
 red; or the nine are declared deliberately unmapped with a reason in the table itself, and the
 comparison asserts that set exactly. `docs/LIVE-DEMO.md`'s full-table paragraph then says which
 of the table's names a selection actually resolves.
+
+**Closed 2026-12-12.** The drift is a test:
+`the_registry_and_the_sampler_publish_one_set_of_names_in_both_directions`
+(`bins/probe/src/sampler.rs:1283`) compares the registered names with `METRIC_MAPPINGS` as sets
+and fails naming `registry-only` and `sampler-only` separately, `derived.cpu_pct` excepted by
+its `Source`. The sampler now serves the eight remaining names: `cpu.busy_pct` from its own two
+`/proc/stat` readings, the four `zswap.*` facts from `/sys/module/zswap/parameters` and
+`/sys/kernel/debug/zswap`, `ksm.run`/`ksm.pages_sharing` from `/sys/kernel/mm/ksm`, and
+`memevl.oom_kill` from the cgroup's own `memory.events.local`. `probe.resets` is un-declared
+because the daemon has no reset event to count: the sampler's counters are
+`probe.cgroups_skipped`/`probe.ticks_skipped` and the events ring's `displaced` is event loss
+with no path into the sampler, so a stub zero would be a fabricated measurement. The table
+therefore declares 54 names and the sampler serves 53, one column each, with `derived.cpu_pct`
+the expected exception. **No host was measured:** the new readers are exercised through `MemFs`
+fixtures — a few tests drive `RealFs` over the committed fixture trees, which is still not a
+host — and the drift test compares tables, so whether this or any other guest answers the
+zswap, KSM and page-size facts is still unmeasured; the next VM run (HOB-100) is what would
+witness it.
+
+**The guard's own red, recorded.** Two demonstration commits showed it on 2026-12-12:
+`1999dbcb0` deleted exactly one `METRIC_MAPPINGS` row for a declared name (`cpu.system_usec`;
+not `zswap.pool_bytes`, which two sampler tests assert and whose panics the lane's fail-fast
+could schedule ahead of the guard), and `d19333c15` restored it verbatim. The controller's
+`selftest` lane at `1999dbcb0` (`rgw-selftest-20261212T104637-v1001`) printed the registry-only
+assertion alone:
+
+    the registry declares names with no METRIC_MAPPINGS row, so they never become a column: ["cpu.system_usec"]
+
+`291/1280 tests run: 290 passed, 1 failed, 0 skipped`. The earlier red-first commit
+`90338f39b` did **not** show this guard: it added a sampler-only name (`ksm.runs`), which makes
+`Sampler::new` refuse at startup, and fail-fast stopped after three other sampler fixtures
+panicked — the drift test never ran and 996 of 1269 tests were not run. That commit is a
+startup-refusal demonstration only; the guard's red is the demonstration above.
 
 ## HOB-101 — `watch` prints the client's own loop count in its `closed` line
 
@@ -2244,13 +2295,15 @@ it. The two packets' four-lane claim was false for this lane, and R1 has not run
 HOB-100's evidence.
 
 **Fix (this package).** `crates/act/src` is an `assay-r1` source root, placed after the other
-crate roots and before `bins/probe/src`; no target changed, and all 69 declared targets are now
-inside a root (checked as a set comparison over both tables, and `assay lanes` prints the eight
-roots). `assay-r2` declares the same crate roots, so `crates/act/src` is its seventh: that lane is
-`mode = "changed_lines"` with `base_source = "request"`, so a diff touching `crates/act/src` now
+crate roots and before `bins/probe/src`; no target changed by HOB-130, and all 70 declared
+targets at the restacked head are now inside a root (checked as a set comparison over both
+tables, and `assay lanes` prints the eight roots). `assay-r2` declares the same crate roots, so
+`crates/act/src` is its seventh: that lane is `mode = "changed_lines"` with
+`base_source = "request"`, so a diff touching `crates/act/src` now
 enters the `cargo-mutants` `--in-diff` set where before it produced no mutants at all; `assay-r1`
-is `mode = "whole_target"`, so its judged set is unchanged. The judged-surface sentences in
-`README.md`, `docs/CONSUMERS.md` and `docs/DESIGN-GUIDE.md` state the eight roots and the 69
+is `mode = "whole_target"`, so its judged set is unchanged by HOB-130 — the restacked head judges
+70 because HOB-129 added and declared `crates/kernel/src/sysfs.rs`. The judged-surface sentences
+in `README.md`, `docs/CONSUMERS.md` and `docs/DESIGN-GUIDE.md` state the eight roots and the 70
 targets; their "61" had gone stale for the same reason — nothing ran the lane to contradict it.
 
 **Named and deliberately not changed:** `crates/act/src/lib.rs` carries `package_name`, so the

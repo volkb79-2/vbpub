@@ -28,11 +28,11 @@
 #   `crates/kernel/src/activation.rs`, `bins/probe/src/config.rs` and `driver.rs`, still 61;
 #   after P12 moved 14 executable files (13 from `bins/probe` and `proto/src/hub.rs`) into
 #   `crates/serve` (the measurements below are the historical 33); 62 after M3 B3 added
-#   `crates/proto/src/event.rs`; 69 in the current declaration, since M3 B4/B5, P5b-3 and
-#   M5a/M5b added and declared `crates/store/src/dedupe.rs`, `crates/store/src/annotate.rs`,
-#   `crates/serve/src/query.rs`, `crates/serve/src/resource_limits.rs`,
-#   `crates/kernel/src/resource_limits.rs`, `bins/probe/src/systemd.rs` and
-#   `crates/act/src/command.rs`
+#   `crates/proto/src/event.rs`; 69 since M3 B4/B5, P5b-3 and M5a/M5b added and declared
+#   `crates/store/src/dedupe.rs`, `crates/store/src/annotate.rs`, `crates/serve/src/query.rs`,
+#   `crates/serve/src/resource_limits.rs`, `crates/kernel/src/resource_limits.rs`,
+#   `bins/probe/src/systemd.rs` and `crates/act/src/command.rs`; 70 since HOB-129 added and
+#   declared `crates/kernel/src/sysfs.rs`
 #   coverage:   15100 / 15723 executable lines = 96.0377 %
 #               model 98.09 % (2004/2043), proto 99.71 % (3454/3464),
 #               kernel 93.52 % (2627/2809), store 94.71 % (7015/7407)
@@ -200,6 +200,7 @@ targets = [
   "crates/kernel/src/parse.rs",
   "crates/kernel/src/procfs.rs",
   "crates/kernel/src/resource_limits.rs",
+  "crates/kernel/src/sysfs.rs",
   "crates/model/src/identity.rs",
   "crates/model/src/metric.rs",
   "crates/model/src/quality.rs",

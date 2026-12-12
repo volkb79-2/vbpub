@@ -535,11 +535,36 @@ cgroup's path relative to the configured root (`/` for the root and `/a.slice/b.
 every row. An unpublished key (outside the root, retired or with the wrong `dev`) matches nothing and
 returns zero rows successfully. The selector is resolved from the turn's published tick; clients do not
 send a path for it. It contains only metrics registered in the model table, with that table's
-facts; host readings from `/proc` and daemon `probe.*` metrics appear only on the root row and are
+facts; host readings from `/proc` and `/sys` and daemon `probe.*` metrics appear only on the root row and are
 `absent` on every other row, while cgroup columns are dense and carry a quality code on every row
 (a missing or failed reading has a non-measured placeholder, never a measured zero).
 `probe.cgroups_skipped` counts cgroups and directory listings the walk left out in that tick
 (a refused listing counts once).
+
+**Where the host facts come from.** `/proc/stat` gives `cpu.busy_pct`, from the sampler's own two
+readings of the aggregate `cpu` row; its interval is the sampler's tick period widened by any skipped
+deadline. The first tick publishes `absent` (there is no previous reading to subtract), as does a
+`/proc/stat` with no aggregate `cpu` row at all (only per-CPU rows, so the aggregate keys the
+percentage needs are not there). An interval in which no tick advanced publishes `not-sampled`, a
+tick counter that went backwards publishes `reset`, and a known tick column the file does not list
+(an older kernel writes fewer than ten) publishes `unsupported`, never an invented zero.
+`/proc/self/auxv` carries `AT_PAGESZ`, the base page size the zswap byte fact multiplies a
+page count by. `/sys` carries the optional kernel features: `zswap.enabled` and
+`zswap.max_pool_percent` from `/sys/module/zswap/parameters/{enabled,max_pool_percent}`,
+`zswap.pool_bytes` and `zswap.stored_bytes` from
+`/sys/kernel/debug/zswap/{pool_total_size,stored_pages}`, and `ksm.run` and `ksm.pages_sharing` from
+`/sys/kernel/mm/ksm/{run,pages_sharing}`. The debugfs pair is **absent by reason** on a host whose
+debugfs is not mounted: `unsupported` is the designed answer for a feature the kernel does not expose
+here, not a defect, and the zswap parameter and KSM cells are `unsupported` the same way when the
+module or KSM is not there. A state fact (`zswap.enabled`, `ksm.run`) carries a closed state code
+(`0` off, `1` on, as the other `MetricKind::State` columns do), never the file's `Y`/`N` or `0`/`1`
+text; `zswap.max_pool_percent` is a percentage, not a byte count;
+`zswap.stored_bytes` is `stored_pages × AT_PAGESZ`, and when the page size cannot be read the cell
+takes that read's own quality (`absent` when the file is gone, `unreadable` when it does not parse)
+rather than publishing a page count under a byte name. `memevl.oom_kill` is the `oom_kill` key of the
+cgroup's own `memory.events.local`; the hierarchical `memory.events` is the `memev.` fact and a
+different semantic.
+
 Derived metrics are not produced. A selection resolving to no rows is successful with zero rows; only the seq-0
 "no tick yet" state is `unavailable`, and an unregistered requested metric yields no column.
 `limit.cpu.max.quota` and `limit.cpu.max.period` are Gauge metrics in microseconds, cgroup scope,
