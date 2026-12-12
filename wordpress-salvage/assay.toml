@@ -73,7 +73,7 @@ targets = [
 ]
 # RATCHET: 31.6 stays the floor. Measured on 2026-12-12 (`run-gate coverage`,
 # head 05c488c97, verdict `judgment.r1.coverage`): 583 of 1559 executable lines
-# plus 89 of 538 branches = 32.045% combined, i.e. 0.45 points of headroom. Raised
+# plus 89 of 538 branches = 32.046% combined, i.e. 0.45 points of headroom. Raised
 # from 20.0 after the child-instrumentation fix (cli.py 51% not 0%); `__main__.py`
 # replaced the zero-line `__init__.py` as a target on the same day (executable
 # 1559, branches 538). Never lower it to make a lane pass; raise it with every

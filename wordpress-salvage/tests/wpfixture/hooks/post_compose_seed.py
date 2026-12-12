@@ -266,13 +266,23 @@ def _installed(config: dict, ctx) -> bool:
         # ran (docker inspect, the private network, the secret read), is a real
         # error and must propagate: returning False here would send run() into
         # the destructive fresh-install branch.
-        if exc.wp_args == ("core", "is-installed") and exc.returncode == 1 and not _wp_error_line(exc):
+        if (
+            exc.wp_args == ("core", "is-installed")
+            and exc.returncode == 1
+            and not _wp_error_line(exc)
+            and not _docker_diagnostic(exc)
+        ):
             return False
         raise
     return True
 
 
 _WP_CLI_ERROR = "Error:"
+# A failed `docker run` stamps `wp_args` too, because `_wp` cannot see whether the
+# container ever started. Docker's own client and daemon diagnostics are how a
+# failure that never reached WP-CLI announces itself; they are not the probe's
+# verdict (which is silent), so they must never be read as "pristine".
+_DOCKER_DIAGNOSTICS = ("docker:", "Error response from daemon:", "OCI runtime exec failed:")
 
 
 def _wp_error_line(exc: ProvisionError) -> bool:
@@ -285,6 +295,14 @@ def _wp_error_line(exc: ProvisionError) -> bool:
     """
     for line in str(exc).splitlines():
         if line.strip().startswith(_WP_CLI_ERROR):
+            return True
+    return False
+
+
+def _docker_diagnostic(exc: ProvisionError) -> bool:
+    """Whether Docker itself reported the failure (the container may never have run)."""
+    for line in str(exc).splitlines():
+        if line.strip().startswith(_DOCKER_DIAGNOSTICS):
             return True
     return False
 
