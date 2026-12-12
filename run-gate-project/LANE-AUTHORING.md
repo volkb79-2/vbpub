@@ -398,6 +398,18 @@ with sqlfluff in a command lane if the project wants it.
   count is decided by the CONTAINER's visible CPU count (which nothing
   capped) while the actual budget is decided by whatever else is running
   on the shared host; `doctor` names the gap when it sees one.
+- A host may set `PYTEST_XDIST_AUTO_NUM_WORKERS` to a non-negative decimal
+  integer when its pytest command uses xdist `-n auto`. `0` selects serial
+  execution; an unset value leaves xdist's automatic choice in effect. An
+  empty host value is treated as absent by Run-Gate's container forwarding,
+  so xdist also uses its automatic choice without seeing an empty string. This
+  optional host-owned input is not a lane default or a substitute for
+  `resources.cpus`. On remote gates its source is the host table's
+  `repos.<name>.env`; see the controller configuration guide. Run-Gate and
+  Assay do not record the effective worker count, so the configured value is
+  policy input rather than evidence of how many workers ran.
+  Every lane inheriting that root environment receives the value, although
+  only pytest-xdist `-n auto` uses it.
 - Resource policy and consumer facts share `[resources]` on member lanes;
   sequence lanes have no runner of their own and reject a `resources` table.
   Use

@@ -26,3 +26,7 @@ Use authoritative OpenCode documentation or a privacy-safe real-store fixture to
 ## Priority
 
 Medium: a search can return the session that is currently issuing it, which weakens NL-80's current-session exclusion contract.
+
+## Updates
+
+**2026-12-10** — OpenCode IDs, known tool-call/result fixtures and activity-based fallback are documented and tested. Verifying the invoking search-call shape in a live OpenCode store remains open.

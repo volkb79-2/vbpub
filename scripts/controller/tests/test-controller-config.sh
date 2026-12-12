@@ -52,7 +52,7 @@ RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=pri
     || { echo "FAIL: the caller's PI_CTL_THINKING=caller-max was overwritten by the default ($PI_CTL_THINKING)" >&2; exit 1; }
 ) || fail 'a caller value did not beat the committed default'
 
-# 3. The HOST file beats the committed default (else controller.local.env could
+# 3. The HOST file beats the committed default (else the host override could
 #    not change anything the default names) ...
 (
   set -u
@@ -60,7 +60,7 @@ RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=pri
   . "$LIB"
   CONTROLLER_HOME=$ROOT/h3
   mkdir -p "$CONTROLLER_HOME"
-  printf 'PI_CTL_MODEL=host-model\nPI_CTL_THINKING=host-high\n' > "$CONTROLLER_HOME/controller.local.env"
+  printf 'PI_CTL_MODEL=host-model\nPI_CTL_THINKING=host-high\n' > "$CONTROLLER_HOME/.env.controller.local"
   controller_load_config
   [[ $PI_CTL_MODEL == host-model ]] \
     || { echo "FAIL: the host file did not override the committed PI_CTL_MODEL ($PI_CTL_MODEL)" >&2; exit 1; }
@@ -74,7 +74,7 @@ RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=pri
   . "$LIB"
   CONTROLLER_HOME=$ROOT/h4
   mkdir -p "$CONTROLLER_HOME"
-  printf 'PI_CTL_THINKING=host-high\n' > "$CONTROLLER_HOME/controller.local.env"
+  printf 'PI_CTL_THINKING=host-high\n' > "$CONTROLLER_HOME/.env.controller.local"
   export PI_CTL_THINKING=caller-max
   controller_load_config
   [[ $PI_CTL_THINKING == caller-max ]] \
@@ -94,7 +94,7 @@ RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=pri
   . "$LIB"
   CONTROLLER_HOME=$ROOT/h5
   mkdir -p "$CONTROLLER_HOME"
-  printf 'PI_TRANSPORT=rpc\nPI_CTL_MODEL=host-model\n' > "$CONTROLLER_HOME/controller.local.env"
+  printf 'PI_TRANSPORT=rpc\nPI_CTL_MODEL=host-model\n' > "$CONTROLLER_HOME/.env.controller.local"
   export PI_TRANSPORT=
   controller_load_config
   [[ $PI_TRANSPORT == rpc ]] \
@@ -113,11 +113,59 @@ RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=pri
   . "$LIB"
   CONTROLLER_HOME=$ROOT/h5b
   mkdir -p "$CONTROLLER_HOME"
-  printf 'PI_SESSION_DIR="$HOME/.pi/agent/sessions"\n' > "$CONTROLLER_HOME/controller.local.env"
+  printf 'PI_SESSION_DIR="$HOME/.pi/agent/sessions"\n' > "$CONTROLLER_HOME/.env.controller.local"
   controller_load_config
   [[ $PI_SESSION_DIR == "$HOME/.pi/agent/sessions" && $PI_SESSION_DIR != *\$HOME* ]] \
     || { echo "FAIL: a configured value did not expand at load time ($PI_SESSION_DIR)" >&2; exit 1; }
 ) || fail 'a $VAR value in the host file was not expanded at load time'
+
+# 5c. The LEGACY host-file name is still read (with a WARNING naming the move),
+#     so an upgrade does not silently drop a host's overrides.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h5c
+  mkdir -p "$CONTROLLER_HOME"
+  printf 'PI_CTL_MODEL=legacy-model\n' > "$CONTROLLER_HOME/controller.local.env"
+  controller_load_config 2>"$ROOT/h5c.stderr"
+  [[ $PI_CTL_MODEL == legacy-model ]] \
+    || { echo "FAIL: the legacy host file was not read ($PI_CTL_MODEL)" >&2; exit 1; }
+  grep -q 'LEGACY host-file name' "$ROOT/h5c.stderr" \
+    || { echo "FAIL: reading a legacy host file did not WARN" >&2; exit 1; }
+) || fail 'the legacy host file was not read or did not warn'
+
+# 5d. When BOTH names exist the NEW one wins and the legacy file is ignored
+#     with a WARNING (never merged: two files with one key would be ambiguous).
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h5d
+  mkdir -p "$CONTROLLER_HOME"
+  printf 'PI_CTL_MODEL=legacy-model\n' > "$CONTROLLER_HOME/controller.local.env"
+  printf 'PI_CTL_MODEL=new-model\n' > "$CONTROLLER_HOME/.env.controller.local"
+  controller_load_config 2>"$ROOT/h5d.stderr"
+  [[ $PI_CTL_MODEL == new-model ]] \
+    || { echo "FAIL: the legacy file beat the new host file ($PI_CTL_MODEL)" >&2; exit 1; }
+  grep -q 'ignoring the LEGACY host file' "$ROOT/h5d.stderr" \
+    || { echo "FAIL: both host files present did not WARN about the ignored one" >&2; exit 1; }
+) || fail 'the new host file did not win over the legacy one'
+
+# 5e. An explicit CONTROLLER_CONFIG_HOST_FILE replaces the search entirely:
+#     neither name under CONTROLLER_HOME is read.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h5e
+  mkdir -p "$CONTROLLER_HOME"
+  printf 'PI_CTL_MODEL=ignored-model\n' > "$CONTROLLER_HOME/.env.controller.local"
+  printf 'PI_CTL_MODEL=explicit-model\n' > "$ROOT/h5e-explicit.env"
+  CONTROLLER_CONFIG_HOST_FILE=$ROOT/h5e-explicit.env controller_load_config
+  [[ $PI_CTL_MODEL == explicit-model ]] \
+    || { echo "FAIL: CONTROLLER_CONFIG_HOST_FILE did not replace the search ($PI_CTL_MODEL)" >&2; exit 1; }
+) || fail 'CONTROLLER_CONFIG_HOST_FILE did not replace the host-file search'
 
 # 6. The rule itself, read from the entrypoints: an inline `:-literal` default for
 #    a CONFIG key is the defect this file exists to prevent. TWO forms are correct

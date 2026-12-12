@@ -1,0 +1,80 @@
+# ==========================================================================
+# wordpress-salvage — CIU ROOT global
+# ==========================================================================
+# This project owns ONE stack: tests/wpfixture (the WordPress fixture the
+# pytest suite points the crawler at). It lives here rather than under
+# /workspaces/vbpub because vbpub is NOT a ciu root: in ciu v7 a root is an
+# ancestor directory that contains THIS file, roots are islands and nothing
+# inherits from the workspace above (nyxloom/ciu.global.defaults.toml.j2
+# states the same rule). Without this file `ciu up --dir tests/wpfixture`
+# stops after "Loading workspace environment" with
+# `[no-ciu-root] ... expected ciu.global.defaults.toml.j2`.
+#
+# Deliberately NO [deploy.profiles.*] wave: `ciu up` in this project is meant
+# to be called as `ciu up --dir tests/wpfixture [--deploy --healthcheck]`,
+# so a bare `ciu up` cannot sweep the fixture into a long-running deployment
+# by accident. See ../README.md.
+# ==========================================================================
+
+[deploy]
+project_name = "wordpress-salvage"
+# Instance facts from ciu.instance.generated.toml (S3.1b), not the legacy
+# ciu.env export: two checkouts must not collide on names (CIU-104).
+environment_tag = "$INSTANCE_ID"
+network_name = "$DOCKER_NETWORK_INTERNAL"
+
+# Hostdir-ownership facts. ciu 7.28.0 requires this table even when the stack
+# declares NO hostdirs (verified: removing it refuses with "Missing required
+# deploy.env.shared values for hostdir ownership"); see the ciu friction doc.
+[deploy.env.shared]
+CONTAINER_UID = "$CONTAINER_UID"
+CONTAINER_GID = "$DOCKER_GID"
+DOCKER_GID = "$DOCKER_GID"
+# $INSTANCE_ID (S3.2 $VAR expansion), not a fixed literal: two checkouts
+# (main and a worktree) must not collide on container/network names (CIU-104).
+log_level = "INFO"
+# ONE origin both stacks agree on: the WordPress service alias on the shared
+# per-worktree bridge. The fixture publishes no host port; the runner reaches it
+# by container DNS. WordPress itself gets this value as WP_HOME/WP_SITEURL.
+WPSFIXTURE_BASE_URL = "http://wordpress"
+
+[deploy.profiles.default]
+stacks = ["tests/wpfixture", "tests/runner"]
+
+# Config pattern taken from the deployed pwmcp instance root (/srv/pwmcp-instance,
+# config side only): the root declares its own stack in a phase, so a plain
+# `ciu up` deploys it without `--dir`. `--dir tests/wpfixture` still works and is
+# what the lane uses.
+[deploy.phases.phase_1]
+name = "WPSFIXTURE"
+services = [
+  { path = "tests/wpfixture", name = "wpfixture", enabled = true },
+]
+
+# Ordered AFTER the fixture: the runner exists only to exec the live lane into
+# the per-worktree bridge the fixture joined.
+[deploy.phases.phase_2]
+name = "LIVE RUNNER"
+services = [
+  { path = "tests/runner", name = "wpsalvage-live-runner", enabled = true },
+]
+
+# Resource governance (ciu S15.10): the fixture is a throwaway test stack, so
+# it is capped at 2g and placed in the shared dev-background slice. The slice
+# name comes from the environment with NO fallback (an unset variable fails
+# closed instead of landing containers outside the cgroup governed by the
+# host); ciu's governance overlay injects cgroup_parent into every service,
+# so no stack template may declare it itself.
+[governance]
+enabled = true
+cgroup_parent = "$CGROUP_PARENT_DEV_BACKGROUND"
+mem_limit = "2g"
+
+[ciu]
+# Same deployment affordances the working pwmcp instance root uses: it is a root
+# of its own (no FQDN/certificate expectations for a loopback fixture) and CIU
+# attaches the devcontainer to the stack network before the services start.
+standalone_root = true
+require_certs = false
+require_fqdn = false
+auto_connect_network = true

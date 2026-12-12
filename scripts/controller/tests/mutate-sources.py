@@ -2,6 +2,7 @@
 """Create hand mutations in a disposable test tree."""
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 
@@ -71,9 +72,26 @@ def mutant(source: str, name: str, before: str, after: str, destination: Path = 
     count = original.count(before)
     if count != 1:
         raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
+    # A hook mutant must keep the hook's own directory: ctx-hooks.py resolves
+    # context-policy.json relative to __file__, and a mutant staged one directory
+    # shallower died at import -- a "kill" that proved nothing.
+    if "/hooks/" in source:
+        destination = controller / "hooks"
+        destination.mkdir(parents=True, exist_ok=True)
     target = destination / name
     target.write_text(original.replace(before, after, 1), encoding="utf-8")
     target.chmod(0o755)
+    if "/hooks/" in source:
+        # The mutant must be able to LOAD: a semantic mutation that also fails at
+        # import would be "killed" by every test for the wrong reason.
+        loaded = subprocess.run(
+            [sys.executable, str(target), "--help"], capture_output=True, text=True
+        )
+        if loaded.returncode != 0:
+            raise SystemExit(
+                f"{name}: the staged mutant cannot load: "
+                f"exit {loaded.returncode}: {loaded.stderr.strip()[:400]}"
+            )
     return target
 
 
@@ -675,7 +693,7 @@ mutant("scripts/controller/gate-run.sh", "gate-run-poll-second-slot.sh",
        '    poll_lock "$slot" "$@"\n    rc=$?',
        '    if [[ $slot == 2 ]]; then continue; fi\n    poll_lock "$slot" "$@"\n    rc=$?')
 mutant("scripts/controller/gate-run.sh", "gate-run-refusal-example.sh",
-       'gate-run: CONTROLLER_GATE_LOCK and CONTROLLER_GATE2_LOCK must both be configured as absolute paths; copy both names from controller.local.env.example and export them before running',
+       'gate-run: CONTROLLER_GATE_LOCK and CONTROLLER_GATE2_LOCK must both be configured as absolute paths; copy both names from .env.controller.local.example and export them before running',
        'gate-run: configure the gate lock paths before running')
 for _name, _before, _after in (
     ("slots-range", '[[ $slots =~ ^[12345678]$ ]] || {', '[[ $slots =~ ^[0-9]+$ ]] || {'),
@@ -771,7 +789,7 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-sid-state.py",
        'return state / "hooks" / f"readback-state-{session}.json"', 'return state / "hooks" / "readback-state-x.json"')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-pressure-dir.py",
        'else state / "hooks" / f"{prefix}-{safe}.json"', 'else state / f"{prefix}-{safe}.json"')
-mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-force-at.py", 'FORCE_AT = 300_000', 'FORCE_AT = 350_000')
+mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-force-at.py", 'FORCE_AT = _controller_value("force_tokens")', 'FORCE_AT = _controller_value("force_tokens") + 50_000')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-force-grace.py", 'if used <= grace:', 'if used < grace:')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-force-below.py",
        '    if fill < force:\n        try:', '    if fill <= force:\n        try:')

@@ -1,0 +1,15 @@
+# The LIVE gate runner: a long-running, disposable container that the registered
+# exec-mode lane enters with `docker exec`. It executes tests; it never starts
+# the fixture (bring-up stays an explicit `ciu up --deploy --healthcheck`).
+#
+# Only the name lives here. The image is selected at Compose level from
+# RUN_GATE_TESTER_UNIFIED_IMAGE so the same verified tester build judged by the
+# hermetic lanes runs the live ones.
+[wpsalvage_runner]
+name = "wpsalvage-live-runner"
+
+[wpsalvage_runner.governance]
+enabled = true
+mem_limit = "1g"
+mem_swap_limit = "1g"
+cpus = "1"

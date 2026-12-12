@@ -89,12 +89,16 @@ check_sender_override() {
   [[ -f $STATE/inbox/hostobs/$id-from-edge.msg ]] || fail 'PI_CTL_SEND_FROM did not change the file name'
   # The default sender is CONFIGURATION, not a literal in the script: this CLI
   # loads the layered config (`.env.controller`, then the host's
-  # controller.local.env, then the caller), so a host can set its own sender
+  # .env.controller.local, then the caller), so a host can set its own sender
   # without an export. Without the load this case wrote `main` instead of `host`.
+  # The LEGACY name is exercised on purpose: stderr is kept OUT of `$out`, because
+  # the loader's one-line WARNING would otherwise become part of the printed id.
   mkdir -p "$ROOT/home/controller"
   printf 'PI_CTL_SEND_FROM=host\n' > "$ROOT/home/controller/controller.local.env"
-  run_send "$WORK" -- hostobs 'from the host config' > "$out" 2>&1 \
+  run_send "$WORK" -- hostobs 'from the host config' > "$out" 2>"$ROOT/env-sender.stderr" \
     || fail 'a sender from controller.local.env was not honoured'
+  grep -q 'LEGACY host-file name' "$ROOT/env-sender.stderr" \
+    || fail 'the legacy host file was read without its WARNING'
   id=$(<"$out")
   [[ -f $STATE/inbox/hostobs/$id-from-host.msg ]] || fail 'controller.local.env did not supply the sender'
   # Later checks expect the shipped default sender again: this host file is one

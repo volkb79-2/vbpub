@@ -80,10 +80,11 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                  to confirm that the session completed compaction.
   stop           a user-visible scrollback marker (time and context fill).
 
-Thresholds (operator 2026-11-24; the 500k/650k ceilings are gone): controller
-INFORM_AT 200000, URGE_AT 250000, FORCE_AT 300000 with FORCE_GRACE 5 tool calls
-(env CTX_INFORM_AT, CTX_URGE_AT, CTX_FORCE_AT, CTX_FORCE_GRACE); agent soft
-threshold CTX_SOFT_AGENT, default 200000.
+Thresholds are NOT stated here: context-policy.json's `controller` block is the
+ONE owner (inform/urge/force/grace/agent-soft/arm/step), and the CTX_INFORM_AT,
+CTX_URGE_AT, CTX_FORCE_AT, CTX_FORCE_GRACE and CTX_SOFT_AGENT environment
+variables override it per session. A missing or invalid policy key refuses the
+hook instead of inventing a number.
 
 Configuration (flags or environment; nothing is hard-coded):
 
@@ -186,18 +187,41 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-STEP = 50_000          # the ladder's cadence
-ARM_AT = 100_000       # first note from this fill on
-INFORM_AT = 200_000    # controller: reach a voluntary stop for compaction (operator 2026-11-24)
-URGE_AT = 250_000      # the same reminder, stronger urge
-FORCE_AT = 300_000     # forced yield: after FORCE_GRACE more tool calls every call is denied
-FORCE_GRACE = 5        # tool calls that still pass once FORCE_AT is reached
-AGENT_SOFT_DEFAULT = 200_000
+# The ladder's numbers are NOT literals here: context-policy.json's `controller` block is the
+# ONE owner (the same keys pi-ctl/core.mjs and pi-ctx-note-extension.js read), so the four
+# consumers cannot drift. These module constants are DERIVATIONS of that file, not defaults:
+# a missing or invalid value refuses the hook instead of silently choosing a number.
+_POLICY_PATH = Path(__file__).resolve().parent.parent / "context-policy.json"
+
+
+def _controller_value(key: str) -> int:
+    try:
+        with open(_POLICY_PATH, encoding="utf-8") as source:
+            value = json.load(source).get("controller", {}).get(key)
+    except (OSError, json.JSONDecodeError) as error:
+        raise SystemExit(f"ctx-hooks: cannot read the controller policy {_POLICY_PATH}: {error}")
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise SystemExit(f"ctx-hooks: {_POLICY_PATH}: controller.{key} must be a positive integer")
+    return value
+
+
+STEP = _controller_value("pressure_step_tokens")      # the ladder's cadence
+ARM_AT = _controller_value("arm_tokens")           # first note from this fill on
+INFORM_AT = _controller_value("inform_tokens")     # controller: reach a voluntary stop for compaction
+URGE_AT = _controller_value("urge_tokens")         # the same reminder, stronger urge
+FORCE_AT = _controller_value("force_tokens")       # forced yield afterwards
+FORCE_GRACE = _controller_value("force_grace_calls")  # tool calls that still pass once FORCE_AT is reached
+AGENT_SOFT_DEFAULT = _controller_value("agent_soft_tokens")
 KEEP_READBACKS = 3     # newest readbacks kept per session
 PRUNE_DAYS = 14        # pressure/force/readback-state files untouched this long are removed
-STALE_FROM = 200_000   # a controller past this fill is warned about a stale HANDOFF.md
+STALE_FROM = _controller_value("inform_tokens")  # the fill where the ladder first says "plan a stop"
 STALE_MIN = 15         # minutes after which HANDOFF.md counts as stale
 HARD_TIMEOUT = 20.0    # a compaction must never wait longer than this
+# `ctx-hooks extract`'s own budgets, named ONCE here: they are CLI knobs, not host
+# configuration, so they have no .env.controller key and no second spelling.
+READBACK_BUDGET_TOKENS = 30_000
+READBACK_TAIL_PROSE_TOKENS = 10_000
+READBACK_TIMEOUT_SECONDS = 15.0
 PROBE_TIMEOUT = 5.0    # the `extract --help` probe's share of the ONE build timeout
 # Options only a NEWER nyxloom-harness knows. The installed 0.13.0 lists none of
 # them and refuses an unknown option with exit 2, so they are passed ONLY when
@@ -1155,7 +1179,8 @@ def prune(state: Path, session: str) -> None:
 # second command), as do `;` `|` backtick `$(` `<(` `>(` newline and `&&`. The only legal `&`
 # uses are the redirects `&>`/`&>>` and the file-descriptor duplications `2>&1`/`>&2`.
 CHAIN_RE = re.compile(r"[;|`\n\r]|&&|\$\(|<\(|>\(")
-RESUME_SCRIPT_NAMES = ("compact-resume.sh", "clear-resume.sh")
+RESUME_SCRIPT_NAMES = ("compact-resume.sh", "clear-resume.sh",
+                                 "h-claude-compact.sh", "h-claude-new.sh")
 LAUNCH_PREFIXES = ("setsid", "nohup", "bash")
 FD_DUP_RE = re.compile(r"^[0-9]*>&[0-9]+$")
 FD_DUP_ANY_RE = re.compile(r"[0-9]*>&[0-9]+")
@@ -1211,12 +1236,18 @@ def launch_ok(command: str, state: Path, base: Path, scratch: Path | None = None
     # input's cwd) and must be exactly this checkout's own file: a copy under the
     # state directory, a copy in another checkout and a symlink elsewhere are all
     # refused (review M1). The deny template prints the absolute path.
-    allowed_scripts = {str(controller_dir() / name) for name in RESUME_SCRIPT_NAMES}
+    # The legacy names are MIGRATION symlinks; resolve each allowed script and
+    # each command word, or a symlink spelling fails the identity check.
+    allowed_scripts = {
+        os.path.realpath(str(controller_dir() / name)) for name in RESUME_SCRIPT_NAMES
+    }
     if os.path.realpath(os.path.join(base, words[index])) not in allowed_scripts:
         return False
     allowed = [Path(os.path.realpath(state))]
     if scratch is not None:
-        allowed.append(scratch)
+        # Resolve the scratch path too: an unresolved symlink there would widen
+        # the allow-list, the same shape the C-1 fix closed for the scripts.
+        allowed.append(Path(os.path.realpath(scratch)))
     for position in range(index + 1, len(words)):
         word = words[position]
         if FD_DUP_RE.match(word):
@@ -1344,10 +1375,10 @@ def run(mode: str, args: argparse.Namespace) -> int:
     fill = last_assistant(transcript)[0]
     repo = resolve_repo_root(args, state)
     handoff = resolve_handoff(args, state)
-    budget = args.budget_tokens or env_int("CTX_READBACK_BUDGET_TOKENS", 30_000)
+    budget = args.budget_tokens or env_int("CTX_READBACK_BUDGET_TOKENS", READBACK_BUDGET_TOKENS)
     tail = args.tail_prose_tokens
     if tail is None:
-        tail = env_int("CTX_READBACK_TAIL_PROSE_TOKENS", 10_000)
+        tail = env_int("CTX_READBACK_TAIL_PROSE_TOKENS", READBACK_TAIL_PROSE_TOKENS)
     goal_file = args.goal_file or os.environ.get("CTX_READBACK_GOAL_FILE") or None
     kind = session_kind(args, hook)
     # The goal anchor (the session's first prompt) is for SPAWNED/targeted
@@ -1363,9 +1394,9 @@ def run(mode: str, args: argparse.Namespace) -> int:
     flags = extra_flags(goal_file, goal_prompt, patterns)
     timeout = args.timeout
     if timeout is None:
-        timeout = float(env_int("CTX_READBACK_TIMEOUT", 15)) if os.environ.get(
+        timeout = float(env_int("CTX_READBACK_TIMEOUT", int(READBACK_TIMEOUT_SECONDS))) if os.environ.get(
             "CTX_READBACK_TIMEOUT"
-        ) else 15.0
+        ) else READBACK_TIMEOUT_SECONDS
     timeout = max(1.0, min(float(timeout), HARD_TIMEOUT))
     extract = resolve_extract(args)
     now = time.strftime("%H:%MZ", time.gmtime())

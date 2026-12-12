@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+- **Added (HOB-99):** `tools/hob99-overhead.py` measures the probe's own CPU cost over a
+  `--ticks`-interval window (`tick_ms = 1000`) and prints one machine-readable block: the
+  probe-reported `cpu.usage_usec` delta of the sampled entity (`ENTITY_CPU_USEC`; in a
+  container that is the container cgroup, which includes the clients and the harness), the probe
+  process's own `/proc/<pid>/stat` `(utime+stime)` delta (`PROBE_PROC_CPU_USEC`, the HOB-99
+  figure), the derived per-tick cost, the probe path with its SHA-256, `status.tick.scan_ms`
+  with the reply's own `STATUS_SEQ` (the request is sent in the measured window and refused
+  outside it), the `probe.ticks_skipped` values and a scope line whose every fact is one
+  `key=value` token naming only what was read. It refuses before spawning when
+  `/proc/self/cgroup` is not the container's own root (`0::/`), and it prints no number it did
+  not read: a missing `scan_ms` or `STATUS_SEQ`, a missing pid or `/proc` sample, a non-zero
+  `ticks_skipped`, a status reply that never arrived, a probe with no readable path/SHA-256, or
+  a probe that did not exit 0 on `SIGTERM` is one `HOB99_VERDICT FAIL <reason>` line with no
+  value lines; "nothing measured" (including any exception before a block is printed) is exit 2.
+  The identity line distinguishes the resolver's three first-read outcomes — the read argv,
+  `<empty>` (the kernel's own in-exec window) and `<unread>` (the file could not be read) — so a
+  successful read of nothing is never reported as a failed read. The
+  recipe and the recorded final-head figure are in
+  [`docs/OBSERVED-OVERHEAD.md`](docs/OBSERVED-OVERHEAD.md); README links it and
+  `docs/LIVE-DEMO.md` cross-references it. `python/tests/test_hob99_overhead.py` witnesses the
+  parser/verdict refusals, the resolver's shapes and `main()`'s quiet-tree gate without starting
+  a process.
+
 - **Declared (HOB-124):** `resource-limits/1` now has an observer-level consumer contract in WIRE; the verb remains reserved and unserved in this build.
 - **Changed (HOB-92):** `hostobs-probe` blocks `SIGTERM` before starting the sampler, watches it
   through a signalfd in the existing poll loop, and runs the same graceful close path as an
