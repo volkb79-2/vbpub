@@ -779,6 +779,41 @@ def test_partial_claude_index_reports_distinct_failures_from_both_passes(
     }]
 
 
+def test_value_error_during_claude_index_makes_coverage_indeterminate(
+    monkeypatch, tmp_path,
+):
+    root_path = tmp_path / "root.jsonl"
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,),
+    )
+    record = UsageRecord(
+        marker="observed", source_format="claude-code", kind="call",
+        assistant_call=True, message_id="message-1", input_tokens=4,
+        cache_creation_tokens=0, cache_read_tokens=0, output_tokens=2,
+    )
+    calls = 0
+
+    def records(_path, source_format, *, session_id=None):
+        nonlocal calls
+        calls += 1
+        assert source_format == "claude-code"
+        yield record
+        if calls == 1:
+            raise ValueError("synthetic malformed index record")
+
+    monkeypatch.setattr(usage_report, "iter_usage_records", records)
+    report = build_usage_report(family)
+
+    assert calls == 2
+    assert report["family"]["status"] == "indeterminate"
+    assert report["family"]["issues"] == [{
+        "code": "unsupported_session_source", "disposition": "indeterminate",
+        "path": str(root_path), "detail": "synthetic malformed index record",
+    }]
+
+
 def test_codex_missing_cache_subsets_do_not_become_zeroes():
     record = {
         "type": "event_msg",
