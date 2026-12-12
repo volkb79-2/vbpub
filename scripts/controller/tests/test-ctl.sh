@@ -26,6 +26,11 @@ b=$(bash "$SCRIPT_DIR/../pi-ctl-launch.sh" --print-command vbpub-assay 2>&1 | no
 a=$(bash "$CTL" send --help 2>&1 | norm)
 b=$(bash "$SCRIPT_DIR/../pi-ctl-send.sh" --help 2>&1 | norm)
 [[ $a == "$b" ]] || fail 'ctl send --help differs from pi-ctl-send.sh --help'
+# accounts is pass-through too: a bare accounts prints the table, an explicit
+# argument belongs to account-home.py (--help included).
+a=$(bash "$CTL" accounts --help 2>&1 | norm)
+b=$("$SCRIPT_DIR/../account-home.py" --help 2>&1 | norm)
+[[ $a == "$b" ]] || fail 'ctl accounts --help differs from account-home.py --help'
 
 # 3. config names the layer that is read; accounts lists labels.
 out=$(bash "$CTL" config 2>&1) || fail 'ctl config failed'

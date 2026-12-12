@@ -268,8 +268,8 @@ case $pidns_mode in
   *) printf 'ERROR: PI_CTL_PIDNS=%s; use on or off\n' "$pidns_mode" >&2; exit 2 ;;
 esac
 
-# controller.local.env is sourced after this script's Bash startup, so it can
-# still set BASH_ENV/ENV and export functions. Remove the startup hooks before
+# The host override is loaded after this script's Bash startup, so it can still
+# set BASH_ENV/ENV. Remove the startup hooks before
 # any child Bash (the namespace preflight or Pi's bash tool) can inherit them.
 sanitize_bash_child_environment() {
   builtin unset BASH_ENV ENV
@@ -1069,9 +1069,9 @@ if [[ $run_mode == review ]] && (( ${#extra_pi_args[@]} > 0 )); then
     "${#extra_pi_args[@]}" >&2
   exit 2
 fi
-# L2: the seam can come from a caller's export OR from a host's
-# controller.local.env (lib.sh sources that with `set -a`, so an unset caller
-# value is silently replaced by the file's). A widened or narrowed implementer
+# L2: the seam can come from a caller's export OR from the host override
+# `.env.controller.local` (lib.sh parses its assignments into the environment,
+# so an unset caller value is silently replaced by the file's). A widened or narrowed implementer
 # run must not be invisible: every non-empty seam is announced, with the count
 # of arguments it adds, so the run's own log carries the fact.
 if (( ${#extra_pi_args[@]} > 0 )); then

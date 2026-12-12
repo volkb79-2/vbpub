@@ -29,9 +29,19 @@ the LIVE `wpfixture` lane that executes the tests inside the CIU runner
 container. A hand-run `pytest --cov` is not a gate verdict.
 
 ```sh
+# bring-up (once per worktree): fixture, runner, then the exec prerequisite
+ciu up --dir tests/wpfixture --deploy --healthcheck
+RUN_GATE_TESTER_UNIFIED_IMAGE=tester-unified:local \
+  ciu up --dir tests/runner --deploy --healthcheck
+tests/wpfixture/ensure-run-gate-root.sh
+
 RUN_GATE_TESTER_UNIFIED_IMAGE=tester-unified:local run-gate coverage
 WPSFIXTURE_BASE_URL=http://wordpress run-gate wpfixture
 ```
+
+Run-Gate 25.10.0 resolves an exec container from `<git-worktree>/ciu.global.toml`
+only (CIU-247); the rendered file is project-local, so `ensure-run-gate-root.sh`
+creates the machine-local, gitignored symlink it reads.
 
 The fixture topology and its stack commands live in `tests/wpfixture/README.md`;
 the runner and its image requirement live in `tests/runner/README.md`. The CI

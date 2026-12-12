@@ -24,7 +24,12 @@ rm -f -- .coverage .coverage.* coverage.json
 export COVERAGE_FILE="$project/.coverage"
 export COVERAGE_RCFILE="$project/tests/coverage.rc"
 export COVERAGE_PROCESS_START="$project/tests/coverage.rc"
-export PYTHONPATH="$project/tests/_cov_site:$project/src${PYTHONPATH:+:$PYTHONPATH}"
+# The hermetic lane uses libraries/cli-extended/src from the worktree; if this
+# checkout is the vbpub monorepo, judge THAT source here too instead of the
+# installed wheel, so R0 and R1 cannot describe different dependency code.
+lib_src=$project/../libraries/cli-extended/src
+[[ -d $lib_src ]] || lib_src=
+export PYTHONPATH="$project/tests/_cov_site:$project/src${lib_src:+:$lib_src}${PYTHONPATH:+:$PYTHONPATH}"
 "$python" -m coverage run -m pytest tests -q -rs
 "$python" -m coverage combine
 "$python" -m coverage json -o coverage.json

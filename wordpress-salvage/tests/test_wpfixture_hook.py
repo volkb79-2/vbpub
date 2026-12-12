@@ -104,6 +104,13 @@ def test_installed_reads_exit_status_and_keeps_connection_errors(monkeypatch):
     monkeypatch.setattr(hook, "_wp", not_installed)
     assert hook._installed({}, None) is False
 
+    def authentication(*args):
+        raise hook.ProvisionError("wp core is-installed failed (exit 1): database authentication failed")
+
+    monkeypatch.setattr(hook, "_wp", authentication)
+    with pytest.raises(hook.ProvisionError):
+        hook._installed({}, None)
+
     def database(*args):
         raise hook.ProvisionError("wp core is-installed failed (exit 1): database connection refused")
 

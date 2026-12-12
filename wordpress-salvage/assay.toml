@@ -7,7 +7,7 @@
 #
 # R0/R1/R3 here mirror the shape tls-edge's release-gate uses; R2 (mutation) is
 # deliberately absent: mutation needs a killed-mutant budget this project has not
-# earned yet (the suite measures 31.7% line / 85-of-536 branches), and an R2 lane that mostly
+# earned yet (the suite measures 31.69% COMBINED line+branch, 85-of-536 branches), and an R2 lane that mostly
 # reports survivors trains people to ignore it. Add it once the ratchet below is
 # meaningfully raised.
 schema_version = 2
@@ -56,6 +56,8 @@ targets = [
   "src/wpsalvage/rewrite.py",
   "src/wpsalvage/serve.py",
   "src/wpsalvage/sitemap.py",
+  "src/wpsalvage/__init__.py",
+  "src/wpsalvage/__main__.py",
   "src/wpsalvage/urls.py",
   "src/wpsalvage/verify.py",
   "src/wpsalvage/wxr.py",

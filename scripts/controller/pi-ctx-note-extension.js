@@ -9,7 +9,8 @@
 // crosses a PI_CTX_STEP_TOKENS boundary (default 10000 tokens). Above the compaction hint the note
 // says to consider /compact -- the decision stays with the session. The hint is
 // PI_CTX_COMPACT_HINT, else AGCTL_CTX_COMPACT_HINT (agctl's context-economy value when it exports
-// one), else 60. Non-interactive runs print `pane n/a` and, when PI_CTX_RUN is set, the run name:
+// one), else the policy's compact_hint_percent. A value below the note's floor is
+// REFUSED at load, never silently clamped. Non-interactive runs print `pane n/a` and, when PI_CTX_RUN is set, the run name:
 // context must be knowable in EVERY mode, so this extension is safe to load headless too.
 //
 // Loaded from ~/.pi/agent/extensions/ (global, one level deep, discovered at session start).
@@ -40,9 +41,21 @@ function controllerPolicy() {
 
 export default function (pi) {
   const policy = controllerPolicy();
-  const everyCalls = Math.max(1, Number(process.env.PI_CTX_EVERY_CALLS || policy.note_every_calls));
-  const stepTokens = Math.max(1000, Number(process.env.PI_CTX_STEP_TOKENS || policy.note_step_tokens));
-  const hintAt = Math.max(10, Number(process.env.PI_CTX_COMPACT_HINT || process.env.AGCTL_CTX_COMPACT_HINT || policy.compact_hint_percent));
+  const atLeast = (name, raw, floor, fallback) => {
+    const value = Number(raw ?? fallback);
+    if (!Number.isFinite(value) || value < floor) {
+      throw new Error(`${name} must be a number >= ${floor} (got ${raw ?? fallback})`);
+    }
+    return value;
+  };
+  const everyCalls = atLeast("PI_CTX_EVERY_CALLS", process.env.PI_CTX_EVERY_CALLS, 1, policy.note_every_calls);
+  const stepTokens = atLeast("PI_CTX_STEP_TOKENS", process.env.PI_CTX_STEP_TOKENS, 1000, policy.note_step_tokens);
+  const hintAt = atLeast(
+    "compact hint percent",
+    process.env.PI_CTX_COMPACT_HINT || process.env.AGCTL_CTX_COMPACT_HINT,
+    10,
+    policy.compact_hint_percent,
+  );
   const pane = process.env.TMUX_PANE || null;
   const run = process.env.PI_CTX_RUN || null;
   let calls = 0;

@@ -222,9 +222,12 @@ def _installed(config: dict, ctx) -> bool:
     try:
         _wp(config, ctx, "core", "is-installed")
     except ProvisionError as exc:
-        if "database connection" in str(exc).lower():
-            raise
-        return False
+        # ONLY WordPress's own "not installed" verdict means a pristine site.
+        # A database/auth/image failure is a real error: returning False there
+        # would send run() into the destructive fresh-install branch.
+        if "not installed" in str(exc).lower():
+            return False
+        raise
     return True
 
 
