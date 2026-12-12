@@ -384,7 +384,8 @@ class TranscriptMode(unittest.TestCase):
 
     The guest checker was bash and matched substrings, so a duplicated tick, a tick short
     by rows and a replayed sequence all replayed PASS (HOB-100 gap 1). These fixtures are
-    the recordings that checker accepted and the verdict their rows actually imply.
+    synthetic transcripts that model those three regressions at their smallest size; they are
+    not the P-11(b) recordings, which stay outside this repository.
     """
 
     def test_a_clean_recording_passes(self):
@@ -399,7 +400,11 @@ class TranscriptMode(unittest.TestCase):
         ticks = f"{cpu(1, 100)}\n{cpu(2, 200)}\n{cpu(2, 200)}"
         status, out, err = judged(transcript(ticks))
         self.assertEqual(status, 1, err)
-        self.assertIn("ASSESS FAIL observe tick seq=2 repeats entity/metric pair", out)
+        self.assertIn(
+            "ASSESS FAIL observe tick seq=2 repeats entity/metric pair "
+            "('/', 'cpu.usage_usec')",
+            out,
+        )
 
     def test_a_tick_block_short_by_ten_rows_fails(self):
         # Eleven rows on the first tick and one on the second: the row-count rule.
@@ -409,7 +414,12 @@ class TranscriptMode(unittest.TestCase):
         ticks = "\n".join(first + [cpu(2, 200)])
         status, out, err = judged(transcript(ticks))
         self.assertEqual(status, 1, err)
-        self.assertIn("ASSESS FAIL tick seq=2 has 1 rows where the first tick has 11", out)
+        self.assertIn(
+            "ASSESS FAIL tick seq=2 has 1 rows where the first tick has 11; a cgroup created "
+            "or removed during the run changes the row count, so repeat the run on a quiet "
+            "target",
+            out,
+        )
 
     def test_a_replayed_sequence_fails(self):
         ticks = "\n".join((cpu(2, 200), cpu(3, 300), cpu(2, 210), cpu(4, 400)))
@@ -430,7 +440,10 @@ class TranscriptMode(unittest.TestCase):
         # a fragment the reason containing it only embeds would pass here and fail in the lane
         # (measured: the first version of this test asserted a phrase the reason never prints).
         for closed_observe, message in (
-            (closed("6x0"), "closed line has no block count"),
+            (
+                closed("6x0"),
+                "closed line has no block count: 'closed\tblocks=6x0\treason=unsubscribed'",
+            ),
             (closed(2) + "\textra=1", "closed line is not the client's contract form"),
         ):
             with self.subTest(closed=closed_observe):
@@ -493,6 +506,23 @@ class TranscriptMode(unittest.TestCase):
                 self.assertEqual(status, 2)
                 self.assertEqual(out, "")
                 self.assertIn(message, err)
+
+    def test_a_non_integer_tick_count_is_a_usage_refusal(self):
+        status, out, err = mode(
+            ["--assess-transcript", "/nonexistent/hostobs-transcript.txt", "--ticks", "two"]
+        )
+        self.assertEqual(status, 2)
+        self.assertEqual(out, "")
+        self.assertIn("invalid tick count 'two'", err)
+
+    def test_an_unreadable_transcript_is_a_usage_refusal(self):
+        # A directory is the cheap unreadable path: the mode reports the `OSError`, not a FAIL.
+        with tempfile.TemporaryDirectory(prefix="hostobs-assess-test-") as temporary:
+            status, out, err = mode(["--assess-transcript", temporary, "--ticks", "2"])
+        self.assertEqual(status, 2)
+        self.assertEqual(out, "")
+        self.assertIn("cannot read --assess-transcript", err)
+        self.assertIn("Is a directory", err)
 
     def test_the_mode_needs_no_container_marker(self):
         # The marker guards the run's `SIGTERM`; judging a recording signals nothing.
