@@ -379,9 +379,15 @@ fi
 rg_verdict=''
 if [[ -n $rg_line ]]; then rg_verdict=${rg_line#* verdict }; rg_verdict=${rg_verdict%%[;[:space:]]*}; fi
 vline=$rg_line
+pass_unbound=0
+if (( run_published )) && [[ $rg_verdict == PASS && ${checked:-0} -lt 1 ]]; then
+  pass_unbound=1
+  rg_verdict=''
+  vline=''
+fi
 
 n=0
-if (( run_published )) && [[ -d $run_dir/artifacts ]]; then
+if (( run_published && !pass_unbound )) && [[ -d $run_dir/artifacts ]]; then
   while IFS= read -r -d '' f; do
     candidate=$((n + 1))
     artifact_tmp=$(mktemp "$logs/.${name}.verdict.XXXXXX") || break
@@ -426,9 +432,17 @@ else
 fi
 if (( log_written )); then echo "log:      $final"; else echo "log:      NOT WRITTEN (could not publish without replacement: $final)"; fi
 if (( run_published )); then
-  echo "verdicts: $n JSON file(s) copied to $logs/$name.verdict-*.json"
+  if (( pass_unbound )); then
+    echo 'verdicts: 0 JSON file(s) copied'
+  else
+    echo "verdicts: $n JSON file(s) copied to $logs/$name.verdict-*.json"
+  fi
   echo "commit:   run-gate.commit=$sha  (checkout verified on host: ${checked:-0} line(s))"
-  echo "verdict:  ${vline:-NO VERDICT LINE (see the log and $run_dir/result.json)}"
+  if (( pass_unbound )); then
+    echo "verdict:  PASS NOT READ (its job log does not bind checkout to run-gate.commit=$sha)"
+  else
+    echo "verdict:  ${vline:-NO VERDICT LINE (see the log and $run_dir/result.json)}"
+  fi
 elif (( run_created )); then
   echo 'verdicts: 0 JSON file(s) copied'
   echo 'verdict:  NO RUN RECORD PUBLISHED'
@@ -444,5 +458,6 @@ if (( run_published && rc != 0 )) && [[ $rg_verdict != BUDGET_EXCEEDED ]] && (( 
   (( log_written )) && echo 'remote-gate: INCONCLUSIVE-OOM' >> "$final"
   exit 76
 fi
+if (( pass_unbound )); then exit 3; fi
 if (( rc == 0 && !run_published )); then exit 3; fi
 exit "$rc"
