@@ -1,4 +1,10 @@
-//! M0 scaffold for hostobs-act; hostobs behavior is not implemented here.
+//! The side-effect boundary of hostobs.
+//!
+//! `tools/check-lints.py` allows a child process and a filesystem write only in this
+//! package and in `crates/store/src/fsio.rs`, so the one child the probe starts for
+//! `resource-limits/1` lives in [`command`].
+
+pub mod command;
 
 pub fn package_name() -> &'static str {
     env!("CARGO_PKG_NAME")

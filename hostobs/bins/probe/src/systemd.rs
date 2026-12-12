@@ -1,0 +1,182 @@
+//! systemd resolution for `resource-limits/1`: the seam, the parsed answer and the pure
+//! predicate the answer depends on.
+//!
+//! The child itself lives in `hostobs_act::command` (the one package the workspace lint
+//! lets start a process), so this module stays pure: a test drives every refusal with a
+//! canned [`Resolution`] and never runs `systemctl`. The production resolver asks
+//! systemd's own client for three properties with a bounded wait and no fallback — when the
+//! child cannot answer, the request is refused `unit-unresolvable` rather than guessed
+//! (DESIGN-GUIDE.md §"Observer host facts", PROBE-PROCESS.md §(b)).
+use std::path::PathBuf;
+use std::time::Duration;
+
+use hostobs_serve::resource_limits::LimitsRefusal;
+
+/// The program the production resolver runs (systemd's own, never a hand-rolled client).
+pub const SYSTEMCTL: &str = "systemctl";
+
+/// The longest accepted `systemctl show` answer, in bytes.
+pub const MAX_SHOW_BYTES: usize = 16 * 1024;
+
+/// How long one `systemctl show` may run before the request is refused.
+pub const RESOLVE_DEADLINE: Duration = Duration::from_secs(2);
+
+/// How often the resolver checks whether its child has finished.
+pub const RESOLVE_POLL: Duration = Duration::from_millis(10);
+
+/// The three systemd properties one request needs, exactly as `systemctl show` printed them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Resolution {
+    /// `LoadState` (for example `loaded`, `masked`, `not-found`).
+    pub load_state: String,
+    /// `FragmentPath`: the unit file systemd loaded, or empty for a transient unit.
+    pub fragment_path: String,
+    /// `ControlGroup`: the unit's absolute cgroup path, or empty when the unit has none.
+    pub control_group: String,
+}
+
+/// The one fact a resolved unit contributes: its absolute cgroup path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedUnit {
+    /// The unit's absolute `ControlGroup`.
+    pub control_group: String,
+}
+
+/// Read one unit's systemd properties. A test replaces this seam with a canned answer.
+pub trait UnitResolver {
+    /// The three [`Resolution`] properties of `unit`.
+    ///
+    /// # Errors
+    ///
+    /// [`LimitsRefusal::UnitUnresolvable`] when systemd cannot be asked, or cannot answer.
+    fn show(&self, unit: &str) -> Result<Resolution, LimitsRefusal>;
+}
+
+/// Parse a `systemctl show -p LoadState -p FragmentPath -p ControlGroup` answer.
+///
+/// The answer is one `Key=Value` line per property. A property the answer does not carry
+/// stays empty, and an answer without a `LoadState` line is not an answer at all: the
+/// resolver could not establish anything, so the request is `unit-unresolvable`.
+///
+/// # Errors
+///
+/// [`LimitsRefusal::UnitUnresolvable`] when no `LoadState` line was printed.
+pub fn parse_show(text: &[u8]) -> Result<Resolution, LimitsRefusal> {
+    let mut resolution = Resolution::default();
+    let mut saw_load_state = false;
+    for line in text.split(|byte| *byte == b'\n') {
+        let Some((key, value)) = property(line) else {
+            continue;
+        };
+        match key {
+            b"LoadState" => {
+                resolution.load_state = value;
+                saw_load_state = true;
+            }
+            b"FragmentPath" => resolution.fragment_path = value,
+            b"ControlGroup" => resolution.control_group = value,
+            _ => {}
+        }
+    }
+    if !saw_load_state {
+        return Err(LimitsRefusal::UnitUnresolvable);
+    }
+    Ok(resolution)
+}
+
+/// One `Key=Value` line, split at the first `=`.
+fn property(line: &[u8]) -> Option<(&[u8], String)> {
+    let index = line.iter().position(|byte| *byte == b'=')?;
+    let value = String::from_utf8_lossy(&line[index + 1..]).into_owned();
+    Some((&line[..index], value))
+}
+
+/// Decide whether one systemd answer names an authored, loaded unit.
+///
+/// The refusal predicate lands with the resolution tests; until it does, this returns
+/// whatever `systemctl show` printed.
+///
+/// # Errors
+///
+/// [`LimitsRefusal`] for a chain that cannot be established.
+pub fn resolve(
+    resolution: &Resolution,
+    _authored_roots: &[PathBuf],
+) -> Result<ResolvedUnit, LimitsRefusal> {
+    Ok(ResolvedUnit {
+        control_group: resolution.control_group.clone(),
+    })
+}
+
+/// The production resolver: one bounded `systemctl show` per request.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemctlResolver;
+
+impl UnitResolver for SystemctlResolver {
+    fn show(&self, unit: &str) -> Result<Resolution, LimitsRefusal> {
+        let args = [
+            "show",
+            "-p",
+            "LoadState",
+            "-p",
+            "FragmentPath",
+            "-p",
+            "ControlGroup",
+            unit,
+        ];
+        let answer = hostobs_act::command::bounded(
+            SYSTEMCTL,
+            &args,
+            RESOLVE_DEADLINE,
+            RESOLVE_POLL,
+            MAX_SHOW_BYTES,
+        )
+        .ok_or(LimitsRefusal::UnitUnresolvable)?;
+        if !answer.success {
+            return Err(LimitsRefusal::UnitUnresolvable);
+        }
+        parse_show(&answer.stdout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_show, LimitsRefusal};
+
+    #[test]
+    fn the_three_properties_are_read_in_any_order() {
+        let resolution = parse_show(
+            b"ControlGroup=/system.slice/foo.service\n\
+              FragmentPath=/usr/lib/systemd/system/foo.service\nLoadState=loaded\n",
+        )
+        .expect("a complete answer");
+        assert_eq!(resolution.load_state, "loaded");
+        assert_eq!(resolution.fragment_path, "/usr/lib/systemd/system/foo.service");
+        assert_eq!(resolution.control_group, "/system.slice/foo.service");
+    }
+
+    #[test]
+    fn an_answer_without_a_load_state_established_nothing() {
+        assert_eq!(
+            parse_show(b"FragmentPath=/usr/lib/systemd/system/foo.service\n"),
+            Err(LimitsRefusal::UnitUnresolvable)
+        );
+        assert_eq!(
+            parse_show(b""),
+            Err(LimitsRefusal::UnitUnresolvable),
+            "systemctl printing nothing is not an answer"
+        );
+    }
+
+    #[test]
+    fn lines_that_are_not_properties_and_other_properties_are_ignored() {
+        let resolution = parse_show(
+            b"noise\nLoadState=loaded\nDescription=A unit = with an equals sign\n\
+              ControlGroup=/system.slice/foo.service\n",
+        )
+        .expect("load state present");
+        assert_eq!(resolution.load_state, "loaded");
+        assert_eq!(resolution.control_group, "/system.slice/foo.service");
+        assert_eq!(resolution.fragment_path, "");
+    }
+}

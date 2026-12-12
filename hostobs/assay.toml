@@ -142,6 +142,8 @@ targets = [
   "bins/probe/src/live.rs",
   "bins/probe/src/main.rs",
   "bins/probe/src/sampler.rs",
+  "bins/probe/src/systemd.rs",
+  "crates/act/src/command.rs",
   "crates/client/src/client.rs",
   "crates/client/src/error.rs",
   "crates/client/src/hello.rs",
