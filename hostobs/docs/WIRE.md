@@ -779,7 +779,11 @@ The refusal vocabulary is closed: `unit-unresolvable` means systemd cannot resol
 `unit-not-loaded` means it is not `loaded` from an authored fragment root (including a transient or
 typo-created slice); `unit-not-running` means it is `loaded` and its `ControlGroup` is empty — systemd
 knows the unit and it is not running, so it has no cgroup now; `cgroup-path-not-absolute` means the
-non-empty `ControlGroup` systemd returned is not absolute.
+non-empty `ControlGroup` systemd returned is not absolute. An answer that established nothing about
+the unit — the child never answered, exited non-zero without printing `LoadState`, or printed any
+state other than `not-found` after a failed exit — is `internal`, never `unit-unresolvable`:
+`unit-unresolvable` is reserved for `LoadState=not-found`, the one state systemd itself reports for
+a name it does not know.
 For an individual fact, `unsupported` means the kernel does not provide it, `not-implemented` means
 this build does not read it, and `unknown` means it could not be determined. These meanings are
 distinct; `budget` MUST NOT stand for any of them. The verb is served at `observer` only; asking for it

@@ -81,8 +81,9 @@ would claim the kernel lacks the files.
 
 **The child's program is a deployment fact.** `systemctl_path` is required, absolute and
 without `..`; the probe validates its shape at start-up and never its existence, so a host with
-no systemd client still starts and refuses each `resource-limits` request with
-`unit-unresolvable`. A bare `systemctl` resolved from `PATH` was rejected: the installed unit's
+no systemd client still starts and refuses each `resource-limits` request with `internal` — this
+build could not ask systemd, which is a different fact from `unit-unresolvable` (systemd reports
+that one itself, as `LoadState=not-found`). A bare `systemctl` resolved from `PATH` was rejected: the installed unit's
 `PATH` begins at `/usr/local/bin`, where a stray program would silently replace systemd's own
 client, and an inline name in code is a deployment fact hidden from the review that owns the
 configuration.
