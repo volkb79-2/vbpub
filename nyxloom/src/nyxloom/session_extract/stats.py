@@ -124,7 +124,6 @@ Known gaps, left honest rather than guessed:
 from __future__ import annotations
 
 import json
-import math
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -390,53 +389,6 @@ def build_call_rows(path: Path, fmt: str | None = None, session_id: str | None =
     )
 
 
-def _pi_count(usage: dict[str, Any] | None, key: str) -> int | None:
-    """One recorded Pi token dimension, with absence left unknown."""
-    if usage is None:
-        return None
-    value = usage.get(key)
-    return value if type(value) is int and value >= 0 else None
-
-
-def _pi_cost_value(cost: dict[str, Any] | None, key: str) -> float | None:
-    if cost is None:
-        return None
-    value = cost.get(key)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        number = float(value)
-    except OverflowError:
-        return None
-    return number if math.isfinite(number) and number >= 0 else None
-
-
-_PI_USAGE_DIMENSIONS = (
-    "input", "cacheRead", "cacheWrite", "output", "reasoning", "totalTokens",
-)
-_PI_COST_DIMENSIONS = ("input", "output", "cacheRead", "cacheWrite", "total")
-
-
-def _pi_usage_dimensions(usage: dict[str, Any] | None) -> dict[str, int] | None:
-    if usage is None:
-        return None
-    return {
-        key: value for key in _PI_USAGE_DIMENSIONS
-        if (value := _pi_count(usage, key)) is not None
-    }
-
-
-def _pi_cost_dimensions(
-    cost: dict[str, Any] | None,
-) -> dict[str, int | float] | None:
-    if cost is None:
-        return None
-    return {
-        key: value for key in _PI_COST_DIMENSIONS
-        if (value := _pi_cost_value(cost, key)) is not None
-    }
-
-
 def _pi_dimension_keys(
     rows: list[CallRow], field_name: str, preferred: tuple[str, ...],
 ) -> list[str]:
@@ -486,13 +438,13 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
             continue
 
         if message is not None:
-            usage_value = message.get("usage")
-            usage = _pi_usage_dimensions(
-                usage_value if isinstance(usage_value, dict) else None,
+            usage = (
+                usage_record.pi_usage
+                if usage_record is not None and usage_record.kind == "call" else None
             )
-            cost_value = message.get("cost")
-            cost = _pi_cost_dimensions(
-                cost_value if isinstance(cost_value, dict) else None,
+            cost = (
+                usage_record.pi_cost
+                if usage_record is not None and usage_record.kind == "call" else None
             )
             content_blocks = pi.blocks(message)
             tools_called = [
@@ -557,11 +509,11 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
             previous_timestamp = parsed_ts
 
         if is_assistant:
-            input_tokens = _pi_count(usage, "input")
-            cache_write = _pi_count(usage, "cacheWrite")
-            cache_read = _pi_count(usage, "cacheRead")
-            output_tokens = _pi_count(usage, "output")
-            reasoning_tokens = _pi_count(usage, "reasoning")
+            input_tokens = usage.get("input") if usage is not None else None
+            cache_write = usage.get("cacheWrite") if usage is not None else None
+            cache_read = usage.get("cacheRead") if usage is not None else None
+            output_tokens = usage.get("output") if usage is not None else None
+            reasoning_tokens = usage.get("reasoning") if usage is not None else None
         else:
             # Prompt and lifecycle rows are not API calls; zero here means
             # this source row did not make a model call, not missing usage.
@@ -609,7 +561,10 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
             pi_usage=usage,
             pi_cost=cost,
             pi_is_assistant=is_assistant,
-            pi_total_tokens=_pi_count(usage, "totalTokens") if is_assistant else None,
+            pi_total_tokens=(
+                usage.get("totalTokens")
+                if is_assistant and usage is not None else None
+            ),
         ))
 
     return rows

@@ -161,6 +161,10 @@ observed context. A configured `--runs-dir` relocation is shown separately
 from duplicate-source notes. The
 parent curve includes each sampling interval, each compaction boundary and the
 final observed call; child rows retain their peak and last context values.
+In JSON, the known common compaction `trigger` values are `auto` and `manual`;
+Pi's `reason: "threshold"` and `reason: "manual"` normalize to those values.
+Other valid source trigger strings are preserved; `null` means the source did
+not provide a valid trigger.
 Model and UTC-day totals follow, with source-reported costs when available.
 Codex exec usage is cumulative per thread: `thread_totals` exposes the final
 snapshot, while each run-file session row and model/day totals show successive

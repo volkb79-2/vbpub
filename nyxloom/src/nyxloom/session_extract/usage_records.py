@@ -235,7 +235,7 @@ def _pi_compaction_trigger(record: dict[str, Any]) -> str | None:
     if reason == "threshold":
         return "auto"
     if reason == "manual":
-        return "steered"
+        return "manual"
     return None
 
 

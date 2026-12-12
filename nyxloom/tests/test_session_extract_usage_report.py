@@ -1060,6 +1060,23 @@ def test_malformed_jsonl_and_source_read_error_are_both_disclosed(monkeypatch, t
     ]
 
 
+def test_extract_usage_cli_formats_path_resolution_runtimeerror(monkeypatch, capsys, tmp_path):
+    from nyxloom import cli
+
+    def fail_build(*_args, **_kwargs):
+        raise RuntimeError("symlink loop")
+
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(usage_report, "build_usage_report", fail_build)
+    args = SimpleNamespace(
+        path=str(tmp_path / "session.jsonl"), format=None, opencode_session=None,
+        runs_dir=None, every=25, json=False,
+    )
+
+    assert cli.cmd_extract_usage(args) == 1
+    assert capsys.readouterr().err == "error: symlink loop\n"
+
+
 def test_claude_parse_error_keeps_read_rows_and_marks_partial(monkeypatch, tmp_path):
     root_path = tmp_path / "root.jsonl"
     root = FamilyMember("claude", "root", root_path, "primary")
@@ -1166,10 +1183,18 @@ def test_opencode_malformed_rows_are_disclosed_for_each_family_session(tmp_path)
     conn.executemany(
         "INSERT INTO message VALUES (?, ?, ?, ?)",
         [
+            ("root-user", "root", 500, json.dumps({"role": "user"})),
+            ("root-call-before-error", "root", 750, json.dumps({
+                "role": "assistant", "modelID": "model-root", "tokens": {"input": 2},
+            })),
             ("root-bad-json", "root", 1000, "PRIVATE OPENCODE BAD JSON"),
             ("root-non-object", "root", 2000, json.dumps(["PRIVATE OPENCODE ARRAY"])),
             ("root-call", "root", 3000, json.dumps({
                 "role": "assistant", "modelID": "model-root", "tokens": {"input": 5},
+            })),
+            ("child-user", "child", 3500, json.dumps({"role": "user"})),
+            ("child-call-before-error", "child", 3750, json.dumps({
+                "role": "assistant", "modelID": "model-child", "tokens": {"input": 3},
             })),
             ("child-bad-json", "child", 4000, "PRIVATE CHILD BAD JSON"),
             ("child-call", "child", 5000, json.dumps({
@@ -1189,15 +1214,15 @@ def test_opencode_malformed_rows_are_disclosed_for_each_family_session(tmp_path)
 
     report = build_usage_report(family)
     assert report["family"]["status"] == "partial"
-    assert [row["assistant_calls"] for row in report["sessions"]] == [1, 1]
-    assert [row["tokens"]["input_tokens"]["total"] for row in report["sessions"]] == [5, 7]
+    assert [row["assistant_calls"] for row in report["sessions"]] == [2, 2]
+    assert [row["tokens"]["input_tokens"]["total"] for row in report["sessions"]] == [7, 10]
     assert report["family"]["issues"] == [
         {
             "code": "malformed_source_record", "disposition": "partial",
             "path": str(store),
             "detail": (
                 "2 OpenCode message rows for session root were skipped because their data was invalid JSON or a non-object; "
-                "first at one-based query row 1. Reported usage may be incomplete"
+                "first at one-based query row 3. Reported usage may be incomplete"
             ),
         },
         {
@@ -1205,7 +1230,7 @@ def test_opencode_malformed_rows_are_disclosed_for_each_family_session(tmp_path)
             "path": str(store),
             "detail": (
                 "1 OpenCode message row for session child was skipped because its data was invalid JSON or a non-object; "
-                "first at one-based query row 1. Reported usage may be incomplete"
+                "first at one-based query row 3. Reported usage may be incomplete"
             ),
         },
     ]
@@ -1264,7 +1289,7 @@ def test_pi_synthetic_compaction_summary_is_ignored_and_curve_keeps_source_order
     points = report["parent_context_growth"]["points"]
     assert [point["kind"] for point in points] == ["sample", "sample", "compaction"]
     assert len(report["compactions"]) == 1
-    assert report["compactions"][0]["trigger"] == "steered"
+    assert report["compactions"][0]["trigger"] == "manual"
     assert report["compactions"][0]["before_tokens"] == 60
     assert report["compactions"][0]["after_tokens"] == 20
     assert report["compactions"][0]["after_estimated"] is True

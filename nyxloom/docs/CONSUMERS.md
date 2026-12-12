@@ -1086,7 +1086,11 @@ has unknown token totals and an informational `no_usage_recorded` issue; explici
 zero snapshots remain measured zeros. Cross-file snapshot deduplication
 requires a thread ID; unscoped snapshots are compared only within their file
 and can overcount if the same thread resumes in another file. Pi
-post-compaction token counts are estimates. Missing token dimensions remain
+post-compaction token counts are estimates. The known common compaction
+`trigger` values are `auto` and `manual`; Pi's `reason: "threshold"` and
+`reason: "manual"` normalize to those values. Other valid source trigger
+strings are preserved; `null` means the source did not provide a valid
+trigger. Missing token dimensions remain
 unknown, and transcript content is never rendered. Claude assistant rows with
 the same safe `message.id` collapse to one usage observation. Claude usage rows
 are read in one pass; content-free records and ordered event references are

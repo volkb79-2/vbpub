@@ -16,7 +16,7 @@ filed_date: "2026-12-12"
 
 ## Problem
 
-`iter_jsonl_records` silently skips invalid JSON and non-object JSON when its optional malformed-line callback is not supplied. The session-family usage report now passes that callback, but the shared reader's other usage consumers still call it without one. In particular, the Codex readers in `session_extract/stats.py` and `tools/jsonl-metrics.py` can produce numeric output without disclosing skipped source rows. `extract-report` may also have adapter-level parse diagnostics; this entry is about ensuring every consumer's own totals and tables carry an honest coverage status.
+`iter_jsonl_records` silently skips invalid JSON and non-object JSON when its optional malformed-line callback is not supplied. The session-family usage report now passes that callback, but other consumers still call it without one. In particular, the Codex readers in `session_extract/stats.py` and `tools/jsonl-metrics.py` can produce numeric output without disclosing skipped source rows. `tools/jsonl-metrics.py` also has raw JSONL readers in `_tool_result_lengths`, `_pi_stream_header`, `_pi_relevant_lines`, `_pi_stream_prefixes`, `compute_orientation_pi`, and `load_tool_results`; these bypass the shared reader, and `compute_orientation_pi` already has a separate malformed-position counter that should be made part of a consistent contract. The SQLite reader `session_extract/stats.py::_opencode_raw_scan` parses `message.data` independently and also skips malformed rows. `extract-report` may have adapter-level parse diagnostics; this entry is about ensuring every consumer's own totals and tables carry an honest coverage status.
 
 ## Wanted
 
@@ -24,4 +24,4 @@ Define and implement a content-free malformed-source coverage contract for the r
 
 ## Close when
 
-Behavioral tests cover invalid JSON, non-object JSON, blank lines, and valid rows before and after malformed rows for each affected consumer. Each user-facing report or table clearly signals incomplete source coverage, documentation explains its status and totals, and no transcript content is exposed in diagnostics.
+Behavioral tests cover invalid JSON, non-object JSON, blank lines, and valid rows before and after malformed rows for every listed consumer and any new raw JSONL or SQLite reader added since. Each user-facing report or table clearly signals incomplete source coverage, documentation explains its status and totals, and no transcript content is exposed in diagnostics.

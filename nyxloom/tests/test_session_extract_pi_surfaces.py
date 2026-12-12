@@ -892,7 +892,12 @@ def test_pi_report_keeps_raw_message_projection_for_summary_roles(tmp_path):
     ],
 )
 def test_pi_token_dimension_accepts_only_nonnegative_integers(usage, key, expected):
-    assert stats._pi_count(usage, key) == expected
+    projected = usage_records.pi_usage_record(1, {
+        "type": "message",
+        "message": {"role": "assistant", "usage": usage},
+    })
+    assert projected is not None
+    assert (projected.pi_usage or {}).get(key) == expected
 
 
 @pytest.mark.parametrize(
