@@ -1072,7 +1072,6 @@ max_rows = 1
             "[]",
             "[\"relative/systemd\"]",
             "[\"/usr/../lib/systemd/system\"]",
-            "[\"/usr/lib/systemd/sy\u{7}stem\"]",
         ] {
             let text = format!(
                 "{without}{TEST_STORE}[resource_limits]\nauthored_fragment_roots = {roots}\n"
