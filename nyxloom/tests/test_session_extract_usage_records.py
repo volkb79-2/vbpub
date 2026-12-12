@@ -68,7 +68,7 @@ def test_scalar_projection_and_claude_shapes_keep_only_safe_usage_fields():
     call = records.claude_usage_record({
         "type": "assistant", "timestamp": "2026-12-10T00:00:00Z", "effort": "high",
         "message": {
-            "model": "model-a", "usage": {
+            "id": "message-a", "model": "model-a", "usage": {
                 "input_tokens": 5, "cache_creation_input_tokens": 2,
                 "cache_read_input_tokens": 3, "output_tokens": 4,
                 "cache_creation": {"ephemeral_1h_input_tokens": 1,
@@ -82,10 +82,16 @@ def test_scalar_projection_and_claude_shapes_keep_only_safe_usage_fields():
         },
     }, marker="call")
     assert call is not None and call.assistant_call
+    assert call.message_id == "message-a"
     assert call.context_tokens == 10
     assert call.cache_creation_1h_tokens == 1 and call.cache_creation_5m_tokens == 1
     assert call.thinking_tokens == 2 and call.tool_names == ("read",)
     assert "PRIVATE" not in repr(call)
+
+    unsafe_id = records.claude_usage_record({
+        "type": "assistant", "message": {"id": "private id", "usage": {"input_tokens": 1}},
+    }, marker="unsafe-id")
+    assert unsafe_id is not None and unsafe_id.message_id is None
 
     empty_usage = records.claude_usage_record({
         "type": "assistant", "message": {"usage": {}, "content": "not a block list"},
