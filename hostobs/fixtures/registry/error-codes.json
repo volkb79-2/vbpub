@@ -2,8 +2,8 @@
   "version": 1,
   "presented_in": "docs/WIRE.md section 10",
   "codes": [
-    {"position": 1, "variant": "UnknownMode", "name": "unknown-mode", "message": "the first byte selects no known mode", "detail": []},
     {"position": 2, "variant": "UnsupportedVersion", "name": "unsupported-version", "message": "the protocol major version is not served", "detail": []},
+    {"position": 1, "variant": "UnknownMode", "name": "unknown-mode", "message": "the first byte selects no known mode", "detail": []},
     {"position": 3, "variant": "HelloRequired", "name": "hello-required", "message": "the first request must be hello", "detail": []},
     {"position": 4, "variant": "BadFrame", "name": "bad-frame", "message": "the frame or the frame sequence is invalid", "detail": []},
     {"position": 5, "variant": "FrameTooLarge", "name": "frame-too-large", "message": "the request is larger than the level allows", "detail": []},
