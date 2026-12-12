@@ -41,6 +41,19 @@ fn a_position_that_contradicts_the_file_order_is_rejected() {
     let _ = registry::check(TWO_CODES, "the test's registry");
 }
 
+#[test]
+#[should_panic(
+    expected = r#"the test's registry: entry 1 has the fields ["detail", "message", "name", "note", "position", "variant"], not ["detail", "message", "name", "position", "variant"]"#
+)]
+fn an_entry_with_an_extra_field_is_rejected() {
+    let entry = ONE_CODE.replace(
+        "\"variant\"",
+        "\"note\": \"no loader reads this\", \"variant\"",
+    );
+    let text = registry_text(1, &entry);
+    let _ = registry::check(&text, "the test's registry");
+}
+
 /// One entry with a non-empty `detail` key, for the header and `detail` cases.
 const ONE_CODE: &str =
     r#"{"position": 1, "variant": "Idle", "name": "idle", "message": "two", "detail": ["key"]}"#;
@@ -63,6 +76,18 @@ fn a_version_that_is_not_one_is_rejected() {
 #[should_panic(expected = "`presented_in` names section 99")]
 fn presented_in_must_name_a_section_the_document_has() {
     let text = registry_text(1, ONE_CODE).replace("section 10", "section 99");
+    let _ = registry::check(&text, "the test's registry");
+}
+
+#[test]
+#[should_panic(
+    expected = r#"the test's registry: the file has the fields ["codes", "note", "presented_in", "version"], not ["codes", "presented_in", "version"]"#
+)]
+fn a_header_with_an_extra_field_is_rejected() {
+    let text = registry_text(1, ONE_CODE).replace(
+        "\"version\": 1",
+        "\"version\": 1, \"note\": \"no loader reads this\"",
+    );
     let _ = registry::check(&text, "the test's registry");
 }
 
