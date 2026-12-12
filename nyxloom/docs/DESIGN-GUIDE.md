@@ -304,8 +304,14 @@ because that marker no longer identifies one message; repeats that map to the
 same safe ID remain ordinary message duplicates. Identical copies collapse
 informationally. Conflicting usage signatures make that call's token and cost
 values unknown, retain metadata from its first row, and make the family
-indeterminate. Rows without a safe ID remain separate calls with unknown token
-and cost values. Conflicted and unidentified costs are withheld from the
+indeterminate. Boundary-only message usage has no owning row and is absent
+from block/session aggregates; those omissions do not null the numeric totals
+for usage that was assigned. Usage is message-level, while tool names and
+timestamps remain source-row facts, including on repeated content-block rows.
+Rows without a safe ID remain separate calls with unknown token and cost values.
+In `jsonl-metrics.py`, if the first copy of a safe message ID has no usable
+timestamp, the first timestamp-qualified copy supplies its call-index time.
+Conflicted and unidentified costs are withheld from the
 reported-cost subtotal, not counted as observed zeroes. A source-reader IO
 failure produces an indeterminate
 `unreadable_*` issue and reports how many normalized records were read before

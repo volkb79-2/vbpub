@@ -33,6 +33,12 @@ unqualified and conflicting or unidentified Claude usage excluded from
 `jsonl-metrics.py` indices, and consider excluded-row counts in readset,
 orientation, and boundary reports.
 
+Track the existing `jsonl-metrics.py` projection that converts absent Claude
+token dimensions to zero (`value or 0`) as an intentional-omission issue: a
+call with unknown input, cache, or output usage can currently appear as a
+numeric zero in the index. Preserve unknown dimensions or disclose the
+projection so consumers cannot mistake it for a measured zero.
+
 ## Close when
 
 Behavioral tests cover invalid JSON, non-object JSON, blank lines, and valid rows before and after malformed rows for every listed consumer and any new raw JSONL or SQLite reader added since. Each user-facing report or table clearly signals incomplete source coverage, documentation explains its status and totals, and no transcript content is exposed in diagnostics.

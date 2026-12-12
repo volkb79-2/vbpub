@@ -609,11 +609,11 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
         and None not in message_ids
     }
     first_rendered_row_by_message_id: dict[str, int] = {}
+    first_rendered_row_by_marker: dict[str, int] = {}
     for row_index, event in enumerate(events):
-        if event.kind in (
-            EventKind.OPERATOR_TEXT, EventKind.QA_PAIR, EventKind.LIFECYCLE_MARKER,
-        ):
+        if _event_kind_str(event, checkpoint_threshold) in _BOUNDARY_KINDS:
             continue
+        first_rendered_row_by_marker.setdefault(event.marker, row_index)
         message_id = message_id_by_marker.get(event.marker)
         if message_id is not None:
             first_rendered_row_by_message_id.setdefault(message_id, row_index)
@@ -680,7 +680,6 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
             ),
             model=usage.model if usage else None,
             effort=usage.effort if usage else None,
-            tools_called=list(usage.tool_names) if usage else [],
             checkpoint_score=ev.checkpoint_score,
             is_real_lifecycle=(
                 ev.kind is EventKind.LIFECYCLE_MARKER
@@ -693,6 +692,10 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
             compact_duration_ms=usage.compact_duration_ms if usage else None,
             profile_running_words={name: profile_running[name].get(ev.marker) for name in PROFILES},
             usage_duplicate=usage_duplicate,
+            tools_called=(
+                list(claude_dedupe.tool_names_by_marker.get(ev.marker, ()))
+                if first_rendered_row_by_marker.get(ev.marker) == row_index else []
+            ),
         )
         rows.append(row)
 
@@ -1541,7 +1544,7 @@ def render_condensed(blocks: list[Block]) -> str:
             f"{_display_count(b.first_response_output_tokens):>7} "
             f"{_display_count(b.first_response_context_size):>9}  {b.trigger_text_preview}"
         )
-        if b.n_trailing_calls:
+        if b.n_trailing_calls or b.tool_call_counts:
             line_no += 1
             trailing_dur = _row_duration_s(b.first_response_timestamp, b.end_ts)
             top_tools = sorted(b.tool_call_counts.items(), key=lambda kv: -kv[1])[:4]

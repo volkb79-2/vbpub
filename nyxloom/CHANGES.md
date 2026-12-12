@@ -8,6 +8,14 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - Widen managed backlog entry `type` choices to `feature`, `bugfix`, `docs`,
   `cleanup`, `decision`, and `enhancement`. This is backwards compatible:
   every previously valid value remains valid.
+- Claude `extract-report` keeps tool names and timestamps on source rows even
+  when repeated content-block usage is counted once. Boundary-only message
+  usage has no owning row and is absent from block/session aggregates. The
+  `jsonl-metrics.py` call index now uses a later qualified timestamp when the
+  first duplicate copy has an invalid timestamp; tool indices stay aligned
+  with that message's unique call. JSON per-call rows document the
+  `usage_duplicate` marker, and usage-report `missing_records` coverage text
+  includes ambiguous row UUIDs.
 
 ### Added
 - `nyxloom-harness extract-usage SESSION_OR_FAMILY` reports per-session,
