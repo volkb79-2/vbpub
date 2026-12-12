@@ -1044,7 +1044,14 @@ max_rows = 1
                  [limits]\nmax_rows=1\nannotate_rate_per_s=50\n",
             ),
         ] {
-            let complete = with_store(text);
+            // An `annotate_*` fixture omits exactly the key it tests; the helper must not
+            // insert both keys back, so those texts get the store and limits tables as they
+            // are and only `[resource_limits]` is appended.
+            let complete = if key.starts_with("annotate_") {
+                format!("{text}{TEST_STORE}{TEST_RESOURCE_LIMITS}")
+            } else {
+                with_store(text)
+            };
             let error = one_line(parse(&complete).expect_err("required key is missing"));
             assert!(error.contains(key), "missing {key:?}: {error}");
         }
