@@ -102,6 +102,8 @@ holds the full bodies.
 | HOB-108 | Build the writer thread when measured seal stalls exceed one tick interval in practice | Major | OPEN (M3 B5 decision) |
 | HOB-109 | `SpanTable` has no production caller after M3 B5 | Minor | CLOSED (S3 removal) |
 | HOB-126 | The `resource-limits` resolver blocks the single serve turn for up to 2 s with no meter, so one client's retry loop slips every other client's reply and subscription tick | Minor | OPEN (M5 fix round review F9; per-tick cache and/or a per-uid credit) |
+| HOB-127 | A reply carrying a code outside `ERROR_CODES` has no witness in either client: WIRE §9.1/§10's client MUST (raw text, never a protocol error) is stated and unexercised | Minor | OPEN (M5 fix round's delta review, item 2) |
+| HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | OPEN (M5 fix round's delta review, design critique) |
 
 ---
 
@@ -2067,3 +2069,52 @@ that bound costs the *other* clients. A cache needs one decision first — which
 belongs to (the sampler's published tick, not the request's clock).
 
 Source: the M5 fix round's independent review, finding F9, and `docs/PROBE-PROCESS.md` §(b) rule 2.
+
+---
+
+## HOB-127 — the client MUST on an unrecognized wire code has no witness in either client
+
+**Where:** the behaviour is `crates/client/src/client.rs:161-167` (`ClientError::Server` built from
+`object.string("code").unwrap_or_default()`, with no membership test), `crates/client/src/error.rs:113-116`
+(`code: String`, "any text: the client does not trust the server to stay in the list") and
+`python/hostobs_client/conn.py:584,656,712` (`ServerError(error["code"], …)` with the frame's raw text).
+`python/hostobs_client/wire.py:82-88` stores the code and never checks it, and `conn.py:654` closes only
+for a member of `FATAL_CODES`. `ERROR_CODES` (`crates/client/src/error.rs:34-61`) is read by tests only.
+
+**The MUST.** WIRE §9.1 and §10 state it twice: "a client MUST carry a code it does not recognize as
+its raw text and MUST NOT treat it as a protocol error", and "validating a received code against this
+list is not a check a client may perform — it breaks on a code the server is entitled to send".
+
+**Witness to add.** A scripted reply carrying a code outside `ERROR_CODES` must surface as
+`ClientError::Server { code }` / `ServerError` with the raw text, and must not close the connection as a
+protocol error: the same connection answers the next request. One case in each client's existing
+scripted-transport harness.
+
+**Not a blocker.** The behaviour holds in the tree today; only the witness is missing. Source: the M5
+fix round's delta review, section 4 item 2 (`runs/hobs-m5-deltareview-20261212.md`).
+
+## HOB-128 — one generated source of truth for the wire error-code list
+
+**Where:** `crates/serve/src/codes.rs:115-146` (`Code::ALL`), `:150-178` (`Code::name`),
+`crates/client/src/error.rs:34-61` (`ERROR_CODES`), `python/tests/fake_probe.py:26-31` (the fixture) and
+`docs/WIRE.md` §10 (the prose list).
+
+Four copies of one closed list, joined pairwise by text pins: `ERROR_CODES` is compared with
+`Code::ALL` (`crates/client/tests/error_codes.rs`), the fixture with `Code::name`'s arms
+(`python/tests/test_closed_vocabularies.py`), WIRE §10 with `Code::name`'s arms (the same file), and
+`Code::ALL` with `name()` (`codes.rs`'s own test). Pairwise pins are how the drift this round fixed
+survived: no test compared WIRE §10 to anything, so its order (`data-gap`'s place, and
+`binary-required`'s) disagreed with the enum; the fixture missed `data-gap` and `unit-not-running`
+while a test asserted it held every code; and `unit-not-running` reached the server list with no
+counterpart at the client end.
+
+**Proposal.** One append-only registry, `fixtures/wire/error-codes.json`, the pattern
+`fixtures/wire/event-names.json` already uses, and every copy compared to it: `Code::name`, the
+client's `ERROR_CODES`, the Python fixture, and WIRE §10 (rendered or compared from it). That
+collapses four copies to one source and makes an added, reordered or misspelled code fail in one
+place instead of in whichever pair nobody wrote.
+
+**A separate wave.** It changes crate layout (a build-time `include!` or a generated `.rs`) and
+rewrites a fixture other tests import, so it is a reviewable change of its own and not a merge
+blocker. Source: the M5 fix round's delta review, section 5 ("One generated source of truth"),
+`runs/hobs-m5-deltareview-20261212.md`.
