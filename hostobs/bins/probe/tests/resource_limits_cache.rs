@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hostobs_kernel::fs::{Entry, Fs, FsError, MemFs, Meta};
-use hostobs_probe::live::{HostFacts, ProbeBackend};
+use hostobs_probe::live::{HostFacts, ProbeBackend, MAX_CACHED_UNITS};
 use hostobs_probe::sampler::{Published, Tick};
 use hostobs_probe::systemd::{Resolution, UnitResolver};
 use hostobs_serve::backend::{Backend, Identity, TickData};
@@ -237,6 +237,51 @@ fn one_tick_resolves_a_unit_once_however_many_requests_name_it() {
 }
 
 #[test]
+fn the_tick_cache_is_capped_and_never_evicts_an_answer_it_served() {
+    let temp = TempDir::new("limits-cache-cap");
+    let published = Arc::new(Published::new(1_000_000, WALL));
+    let (backend, calls, _units) =
+        backend_for(Answer::Unit, SharedFs::new(slices()), &temp, &published);
+
+    // Two names past the cap: the map fills at `MAX_CACHED_UNITS` and the rest are answered
+    // without being kept.
+    let names = MAX_CACHED_UNITS + 2;
+    for index in 0..names {
+        let facts = backend
+            .resource_limits(&args(&format!("unit{index}.service")))
+            .expect("an authored unit");
+        assert_eq!(facts.unit, format!("unit{index}.service"));
+    }
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        names,
+        "past the cap every distinct name still pays its own bounded resolution"
+    );
+
+    // `unit0` was kept before the map filled: a later name did not evict it, so a request the
+    // tick already answered from the cache keeps that answer.
+    backend
+        .resource_limits(&args("unit0.service"))
+        .expect("an authored unit");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        names,
+        "a served entry is never evicted inside its tick"
+    );
+
+    // The last name was past the cap, so it was not kept: repeating it resolves again.
+    let over = format!("unit{}.service", names - 1);
+    backend
+        .resource_limits(&args(&over))
+        .expect("an authored unit");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        names + 1,
+        "past `MAX_CACHED_UNITS` a name is resolved and not stored"
+    );
+}
+
+#[test]
 fn a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver() {
     let temp = TempDir::new("limits-cache-refusal");
     let published = Arc::new(Published::new(1_000_000, WALL));
@@ -316,10 +361,7 @@ fn the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts() 
     // The key is the published sequence, not the turn's clock: `begin_turn` sets `now_ns` too,
     // so a cache keyed on the clock would read this as a new turn. Advancing only the clock,
     // while tick 2 stays the published tick, must not resolve again.
-    assert!(
-        !backend.begin_turn(3),
-        "tick 2 is still the published tick"
-    );
+    assert!(!backend.begin_turn(3), "the published tick is still 2");
     let fourth = backend
         .resource_limits(&args("foo.service"))
         .expect("an authored unit");
