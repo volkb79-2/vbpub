@@ -266,7 +266,7 @@ for role in '' bogus Main platform/../core ../x 'platform core' 'core assay'; do
   # NOT the full program name: the script prints ${0##*/}, so a mutant copy is named
   # differently and would fail this assertion whatever it mutated -- killing it for a
   # reason unrelated to its guarantee. Assert the role list, which is the behaviour.
-  contains "$ROOT/err" '<main|platform|core|assay|hostobs|edge|rollback>' "role '$role' prints the usage"
+  contains "$ROOT/err" '<main|platform|core|assay|hostobs|edge|rollback|cmru>' "role '$role' prints the usage"
 done
 [[ $(tree_sum) == "$before" ]] || fail 'resume-read.sh changed a file of the state or the repository'
 ! grep -qE '\b(curl|wget|ssh|nc|git +(fetch|pull|push))\b' "$SCRIPT" || fail 'resume-read.sh must stay offline'
