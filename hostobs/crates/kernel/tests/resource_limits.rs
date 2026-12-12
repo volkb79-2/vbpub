@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use hostobs_kernel::cgroup::Absence;
 use hostobs_kernel::fs::MemFs;
 use hostobs_kernel::resource_limits::{
-    read_slice, slice_ancestors, Fact, FactState, FactValue, SliceAncestor, SliceFacts,
-    FACT_STATES, SLICE_FILES,
+    read_slice, slice_ancestors, Fact, FactState, FactValue, SliceAncestor, SliceFacts, SliceFile,
+    SliceReader, FACT_STATES, SLICE_FILES,
 };
 use hostobs_kernel::Bounds;
 
@@ -269,26 +269,71 @@ fn the_slice_file_names_are_spelled_only_in_the_table() {
         "/src/resource_limits.rs"
     ))
     .expect("the module source");
-    for (file, _absence) in SLICE_FILES {
+    for spec in SLICE_FILES {
+        let quoted = format!("\"{}\"", spec.file);
         assert_eq!(
-            source.matches(format!("\"{file}\"").as_str()).count(),
+            source.matches(&quoted).count(),
             1,
-            "{file} is read by name outside the table"
+            "{} is read by name outside the table",
+            spec.file
         );
     }
 }
 
 #[test]
 fn the_slice_file_list_is_the_six_file_contract() {
-    let expected: [(&str, Absence); 6] = [
-        ("memory.current", Absence::Controller),
-        ("memory.max", Absence::Controller),
-        ("memory.high", Absence::Controller),
-        ("cpu.max", Absence::Controller),
-        ("cpu.pressure", Absence::Feature),
-        ("memory.pressure", Absence::Feature),
+    let expected: [SliceFile; 6] = [
+        SliceFile {
+            file: "memory.current",
+            absence: Absence::Controller,
+            reader: SliceReader::MemoryCurrent,
+        },
+        SliceFile {
+            file: "memory.max",
+            absence: Absence::Controller,
+            reader: SliceReader::MemoryMax,
+        },
+        SliceFile {
+            file: "memory.high",
+            absence: Absence::Controller,
+            reader: SliceReader::MemoryHigh,
+        },
+        SliceFile {
+            file: "cpu.max",
+            absence: Absence::Controller,
+            reader: SliceReader::CpuMax,
+        },
+        SliceFile {
+            file: "cpu.pressure",
+            absence: Absence::Feature,
+            reader: SliceReader::CpuPressure,
+        },
+        SliceFile {
+            file: "memory.pressure",
+            absence: Absence::Feature,
+            reader: SliceReader::MemoryPressure,
+        },
     ];
     assert_eq!(SLICE_FILES.as_slice(), expected.as_slice());
+    // Each reader appears exactly once, so the walk fills every leaf of `SliceFacts` and no leaf
+    // is left `unknown` because its row went missing.
+    for reader in [
+        SliceReader::MemoryCurrent,
+        SliceReader::MemoryMax,
+        SliceReader::MemoryHigh,
+        SliceReader::CpuMax,
+        SliceReader::CpuPressure,
+        SliceReader::MemoryPressure,
+    ] {
+        assert_eq!(
+            SLICE_FILES
+                .iter()
+                .filter(|spec| spec.reader == reader)
+                .count(),
+            1,
+            "{reader:?}"
+        );
+    }
     assert_eq!(
         FACT_STATES,
         [
