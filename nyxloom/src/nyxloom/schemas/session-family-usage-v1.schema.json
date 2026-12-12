@@ -54,6 +54,7 @@
           "missing_run_log", "missing_session_id", "missing_sidecar", "missing_subagent_transcript",
           "no_usage_recorded", "orphan_sidecar", "parent_cycle", "primary_identity_mismatch",
           "run_source_relocated", "runs_dir_unavailable", "unlisted_requested_subagent",
+          "unidentified_claude_usage",
           "unreadable_claude_project_store", "unreadable_claude_store", "unreadable_claude_store_entry",
           "unreadable_claude_transcript", "unreadable_codex_transcript", "unreadable_family_entry",
           "unreadable_launch_transcript", "unreadable_opencode_store", "unreadable_pi_session",

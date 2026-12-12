@@ -1088,7 +1088,13 @@ post-compaction token counts are estimates. Missing token dimensions remain
 unknown, and transcript content is never rendered. Claude assistant rows with
 the same safe `message.id` collapse to one usage observation. Conflicting
 copies make that message's token and cost dimensions unknown and family
-coverage indeterminate. An unavailable or non-directory `--runs-dir` also
+coverage indeterminate. Claude sources are read twice: a first streaming pass
+builds a compact, content-free usage index by safe message ID, and a second
+pass aggregates rows. Index memory grows with the number of unique safe IDs.
+Rows without a safe ID remain separate and produce an informational issue
+because they cannot be deduplicated reliably. If indexing stops early, IDs
+absent from the partial index are retained once with unknown usage and coverage
+is indeterminate. An unavailable or non-directory `--runs-dir` also
 produces an indeterminate issue while readable session data is preserved;
 `--every` must be a positive integer and fails during argument parsing.
 
@@ -1104,6 +1110,7 @@ that dimension. `usage_observed` and `usage_records_observed` distinguish
 missing usage from an observed zero. Each issue has `code`, `disposition`,
 `path`, and `detail`; dispositions are `informational`, `partial`, or
 `indeterminate`. The vocabulary includes `no_usage_recorded`,
+`unidentified_claude_usage`,
 `run_source_relocated`, duplicate-source codes, missing/unsupported-source
 codes, and unreadable-source codes; the session-extract README lists the full
 code set by disposition. The schema also closes the issue-code, disposition,

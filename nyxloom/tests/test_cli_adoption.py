@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib
 import re
 import runpy
@@ -14,8 +15,13 @@ from types import SimpleNamespace
 
 import pytest
 from cli_extended import CliFailure
-
-from nyxloom.cli_registry import _extract_guard, _opt, harness_cli, operator_cli, primary_cli
+from nyxloom.cli_registry import (
+    _extract_guard,
+    _opt,
+    harness_cli,
+    operator_cli,
+    primary_cli,
+)
 
 
 def _stub_handlers(registered, calls, prefix=()):
@@ -90,6 +96,15 @@ def _github_anchor(text: str) -> str:
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"[^\w\s-]", "", text)
     return re.sub(r"\s", "-", text)
+
+
+def _converts_to_integer(converter) -> bool:
+    if converter is None:
+        return False
+    try:
+        return type(converter("1")) is int
+    except (argparse.ArgumentTypeError, TypeError, ValueError):
+        return False
 
 
 @pytest.mark.parametrize(
@@ -456,9 +471,7 @@ def test_option_matrix_covers_each_local_option_with_placement_and_effect():
 
                     if action.nargs == 0:
                         assert "boolean flag" in declaration and "0 values" in declaration, key
-                    elif action.type is int or getattr(
-                        action.type, "__name__", ""
-                    ) == "_positive_int":
+                    elif _converts_to_integer(action.type):
                         assert "integer" in declaration, key
                     elif action.type is float:
                         assert "decimal" in declaration, key

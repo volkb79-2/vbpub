@@ -285,7 +285,13 @@ records has unknown token totals and an informational `no_usage_recorded` note;
 explicit zero snapshots remain measured zeros.
 Claude rows sharing a safe `message.id` collapse to one API usage observation.
 Conflicting token or cost metadata makes that message's values unknown and the
-family indeterminate. An unavailable `--runs-dir` is reported as an
+family indeterminate. Claude files are read twice: a first streaming pass keeps
+only a compact usage signature per safe message ID, and a second pass aggregates
+usage. This avoids retaining transcript rows or text, while index memory grows
+with the number of unique safe IDs. Rows without a safe ID remain separate and
+produce an informational issue because deduplication is not reliable. If the
+index pass ends early, unseen repeated IDs are counted once with unknown usage
+and coverage is indeterminate. An unavailable `--runs-dir` is reported as an
 indeterminate issue without discarding readable family sessions. The CLI
 rejects nonpositive `--every` values during argument parsing.
 

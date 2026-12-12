@@ -379,9 +379,12 @@ def _cumulative_delta(
             changes[field_name] = None
         elif not same_scope:
             changes[field_name] = value
-        elif not isinstance(prior, int) or isinstance(prior, bool) or prior < 0:
-            changes[field_name] = None
-        elif value < prior:
+        elif (
+            not isinstance(prior, int)
+            or isinstance(prior, bool)
+            or prior < 0
+            or value < prior
+        ):
             changes[field_name] = None
         else:
             changes[field_name] = value - prior
@@ -484,6 +487,7 @@ def _read_source(
     read_completed = False
     duplicate_claude_records = 0
     conflicting_claude_records = 0
+    unidentified_claude_records = [0]
     index_error: OSError | sqlite3.Error | ValueError | None = None
     read_error: OSError | sqlite3.Error | ValueError | None = None
     try:
@@ -508,6 +512,7 @@ def _read_source(
                     session_id=session.session_id if kind == "member" else None,
                 ),
                 message_index,
+                unidentified_claude_records,
             )
         _read_call_records(
             session,
@@ -522,11 +527,18 @@ def _read_source(
         read_completed = True
     except (OSError, sqlite3.Error, ValueError) as exc:
         read_error = exc
-    error = read_error or index_error
-    if isinstance(error, (OSError, sqlite3.Error)):
+    has_read_error = isinstance(read_error, (OSError, sqlite3.Error))
+    has_index_io_error = isinstance(index_error, (OSError, sqlite3.Error))
+    if has_read_error or has_index_io_error:
         code = "unreadable_session" if kind == "member" else "unreadable_run_log"
+        error = read_error if read_error is not None else index_error
+        assert error is not None
         detail = f"{type(error).__name__}: {error}"
-        if read_error is not None and index_error is not None and read_error != index_error:
+        if (
+            read_error is not None
+            and index_error is not None
+            and (type(read_error), str(read_error)) != (type(index_error), str(index_error))
+        ):
             detail += (
                 f"; indexing pass also failed with "
                 f"{type(index_error).__name__}: {index_error}"
@@ -535,11 +547,36 @@ def _read_source(
             issues, seen_issues, code=code, disposition="indeterminate", path=path,
             detail=detail,
         )
-    elif isinstance(error, ValueError):
+    elif index_error is not None:
+        code = "unsupported_session_source" if kind == "member" else "unsupported_run_log"
+        error = read_error if read_error is not None else index_error
+        detail = str(error)
+        if (
+            read_error is not None
+            and (type(read_error), str(read_error)) != (type(index_error), str(index_error))
+        ):
+            detail += (
+                f"; indexing pass also failed with "
+                f"{type(index_error).__name__}: {index_error}"
+            )
+        _append_issue(
+            issues, seen_issues, code=code, disposition="indeterminate", path=path,
+            detail=detail,
+        )
+    elif isinstance(read_error, ValueError):
         code = "unsupported_session_source" if kind == "member" else "unsupported_run_log"
         _append_issue(
             issues, seen_issues, code=code, disposition="partial", path=path,
-            detail=str(error),
+            detail=str(read_error),
+        )
+    if unidentified_claude_records[0]:
+        _append_issue(
+            issues, seen_issues, code="unidentified_claude_usage",
+            disposition="informational", path=path,
+            detail=(
+                f"{unidentified_claude_records[0]} Claude usage rows lacked a safe "
+                "message.id and were retained as separate observations"
+            ),
         )
     if read_completed and index_error is None and duplicate_claude_records:
         _append_issue(
@@ -569,8 +606,6 @@ def _read_source(
 
 def _claude_usage_signature(record: UsageRecord) -> tuple[Any, ...]:
     return (
-        record.model,
-        record.effort,
         record.input_tokens,
         record.cache_creation_tokens,
         record.cache_creation_1h_tokens,
@@ -655,18 +690,28 @@ def _claude_message_id(record: UsageRecord) -> str | None:
 def _iter_unique_claude_messages(
     records: Iterable[UsageRecord],
     message_index: dict[str, tuple[tuple[Any, ...], bool] | None],
+    unidentified_count: list[int],
 ) -> Iterable[UsageRecord]:
     """Stream one Claude usage row per message ID without retaining call rows."""
+    unindexed_message_ids: set[str] = set()
     for record in records:
         message_id = _claude_message_id(record)
         if message_id is None:
+            if (
+                record.source_format == "claude-code"
+                and record.kind == "call"
+                and record.assistant_call
+            ):
+                unidentified_count[0] += 1
             yield record
             continue
         if message_id not in message_index:
             # The index pass may have stopped on a read error. Keep later rows
-            # from a second pass instead of silently dropping them; the source
-            # issue marks the resulting coverage indeterminate.
-            yield record
+            # from a second pass as unknown usage, collapsing any repeated IDs.
+            # The source issue marks the resulting coverage indeterminate.
+            if message_id not in unindexed_message_ids:
+                unindexed_message_ids.add(message_id)
+                yield _unknown_claude_message(record)
             continue
         indexed = message_index[message_id]
         if indexed is None:
@@ -914,7 +959,7 @@ def build_usage_report(
         run = _Session(
             session_id=run_id,
             role="codex-run" if source_format in {"codex", "codex-exec"} else "controller-run",
-            client=source_format,
+            client="claude" if source_format == "claude-code" else source_format,
             parent_id=parent_identity,
             source_format=source_format,
             every=every,
