@@ -71,7 +71,11 @@ Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, `unit-not-run
 systemd's own `LoadState=not-found`; when the probe cannot get an answer at all — no client, a
 deadline, an oversized or `LoadState`-less answer — the refusal is `internal` (WIRE §10), which
 is a statement about this build rather than about the unit. `unit-not-running` means the
-unit is loaded but is not running, so it has no cgroup right now: start it, or ask again while it runs. A fact state of `unsupported`
+unit is loaded but was not running when the tick's resolution was made, so it had no cgroup in
+that tick: start it, or ask again in the next published tick. A resolution — a refusal
+included — belongs to the tick it was resolved in (WIRE §4.13), so a retry inside that tick
+repeats it while the tick's cache holds that name (a tick keeps at most 128 distinct names),
+and the next tick is the reliable answer. A fact state of `unsupported`
 means the kernel does not provide it; `not-implemented` means this build does not read it; `unknown`
 means it could not be determined. `budget` is not used for any of these. The verb is served at
 `observer` only: a request at `observe`, `operator` or `control` is `forbidden` (that level does
