@@ -15,7 +15,8 @@ set -u
 # origin/main ref, there is no fetch), nothing is written. Exit 0 whenever a role was read (a
 # missing file prints a MISSING header and the read goes on), 2 for an unknown or missing role.
 #   main                 PRIME-main-controller.md; the newest `## RESUME HERE #N` block of
-#                        .controller-state/HANDOFF.md and every `(#N ...)` update line; the last 40
+#                        the session's OWN HANDOFF.md (`.controller-state/sessions/index.tsv`
+#                        role main, else the frozen central HANDOFF.md) and every `(#N ...)` update line; the last 40
 #                        lines of PROGRAM.md section 8; the last 3 sections of operator-decisions.md;
 #                        `git log --oneline -8 origin/main`; the worktree count.
 #   platform|core|assay|hostobs|edge|rollback
@@ -55,7 +56,7 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 controller_load_config
 REPO=${RESUME_READ_REPO:-$(cd -- "$SCRIPT_DIR/../.." && pwd -P)}
 PROGRAM=${RESUME_READ_PROGRAM:?RESUME_READ_PROGRAM is not set: it comes from scripts/controller/.env.controller}
-TOPICS="platform core assay hostobs edge rollback"
+TOPICS="platform core assay hostobs edge rollback cmru"
 # Which topics print a HANDOFF block is decided by the FILE, not by a list: a topic
 # that keeps a HANDOFF.md with a `## RESUME HERE #N` block gets it, and one without
 # keeps its MISSING header. A second hard-coded list drifted from the role derivation
@@ -97,6 +98,20 @@ fit_caps() {
 usage() {
   echo "usage: ${0##*/} <main|${TOPICS// /|}>" >&2
   echo "or a project sub-controller: <vbpub-<project>>, derived from PI_CTL_NAME and a STATE.md in .controller-state/<project>/" >&2
+}
+
+# session_dir <role> <state>: the role's OWN session directory, if registered.
+# The index is `.controller-state/sessions/index.tsv` (role<TAB>dir), so a role
+# maps to exactly one directory and no two sessions share a handoff/state path.
+# RESUME_SESSION_DIR overrides it for a one-off read.
+session_dir() {
+  local role=$1 state=$2 dir
+  if [[ -n ${RESUME_SESSION_DIR:-} ]]; then printf '%s\n' "$RESUME_SESSION_DIR"; return; fi
+  local index=$state/sessions/index.tsv
+  [[ -r $index ]] || return 0
+  dir=$(awk -F '\t' -v r="$role" '$1 == r { print $2; exit }' "$index")
+  [[ -n $dir ]] || return 0
+  case $dir in /*) printf '%s\n' "$dir" ;; *) printf '%s/sessions/%s\n' "$state" "$dir" ;; esac
 }
 
 state_dir() {
@@ -200,7 +215,15 @@ read_main() {
   CAP_PRIME=${caps[0]} CAP_BLOCK=${caps[1]} CAP_UPDATES=${caps[2]} CAP_SECTION8=${caps[3]}
   CAP_DECISIONS=${caps[4]} CAP_GIT=${caps[5]}
   whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
-  resume_block "$state/HANDOFF.md"
+  # main reads its OWN handoff when a session directory is registered; the
+  # central HANDOFF.md is frozen lineage from before the migration.
+  local main_dir
+  main_dir=$(session_dir main "$state")
+  if [[ -n $main_dir && -e $main_dir/HANDOFF.md ]]; then
+    resume_block "$main_dir/HANDOFF.md"
+  else
+    resume_block "$state/HANDOFF.md"
+  fi
   section8_tail "$state/$PROGRAM/PROGRAM.md"
   last_sections "$state/operator-decisions.md" 3
   git_slices
@@ -223,10 +246,18 @@ read_topic() {
   mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8")
   CAP_STATE=${caps[0]} CAP_BLOCK=${caps[1]} CAP_UPDATES=${caps[2]} CAP_SUCCESSOR=${caps[3]}
   CAP_PRIME=${caps[4]} CAP_HEADINGS=${caps[5]} CAP_SECTION8=${caps[6]}
-  state_oversize "$state/$topic/STATE.md" "$CAP_STATE"
-  whole_file "$state/$topic/STATE.md" "STATE" "$CAP_STATE"
-  resume_block "$state/$topic/HANDOFF.md"
-  successor=$state/handovers/vbpub-$topic-successor.md
+  # A registered session directory owns this role's STATE/HANDOFF/HANDOVER;
+  # the central topic directory is frozen durable history and is only read when
+  # the session has no such file (e.g. before the first migration).
+  local base=$state/$topic
+  local sdir
+  sdir=$(session_dir "$topic" "$state")
+  if [[ -n $sdir && -e $sdir/STATE.md ]]; then base=$sdir; fi
+  state_oversize "$base/STATE.md" "$CAP_STATE"
+  whole_file "$base/STATE.md" "STATE" "$CAP_STATE"
+  resume_block "$base/HANDOFF.md"
+  successor=$base/HANDOVER.md
+  [[ -e $successor ]] || successor=$state/handovers/vbpub-$topic-successor.md
   if [[ ! -e $successor ]]; then missing "$successor" "successor handover"
   elif [[ ! -e $state/$topic/STATE.md || $successor -nt $state/$topic/STATE.md ]]; then
     whole_file "$successor" "successor handover (newer than STATE.md)" "$CAP_SUCCESSOR"
