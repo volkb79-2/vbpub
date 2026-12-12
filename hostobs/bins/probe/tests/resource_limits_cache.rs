@@ -267,3 +267,52 @@ fn a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resol
         ["missing.service"]
     );
 }
+
+#[test]
+fn the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts() {
+    let temp = TempDir::new("limits-cache-second-request");
+    let published = Arc::new(Published::new(1_000_000, WALL));
+    let fs = SharedFs::new(slices());
+    let (mut backend, calls, _units) = backend_for(Answer::Unit, fs.clone(), &temp, &published);
+
+    let first = backend
+        .resource_limits(&args("foo.service"))
+        .expect("an authored unit");
+    assert_eq!(first.slices[0].memory.current, Fact::u64(4096));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // The fixture tree changes between the two requests: the second answer must show the
+    // new file contents even though its resolution came from the tick cache.
+    fs.update(
+        &format!("{CGROUP_MOUNT}/system.slice/memory.current"),
+        "8192\n",
+        11,
+    );
+    let second = backend
+        .resource_limits(&args("foo.service"))
+        .expect("an authored unit");
+    assert_eq!(
+        second.slices[0].memory.current,
+        Fact::u64(8192),
+        "the slice facts are read for every request, not cached with the resolution"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "the second request naming the same unit never reaches the resolver, so the serve \
+         turn can answer another client between them"
+    );
+
+    // The next published tick no longer owns the cache, so the same unit resolves again.
+    published.store(tick(2));
+    assert!(backend.begin_turn(2));
+    let third = backend
+        .resource_limits(&args("foo.service"))
+        .expect("an authored unit");
+    assert_eq!(third.slices[0].memory.current, Fact::u64(8192));
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "a resolution belongs to the tick that paid for it and no longer"
+    );
+}
