@@ -1756,7 +1756,7 @@ def cmd_extract_usage(args) -> int:
             runs_dir=Path(args.runs_dir).expanduser() if args.runs_dir else None,
             every=args.every,
         )
-    except (LocateError, OSError, ValueError) as exc:
+    except (LocateError, OSError, RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

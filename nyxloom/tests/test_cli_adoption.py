@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 from cli_extended import CliFailure
+
 from nyxloom.cli_registry import (
     _extract_guard,
     _opt,
@@ -477,8 +478,12 @@ def test_option_matrix_covers_each_local_option_with_placement_and_effect():
                         assert "decimal" in declaration, key
                     elif action.type is not None and getattr(action.type, "__name__", "") == "_finding_field":
                         assert "string" in declaration and "key=value" in declaration, key
-                    else:
+                    elif action.type is None or action.type is str:
                         assert "string" in declaration, key
+                    else:
+                        raise AssertionError(
+                            f"unclassified option converter {action.type!r} for {key}"
+                        )
 
                     if action.choices:
                         choices = ", ".join(map(str, action.choices)).lower()

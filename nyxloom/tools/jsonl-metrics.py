@@ -7,6 +7,8 @@ for later experiments in the same program: every subcommand takes one or
 more transcript JSONL paths and prints ONLY small aggregate tables — it
 never dumps raw transcript content, because these files are multi-MB and
 must never be `cat`/`Read` directly into an agent's own context.
+This repository utility requires the Nyxloom source package in the adjacent
+`src/` directory; copying this file elsewhere is unsupported.
 
 Transcript line schema (Claude Code subagent/session JSONL):
   - one JSON object per line; `type` in {user, assistant, attachment, ...}

@@ -482,6 +482,18 @@ def _count_phrase(count: int, singular: str, plural: str) -> str:
     return f"{count} {singular if count == 1 else plural}"
 
 
+def _malformed_source_detail(
+    count: int, singular: str, plural: str, *, qualifier: str = "",
+    reason_singular: str, reason_plural: str, location: str,
+) -> str:
+    return (
+        f"{_count_phrase(count, singular, plural)}{qualifier} "
+        f"{'was' if count == 1 else 'were'} skipped because "
+        f"{reason_singular if count == 1 else reason_plural}; "
+        f"first at {location}. Reported usage may be incomplete"
+    )
+
+
 @dataclass
 class _ClaudeDedupeStats:
     duplicate_rows: int = 0
@@ -584,12 +596,11 @@ def _read_source(
         _append_issue(
             issues, seen_issues, code="malformed_source_record",
             disposition="partial", path=path,
-            detail=(
-                f"{_count_phrase(count, 'nonblank JSONL line', 'nonblank JSONL lines')} "
-                f"{'was' if count == 1 else 'were'} skipped because "
-                f"{'it was' if count == 1 else 'they were'} invalid JSON or a non-object; "
-                f"first at physical line {first_line}. "
-                "Reported usage may be incomplete"
+            detail=_malformed_source_detail(
+                count, "nonblank JSONL line", "nonblank JSONL lines",
+                reason_singular="it was invalid JSON or a non-object",
+                reason_plural="they were invalid JSON or a non-object",
+                location=f"physical line {first_line}",
             ),
         )
     if source_stats.malformed_opencode_row_count:
@@ -599,13 +610,12 @@ def _read_source(
         _append_issue(
             issues, seen_issues, code="malformed_source_record",
             disposition="partial", path=path,
-            detail=(
-                f"{_count_phrase(count, 'OpenCode message row', 'OpenCode message rows')} "
-                f"for session {session.session_id} "
-                f"{'was' if count == 1 else 'were'} skipped because "
-                f"{'its' if count == 1 else 'their'} data was invalid JSON or a non-object; "
-                f"first at one-based query row {first_row}. "
-                "Reported usage may be incomplete"
+            detail=_malformed_source_detail(
+                count, "OpenCode message row", "OpenCode message rows",
+                qualifier=f" for session {session.session_id}",
+                reason_singular="its data was invalid JSON or a non-object",
+                reason_plural="their data was invalid JSON or a non-object",
+                location=f"one-based query row {first_row}",
             ),
             dedupe_key_extra=session.session_id,
         )
