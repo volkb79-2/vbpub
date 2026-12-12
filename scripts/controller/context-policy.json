@@ -23,7 +23,7 @@
     "compact_at_tokens": 150000,
     "note_every_calls": 15,
     "compact_hint_percent": 60,
-    "_owner": "This block is the ONE owner of the controller pressure ladder and compact cadence. Consumers: hooks/ctx-hooks.py, pi-ctl/core.mjs, pi-ctx-note-extension.js. No script may carry a second copy.",
+    "_owner": "This block is the BASE owner of the controller pressure ladder, compact trigger and note cadence; consumers DERIVE from it. Consumers: hooks/ctx-hooks.py, pi-ctl/core.mjs, pi-ctx-note-extension.js and ctl-keepalive.sh (force_tokens cap). EXPLICIT per-session overrides must be reported by source: CTX_INFORM_AT/CTX_URGE_AT/CTX_FORCE_AT/CTX_FORCE_GRACE/CTX_SOFT_AGENT, PI_CTX_COMPACT_HINT and a role-profile AGCTL_CTX_COMPACT_HINT. No script may carry a second literal default.",
     "arm_tokens": 100000,
     "agent_soft_tokens": 200000,
     "pressure_step_tokens": 50000,

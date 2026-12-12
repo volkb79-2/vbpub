@@ -68,8 +68,13 @@ mode = "host"
 
 # wordpress-salvage's LIVE lane: docker-exec into the long-running runner stack
 # (tests/runner/) on the per-worktree bridge. Run-Gate 25.10.0 resolves the
-# container from the JUDGED worktree's rendered ciu.global.toml; the runner is
-# started by CIU (`ciu up --deploy --healthcheck`), never by the lane.
+# container ONLY from <judged worktree>/ciu.global.toml (CIU-247); the project's
+# tests/wpfixture/ensure-run-gate-root.sh creates that machine-local symlink after
+# the fixture renders the file. The runner is started by CIU, never by the lane.
+#
+# `image` here is DOCUMENTATION for the exec target: Run-Gate does not inspect it
+# for mode=exec; the container actually runs the runner stack's
+# ${RUN_GATE_TESTER_UNIFIED_IMAGE}. Start the runner with the image named here.
 [environments.wpsalvage-live-runner]
 mode = "exec"
 image = "tester-unified:local"

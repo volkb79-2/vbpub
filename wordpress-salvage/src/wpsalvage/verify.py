@@ -41,9 +41,15 @@ def _external(ref: str) -> bool:
 
 
 def _resolve(rel_file: str, ref: str) -> str | None:
-    ref = unquote(ref.split("#", 1)[0].split("?", 1)[0])
+    # A query-only reference (`?page_id=3`) or an empty href stays on the CURRENT
+    # document; stripping the query first used to collapse it to "" and the
+    # caller then filed a legitimate self-reference as broken.
+    raw = ref.split("#", 1)[0]
+    if raw.startswith("?"):
+        return rel_file
+    ref = unquote(raw.split("?", 1)[0])
     if not ref:
-        return None
+        return rel_file
     if ref.startswith("/"):
         joined = posixpath.normpath(ref)
     else:

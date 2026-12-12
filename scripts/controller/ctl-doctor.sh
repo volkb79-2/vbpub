@@ -11,8 +11,8 @@
 # Read-only: it creates and changes nothing and runs only `docker image inspect`, read-only git queries and ctl-hygiene.sh
 # (whose `HYGIENE <rule> <path>: ...` findings follow the checks, in a "hygiene" array in --json, and never change the exit
 # status). It prints names and paths, never a value from the host override file, the host table or a key file. One caveat: the host override file is
-# shell-SOURCED by lib.sh (as by every controller tool) and must hold NAME=value assignments only; the doctor FLAGS other lines
-# but cannot make a value inert (an assignment like A=$(cmd) still runs when sourced).
+# PARSED as NAME=value assignments by lib.sh (as by every controller tool); the doctor FLAGS other lines,
+# which the loader SKIPS rather than executes, though an assignment's value (A=$(cmd)) still runs when expanded.
 # Test seam: KEEPALIVE_PROC (same name as the watcher) points the keep-alive pid check at a fake proc tree.
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -113,10 +113,10 @@ if ! bash -n "$env_file" 2>/dev/null; then
   record FAIL env-file "the host override does not parse as shell ($env_file)" "fix the syntax error in '$env_file' (check it with: bash -n '$env_file')"
   report
 fi
-# Only assignments (one per line) are expected; anything else would be EXECUTED by lib.sh when it loads the file.
+# Only assignments (one per line) are expected; anything else is SKIPPED by the loader (a masked setting, not a command).
 stray=$(grep -nEv '^[[:space:]]*(#.*)?$|^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$env_file" | cut -d: -f1 | head -n 5 | tr '\n' ' ')
 if [[ -n $stray ]]; then
-  record FAIL env-file "the host override has lines that are not NAME=value assignments (line ${stray% }); the loader would execute them" "keep one NAME=value assignment per line (comments allowed) in '$env_file'"
+  record FAIL env-file "the host override has lines that are not NAME=value assignments (line ${stray% }); the loader SKIPS them, so those settings are lost" "keep one NAME=value assignment per line (comments allowed) in '$env_file'"
   report
 fi
 record OK env-file "host override parses (assignments only): $layer at $env_file"

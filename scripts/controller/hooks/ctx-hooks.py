@@ -1245,7 +1245,9 @@ def launch_ok(command: str, state: Path, base: Path, scratch: Path | None = None
         return False
     allowed = [Path(os.path.realpath(state))]
     if scratch is not None:
-        allowed.append(scratch)
+        # Resolve the scratch path too: an unresolved symlink there would widen
+        # the allow-list, the same shape the C-1 fix closed for the scripts.
+        allowed.append(Path(os.path.realpath(scratch)))
     for position in range(index + 1, len(words)):
         word = words[position]
         if FD_DUP_RE.match(word):

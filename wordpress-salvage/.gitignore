@@ -19,3 +19,8 @@
 
 # default --work-dir output (the tool writes it on first run)
 /salvage/
+
+# the exec runner renders its own CIU files and volume markers
+/tests/runner/ciu.toml
+/tests/runner/ciu.compose.yml
+/tests/runner/vol-*

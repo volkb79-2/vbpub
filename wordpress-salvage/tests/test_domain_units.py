@@ -117,7 +117,9 @@ def test_verify_resolves_the_bare_root_and_a_document_relative_link(tmp_path):
     site = tmp_path / "site"
     (site / "sub").mkdir(parents=True)
     (site / "index.html").write_text('<a href="/">root</a>', encoding="utf-8")
-    (site / "sub" / "page.html").write_text('<a href="../">up</a>', encoding="utf-8")
+    (site / "sub" / "page.html").write_text(
+        '<a href="../">up</a> <a href="?page_id=3">legacy query</a>', encoding="utf-8"
+    )
 
     result = verify.run(str(site), Site("https://example.org"))
 
