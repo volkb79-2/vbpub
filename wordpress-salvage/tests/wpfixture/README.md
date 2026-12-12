@@ -53,6 +53,22 @@ The hook seeds only when its WordPress option marker is absent; re-running
 CIU down preserves named volumes; use an isolated Mode-B CIU worktree and
 `ciu clean` there when a genuinely fresh instance is required.
 
+**Teardown on this checkout (measured 2026-12-12).** The containers this stack
+creates carry no CIU ownership labels here, so `ciu down --dir tests/wpfixture`
+answers `NOT stopping <name>: unlabelled (cannot be attributed to this worktree
+instance)` and stops nothing; `ciu clean` refuses for the same reason. Stop and
+remove them by their exact names (`docker stop`/`docker rm -f
+wordpress-salvage-<env>-{db,wordpress,wpsalvage-live-runner}`), then
+`docker volume rm wordpress-salvage-<env>-wpfixture_{db,wordpress}_data` if a
+truly pristine stack is wanted. Re-running `ciu up --deploy --healthcheck` after
+that provisions from scratch and is the only measured proof of the hook's
+pristine-install path.
+
+The staged seed payload is chmod'ed 0644/0755 by the hook before `docker cp`:
+WordPress tests uploads with `is_readable` as uid 33, and a payload written under
+a restrictive umask (`600`) fails every media upload with "Specified file failed
+upload test" even though the files are present.
+
 The old host-side `fixture.py`/`run.sh` pytest helpers were superseded by the
 exec test-runner and were removed: a host pytest process cannot resolve the
 container-only `http://wordpress` origin, and the runner lane owns the flow.

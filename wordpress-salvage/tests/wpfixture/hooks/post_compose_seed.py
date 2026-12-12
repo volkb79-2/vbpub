@@ -182,6 +182,16 @@ def _stage_payload(directory: Path, content: Path) -> None:
     }
     for name, data in images.items():
         (directory / name).write_bytes(data)
+    # The payload is read by uid 33 (www-data) inside the WordPress container,
+    # and `docker cp` preserves both the mode and the owner this process wrote
+    # with. Under a restrictive umask the files land mode 600 and owned by the
+    # caller, so WordPress's upload test (`is_readable`, wp-admin/includes/
+    # file.php:930) rejects every image with "Specified file failed upload test"
+    # -- measured 2026-12-12 on a pristine stack brought up under umask 077.
+    # The fixture owns this tree, so make its modes a fact of the fixture rather
+    # than of the caller's shell.
+    for path in (directory, *directory.rglob("*")):
+        path.chmod(0o755 if path.is_dir() else 0o644)
 
 
 def _wxr_counts(data: bytes) -> dict[str, int]:

@@ -88,6 +88,34 @@ def test_wxr_counts_distinct_menu_terms_not_occurrences():
     assert counts["menu_items"] == 1
 
 
+def test_staged_payload_is_readable_by_the_webserver_uid(tmp_path):
+    # `docker cp` preserves the mode and owner this process wrote with, and WordPress
+    # tests uploads with `is_readable` as uid 33. Under a restrictive umask the images
+    # landed 600/uid-1003 and EVERY media upload failed with "Specified file failed
+    # upload test" -- measured 2026-12-12 on a pristine stack brought up under umask
+    # 077, i.e. the fixture's result depended on the caller's shell.
+    hook = _hook()
+    content = tmp_path / "content"
+    content.mkdir()
+    (content / "seed.php").write_text("<?php\n")
+    payload = tmp_path / "payload"
+
+    previous = hook.os.umask(0o077)
+    try:
+        hook._stage_payload(payload, content)
+    finally:
+        hook.os.umask(previous)
+
+    for path in (payload, *payload.rglob("*")):
+        if path.is_dir():
+            assert path.stat().st_mode & 0o011 == 0o011, f"{path} is not traversable by others"
+        else:
+            assert path.stat().st_mode & 0o004 == 0o004, f"{path} is not readable by others"
+    # the generated images are exactly the files the upload test rejects
+    for name in ("harbor-small.png", "harbor-large.png", "archive-only.png"):
+        assert (payload / name).stat().st_mode & 0o444 == 0o444
+
+
 def _probe_error(hook, message, *, returncode=1, wp_args=("core", "is-installed")):
     error = hook.ProvisionError(message)
     error.returncode = returncode
