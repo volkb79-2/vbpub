@@ -22,8 +22,8 @@ All notable changes to scripts/netcup are recorded here.
   as the single `STORE_CANCEL_CAP_S` = 0 meant before this change. `.part` is renamed only after a successful pack, so no
   half-written archive and no successful `.sha256` can be left behind. A second TERM/INT while the handler runs is ignored, so a
   job stuck in its own collection cannot be cancelled again; that limitation must not be read as a weaker archive guarantee
-  (NC-76). After the lane's `docker exec` client is reaped the handler waits on no pid at all, and an interrupted main-job wait is
-  retried only while `jobs -p` still lists that shell child, bounded by `STORE_CANCEL_STOP_CAP_S`; a reused pid slot therefore
+  (NC-76). After the lane's `docker exec` client is reaped the handler waits on no pid at all, and an interrupted main-job wait polls
+  `jobs -p` within `STORE_CANCEL_STOP_CAP_S` and calls `wait` again only after its child is gone; a reused pid slot therefore
   cannot overwrite the lane rc. The cockpit-side lane stop itself can still TERM a reused container pid, which is pre-existing
   (NC-77). `collect` prints the `STORE-*` lines and exits 143 (verdict `CANCELLED`) for a cancelled run: a cut-short store is a
   line, never a `STORE_RC` (77)

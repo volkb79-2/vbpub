@@ -903,21 +903,28 @@ if (( MEM_NEED_MB > 0 )); then
 fi
 # lane-client wait begin
 # `jobs -p` asks the shell about its own children, never a pid slot: after the client is reaped the kernel may reuse its number.
-# Retry only an interrupted wait (status >128), and bound even that retry by the existing stop cap. The block is delimited so its
-# regression test can drive the same shell code through bash's measured interrupted-wait sequence.
+# Retry only an interrupted wait (status >128). Poll the shell's own child within the existing stop cap, then reap it only after
+# `jobs -p` says it is gone; a 0 cap keeps the previous still-uncapped wait. The block is delimited so its regression test can
+# drive the same shell code through bash's measured interrupted-wait sequence.
 wait "$lanepid"
 rc=$?
 if (( rc > 128 )); then
   lane_wait_deadline=$(( STORE_CANCEL_STOP_CAP_S > 0 ? SECONDS + STORE_CANCEL_STOP_CAP_S : 0 ))
+  lane_wait_polled=0
+  lane_wait_expired=0
   while [[ " $(jobs -p) " == *" $lanepid "* ]]; do
     if (( lane_wait_deadline && SECONDS >= lane_wait_deadline )); then
       log "interrupted lane wait still active at STORE_CANCEL_STOP_CAP_S=${STORE_CANCEL_STOP_CAP_S}s; keeping last status rc=$rc"
+      lane_wait_expired=1
       break
     fi
+    lane_wait_polled=1
+    sleep 0.2
+  done
+  if (( lane_wait_polled && ! lane_wait_expired && rc > 128 )) && [[ " $(jobs -p) " != *" $lanepid "* ]]; then
     wait "$lanepid"
     rc=$?
-    (( rc > 128 )) || break
-  done
+  fi
 fi
 lanepid=  # CLEARED after the last use, so a later TERM cannot probe a pid slot the kernel may have reused
 # lane-client wait end
