@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## [Unreleased]
 
 - The seed hook chmods its staged payload to 0644/0755 before `docker cp`. WordPress
   tests uploads with `is_readable` as uid 33, and a payload written under a restrictive
