@@ -1,0 +1,30 @@
+//! The server's copy of WIRE §10 is the registry's list.
+//!
+//! `Code::ALL` orders the codes and `Code::name` spells them; `fixtures/registry/error-codes.json`
+//! holds the one list both are compared to, so an added, reordered or misspelled code fails here
+//! naming the position and both sides' text, and the same file is what the client, the Python
+//! fixture and WIRE §10 are compared to by their own tests.
+
+#[path = "../../../test-support/error-codes.rs"]
+mod registry;
+
+use hostobs_serve::codes::Code;
+
+#[test]
+fn the_enum_list_is_the_registry_in_order() {
+    let identifiers: Vec<String> = Code::ALL.iter().map(|code| format!("{code:?}")).collect();
+    let identifiers: Vec<&str> = identifiers.iter().map(String::as_str).collect();
+    registry::assert_variants("`Code::ALL`", &identifiers, &registry::load());
+}
+
+#[test]
+fn the_wire_spellings_are_the_registry_in_order() {
+    let names: Vec<&str> = Code::ALL.iter().map(|code| code.name()).collect();
+    registry::assert_names("`Code::name`", &names, &registry::load());
+}
+
+#[test]
+fn the_fixed_messages_are_the_registrys() {
+    let messages: Vec<&str> = Code::ALL.iter().map(|code| code.message()).collect();
+    registry::assert_messages("`Code::message`", &messages, &registry::load());
+}
