@@ -25,7 +25,6 @@
     {"variant": "UnsupportedFeature", "name": "unsupported-feature", "message": "the negotiated version lacks the feature", "detail": ["feature"]},
     {"variant": "SessionLost", "name": "session-lost", "message": "the session was lost", "detail": []},
     {"variant": "WindowLost", "name": "window-lost", "message": "the window was lost", "detail": []},
-    {"variant": "SessionUnavailable", "name": "session-unavailable", "message": "the session is not available", "detail": []},
     {"variant": "Internal", "name": "internal", "message": "the server failed to answer", "detail": []},
     {"variant": "UnitUnresolvable", "name": "unit-unresolvable", "message": "systemd does not resolve the named unit", "detail": []},
     {"variant": "UnitNotLoaded", "name": "unit-not-loaded", "message": "the unit is not loaded from an authored fragment root", "detail": []},
