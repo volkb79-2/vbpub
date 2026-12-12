@@ -26,8 +26,8 @@
 use std::path::Path;
 
 use crate::cgroup::{
-    cgroup_dir, parse_cpu_max, parse_limit, parse_single_u64, read_file, Absence, KernelError,
-    Limit,
+    cgroup_dir, parse_cpu_max, parse_limit, parse_pressure, parse_single_u64, read_file, Absence,
+    KernelError, Limit, PressureResource, Readings,
 };
 use crate::fs::Fs;
 use crate::quality::QualityCode;
@@ -42,11 +42,13 @@ use crate::Bounds;
 /// `memory.pressure` are deliberately not part of
 /// [`CGROUP_FILES`](crate::cgroup::CGROUP_FILES): that list is the per-tick sampler
 /// set, and a tick that never stored a pressure file cannot carry one.
-pub const SLICE_FILES: [(&str, Absence); 4] = [
+pub const SLICE_FILES: [(&str, Absence); 6] = [
     ("memory.current", Absence::Controller),
     ("memory.max", Absence::Controller),
     ("memory.high", Absence::Controller),
     ("cpu.max", Absence::Controller),
+    ("cpu.pressure", Absence::Feature),
+    ("memory.pressure", Absence::Feature),
 ];
 
 /// The state of one fact leaf: WIRE §4.13's closed vocabulary, in order.
@@ -312,8 +314,7 @@ pub fn slice_ancestors(control_group: &str) -> Vec<SliceAncestor> {
 /// Read one slice's facts from `root`/`control_group`.
 ///
 /// The result always carries every fact: a file that is absent, unreadable or unparsable
-/// keeps its own state, so a consumer never sees an invented zero. `not-implemented` is
-/// the answer for a fact this build does not read yet.
+/// keeps its own state, so a consumer never sees an invented zero.
 #[must_use]
 pub fn read_slice<F: Fs>(fs: &F, root: &Path, control_group: &str, bounds: Bounds) -> SliceFacts {
     let dir = cgroup_dir(root, control_group);
@@ -324,29 +325,13 @@ pub fn read_slice<F: Fs>(fs: &F, root: &Path, control_group: &str, bounds: Bound
     };
     let cpu_max = read_cpu_max_fact(fs, &dir, bounds);
     let psi = PsiFacts {
-        cpu: PsiDomain::not_implemented(),
-        memory: PsiDomain::not_implemented(),
+        cpu: read_psi(fs, &dir, "cpu.pressure", PressureResource::Cpu, bounds),
+        memory: read_psi(fs, &dir, "memory.pressure", PressureResource::Memory, bounds),
     };
     SliceFacts {
         memory,
         cpu_max,
         psi,
-    }
-}
-
-impl PsiDomain {
-    /// The domain of a fact this build does not read.
-    #[must_use]
-    pub const fn not_implemented() -> PsiDomain {
-        let window = PsiWindow {
-            avg10: Fact::not_implemented(),
-            avg60: Fact::not_implemented(),
-            avg300: Fact::not_implemented(),
-        };
-        PsiDomain {
-            some: window,
-            full: window,
-        }
     }
 }
 
@@ -371,6 +356,51 @@ fn read_limit_fact<F: Fs>(fs: &F, dir: &Path, file: &'static str, bounds: Bounds
         Ok(limit) => Fact::from_limit(&limit),
         Err(_) => Fact::unknown(),
     }
+}
+
+fn read_psi<F: Fs>(
+    fs: &F,
+    dir: &Path,
+    file: &'static str,
+    resource: PressureResource,
+    bounds: Bounds,
+) -> PsiDomain {
+    let bytes = match read_file(fs, dir, file, bounds, Absence::Feature) {
+        Ok(bytes) => bytes,
+        Err(error) => return domain_of(Fact::from_error(&error)),
+    };
+    match parse_pressure(resource, &bytes, bounds) {
+        Ok(readings) => PsiDomain {
+            some: psi_window(&readings, resource, "some"),
+            full: psi_window(&readings, resource, "full"),
+        },
+        Err(_) => domain_of(Fact::unknown()),
+    }
+}
+
+fn domain_of(fact: Fact) -> PsiDomain {
+    let window = PsiWindow {
+        avg10: fact,
+        avg60: fact,
+        avg300: fact,
+    };
+    PsiDomain {
+        some: window,
+        full: window,
+    }
+}
+
+fn psi_window(readings: &Readings, resource: PressureResource, kind: &str) -> PsiWindow {
+    PsiWindow {
+        avg10: psi_fact(readings, resource, kind, "avg10"),
+        avg60: psi_fact(readings, resource, kind, "avg60"),
+        avg300: psi_fact(readings, resource, kind, "avg300"),
+    }
+}
+
+fn psi_fact(readings: &Readings, resource: PressureResource, kind: &str, suffix: &str) -> Fact {
+    let metric = format!("psi.{}.{kind}.{suffix}", resource.name());
+    readings.get(&metric).map_or(Fact::unknown(), Fact::from_reading)
 }
 
 fn read_cpu_max_fact<F: Fs>(fs: &F, dir: &Path, bounds: Bounds) -> CpuMaxFacts {
