@@ -847,7 +847,12 @@ events_ring_bytes = 4194304
             .expect("store separator");
         let missing_table = one_line(parse(without_store).expect_err("store table is required"));
         assert!(missing_table.contains("store"), "{missing_table}");
-        let text = format!("{EXAMPLE}unexpected = 1\n");
+        // The unknown key belongs to `[store]`; the table that follows it must not absorb
+        // it, so the fixture inserts it where a stray store key would really appear.
+        let text = EXAMPLE.replace(
+            "events_ring_bytes = 4194304\n",
+            "events_ring_bytes = 4194304\nunexpected = 1\n",
+        );
         parse_refusal(&text, "line 16", "unexpected");
     }
 
