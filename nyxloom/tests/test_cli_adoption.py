@@ -485,6 +485,8 @@ def test_option_matrix_covers_each_local_option_with_placement_and_effect():
                         assert "integer" in declaration, key
                     elif action.type is not None and getattr(action.type, "__name__", "") == "_usage_share":
                         assert "string percentage" in declaration, key
+                    elif action.type is not None and getattr(action.type, "__name__", "") == "_nonempty_path":
+                        assert "non-empty string path" in declaration, key
                     elif _converts_to_decimal(action.type):
                         assert "decimal" in declaration, key
                     elif action.type is not None and getattr(action.type, "__name__", "") == "_finding_field":
