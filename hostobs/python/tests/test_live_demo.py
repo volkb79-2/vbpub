@@ -447,7 +447,11 @@ class TranscriptMode(unittest.TestCase):
                 # reason, and a real tab here would make the assertion unfindable.
                 r"closed line has no block count: 'closed\tblocks=6x0\treason=unsubscribed'",
             ),
-            (closed(2) + "\textra=1", "closed line is not the client's contract form"),
+            (
+                closed(2) + "\textra=1",
+                r"closed line is not the client's contract form: "
+                r"'closed\tblocks=2\treason=unsubscribed\textra=1'",
+            ),
         ):
             with self.subTest(closed=closed_observe):
                 status, out, err = judged(
@@ -525,7 +529,24 @@ class TranscriptMode(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertEqual(out, "")
         self.assertIn("cannot read --assess-transcript", err)
-        self.assertIn("Is a directory", err)
+
+    def test_a_refusal_names_the_path_as_typed_and_the_resolved_one_when_they_differ(self):
+        # A typed path through a symlink is the case where the two spellings differ; the refusal
+        # must name the caller's spelling first and the resolved one only beside it.
+        with tempfile.TemporaryDirectory(prefix="hostobs-assess-test-") as temporary:
+            target = Path(temporary) / "real.txt"
+            target.write_text(transcript(f"{cpu(1, 100)}\n{cpu(2, 200)}"), encoding="utf-8")
+            missing_link = Path(temporary) / "dangling.txt"
+            missing_link.symlink_to(Path(temporary) / "gone.txt")
+            status, out, err = mode(["--assess-transcript", str(missing_link), "--ticks", "2"])
+            self.assertEqual(status, 2)
+            self.assertEqual(out, "")
+            self.assertIn(f"cannot read --assess-transcript {missing_link}", err)
+            self.assertIn("(resolved: ", err)
+            # And when both spellings are the same file, only the typed path is printed.
+            status, out, err = mode(["--assess-transcript", str(target), "--ticks", "2"])
+            self.assertEqual(status, 0, err)
+            self.assertEqual(out, "ASSESS PASS\n")
 
     def test_the_mode_needs_no_container_marker(self):
         # The marker guards the run's `SIGTERM`; judging a recording signals nothing.

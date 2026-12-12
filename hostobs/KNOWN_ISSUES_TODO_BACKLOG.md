@@ -1552,7 +1552,8 @@ run on v1001 (Debian 13 cloud image, kernel 6.12.121, product from `33d9cda78`) 
 shipped units, rebooted once, and measured the rest: the verdict stream is `assess()`'s
 (`tools/live-demo.py --assess-transcript`, `ASSESS PASS`, 60 ticks × 45 columns, transcript
 sha256 `49e659a6…` verified against the guest's own declaration); the three sockets entered
-`active` at 08:42:27 with this unit's first read at 08:42:29, before any connection; a non-root
+`active` at 08:42:27 with this unit's first read reporting `now=08:42:30` (the phase began
+08:42:29), before any connection; a non-root
 `hostobs-operator` member completed one operator tick (`exit 0`) while a non-root non-member
 was refused (`exit 1`); and `cgroup.controllers`/`cgroup.subtree_control` were captured for
 `/` (`cpuset cpu io memory hugetlb pids rdma misc` / `memory pids`). The same run answered
@@ -1562,14 +1563,21 @@ its control group, slice chain and live memory/PSI facts; a loaded-but-inactive 
 
 What the run also produced, and what it could not: **nine of the model table's 55 names yielded
 no column** — `cpu.busy_pct`, `zswap.*`, `ksm.*`, `memevl.oom_kill`, `probe.resets` (HOB-129),
-so criterion 2's "every registered metric appears in every tick's columns" did **not** hold; the
-full-table selection was split because `max_rows` is 1024 and 54 names × every entity does not
-fit — a 54-name request on the root row produced **45** columns per tick, and a 44-metric
-cgroup-scope request on `/system.slice` produced **36** rows per tick (the request counts, not
-the served counts, are 54 and 44); and criterion 5's per-cgroup half was not captured: the
-guest's absent-cell detector failed with `awk` syntax errors (four of them in the transcript),
-while the transcript itself shows an `absent` cell on `/system.slice/systemd-udevd.service/udev`
-— so that capture stays open with HOB-129's run; `derived.cpu_pct` was requested alone and yielded a zero-row block, which is WIRE
+so criterion 2's "every registered metric appears in every tick's columns" did **not** hold.
+
+The run split the table rather than asking for every name on every entity, and the reason is
+output size, not `max_rows` (which bounds **entity rows**: the run served a 36-entity all-entity
+selection without any refusal, `current seq=75 rows=36`). A 54-name request on the root row
+produced **45 columns** per tick; a 44-name request on `/system.slice` and its descendants — 7 of
+those names are host-scope, so it is not a cgroup-scope-only request — produced **36 columns** and
+**26 entity rows** per tick, 936 `tick` lines each. The units matter: 45 and 36 are served
+columns, 26 is the entity count. `derived.cpu_pct` alone yielded a block of `rows=36 columns=0`
+(no column for it, WIRE §4.7 witnessed).
+
+Criterion 5's per-cgroup half was not captured: the guest's absent-cell detector failed with
+`awk` syntax errors (five messages in the transcript, on its "line 4" and "line 6"), while the
+transcript itself shows an `absent` cell on `/system.slice/systemd-udevd.service/udev` — so that
+capture stays open with HOB-129's run; `derived.cpu_pct` was requested alone and yielded a zero-row block, which is WIRE
 §4.7's "derived metrics are not produced" witnessed rather than assumed; and `cpu.max`
 quota/period came back `unsupported` on this guest, which is the host's own answer rather than
 a defect.

@@ -120,7 +120,8 @@ python3 -I tools/live-demo.py --assess-transcript /tmp/hostobs-live-demo.txt --t
 
 It prints one line on stdout, `ASSESS PASS` or `ASSESS FAIL <reason>`, where `<reason>` is
 `assess()`'s own text, and exits **0** on PASS, **1** on FAIL and **2** on a usage refusal: a
-missing or unreadable `--assess-transcript` path (the message names the path it resolved), a missing, non-integer
+missing or unreadable `--assess-transcript` path (the message names the path as typed, and adds
+`(resolved: …)` when the resolved path differs, as behind a symlink), a missing, non-integer
 or non-positive `--ticks`, or any run option (`--probe`, `--watch`, `--cgroup-root`, `--out`)
 given beside the mode. The mode reads the file and does nothing else — no probe process, no
 socket, no temporary directory — so it needs no dev/lane container marker.
@@ -128,9 +129,9 @@ socket, no temporary directory — so it needs no dev/lane container marker.
 **What the recording must be.** `assess()` finds its streams by section marker, so the file must
 carry the demo's own headings: `=== watch observe ===`, `=== watch operator ===` and a
 `=== probe exit ===` section with `probe exit: 0 (graceful SIGTERM)`; `=== probe stderr ===` is
-read for a panic. A recording without them is refused as `watch observe did not exit 0`, which
-names neither the missing section nor the expected shape — a limitation of `assess()`, not of
-this mode. `--ticks N` must equal the recording's observe block count: a 60-block recording
+read for a panic. A recording without an `observe` section is refused as `watch observe did not exit 0`, and one
+without an `operator` section as `watch operator did not exit 0` — neither names the missing
+section nor the shape it expects, which is a limitation of `assess()`, not of this mode. `--ticks N` must equal the recording's observe block count: a 60-block recording
 judged with `--ticks 10` fails `expected 10 ticks, got 60`.
 
 **Why it exists.** The P-11(b) guest checker matched substrings in bash: `blocks=60` anywhere on
@@ -174,10 +175,11 @@ empty-column form is the exception: `watch` prints one compact `tick<TAB>seq=N<T
 row; the full-row rule is what refuses it, because a line without a value and a quality is not a
 measurement.
 
-A full-table selection is a superset request, not a promise of 55 columns. The `host.*` and the
-daemon's own `probe.*` metrics appear **only** on the root row — a selection naming them on a
-subtree produces no such rows at all, never a row with an `absent` cell — while derived metrics
-are not produced and a metric the turn has no column for yields no column (`docs/WIRE.md` §4.7).
+A full-table selection is a superset request, not a promise of 55 columns. Every tick publishes
+all of its metric columns, so a selection naming `host.*` or the daemon's own `probe.*` on a
+subtree still gets those columns — their cells are simply `absent` on every row but the root
+(`docs/WIRE.md` §4.7: "absent on every other row"). Derived metrics are not produced at all,
+and a metric the turn has no column for yields no column.
 The `absent` cells a recording does carry are legitimate rows: the quality rule accepts any
 non-`ok` code whose value is `<not-measured>`, so `absent` is not a `FAIL` by itself, and a
 recording that carries them passes when the rest of the rules hold.
