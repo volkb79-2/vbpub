@@ -303,9 +303,10 @@ implied, and the coordinated reorder is a change to the published contract that 
 can catch.
 
 **The header is read, so neither field can go stale silently.** The file also states
-`version: 1` and `presented_in: "docs/WIRE.md section 10"`. Both loaders read both: the version
-must be 1, and the named section must be a heading the document has, so moving §10 fails the
-registry's load instead of leaving the file pointing at a section that no longer exists.
+`version: 1` and `presented_in: "docs/WIRE.md section 10: Wire error codes"`. Both loaders read
+both: the version must be 1, and the named section's number and title must be a heading the
+document has, so moving or retitling §10 fails the registry's load instead of leaving the file
+pointing at a section that no longer exists.
 `presented_in`'s path is repo-relative: each loader resolves it beside the repository root, so
 an absolute path is not accepted. The fields of the file and of every entry are closed sets: an
 unread field fails the load rather than standing as a claim without a witness.

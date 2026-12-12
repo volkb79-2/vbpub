@@ -30,7 +30,7 @@ fn the_fixed_messages_are_the_registrys() {
 }
 
 /// A registry of two codes whose stated positions are the reverse of their file order.
-const TWO_CODES: &str = r#"{"version": 1, "presented_in": "docs/WIRE.md section 10", "codes": [
+const TWO_CODES: &str = r#"{"version": 1, "presented_in": "docs/WIRE.md section 10: Wire error codes", "codes": [
     {"position": 2, "variant": "UnknownMode", "name": "unknown-mode", "message": "one", "detail": []},
     {"position": 1, "variant": "Idle", "name": "idle", "message": "two", "detail": []}
 ]}"#;
@@ -61,7 +61,7 @@ const ONE_CODE: &str =
 /// A registry text of `version` and one or more entries, with the committed header's shape.
 fn registry_text(version: u8, codes: &str) -> String {
     format!(
-        r#"{{"version": {version}, "presented_in": "docs/WIRE.md section 10", "codes": [{codes}]}}"#
+        r#"{{"version": {version}, "presented_in": "docs/WIRE.md section 10: Wire error codes", "codes": [{codes}]}}"#
     )
 }
 
@@ -85,6 +85,14 @@ fn presented_in_must_name_a_section_the_document_has() {
 )]
 fn presented_in_must_be_repo_relative() {
     let text = registry_text(1, ONE_CODE).replace("docs/WIRE.md", "/tmp/WIRE.md");
+    let _ = registry::check(&text, "the test's registry");
+}
+
+#[test]
+#[should_panic(expected = "`presented_in` names section 10: Wire error code spellings")]
+fn presented_in_must_name_the_sections_title() {
+    let text = registry_text(1, ONE_CODE);
+    let text = text.replace(": Wire error codes", ": Wire error code spellings");
     let _ = registry::check(&text, "the test's registry");
 }
 

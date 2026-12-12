@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "presented_in": "docs/WIRE.md section 10",
+  "presented_in": "docs/WIRE.md section 10: Wire error codes",
   "codes": [
     {"position": 1, "variant": "UnknownMode", "name": "unknown-mode", "message": "the first byte selects no known mode", "detail": []},
     {"position": 2, "variant": "UnsupportedVersion", "name": "unsupported-version", "message": "the protocol major version is not served", "detail": []},
