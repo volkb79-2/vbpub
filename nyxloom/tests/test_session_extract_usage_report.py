@@ -588,7 +588,8 @@ def test_unsupported_member_source_is_partial_and_explains_the_path(tmp_path):
         "path": str(source), "detail": "synthetic lineage gap",
     }, {
         "code": "unsupported_session_source", "disposition": "partial",
-        "path": str(source), "detail": f"{source} is not an opencode SQLite store",
+        "path": str(source),
+        "detail": f"{source} is not an opencode SQLite store; after 0 normalized source records",
     }]
 
 
