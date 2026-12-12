@@ -36,26 +36,52 @@ fn authored_roots() -> Vec<PathBuf> {
 enum Answer {
     /// A loaded unit below an authored root; its control group follows the request name.
     Unit,
+    /// A loaded, authored unit whose `ControlGroup` is empty: `systemd::resolve` refuses
+    /// `unit-not-running` from the chain, after the seam answered.
+    NotRunning,
     /// Every name is refused with this refusal, before any slice is read.
     Refused(LimitsRefusal),
 }
 
-/// A resolver that counts its calls and records the units it was asked about.
-struct CountingResolver {
-    answer: Answer,
+/// The resolver's counting log, and the canned answer a test can switch between ticks.
+#[derive(Clone)]
+struct ResolverLog {
     calls: Arc<AtomicUsize>,
     units: Arc<Mutex<Vec<String>>>,
+    answer: Arc<Mutex<Answer>>,
+}
+
+impl ResolverLog {
+    /// Answer every later call with `next`, so a test can make a unit start or stop.
+    fn answer_with(&self, next: Answer) {
+        *self.answer.lock().expect("answer") = next;
+    }
+}
+
+/// A resolver that counts its calls and records the units it was asked about.
+struct CountingResolver {
+    log: ResolverLog,
 }
 
 impl UnitResolver for CountingResolver {
     fn show(&self, unit: &str) -> Result<Resolution, LimitsRefusal> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.units.lock().expect("unit log").push(unit.to_owned());
-        match self.answer {
+        self.log.calls.fetch_add(1, Ordering::SeqCst);
+        self.log
+            .units
+            .lock()
+            .expect("unit log")
+            .push(unit.to_owned());
+        let answer = *self.log.answer.lock().expect("answer");
+        match answer {
             Answer::Unit => Ok(Resolution {
                 load_state: String::from("loaded"),
                 fragment_path: String::from("/usr/lib/systemd/system/foo.service"),
                 control_group: format!("/system.slice/{unit}"),
+            }),
+            Answer::NotRunning => Ok(Resolution {
+                load_state: String::from("loaded"),
+                fragment_path: String::from("/usr/lib/systemd/system/foo.service"),
+                control_group: String::new(),
             }),
             Answer::Refused(refusal) => Err(refusal),
         }
@@ -87,16 +113,15 @@ fn backend_for(
     fs: SharedFs,
     temp: &TempDir,
     published: &Arc<Published>,
-) -> (ProbeBackend, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>) {
+) -> (ProbeBackend, ResolverLog) {
     published.store(tick(1));
-    let calls = Arc::new(AtomicUsize::new(0));
-    let units = Arc::new(Mutex::new(Vec::new()));
+    let log = ResolverLog {
+        calls: Arc::new(AtomicUsize::new(0)),
+        units: Arc::new(Mutex::new(Vec::new())),
+        answer: Arc::new(Mutex::new(answer)),
+    };
     let host_facts = HostFacts {
-        resolver: Box::new(CountingResolver {
-            answer,
-            calls: Arc::clone(&calls),
-            units: Arc::clone(&units),
-        }),
+        resolver: Box::new(CountingResolver { log: log.clone() }),
         fs: Box::new(fs),
         authored_fragment_roots: authored_roots(),
     };
@@ -108,7 +133,7 @@ fn backend_for(
         host_facts,
         || 0,
     );
-    (backend, calls, units)
+    (backend, log)
 }
 
 fn args(unit: &str) -> LimitsArgs {
@@ -199,8 +224,7 @@ impl Fs for SharedFs {
 fn one_tick_resolves_a_unit_once_however_many_requests_name_it() {
     let temp = TempDir::new("limits-cache-one-tick");
     let published = Arc::new(Published::new(1_000_000, WALL));
-    let (backend, calls, units) =
-        backend_for(Answer::Unit, SharedFs::new(slices()), &temp, &published);
+    let (backend, log) = backend_for(Answer::Unit, SharedFs::new(slices()), &temp, &published);
 
     for _ in 0..5 {
         let facts = backend
@@ -211,12 +235,12 @@ fn one_tick_resolves_a_unit_once_however_many_requests_name_it() {
         assert_eq!(facts.slices[0].memory.current, Fact::u64(4096));
     }
     assert_eq!(
-        calls.load(Ordering::SeqCst),
+        log.calls.load(Ordering::SeqCst),
         1,
         "five requests naming one unit inside one published tick are one resolution"
     );
     assert_eq!(
-        units.lock().expect("unit log").as_slice(),
+        log.units.lock().expect("unit log").as_slice(),
         ["foo.service"],
         "a cached answer never asks the resolver again"
     );
@@ -226,12 +250,12 @@ fn one_tick_resolves_a_unit_once_however_many_requests_name_it() {
         .expect("an authored unit");
     assert_eq!(facts.control_group, "/system.slice/bar.service");
     assert_eq!(
-        calls.load(Ordering::SeqCst),
+        log.calls.load(Ordering::SeqCst),
         2,
         "a second unit in the same tick pays its own bounded resolution"
     );
     assert_eq!(
-        units.lock().expect("unit log").as_slice(),
+        log.units.lock().expect("unit log").as_slice(),
         ["foo.service", "bar.service"]
     );
 }
@@ -240,8 +264,7 @@ fn one_tick_resolves_a_unit_once_however_many_requests_name_it() {
 fn the_tick_cache_is_capped_and_never_evicts_an_answer_it_served() {
     let temp = TempDir::new("limits-cache-cap");
     let published = Arc::new(Published::new(1_000_000, WALL));
-    let (backend, calls, _units) =
-        backend_for(Answer::Unit, SharedFs::new(slices()), &temp, &published);
+    let (backend, log) = backend_for(Answer::Unit, SharedFs::new(slices()), &temp, &published);
 
     // Two names past the cap: the map fills at `MAX_CACHED_UNITS` and the rest are answered
     // without being kept.
@@ -253,7 +276,7 @@ fn the_tick_cache_is_capped_and_never_evicts_an_answer_it_served() {
         assert_eq!(facts.unit, format!("unit{index}.service"));
     }
     assert_eq!(
-        calls.load(Ordering::SeqCst),
+        log.calls.load(Ordering::SeqCst),
         names,
         "past the cap every distinct name still pays its own bounded resolution"
     );
@@ -264,7 +287,7 @@ fn the_tick_cache_is_capped_and_never_evicts_an_answer_it_served() {
         .resource_limits(&args("unit0.service"))
         .expect("an authored unit");
     assert_eq!(
-        calls.load(Ordering::SeqCst),
+        log.calls.load(Ordering::SeqCst),
         names,
         "a served entry is never evicted inside its tick"
     );
@@ -275,7 +298,7 @@ fn the_tick_cache_is_capped_and_never_evicts_an_answer_it_served() {
         .resource_limits(&args(&over))
         .expect("an authored unit");
     assert_eq!(
-        calls.load(Ordering::SeqCst),
+        log.calls.load(Ordering::SeqCst),
         names + 1,
         "past `MAX_CACHED_UNITS` a name is resolved and not stored"
     );
@@ -285,7 +308,7 @@ fn the_tick_cache_is_capped_and_never_evicts_an_answer_it_served() {
 fn a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver() {
     let temp = TempDir::new("limits-cache-refusal");
     let published = Arc::new(Published::new(1_000_000, WALL));
-    let (backend, calls, units) = backend_for(
+    let (backend, log) = backend_for(
         Answer::Refused(LimitsRefusal::UnitUnresolvable),
         SharedFs::new(MemFs::new()),
         &temp,
@@ -300,13 +323,66 @@ fn a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resol
         );
     }
     assert_eq!(
-        calls.load(Ordering::SeqCst),
+        log.calls.load(Ordering::SeqCst),
         1,
         "a retry loop inside one tick asks systemd once"
     );
     assert_eq!(
-        units.lock().expect("unit log").as_slice(),
+        log.units.lock().expect("unit log").as_slice(),
         ["missing.service"]
+    );
+}
+
+#[test]
+fn a_chain_refusal_is_kept_for_the_tick_and_the_next_tick_sees_the_unit_run() {
+    let temp = TempDir::new("limits-cache-chain-refusal");
+    let published = Arc::new(Published::new(1_000_000, WALL));
+    let (mut backend, log) = backend_for(
+        Answer::NotRunning,
+        SharedFs::new(slices()),
+        &temp,
+        &published,
+    );
+
+    for _ in 0..3 {
+        assert_eq!(
+            backend.resource_limits(&args("idle.service")),
+            Err(LimitsRefusal::UnitNotRunning),
+            "a loaded unit with an empty control group is `unit-not-running` (WIRE §4.13)"
+        );
+    }
+    assert_eq!(
+        log.calls.load(Ordering::SeqCst),
+        1,
+        "the refusal the chain produced is kept, not only a refusal from the resolver seam"
+    );
+
+    // The unit starts inside the same tick: the seam could now answer a control group, but
+    // the tick's resolution is `unit-not-running` and stays so until the tick advances.
+    log.answer_with(Answer::Unit);
+    assert_eq!(
+        backend.resource_limits(&args("idle.service")),
+        Err(LimitsRefusal::UnitNotRunning),
+        "a unit that starts mid-tick keeps the tick's refusal"
+    );
+    assert_eq!(
+        log.calls.load(Ordering::SeqCst),
+        1,
+        "the cached refusal answers without asking the seam again"
+    );
+
+    // The next published tick re-establishes the resolution and sees the running unit.
+    published.store(tick(2));
+    assert!(backend.begin_turn(2));
+    let facts = backend
+        .resource_limits(&args("idle.service"))
+        .expect("the unit runs in tick 2");
+    assert_eq!(facts.control_group, "/system.slice/idle.service");
+    assert_eq!(facts.slices[0].memory.current, Fact::u64(4096));
+    assert_eq!(
+        log.calls.load(Ordering::SeqCst),
+        2,
+        "the tick boundary is where `unit-not-running` becomes a resolved running unit"
     );
 }
 
@@ -315,13 +391,13 @@ fn the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts() 
     let temp = TempDir::new("limits-cache-second-request");
     let published = Arc::new(Published::new(1_000_000, WALL));
     let fs = SharedFs::new(slices());
-    let (mut backend, calls, _units) = backend_for(Answer::Unit, fs.clone(), &temp, &published);
+    let (mut backend, log) = backend_for(Answer::Unit, fs.clone(), &temp, &published);
 
     let first = backend
         .resource_limits(&args("foo.service"))
         .expect("an authored unit");
     assert_eq!(first.slices[0].memory.current, Fact::u64(4096));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(log.calls.load(Ordering::SeqCst), 1);
 
     // The fixture tree changes between the two requests: the second answer must show the
     // new file contents even though its resolution came from the tick cache.
@@ -339,7 +415,7 @@ fn the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts() 
         "the slice facts are read for every request, not cached with the resolution"
     );
     assert_eq!(
-        calls.load(Ordering::SeqCst),
+        log.calls.load(Ordering::SeqCst),
         1,
         "the second request naming the same unit never reaches the resolver"
     );
@@ -352,7 +428,7 @@ fn the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts() 
         .expect("an authored unit");
     assert_eq!(third.slices[0].memory.current, Fact::u64(8192));
     assert_eq!(
-        calls.load(Ordering::SeqCst),
+        log.calls.load(Ordering::SeqCst),
         2,
         "a resolution belongs to the tick that paid for it and no longer"
     );
@@ -366,7 +442,7 @@ fn the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts() 
         .expect("an authored unit");
     assert_eq!(fourth.slices[0].memory.current, Fact::u64(8192));
     assert_eq!(
-        calls.load(Ordering::SeqCst),
+        log.calls.load(Ordering::SeqCst),
         2,
         "the cache is keyed by the published sequence: a newer turn's clock alone resolves \
          nothing"
