@@ -88,10 +88,17 @@ RESERVED_ENV = {"RUN_GATE_ALLOW_MAIN_CHECKOUT", "ASSAY_GATE_HOST_REPO_ROOT", "AS
                 "RUN_GATE_TESTER_UNIFIED_IMAGE", "PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "LD_PRELOAD", "LD_LIBRARY_PATH"}
 REPO_KEYS = {"run_gate_min", "run_gate_bins", "required_images", "uid_check", "admission_check", "tester_image", "env"}
 STORE_MAX_MIB = 512  # --store-max-mib default: uncompressed tar bytes of one store directory (collect refuses above it)
+# A cancel must not hang the job: TWO independent windows, so a lane that ignores TERM cannot eat the pack's time. The stop
+# window bounds ONLY the wait for the stopped lane; a FRESH pack window is opened once that lane is gone (or once the stop window
+# expired) and bounds the store packing of the cancelled run. 120 s / 90 s are this script's own bounds for one short remote step
+# (the identity check and the preflight both use timeout=120), not throughput guesses. An UNCANCELLED collection keeps its
+# unbounded time, byte for byte; 0 in both caps disables the windows (the single STORE_CANCEL_CAP_S = 0 this replaces meant the same).
+STORE_CANCEL_STOP_CAP_S = 120
+STORE_CANCEL_PACK_CAP_S = 90
 STORE_RC = 77  # `collect` exit code when the run itself ended 0 but its fetched store archive failed its checksum (the lane verdict is untouched)
 SEED_RC = 78  # the job's exit code (verdict STORE_SEED_FAILED) when a --seed-store upload could not be installed: a transport error, never a lane verdict
 STORE_COMPONENT_RE = re.compile(r"^[A-Za-z0-9._@+=,:-]+$")
-STORE_LOG_RE = re.compile(r"^\S+ (STORE-(?:ABSENT|TOO-LARGE|COLLECT-FAILED|COLLECTED) .*)$", re.M)
+STORE_LOG_RE = re.compile(r"^\S+ (STORE-(?:ABSENT|TOO-LARGE|COLLECT-FAILED|COLLECTED|COLLECT-CUT-SHORT|COLLECT-SKIPPED) .*)$", re.M)
 PREREQ_RC = 76  # the job's exit code (and verdict PREREQ_MISSING) when a per-repo prerequisite is not met
 
 # Built-in per-repo prerequisites. A repository not listed here (any other git repo) gets the empty profile: only the
@@ -511,9 +518,40 @@ def build_bundle(ctx: Ctx, st: dict, have: list, dest: str) -> Optional[str]:
 
 
 STORE_FUNCS = r"""# --collect-store: packing of the run's own store directories, before the throwaway checkout is removed. $CKDIR, $D, $STORES,
-# $STORE_MAX_BYTES and log() come from the job. Every outcome is one STORE-* log line; nothing here ever changes the lane's rc.
+# $STORE_MAX_BYTES, $STORE_CANCEL_PACK_CAP_S and log() come from the job. Every outcome is one STORE-* log line; nothing here ever
+# changes the lane's rc.
 STORE_PATH_RE='^[A-Za-z0-9._@+=,:-]+(/[A-Za-z0-9._@+=,:-]+)*$'
 STORE_WHY=
+# A cancelled run reaches this code from the TERM handler with its PACK window open (STORE_DEADLINE = the SECONDS value at which
+# it closes, 0 = none): each command that reads or writes the store tree is then bounded by what is left of it, so a cancel cannot
+# hang on a huge or hostile directory. An uncancelled run has no window and runs the commands exactly as it always did.
+STORE_DEADLINE=0
+STORE_WINDOW_LEFT=0
+STORE_PACKING=0
+STORE_DONE=0
+# store_window_left: recompute STORE_WINDOW_LEFT and succeed (0) unless a window is open and spent (1); with no window it always
+# succeeds, which is the same answer as "no time lost".
+store_window_left() {
+  (( STORE_DEADLINE )) || return 0
+  STORE_WINDOW_LEFT=$(( STORE_DEADLINE - SECONDS ))
+  (( STORE_WINDOW_LEFT > 0 ))
+}
+# store_run <argv...>: the command as it is, or bounded by what is left of the window. No `--` separator: timeout does not consume
+# it (getopt stops at the DURATION argument, so `--` became the command and every bounded step failed with "failed to run command
+# '--'"), and every caller here starts with a command name. SIGKILL, because a bound a command can ignore is no bound, and nothing
+# here has state to flush (the archive is only renamed into place after a complete pack).
+# 124 means the command was not run (no window left), the same status `timeout` uses.
+store_run() {
+  (( STORE_DEADLINE )) || { "$@"; return; }
+  store_window_left || return 124
+  timeout -s KILL "$STORE_WINDOW_LEFT" "$@"
+}
+# store_cut: 1 when the WINDOW (not the command) is what stopped the last step, so a report never blames the store for it.
+store_cut() {
+  (( STORE_DEADLINE )) || return 1
+  store_window_left || return 0
+  return 1
+}
 # store_rel_check <rel>: 0 when <rel> is a canonical relative path (no absolute, empty, '.', '..' or '.git' component) none of whose
 # components below $CKDIR is a symlink; otherwise 1 with STORE_WHY = invalid-path | symlink.
 store_rel_check() {
@@ -531,36 +569,48 @@ store_rel_check() {
 # One archive for all stores: assay-store.tgz (members keep their <rel>/ prefix, so the archive says where each store lives) plus
 # assay-store.tgz.sha256 (`sha256sum` format). A store that is absent, too large or refused is left out and reported on its own line.
 collect_stores() {
-  local rel bytes err
+  local rel sp bytes err
   local -a ok=()
   (( ${#STORES[@]} )) || return 0
+  STORE_PACKING=1
   for rel in "${STORES[@]}"; do
     if ! store_rel_check "$rel"; then log "STORE-COLLECT-FAILED $rel $STORE_WHY"; continue; fi
     if [[ ! -e $CKDIR/$rel ]]; then log "STORE-ABSENT $rel"; continue; fi
     if [[ ! -d $CKDIR/$rel ]]; then log "STORE-COLLECT-FAILED $rel not-a-directory"; continue; fi
     # the tree was written by code under test: anything but regular files and directories (a symlink, hardlink, fifo, device) could
     # make the consumer's `tar -xzf` write outside its target, so such a store is refused whole
-    if [[ -n $(find "$CKDIR/$rel" ! -type f ! -type d -print -quit 2>/dev/null) ]]; then log "STORE-COLLECT-FAILED $rel special-file"; continue; fi
-    if ! bytes=$(tar -cf - -C "$CKDIR" -- "$rel" 2>"$D/assay-store.err" | wc -c); then
+    sp=$(store_run find "$CKDIR/$rel" ! -type f ! -type d -print -quit 2>/dev/null) || true
+    if store_cut; then log "STORE-COLLECT-CUT-SHORT $rel cancel-window"; continue; fi
+    if [[ -n $sp ]]; then log "STORE-COLLECT-FAILED $rel special-file"; continue; fi
+    if ! bytes=$(store_run tar -cf - -C "$CKDIR" -- "$rel" 2>"$D/assay-store.err" | wc -c); then
+      if store_cut; then log "STORE-COLLECT-CUT-SHORT $rel cancel-window"; continue; fi
       err=$(head -c 200 "$D/assay-store.err" 2>/dev/null | tr '\n' ' ')
       log "STORE-COLLECT-FAILED $rel unreadable ${err:-no-detail}"; continue
     fi
+    # `wc -c` is the pipeline's status, so a tar killed by the window still "succeeds": the window, not the tree, decided
+    if store_cut; then log "STORE-COLLECT-CUT-SHORT $rel cancel-window"; continue; fi
     if (( bytes > STORE_MAX_BYTES )); then log "STORE-TOO-LARGE $rel $bytes"; continue; fi
     ok+=("$rel")
   done
   rm -f -- "$D/assay-store.err"
-  (( ${#ok[@]} )) || return 0
+  if (( ! ${#ok[@]} )); then STORE_PACKING=0; STORE_DONE=1; return 0; fi
   rm -f -- "$D/assay-store.tgz" "$D/assay-store.tgz.sha256" "$D/assay-store.tgz.part"
-  if tar -czf "$D/assay-store.tgz.part" -C "$CKDIR" -- "${ok[@]}" 2>"$D/assay-store.err" \
+  if store_run tar -czf "$D/assay-store.tgz.part" -C "$CKDIR" -- "${ok[@]}" 2>"$D/assay-store.err" \
      && mv -f -- "$D/assay-store.tgz.part" "$D/assay-store.tgz" \
-     && ( cd "$D" && sha256sum assay-store.tgz > assay-store.tgz.sha256 ); then
+     && ( cd "$D" && store_run sha256sum assay-store.tgz > assay-store.tgz.sha256 ); then
     log "STORE-COLLECTED ${ok[*]}"
   else
-    err=$(head -c 200 "$D/assay-store.err" 2>/dev/null | tr '\n' ' ')
-    for rel in "${ok[@]}"; do log "STORE-COLLECT-FAILED $rel pack-failed ${err:-no-detail}"; done
+    if store_cut; then
+      for rel in "${ok[@]}"; do log "STORE-COLLECT-CUT-SHORT $rel cancel-window"; done
+    else
+      err=$(head -c 200 "$D/assay-store.err" 2>/dev/null | tr '\n' ' ')
+      for rel in "${ok[@]}"; do log "STORE-COLLECT-FAILED $rel pack-failed ${err:-no-detail}"; done
+    fi
     rm -f -- "$D/assay-store.tgz" "$D/assay-store.tgz.sha256" "$D/assay-store.tgz.part"
   fi
   rm -f -- "$D/assay-store.err"
+  STORE_PACKING=0
+  STORE_DONE=1
   return 0
 }
 # --seed-store: archive n (assay-seed-<n>.tgz + .sha256, uploaded by the controller) goes to SEEDS[n]. Every refusal is
@@ -633,7 +683,12 @@ ADMISSION_CHECK=@@ADMISSION_CHECK@@
 STORES=(@@STORES@@)
 SEEDS=(@@SEEDS@@)
 STORE_MAX_BYTES=@@STORE_MAX_BYTES@@
+STORE_CANCEL_STOP_CAP_S=@@STORE_CANCEL_STOP_CAP_S@@
+STORE_CANCEL_PACK_CAP_S=@@STORE_CANCEL_PACK_CAP_S@@
 LANE_STARTED=0
+lanepid=
+CANCEL_PENDING=0
+FINISHING=0
 rc=70
 @@PREREQ_FUNCS@@
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
@@ -645,6 +700,9 @@ cancel_lane() {
 # shellcheck disable=SC2329  # invoked from the EXIT trap
 finish() {
   local n
+  # nothing may interrupt the cleanup (a TERM here would leave containers, the checkout and an unwritten rc behind): the
+  # handler below sees this flag and does nothing but report the cancel
+  FINISHING=1
   rm -f -- "$D/pid"
   log "cleanup: lane containers of this run, then the throwaway checkout"
   # Only after the lane started, and only containers whose inspect data references THIS run's unique checkout
@@ -668,7 +726,59 @@ finish() {
   log "done rc=$rc"
 }
 trap finish EXIT
-trap 'log "terminated by cancel"; cancel_lane; rc=143; exit 143' TERM INT
+# TERM/INT (`remote-gate cancel`) stops the lane FIRST and then packs the resume store while the throwaway checkout still
+# exists: finish() removes that checkout, so a collection after it would find nothing to pack. The signal is handled ONCE —
+# a second TERM/INT during the work is IGNORED (`trap ''`), never re-entered and never left to kill the job mid-pack (a
+# half-written archive is worse than none: `collect` would reject it). A signal that arrives while the run's OWN normal
+# collection runs finds STORE_PACKING=1: it records the cancel and RETURNS, so that collection finishes untouched and the job
+# then exits 143 (a handler that exited there would cut it short or lose the archive it was writing).
+# STORE_CANCEL_STOP_CAP_S bounds the wait for the stopped lane only, and a FRESH STORE_CANCEL_PACK_CAP_S window then bounds the
+# pack, so a lane that ignores TERM spends the stop window and still leaves the pack its own bound (the store is packed as it
+# stands; a pack that hits that bound reports CUT-SHORT). The cockpit-side `kill` itself is one local docker client call and is
+# not bounded (NC-73).
+# A run without --collect-store logs exactly what it logged before this change (the handler's own "terminated by cancel" line).
+# shellcheck disable=SC2329  # invoked from the TERM/INT trap
+on_term() {
+  trap '' TERM INT
+  CANCEL_PENDING=1
+  log "terminated by cancel"
+  if (( FINISHING )); then
+    log "cleanup is already running; letting it finish (nothing is left to pack)"
+    return 0
+  fi
+  if (( STORE_PACKING )); then
+    log "a store collection is already running; it is left to finish and the job then exits 143 (checkout still there)"
+    return 0
+  fi
+  cancel_lane
+  if (( STORE_DONE )); then
+    log "the store collection already ran before this signal; nothing to add"
+  elif (( ${#STORES[@]} )); then
+    if [[ ! -d $CKDIR ]]; then
+      log "STORE-COLLECT-SKIPPED no-checkout"
+    else
+      # TWO windows, spent in this order: the stop window bounds ONLY the wait for the stopped lane (`store_window_left`), and
+      # then a FRESH pack window bounds the pack (`store_run`/`store_cut`), so a lane that ignores TERM cannot eat the pack's
+      # time. 0 in a cap means that step has no bound (both 0 = the old unbounded behaviour).
+      if (( LANE_STARTED )) && [[ -n $lanepid ]]; then
+        STORE_DEADLINE=$(( STORE_CANCEL_STOP_CAP_S > 0 ? SECONDS + STORE_CANCEL_STOP_CAP_S : 0 ))
+        # cancel_lane signals the wrapper inside the cockpit; this `docker exec` client is still our child, and it returns
+        # when that wrapper is gone. Waiting is what makes the pack read a tree nobody writes any more — bounded, and SAID
+        # when the bound is what stopped it (the lane may ignore TERM; the pack then reports what the tree held by then).
+        if (( STORE_DEADLINE )); then log "waiting up to ${STORE_CANCEL_STOP_CAP_S}s for the stopped lane"; fi
+        while kill -0 "$lanepid" 2>/dev/null && store_window_left; do sleep 0.2; done
+        if kill -0 "$lanepid" 2>/dev/null; then log "the lane did not stop within ${STORE_CANCEL_STOP_CAP_S}s; packing the store as it stands"
+        else wait "$lanepid" 2>/dev/null || true; fi  # reap only an EXITED client: `wait` on a live one would outlive the window
+      fi
+      STORE_DEADLINE=$(( STORE_CANCEL_PACK_CAP_S > 0 ? SECONDS + STORE_CANCEL_PACK_CAP_S : 0 ))
+      if (( STORE_DEADLINE )); then log "collecting the store before the checkout is removed (pack window ${STORE_CANCEL_PACK_CAP_S}s)"; fi
+      collect_stores
+      STORE_DEADLINE=0
+    fi
+  fi
+  rc=143
+  exit 143
+}
 
 prereq_fail() {
   local m
@@ -677,6 +787,10 @@ prereq_fail() {
   rc=76; exit 76
 }
 @@STORE_FUNCS@@
+# The SIGTERM handler needs the store functions and their state, so it is INSTALLED here — still before the prerequisites, the
+# checkout and the lane, so a cancel at any of those points is handled (and says so) instead of taking the default action.
+# shellcheck disable=SC2329  # invoked with a signal
+trap on_term TERM INT
 check_prereqs || prereq_fail
 { hostname -f; echo "repo $REPO"; echo "run-gate $RG_VER ($RG_BIN)"
   docker image inspect "$IMAGE" --format 'image {{.Id}} created {{.Created}}' 2>&1; } | sed 's/^/header: /'
@@ -787,9 +901,33 @@ if (( MEM_NEED_MB > 0 )); then
   ( sleep "$MEM_SETTLE" ) &   # inherits fd 9: keeps the admission ticket until the lane's memory is visible
   exec 9>&-
 fi
+# lane-client wait begin
+# `jobs -p` asks the shell about its own children, never a pid slot: after the client is reaped the kernel may reuse its number.
+# Retry only an interrupted wait (status >128). Poll the shell's own child within the existing stop cap, then reap it only after
+# `jobs -p` says it is gone; a 0 cap keeps the previous still-uncapped wait. The block is delimited so its regression test can
+# drive the same shell code through bash's measured interrupted-wait sequence.
 wait "$lanepid"
 rc=$?
-while kill -0 "$lanepid" 2>/dev/null; do wait "$lanepid"; rc=$?; done
+if (( rc > 128 )); then
+  lane_wait_deadline=$(( STORE_CANCEL_STOP_CAP_S > 0 ? SECONDS + STORE_CANCEL_STOP_CAP_S : 0 ))
+  lane_wait_polled=0
+  lane_wait_expired=0
+  while [[ " $(jobs -p) " == *" $lanepid "* ]]; do
+    if (( lane_wait_deadline && SECONDS >= lane_wait_deadline )); then
+      log "interrupted lane wait still active at STORE_CANCEL_STOP_CAP_S=${STORE_CANCEL_STOP_CAP_S}s; keeping last status rc=$rc"
+      lane_wait_expired=1
+      break
+    fi
+    lane_wait_polled=1
+    sleep 0.2
+  done
+  if (( lane_wait_polled && ! lane_wait_expired && rc > 128 )) && [[ " $(jobs -p) " != *" $lanepid "* ]]; then
+    wait "$lanepid"
+    rc=$?
+  fi
+fi
+lanepid=  # CLEARED after the last use, so a later TERM cannot probe a pid slot the kernel may have reused
+# lane-client wait end
 log "lane exited rc=$rc"
 detail=$(grep -o 'log /tmp/run-gate/lanes/[^ ;]*\.log' "$D/lane.log" | tail -1 | cut -d' ' -f2 || true)
 if [[ -n $detail ]]; then docker exec -u vscode "$COCKPIT" cat -- "$detail" > "$D/lane-detail.log" 2>/dev/null || true; fi
@@ -800,6 +938,9 @@ if [[ -n $detail ]]; then docker exec -u vscode "$COCKPIT" cat -- "$detail" > "$
 # store collection (--collect-store): HERE, while the throwaway checkout still exists (finish() removes it on exit). It never changes
 # the lane's rc: every outcome is one STORE-* log line and, when packed, assay-store.tgz + assay-store.tgz.sha256 in $D.
 collect_stores
+# a cancel that arrived during that collection was recorded by the handler (which left the collection alone): the job is
+# cancelled, so it exits 143 exactly as a cancel at any other moment does
+if (( CANCEL_PENDING )); then rc=143; fi
 exit "$rc"
 """
 
@@ -922,7 +1063,9 @@ def render_job(host: Host, name: str, st: dict, lane: str, proj: str, seed: str,
            "PSI_WAIT": str(int(psi_wait)), "MEM_NEED_MB": str(int(mem_need_mb)), "MEM_FLOOR_MB": str(int(mem_floor_mb)),
            "MEM_WAIT": str(int(mem_wait)), "MEM_SETTLE": str(int(mem_settle)), "TAGS": "\n".join(f"{c} {n}" for c, n in st.get("tags", [])),
            "EXTRA": " ".join(shlex.quote(a) for a in extra), "STORES": " ".join(shlex.quote(x) for x in collect_stores), "SEEDS": " ".join(shlex.quote(x) for x in seed_stores),
-           "STORE_MAX_BYTES": str(int(store_max_mib) * 1024 * 1024), "STORE_FUNCS": STORE_FUNCS, **profile_subs(host, prof)}
+           "STORE_MAX_BYTES": str(int(store_max_mib) * 1024 * 1024),
+           "STORE_CANCEL_STOP_CAP_S": str(int(STORE_CANCEL_STOP_CAP_S)), "STORE_CANCEL_PACK_CAP_S": str(int(STORE_CANCEL_PACK_CAP_S)),
+           "STORE_FUNCS": STORE_FUNCS, **profile_subs(host, prof)}
     return substitute(JOB_TEMPLATE, sub)
 
 
@@ -1351,7 +1494,12 @@ def cmd_cancel(ctx: Ctx, a: argparse.Namespace) -> int:
     script = (f"test -s {rgd}/pid && p=$(cat {rgd}/pid) && case \"$p\" in ''|*[!0-9]*) false;; esac && "
               f"tr '\\0' ' ' < /proc/$p/cmdline | grep -qF -- {shlex.quote(meta['remote_dir'] + '/job.sh')} && kill -TERM \"$p\"")
     r = remote(ctx, host, script)
-    ctx.say(f"cancel {meta['name']}: {'SIGTERM sent to the job (it stops the lane, removes its containers and checkout)' if r.rc == 0 else 'job not running'}")
+    if r.rc != 0:
+        ctx.say(f"cancel {meta['name']}: job not running")
+    elif meta.get("collect_store"):
+        ctx.say(f"cancel {meta['name']}: SIGTERM sent to the job (it stops the lane within its stop window, packs the --collect-store store while the checkout still exists inside a fresh pack window, then removes its containers and checkout)")
+    else:  # a run started without --collect-store packs nothing, and must not be told it does
+        ctx.say(f"cancel {meta['name']}: SIGTERM sent to the job (it stops the lane, then removes its containers and checkout; this run has no --collect-store store to pack)")
     return 0 if r.rc == 0 else 1
 
 
@@ -1376,14 +1524,14 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--mem-floor-mb", type=int, default=1024, help="MiB of MemAvailable that must remain for the control plane after the lane's expected peak (default 1024; a lane larger than RAM runs alone and pages)")
     r.add_argument("--wait-mem", type=int, default=900, help="seconds the host job may wait for memory admission before refusing with exit 75 (default 900)")
     r.add_argument("--collect-store", action="append", default=[], metavar="REL",
-                   help="repeatable: pack this directory of the run's OWN host checkout (path relative to the repository root, e.g. scripts/netcup/.run-gate/assay-shards) into assay-store.tgz + assay-store.tgz.sha256 before the checkout is removed; `collect` fetches and verifies them into the run dir. Absent -> STORE-ABSENT, above --store-max-mib -> STORE-TOO-LARGE, failure -> STORE-COLLECT-FAILED; none changes the lane verdict")
+                   help="repeatable: pack this directory of the run's OWN host checkout (path relative to the repository root, e.g. scripts/netcup/.run-gate/assay-shards) into assay-store.tgz + assay-store.tgz.sha256 before the checkout is removed; `collect` fetches and verifies them into the run dir. Absent -> STORE-ABSENT, above --store-max-mib -> STORE-TOO-LARGE, a tree error -> STORE-COLLECT-FAILED, a step the pack window ended -> STORE-COLLECT-CUT-SHORT, a cancel that found no checkout -> STORE-COLLECT-SKIPPED; none changes the lane verdict. A `cancel` packs it too, inside the job's two windows (STORE_CANCEL_STOP_CAP_S for the stopped lane, then a fresh STORE_CANCEL_PACK_CAP_S for the pack), before the checkout is removed; `collect` then exits 143 (CANCELLED) for the cancelled run, never STORE_RC 77")
     r.add_argument("--seed-store", action="append", default=[], metavar="LOCALDIR=REL",
                    help="repeatable: upload this local directory (regular files and directories only; tar + sha256) and unpack it at REL of the run's own host checkout after the checkout is prepared and before the lane starts, replacing what is there (never tracked files). Any failure ends the run as exit 78 (STORE_SEED_FAILED), never a lane FAIL; the bound is --store-max-mib")
     r.add_argument("--store-max-mib", type=int, default=STORE_MAX_MIB, help=f"bound on the uncompressed tar bytes of each --collect-store directory (default {STORE_MAX_MIB})")
     r.add_argument("--poll", type=float, default=20)
     r.add_argument("extra", nargs="*", help="after `--`: extra run-gate arguments")
     for n in ("status", "logs", "collect", "cancel"):
-        s = sub.add_parser(n)
+        s = sub.add_parser(n, help="stop a run, keeping its --collect-store store" if n == "cancel" else None)
         s.add_argument("id")
         if n == "logs":
             s.add_argument("-f", "--follow", action="store_true")

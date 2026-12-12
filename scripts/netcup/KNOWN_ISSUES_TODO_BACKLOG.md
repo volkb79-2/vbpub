@@ -2,6 +2,11 @@
 <!-- Evidence scrub 2026-11-10: environment-specific home, checkout, worktree, and per-run temporary paths were normalized to neutral placeholders; command output and verdict text are otherwise unchanged. -->
 # netcup — known issues, TODO, and backlog
 
+<!-- 2026-12-12 merge of origin/main: main allocated NC-72 to the v1001 reboot-cockpit entry
+(filed 2026-12-10) while this branch had allocated NC-72..NC-77 on 2026-12-09, so the branch's
+six entries were renumbered NC-73..NC-78 on merge. Allocation in this file is thus only
+single-branch; the merge commit records the renumbering. -->
+
 Created 2026-10-21 from the INT-03 review
 (INT-03 review, N-01). IDs are
 `NC-N`, allocated sequentially in this file (no other allocator exists).
@@ -78,6 +83,12 @@ docs landed together.
 | NC-70 | `--base main~1` / `main^` (and a declared `judge.base = "main~1"`) still resolve against the stale local `main`; carries the plat-24 nits N2-N4 | Minor | OPEN 2026-11-24 |
 | NC-71 | `remote-gate.py` status/logs/collect/cancel read the host table only from the default hosts file, so a gate launched through `scripts/controller/remote-gate.sh` cannot be cancelled without `--hosts-file` | Should-fix | OPEN 2026-11-24 |
 | NC-72 | A host reboot leaves the runner cockpit down until someone notices: its preflight refusal names no remedy, and nothing verifies the container's restart policy | Must-fix | OPEN 2026-12-10 (measured on v1001) |
+| NC-73 | the cancel handler's cockpit-side lane stop is not bounded by the 120 s cancel window | Minor | OPEN 2026-12-09 |
+| NC-74 | `runner/README.md`'s store section does not document the cancel behaviour or the two new `STORE-*` lines | Minor | OPEN 2026-12-09 |
+| NC-75 | the `scripts/netcup` `suite` lane is red on `origin/main`: two `debian-install-v2` plan-layout tests disagree with the shipped `debian_install_v2` source | Should-fix | OPEN 2026-12-09 |
+| NC-76 | a cancelled run cannot be cancelled again while its own `--collect-store` collection runs (`trap '' TERM INT` is permanent) | Minor | OPEN 2026-12-10 |
+| NC-77 | `cancel_lane` can TERM a reused pid inside the cockpit container: the pid file outlives the lane (**pre-existing**) | Should-fix | OPEN 2026-12-10 |
+| NC-78 | `store_cut` reports a genuine tree error that lands in the same wall second as window expiry as `CUT-SHORT` | Minor | OPEN 2026-12-10 |
 
 ---
 
@@ -2097,3 +2108,91 @@ id `f7de4592…`, `RestartPolicy=unless-stopped`, `StartedAt 04:47:18Z`) with th
 recovered by someone (the operator or another agent) between 03:57Z and 04:47Z, not by a mechanism in this repo.
 `lint` on `3aecf9833` then **PASS**ed on v1001 at 05:52Z, so the host is usable again. The manual step is exactly
 the gap this entry describes.
+
+## NC-73 — the cancel handler's cockpit-side lane stop is not bounded by the 120 s cancel window
+
+**Status:** OPEN (filed 2026-12-09, plat-29); Minor. Source: the plat-29 implementer, reading `runner/remote-gate.py`'s own claim.
+
+`STORE_CANCEL_STOP_CAP_S` (`runner/remote-gate.py:96`) bounds the *wait* for the stopped lane, and `STORE_CANCEL_PACK_CAP_S`
+(`:97`) the pack that follows it (`on_term`, `:741`, via `store_window_left`/`store_run` at `:534`/`:544`), but not `cancel_lane`
+itself (`:697`): that is one local `docker exec ... sh -c 'kill -TERM <pid>'`
+client call, run synchronously before the window is opened, so a wedged docker client (or a wedged cockpit) would hold the handler
+before the window starts. The job could then hang on a cancel, which the feature exists to prevent. The code comment says so
+(`remote-gate.py:737-738`, "the cockpit-side `kill` itself is one local docker client call and is not bounded (NC-73)"). Fix: open
+the window before the stop and run the stop through a bounded call (`timeout` cannot run a shell function, so `cancel_lane` needs its
+own `store_run`-style body), then log one line when the window is what ended it. It cannot be proven at the fake seams: the hang
+needs a real docker client, so the acceptance is a live host probe (a stopped cockpit container).
+
+## NC-74 — `runner/README.md`'s store section predates the cancel behaviour
+
+**Status:** OPEN (filed 2026-12-09, plat-29); Minor. Source: the plat-29 implementer; the runner guide was outside that package's allowed files.
+
+`runner/README.md` "Collecting and seeding a run's store directory (remote-gate `--collect-store` / `--seed-store`, RG-298)" lists the
+`STORE-*` vocabulary and the `collect` checksum rule but says nothing about a cancelled run: the two cancel windows
+(`STORE_CANCEL_STOP_CAP_S` for the stopped lane, then a fresh `STORE_CANCEL_PACK_CAP_S` for the pack), the
+fact that `cancel` packs the store while the checkout still exists, the two lines `STORE-COLLECT-CUT-SHORT <rel> cancel-window` and
+`STORE-COLLECT-SKIPPED no-checkout`, and that `collect` exits 143 (verdict `CANCELLED`) for a cancelled run, never `STORE_RC` 77.
+`CONSUMERS.md` ("Cancelled run: the store survives") documents it; the runner guide, which a runner-host operator opens, does not.
+Fix: one paragraph plus the two lines in that section, linking `CONSUMERS.md`. Close when the guide names both lines and the 143/77 split.
+
+## NC-75 — the netcup `suite` lane is red on `origin/main` (two debian-install-v2 layout tests)
+
+**Status:** OPEN (filed 2026-12-09, plat-29); Should-fix. Source: the plat-29 implementer's gate runs; it blocked a PASS on the code head.
+
+Not caused by plat-29 and not fixable inside that package's allowed files (`tests/test_debian_install_layout_examples.py` and
+`tests/test_pre_reinstall_preflight.py` are outside it). Both the branch base (= `origin/main` tip, `f6c231b32541ffe499ae31a0da989a6ac041e03d`)
+and the plat-29 code head (`2a934109b045842c4ca0682ddac2cf74b58cc013`) fail exactly these two on v1001:
+
+- `tests/test_debian_install_layout_examples.py::test_r1002_and_v1001_install_examples_resolve_to_the_netcup_layout`
+  — `At index 1 diff: ('data', 4, 338044928, 702140416) != ('data', 4, 338044928, 685363200)`; `Right contains one more item: ('swap', 9, 1065351168, 8388608)`.
+- `tests/test_pre_reinstall_preflight.py::test_preflight_validates_config_bundle_offline_plan_and_sha256`
+  — `assert [3, 4, 5, 6, 7, 8] == [3, 4, 5, 6, 7, 8, 9]` (`Right contains one more item: 9`).
+
+Evidence: v1001 `rgw-suite-20261209T230405-v1001` (base, `2 failed, 1915 passed`, log
+`artifacts/release-program-20261027/logs/rgw-suite-20261209T230405-v1001.log`) and `rgw-suite-20261209T230047-v1001` (head,
+`2 failed, 1923 passed`). Both tests derive the plan from the worktree's OWN `debian-install-v2/`
+(`debian_install_v2.plan_preview.resolve_plan`), so the shipped expectations were left behind by a layout change in that sibling
+project: the plan table now has six rows (one fewer swap entry) and a `data` partition of 702140416 rather than 685363200 sectors.
+Fix: decide which side is right (the shipped example JSON or the plan resolver), then update the other and re-baseline both tests;
+`estate-lint`/`suite` for `debian-install-v2` is the natural lane for the resolver half. Close when the netcup `suite` lane passes on
+`origin/main`.
+
+## NC-76 — a cancelled run cannot be cancelled again while its own store collection runs
+
+**Status:** OPEN (filed 2026-12-10, plat-29 fix round 2); Minor. Source: the plat-29 round-1 review (N2).
+
+`on_term` (`runner/remote-gate.py:741`) makes the handler one-shot with `trap '' TERM INT` and then, when the run's OWN collection
+is already packing (`STORE_PACKING`, `:749`), records the cancel and RETURNS so that collection finishes untouched (contract
+item 4). That is correct for the archive, but the ignore is permanent for the rest of the shell's life: a job stuck in a huge
+own-collection (which has no window: an uncancelled collection stays unbounded) can no longer be cancelled at all, and a second
+`cancel` opens no window there. Fix: on that return path, re-arm a handler that may open a bounded pack window (or set a
+`CANCEL_AGAIN` flag the collection loop tests between steps), so repeated cancels stay meaningful without killing a half-written
+archive. Close when a test drives two TERMs into the job during its own collection and the second one shortens the collection’s
+remaining bound (as a line, not a kill).
+
+## NC-77 — `cancel_lane` can TERM a reused pid inside the cockpit container (pre-existing)
+
+**Status:** OPEN (filed 2026-12-10, plat-29 fix round 2); Should-fix. **Pre-existing**: the pre-plat-29 handler did the same.
+Source: the plat-29 round-1 review (N6).
+
+`cancel_lane` (`runner/remote-gate.py:697`) runs `docker exec ... sh -c 'test -s "$1" && kill -TERM "$(cat "$1")'`. The pid file
+(`$PIDF`) lives in the cockpit container and is removed only by `finish()` (`:718`), so it outlives the lane; the pid inside it
+belongs to the container's PID namespace, which the job cannot validate. A `cancel` that arrives after the lane's wrapper is gone
+but before `finish()`'s `rm` can therefore signal an unrelated, reused container pid. The job-side interrupted-wait retry on the
+`docker exec` client (B1 fixed here by checking shell-child membership, not a pid slot) is a different pid; this one is cockpit-side. Fix: the stop and the
+`rm -f "$PIDF"` must happen in one in-container step (`sh -c 'p=$(cat "$1") && rm -f "$1" && kill -TERM "$p"'`), so no cancel can
+find a pid nobody owns; a stronger version records the pid together with the lane's start time and refuses a mismatch. It cannot
+be proven at the fake docker seams: acceptance needs a live cockpit where a cancel lands after the lane exited.
+
+## NC-78 — `store_cut` reports a tree error that lands in the same wall second as expiry as a cut
+
+**Status:** OPEN (filed 2026-12-10, plat-29 fix round 2); Minor. Source: the plat-29 round-1 review (N1).
+
+`store_cut` (`runner/remote-gate.py:550`) asks only *"is the window spent now"*, so a genuine tree error (`STORE-COLLECT-FAILED`,
+e.g. an unreadable file) that is reported in the same wall second as `store_window_left` turning negative is classified
+`STORE-COLLECT-CUT-SHORT <rel> cancel-window` and its diagnostic is discarded. The documents now say exactly that (a cut is
+reported as a cut **where the window is what ended the step**, `CHANGES.md`/`CONSUMERS.md`), so nothing overstates the guarantee.
+Fix: classify by the step's own status rather than by the clock — `timeout -s KILL` returns a distinct status for its own kill —
+and report `CUT-SHORT` only for that status (the exact status — `124` for the timeout itself or `137` for the killed child — must
+first be measured on the host's own coreutils, which no test here can do). Close when a test makes a tree error land inside the
+final second of an expired window and gets `STORE-COLLECT-FAILED`, not `CUT-SHORT`.
