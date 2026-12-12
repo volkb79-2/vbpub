@@ -9759,7 +9759,7 @@
       "confirmation": false,
       "constraints": [],
       "delegated_metadata": [],
-      "description": "Generate a session cost and timeline report. report-sheet is the default; report-detailed prints a readable row per API call; csv is the spreadsheet format. Pi retains recorded usage/cost dimensions and leaves missing values unknown. Its ↳agents rows are aggregates; use extract-usage for per-session family accounting. --detailed remains an alias for --type csv.",
+      "description": "Generate a session cost and timeline report. report-sheet is the default; report-detailed prints a readable row per rendered event; csv is the spreadsheet format. Pi retains recorded usage/cost dimensions and leaves missing values unknown. Its ↳agents rows are aggregates; use extract-usage for per-session family accounting. --detailed remains an alias for --type csv.",
       "group": "EXPLORATION",
       "id": "route:entrypoint:nyxloom-harness/extract-report",
       "kind": "invocation",
@@ -9801,7 +9801,7 @@
       "subcommand_groups": [],
       "subcommands": [],
       "subcommands_required": false,
-      "summary": "Generate a session cost and timeline report. report-sheet is the default; report-detailed prints a readable row per API call; csv is the spreadsheet format. Pi retains recorded usage/cost dimensions and leaves missing values unknown. Its ↳agents rows are aggregates; use extract-usage for per-session family accounting. --detailed remains an alias for --type csv.",
+      "summary": "Generate a session cost and timeline report. report-sheet is the default; report-detailed prints a readable row per rendered event; csv is the spreadsheet format. Pi retains recorded usage/cost dimensions and leaves missing values unknown. Its ↳agents rows are aggregates; use extract-usage for per-session family accounting. --detailed remains an alias for --type csv.",
       "synopsis_override": null,
       "syntax_complete": true,
       "usage_override": null

@@ -1430,7 +1430,7 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
             _opt("--redact-pattern", "Additional redaction regular expression; repeatable", action="append", default=None),
             _opt("--ledger", "Include source event ledger", action="store_true"),
         ), validate=_extract_guard))
-    registry.register(_leaf("nyxloom-harness", "extract-report", "Generate a session cost and timeline report. report-sheet is the default; report-detailed prints a readable row per API call; csv is the spreadsheet format. Pi retains recorded usage/cost dimensions and leaves missing values unknown. Its ↳agents rows are aggregates; use extract-usage for per-session family accounting. --detailed remains an alias for --type csv.", cli.cmd_extract_report,
+    registry.register(_leaf("nyxloom-harness", "extract-report", "Generate a session cost and timeline report. report-sheet is the default; report-detailed prints a readable row per rendered event; csv is the spreadsheet format. Pi retains recorded usage/cost dimensions and leaves missing values unknown. Its ↳agents rows are aggregates; use extract-usage for per-session family accounting. --detailed remains an alias for --type csv.", cli.cmd_extract_report,
         arguments=(extraction_path,), fields={"cmd": "extract-report"}, options=(
             _opt("--opencode-session", "Select an OpenCode session id", default=None),
             _opt("--format", "Session source format", choices=("claude-code", "codex", "pi", "opencode"), default=None),

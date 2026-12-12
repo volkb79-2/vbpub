@@ -17,14 +17,20 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   from block/session aggregates; condensed reports count duplicate and
   unowned rows, and show `—` when an agent row has no counted calls. The
   `extract-usage` family report can include boundary-only usage that
-  `extract-report` cannot assign. The `jsonl-metrics.py` call index now uses a
+  `extract-report` cannot assign. Claude messages with recorded usage but no
+  rendered event also remain outside `extract-report` totals; NL-94 tracks
+  this pre-existing gap. The `jsonl-metrics.py` call index now uses a
   later qualified timestamp when the first duplicate copy has an invalid
   timestamp; tool indices stay aligned
-  with that message's unique call. JSON per-call rows document the
-  `usage_duplicate` marker; detailed event rows expose duplicate and unowned
-  usage states as `USAGE_STATE`. Its CSV adds two fixed columns before
-  optional Pi/profile columns, which affects positional readers. Usage-report
-  `missing_records` coverage text includes
+  with that message's unique call. `report-sheet --json` block fields
+  `first_response_*` and `sum_*` are `null` when the block has no counted
+  response or trailing rows; JSON consumers must accept `null` in those fields
+  and distinguish it from a measured zero. Per-call JSON rows expose both
+  `usage_duplicate` and `usage_unowned`; detailed event rows expose duplicate
+  and unowned usage states as `USAGE_STATE`. Its CSV adds two fixed columns:
+  appended after existing fields for non-Pi reports and before optional
+  Pi/profile fields for Pi reports. Positional readers must account for the
+  added columns. Usage-report `missing_records` coverage text includes
   ambiguous row UUIDs.
 
 ### Added

@@ -135,7 +135,9 @@ report-sheet JSON and matching `duplicates`/`unowned` columns and footer counts
 in the condensed table. When a block has no counted trailing calls, its
 `↳agents` call and token sums show `—` instead of a measured zero. Source
 `model`, `effort`, tool names, and timestamps remain row facts when the source
-message identity is unambiguous. A repeated row with the same marker,
+marker identifies one record, even if it has no safe `message.id`; they are
+withheld when a marker maps to several message IDs. A repeated row with the
+same marker,
 message identity, sidechain status, and tool-name sequence contributes its
 tool names once;
 repeated tool blocks within one row remain separate occurrences. An `AskUserQuestion`
@@ -152,10 +154,15 @@ copy supplies that call's index timestamp.
 The CSV columns `usage_duplicate` and `usage_unowned` identify the two withheld
 usage states; `report-detailed` exposes them as `USAGE_STATE=duplicate` or
 `USAGE_STATE=unowned`, and per-call JSON uses the same boolean field names.
-The two fixed CSV columns precede optional Pi and profile columns, so positional
-CSV readers must account for them. `extract-usage` counts boundary-only source
-usage that `extract-report` cannot assign to a rendered row; family totals can
-therefore be higher than extract-report's block totals.
+The two fixed CSV columns are appended after existing columns for non-Pi
+reports and inserted before optional Pi/profile columns for Pi reports, so
+positional CSV readers must account for them. `extract-usage` counts
+boundary-only source usage that `extract-report` cannot assign to a rendered
+row; family totals can therefore be higher than extract-report's block totals.
+Claude messages with
+recorded usage but no rendered event (for example, a tool-only assistant
+message while tool-call rows are disabled) are also absent from
+`extract-report`; `extract-usage` counts them. NL-94 tracks this gap.
 
 ## Session-family usage report
 

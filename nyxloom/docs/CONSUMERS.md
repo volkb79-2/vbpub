@@ -1149,9 +1149,10 @@ reason. Each issue has
 `indeterminate`. The vocabulary includes `malformed_source_record`, `no_usage_recorded`,
 `unidentified_claude_usage`,
 `ambiguous_claude_usage`, `conflicting_claude_usage`,
-`run_source_relocated`, duplicate-source codes, missing/unsupported-source
-codes, and unreadable-source codes; the session-extract README lists the full
-code set by disposition. A `malformed_source_record` detail gives the number of
+`run_source_relocated`, duplicate-source codes, and the informational usage-row
+code `duplicate_claude_usage`. The session-extract README lists missing,
+unsupported, and unreadable-source codes by disposition. A
+`malformed_source_record` detail gives the number of
 skipped malformed JSONL lines or OpenCode message rows and the first one-based
 physical line or per-session query row. It does not include row content. A live
 JSONL transcript can end while its final write is in progress, so a `partial`
