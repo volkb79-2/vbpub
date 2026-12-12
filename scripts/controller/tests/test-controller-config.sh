@@ -32,11 +32,12 @@ expect_config_refusal() {
   local label=$1 home=$2 expected=$3 status=0 output=''
   output=$(
     set -u
+    exec 2>&1
     # shellcheck source=/dev/null
     . "$LIB"
     CONTROLLER_HOME=$home
     controller_load_config
-  ) 2>&1 || status=$?
+  ) || status=$?
   if (( status != 2 )); then
     echo "FAIL: $label exited $status, expected the loader's refusal (2): $output" >&2
     return 1
