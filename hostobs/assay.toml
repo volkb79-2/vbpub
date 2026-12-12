@@ -158,6 +158,7 @@ targets = [
   "crates/kernel/src/lib.rs",
   "crates/kernel/src/parse.rs",
   "crates/kernel/src/procfs.rs",
+  "crates/kernel/src/resource_limits.rs",
   "crates/model/src/identity.rs",
   "crates/model/src/metric.rs",
   "crates/model/src/quality.rs",
