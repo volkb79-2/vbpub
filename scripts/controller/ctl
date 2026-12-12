@@ -104,7 +104,11 @@ case $verb in
   status) run ctl-status.sh "$@" ;;
   models) run codex-models.sh "$@" ;;
   doctor) run ctl-doctor.sh "$@" ;;
-  accounts) exec python3 "$SELF_DIR/account-home.py" --list ;;
+  accounts)
+    # Bare `ctl accounts` prints the label table. An explicit argument (--help,
+    # --home LABEL) is passed through unchanged, like every other verb.
+    if (($#)); then exec python3 "$SELF_DIR/account-home.py" "$@"; fi
+    exec python3 "$SELF_DIR/account-home.py" --list ;;
   config)
     default=$SELF_DIR/.env.controller
     home=${CONTROLLER_HOME:-${HOME:-}/controller}

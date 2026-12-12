@@ -264,7 +264,7 @@ def js_findings(text):
     # dotted and lowercase (`policy.note_every_calls`) or call expressions, so
     # only numbers and shouty (ALL-CAPS, non-dotted) names are findings.
     bare = re.compile(
-        r"process\.env\.([A-Z][A-Z0-9_]*)\s*(?:\?\?|\|\|)\s+(\d[\d_]*|[A-Z_][A-Z0-9_]*)"
+        r"process\.env\.([A-Z][A-Z0-9_]*)\s*(?:\?\?|\|\|)\s*(\d[\d_]*|[A-Z_][A-Z0-9_]*)"
     )
     # envInteger(env, "KEY", 150000, ...) is the helper shape core.mjs uses.
     helper = re.compile(
@@ -362,6 +362,7 @@ def fixture_findings():
     """
     expected = {
         "numeric-fallback.js": "PI_CTX_EVERY_CALLS",
+        "numeric-fallback-unspaced.js": "PI_CTX_EVERY_CALLS",
         "named-constant.py": "PI_CTL_COMPACT_AT",
         "env-int-literal.py": "CTX_FORCE_AT",
         "env-integer-literal.js": "PI_CTL_COMPACT_AT",

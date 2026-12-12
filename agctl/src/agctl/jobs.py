@@ -222,6 +222,7 @@ def _read_events_file(path: Path) -> list[dict[str, Any]]:
                 try:
                     events.append(json.loads(line))
                 except json.JSONDecodeError:
+                    print(f"jobs: skipping a malformed event line in {path}", file=sys.stderr)
                     continue
     except FileNotFoundError:
         pass
@@ -270,6 +271,7 @@ def follow(
             try:
                 event = json.loads(line)
             except json.JSONDecodeError:
+                print(f"jobs: skipping a malformed event line in {event_path}", file=sys.stderr)
                 continue
             seen.append(event)
             if event.get("state") in TERMINAL:
