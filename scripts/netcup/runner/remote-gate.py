@@ -901,11 +901,26 @@ if (( MEM_NEED_MB > 0 )); then
   ( sleep "$MEM_SETTLE" ) &   # inherits fd 9: keeps the admission ticket until the lane's memory is visible
   exec 9>&-
 fi
+# lane-client wait begin
+# `jobs -p` asks the shell about its own children, never a pid slot: after the client is reaped the kernel may reuse its number.
+# Retry only an interrupted wait (status >128), and bound even that retry by the existing stop cap. The block is delimited so its
+# regression test can drive the same shell code through bash's measured interrupted-wait sequence.
 wait "$lanepid"
 rc=$?
-while kill -0 "$lanepid" 2>/dev/null; do wait "$lanepid"; rc=$?; done
-lanepid=  # CLEARED: the client is reaped and nothing below uses it, so a later TERM must not `kill -0` a pid slot the kernel may
-          # have reused (that would burn the whole stop window on a false "the lane did not stop", leaving no store at all)
+if (( rc > 128 )); then
+  lane_wait_deadline=$(( STORE_CANCEL_STOP_CAP_S > 0 ? SECONDS + STORE_CANCEL_STOP_CAP_S : 0 ))
+  while [[ " $(jobs -p) " == *" $lanepid "* ]]; do
+    if (( lane_wait_deadline && SECONDS >= lane_wait_deadline )); then
+      log "interrupted lane wait still active at STORE_CANCEL_STOP_CAP_S=${STORE_CANCEL_STOP_CAP_S}s; keeping last status rc=$rc"
+      break
+    fi
+    wait "$lanepid"
+    rc=$?
+    (( rc > 128 )) || break
+  done
+fi
+lanepid=  # CLEARED after the last use, so a later TERM cannot probe a pid slot the kernel may have reused
+# lane-client wait end
 log "lane exited rc=$rc"
 detail=$(grep -o 'log /tmp/run-gate/lanes/[^ ;]*\.log' "$D/lane.log" | tail -1 | cut -d' ' -f2 || true)
 if [[ -n $detail ]]; then docker exec -u vscode "$COCKPIT" cat -- "$detail" > "$D/lane-detail.log" 2>/dev/null || true; fi

@@ -2114,11 +2114,11 @@ the gap this entry describes.
 **Status:** OPEN (filed 2026-12-09, plat-29); Minor. Source: the plat-29 implementer, reading `runner/remote-gate.py`'s own claim.
 
 `STORE_CANCEL_STOP_CAP_S` (`runner/remote-gate.py:96`) bounds the *wait* for the stopped lane, and `STORE_CANCEL_PACK_CAP_S`
-(`:97`) the pack that follows it (`on_term`, `:704`, via `store_window_left`/`store_run` at `:497`/`:507`), but not `cancel_lane`
-itself (`:660`): that is one local `docker exec ... sh -c 'kill -TERM <pid>'`
+(`:97`) the pack that follows it (`on_term`, `:741`, via `store_window_left`/`store_run` at `:534`/`:544`), but not `cancel_lane`
+itself (`:697`): that is one local `docker exec ... sh -c 'kill -TERM <pid>'`
 client call, run synchronously before the window is opened, so a wedged docker client (or a wedged cockpit) would hold the handler
 before the window starts. The job could then hang on a cancel, which the feature exists to prevent. The code comment says so
-(`remote-gate.py:700-701`, "the cockpit-side `kill` itself is one local docker client call and is not bounded (NC-73)"). Fix: open
+(`remote-gate.py:737-738`, "the cockpit-side `kill` itself is one local docker client call and is not bounded (NC-73)"). Fix: open
 the window before the stop and run the stop through a bounded call (`timeout` cannot run a shell function, so `cancel_lane` needs its
 own `store_run`-style body), then log one line when the window is what ended it. It cannot be proven at the fake seams: the hang
 needs a real docker client, so the acceptance is a live host probe (a stopped cockpit container).
@@ -2161,8 +2161,8 @@ Fix: decide which side is right (the shipped example JSON or the plan resolver),
 
 **Status:** OPEN (filed 2026-12-10, plat-29 fix round 2); Minor. Source: the plat-29 round-1 review (N2).
 
-`on_term` (`runner/remote-gate.py:704`) makes the handler one-shot with `trap '' TERM INT` and then, when the run's OWN collection
-is already packing (`STORE_PACKING=1`, `:712`), records the cancel and RETURNS so that collection finishes untouched (contract
+`on_term` (`runner/remote-gate.py:741`) makes the handler one-shot with `trap '' TERM INT` and then, when the run's OWN collection
+is already packing (`STORE_PACKING`, `:749`), records the cancel and RETURNS so that collection finishes untouched (contract
 item 4). That is correct for the archive, but the ignore is permanent for the rest of the shell's life: a job stuck in a huge
 own-collection (which has no window: an uncancelled collection stays unbounded) can no longer be cancelled at all, and a second
 `cancel` opens no window there. Fix: on that return path, re-arm a handler that may open a bounded pack window (or set a
@@ -2175,11 +2175,11 @@ remaining bound (as a line, not a kill).
 **Status:** OPEN (filed 2026-12-10, plat-29 fix round 2); Should-fix. **Pre-existing**: the pre-plat-29 handler did the same.
 Source: the plat-29 round-1 review (N6).
 
-`cancel_lane` (`runner/remote-gate.py:660`) runs `docker exec ... sh -c 'test -s "$1" && kill -TERM "$(cat "$1")'`. The pid file
-(`$PIDF`) lives in the cockpit container and is removed only by `finish()` (`:681`), so it outlives the lane; the pid inside it
+`cancel_lane` (`runner/remote-gate.py:697`) runs `docker exec ... sh -c 'test -s "$1" && kill -TERM "$(cat "$1")'`. The pid file
+(`$PIDF`) lives in the cockpit container and is removed only by `finish()` (`:718`), so it outlives the lane; the pid inside it
 belongs to the container's PID namespace, which the job cannot validate. A `cancel` that arrives after the lane's wrapper is gone
-but before `finish()`'s `rm` can therefore signal an unrelated, reused container pid. The job-side `kill -0`/`wait` on the
-`docker exec` client (which the same review's B1 cleared) is a different pid; this one is cockpit-side. Fix: the stop and the
+but before `finish()`'s `rm` can therefore signal an unrelated, reused container pid. The job-side interrupted-wait retry on the
+`docker exec` client (B1 fixed here by checking shell-child membership, not a pid slot) is a different pid; this one is cockpit-side. Fix: the stop and the
 `rm -f "$PIDF"` must happen in one in-container step (`sh -c 'p=$(cat "$1") && rm -f "$1" && kill -TERM "$p"'`), so no cancel can
 find a pid nobody owns; a stronger version records the pid together with the lane's start time and refuses a mismatch. It cannot
 be proven at the fake docker seams: acceptance needs a live cockpit where a cancel lands after the lane exited.
@@ -2188,7 +2188,7 @@ be proven at the fake docker seams: acceptance needs a live cockpit where a canc
 
 **Status:** OPEN (filed 2026-12-10, plat-29 fix round 2); Minor. Source: the plat-29 round-1 review (N1).
 
-`store_cut` (`runner/remote-gate.py:513`) asks only *"is the window spent now"*, so a genuine tree error (`STORE-COLLECT-FAILED`,
+`store_cut` (`runner/remote-gate.py:550`) asks only *"is the window spent now"*, so a genuine tree error (`STORE-COLLECT-FAILED`,
 e.g. an unreadable file) that is reported in the same wall second as `store_window_left` turning negative is classified
 `STORE-COLLECT-CUT-SHORT <rel> cancel-window` and its diagnostic is discarded. The documents now say exactly that (a cut is
 reported as a cut **where the window is what ended the step**, `CHANGES.md`/`CONSUMERS.md`), so nothing overstates the guarantee.
