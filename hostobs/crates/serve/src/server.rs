@@ -3444,7 +3444,7 @@ mod tests {
             let expected = if level.serves_blocks() {
                 "\"verbs\":[\"hello\",\"status\",\"current\",\"subscribe\",\"unsubscribe\",\"snapshot_at\",\"series_batch\",\"events\",\"spans\",\"procs\"]"
             } else {
-                "\"verbs\":[\"hello\",\"annotate\"]"
+                "\"verbs\":[\"hello\",\"annotate\",\"resource-limits\"]"
             };
             assert!(out.contains(expected), "{level:?}: {out}");
         }
