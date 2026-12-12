@@ -545,12 +545,60 @@ cockpit. The argv regression is in `tests/test_runner_scripts.py`.
 - **Cleanup.** On exit (pass, fail, cancel) the job removes, by exact name, only lane containers (label `run-gate.lane`, or a pre-RG-242 `run-gate-*` name) whose `docker inspect` references
   this run's unique checkout directory `rg-<id>-<sha12>` (and only once the lane started, so a PSI refusal removes nothing), then the
   throwaway checkout and its pid file; logs stay. Another run's containers are never matched. `cancel <id>` sends SIGTERM to the job
-  only while the recorded pid's cmdline is this run's `job.sh`; the job then stops the lane via its in-cockpit pid.
+  only while the recorded pid's cmdline is this run's `job.sh`; the job then stops the lane via its in-cockpit pid. With
+  `--collect-store` it packs the store before that cleanup (see "Cancelled run: the store survives" below).
 - **Guard.** The on-host guard runs as `bash -c 'set -e; <guard>'` and the command runs only if it succeeded (fail-closed); write
   guard clauses with `&&` or `;`, both stop at the first failing test. A hosts file without a guard or api_check is refused.
   `status`/`logs -f`/a followed run give up with exit 3 after 5 consecutive failed polls (ssh down, guard failing).
 - **Limits.** R2 campaigns keep using `run-r2-campaign.sh`. dstdns lanes that need the whole release gate (bake/up/clean of the dstdns
   stack, `release-gate`) are out of scope here: this helper runs one registered lane in the cockpit, exactly like vbpub lanes.
+
+### Cancelled run: the store survives
+
+A `--collect-store` run packs its store **before** `finish()` removes the throwaway checkout, so `cancel <id>` no longer costs
+the store an interrupted mutation campaign would resume from. What `cancel <id>` now guarantees, in this order:
+
+1. the lane is stopped (SIGTERM to the in-cockpit wrapper of this run's lane, as before);
+2. the store is packed while the checkout still exists — `assay-store.tgz` + `assay-store.tgz.sha256` in the run's host dir;
+3. the job exits **143** (`collect` reports verdict `CANCELLED`), and the archive is either complete (the `.part` name is
+   renamed only after a successful pack, never a `.sha256` without its archive) or absent.
+
+For a cancel handled before the run's own collection, two windows bound the two steps that can take time, so a slow lane cannot
+eat the pack's time: `STORE_CANCEL_STOP_CAP_S` = 120 s
+(`runner/remote-gate.py:96-97`) bounds **only** the wait for the stopped lane, and `STORE_CANCEL_PACK_CAP_S` = 90 s is a **fresh**
+window opened once that lane is confirmed gone — or once the stop window has expired — and bounds the pack (the cockpit-side `kill`
+itself is one local docker client call and stays unbounded, backlog NC-73). A lane that ignores TERM is therefore waited for until
+the stop window is spent, and the store is then packed **as it stands** inside its own pack window; a store tree too large to pack
+inside that window is reported as cut short. `0` in both caps means no bound at all, exactly as the single `STORE_CANCEL_CAP_S` = 0
+meant before this change. An **uncancelled** run is byte-for-byte unchanged: same `STORE-*` lines, same archive, same rc, no new
+bound on its collection.
+
+Two `STORE-*` lines are new and say how a cancelled collection ended:
+
+- `STORE-COLLECT-CUT-SHORT <rel> cancel-window` — the pack window, not the store tree, ended this step; `<rel>` is left out of the
+  archive. A cut is reported as a cut where the window is what ended the step (a tree error that lands in the same wall second as
+  expiry can still be reported as a cut, backlog NC-78).
+- `STORE-COLLECT-SKIPPED no-checkout` — the checkout was already gone, so there was nothing to pack.
+
+`STORE-COLLECTED <rels>` (packed), `STORE-ABSENT <rel>`, `STORE-TOO-LARGE <rel> <bytes>` and `STORE-COLLECT-FAILED <rel> <why>`
+keep their meaning. The two-window statement is not an unconditional stop-plus-pack worst case: a TERM/INT that arrives while the
+run's **own** collection is already packing, or while bash defers it until a foreground pack returns, is recorded but the collection
+finishes untouched and no fresh pack window opens (backlog NC-76). A second TERM/INT during the handler is ignored, so nothing can
+kill the job mid-pack, which also means a job stuck in its own collection cannot be cancelled again (backlog NC-76).
+
+**Resume an interrupted run.** The cancelled run kept its store; take it from the run dir and seed the next run with it:
+
+```bash
+remote-gate.py collect r1        # prints the STORE-* lines, then "lane <lane> verdict CANCELLED; exit_code 143"
+mkdir -p /tmp/store-r1 && tar -xzf "<out-dir>/r1/assay-store.tgz" -C /tmp/store-r1   # members keep their <rel>/ prefix
+remote-gate.py run v1001 <worktree> assay --detach --name r2 \
+    --seed-store "/tmp/store-r1/<rel>=<rel>" --collect-store <rel>
+```
+
+`collect` exits with the run's own code: **143** for a cancelled run, whether the archive is complete or was cut short (a cut is
+reported by its line, not turned into a checksum failure). `STORE_RC` **77** keeps its single meaning — a run that ended **0**
+whose fetched archive failed its sha256 (that archive is renamed `.rejected`, and the lane verdict in `result.json` is never edited
+by a store problem). `collect` on a cancelled run with no archive is not an error: the `STORE-*` lines say what happened.
 
 ## Run a cached copy of remote-gate.py from a ref (CTL-12)
 
