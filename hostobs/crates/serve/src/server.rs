@@ -1791,7 +1791,6 @@ mod tests {
         }
 
         fn connection_closed(&mut self, conn: ConnId) {
-            self.closed        fn connection_closed(&mut self, conn: ConnId) {
             self.closed
                 .lock()
                 .expect("close-recording lock")
