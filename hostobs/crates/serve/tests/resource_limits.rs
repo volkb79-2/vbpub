@@ -302,6 +302,20 @@ fn the_request_schema_is_exactly_one_unit_member() {
 }
 
 #[test]
+fn a_backend_with_no_host_fact_reader_answers_internal() {
+    // The trait's inherited answer: a backend that reads no host fact refuses the request
+    // explicitly instead of inventing a fact set, and it is never `budget` or a state value.
+    let backend = FixedBackend::new();
+    let args = LimitsArgs {
+        unit: String::from("dev.slice"),
+    };
+    assert_eq!(
+        backend.resource_limits(&args),
+        Err(LimitsRefusal::Internal)
+    );
+}
+
+#[test]
 fn the_reply_bytes_are_the_wire_contract() {
     let mut rig = Rig::new(Level::Observer);
     let line = rig.request(&request_line(2, "dev.slice"));

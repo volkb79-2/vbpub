@@ -1722,16 +1722,6 @@ mod tests {
             }
         }
 
-        fn resource_limits(
-            &self,
-            args: &crate::resource_limits::LimitsArgs,
-        ) -> Result<
-            crate::resource_limits::LimitsFacts,
-            crate::resource_limits::LimitsRefusal,
-        > {
-            self.inner.resource_limits(args)
-        }
-
         fn connection_closed(&mut self, conn: ConnId) {
             self.inner.connection_closed(conn);
         }
