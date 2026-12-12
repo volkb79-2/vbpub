@@ -188,6 +188,28 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
     boundary_only_blocks = stats.build_blocks(boundary_only)
     assert boundary_only_blocks[0].tool_call_counts == {"AskUserQuestion": 1}
 
+    mixed_question = _rec(
+        type="assistant", uuid="mixed-question", timestamp="2026-01-01T00:00:03Z",
+        message={**shared_message, "content": [{
+            "type": "text", "text": "Before I answer, one question.",
+        }, {
+            "type": "tool_use", "id": "ask-2", "name": "AskUserQuestion",
+            "input": {"questions": [{
+                "question": "Which host?", "header": "Host",
+                "options": [{"label": "A", "description": "The first host."}],
+            }]},
+        }]},
+    )
+    mixed_path = tmp_path / "ask-user-mixed.jsonl"
+    mixed_path.write_text(json.dumps(mixed_question) + "\n", encoding="utf-8")
+    mixed_rows = stats.build_call_rows(mixed_path, fmt="claude-code")
+    prose_row = next(row for row in mixed_rows if row.kind != "qa")
+    question_row = next(row for row in mixed_rows if row.kind == "qa")
+    assert prose_row.tools_called == []
+    assert question_row.tools_called == ["AskUserQuestion"]
+    mixed_blocks = stats.build_blocks(mixed_rows)
+    assert mixed_blocks[-1].tool_call_counts == {"AskUserQuestion": 1}
+
 
 def test_elapsed_since_prev_tracks_real_gaps(tmp_path):
     fp = _write_fixture(tmp_path)

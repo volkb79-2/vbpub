@@ -594,6 +594,7 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
     claude_dedupe = ClaudeDedupeStats()
     usage_records = list(iter_unique_claude_messages(
         iter_usage_records(path, "claude-code"), claude_dedupe,
+        collect_tool_names=True,
     ))
     usage_by_marker = {record.marker: record for record in usage_records}
     usage_by_message_id = {
@@ -609,9 +610,12 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
         and None not in message_ids
     }
     first_rendered_row_by_message_id: dict[str, int] = {}
-    first_row_by_marker: dict[str, int] = {}
+    first_row_by_source_seq: dict[int, int] = {}
+    first_question_row_by_source_seq: dict[int, int] = {}
     for row_index, event in enumerate(events):
-        first_row_by_marker.setdefault(event.marker, row_index)
+        first_row_by_source_seq.setdefault(event.seq, row_index)
+        if event.kind is EventKind.QA_PAIR:
+            first_question_row_by_source_seq.setdefault(event.seq, row_index)
         if _event_kind_str(event, checkpoint_threshold) in _BOUNDARY_KINDS:
             continue
         message_id = message_id_by_marker.get(event.marker)
@@ -642,6 +646,22 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
         elapsed = (ts - prev_ts).total_seconds() if ts and prev_ts else None
         if ts:
             prev_ts = ts
+
+        row_tool_names = claude_dedupe.tool_names_by_source_seq.get(ev.seq, ())
+        question_row = first_question_row_by_source_seq.get(ev.seq)
+        has_rendered_question = (
+            question_row is not None and "AskUserQuestion" in row_tool_names
+        )
+        tools_called: list[str] = []
+        if first_row_by_source_seq.get(ev.seq) == row_index:
+            tools_called.extend(
+                name for name in row_tool_names
+                if name != "AskUserQuestion" or not has_rendered_question
+            )
+        if has_rendered_question and row_index == question_row:
+            tools_called.extend(
+                name for name in row_tool_names if name == "AskUserQuestion"
+            )
 
         row = CallRow(
             marker=ev.marker,
@@ -692,10 +712,7 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
             compact_duration_ms=usage.compact_duration_ms if usage else None,
             profile_running_words={name: profile_running[name].get(ev.marker) for name in PROFILES},
             usage_duplicate=usage_duplicate,
-            tools_called=(
-                list(claude_dedupe.tool_names_by_marker.get(ev.marker, ()))
-                if first_row_by_marker.get(ev.marker) == row_index else []
-            ),
+            tools_called=tools_called,
         )
         rows.append(row)
 

@@ -59,6 +59,7 @@ class UsageRecord:
     compact_usage: dict[str, int] | None = None
     compact_cost: float | None = None
     message_id: str | None = None
+    source_seq: int | None = None
 
     @property
     def context_tokens(self) -> int | None:
@@ -83,7 +84,7 @@ class ClaudeDedupeStats:
     unidentified_rows: int = 0
     ambiguous_markers: set[str] = field(default_factory=set)
     message_ids_by_marker: dict[str, set[str | None]] = field(default_factory=dict)
-    tool_names_by_marker: dict[str, list[str]] = field(default_factory=dict)
+    tool_names_by_source_seq: dict[int, list[str]] = field(default_factory=dict)
 
 
 def _claude_usage_signature(record: UsageRecord) -> tuple[Any, ...]:
@@ -120,16 +121,21 @@ def _unknown_claude_usage(record: UsageRecord) -> UsageRecord:
 
 def iter_unique_claude_messages(
     records: Iterable[UsageRecord], stats: ClaudeDedupeStats,
+    *, collect_tool_names: bool = False,
 ) -> Iterator[UsageRecord]:
     """Collapse repeated Claude message IDs before usage aggregation.
 
     Identical repeated usage records emit once. A conflicting signature or
     missing safe ID emits the row with usage dimensions withheld. Source order
-    and non-call events are retained for compaction reporting.
+    and non-call events are retained for compaction reporting. Extract-report
+    may also request row tool names, keyed by source sequence; identical
+    marker/message/name rows collapse without collapsing repeated names inside
+    one row.
     """
     messages: dict[str, UsageRecord] = {}
     signatures: dict[str, tuple[Any, ...]] = {}
     conflicts: set[str] = set()
+    seen_tool_rows: set[tuple[str, str | None, tuple[str, ...]]] = set()
     events: list[tuple[str, str | UsageRecord]] = []
     read_error: OSError | sqlite3.Error | ValueError | None = None
     try:
@@ -143,10 +149,24 @@ def iter_unique_claude_messages(
                 record.message_id
                 if is_call and record.message_id is not None else None
             )
-            if record.source_format == "claude-code" and record.kind == "call":
-                stats.tool_names_by_marker.setdefault(record.marker, []).extend(
-                    record.tool_names,
-                )
+            if (
+                collect_tool_names
+                and record.source_format == "claude-code"
+                and record.kind == "call"
+                and record.source_seq is not None
+                and record.tool_names
+            ):
+                # A repeated UUID identifies the same source row, even if the
+                # transcript physically repeats that record. Keep repeated
+                # names within one record, but don't count an identical row
+                # twice. Distinct message copies have distinct markers and
+                # remain row-level tool occurrences.
+                tool_row = (record.marker, record.message_id, record.tool_names)
+                if tool_row not in seen_tool_rows:
+                    seen_tool_rows.add(tool_row)
+                    stats.tool_names_by_source_seq.setdefault(
+                        record.source_seq, [],
+                    ).extend(record.tool_names)
             if is_call:
                 stats.message_ids_by_marker.setdefault(record.marker, set()).add(message_id)
             if message_id is None:
@@ -261,7 +281,7 @@ def claude_compaction_metadata(record: dict[str, Any]) -> dict[str, int | str | 
 
 
 def claude_usage_record(
-    record: dict[str, Any], *, marker: str,
+    record: dict[str, Any], *, marker: str, source_seq: int | None = None,
 ) -> UsageRecord | None:
     """Normalize one Claude assistant record without retaining its content."""
     if record.get("type") == "system":
@@ -301,6 +321,7 @@ def claude_usage_record(
         marker=marker,
         source_format="claude-code",
         kind="call",
+        source_seq=source_seq,
         message_id=(
             message.get("id")
             if isinstance(message.get("id"), str)
@@ -639,9 +660,12 @@ def iter_usage_records(
         for _line_index, record in jsonl_records():
             if not claude_code.is_conversation_record(record):
                 continue
+            source_seq = filtered_position
             marker = str(record.get("uuid") or f"line{filtered_position}")
             filtered_position += 1
-            observation = claude_usage_record(record, marker=marker)
+            observation = claude_usage_record(
+                record, marker=marker, source_seq=source_seq,
+            )
             if observation is not None:
                 yield observation
         return

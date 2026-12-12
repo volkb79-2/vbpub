@@ -1100,6 +1100,9 @@ non-ID events, O(normalized source rows) in the worst case.
 `extract-report` applies the same identity and conflict rules to its usage
 columns while preserving source rows; it attributes usage to the first
 rendered row for a safe message ID and ignores later copies in aggregates.
+Tool names remain row-level: identical tool-name sequences on repeated rows
+with the same marker and message identity count once, and `AskUserQuestion`
+stays with its Q&A boundary row when its source row also has prose.
 Its compact report labels Claude's `manual` compaction trigger as `Steered`;
 `extract-usage` preserves the source value `manual`.
 `jsonl-metrics.py` counts a Claude call
