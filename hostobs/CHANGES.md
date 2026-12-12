@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+- **Fixed (HOB-126, D-HOB126-1):** `resource-limits` now resolves a unit at most once per
+  published sampler tick and answers every request naming that unit inside the tick from that
+  resolution; refusals are kept the same way, so a retry loop cannot multiply the bounded
+  `systemctl show` children either. The slice facts (`memory.current/max/high`, `cpu.max` and
+  the PSI windows) are still read on every request. A consumer walking many distinct units
+  still pays one bounded resolution per distinct name per tick; the per-uid credit for that
+  churn remains a separate change. Witnesses:
+  `one_tick_resolves_a_unit_once_however_many_requests_name_it` and
+  `the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts`.
+
+- **Fixed (HOB-127):** both clients now carry a scripted witness for WIRE §9.1/§10's client
+  MUST: a reply carrying a code outside the closed list (`no-such-code-xyz`) surfaces as
+  `ClientError::Server` / `ServerError` with the raw text, does not close the connection as a
+  protocol error, and the same connection answers the next request. The behaviour was already
+  correct; the witness is what was missing.
+
 - **Added (HOB-129, D-HOB129-1):** the sampler now serves the eight declared names it had no
   column for: `cpu.busy_pct` from its own two `/proc/stat` readings; four `zswap.*` facts
   from `/sys/module/zswap/parameters` and `/sys/kernel/debug/zswap` (an unmounted debugfs is

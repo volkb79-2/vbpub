@@ -41,7 +41,9 @@ The systemd read is one bounded `systemctl show` child (three properties, a two-
 and a 16 KiB output bound) started in `crates/act`, the one package `tools/check-lints.py` lets
 start a process. It runs on the server thread, so `resource-limits` is the second backend call
 allowed to block after `annotate` (PROBE-PROCESS.md §(b)); what bounds it is the deadline itself
-plus six byte-bounded file reads per slice. The program is the configured
+plus six byte-bounded file reads per slice. The resolution is kept for the rest of the published
+tick (`D-HOB126-1`), so only the first request naming a unit in a tick starts the child while every
+request still pays its six byte-bounded slice reads. The program is the configured
 `[resource_limits].systemctl_path`, never a compiled-in name looked up in `PATH`. Two alternatives stay rejected: a system-bus client
 of our own (no such crate is in the lock file, and a hand-rolled bus is a second protocol to
 keep correct) and a worker pool with completion events (PROBE-PROCESS.md §(b), lost with D5).
