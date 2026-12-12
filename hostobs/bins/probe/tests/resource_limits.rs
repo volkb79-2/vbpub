@@ -88,11 +88,12 @@ fn a_fragment_that_is_not_absolute_is_not_loaded() {
 }
 
 #[test]
-fn an_empty_control_group_is_not_absolute() {
+fn a_loaded_unit_with_no_control_group_is_not_running() {
+    // A loaded, inactive unit (`ControlGroup=`): the commonest healthy host state.
     let resolution = loaded("/usr/lib/systemd/system/foo.service", "");
     assert_eq!(
         resolve(&resolution, &authored_roots()),
-        Err(LimitsRefusal::CgroupPathNotAbsolute)
+        Err(LimitsRefusal::UnitNotRunning)
     );
 }
 
@@ -127,12 +128,15 @@ fn host(answer: Result<Resolution, LimitsRefusal>, fs: MemFs) -> HostFacts {
     }
 }
 
+/// The cgroup mount systemd's absolute `ControlGroup` paths are relative to.
+const CGROUP_MOUNT: &str = "/sys/fs/cgroup";
+
 fn add_slice(fs: &mut MemFs, path: &str, memory: &str, quota: &str, inode: u64) {
-    fs.file(format!("/cg{path}/memory.current"), memory, inode);
-    fs.file(format!("/cg{path}/memory.max"), "max\n", inode + 1);
-    fs.file(format!("/cg{path}/cpu.max"), quota, inode + 2);
+    fs.file(format!("{CGROUP_MOUNT}{path}/memory.current"), memory, inode);
+    fs.file(format!("{CGROUP_MOUNT}{path}/memory.max"), "max\n", inode + 1);
+    fs.file(format!("{CGROUP_MOUNT}{path}/cpu.max"), quota, inode + 2);
     fs.file(
-        format!("/cg{path}/cpu.pressure"),
+        format!("{CGROUP_MOUNT}{path}/cpu.pressure"),
         "some avg10=1.00 avg60=0.50 avg300=0.25 total=1\n\
          full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
         inode + 3,

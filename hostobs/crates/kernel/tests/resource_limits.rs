@@ -226,6 +226,46 @@ fn the_unit_itself_is_first_when_the_unit_is_a_slice() {
 }
 
 #[test]
+fn a_slice_directory_that_is_not_there_is_unknown_not_unsupported() {
+    // The tree the reader was given does not hold the cgroup the resolution named (a cgroup
+    // namespace that differs from systemd's, or a root that is not the cgroup mount): every
+    // fact is `unknown` — "could not be determined" — and never `unsupported`, which claims
+    // the kernel does not provide it.
+    let fs = MemFs::new();
+    let slice = read_slice(&fs, &root(), "/system.slice/foo.service", Bounds::POLICY);
+    for fact in [
+        slice.memory.current,
+        slice.memory.max,
+        slice.memory.high,
+        slice.cpu_max.quota,
+        slice.cpu_max.period,
+        slice.psi.cpu.some.avg10,
+        slice.psi.memory.full.avg300,
+    ] {
+        assert_eq!(fact, Fact::unknown());
+    }
+}
+
+#[test]
+fn the_slice_file_names_are_spelled_only_in_the_table() {
+    // A table only a test consults certifies nothing: add a seventh read below this module
+    // and the "six file contract" test stays green. Every name this module reads is therefore
+    // spelled exactly once, as a literal — in `SLICE_FILES`, which `read_slice` walks.
+    let source = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/resource_limits.rs"
+    ))
+    .expect("the module source");
+    for (file, _absence) in SLICE_FILES {
+        assert_eq!(
+            source.matches(format!("\"{file}\"").as_str()).count(),
+            1,
+            "{file} is read by name outside the table"
+        );
+    }
+}
+
+#[test]
 fn the_slice_file_list_is_the_six_file_contract() {
     let expected: [(&str, Absence); 6] = [
         ("memory.current", Absence::Controller),
