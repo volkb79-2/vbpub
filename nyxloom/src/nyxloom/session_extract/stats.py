@@ -136,6 +136,10 @@ from .events import EventKind, NormalizedEvent
 from .select import select
 from .usage_records import (
     UsageRecord,
+    _PI_COST_KEYS,
+    _PI_USAGE_KEYS,
+    _pi_cost_map,
+    _pi_count_map,
     claude_compaction_metadata,
     codex_usage_record,
     iter_jsonl_records,
@@ -438,14 +442,14 @@ def _build_call_rows_pi(path: Path) -> list[PiCallRow]:
             continue
 
         if message is not None:
-            usage = (
-                usage_record.pi_usage
-                if usage_record is not None and usage_record.kind == "call" else None
-            )
-            cost = (
-                usage_record.pi_cost
-                if usage_record is not None and usage_record.kind == "call" else None
-            )
+            if usage_record is not None and usage_record.kind == "call":
+                usage = usage_record.pi_usage
+                cost = usage_record.pi_cost
+            else:
+                # Synthetic summary rows remain visible in extract-report but
+                # are excluded from the usage stream. Use the same validators.
+                usage = _pi_count_map(message.get("usage"), _PI_USAGE_KEYS)
+                cost = _pi_cost_map(message.get("cost"), _PI_COST_KEYS)
             content_blocks = pi.blocks(message)
             tools_called = [
                 block["name"] for block in content_blocks
