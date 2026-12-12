@@ -519,7 +519,7 @@ mod tests {
 
     #[test]
     fn the_error_envelope_always_carries_detail_and_round_trips() {
-        for code in Code::ALL {
+        for &code in Code::ALL {
             let payload = error_payload(code, &Detail::Empty);
             let (name, message, detail) = error_parts(payload.as_bytes(), false);
             assert_eq!(name, json_string(code.name()));

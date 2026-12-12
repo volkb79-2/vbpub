@@ -262,6 +262,97 @@ and because a varint `u64` above 2^53 invites an `f64` round trip.
 - **Oversize is refused before allocation.** A frame declaring more than 16 MiB is
   rejected without using that number as an allocation size, and exactly 16 MiB is legal.
 
+## Wire: one registry for the closed code list (D-HOB128-1)
+
+WIRE §10's closed list existed as four copies — `Code::ALL`'s order and `Code::name`'s spellings,
+`client::ERROR_CODES`, the Python fixture `python/tests/fake_probe.py`'s list and §10's prose —
+held together by pairwise text pins (`ERROR_CODES` against `Code::ALL`, the fixture against
+`Code::name`'s arms, `Code::ALL` against `name()`). §10 was pinned only to the enum, pairwise — a
+WIRE-side edit and an enum-side edit could agree while the published contract changed with no
+third, independent copy to disagree — and the fixture was pinned to `Code::name`'s arms,
+never to §10. The drift survived in the pairs
+nobody spanned: the fixture was missing `data-gap` and `unit-not-running` while a test asserted
+it held every code, and `unit-not-running` reached the server with no client counterpart. A
+pairwise pin covers the pair somebody wrote, and the pair nobody wrote is where the list drifts.
+
+**`D-HOB128-1`: the list is one data file, and every copy is compared to it.**
+`fixtures/registry/error-codes.json` holds the Rust identifier, the wire spelling, the fixed
+`message`, the `detail` keys and the 1-based `position`, in §10's published order. Each copy has
+one comparison to that file, one test per copy, and a failure names the copy and the code — the
+counts, the first position whose order or spelling disagrees with both sides' text, and every
+name one side has and the other lacks. Nothing is generated from the file: the enum, the Rust
+lists and §10 are written by hand, and the comparisons are what keep them one list. Add a code
+to the registry first;
+[the recipe](ADDING-AN-ERROR-CODE.md) is the five-file change.
+
+**The order has a witness of its own.** Every entry states its 1-based `position`, and both
+loaders (`test-support/error-codes.rs`, `python/tests/test_closed_vocabularies.py`) assert the
+positions are exactly `1..N` in the file's order: a reorder that leaves the numbers behind
+fails, and so does a renumbering that contradicts the order, naming the entry and both numbers.
+Without it a reorder applied to the registry *and* every copy would be green, because every
+comparison reads the registry. `position` does not catch that coordinated edit: moving every
+entry, renumbering `1..N` and reordering every copy changes the published contract itself, and
+nothing outside the registry records the list's order. The obvious external anchor is not one:
+§5.4's connection-fatal sentence and §4.13's refusal vocabulary are set presentations with
+orders of their own that differ from this list's (§10 says the fatal codes "are a set, so that
+sentence does not define a second ordering"), and the fatal ten are not the first ten positions
+— `bad-request`, `unknown-verb` and `forbidden` sit between `shutting-down` and
+`binary-required`. `Code::fatal()`'s order is the enum's copy, not a third fact. That anchor
+would have encoded a false statement; what `position` does not cover is named here instead of
+implied, and the coordinated reorder is a change to the published contract that only review
+can catch.
+
+**The header is read, so neither field can go stale silently.** The file also states
+`version: 1` and `presented_in: "docs/WIRE.md section 10: Wire error codes"`. Both loaders read
+both: the version must be 1, and the named section's number and title must be a heading the
+document has, so moving or retitling §10 fails the registry's load instead of leaving the file
+pointing at a section that no longer exists.
+`presented_in`'s path is repo-relative: each loader resolves it beside the repository root, so
+an absolute path is not accepted. The fields of the file and of every entry are closed sets: an
+unread field fails the load rather than standing as a claim without a witness.
+
+**Alternatives, and why they lost.**
+
+- **Do nothing: the pins "cover" it.** They do not, and this round's drift is the measurement:
+  §10 was pinned only to the enum, pairwise — a WIRE-side edit and an enum-side edit could agree
+  while the published contract changed with no third, independent copy to disagree — and the
+  fixture was pinned to `Code::name`'s arms, never to §10. A different test asserted the
+  fixture held every code. A pin is only as wide as
+  the pair in it.
+- **A `build.rs`-generated `.rs`, or a generated copy of the list.** The enum's variants must
+  exist as source anyway, so generation puts the list back in a second place — a build step
+  writing a copy from the registry, which then needs its own comparison or becomes the drift it
+  was meant to prevent. It also reads a repo-relative path at build time: a packaged crate and a
+  `cargo build --offline` from a clean checkout have no such path, and these crates are
+  `publish = false` today only by accident of being internal. The cost buys no failure the
+  comparisons do not already have.
+- **A doc-rendered table only.** §10 would become a generated copy of the enum, so the writer is
+  a pairwise pin with a formatter, and the three code copies stay unjoined.
+- **A `const fn`-derived list.** A `const fn` can derive an index sequence; it cannot carry this
+  record. The registry holds per-code prose (`message`), a `detail` key list and the Rust
+  identifier, the enum's variants are declared by hand whatever happens, and ordering by
+  derivation would put order and meaning outside the one file — the defect again.
+
+**Where the file lives, and what is deliberately not in it.** It sits under `fixtures/registry/`,
+not `fixtures/wire/`: that directory's enumeration already skips two non-case files
+(`quality.json`, `event-names.json`) in five hand-maintained allowlists, and a third vocabulary
+there would grow five copies of that list — the same defect one directory over. No build step
+reads the registry: the tests read it by path beside `CARGO_MANIFEST_DIR`. A fatality is not in
+it: §10 defers "the connection-fatal ones" to `Code::fatal()` and §5.4's own order, so §5.4 owns
+that fact and its copies (`FATAL_CODES` and `serving_hostile`'s `FATAL`) stay pinned by §5.4's
+own tests.
+
+**The public surface: the vocabulary is the same, the container changed.** `Code::ALL` and
+`ERROR_CODES` became slices (`&[Code]`, `&[&str]`; a `const`'s reference is `'static` implicitly,
+and clippy's `redundant_static_lifetimes`, denied by the lint lane, rejects the spelled form) so
+that neither `[Code; 28]` nor `[&str; 28]` remains: a reorder of the same length was silent under
+those counts, and the lists' lengths are now compared to the registry's. Indexing, `.len()`,
+`.contains()` and `.iter()` read the same; `for code in ERROR_CODES` and `for code in Code::ALL`
+now yield `&&str` and `&Code`. `Code`'s variants are unchanged, so an adopter's exhaustive
+`match` on `Code` is unaffected; and no document or example spelled the old array types. The
+compatibility fact is where an adopter meets the list: the README's registry paragraph states
+both slice types and the `&&str` an iteration yields.
+
 ## Data model: why identities are incarnations
 
 Plan v4 §C.1: a cgroup's identity is an incarnation id minted for `(mount id, cgroup

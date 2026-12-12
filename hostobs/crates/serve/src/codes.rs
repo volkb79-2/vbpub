@@ -111,8 +111,15 @@ impl Pool {
 }
 
 impl Code {
-    /// Every code, in the order of WIRE.md section 10.
-    pub const ALL: [Code; 28] = [
+    /// Every code, in the order of `fixtures/registry/error-codes.json`, which is WIRE.md
+    /// section 10's published list.
+    ///
+    /// `tests/error_codes.rs` compares this list's identifiers, `Code::name`'s spellings and
+    /// `Code::message` to that one file, so an added, reordered or misspelled code fails there
+    /// naming the copy. It is a slice, not an array: the count is the registry's and is checked
+    /// against it, rather than a literal repeated here where a reorder of the same length would
+    /// be silent.
+    pub const ALL: &[Code] = &[
         Code::UnknownMode,
         Code::UnsupportedVersion,
         Code::HelloRequired,
@@ -278,49 +285,8 @@ mod tests {
     use hostobs_proto::envelope::{check_rep, members_up_to};
 
     #[test]
-    fn the_list_is_the_closed_set_of_section_10() {
-        let names: Vec<&str> = Code::ALL.iter().map(|code| code.name()).collect();
-        assert_eq!(
-            names,
-            [
-                "unknown-mode",
-                "unsupported-version",
-                "hello-required",
-                "bad-frame",
-                "frame-too-large",
-                "deadline",
-                "idle",
-                "slow-client",
-                "shutting-down",
-                "bad-request",
-                "unknown-verb",
-                "forbidden",
-                "binary-required",
-                "too-many-requests",
-                "budget",
-                "rate-limited",
-                "not-found",
-                "data-gap",
-                "cursor-invalid",
-                "span-unknown",
-                "unsupported-feature",
-                "session-lost",
-                "window-lost",
-                "internal",
-                "unit-unresolvable",
-                "unit-not-loaded",
-                "cgroup-path-not-absolute",
-                "unit-not-running",
-            ]
-        );
-        for (index, name) in names.iter().enumerate() {
-            assert!(!names[..index].contains(name), "duplicate {name}");
-        }
-    }
-
-    #[test]
     fn names_round_trip_and_unknown_names_are_none() {
-        for code in Code::ALL {
+        for &code in Code::ALL {
             assert_eq!(Code::from_name(code.name()), Some(code));
         }
         assert_eq!(Code::from_name("busy"), None);

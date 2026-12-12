@@ -104,7 +104,7 @@ holds the full bodies.
 | HOB-126 | The `resource-limits` resolver blocks the single serve turn for up to 2 s with no meter, so one client's retry loop slips every other client's reply and subscription tick | Minor | CLOSED (2026-12-12): one resolution per published tick per unit name while the tick's cache keeps the name (refusals kept too), slice facts still per request — `one_tick_resolves_a_unit_once_however_many_requests_name_it`, `a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver`, `the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts` and `the_tick_cache_is_capped_and_never_evicts_an_answer_it_served`; the churn residual remains — N distinct names still run N bounded resolutions on the serve turn with no meter, and a resolution (refusal or stale `control_group`) answers for the rest of the tick for names the cap keeps, up to 60 s — the cache bounds the map at `MAX_CACHED_UNITS` (128) rather than the work, and the per-uid credit that would meter the churn is HOB-133 |
 | HOB-127 | A reply carrying a code outside `ERROR_CODES` has no witness in either client: WIRE §9.1/§10's client MUST (raw text, never a protocol error) is stated and unexercised | Minor | CLOSED (2026-12-12): `a_code_outside_the_known_list_is_carried_as_raw_text_and_keeps_the_connection` in the Rust scripted-transport tests (`crates/client/tests/client_scripted.rs`) and the Python fake-probe tests (`python/tests/test_client_conn.py`) |
 | HOB-129 | Nine registered model metrics are never served: the model table and the sampler's `METRIC_MAPPINGS` disagree | Minor | CLOSED (2026-12-12): the drift test compares both directions, the eight names get columns and `probe.resets` is un-declared; a guest answered all eight (HOB-131), `cpu.busy_pct` `ok`, `ksm.*` `ok = 0`, `zswap.*` `unsupported`, `memevl.oom_kill` `absent` |
-| HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | OPEN (M5 fix round's delta review, design critique) |
+| HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | CLOSED (2026-12-12): one registry `fixtures/registry/error-codes.json` with one comparison per copy (`the_enum_list_is_the_registry_in_order`, `the_wire_spellings_are_the_registry_in_order`, `the_fixed_messages_are_the_registrys`, `the_clients_closed_list_is_the_registry_in_order`, `test_the_python_fixture_is_the_registrys_list`, `test_the_wire_list_is_the_registry_in_order`, `test_the_detail_keys_are_the_registrys`), each naming the copy and the code; the pairwise pins are gone and `Code::ALL`/`ERROR_CODES` are slices (no `28` literal) |
 | HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | CLOSED (2026-12-12): `crates/act/src` is declared in both lanes, and `assay-r1` rendered a real R1 verdict at `08660e7d9` — PASS, 70 considered, 48320/49776 = 97.07 % (`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json`) |
 | HOB-131 | No host had answered the eight metric readers HOB-129 added; HOB-100's criterion 2 (45 columns for 54 requested names) and criterion 5's per-cgroup half were open | Major | CLOSED (2026-12-12 third VM run): 60 ticks of 53 dense columns, all eight readers answered on a guest, 7 named + 36 enumerated cgroup captures, `resource-limits` unchanged, `ASSESS PASS` (`.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob131-vm-20261212/REPORT.md`) |
 | HOB-132 | Two host answers whose **values** are still only unit-tested: the `zswap` value path (needs a guest with zswap and a swap device) and `cpu.max`'s readable quota/period branch (needs a real `CPUQuota=` unit) | Minor | OPEN (filed 2026-12-12 by the HOB-131 external review, design finding 8) |
@@ -2196,30 +2196,44 @@ Source: the HOB-99 round-2 independent review's design critique
 (`artifacts/release-program-20261027/logs/hob99-recipe-review-20261210.md`, "Design critique"),
 and `tools/live-demo.py:332-365`.
 
-## HOB-128 — one generated source of truth for the wire error-code list
+## HOB-128 — one source of truth for the wire error-code list (closed)
 
-**Where:** `crates/serve/src/codes.rs:115-146` (`Code::ALL`), `:150-178` (`Code::name`),
-`crates/client/src/error.rs:34-61` (`ERROR_CODES`), `python/tests/fake_probe.py:26-31` (the fixture) and
-`docs/WIRE.md` §10 (the prose list).
+**Where:** `fixtures/registry/error-codes.json` (the registry), `crates/serve/src/codes.rs`
+(`Code::ALL`, `Code::name`, `Code::message`), `crates/client/src/error.rs` (`ERROR_CODES`),
+`python/tests/fake_probe.py` (the fixture) and `docs/WIRE.md` §10 (the prose list and its `detail`
+paragraph).
 
-Four copies of one closed list, joined pairwise by text pins: `ERROR_CODES` is compared with
-`Code::ALL` (`crates/client/tests/error_codes.rs`), the fixture with `Code::name`'s arms
-(`python/tests/test_closed_vocabularies.py`), WIRE §10 with `Code::name`'s arms (the same file), and
-`Code::ALL` with `name()` (`codes.rs`'s own test). Pairwise pins are how the drift this round fixed
-survived: no test compared WIRE §10 to anything, so its order (`data-gap`'s place, and
-`binary-required`'s) disagreed with the enum; the fixture missed `data-gap` and `unit-not-running`
-while a test asserted it held every code; and `unit-not-running` reached the server list with no
-counterpart at the client end.
+**What was wrong.** Four copies of one closed list, joined pairwise by text pins: `ERROR_CODES`
+was compared with `Code::ALL`, the fixture with `Code::name`'s arms, WIRE §10 with `Code::name`'s
+arms, and `Code::ALL` with `name()`. Pairwise pins are how the drift survived: §10 was pinned
+only to the enum, pairwise — a WIRE-side edit and an enum-side edit could agree while the
+published contract changed with no third, independent copy to disagree — and the fixture was
+pinned to `Code::name`'s arms, never to §10. The fixture was missing `data-gap`
+and `unit-not-running` while a test asserted it held every code; and `unit-not-running`
+reached the server with no counterpart at the client end.
 
-**Proposal.** One append-only registry, `fixtures/wire/error-codes.json`, the pattern
-`fixtures/wire/event-names.json` already uses, and every copy compared to it: `Code::name`, the
-client's `ERROR_CODES`, the Python fixture, and WIRE §10 (rendered or compared from it). That
-collapses four copies to one source and makes an added, reordered or misspelled code fail in one
-place instead of in whichever pair nobody wrote.
+**Closed 2026-12-12 (`D-HOB128-1`).** `fixtures/registry/error-codes.json` holds the list once —
+the Rust identifier, the wire spelling, the fixed `message`, the `detail` keys and the 1-based
+`position` per code, in §10's published order — and each copy has exactly one comparison to it,
+with no copy compared to another: `the_enum_list_is_the_registry_in_order`, `the_wire_spellings_are_the_registry_in_order`
+and `the_fixed_messages_are_the_registrys` (`crates/serve/tests/error_codes.rs`);
+`the_clients_closed_list_is_the_registry_in_order` (`crates/client/tests/error_codes.rs`);
+`test_the_python_fixture_is_the_registrys_list`, `test_the_wire_list_is_the_registry_in_order`
+(membership **and** order) and `test_the_detail_keys_are_the_registrys`
+(`python/tests/test_closed_vocabularies.py`). A failure names the copy and the code: the counts,
+the first position whose order or spelling disagrees with both sides' text, and every name one
+side has and the other lacks. The pairwise pins are removed (`the_list_is_the_closed_set_of_section_10`,
+the client's comparisons to `Code::ALL` and to `Code::from_name`, and this suite's text reading of
+`Code::name`'s arms); `Code::ALL` and `ERROR_CODES` are slices, so no `28` literal remains and a
+reorder of the same length is caught; `Code`'s variants are unchanged, so an exhaustive `match` is
+unaffected. The registry lives under `fixtures/registry/`, not `fixtures/wire/`, so the five
+hand-maintained non-case allowlists there do not grow a third name, and §5.4's fatality stays out
+of it (§10 defers it to `Code::fatal()`). Witnesses for the comparison itself: the red pair
+`517881840` (one code in the registry only, all four comparisons failing) and `7f16c5025` (the
+restore). Recipe: `docs/ADDING-AN-ERROR-CODE.md`. Rationale and the rejected alternatives:
+`docs/DESIGN-GUIDE.md` `D-HOB128-1`.
 
-**A separate wave.** It changes crate layout (a build-time `include!` or a generated `.rs`) and
-rewrites a fixture other tests import, so it is a reviewable change of its own and not a merge
-blocker. Source: the M5 fix round's delta review, section 5 ("One generated source of truth"),
+Source: the M5 fix round's delta review, section 5 ("One generated source of truth"),
 `runs/hobs-m5-deltareview-20261212.md`.
 
 ## HOB-130 — `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` from M5b on: a judged target sat outside every source root
