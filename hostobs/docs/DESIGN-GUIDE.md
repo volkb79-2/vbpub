@@ -267,10 +267,11 @@ and because a varint `u64` above 2^53 invites an `f64` round trip.
 WIRE §10's closed list existed as four copies — `Code::ALL`'s order and `Code::name`'s spellings,
 `client::ERROR_CODES`, the Python fixture `python/tests/fake_probe.py`'s list and §10's prose —
 held together by pairwise text pins (`ERROR_CODES` against `Code::ALL`, the fixture against
-`Code::name`'s arms, `Code::ALL` against `name()`), and nothing compared §10 to anything. That is
-how the drift survived: §10's order disagreed with the enum, the fixture was missing `data-gap`
-and `unit-not-running` while a test asserted it held every code, and `unit-not-running` reached
-the server with no client counterpart. A pairwise pin covers the pair somebody wrote, and the
+`Code::name`'s arms, `Code::ALL` against `name()`). §10 was pinned only to the enum, pairwise — a
+WIRE-side edit and an enum-side edit could agree while both drifted from the published list — and
+the fixture was pinned to `Code::name`'s arms, never to §10. The drift survived in the pairs
+nobody spanned: the fixture was missing `data-gap` and `unit-not-running` while a test asserted
+it held every code, and `unit-not-running` reached the server with no client counterpart. A pairwise pin covers the pair somebody wrote, and the
 pair nobody wrote is where the list drifts.
 
 **`D-HOB128-1`: the list is one data file, and every copy is compared to it.**
@@ -285,8 +286,10 @@ by hand, and the comparisons are what keep them one list. Add a code to the regi
 **Alternatives, and why they lost.**
 
 - **Do nothing: the pins "cover" it.** They do not, and this round's drift is the measurement:
-  §10 was compared to nothing at all, and the fixture's pin was against `Code::name`'s arms while
-  a different test asserted the fixture held every code. A pin is only as wide as the pair in it.
+  §10 was pinned only to the enum, pairwise — a WIRE-side edit and an enum-side edit could agree
+  while both drifted from the published list — and the fixture was pinned to `Code::name`'s arms,
+  never to §10. A different test asserted the fixture held every code. A pin is only as wide as
+  the pair in it.
 - **A `build.rs`-generated `.rs`, or a generated copy of the list.** The enum's variants must
   exist as source anyway, so generation puts the list back in a second place — a build step
   writing a copy from the registry, which then needs its own comparison or becomes the drift it
