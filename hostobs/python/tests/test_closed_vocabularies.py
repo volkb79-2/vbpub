@@ -332,6 +332,14 @@ class RegistryShape(unittest.TestCase):
         ):
             validate_registry(spec, "the test's registry")
 
+    def test_a_header_with_an_extra_field_is_rejected(self) -> None:
+        spec = json.loads(read(REGISTRY))
+        spec["note"] = "no loader reads this"
+        with self.assertRaisesRegex(
+            AssertionError, "the test's registry: the file has the fields"
+        ):
+            validate_registry(spec, "the test's registry")
+
     def test_a_version_that_is_not_one_is_rejected(self) -> None:
         spec = json.loads(read(REGISTRY))
         spec["version"] = 2
