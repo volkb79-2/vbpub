@@ -320,12 +320,23 @@ impl UnitResolver for RefusingResolver {
 /// The owning tick is compared by sequence, never by wall-clock time: a lookup under the
 /// same sequence reuses the answer the bounded resolver gave, and a lookup under a new
 /// sequence starts an empty cache. Refusals are kept like successes, so a retry loop naming
-/// one unit cannot multiply the `systemctl show` children either.
+/// one unit cannot multiply the `systemctl show` children either. The map is capped at
+/// [`MAX_CACHED_UNITS`]: past it an answer is paid for and returned, but not kept.
 #[derive(Default)]
 struct LimitsResolutions {
     tick: u64,
     units: BTreeMap<String, Result<ResolvedUnit, LimitsRefusal>>,
 }
+
+/// The most distinct unit names one published tick's cache keeps (`D-HOB126-1`).
+///
+/// WIRE §4.13 bounds one name at `MAX_UNIT_BYTES` (256 B, `crates/serve/src/resource_limits.rs`)
+/// and the observer level admits `max_connections` 128 (`crates/serve/src/limits.rs`); one hot
+/// name per live observer is the distinct-name set this cache exists for, so 128 × 256 B plus
+/// the entry overhead stays near 40 KiB — a fraction of the observer level's 320 KiB control
+/// queue. A walk past this cap is churn, and churn is HOB-133's meter, not something this map
+/// should grow for.
+pub const MAX_CACHED_UNITS: usize = 128;
 
 impl LimitsResolutions {
     /// The answer kept for `unit` while `tick` still owns this cache.
@@ -337,10 +348,17 @@ impl LimitsResolutions {
     }
 
     /// Keep `resolution` for the rest of `tick`; a newer tick starts an empty cache.
+    ///
+    /// A full cache stops caching: the answer still goes to the caller, it is just not kept,
+    /// so the map cannot grow with the number of distinct names in a tick. Nothing is evicted
+    /// to make room, so a name this tick already answered from the cache keeps that answer.
     fn store(&mut self, tick: u64, unit: &str, resolution: Result<ResolvedUnit, LimitsRefusal>) {
         if self.tick != tick {
             self.units.clear();
             self.tick = tick;
+        }
+        if !self.units.contains_key(unit) && self.units.len() >= MAX_CACHED_UNITS {
+            return;
         }
         self.units.insert(unit.to_owned(), resolution);
     }

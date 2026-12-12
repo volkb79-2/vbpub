@@ -101,12 +101,13 @@ holds the full bodies.
 | HOB-107 | Inferred span ends lose the initiating event's event/1 fields | Minor | RESOLVED (M3 B5) |
 | HOB-108 | Build the writer thread when measured seal stalls exceed one tick interval in practice | Major | OPEN (M3 B5 decision) |
 | HOB-109 | `SpanTable` has no production caller after M3 B5 | Minor | CLOSED (S3 removal) |
-| HOB-126 | The `resource-limits` resolver blocks the single serve turn for up to 2 s with no meter, so one client's retry loop slips every other client's reply and subscription tick | Minor | CLOSED (2026-12-12): one resolution per published tick per unit name (refusals kept too), slice facts still per request — `one_tick_resolves_a_unit_once_however_many_requests_name_it`, `a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver`, `the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts`; the unit-churn residual (one bounded resolution per distinct unit per tick) remains, and a per-uid credit is a separate change |
+| HOB-126 | The `resource-limits` resolver blocks the single serve turn for up to 2 s with no meter, so one client's retry loop slips every other client's reply and subscription tick | Minor | CLOSED (2026-12-12): one resolution per published tick per unit name (refusals kept too), slice facts still per request — `one_tick_resolves_a_unit_once_however_many_requests_name_it`, `a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver`, `the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts` and `the_tick_cache_is_capped_and_never_evicts_an_answer_it_served`; the churn residual remains — N distinct names still run N bounded resolutions on the serve turn with no meter, and a resolution (refusal or stale `control_group`) answers for the rest of the tick, up to 60 s — the cache bounds the map at `MAX_CACHED_UNITS` (128) rather than the work, and the per-uid credit that would meter the churn is HOB-133 |
 | HOB-127 | A reply carrying a code outside `ERROR_CODES` has no witness in either client: WIRE §9.1/§10's client MUST (raw text, never a protocol error) is stated and unexercised | Minor | CLOSED (2026-12-12): `a_code_outside_the_known_list_is_carried_as_raw_text_and_keeps_the_connection` in the Rust scripted-transport tests (`crates/client/tests/client_scripted.rs`) and the Python fake-probe tests (`python/tests/test_client_conn.py`) |
 | HOB-129 | Nine registered model metrics are never served: the model table and the sampler's `METRIC_MAPPINGS` disagree | Minor | CLOSED (2026-12-12): the drift test compares both directions, the eight names get columns and `probe.resets` is un-declared; a guest answered all eight (HOB-131), `cpu.busy_pct` `ok`, `ksm.*` `ok = 0`, `zswap.*` `unsupported`, `memevl.oom_kill` `absent` |
 | HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | OPEN (M5 fix round's delta review, design critique) |
 | HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | CLOSED (2026-12-12): `crates/act/src` is declared in both lanes, and `assay-r1` rendered a real R1 verdict at `08660e7d9` — PASS, 70 considered, 48320/49776 = 97.07 % (`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json`) |
 | HOB-131 | No host had answered the eight metric readers HOB-129 added; HOB-100's criterion 2 (45 columns against a table of 53) and criterion 5's per-cgroup half were open | Major | CLOSED (2026-12-12 third VM run): 60 ticks of 53 dense columns, all eight readers answered on a guest, 7 named + 36 enumerated cgroup captures, `resource-limits` unchanged, `ASSESS PASS` (`evidence/hob131-vm-20261212/REPORT.md`) |
+| HOB-133 | The `resource-limits` per-turn work has no meter: N distinct unit names from one uid still run N `RESOLVE_DEADLINE`-bounded `systemctl show` children on the serve turn, holding every other client's reply for up to 2 s each; the per-tick cache bounds memory, not work | Minor | OPEN (the meter HOB-126 names; the cache stays HOB-126's, capped at 128 names) |
 
 ---
 
@@ -2269,3 +2270,37 @@ entry belongs there instead of discovering the omission.
 gates it at the head that lands this fix.
 
 Source: the HOB-130 handoff; `23c7ffd19`; assay `evaluate.py:1101-1108`.
+
+## HOB-133 — `resource-limits` has no per-uid credit for distinct unit names
+
+**Where:** `bins/probe/src/live.rs` (`resolution_for`, `MAX_CACHED_UNITS`), the spending side
+`crates/act/src/command.rs`'s `bounded` child (run on the serve turn), and the host policy
+table in `/etc/hostobs/hostobsd.toml` beside `[resource_limits]`.
+
+HOB-126 asked for a cache *and* a meter. The cache is in and capped at 128 distinct names per
+tick, which bounds the map's memory and the cost of a repeated name; it bounds neither the work
+nor the turn. A client naming N distinct valid units in one tick still runs N
+`RESOLVE_DEADLINE`-bounded `systemctl show` children on the serve turn, so every other client's
+reply and every subscription tick waits up to 2 s per name. Neither the observer level's
+`max_connections_per_uid` (64, `crates/serve/src/limits.rs`) nor the name grammar bounds how
+many distinct names one uid may ask about; the cache is process-wide, so a cached refusal is
+also served to every other observer for the rest of the tick.
+
+**Proposal.** One per-uid credit for distinct unit resolutions, spent once per name that is not
+already in the tick cache, with a host-owned limit (no default in code: a missing key refuses
+start-up, a bad value refuses loudly). The refusal reuses the shape HOB-126's review named —
+`too-many-requests`, the same code `annotate`'s over-budget path uses — never `budget`, which
+names a pool and must not stand for a unit-resolution fact (WIRE §4.13). The credit refills per
+published tick rather than per wall-clock second, so one name can never spend two credits in one
+tick and the limit cannot go stale between ticks.
+
+**Exit criteria.**
+
+1. A burst of distinct unit names from one uid is refused after its credit, and a second uid's
+   request in the same turn is still answered: a test spends one uid's credit and then gets a
+   reply for another uid on the same backend, without waiting for the burst's children.
+2. The credit is configurable and refuses a bad value loudly: absent, zero, negative and
+   unparsable all fail start-up naming the key, and a legal value is what the burst test spends.
+
+Source: the HOB-126/127 external review, design finding 3
+(`runs/hob126-127-review-20261212.md`).
