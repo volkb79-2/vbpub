@@ -56,6 +56,12 @@ pub enum Code {
     WindowLost,
     /// The server failed internally.
     Internal,
+    /// `resource-limits`: systemd cannot resolve the named unit.
+    UnitUnresolvable,
+    /// `resource-limits`: the unit is not `loaded` from an authored fragment root.
+    UnitNotLoaded,
+    /// `resource-limits`: the resolved `ControlGroup` is not absolute.
+    CgroupPathNotAbsolute,
 }
 
 /// The budget pool named by a `budget` error's `detail` (WIRE.md section 10).
@@ -104,7 +110,7 @@ impl Pool {
 
 impl Code {
     /// Every code, in the order of WIRE.md section 10.
-    pub const ALL: [Code; 24] = [
+    pub const ALL: [Code; 27] = [
         Code::UnknownMode,
         Code::UnsupportedVersion,
         Code::HelloRequired,
@@ -129,6 +135,9 @@ impl Code {
         Code::SessionLost,
         Code::WindowLost,
         Code::Internal,
+        Code::UnitUnresolvable,
+        Code::UnitNotLoaded,
+        Code::CgroupPathNotAbsolute,
     ];
 
     /// The wire spelling of the code.
@@ -159,6 +168,9 @@ impl Code {
             Code::SessionLost => "session-lost",
             Code::WindowLost => "window-lost",
             Code::Internal => "internal",
+            Code::UnitUnresolvable => "unit-unresolvable",
+            Code::UnitNotLoaded => "unit-not-loaded",
+            Code::CgroupPathNotAbsolute => "cgroup-path-not-absolute",
         }
     }
 
@@ -215,6 +227,9 @@ impl Code {
             Code::SessionLost => "the session was lost",
             Code::WindowLost => "the window was lost",
             Code::Internal => "the server failed to answer",
+            Code::UnitUnresolvable => "systemd does not resolve the named unit",
+            Code::UnitNotLoaded => "the unit is not loaded from an authored fragment root",
+            Code::CgroupPathNotAbsolute => "the unit's control group is not absolute",
         }
     }
 }

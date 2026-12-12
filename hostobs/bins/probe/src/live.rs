@@ -442,6 +442,18 @@ impl Backend for ProbeBackend {
         })
     }
 
+    /// The M5b systemd adapter replaces this: until it lands the verb is routed and its answer is
+    /// an explicit `internal` refusal rather than an invented fact set.
+    fn resource_limits(
+        &self,
+        _args: &hostobs_serve::resource_limits::LimitsArgs,
+    ) -> Result<
+        hostobs_serve::resource_limits::LimitsFacts,
+        hostobs_serve::resource_limits::LimitsRefusal,
+    > {
+        Err(hostobs_serve::resource_limits::LimitsRefusal::Internal)
+    }
+
     fn connection_closed(&mut self, conn: ConnId) {
         let Some(real_ns) = real_at(&self.published, self.now_ns) else {
             let failed = self.annotator.forget_connection(u64::from(conn.0));

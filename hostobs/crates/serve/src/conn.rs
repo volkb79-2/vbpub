@@ -77,6 +77,7 @@ use crate::encode::{
 use crate::limits::{ConnLimits, Level};
 use crate::lines::{LineError, LineFeed, LineReader};
 use crate::registry::{SelId, SelectionCaps, SelectionStreams, SubKey};
+use crate::resource_limits::result_json as limits_result;
 use crate::selection::Selection;
 use crate::tick::{query_block, BlockBounds, LiveTick};
 use crate::verbs::served_at;
@@ -1369,6 +1370,16 @@ impl Conn {
                     .push((dispatch.corr, QueryPending::Series(Box::new(args.clone()))));
                 return;
             }
+            Call::ResourceLimits(args) => {
+                match backend.resource_limits(args) {
+                    Ok(facts) => limits_result(&facts),
+                    Err(refusal) => {
+                        let bytes = self.error_bytes(dispatch.corr, refusal.code(), &Detail::Empty);
+                        self.push(hub, bytes, now_ns);
+                        return;
+                    }
+                }
+            }
             Call::Procs(args) => {
                 self.pending
                     .push((dispatch.corr, QueryPending::Procs(Box::new(args.clone()))));
@@ -1709,6 +1720,16 @@ mod tests {
                 Some(refusal) => Err(refusal),
                 None => self.inner.spans(args),
             }
+        }
+
+        fn resource_limits(
+            &self,
+            args: &crate::resource_limits::LimitsArgs,
+        ) -> Result<
+            crate::resource_limits::LimitsFacts,
+            crate::resource_limits::LimitsRefusal,
+        > {
+            self.inner.resource_limits(args)
         }
 
         fn connection_closed(&mut self, conn: ConnId) {

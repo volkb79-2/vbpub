@@ -31,6 +31,7 @@ use crate::query::{
     SeriesRequest, SeriesView, SeriesViewId, SnapshotData, SnapshotRequest, SnapshotView,
     SnapshotViewId,
 };
+use crate::resource_limits::{LimitsArgs, LimitsFacts, LimitsRefusal};
 use crate::selection::Selection;
 use crate::{conn::Peer, hub::ConnId};
 
@@ -512,6 +513,10 @@ pub trait Backend {
     fn events(&mut self, args: &EventsArgs) -> Result<EventWindow, PageRefusal>;
     /// Read one bounded derived page from the process-local event view.
     fn spans(&mut self, args: &SpansArgs) -> Result<SpanWindow, PageRefusal>;
+    /// Read one unit's host facts through systemd and the cgroup tree (WIRE §4.13
+    /// `resource-limits/1`). The backend resolves the unit before it reads any cgroup file and
+    /// answers a [`LimitsRefusal`] when the chain cannot be established.
+    fn resource_limits(&self, args: &LimitsArgs) -> Result<LimitsFacts, LimitsRefusal>;
     /// Close spans owned by a connection that the server is removing.
     fn connection_closed(&mut self, conn: ConnId);
     /// The server has stopped serving and closed every connection; a backend with buffered
@@ -705,6 +710,10 @@ impl Backend for FixedBackend {
             |item| (item.t_mono_ns, item.ordinal),
         )?;
         Ok(window)
+    }
+
+    fn resource_limits(&self, _args: &LimitsArgs) -> Result<LimitsFacts, LimitsRefusal> {
+        Err(LimitsRefusal::Internal)
     }
 
     fn connection_closed(&mut self, _conn: ConnId) {}
