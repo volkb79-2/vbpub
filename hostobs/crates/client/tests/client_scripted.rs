@@ -454,6 +454,37 @@ fn every_server_error_code_is_a_typed_server_error() {
 }
 
 #[test]
+fn a_code_outside_the_known_list_is_carried_as_raw_text_and_keeps_the_connection() {
+    // WIRE §9.1/§10's client MUST: the list is closed for the server and not for the client.
+    // This code is a plainly unknown string, not a near-miss of a real one.
+    const UNKNOWN: &str = "no-such-code-xyz";
+    let mut tail = rep_err(2, UNKNOWN, "{}");
+    tail.extend(rep_ok(3, "{}"));
+    let (mut client, rig) = session(&tail);
+
+    let error = client.request("status", "{}").expect_err("a server error reply");
+    assert_eq!(
+        error,
+        ClientError::Server {
+            code: UNKNOWN.to_owned(),
+            message: "m".to_owned(),
+            detail_json: "{}".to_owned(),
+        },
+        "the client must carry the raw code instead of validating it against ERROR_CODES"
+    );
+    assert_eq!(error.kind(), UNKNOWN);
+    assert!(
+        !rig.closed.get(),
+        "an unrecognized code is not a protocol error, so the client must not close"
+    );
+    assert_eq!(
+        kind_of(client.request("status", "{}")),
+        "ok",
+        "the same connection answers the next request"
+    );
+}
+
+#[test]
 fn protocol_violations_close_the_connection() {
     let extra_key = frame(2, 2, b"{\"ok\":true,\"result\":{},\"x\":1}");
     let cases: Vec<(Vec<u8>, &str)> = vec![
