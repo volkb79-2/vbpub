@@ -17,12 +17,20 @@ kind = "command"
 environment = "tester-unified"
 argv = [
   "bash", "-c",
-  "cd {worktree}/wordpress-salvage && PYTHONPATH=src:{worktree}/libraries/cli-extended/src PYTHONDONTWRITEBYTECODE=1 /opt/tester-venv/bin/python3 -m pytest tests -q --cov=wpsalvage --cov-branch --cov-report=term-missing --cov-report=json:coverage.json",
+  "cd {worktree}/wordpress-salvage && PYTHONPATH=src:{worktree}/libraries/cli-extended/src PYTHONDONTWRITEBYTECODE=1 /opt/tester-venv/bin/python3 -m pytest tests -q --cov=wpsalvage --cov-branch --cov-report=term-missing --cov-report=json:.assay/tests-coverage.json",
 ]
 clean_tree = false
 budget = "10m"
 stall_timeout = "10m"
-artifacts = ["coverage.json"]
+# NOT `coverage.json`. That path is reserved for the R1 lane's declared artifact
+# (`assay.toml` `judge.artifact`), which `tests/coverage_lane.sh` writes after
+# combining the CLI child's data files. A second producer at the same path made
+# `run-gate`'s closeout re-verify the verified R1 verdict from this lane's plain
+# `pytest --cov` measurement instead of the lane's own, and report the honest
+# disagreement as "coverage artifact re-evaluation disagrees with the verified
+# R1 verdict field 'status'" (22.5% vs the instrumented 32.0%). Artifacts live
+# under the gitignored `.assay/` so a run leaves no untracked file behind.
+artifacts = [".assay/tests-coverage.json"]
 
 [lanes.tests.resources]
 memory = "1g"
