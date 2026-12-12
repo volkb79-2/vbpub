@@ -305,9 +305,10 @@ can catch.
 **The header is read, so neither field can go stale silently.** The file also states
 `version: 1` and `presented_in: "docs/WIRE.md section 10"`. Both loaders read both: the version
 must be 1, and the named section must be a heading the document has, so moving §10 fails the
-registry's load instead of leaving the file pointing at a section that no longer exists. The
-fields of the file and of every entry are closed sets: an unread field fails the load rather
-than standing as a claim without a witness.
+registry's load instead of leaving the file pointing at a section that no longer exists.
+`presented_in`'s path is repo-relative: each loader resolves it beside the repository root, so
+an absolute path is not accepted. The fields of the file and of every entry are closed sets: an
+unread field fails the load rather than standing as a claim without a witness.
 
 **Alternatives, and why they lost.**
 
