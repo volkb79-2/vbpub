@@ -50,6 +50,49 @@ the tick already answered from the cache keeps that answer. The program is the c
 `[resource_limits].systemctl_path`, never a compiled-in name looked up in `PATH`. Two alternatives stay rejected: a system-bus client
 of our own (no such crate is in the lock file, and a hand-rolled bus is a second protocol to
 keep correct) and a worker pool with completion events (PROBE-PROCESS.md §(b), lost with D5).
+
+**`D-HOB126-1`: the resolution is keyed by the published sequence, never by a clock.** A tick is
+this protocol's unit of published state: every turn answers from exactly one published tick
+(`status` names its `seq`), so a resolution — a `control_group` or a refusal — carries that tick's
+attribution and nothing else. A wall-clock TTL was the alternative: it expires inside a tick, so
+two requests served under one tick could answer from two different resolutions with no published
+event between them to explain the difference, and a retry inside the tick could not be told
+whether it repeats the tick's answer. A `now_ns` key is the same mistake in a smaller shape: the
+driver sets the turn's clock at the top of every serve loop iteration (`begin_turn`), so every
+turn would look new and the cache would never be hit. The key is therefore `tick.seq()`, a new
+sequence clears the map (`store`), and
+`the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts` moves
+`begin_turn(3)` with the published sequence still 2 and asserts the resolver is not asked again.
+
+**The slice facts stay per request.** They are the live facts a caller acts on: `memory.current`,
+`cpu.max` and both PSI windows move between requests inside a tick, and WIRE §4.13's premise is an
+annotation-grade reading of the host as it is when the caller asks. Caching the whole answer (facts
+and resolution together) stays rejected for that reason; caching the resolution is what removes
+the child without making the fact set stale.
+
+**The cache is process-wide, and refusals are shared like successes.** It sits on
+`ProbeBackend`, one per probe, so one observer's resolution — a refusal included — is every other
+observer's answer for the rest of that tick. That is accepted because the resolution is a host
+fact about a name, not about the caller: the verb is served at `observer` only, where every
+allowed client may read the same fact, and a refusal is exactly as shareable as a `control_group`.
+A per-connection cache was rejected: it would multiply the children by observers and let two
+observers in one tick attribute different resolutions to the same published tick. The cost is
+that one client's churn also answers for everyone else for the rest of the tick, which is the
+exposure window HOB-133's per-uid credit is owed to meter.
+
+**Why resolution does not move off the serve thread.** PROBE-PROCESS.md §(b)'s no-worker rule is
+what decides "answers in the turn": a worker pool with completion events was lost with D5, and a
+resolution whose result arrives over a later turn would hold a reply across turns, which WIRE §5's
+"no request waits" forbids. Serving the bounded child on the serve thread is admissible because
+the deadline bounds it; the cache is what stops a repeated name from paying that bound repeatedly.
+
+**Single flight is a property of the turn, not of the cache.** `get` → resolve → `store` is
+single-flight today only because the serve turn is single-threaded: `resource_limits` is
+dispatched inline and the cache's mutex is never held across the child. If serving ever becomes
+concurrent, two misses on one name resolve twice and the later `store` wins; nothing serialises
+them. Within the cap that makes "at most one resolution per name per tick" a guarantee per tick
+*and* per single-threaded turn, and a concurrent server has to revisit it.
+
 The unit's quality vocabulary is translated to the four wire states in exactly one place,
 `crates/kernel/src/resource_limits.rs`; the probe copies the four states variant for variant and
 adds no second interpretation.
