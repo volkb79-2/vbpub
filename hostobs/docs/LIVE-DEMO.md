@@ -148,7 +148,9 @@ exercise the model table passes `--selection` explicitly, naming every metric
 non-derived ones and `derived.cpu_pct`, inside §4.2's 64-name bound. Every non-derived name
 resolves to a column on every tick; the host feature names (`zswap.*`, `ksm.*`, `cpu.busy_pct`)
 resolve too, and a host without the feature answers `unsupported`/`absent` in that cell rather
-than dropping the column.
+than dropping the column. That resolution is true **by construction** (the table and the mapping
+are compared as sets in both directions), and no host was measured for it: which cell a real
+guest answers is unwitnessed until a VM run records it.
 
 ```sh
 hostobs-watch --socket /run/hostobs/observe/hostobs.sock --level observe --ticks 60 \

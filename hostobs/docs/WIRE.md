@@ -543,9 +543,12 @@ facts; host readings from `/proc` and `/sys` and daemon `probe.*` metrics appear
 
 **Where the host facts come from.** `/proc/stat` gives `cpu.busy_pct`, from the sampler's own two
 readings of the aggregate `cpu` row; its interval is the sampler's tick period widened by any skipped
-deadline. The first tick publishes `absent` (there is no previous reading to subtract), an interval in
-which no tick advanced publishes `not-sampled`, and a tick counter that went backwards publishes
-`reset`. `/proc/self/auxv` carries `AT_PAGESZ`, the base page size the zswap byte fact multiplies a
+deadline. The first tick publishes `absent` (there is no previous reading to subtract), as does a
+`/proc/stat` with no aggregate `cpu` row at all (only per-CPU rows, so the aggregate keys the
+percentage needs are not there). An interval in which no tick advanced publishes `not-sampled`, a
+tick counter that went backwards publishes `reset`, and a known tick column the file does not list
+(an older kernel writes fewer than ten) publishes `unsupported`, never an invented zero.
+`/proc/self/auxv` carries `AT_PAGESZ`, the base page size the zswap byte fact multiplies a
 page count by. `/sys` carries the optional kernel features: `zswap.enabled` and
 `zswap.max_pool_percent` from `/sys/module/zswap/parameters/{enabled,max_pool_percent}`,
 `zswap.pool_bytes` and `zswap.stored_bytes` from

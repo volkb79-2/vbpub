@@ -276,10 +276,13 @@ quality byte is the answer; folding the two together loses one of them.
 host's busy share are facts a host decision is written against, so their names belong in the
 model whatever one kernel version answers.
 
-**Shrinking the table is a compatibility change.** A stored selection, a recorded transcript or
-a consumer's own config names metrics; removing a declared name breaks any of them that still
-names it. The one name that did leave (`probe.resets`) left because it could never have a correct
-producer, not because it was inconvenient to serve.
+**A declared name needs a producer.** The table is a promise that a column exists, and a stored
+selection, a recorded transcript or a consumer's own config may name any declared metric; a
+declared name that no sampler can ever fill is a lie the vocabulary tells. Removing one is
+therefore a producer decision, not a compatibility one: an unregistered requested metric yields
+**no column**, not a refusal (WIRE §4.7), so a stored selection that still names it simply loses
+that column. The one name that did leave (`probe.resets`) left because it could never have a
+correct producer, not because it was inconvenient to serve.
 
 **Three reasons a cell can be missing, and they stay distinct.** `unsupported` is a feature the
 kernel does not provide here (zswap not loaded, debugfs unmounted, KSM not compiled in);
@@ -312,10 +315,12 @@ under a reset name (a different fact with a different meaning).
 
 **`cpu.busy_pct` measures its own interval.** The fact is computed from the sampler's own two
 `/proc/stat` aggregate readings, so the interval is the tick period widened by any skipped
-deadline. The first tick is `absent` (no previous reading, no interval); an interval in which no
-tick advanced is `not-sampled` (`0/0` has no rate); a tick counter that went backwards is `reset`;
-and a key missing from a successfully read file is `absent`. Rejected: carrying the previous
-value through a skipped tick (an interval that was not measured would publish a measurement),
+deadline. The first tick is `absent` (no previous reading, no interval), and so is a `/proc/stat`
+with only per-CPU rows (the aggregate keys are not there); a known tick column the file does not
+list (an older kernel writes fewer than ten) is `unsupported`, not `absent`; an interval in which
+no tick advanced is `not-sampled` (`0/0` has no rate); a tick counter that went backwards is
+`reset`. Rejected: carrying the previous value
+through a skipped tick (an interval that was not measured would publish a measurement),
 clamping a backwards counter, and dividing by the nominal period instead of the actual one — the
 rule §C.3 already states for every rate. `guest`/`guest_nice` are excluded from the sum because
 the kernel counts them inside `user`/`nice` already (proc(5)); adding them would double-count a
@@ -326,8 +331,10 @@ guest's time.
 tables as sets and fails naming `registry-only` and `sampler-only` separately (`derived.cpu_pct`
 is excepted by its `Source::Derived`, not by a hand-kept list). A registration with no mapping is
 the failure that hid nine names for a release; a mapping with no registration makes
-`Sampler::new` refuse at startup. Either direction is now a test failure, not a silent column
-count.
+`Sampler::new` refuse at startup. The registry-only direction fails the guard by name; the
+sampler-only direction is a startup refusal that the lane's fail-fast reports before the guard
+itself can run (the demonstration record in `KNOWN_ISSUES_TODO_BACKLOG.md` shows both). Neither
+direction can now pass as a silent column count.
 
 ## Dictionary decoding: the wire list is the sender's numbering
 
@@ -709,7 +716,7 @@ readers have to dedupe again.
 `lint` runs formatting, Clippy with `-D warnings`, rustdoc with `-D warnings`, cargo-deny
 and the source lints; `selftest` runs nextest, doctests, llvm-cov and the per-crate
 line/region floors from `coverage-floors.toml`; `assay-r1` runs the same workspace command
-and lets assay's Rust R1 judge render the coverage verdict over 69 declared `src` files
+and lets assay's Rust R1 judge render the coverage verdict over 70 declared `src` files
 (its eight `source_roots`: the seven crates and `bins/probe`)
 at a 95.0% line floor. `conformance` runs the standard-library-only Python tests (no cargo).
 All four run in the `tester-unified-rust` image with Docker networking disabled, and the three

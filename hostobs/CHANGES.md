@@ -16,7 +16,8 @@
   table's names with `METRIC_MAPPINGS` in both directions, so the drift that hid these names is
   a test failure from now on. The table declares 54 names and the sampler serves 53, with
   `derived.cpu_pct` the one designed exception (WIRE §4.7). **Nothing here measured a real
-  host:** every reader is exercised through `MemFs` fixtures and the drift test compares
+  host:** the new readers are exercised through `MemFs` fixtures — a few tests drive `RealFs`
+  over the committed fixture trees, which are still not a host — and the drift test compares
   tables, so a host's zswap, KSM and page-size answers are still unmeasured.
 
 - **Removed (HOB-129, D-HOB129-1):** `probe.resets` is un-declared from the model table. The
@@ -31,9 +32,11 @@
   `source_roots`, so assay 12.4.1 refused the whole lane with `ERROR/BAD_LANE_CONFIG` before
   it judged anything — at every head from that commit on, while M5's and HOB-100's packets
   claimed a four-lane gate that could not have run this lane. `crates/act/src` is declared
-  now, in both lanes: R1's 69 targets are unchanged and all inside a root, and `assay-r2`'s
-  changed-lines diff reaches `crates/act/src`, where it previously yielded no mutants. README,
-  `docs/CONSUMERS.md` and `docs/DESIGN-GUIDE.md` state the eight roots and the 69 targets.
+  now, in both lanes: R1's target set is unchanged by HOB-130 (69 at its own head, all inside a
+  root), and `assay-r2`'s changed-lines diff reaches `crates/act/src`, where it previously
+  yielded no mutants. The restacked head judges 70, because HOB-129 added and declared
+  `crates/kernel/src/sysfs.rs`. README, `docs/CONSUMERS.md` and `docs/DESIGN-GUIDE.md` state
+  the eight roots and the 70 targets.
 
 - **Added (HOB-100):** `tools/live-demo.py --assess-transcript PATH --ticks N` judges a
   **recorded** transcript with the same `assess()` the live demo uses, printing one line,

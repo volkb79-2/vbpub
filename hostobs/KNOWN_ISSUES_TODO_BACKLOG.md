@@ -105,7 +105,7 @@ holds the full bodies.
 | HOB-127 | A reply carrying a code outside `ERROR_CODES` has no witness in either client: WIRE §9.1/§10's client MUST (raw text, never a protocol error) is stated and unexercised | Minor | OPEN (M5 fix round's delta review, item 2) |
 | HOB-129 | Nine registered model metrics are never served: the model table and the sampler's `METRIC_MAPPINGS` disagree | Minor | CLOSED in tree (2026-12-12): the drift test compares both directions, the eight names get columns and `probe.resets` is un-declared; no host was measured |
 | HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | OPEN (M5 fix round's delta review, design critique) |
-| HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | FIXED in this package (`crates/act/src` declared in both lanes); OPEN until the lane renders a real R1 verdict at a head |
+| HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | CLOSED (2026-12-12): `crates/act/src` is declared in both lanes, and `assay-r1` rendered a real R1 verdict at `08660e7d9` — PASS, 70 considered, 48320/49776 = 97.07 % (`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json`) |
 
 ---
 
@@ -1655,8 +1655,9 @@ because the daemon has no reset event to count: the sampler's counters are
 `probe.cgroups_skipped`/`probe.ticks_skipped` and the events ring's `displaced` is event loss
 with no path into the sampler, so a stub zero would be a fabricated measurement. The table
 therefore declares 54 names and the sampler serves 53, one column each, with `derived.cpu_pct`
-the expected exception. **No host was measured:** every reader is exercised through `MemFs`
-fixtures and the drift test compares tables, so whether this or any other guest answers the
+the expected exception. **No host was measured:** the new readers are exercised through `MemFs`
+fixtures — a few tests drive `RealFs` over the committed fixture trees, which is still not a
+host — and the drift test compares tables, so whether this or any other guest answers the
 zswap, KSM and page-size facts is still unmeasured; the next VM run (HOB-100) is what would
 witness it.
 
@@ -2294,13 +2295,15 @@ it. The two packets' four-lane claim was false for this lane, and R1 has not run
 HOB-100's evidence.
 
 **Fix (this package).** `crates/act/src` is an `assay-r1` source root, placed after the other
-crate roots and before `bins/probe/src`; no target changed, and all 69 declared targets are now
-inside a root (checked as a set comparison over both tables, and `assay lanes` prints the eight
-roots). `assay-r2` declares the same crate roots, so `crates/act/src` is its seventh: that lane is
-`mode = "changed_lines"` with `base_source = "request"`, so a diff touching `crates/act/src` now
+crate roots and before `bins/probe/src`; no target changed by HOB-130, and all 70 declared
+targets at the restacked head are now inside a root (checked as a set comparison over both
+tables, and `assay lanes` prints the eight roots). `assay-r2` declares the same crate roots, so
+`crates/act/src` is its seventh: that lane is `mode = "changed_lines"` with
+`base_source = "request"`, so a diff touching `crates/act/src` now
 enters the `cargo-mutants` `--in-diff` set where before it produced no mutants at all; `assay-r1`
-is `mode = "whole_target"`, so its judged set is unchanged. The judged-surface sentences in
-`README.md`, `docs/CONSUMERS.md` and `docs/DESIGN-GUIDE.md` state the eight roots and the 69
+is `mode = "whole_target"`, so its judged set is unchanged by HOB-130 — the restacked head judges
+70 because HOB-129 added and declared `crates/kernel/src/sysfs.rs`. The judged-surface sentences
+in `README.md`, `docs/CONSUMERS.md` and `docs/DESIGN-GUIDE.md` state the eight roots and the 70
 targets; their "61" had gone stale for the same reason — nothing ran the lane to contradict it.
 
 **Named and deliberately not changed:** `crates/act/src/lib.rs` carries `package_name`, so the
