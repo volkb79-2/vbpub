@@ -182,11 +182,13 @@ class DeployedConfig(unittest.TestCase):
         for key in ("annotate_rate_per_s", "annotate_burst"):
             self.assertIn(key, data["limits"], f"[limits] lost {key}")
         self.assertIn("events_ring_bytes", data["store"], "[store] lost events_ring_bytes")
-        # HOB-124's documented key is deferred until M5: the shipped parser is
-        # `deny_unknown_fields` with only probe/limits/store, so installing
-        # `[resource_limits]` now exits 2. Keep the installed example clean.
-        self.assertNotIn(
-            "resource_limits", data, "[resource_limits] must not be installed before M5"
+        # HOB-124's required table ships with M5: the parser refuses a configuration
+        # without it, and the installed roots are the ones the documents name.
+        self.assertIn("resource_limits", data, "[resource_limits] is required")
+        self.assertEqual(
+            data["resource_limits"]["authored_fragment_roots"],
+            ["/usr/lib/systemd/system", "/etc/systemd/system"],
+            "[resource_limits] authored_fragment_roots",
         )
 
 

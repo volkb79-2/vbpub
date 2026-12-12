@@ -42,9 +42,9 @@ Usage errors exit 2 (WIRE §8.5 and `hostobs/python/hostobs_client/mark.py`).
 The future observer-level `resource-limits/1` request asks for one systemd unit and returns its
 resolved cgroup plus per-slice facts for its containing slice and slice ancestors; if the requested unit is itself a slice, that slice is included. Connect through the public socket
 config key `HOSTOBS_OBSERVER_SOCKET`. The host config also requires a nonempty
-`[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml` when the verb ships;
-the daemon will not invent a root when this list is absent. Do not add this table before M5:
-the shipped parser refuses unknown tables (exit 2). The request is one JSON line in JSON mode:
+`[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml`; the daemon
+refuses to start without the table and will not invent a root when the list is empty. The
+request is one JSON line in JSON mode:
 
 ```sh
 python3 -c 'import os,socket; s=socket.socket(socket.AF_UNIX); s.connect(os.environ["HOSTOBS_OBSERVER_SOCKET"]); s.sendall(b"{\"verb\":\"resource-limits\",\"args\":{\"unit\":\"dev.slice\"}}\n"); print(s.makefile("r").readline(), end="")'

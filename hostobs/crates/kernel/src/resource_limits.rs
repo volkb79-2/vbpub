@@ -314,7 +314,12 @@ pub fn slice_ancestors(control_group: &str) -> Vec<SliceAncestor> {
 /// The result always carries every fact: a file that is absent, unreadable or unparsable
 /// keeps its own state, so a consumer never sees an invented zero.
 #[must_use]
-pub fn read_slice<F: Fs>(fs: &F, root: &Path, control_group: &str, bounds: Bounds) -> SliceFacts {
+pub fn read_slice<F: Fs + ?Sized>(
+    fs: &F,
+    root: &Path,
+    control_group: &str,
+    bounds: Bounds,
+) -> SliceFacts {
     let dir = cgroup_dir(root, control_group);
     let memory = MemoryFacts {
         current: read_u64_fact(fs, &dir, "memory.current", bounds),
@@ -339,7 +344,12 @@ pub fn read_slice<F: Fs>(fs: &F, root: &Path, control_group: &str, bounds: Bound
     }
 }
 
-fn read_u64_fact<F: Fs>(fs: &F, dir: &Path, file: &'static str, bounds: Bounds) -> Fact {
+fn read_u64_fact<F: Fs + ?Sized>(
+    fs: &F,
+    dir: &Path,
+    file: &'static str,
+    bounds: Bounds,
+) -> Fact {
     let bytes = match read_file(fs, dir, file, bounds, Absence::Controller) {
         Ok(bytes) => bytes,
         Err(error) => return Fact::from_error(&error),
@@ -350,7 +360,12 @@ fn read_u64_fact<F: Fs>(fs: &F, dir: &Path, file: &'static str, bounds: Bounds) 
     }
 }
 
-fn read_limit_fact<F: Fs>(fs: &F, dir: &Path, file: &'static str, bounds: Bounds) -> Fact {
+fn read_limit_fact<F: Fs + ?Sized>(
+    fs: &F,
+    dir: &Path,
+    file: &'static str,
+    bounds: Bounds,
+) -> Fact {
     let bytes = match read_file(fs, dir, file, bounds, Absence::Controller) {
         Ok(bytes) => bytes,
         Err(error) => return Fact::from_error(&error),
@@ -361,7 +376,7 @@ fn read_limit_fact<F: Fs>(fs: &F, dir: &Path, file: &'static str, bounds: Bounds
     }
 }
 
-fn read_psi<F: Fs>(
+fn read_psi<F: Fs + ?Sized>(
     fs: &F,
     dir: &Path,
     file: &'static str,
@@ -408,7 +423,7 @@ fn psi_fact(readings: &Readings, resource: PressureResource, kind: &str, suffix:
         .map_or(Fact::unknown(), Fact::from_reading)
 }
 
-fn read_cpu_max_fact<F: Fs>(fs: &F, dir: &Path, bounds: Bounds) -> CpuMaxFacts {
+fn read_cpu_max_fact<F: Fs + ?Sized>(fs: &F, dir: &Path, bounds: Bounds) -> CpuMaxFacts {
     let bytes = match read_file(fs, dir, "cpu.max", bounds, Absence::Controller) {
         Ok(bytes) => bytes,
         Err(error) => {
