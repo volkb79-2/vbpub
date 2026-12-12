@@ -103,10 +103,9 @@ if [[ -n ${HOME:-} && -f "$controller_lib" && (! -v REMOTE_GATE_HOSTS || ! -v RE
     || die 'cannot create a temporary file to read the controller configuration'
   controller_values_file="$(mktemp "${TMPDIR:-/tmp}/assay-release-gate-controller-values.XXXXXX")" \
     || { rm -f -- "$controller_stderr"; die 'cannot create a temporary file to read the controller configuration'; }
-  # `set -uo pipefail`, without -e, is what scripts/controller/remote-gate.sh:24 runs:
-  # a controller file whose bare probe fails (a `command -v` for a tool this cockpit
-  # lacks, say) must not be reported as unreadable when the values it defines are
-  # usable. The read fails only on a fatal error, and its last stderr line is kept.
+  # `set -uo pipefail`, without -e, is what scripts/controller/remote-gate.sh:24 runs.
+  # The controller loader now refuses any configuration line it cannot interpret and
+  # exits 2 for it, so the read fails on that refusal; its last stderr line is kept.
   # The four values are NUL-terminated and written to a file, so a newline inside one
   # value, or output printed by the controller file, cannot shift another.
   if env CONTROLLER_INIT_READONLY=1 bash -c '

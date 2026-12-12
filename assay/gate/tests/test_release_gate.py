@@ -1519,8 +1519,8 @@ def _shell_command_controller_home(tmp_path: Path) -> Path:
     (controller / "controller-hosts.json").write_text("{}", encoding="utf-8")
     (controller / "controller.local.env").write_text(
         "CONTROLLER_HOSTS_FILE=controller-hosts.json\n"
-        # A quoting probe: failing it non-fatally under `set -e` must not license
-        # skipping the command once the parser owns interpretation (B658).
+        # The old no-`-e` reader let this probe fail and continued. That is not
+        # a license to skip the command once the parser owns interpretation.
         "command -v assay-absent-probe-tool >/dev/null\n"
         # A second leading shell token proves the refusal is not special-cased to
         # `command` or to the first stray line.
@@ -1547,7 +1547,7 @@ def test_release_gate_refuses_a_controller_file_with_shell_commands(
         [
             "cannot read the controller configuration "
             "(../scripts/controller/lib.sh controller_init: "
-            f"cannot interpret configuration line 2 of "
+            f"controller: ERROR: cannot interpret configuration line 2 of "
             f"{controller / 'controller.local.env'}: "
             "unsupported shell construct 'command'; only blank/comment and "
             "NAME=value assignment lines are supported)"
@@ -1595,7 +1595,7 @@ def test_release_gate_refuses_an_unreadable_controller_config_with_its_reason(
         [
             "cannot read the controller configuration "
             "(../scripts/controller/lib.sh controller_init: "
-            f"cannot interpret configuration line 2 of "
+            f"controller: ERROR: cannot interpret configuration line 2 of "
             f"{controller / 'controller.local.env'}: "
             "unsupported shell construct ':'; only blank/comment and "
             "NAME=value assignment lines are supported)"
