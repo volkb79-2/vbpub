@@ -38,6 +38,7 @@ SERVE_LIMITS = HOSTOBS / "crates" / "serve" / "src" / "resource_limits.rs"
 KERNEL_LIMITS = HOSTOBS / "crates" / "kernel" / "src" / "resource_limits.rs"
 WIRE = HOSTOBS / "docs" / "WIRE.md"
 REGISTRY = HOSTOBS / "fixtures" / "registry" / "error-codes.json"
+RECIPE = HOSTOBS / "docs" / "ADDING-AN-ERROR-CODE.md"
 REGISTRY_FILE = "fixtures/registry/error-codes.json"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -144,24 +145,24 @@ ENTRY_FIELDS = frozenset(("position", "variant", "name", "message", "detail"))
 HEADER_FIELDS = frozenset(("version", "presented_in", "codes"))
 
 
-def check_entry(entry: object, where: str) -> None:
+def check_entry(entry: object, where: str, source: Path = REGISTRY) -> None:
     """One entry's shape: exactly ``ENTRY_FIELDS``, no empty field, and a non-empty ``detail``
     key list. The position's value is the entry's place in the file and is checked separately."""
     if not isinstance(entry, dict):
-        raise AssertionError(f"{REGISTRY}: {where} is not an object")
+        raise AssertionError(f"{source}: {where} is not an object")
     if set(entry) != ENTRY_FIELDS:
         raise AssertionError(
-            f"{REGISTRY}: {where} has the fields {sorted(entry)}, not {sorted(ENTRY_FIELDS)}"
+            f"{source}: {where} has the fields {sorted(entry)}, not {sorted(ENTRY_FIELDS)}"
         )
     position = entry["position"]
     if isinstance(position, bool) or not isinstance(position, int):
-        raise AssertionError(f"{REGISTRY}: {where} has no `position` integer")
+        raise AssertionError(f"{source}: {where} has no `position` integer")
     for key in ("variant", "name", "message"):
         if not isinstance(entry[key], str) or not entry[key]:
-            raise AssertionError(f"{REGISTRY}: {where} has no `{key}` string")
+            raise AssertionError(f"{source}: {where} has no `{key}` string")
     detail = entry["detail"]
     if not isinstance(detail, list) or not all(isinstance(key, str) and key for key in detail):
-        raise AssertionError(f"{REGISTRY}: {where} has no `detail` key list")
+        raise AssertionError(f"{source}: {where} has no `detail` key list")
 
 
 def check_position(entry: dict, at: int) -> None:
@@ -218,6 +219,27 @@ def registry_entries() -> list[dict]:
     except json.JSONDecodeError as error:
         raise AssertionError(f"{REGISTRY}: {error}") from None
     return validate_registry(spec)
+
+
+def recipe_example() -> dict:
+    """The recipe's one JSON example, parsed from its fenced block: the adopter document may not
+    show an entry the loader would reject. It is an append, so its `position` is one past the
+    last entry (asserted by the test, which keeps the number honest as the list grows)."""
+    text = read(RECIPE)
+    opening = "```json\n"
+    at = text.find(opening)
+    if at < 0:
+        raise AssertionError(f"{RECIPE}: no ```json example")
+    end = text.find("\n```", at + len(opening))
+    if end < 0:
+        raise AssertionError(f"{RECIPE}: the example block is not closed")
+    try:
+        example = json.loads(text[at + len(opening) : end])
+    except json.JSONDecodeError as error:
+        raise AssertionError(f"{RECIPE}: the example is not JSON: {error}") from None
+    if not isinstance(example, dict):
+        raise AssertionError(f"{RECIPE}: the example is not an object")
+    return example
 
 
 def registry_names() -> list[str]:
@@ -305,6 +327,17 @@ class RegistryShape(unittest.TestCase):
         spec["codes"][9]["detail"] = [""]
         with self.assertRaisesRegex(AssertionError, "entry 10 has no `detail` key list"):
             validate_registry(spec)
+
+
+class RecipeExample(unittest.TestCase):
+    def test_the_recipe_example_parses_with_the_loader(self) -> None:
+        example = recipe_example()
+        check_entry(example, "the example", RECIPE)
+        self.assertEqual(
+            example["position"],
+            len(registry_entries()) + 1,
+            "the recipe's example is an append, so its `position` is one past the last entry",
+        )
 
 
 class SectionTenOrder(unittest.TestCase):
