@@ -599,9 +599,7 @@ mod tests {
             match state {
                 super::FactState::Value => all.contains(&super::FactState::Value),
                 super::FactState::Unsupported => all.contains(&super::FactState::Unsupported),
-                super::FactState::NotImplemented => {
-                    all.contains(&super::FactState::NotImplemented)
-                }
+                super::FactState::NotImplemented => all.contains(&super::FactState::NotImplemented),
                 super::FactState::Unknown => all.contains(&super::FactState::Unknown),
             }
         }
