@@ -204,14 +204,11 @@ impl Rig {
         self.server.on_bytes(self.id, bytes, self.now);
         self.now += MS;
         self.server.poll(self.now);
-        loop {
-            let Some((first, second)) = self
-                .server
-                .output(self.id, self.now)
-                .map(|[a, b]| (a.to_vec(), b.to_vec()))
-            else {
-                break;
-            };
+        while let Some((first, second)) = self
+            .server
+            .output(self.id, self.now)
+            .map(|[a, b]| (a.to_vec(), b.to_vec()))
+        {
             if first.is_empty() && second.is_empty() {
                 break;
             }
