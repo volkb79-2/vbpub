@@ -2284,7 +2284,7 @@ nor the turn. A client naming N distinct valid units in one tick still runs N
 reply and every subscription tick waits up to 2 s per name. Neither the observer level's
 `max_connections_per_uid` (64, `crates/serve/src/limits.rs`) nor the name grammar bounds how
 many distinct names one uid may ask about; the cache is process-wide, so a cached refusal is
-also served to every other observer for the rest of the tick.
+also served to every other observer for the rest of the tick while the cap keeps it.
 
 **Proposal.** One per-uid credit for distinct unit resolutions, spent once per name that is not
 already in the tick cache, with a host-owned limit (no default in code: a missing key refuses
