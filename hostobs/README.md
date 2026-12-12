@@ -125,6 +125,13 @@ the numbers that confirm decision D4 are in [`docs/SP-4-WIRE-SIZES.md`](docs/SP-
 The normative `hostobs/1` protocol (connection, frames, verbs, budgets, the Python access path) is
 [`docs/WIRE.md`](docs/WIRE.md).
 
+The closed wire error-code list is not one of those fixture cases: its one source is
+`fixtures/registry/error-codes.json`, and the four copies — `Code::ALL`'s order and `Code::name`'s
+spellings, `ERROR_CODES`, the Python fixture and WIRE §10 — are each compared to it. A contributor
+adding a code follows [`docs/ADDING-AN-ERROR-CODE.md`](docs/ADDING-AN-ERROR-CODE.md); the reason it
+is one file rather than pairwise pins is
+[`docs/DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md#wire-one-registry-for-the-closed-code-list-d-hob128-1).
+
 The test-quality record includes hand mutation campaigns, recorded in
 [`docs/HAND-MUTANTS-M1.md`](docs/HAND-MUTANTS-M1.md) (twenty-one mutations, all killed),
 [`docs/HAND-MUTANTS-M1B.md`](docs/HAND-MUTANTS-M1B.md) (thirty-one mutations, all killed) and
