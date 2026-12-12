@@ -203,10 +203,19 @@ observation even when Claude writes one row per content block. Identical usage
 copies collapse; conflicting copies count as one call with unknown token and
 cost dimensions and make coverage indeterminate. This report-layer rule does
 not change the per-record `extract-report` ledger.
+Claude sources are read in two streaming passes: the first builds a compact,
+content-free usage index keyed by safe message IDs, and the second aggregates
+the rows. Memory for this index grows with the number of unique safe IDs. If
+the index pass stops early, repeated IDs missing from that partial index are
+retained once with unknown usage and the family is marked indeterminate. Rows
+without a safe ID remain separate observations and are disclosed because they
+cannot be reliably deduplicated.
 Informational codes include `duplicate_member`, `duplicate_run`,
 `duplicate_claude_usage` (repeated identical Claude usage rows collapsed by
-message ID), `no_usage_recorded` (readable source without token-usage records),
-and `run_source_relocated` (filename match with unverified identity).
+message ID), `unidentified_claude_usage` (assistant usage rows without a safe
+`message.id`, retained separately because they cannot be deduplicated),
+`no_usage_recorded` (readable source without token-usage records), and
+`run_source_relocated` (filename match with unverified identity).
 Partial codes include `duplicate_file_alias`, `duplicate_sidecar_id`,
 `duplicate_subagent_id`, `invalid_subagent_transcript`, `malformed_sidecar`,
 `missing_family_entry`, `missing_member_cwd`, `missing_parent`,
