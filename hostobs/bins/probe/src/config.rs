@@ -37,6 +37,7 @@ const KEY_STORE_DIR: &str = "store.dir";
 const KEY_STORE_TMPFS_DIR: &str = "store.tmpfs_dir";
 const KEY_EVENTS_CAP_BYTES: &str = "store.events_cap_bytes";
 const KEY_EVENTS_RING_BYTES: &str = "store.events_ring_bytes";
+const KEY_AUTHORED_ROOTS: &str = "resource_limits.authored_fragment_roots";
 const EVENT_MAX_PAYLOAD: u32 = 16 * 1024;
 
 /// A parsed probe configuration.
@@ -48,6 +49,8 @@ pub(crate) struct Config {
     pub(crate) tick_ms: u32,
     /// The cgroup tree the sampler walks.
     pub(crate) cgroup_root: PathBuf,
+    /// The authored systemd fragment roots `resource-limits` trusts.
+    pub(crate) authored_fragment_roots: Vec<PathBuf>,
     /// The largest row count a selection may resolve to.
     pub(crate) max_rows: u32,
     /// Sustained annotation rate per uid.
@@ -268,6 +271,7 @@ struct Document {
     probe: Probe,
     limits: Limits,
     store: StoreTable,
+    resource_limits: ResourceLimits,
 }
 
 #[derive(Deserialize)]
@@ -284,6 +288,12 @@ struct Limits {
     max_rows: Spanned<u32>,
     annotate_rate_per_s: Spanned<u32>,
     annotate_burst: Spanned<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResourceLimits {
+    authored_fragment_roots: Spanned<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -358,16 +368,58 @@ fn parse(text: &str) -> Result<Config, ConfigError> {
         ));
     }
     let store = parse_store(text, document.store)?;
+    let authored_fragment_roots = parse_authored_roots(text, &document.resource_limits)?;
 
     Ok(Config {
         levels,
         tick_ms,
         cgroup_root: PathBuf::from(cgroup_root),
+        authored_fragment_roots,
         max_rows,
         annotate_rate_per_s,
         annotate_burst,
         store,
     })
+}
+
+/// The required `[resource_limits] authored_fragment_roots` list: the roots a unit's
+/// `FragmentPath` must be under for `resource-limits` to answer for it.
+///
+/// An empty list is refused: it would accept no unit at all, so the probe could advertise
+/// the verb and never answer it. Every root must be an absolute path with no `..` component
+/// and no control character, the same path rules `probe.cgroup_root` has.
+fn parse_authored_roots(
+    source: &str,
+    table: &ResourceLimits,
+) -> Result<Vec<PathBuf>, ConfigError> {
+    let roots = table.authored_fragment_roots.get_ref();
+    if roots.is_empty() {
+        return Err(ConfigError::semantic(
+            source,
+            &table.authored_fragment_roots.span(),
+            KEY_AUTHORED_ROOTS,
+            "must list at least one absolute systemd fragment root",
+        ));
+    }
+    let mut paths = Vec::with_capacity(roots.len());
+    for root in roots {
+        let path = Path::new(root);
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|component| component == Component::ParentDir)
+            || root.chars().any(char::is_control)
+        {
+            return Err(ConfigError::semantic(
+                source,
+                &table.authored_fragment_roots.span(),
+                KEY_AUTHORED_ROOTS,
+                "every root must be absolute and contain no .. component",
+            ));
+        }
+        paths.push(path.to_path_buf());
+    }
+    Ok(paths)
 }
 
 fn parse_store(source: &str, table: StoreTable) -> Result<StoreSettings, ConfigError> {
@@ -640,7 +692,8 @@ mod tests {
 
     use super::{
         decode, map_levels, parse, parse_args, read, Action, Config, Level, LevelMapError, Path,
-        ServerLimits, StoreSettings, MAX_CAP_BYTES, MAX_CONFIG_BYTES, MAX_RING_BYTES,
+        ServerLimits, StoreSettings, KEY_AUTHORED_ROOTS, MAX_CAP_BYTES, MAX_CONFIG_BYTES,
+        MAX_RING_BYTES,
     };
 
     const EXAMPLE: &str = r#"[probe]
@@ -658,6 +711,14 @@ dir = "/var/lib/hostobs/probe"
 tmpfs_dir = "/run/hostobs/tiers"
 events_cap_bytes = 67108864
 events_ring_bytes = 4194304
+
+[resource_limits]
+authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
+"#;
+
+    const TEST_RESOURCE_LIMITS: &str = r#"
+[resource_limits]
+authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
 "#;
 
     const TEST_STORE: &str = r#"
@@ -703,6 +764,9 @@ events_ring_bytes = 4194304
         } else {
             format!("{text}{TEST_STORE}")
         };
+        if !complete.contains("[resource_limits]") {
+            complete.push_str(TEST_RESOURCE_LIMITS);
+        }
         if complete.contains("[limits]") && !complete.contains("annotate_rate_per_s") {
             let insert_at = complete.find("\n[store]").unwrap_or(complete.len());
             complete.insert_str(
@@ -732,6 +796,10 @@ events_ring_bytes = 4194304
                 levels: vec![Level::Observe, Level::Operator],
                 tick_ms: 1_000,
                 cgroup_root: "/sys/fs/cgroup".into(),
+                authored_fragment_roots: vec![
+                    "/usr/lib/systemd/system".into(),
+                    "/etc/systemd/system".into(),
+                ],
                 max_rows: 1_024,
                 annotate_rate_per_s: 50,
                 annotate_burst: 64,
@@ -971,13 +1039,38 @@ max_rows = 1
                  [limits]\nmax_rows=1\nannotate_rate_per_s=50\n",
             ),
         ] {
-            let complete = if key.starts_with("annotate_") {
-                format!("{text}{TEST_STORE}")
-            } else {
-                with_store(text)
-            };
+            let complete = with_store(text);
             let error = one_line(parse(&complete).expect_err("required key is missing"));
             assert!(error.contains(key), "missing {key:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_resource_limits_table_is_required_and_its_roots_are_absolute_and_nonempty() {
+        let without = "[probe]\nlevels=[\"observe\"]\ntick_ms=100\ncgroup_root=\"/\"\n\
+                       [limits]\nmax_rows=1\nannotate_rate_per_s=50\nannotate_burst=64\n";
+        let error = one_line(
+            parse(&format!("{without}{TEST_STORE}")).expect_err("no [resource_limits] table"),
+        );
+        assert!(
+            error.contains("resource_limits"),
+            "the refusal names the missing table: {error}"
+        );
+        for roots in [
+            "[]",
+            "[\"relative/systemd\"]",
+            "[\"/usr/../lib/systemd/system\"]",
+            "[\"/usr/lib/systemd/sy\u{7}stem\"]",
+        ] {
+            let text = format!(
+                "{without}{TEST_STORE}[resource_limits]\nauthored_fragment_roots = {roots}\n"
+            );
+            let error =
+                one_line(parse(&text).expect_err("a bad root list is refused"));
+            assert!(
+                error.contains(KEY_AUTHORED_ROOTS),
+                "the refusal names {KEY_AUTHORED_ROOTS}: {error}"
+            );
         }
     }
 

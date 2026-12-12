@@ -869,7 +869,7 @@ pub fn parse_pressure(
 /// # Errors
 ///
 /// [`KernelError::Absent`] for a missing file, [`KernelError::Read`] for a failure.
-pub fn read_file<F: Fs>(
+pub fn read_file<F: Fs + ?Sized>(
     fs: &F,
     dir: &Path,
     file: &str,

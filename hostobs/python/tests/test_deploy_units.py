@@ -217,7 +217,9 @@ class DeployUnits(unittest.TestCase):
 
     def test_config_has_exactly_the_probe_process_keys(self):
         self.assertEqual(
-            set(self.config), {"probe", "limits", "store"}, f"{CONFIG}: root table keys"
+            set(self.config),
+            {"probe", "limits", "store", "resource_limits"},
+            f"{CONFIG}: root table keys",
         )
         self.assertEqual(
             set(self.config["probe"]),
@@ -254,6 +256,11 @@ class DeployUnits(unittest.TestCase):
             self.config["limits"]["annotate_burst"],
             64,
             f"{CONFIG}: [limits] annotate_burst",
+        )
+        self.assertEqual(
+            set(self.config["resource_limits"]),
+            {"authored_fragment_roots"},
+            f"{CONFIG}: [resource_limits] keys",
         )
         self.assertEqual(
             set(self.config["store"]),

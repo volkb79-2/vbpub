@@ -20,8 +20,9 @@ paths are not retained together. HOB-124 records the evidence and delivery crite
 
 The observer-level request uses `HOSTOBS_OBSERVER_SOCKET`. Trusted systemd fragment roots come
 from the required, nonempty `[resource_limits].authored_fragment_roots` list in
-`/etc/hostobs/hostobsd.toml` when this verb ships; the reader will have no inline fallback.
-Do not add this table before M5: the shipped parser refuses unknown tables (exit 2). It is an annotation-grade host fact: a
+`/etc/hostobs/hostobsd.toml`; the reader has no inline fallback, and since M5 the table is
+required: the parser refuses a configuration without it and a start-up refuses an empty list
+(an empty list would accept no unit while the observer advertises the verb). It is an annotation-grade host fact: a
 caller reads a current answer and writes its own annotation. The result carries facts directly, not
 as a metric column, a sample or a time window. Sampling would attach an age and tick boundary to
 host policy that the caller needs at the time it acts; a window would attribute facts over an
@@ -34,6 +35,17 @@ estate's documented typo'd-slice hazard is why the reader requires `LoadState = 
 `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`. It refuses the
 request if any part of that chain cannot be established.
 
+The systemd read is one bounded `systemctl show` child (three properties, a two-second deadline
+and a 16 KiB output bound) started in `crates/act`, the one package `tools/check-lints.py` lets
+start a process. It runs on the server thread, so `resource-limits` is the second backend call
+allowed to block after `annotate` (PROBE-PROCESS.md §(b)); what bounds it is the deadline itself
+plus six byte-bounded file reads per slice. Two alternatives stay rejected: a system-bus client
+of our own (no such crate is in the lock file, and a hand-rolled bus is a second protocol to
+keep correct) and a worker pool with completion events (PROBE-PROCESS.md §(b), lost with D5).
+The unit's quality vocabulary is translated to the four wire states in exactly one place,
+`crates/kernel/src/resource_limits.rs`; the probe copies the four states variant for variant and
+adds no second interpretation.
+
 `cpu.max` stays as quota and period. Dividing them into one derived number would lose the kernel's
 inputs, make `max` look numeric, and hide how callers should compare a child with its ancestors. A
 quota of `max` is no quota, not a very large quota; period remains its own value. PSI `avg10`,
@@ -44,7 +56,9 @@ The public refusal vocabulary is closed: `unit-unresolvable` (systemd cannot res
 slices), `cgroup-path-not-absolute` (resolved `ControlGroup` is not absolute), `unsupported` (the
 kernel does not provide a fact), `not-implemented` (this build does not read a fact), and `unknown`
 (the fact could not be determined). The last three are fact states; they are not interchangeable,
-and `budget` is never used for them. The current build still reserves and does not serve the verb.
+and `budget` is never used for them. The verb is served at `observer`: the probe resolves one
+unit through systemd and reads each enclosing slice. No gate proves a real host's systemd or
+cgroup answer; only a host run does (the adapter's seams are what the gate tests).
 
 **One vocabulary for fact states.** A leaf `state` is not a second quality language: it maps the
 `model` quality vocabulary to the four `resource-limits/1` states once, here. `value` is the

@@ -7,7 +7,7 @@ use hostobs_kernel::fs::RealFs;
 use hostobs_kernel::identity::cgroup_identity;
 use hostobs_kernel::procfs::Roots;
 use hostobs_model::quality::Quality;
-use hostobs_probe::live::ProbeBackend;
+use hostobs_probe::live::{HostFacts, ProbeBackend};
 use hostobs_probe::sampler::{Published, Sampler, SamplerConfig, Tick};
 use hostobs_proto::dict::Entry;
 use hostobs_proto::envelope::{check_end, check_rep};
@@ -47,6 +47,12 @@ fn fixture_store_with_ring(temp: &TempDir, ring_bytes: u64) -> Store {
 
 fn fixture_annotator() -> Annotator {
     Annotator::new(50, 64).expect("deployed annotation limits")
+}
+
+fn host_facts() -> HostFacts {
+    // This file never asks a host fact; a `resource-limits` request here would be refused
+    // `internal` rather than answered from a fixture that is not a host.
+    HostFacts::refusing(fixture_base().join("cgroupfs"))
 }
 
 fn identity() -> Identity {
@@ -109,6 +115,7 @@ fn server(
             published,
             fixture_store(temp),
             fixture_annotator(),
+            host_facts(),
             || 0,
         ),
     );
@@ -144,6 +151,7 @@ fn server_with_ring(
             published,
             fixture_store_with_ring(temp, ring_bytes),
             fixture_annotator(),
+            host_facts(),
             || 0,
         ),
     );
@@ -768,6 +776,7 @@ fn direct_backend_unavailable_is_distinct_from_a_nonexistent_path() {
         Arc::clone(&published),
         fixture_store(&temp),
         fixture_annotator(),
+        host_facts(),
         || 0,
     );
     let selection =
@@ -1481,6 +1490,7 @@ fn annotating_backend(temp: &TempDir, annotator: Annotator) -> ProbeBackend {
         Arc::new(Published::new(STARTED, WALL)),
         fixture_store(temp),
         annotator,
+        host_facts(),
         || 0,
     )
 }
