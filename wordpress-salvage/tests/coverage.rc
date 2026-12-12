@@ -1,0 +1,8 @@
+# Coverage configuration for the ASSAY R1 lane (`tests/coverage_lane.sh`).
+# Shared by the pytest parent (COVERAGE_RCFILE) and every CLI child
+# (COVERAGE_PROCESS_START): `parallel = true` keeps one data file per process,
+# and the lane combines them before writing coverage.json.
+[run]
+branch = true
+source = wpsalvage
+parallel = true

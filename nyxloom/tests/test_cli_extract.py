@@ -12,12 +12,12 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from nyxloom.cli_harness import main as harness_main
+from nyxloom.session_extract import follow as follow_mod
+from nyxloom.session_extract import read_since_marker
+from nyxloom.session_extract.locate import escape_cwd
 
 from nyxloom import cli
-from nyxloom.cli_harness import main as harness_main
-from nyxloom.session_extract import read_since_marker
-from nyxloom.session_extract import follow as follow_mod
-from nyxloom.session_extract.locate import escape_cwd
 
 
 def _rec(**kw):
@@ -61,6 +61,27 @@ def _write_codex_fixture(tmp_path: Path) -> Path:
     ]
     fp = tmp_path / "rollout.jsonl"
     fp.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+    return fp
+
+
+def _write_pi_fixture(tmp_path: Path) -> Path:
+    records = [
+        {"type": "session", "version": 3, "id": "pi-session", "cwd": str(tmp_path)},
+        {
+            "type": "message", "id": "entry001", "parentId": None,
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "message": {"role": "user", "content": "Please find the Pi needle"},
+        },
+        {
+            "type": "message", "id": "entry002", "parentId": "entry001",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "I found the matching record."},
+            ]},
+        },
+    ]
+    fp = tmp_path / "pi-session.jsonl"
+    fp.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
     return fp
 
 
@@ -520,6 +541,16 @@ def test_extract_debug_works_for_codex_too(tmp_path, capsys):
     assert "hi" in out
 
 
+def test_extract_debug_works_for_pi(tmp_path, capsys):
+    fp = _write_pi_fixture(tmp_path)
+    exit_code = harness_main(["extract-debug", str(fp), "--format", "pi", "--no-color"])
+    out = capsys.readouterr().out
+
+    assert exit_code == 0
+    assert "Please find the Pi needle" in out
+    assert "I found the matching record." in out
+
+
 def test_extract_debug_opencode_single_session_needs_no_session_flag(tmp_path, capsys):
     db = _write_opencode_fixture(tmp_path, n_sessions=1)
     exit_code = harness_main(["extract-debug", str(db)])
@@ -559,7 +590,7 @@ def test_extract_debug_opencode_no_sessions_errors(tmp_path, capsys):
 
 def test_extract_debug_rejects_a_format_unsupported_by_lossless(tmp_path, capsys, monkeypatch):
     # --format's own argparse choices already refuse anything outside
-    # claude-code/codex/opencode, so this branch (cmd_extract_debug's own
+    # claude-code/codex/pi/opencode, so this branch (cmd_extract_debug's own
     # "does not support {fmt!r}" fallback) is only reachable if adapter
     # auto-detection ever returns a name --format's choices haven't caught
     # up to -- a real registry/CLI drift scenario, exercised here by
@@ -958,9 +989,9 @@ def _write_claude_code_family_fixture(tmp_path: Path) -> Path:
     resolved via toolUseId cross-reference, not isSidechain."""
     root = tmp_path / "root.jsonl"
     root.write_text("\n".join(json.dumps(r) for r in [
-        _rec(type="user", uuid="u1", timestamp="2026-01-01T00:00:00Z",
+        _rec(type="user", uuid="u1", sessionId="root", timestamp="2026-01-01T00:00:00Z",
              message={"role": "user", "content": "please look into this"}),
-        _rec(type="assistant", uuid="a1", timestamp="2026-01-01T00:00:01Z",
+        _rec(type="assistant", uuid="a1", sessionId="root", timestamp="2026-01-01T00:00:01Z",
              message={"role": "assistant", "content": [
                  {"type": "tool_use", "id": "tu-child1", "name": "Agent", "input": {}},
              ]}),
@@ -1021,6 +1052,175 @@ def test_extract_sessions_claude_code_same_family_from_a_child_file(tmp_path, ca
     assert "(interactive session)" in out
     assert "Child one task" in out
     assert "Grandchild task" in out
+
+
+def test_extract_include_subagents_keeps_single_target_default_and_labels_family(
+    tmp_path, capsys,
+):
+    root = _write_claude_code_family_fixture(tmp_path)
+    default_status = harness_main([
+        "extract", str(root), "--format", "claude-code", "--json", "--profile", "all",
+    ])
+    default_payload = json.loads(capsys.readouterr().out)
+
+    family_status = harness_main([
+        "extract", str(root), "--format", "claude-code", "--json", "--profile", "all",
+        "--include-subagents",
+    ])
+    family_payload = json.loads(capsys.readouterr().out)
+
+    assert default_status == 0
+    assert default_payload["source"].get("family_members") is None
+    assert all("Child one task" not in event["text"] for event in default_payload["events"])
+    assert family_status == 0
+    assert family_payload["source"]["family_status"] == "complete"
+    family_members = family_payload["source"]["family_members"]
+    assert {member["subagent_id"] for member in family_members if member["role"] == "subagent"} == {
+        "child1", "child2",
+    }
+    primary_members = [member for member in family_members if member["role"] == "primary"]
+    assert len(primary_members) == 1
+    assert primary_members[0]["subagent_id"] is None
+    assert any("please look into this" in event["text"] for event in family_payload["events"])
+    child_events = [
+        event for event in family_payload["events"] if event.get("subagent_id")
+    ]
+    assert {event["subagent_id"] for event in child_events} == {"child1", "child2"}
+    assert all(event["parent_session_id"] == "root" for event in child_events)
+    assert all("[agent family:" in event["text"] for event in child_events)
+
+
+def test_extract_family_fallbacks_for_unlabelled_children_and_empty_events(
+    tmp_path, monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from nyxloom.session_extract import locate
+    from nyxloom.session_extract.events import EventKind, NormalizedEvent
+
+    pi_path = tmp_path / "pi-child.jsonl"
+    opencode_path = tmp_path / "opencode-child.jsonl"
+    family = locate.SessionFamily(
+        client="claude", root_session_id=None, requested_path=pi_path, primary=None,
+        members=(
+            locate.FamilyMember(
+                client="pi", session_id="pi-child", path=pi_path,
+                role="subagent", subagent_id="agent-pi",
+            ),
+            locate.FamilyMember(
+                client="opencode", session_id="ses_child", path=opencode_path,
+                role="subagent", subagent_id="agent-open",
+            ),
+        ),
+    )
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: family)
+    calls = []
+
+    def fake_extract(path, _config, *, fmt, session_id):
+        calls.append((path, fmt, session_id))
+        if fmt == "pi":
+            event = NormalizedEvent(
+                seq=1, marker="pi-event", timestamp="", kind=EventKind.ASSISTANT_TEXT,
+                text="pi child output",
+            )
+            return SimpleNamespace(
+                events=[event], all_events=[], format=fmt,
+                session_id="pi-child", last_marker="cursor",
+            )
+        return SimpleNamespace(
+            events=[], all_events=[], format=fmt,
+            session_id="open-child", last_marker="cursor",
+        )
+
+    monkeypatch.setattr("nyxloom.session_extract.extract", fake_extract)
+
+    result = cli._extract_resolved_family(pi_path, None, object(), None)
+
+    assert calls == [
+        (pi_path, "pi", None),
+        (opencode_path, "opencode", "ses_child"),
+    ]
+    assert result.session_id == "pi-child"
+    assert result.last_marker is None
+    assert result.all_events == []
+    assert result._family_status == "complete"
+    assert result._family_members[0]["parent_session_id"] is None
+    event = result.events[0]
+    assert event.text.startswith(
+        "[agent family: parent=unknown; subagent=agent-pi; type=unknown]\n"
+    )
+    assert event.meta["family_parent_session_id"] == ""
+    assert event.meta["family_agent_type"] == "unknown"
+    assert event.meta["family_description"] == ""
+    assert "family_spawn_depth" not in event.meta
+
+
+def test_extract_family_sorts_timestamps_as_instants_across_offsets(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from nyxloom.session_extract import locate
+    from nyxloom.session_extract.events import EventKind, NormalizedEvent
+
+    root = tmp_path / "parent.jsonl"
+    child = tmp_path / "child.jsonl"
+    family = locate.SessionFamily(
+        client="claude", root_session_id="parent", requested_path=root,
+        primary=locate.FamilyMember("claude", "parent", root, "primary"),
+        members=(
+            locate.FamilyMember("claude", "parent", root, "primary"),
+            locate.FamilyMember(
+                "claude", "child", child, "subagent", parent_id="parent",
+                subagent_id="agent-child",
+            ),
+        ),
+    )
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: family)
+
+    def fake_extract(path, _config, *, fmt, session_id):
+        is_parent = path == root
+        event_values = (
+            [(1, "parent-event", "2026-12-10T10:00:00+02:00", "parent event")]
+            if is_parent else [
+                (1, "naive-event", "2026-12-10T08:30:00", "naive child event"),
+                (2, "later-event", "2026-12-10T09:00:00Z", "later child event"),
+                (3, "invalid-event", "not-a-timestamp", "invalid child event"),
+            ]
+        )
+        events = [
+            NormalizedEvent(
+                seq=seq, marker=marker, timestamp=timestamp,
+                kind=EventKind.ASSISTANT_TEXT, text=text,
+            )
+            for seq, marker, timestamp, text in event_values
+        ]
+        return SimpleNamespace(
+            events=events, all_events=events, format=fmt,
+            session_id=session_id or ("parent" if is_parent else "child"),
+            last_marker="cursor",
+        )
+
+    monkeypatch.setattr("nyxloom.session_extract.extract", fake_extract)
+
+    result = cli._extract_resolved_family(root, None, object(), None)
+
+    assert [event.text.splitlines()[-1] for event in result.events] == [
+        "parent event", "naive child event", "later child event", "invalid child event",
+    ]
+    assert [event.text.splitlines()[-1] for event in result.all_events] == [
+        "parent event", "naive child event", "later child event", "invalid child event",
+    ]
+
+
+def test_extract_include_subagents_rejects_live_and_partial_modes(tmp_path, capsys):
+    root = _write_claude_code_family_fixture(tmp_path)
+
+    status = harness_main([
+        "extract", str(root), "--include-subagents", "--follow",
+    ])
+
+    error = capsys.readouterr().err
+    assert status == 2
+    assert "cannot be combined with follow" in error
 
 
 def _write_codex_family_fixture(tmp_path: Path) -> tuple[Path, Path]:
@@ -1103,7 +1303,7 @@ def test_extract_sessions_opencode_accepts_the_store_directory(tmp_path, capsys)
 
 
 def test_extract_sessions_codex_directory_scans_each_family_once(tmp_path, capsys):
-    parent, _child = _write_codex_family_fixture(tmp_path)
+    _write_codex_family_fixture(tmp_path)
     (tmp_path / "rollout-invalid.jsonl").write_text("not a rollout\n", encoding="utf-8")
 
     exit_code = harness_main(["extract-sessions", str(tmp_path), "--format", "codex"])
@@ -1282,8 +1482,7 @@ def test_session_discovery_rejects_an_unsupported_directory_format(tmp_path):
 
 
 def test_session_discovery_rejects_an_adapter_without_list_agents(tmp_path, monkeypatch):
-    from nyxloom.session_extract import sessions
-    from nyxloom.session_extract import adapters
+    from nyxloom.session_extract import adapters, sessions
 
     class Adapter:
         name = "fixture"
@@ -1821,7 +2020,7 @@ def test_follow_reports_an_unknown_notify_project_instead_of_crashing(tmp_path, 
     # the middle of a tail.
     from nyxloom import config as config_mod
 
-    monkeypatch.setattr(config_mod, "load_registry", lambda: {})
+    monkeypatch.setattr(config_mod, "load_registry", dict)
     fp = _write_claude_code_fixture(tmp_path)
     exit_code = harness_main(["extract", str(fp), "--follow", "--notify-project", "nope"])
     assert exit_code == 1
@@ -2057,3 +2256,46 @@ def test_session_log_resolution_failure_returns_no_resolution(tmp_path, capsys):
     args = type("Args", (), {"path": str(tmp_path / "missing-session.jsonl")})()
     assert cli._resolve_session_log(args) is None
     assert "neither an existing path" in capsys.readouterr().err
+
+
+def test_extract_family_reports_partial_and_indeterminate_resolution_gaps(
+    tmp_path, monkeypatch, capsys,
+):
+    from nyxloom.session_extract import locate
+
+    source = tmp_path / "session.jsonl"
+    source.write_text("{}\n", encoding="utf-8")
+    issue = locate.FamilyIssue("missing_sidecar", source, "sidecar absent", "partial", "claude")
+    partial = locate.SessionFamily(
+        "claude", "session", source, None, (), issues=(issue,),
+    )
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: partial)
+    with pytest.raises(ValueError, match="contains no readable transcripts"):
+        cli._extract_resolved_family(source, None, None, None)
+    assert "family partial missing_sidecar" in capsys.readouterr().err
+
+    indeterminate_issue = locate.FamilyIssue(
+        "unreadable_sidecar", source, "permission denied", "indeterminate", "claude",
+    )
+    indeterminate = locate.SessionFamily(
+        "claude", "session", source, None, (), issues=(indeterminate_issue,),
+    )
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: indeterminate)
+    with pytest.raises(ValueError, match="indeterminate.*permission denied"):
+        cli._extract_resolved_family(source, None, None, None)
+    assert capsys.readouterr().err == ""
+
+
+def test_cmd_extract_maps_family_resolution_errors_to_cli_status(
+    tmp_path, monkeypatch, capsys,
+):
+    source = _write_claude_code_fixture(tmp_path)
+    monkeypatch.setattr(
+        cli, "_extract_resolved_family",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("family is indeterminate")),
+    )
+
+    status = harness_main(["extract", str(source), "--include-subagents"])
+
+    assert status == 1
+    assert "error: family is indeterminate" in capsys.readouterr().err

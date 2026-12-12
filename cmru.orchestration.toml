@@ -61,7 +61,7 @@ registry = ["ghcr.io"]
 # CMRU requires cli-extended at runtime and a published Run-Gate release for its gate.
 # Run-Gate's full R2 qualification requires the released CGProfile observer.
 # project_order must be a topological order of every level; the preflight enforces it.
-project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "mdt-vsc-companion", "tester-base", "hostobs"]
+project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "mdt-vsc-companion", "tester-base", "hostobs", "wordpress-salvage"]
 default_steps = ["run-tests", "build", "push"]
 execution_mode = "project-first"
 # Repository credentials live in gitignored root cmru.secret.toml. A project may
@@ -347,3 +347,9 @@ age_window_days = 14
 
 [versions.discovery]
 scope = "shipped"
+
+# Consumer-side WordPress salvage (static mirror + content kit). Its runtime
+# dependency is the cli-extended wheel; the gate image carries the test closure.
+[orchestration.project.wordpress-salvage]
+config = "wordpress-salvage/cmru.toml"
+depends_on = ["cli-extended"]

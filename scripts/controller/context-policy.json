@@ -14,5 +14,19 @@
     "blocked": "[context] Blocked: this run must yield now. Only these work: write, edit or read of {prime}; git status, git log, git diff, git rev-parse; wc -c. {how}",
     "blocked_repeat": "[context] Blocked: this run must yield now; write the priming brief to {prime}, then stop with the YIELD line.",
     "how": "To yield: write a priming brief to {prime} with the headings '## 1 Position', '## 2 Worktree', '## 3 Key facts', '## 4 Tool results', '## 5 Decisions', '## 6 Failing tests', '## 7 Next 3 actions', '## 8 Open questions' (under 24000 bytes, no secrets), run wc -c on it, then stop and make the last line of your reply: YIELD run={run} gauge={used}k boundary=\"<where you are>\" brief={prime} next=\"<next step>\". On a yield: no report, no DONE line, no commit. If your brief has its own yield section, its rules apply too."
+  },
+  "controller": {
+    "inform_tokens": 200000,
+    "urge_tokens": 250000,
+    "force_tokens": 300000,
+    "force_grace_calls": 5,
+    "compact_at_tokens": 150000,
+    "note_every_calls": 15,
+    "compact_hint_percent": 60,
+    "_owner": "This block is the BASE owner of the controller pressure ladder, compact trigger and note cadence; consumers DERIVE from it. Consumers: hooks/ctx-hooks.py, pi-ctl/core.mjs, pi-ctx-note-extension.js and ctl-keepalive.sh (force_tokens cap). EXPLICIT per-session overrides must be reported by source: CTX_INFORM_AT/CTX_URGE_AT/CTX_FORCE_AT/CTX_FORCE_GRACE/CTX_SOFT_AGENT, PI_CTX_COMPACT_HINT and a role-profile AGCTL_CTX_COMPACT_HINT. No script may carry a second literal default.",
+    "arm_tokens": 100000,
+    "agent_soft_tokens": 200000,
+    "pressure_step_tokens": 50000,
+    "note_step_tokens": 10000
   }
 }

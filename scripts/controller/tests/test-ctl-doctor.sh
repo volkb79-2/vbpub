@@ -47,9 +47,9 @@ mkdir -p "$REPO"
 printf '[environments.tester-unified]\nmode = "ephemeral"\nimage = "fixture-image:1"\n' > "$REPO/run-gate.root.toml"
 
 write_env() {
-  # $1 home; remaining arguments are the lines of controller.local.env
+  # $1 home; remaining arguments are the lines of .env.controller.local
   local home=$1; shift
-  printf '%s\n' '# test fixture' 'NETCUP_TOKEN=TOPSECRET-envvalue-123' "CONTROLLER_GATE_LOCK=\"$home/gate.lock\"" "CONTROLLER_GATE2_LOCK=\"$home/gate2.lock\"" "$@" > "$home/controller.local.env"
+  printf '%s\n' '# test fixture' 'NETCUP_TOKEN=TOPSECRET-envvalue-123' "CONTROLLER_GATE_LOCK=\"$home/gate.lock\"" "CONTROLLER_GATE2_LOCK=\"$home/gate2.lock\"" "$@" > "$home/.env.controller.local"
 }
 fixture() {
   # $1 name; sets H to a complete, passing controller home. $2 overrides its path (a default $HOME/controller case)
@@ -226,27 +226,27 @@ H=$ROOT/does-not-exist run_doctor --
 expect_rc 1 'missing CONTROLLER_HOME'
 line '^FAIL home: CONTROLLER_HOME does not exist' 'missing home'
 line '^  fix: mkdir -p ' 'missing home names the fix'
-fixture env-missing; rm "$H/controller.local.env"
+fixture env-missing; rm "$H/.env.controller.local"
 run_doctor --
-expect_rc 1 'missing controller.local.env'
-line '^FAIL env-file: controller.local.env is missing' 'missing env file'
-fixture env-syntax; printf 'BROKEN="unterminated\n' >> "$H/controller.local.env"
+expect_rc 1 'missing host override'
+line '^FAIL env-file: the host override is missing' 'missing env file'
+fixture env-syntax; printf 'BROKEN="unterminated\n' >> "$H/.env.controller.local"
 run_doctor --
-expect_rc 1 'unparsable controller.local.env'
-line '^FAIL env-file: controller.local.env does not parse as shell' 'syntax error'
-fixture env-stray; printf 'touch %s\n' "$ROOT/PWNED" >> "$H/controller.local.env"
+expect_rc 1 'unparsable host override'
+line '^FAIL env-file: the host override does not parse as shell' 'syntax error'
+fixture env-stray; printf 'touch %s\n' "$ROOT/PWNED" >> "$H/.env.controller.local"
 run_doctor --
 expect_rc 1 'a command line in controller.local.env'
-line '^FAIL env-file: controller.local.env has lines that are not NAME=value assignments' 'stray command'
+line '^FAIL env-file: the host override has lines that are not NAME=value assignments' 'stray command'
 [[ ! -e $ROOT/PWNED ]] || fail 'the doctor must not execute a non-assignment line of controller.local.env'
 # The documented limit: the env file is SOURCED, so an assignment that carries a command substitution runs (the doctor only
 # flags non-assignment lines). The docs must say so instead of claiming nothing is executed.
-fixture env-substitution; printf 'SUBST=$(echo ran > %s)\n' "$ROOT/SUBST-RAN" >> "$H/controller.local.env"
+fixture env-substitution; printf 'SUBST=$(echo ran > %s)\n' "$ROOT/SUBST-RAN" >> "$H/.env.controller.local"
 run_doctor --
 [[ -e $ROOT/SUBST-RAN ]] || fail 'the documented limit changed: an assignment with a command substitution is no longer executed when sourced'
 ! grep -qE 'refused, never executed|runs nothing' "$SCRIPT_DIR/../README.md" "$SCRIPT_DIR/../docs/CONFIGURATION.md" "$DOCTOR" || fail 'the docs claim the env file is never executed'
-grep -qF 'shell-SOURCED by lib.sh' "$DOCTOR" || fail 'the doctor header must say that controller.local.env is sourced'
-grep -qF 'SOURCED by `scripts/controller/lib.sh`' "$SCRIPT_DIR/../docs/CONFIGURATION.md" || fail 'CONFIGURATION must say that controller.local.env is sourced'
+grep -qF 'PARSED as NAME=value assignments by lib.sh' "$DOCTOR" || fail 'the doctor header must say that the host file is parsed, not sourced'
+grep -qF 'PARSED (not sourced as a script) by' "$SCRIPT_DIR/../docs/CONFIGURATION.md" || fail 'CONFIGURATION must say that the host file is parsed, not sourced'
 
 # --- host table
 fixture hosts-missing; rm "$H/hosts.local.json"
@@ -303,7 +303,7 @@ line '^  fix: point -o UserKnownHostsFile at a pinned known_hosts file' '/dev/nu
 ! grep -q '^OK hosts:main:alpha:' "$ROOT/out" || fail 'an alias with a /dev/null pin must not be reported OK'
 
 # --- the local gate slots: gate-run.sh needs both lock paths (absolute, distinct, in a writable directory)
-fixture locks-unset; grep -vE '^CONTROLLER_GATE2?_LOCK=' "$H/controller.local.env" > "$H/env.tmp"; mv -- "$H/env.tmp" "$H/controller.local.env"
+fixture locks-unset; grep -vE '^CONTROLLER_GATE2?_LOCK=' "$H/.env.controller.local" > "$H/env.tmp"; mv -- "$H/env.tmp" "$H/.env.controller.local"
 run_doctor --
 expect_rc 1 'both gate locks unset'
 line '^FAIL CONTROLLER_GATE_LOCK: CONTROLLER_GATE_LOCK is not set: gate-run.sh exits 2' 'the first lock is required'
@@ -358,12 +358,12 @@ run_doctor --
 expect_rc 1 'slot 2 collides with the derived slot 3'
 line '^FAIL gate-locks: gate slots 2 and 3 use the same lock path .*/gate3.lock: gate-run.sh refuses it' 'a collision with a derived slot is a failure'
 no_line 'CONTROLLER_GATE_LOCK and CONTROLLER_GATE2_LOCK are the same path' 'only the colliding pair is reported'
-fixture slots-one; write_env "$H" 'CONTROLLER_GATE_SLOTS=1'; grep -v '^CONTROLLER_GATE2_LOCK=' "$H/controller.local.env" > "$H/env.tmp"; mv -- "$H/env.tmp" "$H/controller.local.env"
+fixture slots-one; write_env "$H" 'CONTROLLER_GATE_SLOTS=1'; grep -v '^CONTROLLER_GATE2_LOCK=' "$H/.env.controller.local" > "$H/env.tmp"; mv -- "$H/env.tmp" "$H/.env.controller.local"
 run_doctor --
 expect_rc 0 'one slot needs no CONTROLLER_GATE2_LOCK'
 line '^INFO gate-slots: effective local gate slots: 1 \(CONTROLLER_GATE_SLOTS\)' 'one slot is printed'
 no_line 'CONTROLLER_GATE2_LOCK' 'one slot does not mention the second lock'
-fixture slots-one-unset; write_env "$H" 'CONTROLLER_GATE_SLOTS=1'; grep -vE '^CONTROLLER_GATE2?_LOCK=' "$H/controller.local.env" > "$H/env.tmp"; mv -- "$H/env.tmp" "$H/controller.local.env"
+fixture slots-one-unset; write_env "$H" 'CONTROLLER_GATE_SLOTS=1'; grep -vE '^CONTROLLER_GATE2?_LOCK=' "$H/.env.controller.local" > "$H/env.tmp"; mv -- "$H/env.tmp" "$H/.env.controller.local"
 run_doctor --
 expect_rc 1 'one slot still needs CONTROLLER_GATE_LOCK'
 line '^FAIL CONTROLLER_GATE_LOCK: CONTROLLER_GATE_LOCK is not set' 'the first lock stays required'

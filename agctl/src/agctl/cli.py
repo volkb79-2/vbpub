@@ -378,6 +378,15 @@ def build_cli(cli_identity: CliIdentity | None = None):
             delegate=build_context_cli(resolved_identity),
         )
     )
+    from .jobs_cli import build_job_cli
+
+    registry.register(
+        VerbSpec(
+            "job",
+            description="register background jobs and stream their events across sessions (mutating)",
+            delegate=build_job_cli(resolved_identity),
+        )
+    )
     return registry.build()
 
 

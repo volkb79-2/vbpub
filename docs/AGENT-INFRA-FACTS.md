@@ -173,6 +173,20 @@ Thresholds come from `scripts/controller/context-policy.json` (soft 120 000, har
 - A pi brief needs a **start-priming list** of `file:line` pointers. Measured: a primed
   successor made its first edit at ~7 tool calls; an unprimed one spent 60 one-call turns
   reading single `sed` ranges.
+- **That orientation estimate is measured by the estate's own tool**, offline and
+  stdlib-only: `python3 nyxloom/tools/jsonl-metrics.py orient <run.jsonl>` prints
+  calls, ~tokens and classified files before the first recognized file write.
+  Auto-detection recognizes Claude `assistant`/`user` message envelopes and a
+  supported Pi run-only record in the first 16 lines. A stored Pi session,
+  unsupported Pi version, or unrecognized JSONL shape is refused; compaction
+  records alone do not identify a Pi run because stored sessions can contain them.
+  `orient-pi` selects the Pi reader for a supported version-3 run stream.
+  The pi engine pairs each call by `toolCallId`, measures its `tool_execution_end`
+  result, ignores cumulative `tool_execution_update`/`message_update` snapshots, and
+  reports unknown record types, incomplete pairs and unclassified paths. Common Bash
+  writes end the boundary, but that command scan is heuristic: arbitrary programs can
+  write in ways it cannot recognize, so the output does not claim a complete boundary
+  when Bash calls are present.
 - `pi-impl.sh` appends `implementer-prompt-rules.md` (which carries the batching rule) and
   the yield block. It does **not** append `implementer-run-and-selfcheck-block.md` — the
   caller must. Rendered, with the package's own project and lanes.

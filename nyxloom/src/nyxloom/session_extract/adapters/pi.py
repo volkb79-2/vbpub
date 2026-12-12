@@ -27,10 +27,11 @@ reads both:
 
 What is read, and why:
 
-* ``user`` text content -> ``OPERATOR_TEXT``. pi's ``system`` message carries
-  the harness preamble/rules/skills, which is harness framing, never operator
-  intent (a real stored session records it as ``role: "system"`` with
-  ``sections``).
+* ``user`` text content blocks -> one event per projected block in content
+  order. A ``/compact`` block is a lifecycle event; adjacent prose remains an
+  operator-text event. pi's ``system`` message carries the harness
+  preamble/rules/skills, which is framing, never operator intent (a real stored
+  session records it as ``role: "system"`` with ``sections``).
 * ``assistant`` content blocks -> one event per block in content order:
   ``text`` -> ``ASSISTANT_TEXT``, ``thinking`` -> ``THINKING`` (only under
   ``--include-thinking``, like every other adapter), ``toolCall`` ->
@@ -137,7 +138,24 @@ from .. import agentcomms, toolresult
 from ..config import ExtractConfig
 from ..events import EventKind, NormalizedEvent
 
+from ..record_projection import ProjectedRecord
+
 name = "pi"
+
+
+def project_record(
+    record: dict[str, Any], *, source_path: Path | None = None, session_id: str = "",
+    parent_session_id: str | None = None, subagent_id: str | None = None,
+    cwd: str | None = None, source_kind: str | None = None,
+) -> tuple[ProjectedRecord, ...]:
+    """Shared search/extract projection for one stored or streaming Pi record."""
+    from ..record_projection import project_jsonl_record
+
+    return project_jsonl_record(
+        "pi", record, source_path=source_path, session_id=session_id,
+        parent_session_id=parent_session_id, subagent_id=subagent_id, cwd=cwd,
+        pi_source_kind=source_kind,
+    )
 
 _SNIFF_SCAN_LINES = 10
 COMPACTION_LABEL = "[compact boundary]"
@@ -150,6 +168,27 @@ CONTEXT_EDIT_LABEL = "[context edit]"
 MESSAGE_RECORD_TYPES = ("message", "message_end")
 #: Record types that mark a compaction boundary in either shape.
 COMPACTION_RECORD_TYPES = ("compaction", "compaction_start", "compaction_end")
+#: Record types pi emits only in its ``--mode json`` run stream. This includes
+#: skipped lifecycle events as well as projected records, because any one of
+#: them identifies the file shape. The ``session`` header is shared with
+#: stored sessions. Pi can also persist ``compaction_end``, so that event is
+#: excluded from source discrimination even though it is a stream record.
+RUN_STREAM_SKIP_RECORD_TYPES = frozenset({
+    "agent_before_settle", "agent_end", "agent_settled", "agent_start",
+    "auto_retry_end", "auto_retry_start", "bash_execution_update",
+    "compaction_start", "entry_appended", "message_start", "message_update",
+    "model_select", "queue_update", "session_before_compact",
+    "session_before_tree", "session_compact", "session_compact_failed",
+    "session_info_changed", "session_shutdown", "session_start", "session_tree",
+    "summarization_retry_attempt_start", "summarization_retry_finished",
+    "summarization_retry_scheduled", "thinking_level_changed",
+    "thinking_level_select", "tool_execution_end", "tool_execution_start",
+    "tool_execution_update", "turn_end", "turn_start",
+})
+RUN_STREAM_RECORD_TYPES = RUN_STREAM_SKIP_RECORD_TYPES | frozenset({
+    "compaction_end", "message_end",
+})
+RUN_STREAM_SOURCE_MARKERS = RUN_STREAM_RECORD_TYPES - {"compaction_end"}
 
 #: Record types pi DECLARES that carry NO conversation content, so this adapter
 #: skips them on purpose -- and counts every one of them so the skip is visible.
@@ -162,24 +201,7 @@ DELIBERATE_SKIP_RECORDS: frozenset[str] = frozenset({
     # stored-session file entries that are metadata/extension state only
     "session", "model_change", "thinking_level_change", "custom", "label",
     "session_info", "usage",
-    # ``compaction_start`` opens the boundary; ``compaction_end``/``compaction``
-    # is the record that carries the summary, and is rendered.
-    "compaction_start",
-    # run-stream lifecycle: repeat the message they belong to, or are ticks
-    "agent_before_settle", "agent_end", "agent_settled", "agent_start",
-    "auto_retry_end", "auto_retry_start",
-    "entry_appended", "message_start", "message_update",
-    "model_select", "queue_update",
-    "session_before_compact", "session_before_tree", "session_compact",
-    "session_compact_failed", "session_info_changed", "session_shutdown",
-    "session_start", "session_tree",
-    "summarization_retry_attempt_start", "summarization_retry_finished",
-    "summarization_retry_scheduled",
-    "thinking_level_changed", "thinking_level_select",
-    "tool_execution_end", "tool_execution_start", "tool_execution_update",
-    "turn_end", "turn_start",
-    "bash_execution_update",
-})
+}) | RUN_STREAM_SKIP_RECORD_TYPES
 #: Message roles pi DECLARES that never reach the model as content of their own
 #: (``system`` is framing; a successful ``toolResult`` is noise), counted as
 #: deliberate skips.
@@ -191,6 +213,29 @@ DELIBERATE_SKIP_BLOCKS: frozenset[str] = frozenset({"image"})
 def record_type(rec: dict[str, Any]) -> str:
     value = rec.get("type")
     return value if isinstance(value, str) else ""
+
+
+def classify_source_kind(path: Path) -> str:
+    """Classify one Pi file by its record shape, not an individual hit record.
+
+    Stored sessions and run streams share a session header. A stream-only event
+    establishes the latter; ``compaction_end`` is deliberately excluded because
+    Pi can persist that record in a stored session too. A file containing only
+    shared or ambiguous records cannot be distinguished by content and falls
+    back to the stored-session classification.
+    """
+    with Path(path).open("r", encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if (
+                isinstance(record, dict)
+                and record_type(record) in RUN_STREAM_SOURCE_MARKERS
+            ):
+                return "pi-run-stream"
+    return "pi-stored-session"
 
 
 def message_of(rec: dict[str, Any]) -> dict[str, Any] | None:
@@ -241,6 +286,8 @@ def shared_tool_name(tool_name: str) -> str:
 
 def blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
     content = message.get("content")
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
     if not isinstance(content, list):
         return []
     return [block for block in content if isinstance(block, dict)]
@@ -358,6 +405,40 @@ def sniff(path: Path, *, strict: bool = False) -> bool:
     that shape (Codex's nearest is ``session_meta`` with a ``payload``), so
     the content check -- not a file suffix -- is the discriminator.
     """
+    return session_header(path, strict=strict) is not None
+
+
+def session_header(path: Path, *, strict: bool = False) -> dict[str, Any] | None:
+    """Read only Pi's bounded session header for fast store discovery."""
+    header, _session_record_seen = session_header_info(path, strict=strict)
+    return header
+
+
+def valid_session_header(record: Any) -> bool:
+    """Whether a Pi session record has usable version, id, and project cwd."""
+    if not isinstance(record, dict) or record_type(record) != "session":
+        return False
+    version = record.get("version")
+    session_id = record.get("id")
+    cwd = record.get("cwd")
+    return (
+        isinstance(version, int) and not isinstance(version, bool)
+        and isinstance(session_id, str) and bool(session_id.strip())
+        and isinstance(cwd, str) and bool(cwd.strip())
+    )
+
+
+def session_header_info(
+    path: Path, *, strict: bool = False,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Return the header candidate and whether any Pi ``session`` record was seen.
+
+    Search needs to distinguish an empty or unrelated directory from a Pi
+    session file whose identity header is malformed. The caller validates the
+    candidate's identity and decides whether a malformed file is skipped or
+    makes a store indeterminate.
+    """
+    session_record_seen = False
     try:
         with Path(path).open("r", errors="ignore") as handle:
             for index, line in enumerate(handle):
@@ -372,16 +453,14 @@ def sniff(path: Path, *, strict: bool = False) -> bool:
                     continue
                 if not isinstance(rec, dict) or record_type(rec) != "session":
                     continue
-                version = rec.get("version")
-                if isinstance(version, bool) or not isinstance(version, int):
-                    continue
-                if isinstance(rec.get("id"), str) and isinstance(rec.get("cwd"), str):
-                    return True
+                session_record_seen = True
+                if valid_session_header(rec):
+                    return rec, True
     except OSError:
         if strict:
             raise
-        return False
-    return False
+        return None, session_record_seen
+    return None, session_record_seen
 
 
 def list_sessions(path: Path) -> list[str]:
@@ -501,7 +580,7 @@ def bash_execution_event(
 
 
 def context_edit_event(
-    rec: dict[str, Any], seq: int, marker: str, ts: str,
+    projection: ProjectedRecord | dict[str, Any], seq: int, marker: str, ts: str,
 ) -> NormalizedEvent:
     """A ``context_edit`` as a LIFECYCLE_MARKER naming what it did.
 
@@ -511,12 +590,25 @@ def context_edit_event(
     original content -- the marker and the skip report say so instead of
     letting a reader believe the primer and the model saw the same thing.
     """
-    target = rec.get("targetId")
-    target_text = target if isinstance(target, str) and target else "unknown"
-    if rec.get("replacement") is None and "replacement" in rec:
-        text = f"{CONTEXT_EDIT_LABEL} target={target_text} removed from model context"
+    if isinstance(projection, dict):
+        projected = next(iter(project_record(projection)), None)
     else:
-        text = f"{CONTEXT_EDIT_LABEL} target={target_text} content replaced"
+        projected = projection
+    if projected is None:
+        target = projection.get("targetId") or projection.get("target_id") or "unknown"
+        action = (
+            "remove" if "replacement" in projection and projection.get("replacement") is None
+            else "replace" if "replacement" in projection else "unspecified"
+        )
+    else:
+        target = projected.context_target or "unknown"
+        action = projected.context_action or "unspecified"
+    description = {
+        "remove": "removed from model context",
+        "replace": "content replaced",
+        "unspecified": "context updated",
+    }[action]
+    text = f"[context edit] target={target} {description}"
     event = NormalizedEvent(seq, marker, ts, EventKind.LIFECYCLE_MARKER, text)
     event.meta["boundary_type"] = "context_edit"
     return event
@@ -643,13 +735,39 @@ def message_events(
     """
     role = message.get("role")
     ts = record_timestamp(rec, message)
+    projected_records = project_record(rec)
     blocks_ = blocks(message)
     _count_blocks(blocks_, report)
     if role == "user":
-        text = block_text(blocks_, "text", "text")
-        if not text:
-            return []
-        return [NormalizedEvent(seq, marker, ts, EventKind.OPERATOR_TEXT, text)]
+        projected_operator = [
+            item for item in projected_records if item.role == "operator"
+        ]
+        events: list[NormalizedEvent] = []
+        for block in blocks_:
+            if block.get("type") != "text":
+                continue
+            text = block.get("text")
+            if not isinstance(text, str) or not text:
+                continue
+            match_index = next(
+                (index for index, item in enumerate(projected_operator)
+                 if item.text == text),
+                None,
+            )
+            if match_index is None:
+                continue
+            projected = projected_operator.pop(match_index)
+            if projected.kind == "lifecycle":
+                event = NormalizedEvent(
+                    seq, marker, ts, EventKind.LIFECYCLE_MARKER, projected.text,
+                )
+                event.meta["boundary_type"] = "compact_command"
+            else:
+                event = NormalizedEvent(
+                    seq, marker, ts, EventKind.OPERATOR_TEXT, projected.text,
+                )
+            events.append(event)
+        return events
     if role == "toolResult":
         event = tool_result_event(seq, marker, ts, message, config, calls)
         if event is None:
@@ -661,7 +779,10 @@ def message_events(
         return [bash_execution_event(message, seq, marker, ts, config)]
     if role == "custom":
         source = message.get("customType")
-        text = custom_message_text(message.get("content"))
+        projected = next((
+            item for item in projected_records if item.record_type == "assistant_prose"
+        ), None)
+        text = projected.text if projected is not None else ""
         if not text:
             # A `custom` message with no renderable text (an image-only or
             # empty extension message) is a deliberate skip, not a silence:
@@ -674,13 +795,17 @@ def message_events(
             seq, marker, ts,
         )]
     if role == "branchSummary":
-        summary = message.get("summary")
+        summary = next((
+            item.text for item in projected_records if item.record_type == "assistant_prose"
+        ), None)
         return [summary_marker(
             BRANCH_LABEL, BRANCH_SUMMARY_LABEL, summary, "branch_summary",
             seq, marker, ts, config,
         )]
     if role == "compactionSummary":
-        summary = message.get("summary")
+        summary = next((
+            item.text for item in projected_records if item.record_type == "assistant_prose"
+        ), None)
         return [summary_marker(
             COMPACTION_LABEL, COMPACTION_SUMMARY_LABEL, summary, "compaction_summary",
             seq, marker, ts, config,
@@ -692,22 +817,53 @@ def message_events(
         bucket = report.roles if name in DELIBERATE_SKIP_ROLES else report.unknown_roles
         report.bump(bucket, name)
         return []
+    projected_prose = [
+        item for item in projected_records if item.record_type == "assistant_prose"
+    ]
+    projected_thinking = [
+        item for item in projected_records if item.record_type == "assistant_thinking"
+    ]
     events: list[NormalizedEvent] = []
     for block in blocks_:
         kind = block.get("type")
         if kind == "text":
             text = block.get("text")
             if isinstance(text, str) and text:
+                match_index = next(
+                    (i for i, item in enumerate(projected_prose) if item.text == text), None,
+                )
+                if match_index is None:
+                    continue
+                projected = projected_prose.pop(match_index)
                 events.append(
-                    NormalizedEvent(seq, marker, ts, EventKind.ASSISTANT_TEXT, text)
+                    NormalizedEvent(
+                        seq, marker, ts,
+                        EventKind.ASSISTANT_TEXT, projected.text,
+                    )
                 )
         elif kind == "thinking":
             thinking = block.get("thinking")
             if config.include_thinking and isinstance(thinking, str) and thinking:
+                match_index = next(
+                    (i for i, item in enumerate(projected_thinking)
+                     if item.text == thinking), None,
+                )
+                if match_index is None:
+                    continue
+                projected = projected_thinking.pop(match_index)
                 events.append(
-                    NormalizedEvent(seq, marker, ts, EventKind.THINKING, thinking)
+                    NormalizedEvent(
+                        seq, marker, ts,
+                        EventKind.THINKING, projected.text,
+                    )
                 )
         elif kind == "toolCall":
+            projected_call = next((
+                item for item in projected_records
+                if item.record_type == "tool_input"
+            ), None)
+            if projected_call is None:
+                continue
             call_id = block.get("id")
             if isinstance(call_id, str) and call_id:
                 calls[call_id] = toolresult.summarize_call(
@@ -776,15 +932,30 @@ def _record_events(
     message = message_of(rec)
     if message is not None:
         return message_events(rec, message, marker, config, calls, seq, report)
+    projected_records = project_record(rec)
     if rtype in COMPACTION_RECORD_TYPES:
+        if not any(item.kind == "lifecycle" for item in projected_records):
+            report.bump(report.unknown_records, f"{rtype} (unprojected)")
+            return []
         return compaction_events(rec, seq, marker, record_timestamp(rec, {}), config)
     if rtype == "branch_summary":
+        projection = next((
+            item for item in projected_records if item.kind == "lifecycle"
+        ), None)
+        if projection is None:
+            report.bump(report.unknown_records, "branch_summary (unprojected)")
+            return []
         return [summary_marker(
-            BRANCH_LABEL, BRANCH_SUMMARY_LABEL, rec.get("summary"),
+            BRANCH_LABEL, BRANCH_SUMMARY_LABEL,
+            rec.get("summary") if rec.get("summary") else projection.text,
             "branch_summary", seq, marker, record_timestamp(rec, {}), config,
         )]
     if rtype == "custom_message":
-        text = custom_message_text(rec.get("content"))
+        projection = next((
+            item for item in projected_records
+            if item.record_type == "assistant_prose"
+        ), None)
+        text = projection.text if projection is not None else ""
         source = rec.get("customType")
         if text:
             return [custom_message_event(
@@ -794,10 +965,18 @@ def _record_events(
         report.bump(report.blocks, "custom_message (no text)")
         return []
     if rtype == "context_edit":
+        projection = next((
+            item for item in projected_records if item.kind == "lifecycle"
+        ), None)
+        if projection is None:
+            report.bump(report.unknown_records, "context_edit (unprojected)")
+            return []
         report.context_edits += 1
         if rec.get("replacement") is None and "replacement" in rec:
             report.context_edits_masked += 1
-        return [context_edit_event(rec, seq, marker, record_timestamp(rec, {}))]
+        return [context_edit_event(
+            projection, seq, marker, record_timestamp(rec, {}),
+        )]
     bucket = report.records if rtype in DELIBERATE_SKIP_RECORDS else report.unknown_records
     report.bump(bucket, rtype or "missing type")
     return []

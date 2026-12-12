@@ -524,11 +524,11 @@ if (cd -- "$ROOT" && PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$
   fail 'relative gate lock path was accepted'
 fi
 contains "$ROOT/gate-relative.out" 'must both be configured as absolute paths' 'gate lock paths must be absolute'
-contains "$ROOT/gate-relative.out" 'controller.local.env.example' 'gate lock refusal names the committed local configuration example'
+contains "$ROOT/gate-relative.out" '.env.controller.local.example' 'gate lock refusal names the committed local configuration example'
 contains "$ROOT/gate-relative.out" 'CONTROLLER_GATE_LOCK' 'gate lock refusal names the first exact variable'
 contains "$ROOT/gate-relative.out" 'CONTROLLER_GATE2_LOCK' 'gate lock refusal names the second exact variable'
-contains "$SCRIPT_DIR/../controller.local.env.example" 'CONTROLLER_GATE_LOCK=' 'configuration example documents the first gate lock variable'
-contains "$SCRIPT_DIR/../controller.local.env.example" 'CONTROLLER_GATE2_LOCK=' 'configuration example documents the second gate lock variable'
+contains "$SCRIPT_DIR/../.env.controller.local.example" 'CONTROLLER_GATE_LOCK=' 'configuration example documents the first gate lock variable'
+contains "$SCRIPT_DIR/../.env.controller.local.example" 'CONTROLLER_GATE2_LOCK=' 'configuration example documents the second gate lock variable'
 [[ $(wc -l < "$RUN_GATE_LOG") == "$before" ]] || fail 'run-gate started with a relative lock path'
 if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$LOCK_HOME" \
   CONTROLLER_GATE_LOCK="$LOCK1" CONTROLLER_GATE2_LOCK="$LOCK2" FAKE_RUN_GATE_RC=7 \

@@ -279,7 +279,7 @@ Configuration for a tool's own scripts lives in **ONE committed, versioned file*
 and a host overrides it beside that file (never committed). For the controller kit
 those are `scripts/controller/.env.controller` (the shipped default, which IS
 estate policy, so a change to it is a reviewable change) and
-`$CONTROLLER_HOME/controller.local.env` (host-owned). Precedence, and it is
+`$CONTROLLER_HOME/.env.controller.local` (host-owned; the legacy `controller.local.env` is read for one release with a WARNING). Precedence, and it is
 tested: **caller environment > host file > committed default**, and an
 explicitly *empty* caller value falls back to the file (`VAR=` must be able to
 mean "use the configured value").
@@ -808,6 +808,25 @@ compaction receipt is the footer percentage drop (`NN.N%/NNNk (auto)`, measured 
 rather than a changed receipt file. Pane logic and test seams: `pi-resume-lib.sh`; the markers were
 measured on pi 1.8.0.
 
+**pi honours `/compact <text>` (verified 2026-12-13).** The text after `/compact ` is passed as
+`customInstructions` to the summariser and appended to the compaction prompt as `Additional focus: …`
+(`modes/interactive/interactive-mode.js` `handleCompactCommand`, `core/compaction/compaction.js`), so
+guidance works in pi exactly as it does in Claude Code and needs no separate mechanism. pi has no
+smart-compaction endpoint of its own: it summarises with the session's own model, so the quality of the
+surviving summary tracks that model, and a long session compacted by a small one benefits more from a
+short, explicit guidance file than a narrative one. What does NOT survive is any state that was never in
+the conversation: write what the successor needs into the prompt file and assume only that typed text
+carries over.
+
+**pi drops literal newlines (2026-12-13, measured in a scratch pane).** A LF byte (0x0a) typed into the
+pi editor is discarded: it neither submits nor inserts a newline (`Insert newline` is shift+enter or
+ctrl+j, which arrive as CSI-u sequences, not 0x0a; Enter/CR is the only submit). Multi-line text sent
+with `send_text` therefore arrives fused into one line. Both pi helpers flatten guidance and prompt
+through `pi_send_text` before typing: blank-line runs become ` | `, single breaks a space, control bytes
+become spaces. Do not send a prompt file with `send_text` directly, and do not rely on indentation or
+line structure in guidance - it is a one-line message. The Claude helpers are unaffected (their TUI
+inserts pasted newlines).
+
 An interactive Claude Code session in a tmux pane can be restarted without the operator's
 click. Both helpers wait until the pane is idle (no busy marker for 3 checks, max 30 min), act,
 then type the prompt file's text and Enter. Exit codes are in each script header
@@ -992,7 +1011,8 @@ The recovery hook after a compaction (`SessionStart`) prints ONE first command,
 `scripts/controller/resume-read.sh <role>` (`main`, or the topic: platform, core, assay,
 hostobs, edge, rollback). It prints, in one tool call and each slice under a header with its
 size and cap, exactly what a restarted session needs and nothing else: for `main` the
-programme `PRIME-main-controller.md`, the newest `RESUME HERE #N` block of `HANDOFF.md` with
+programme `PRIME-main-controller.md`, the newest `RESUME HERE #N` block of the role's OWN session
+`HANDOFF.md` (`.controller-state/sessions/index.tsv`) with
 its `(#N ...)` update lines, the last 40 lines of `PROGRAM.md` section 8, the last 3 sections
 of `operator-decisions.md`, `git log --oneline -8 origin/main` and the worktree count; for a
 topic its `STATE.md` (platform and assay also the newest RESUME block of their `HANDOFF.md`),
@@ -1034,7 +1054,9 @@ readback is worth building at all.
   DERIVED from the run directory, not listed. Edit it with a script or patch that fails
   loudly, and verify every edit (a string replacement that matched nothing has
   silently kept a stale state more than once).
-- **`.controller-state/`** holds `HANDOFF.md` (append-only ticks with real `date -u`
+- **`.controller-state/`** holds `sessions/index.tsv` (role → its own session directory) and each
+  session's append-only `HANDOFF.md`; the central `HANDOFF.md` is FROZEN pre-migration lineage. New
+  ticks go to the role's session HANDOFF (append-only ticks with real `date -u`
   timestamps and, before a compaction, a `RESUME HERE #n` section: standing rules, what
   is merged, in flight, hosts, next priorities, lessons), `operator-decisions.md`
   (EVERY operator turn and interview answer, VERBATIM) and `readback-<session_id>-N.md`.
@@ -1092,7 +1114,7 @@ stops its review when either limit is exceeded. Watch for the `pi-ctl-job` end n
 after a restart or when you need the recorded result. `start_job` prints this
 complete shell-quoted command; the route is the launcher's effective route, and
 the optional report argument is included when supplied.
-`controller.local.env` is sourced by `controller_init`, but route precedence is
+`.env.controller.local` is sourced by `controller_init`, but route precedence is
 launcher-specific. `codex-impl.sh` sources it after launch setup, so its
 `CODEX_ROUTE` overrides an inherited or `start_job` route. `pi-impl.sh` restores
 nonempty caller values for `PI_ROUTE`, `PI_MODEL`, `PI_THINKING`, and

@@ -23,7 +23,16 @@ cgroup_slice_env = "CGROUP_PARENT_DEV_GATES"
 # CIU's nested-stack governance tests read the application-stack tier inside
 # the gate container. This is a forwarded fact only; the gate container itself
 # remains placed in the sibling gates tier above.
-forward_env = ["CGROUP_PARENT_DEV_BACKGROUND", "RUN_GATE_RELEASE_WHEEL_RECEIPT"]
+#
+# This optional host-owned value changes pytest-xdist's worker count only when
+# a test command selects `-n auto`. There is no repository default. Nyxloom's
+# Assay lane passes it through to pytest; other container lanes inheriting this
+# environment also receive it, so any pytest `-n auto` there observes it too.
+forward_env = [
+  "CGROUP_PARENT_DEV_BACKGROUND",
+  "RUN_GATE_RELEASE_WHEEL_RECEIPT",
+  "PYTEST_XDIST_AUTO_NUM_WORKERS",
+]
 # Gate containers inherit an explicit CPU limit; lane-level resources may
 # tighten it for workloads with a smaller declared budget.
 [environments.tester-unified.resources]
@@ -56,3 +65,17 @@ mode = "host"
 
 # [environments.test-runner] belongs to dstdns's own root config when that
 # repo adopts run-gate (timed per dstdns D-111) — not declared speculatively.
+
+# wordpress-salvage's LIVE lane: docker-exec into the long-running runner stack
+# (tests/runner/) on the per-worktree bridge. Run-Gate 25.10.0 resolves the
+# container ONLY from <judged worktree>/ciu.global.toml (CIU-247); the project's
+# tests/wpfixture/ensure-run-gate-root.sh creates that machine-local symlink after
+# the fixture renders the file. The runner is started by CIU, never by the lane.
+#
+# `image` here is DOCUMENTATION for the exec target: Run-Gate does not inspect it
+# for mode=exec; the container actually runs the runner stack's
+# ${RUN_GATE_TESTER_UNIFIED_IMAGE}. Start the runner with the image named here.
+[environments.wpsalvage-live-runner]
+mode = "exec"
+image = "tester-unified:local"
+forward_env = ["WPSFIXTURE_BASE_URL"]

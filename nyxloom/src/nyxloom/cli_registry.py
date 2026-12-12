@@ -33,6 +33,7 @@ except ImportError as exc:
     ) from exc
 
 from . import __version__, backlog_entries, cli, findings
+from .harness_errors import SearchUsageError
 from .session_extract import presets as presets_mod
 
 
@@ -124,6 +125,9 @@ def _invoke(
             return handler(args)
         except (CliFailure, PromptCancelled, KeyboardInterrupt, SystemExit):
             raise
+        except SearchUsageError as exc:
+            print(f"error: {exc}", file=runtime.output.stderr)
+            return 2
         except Exception as exc:  # census: process-boundary translation (P112)
             if bool(getattr(args, "traceback", False)):
                 raise
@@ -375,6 +379,8 @@ def _extract_guard(args: Any) -> None:
                     exit_code=2,
                     show_help=True,
                 )
+
+
         if getattr(args, "expect_file", None) is None and (
             getattr(args, "report_min_bytes", None) is not None
             or getattr(args, "report_max_pending_markers", None) is not None
@@ -403,6 +409,22 @@ def _extract_guard(args: Any) -> None:
     if getattr(args, "since", None) and getattr(args, "since_file", None):
         raise CliFailure(
             "--since and --since-file are mutually exclusive",
+            exit_code=2,
+            show_help=True,
+        )
+    if getattr(args, "include_subagents", False) and (
+        getattr(args, "follow", False)
+        or getattr(args, "since", None) is not None
+        or getattr(args, "since_file", None) is not None
+        or getattr(args, "until", None) is not None
+        or getattr(args, "ledger", False)
+        or getattr(args, "stop_state", False)
+        or getattr(args, "successor_brief", False)
+        or getattr(args, "no_prose", False)
+    ):
+        raise CliFailure(
+            "--include-subagents emits a complete family and cannot be combined with "
+            "follow, range cursors, ledger, stop-state, successor-brief, or --no-prose",
             exit_code=2,
             show_help=True,
         )
@@ -626,6 +648,62 @@ def _extract_guard(args: Any) -> None:
                 exit_code=2,
                 show_help=True,
             )
+
+
+def _search_guard(args: Any) -> None:
+    def reject(message: str) -> None:
+        # Guard rejection runs before cmd_search, so clear the prior result set here.
+        query = " ".join(getattr(args, "words", ()))
+        warning = cli._save_empty_search_handle_state(query, "failed-usage")
+        if warning:
+            runtime = getattr(args, "runtime", None)
+            output = getattr(runtime, "output", None)
+            cli._warn_saved_handles_may_be_stale(
+                warning, stderr=getattr(output, "stderr", None),
+            )
+        raise CliFailure(message, exit_code=2, show_help=True)
+
+    limit = getattr(args, "limit", None)
+    if limit is not None and limit < 0:
+        reject("--limit must be zero or a positive integer")
+    no_index = getattr(args, "no_index", False)
+    if no_index and getattr(args, "fast", False):
+        reject("--no-index cannot be combined with --fast")
+    if getattr(args, "all", False) and getattr(args, "limit", None) is not None:
+        reject("--all cannot be combined with --limit")
+    if getattr(args, "json", False) and getattr(args, "table", False):
+        reject("--json cannot be combined with --table")
+    view = getattr(args, "view", "sessions")
+    if view == "hits":
+        if no_index or getattr(args, "fast", False):
+            reject("--view hits requires the indexed projection; it cannot use --no-index or --fast")
+        if getattr(args, "table", False):
+            reject("--table applies only to --view sessions")
+        if getattr(args, "include_subagents", False):
+            reject("--include-subagents applies only to --view sessions; hit scopes include family members")
+        if getattr(args, "include_current", False):
+            reject("--include-current applies only to --view sessions; hit scopes select sources explicitly")
+        if getattr(args, "sort_by", "best") != "best":
+            reject("--sort-by applies only to --view sessions")
+        if getattr(args, "phrase", None) is not None:
+            reject("--phrase applies only to --view sessions")
+        if any(getattr(args, name, None) is not None for name in (
+            "on", "from_date", "to_date", "active_on", "date_order",
+        )):
+            reject("date filters apply only to --view sessions")
+        if getattr(args, "explain", False):
+            reject("--explain applies only to --view sessions")
+        if getattr(args, "word_match", "any") != "any" or getattr(args, "term_match", "exact") != "exact":
+            reject("--word-match and --term-match apply only to --view sessions")
+    elif any((
+        getattr(args, "scope", None), getattr(args, "project_dir", None),
+        getattr(args, "session_ref", None), getattr(args, "extra", None),
+        getattr(args, "literal", False), getattr(args, "case_sensitive", False),
+        getattr(args, "context", 0), getattr(args, "record_type", None),
+    )):
+        reject("record scopes, regex, context, and record-type filters require --view hits")
+    elif getattr(args, "role", None) not in (None, "user", "assistant", "any"):
+        reject("session view --role must be user, assistant, or any")
 
 
 def _extract_report_guard(args: Any) -> None:
@@ -865,6 +943,8 @@ def primary_cli():
 
 def harness_cli():
     """Build the host-independent AI-harness session CLI."""
+    from .session_extract.record_projection import RECORD_TYPES
+
     registry = _registry(
         "nyxloom-harness",
         "Inspect and extract AI-harness session data. No Nyxloom host state is initialized.",
@@ -903,6 +983,11 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
             _opt(
                 "--opencode-session", "Select an OpenCode session id",
                 group=_G_SOURCE, default=None,
+            ),
+            _opt(
+                "--include-subagents",
+                "Extract the complete resolved parent family; default remains the selected transcript only",
+                group=_G_SOURCE, action="store_true",
             ),
             _opt(
                 "--format", "Session source format", group=_G_SOURCE,
@@ -1209,7 +1294,7 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
     registry.register(_leaf(
         "nyxloom-harness",
         "search",
-        "Search Claude Code, Codex, and OpenCode transcripts; exclude the invoking session by default and print ranked session ids, match totals, and store status, never transcript text.",
+        "Find matching Claude Code, Codex, OpenCode, and Pi sessions with private incremental indexing, field-aware ranking, date and phrase filters, useful cards, and family grouping.",
         cli.cmd_search,
         arguments=(
             _arg(
@@ -1218,20 +1303,67 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
             ),
         ),
         options=(
-            _opt("--sort-by", "Result order", group="RESULT ORDER", choices=("best", "date"), default="best"),
+            _opt("--view", "Search sessions (default) or normalized record hits", group="SEARCH MODE", choices=("sessions", "hits"), default="sessions"),
+            _opt("--sort-by", "Result order; with --active-on, break breadth ties", group="RESULT ORDER", choices=("best", "date"), default="best"),
             _opt("--word-match", "Require any or all query words", group="WORD MATCH", choices=("any", "all"), default="any"),
             _opt("--term-match", "Match exact words or words beginning with each query word", group="WORD MATCH", choices=("exact", "prefix"), default="exact"),
-            _opt("--fast", "Decode and tokenize candidate serialized records; metadata can match. Requires ASCII queries and explicit Codex/Claude selection.", group="SEARCH MODE", action="store_true"),
+            _opt("--phrase", "Require this exact contiguous phrase after whitespace normalization", group="WORD MATCH", metavar="TEXT"),
+            _opt("--role", "Session view: user, assistant, or any; hit view: normalized projection role", group="WORD MATCH", choices=("user", "assistant", "any", "operator", "tool", "agent", "system", "document", "metadata")),
+            _opt(
+                "--include-synthetic",
+                "Include synthetic summaries, skill injections, command echoes, and harness-injected context records",
+                group="WORD MATCH", action="store_true",
+            ),
+            _opt("--on", "Restrict matching records to this UTC calendar day", group="DATE FILTERS", metavar="DATE"),
+            _opt("--from", "Include matching records from this UTC date", group="DATE FILTERS", dest="from_date", metavar="DATE"),
+            _opt("--to", "Include matching records through this UTC date", group="DATE FILTERS", dest="to_date", metavar="DATE"),
+            _opt("--active-on", "Rank by operator discussion breadth on this UTC date; --sort-by breaks ties", group="DATE FILTERS", metavar="DATE"),
+            _opt("--date-order", "Interpret ambiguous dotted dates", group="DATE FILTERS", choices=("dmy", "mdy")),
+            _opt("--limit", "Maximum results; 0 shows every result", group="RESULT ORDER", type=int),
+            _opt("--all", "Show every matching result", group="RESULT ORDER", action="store_true"),
+            _opt("--include-subagents", "Print subagent sessions separately instead of grouping by family", group="SESSION SOURCE", action="store_true"),
+            _opt("--scope", "Hit view source scope; repeat to combine current, project, family, default-stores, codex-run-logs, or extra", group="SESSION SOURCE", choices=("current", "project", "family", "default-stores", "codex-run-logs", "extra"), action="append", default=None),
+            _opt("--project-dir", "Project directory for --scope project or --scope codex-run-logs", group="SESSION SOURCE", metavar="DIR"),
+            _opt("--session-ref", "Session path or id for --scope family", group="SESSION SOURCE", metavar="SESSION"),
+            _opt("--extra", "Additional file or directory for hit search; repeatable", group="SESSION SOURCE", metavar="PATH", action="append", default=None),
+            _opt("--literal", "Treat the hit pattern as literal text instead of a regular expression", group="WORD MATCH", action="store_true"),
+            _opt("--case-sensitive", "Make hit matching case-sensitive (default is case-insensitive)", group="WORD MATCH", action="store_true"),
+            _opt("--context", "Hit view: include up to N normalized neighboring records on each side", group="WORD MATCH", type=int, default=0),
+            _opt("--record-type", "Hit view: match only these normalized record types; repeatable", group="WORD MATCH", choices=tuple(sorted(RECORD_TYPES)), action="append", default=None),
+            _opt("--explain", "Include per-field ranking evidence", group="RESULT ORDER", action="store_true"),
+            _opt("--reindex", "Rebuild the local search index from source transcripts", group="SEARCH MODE", action="store_true"),
+            _opt("--no-index", "Use the basic streaming search without a persistent index; indexed filters are unavailable.", group="SEARCH MODE", action="store_true"),
+            _opt("--fast", "Decode and tokenize candidate serialized records; metadata can match. Requires ASCII queries and explicit Codex/Claude selection; bypasses the index.", group="SEARCH MODE", action="store_true"),
             _opt("--include-current", "Include the session running this search", group="SESSION SOURCE", action="store_true"),
-            _opt("--client", "Limit search to a harness client; repeat to select several", group="SESSION SOURCE", choices=("codex", "claude", "opencode"), action="append", default=None),
+            _opt("--client", "Limit search to a harness client; repeat to select several", group="SESSION SOURCE", choices=("codex", "claude", "opencode", "pi"), action="append", default=None),
             _opt("--source-root", "Search this harness data directory or OpenCode database; repeat to add roots", group="SESSION SOURCE", metavar="PATH", action="append", default=None),
+            _opt("--json", "Emit structured session cards", group="OUTPUT", action="store_true"),
+            _opt("--table", "Print the legacy metadata table", group="OUTPUT", action="store_true"),
         ),
         include_progress=True,
+        validate=_search_guard,
         examples=(
             "nyxloom-harness search debian iso cloud qcow",
             "nyxloom-harness search debian iso cloud qcow --term-match prefix --word-match all",
             "nyxloom-harness search debian iso cloud qcow --client codex --source-root ~/.codex/sessions",
             "nyxloom-harness search debian iso cloud qcow --fast --client codex",
+            "nyxloom-harness search debian iso cloud qcow --no-index --client codex",
+        ),
+    ))
+    registry.register(_leaf(
+        "nyxloom-harness",
+        "show",
+        "Show a local indexed session by ID, a file-backed source path, or a last indexed-search handle such as #1.",
+        cli.cmd_show,
+        arguments=(
+            _arg("session", "Session ID, indexed file-backed source path, or last indexed-search result handle", metavar="SESSION|#N"),
+        ),
+        options=(
+            _opt("--json", "Emit the bounded session sheet as JSON", group="OUTPUT", action="store_true"),
+        ),
+        examples=(
+            "nyxloom-harness show '#1'",
+            "nyxloom-harness show 019d1f2c-7a8b-7c61-a477-8b1740af1a02 --json",
         ),
     ))
     lossless_options = (
@@ -1250,7 +1382,7 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
     registry.register(_leaf("nyxloom-harness", "extract-debug", "Inspect extraction classification and window decisions.", cli.cmd_extract_debug,
         arguments=(extraction_path,), fields={"cmd": "extract-debug"}, options=(
             _opt("--opencode-session", "Select an OpenCode session id", default=None),
-            _opt("--format", "Session source format", choices=("claude-code", "codex", "opencode", "reasonix"), default=None),
+            _opt("--format", "Session source format", choices=("claude-code", "codex", "pi", "opencode", "reasonix"), default=None),
             _opt("--profile", "Extraction profile", choices=("all", "operator-review"), default=None),
             _opt(("--max-checkpoints", "--checkpoints"), "Maximum checkpoints", type=int, default=None),
             _opt(("--answer-length", "--long-threshold"), "Long answer threshold", type=int, default=None),

@@ -45,3 +45,9 @@ The harness store is owned by Nyxloom's search and extract layer. Per-session da
 **2026-11-17** — 2026-11-17 measurement: unscoped search took 70-99 s (Codex 1,659 transcripts plus Claude 1,035 files); --client claude took 12 s; extract-sessions claude --json took 30 s for 1,266 sessions. A plain grep -rl over the same Claude store took 14 s. A cache keyed by path+size+mtime would make repeat queries near-instant. The default client set should skip stores that do not exist (see the store-isolation entry).
 
 **2026-11-17** — 2026-11-17: proposed fix is a persistent SQLite FTS5 index (per-record rows + session table, incremental by path/size/mtime/appended payload); it also supplies snippets and field-weighted bm25 for the ranking entry. Details in the session-finder entry.
+
+**2026-12-10** — The private incremental FTS5 cache is implemented and its behavioral tests pass. Schema-v5 cold-build size/time and common-query latency at real-store scale remain unmeasured; keep this entry open.
+
+**2026-12-10** — An intermediate v6 schema bump invalidated v5 rows so Pi extension and system records were reclassified as synthetic.
+
+**2026-12-10** — The current index schema is v9. It invalidates older cached projections so Codex's canonical `event_msg` prose layer, Claude's synthetic framing/API-error and tag-only command-echo classes, Pi's declared file-entry skips, and metadata-only records are rebuilt correctly; existing saved search handles are cleared by the rebuild. Real-store cold-build size/time and common-query latency remain unmeasured, so this entry stays open.

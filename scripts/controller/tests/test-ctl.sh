@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# The operator entry point contract: `ctl` is a pure pass-through, and every
+# operator entry point answers `-h|--help` (the Q4 contract). A pass-through is
+# checked by comparing the command `ctl` would run with the backend's own
+# --print-command output, normalising only the per-invocation readiness PID.
+set -uo pipefail
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+CTL=$SCRIPT_DIR/../ctl
+fail() { echo "FAIL: $*" >&2; exit 1; }
+norm() { sed -E 's/-[0-9]{4,}/-PID/g' | sed -E 's/328[0-9]{4}/PID/g'; }
+
+[[ -x $CTL ]] || fail 'ctl is not executable'
+
+out=$(bash "$CTL" --help 2>&1) || fail 'ctl --help did not exit 0'
+grep -q 'usage: ctl' <<<"$out" || fail 'ctl --help does not print usage'
+for verb in start resume restart job review send status config accounts models doctor harness; do
+  grep -qE "^  $verb( |$)" <<<"$out" || fail "ctl --help does not list the $verb verb"
+done
+
+# 1. `ctl start -H pi` is byte-identical to pi-ctl-launch.sh (PID-normalised).
+a=$(bash "$CTL" -H pi start --print-command vbpub-assay 2>&1 | norm)
+b=$(bash "$SCRIPT_DIR/../pi-ctl-launch.sh" --print-command vbpub-assay 2>&1 | norm)
+[[ $a == "$b" ]] || fail 'ctl start -H pi differs from pi-ctl-launch.sh'
+
+# 2. A backend's own --help passes through unchanged.
+a=$(bash "$CTL" send --help 2>&1 | norm)
+b=$(bash "$SCRIPT_DIR/../pi-ctl-send.sh" --help 2>&1 | norm)
+[[ $a == "$b" ]] || fail 'ctl send --help differs from pi-ctl-send.sh --help'
+# accounts is pass-through too: a bare accounts prints the table, an explicit
+# argument belongs to account-home.py (--help included).
+a=$(bash "$CTL" accounts --help 2>&1 | norm)
+b=$("$SCRIPT_DIR/../account-home.py" --help 2>&1 | norm)
+[[ $a == "$b" ]] || fail 'ctl accounts --help differs from account-home.py --help'
+
+# 3. config names the layer that is read; accounts lists labels.
+out=$(bash "$CTL" config 2>&1) || fail 'ctl config failed'
+grep -q 'committed default:' <<<"$out" || fail 'ctl config does not name the committed default'
+grep -q 'host override:' <<<"$out" || fail 'ctl config does not name the host override'
+out=$(bash "$CTL" accounts 2>&1) || fail 'ctl accounts failed'
+[[ $(grep -c '	' <<<"$out") -ge 4 ]] || fail 'ctl accounts does not list the registry'
+out=$(bash "$CTL" harness 2>&1) || fail 'ctl harness failed'
+grep -q '^pi ' <<<"$out" || fail 'ctl harness does not name pi'
+
+# 4. Usage refusals are exit 2 and start nothing.
+bash "$CTL" nonsense >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'an unknown verb was not exit 2'
+bash "$CTL" -H opencode start >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'opencode start was not refused with 2'
+bash "$CTL" -H pi restart >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'restart without --compact/--new was not refused with 2'
+bash "$CTL" -H slack job >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'an unknown harness was not refused with 2'
+
+# 5. Every operator entry point answers --help with its own header, exit 0.
+entries=(pi-ctl-launch.sh pi-impl.sh codex-impl.sh opencode-impl.sh pi-review.sh codex-review.sh
+  codex-tmux.sh pi-compact-resume.sh pi-new-resume.sh compact-resume.sh clear-resume.sh
+  pi-ctl-send.sh pi-ctx.sh pi-run-ctl.sh codex-models.sh ctl-status.sh ctl-limits.sh ctl-hygiene.sh
+  ctl-doctor.sh job-check.sh job-status.sh resume-read.sh resume-usage-limited.sh hx.sh
+  gate-run.sh remote-gate.sh chain-run.sh push-image.sh release-from-wt.sh start-after.sh
+  skills-sync.sh account-home.py)
+for entry in "${entries[@]}"; do
+  command=(bash)
+  [[ $entry == *.py ]] && command=(python3)
+  out=$(timeout 10 "${command[@]}" "$SCRIPT_DIR/../$entry" --help </dev/null 2>&1)
+  rc=$?
+  [[ $rc -eq 0 ]] || fail "$entry --help exited $rc"
+  n=$(printf '%s\n' "$out" | grep -c '[^[:space:]]')
+  (( n >= 1 )) || fail "$entry --help printed nothing"
+done
+
+# 6. The SAFE-ALIAS names resolve to their script (naming scheme: h-<harness>-<role>).
+alias_pairs=(h-pi-controller.sh:pi-ctl-launch.sh h-pi-pane.sh:pi-ctl-pane.sh
+  h-pi-send.sh:pi-ctl-send.sh h-pi-ctx.sh:pi-ctx.sh h-pi-compact.sh:pi-compact-resume.sh
+  h-pi-new.sh:pi-new-resume.sh h-codex-window.sh:codex-tmux.sh h-codex-models.sh:codex-models.sh
+  h-pi-runctl.sh:pi-run-ctl.sh
+  pi-impl.sh:h-pi-job.sh codex-impl.sh:h-codex-job.sh opencode-impl.sh:h-opencode-job.sh
+  pi-review.sh:h-pi-review.sh codex-review.sh:h-codex-review.sh
+  compact-resume.sh:h-claude-compact.sh clear-resume.sh:h-claude-new.sh)
+for pair in "${alias_pairs[@]}"; do
+  link=${pair%%:*} target=${pair#*:}
+  [[ -L $SCRIPT_DIR/../$link ]] || fail "$link is not a symlink"
+  [[ $(readlink "$SCRIPT_DIR/../$link") == "$target" ]] || fail "$link does not point at $target"
+  bash "$SCRIPT_DIR/../$link" --help >/dev/null 2>&1 || fail "$link --help failed"
+done
+
+echo "PASS ctl: verbs listed, pass-through byte-identical, config/accounts/harness answer, refusals exit 2, $((${#entries[@]}+1)) help pages exit 0"

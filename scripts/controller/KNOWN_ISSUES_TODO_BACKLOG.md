@@ -3060,3 +3060,50 @@ sweep's check can see. Everything else is superseded by the sweep and `tests/tes
 **Neighbours.** CTL-96/CTL-97 (the parked pi command guard, branch `plat-guard-20261130_071834` @
 `78973ab95`) are a separate line: the review's D-1..D-5 stand, runs are 14/15 used, and it stays parked
 until a fix decision is taken; do not fold it into this entry.
+
+## CTL-113 — compaction can end with "no context drop" and then send NOTHING: the session is left dead
+
+Measured 2026-12-11 on pane `%87` (`/tmp/wps-compact.log`):
+
+```
+15:25:20Z start pane=%87 guidance=... prompt=...
+15:25:49Z pane idle, editor empty; context before: 85.3% ...
+15:29:42Z ERROR compaction finished without a context drop (85.3% -> ?%); resume prompt NOT sent
+```
+
+The guard that refuses to send a resume prompt when the footer did not shrink is correct in
+itself, but it has no third outcome: the compaction attempt is abandoned, the resume prompt is
+never delivered, and nothing re-arms — the operator has to notice and write the prompt by hand.
+Required: (a) after `N` failed attempts, either retry with a harder compaction request or fall
+back to sending the resume prompt WITH an explicit warning that context was not actually
+compacted (state the measured before/after percentages), and (b) exit non-zero and print the
+recovery command, so the caller can distinguish "compacted" from "gave up". The detection also
+printed `?%` for the after value — the footer was unreadable, which is a THIRD case (neither
+dropped nor unchanged) and must not share the "no drop" verdict.
+
+## CTL-114 — generic `.controller-state/` helper paths collide between concurrent sessions
+
+`compact-prompt.txt`, `compact-guidance.txt` and `<topic>-resume-detail.md` lived at the root of
+the SHARED `.controller-state/` directory, so two controller sessions compacting at the same time
+read/write one set of files (the 2026-12-11 wpsalvage session found them ambiguous). They are now
+session-scoped under `.controller-state/sessions/<PI_SESSION_ID>/` (documented in README).
+Remaining work: `resume-read.sh`'s fixed `.controller-state/HANDOFF.md` role path is the only
+piece still shared; moving the handover itself to `<session>/HANDOFF.md` needs that verb updated
+to resolve a session pointer first, with the current path kept as the fallback so existing
+checkouts keep working.
+
+## CTL-115 — background jobs die with a `/new` and have no registry to survive it
+
+Operator decision 2026-12-11: a controller succession must never silently lose background work.
+`/new` ends the session's background jobs; `/compact <guidance>` keeps them. The default succession
+is therefore `/compact` with an explicit, generous trim guidance, and `/new` only when the work is
+externalized or expendable (or the process must reload) — with a LOSSLESS handover prompt
+(history, decisions, failing tests, open questions), not just state+plan.
+
+Not implemented: a job registry where a job is registered by one session and any number of sessions
+subscribe to its events (state change, output matching a trigger, completion), surviving the
+producer session's exit. Proposed home: agctl (`agctl job register|subscribe|list`, events delivered
+as an NDJSON stream plus a notification hook), because it already owns cross-session state and is
+the merged Python surface; the bash launchers would only *emit* lifecycle events. Until it exists,
+`/new` MUST be refused when the session has live background jobs (the helper can detect the pane's
+running job count via pi-ctl's core module) or the operator must confirm the loss explicitly.

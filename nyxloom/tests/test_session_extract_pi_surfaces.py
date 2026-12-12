@@ -339,10 +339,10 @@ def test_pi_directory_with_only_disappearing_candidate_uses_project_roots(
 
     def disappear(path, **_kwargs):
         if path == candidate:
-            raise FileNotFoundError("fixture disappeared during sniff")
-        return False
+            raise FileNotFoundError("fixture disappeared during header read")
+        return None, False
 
-    monkeypatch.setattr(pi, "sniff", disappear)
+    monkeypatch.setattr(pi, "session_header_info", disappear)
     monkeypatch.setattr(
         "nyxloom.session_extract.locate._pi_sessions_roots",
         lambda: [tmp_path / "configured-pi-root"],
@@ -388,6 +388,7 @@ def test_pi_session_listing_handles_non_directories_recursion_aliases_and_projec
     header["cwd"] = str(project)
     session_file = _write(root / "nested" / "session.jsonl", header)
     (session_file.parent / "alias.jsonl").symlink_to(session_file)
+    (session_file.parent / "hard-link.jsonl").hardlink_to(session_file)
     other = _header()
     other["id"] = "other-session"
     other["cwd"] = str(other_project)
@@ -425,7 +426,42 @@ def test_pi_session_file_rejects_missing_header_and_invalid_fields(tmp_path):
         sessions.list_agents(not_pi, fmt="pi")
 
 
-def test_pi_session_file_reports_unreadable_sniff_instead_of_non_session(
+def test_pi_session_header_validator_rejects_non_session_records():
+    assert pi.valid_session_header(None) is False
+    assert pi.valid_session_header({"type": "message"}) is False
+    assert pi.valid_session_header(_header()) is True
+
+
+@pytest.mark.parametrize("header", [
+    {"type": "session", "version": 3, "id": "", "cwd": "/tmp"},
+    {"type": "session", "version": 3, "id": "empty-cwd", "cwd": ""},
+    {"type": "session", "version": 3, "id": "blank-cwd", "cwd": "   "},
+    {"type": "session", "id": "missing-version", "cwd": "/tmp"},
+    {"type": "session", "version": 3, "id": "missing-cwd"},
+])
+def test_pi_store_listing_refuses_malformed_headers_with_an_accurate_diagnostic(
+    tmp_path, header,
+):
+    root = tmp_path / "sessions"
+    malformed = _write(root / "broken.jsonl", header)
+
+    with pytest.raises(ValueError, match="invalid Pi session header") as exc_info:
+        sessions.list_pi_sessions_from_roots([root])
+    assert str(malformed) in str(exc_info.value)
+    assert "no Pi sessions found" not in str(exc_info.value)
+
+    with pytest.raises(ValueError, match="invalid Pi session header"):
+        sessions.list_pi_session_headers_from_roots([root])
+
+    with pytest.raises(ValueError, match="invalid Pi session header"):
+        sessions.list_agents(root, fmt="pi")
+
+    with pytest.raises(ValueError, match="invalid Pi session header") as file_exc:
+        sessions.list_agents(malformed, fmt="pi")
+    assert str(malformed) in str(file_exc.value)
+
+
+def test_pi_session_file_reports_unreadable_header_instead_of_non_session(
     tmp_path, monkeypatch,
 ):
     path = tmp_path / "candidate.jsonl"
@@ -433,17 +469,17 @@ def test_pi_session_file_reports_unreadable_sniff_instead_of_non_session(
 
     def unreadable(_path, *, strict=False):
         assert strict
-        raise PermissionError("fixture denied sniff")
+        raise PermissionError("fixture denied header read")
 
-    monkeypatch.setattr(pi, "sniff", unreadable)
+    monkeypatch.setattr(pi, "session_header_info", unreadable)
     with pytest.raises(
         ValueError,
-        match=r"could not read .*/candidate\.jsonl.*fixture denied sniff",
+        match=r"could not read .*/candidate\.jsonl.*fixture denied header read",
     ):
         sessions.list_agents(path, fmt="pi")
 
 
-def test_pi_session_listing_translates_root_entry_and_file_resolution_errors(
+def test_pi_session_listing_translates_root_entry_and_file_identity_errors(
     tmp_path, monkeypatch,
 ):
     root = tmp_path / "sessions"
@@ -463,15 +499,19 @@ def test_pi_session_listing_translates_root_entry_and_file_resolution_errors(
         sessions._list_pi_directory(root, recurse=True)
     monkeypatch.setattr(locate, "_entry_mode_if_present", original_entry_mode)
 
-    original_resolve = Path.resolve
+    original_stat = Path.stat
+    candidate_stat_calls = 0
 
-    def fail_file_resolve(candidate, *args, **kwargs):
+    def fail_file_identity(candidate, *args, **kwargs):
+        nonlocal candidate_stat_calls
         if candidate == path:
-            raise PermissionError("fixture denied resolve")
-        return original_resolve(candidate, *args, **kwargs)
+            candidate_stat_calls += 1
+            if candidate_stat_calls == 2:
+                raise PermissionError("fixture denied identity")
+        return original_stat(candidate, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "resolve", fail_file_resolve)
-    with pytest.raises(ValueError, match="could not resolve .*fixture denied resolve"):
+    monkeypatch.setattr(Path, "stat", fail_file_identity)
+    with pytest.raises(ValueError, match="could not inspect .*fixture denied identity"):
         sessions._list_pi_directory(root, recurse=True)
 
 
@@ -535,24 +575,28 @@ def test_pi_session_listing_handles_directory_replacement_and_no_header_races(
     assert sessions._list_pi_directory(root, recurse=True) == []
 
 
-def test_pi_session_listing_skips_entries_that_disappear_before_resolution(
+def test_pi_session_listing_skips_entries_that_disappear_before_identity_check(
     tmp_path, monkeypatch,
 ):
     root = tmp_path / "sessions"
     root.mkdir()
     candidate = _write(root / "candidate.jsonl", _header())
-    original_resolve = Path.resolve
+    original_stat = Path.stat
+    candidate_stat_calls = 0
 
     def disappear(candidate_path, *args, **kwargs):
+        nonlocal candidate_stat_calls
         if candidate_path == candidate:
-            raise FileNotFoundError("fixture disappeared before resolve")
-        return original_resolve(candidate_path, *args, **kwargs)
+            candidate_stat_calls += 1
+            if candidate_stat_calls == 2:
+                raise FileNotFoundError("fixture disappeared before identity check")
+        return original_stat(candidate_path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "resolve", disappear)
+    monkeypatch.setattr(Path, "stat", disappear)
     assert sessions._list_pi_directory(root, recurse=True) == []
 
 
-@pytest.mark.parametrize("reader", ["sniff", "records"])
+@pytest.mark.parametrize("reader", ["header", "records"])
 def test_pi_session_listing_skips_candidates_that_disappear_during_read(
     tmp_path, monkeypatch, reader,
 ):
@@ -560,16 +604,16 @@ def test_pi_session_listing_skips_candidates_that_disappear_during_read(
     root.mkdir()
     candidate = _write(root / "candidate.jsonl", _header())
     survivor = _write(root / "survivor.jsonl", _header())
-    original_sniff = pi.sniff
+    original_header_info = pi.session_header_info
     original_records = pi.records
 
-    if reader == "sniff":
-        def sniff(path, **kwargs):
+    if reader == "header":
+        def session_header_info(path, **kwargs):
             if path == candidate:
-                raise FileNotFoundError("fixture disappeared during sniff")
-            return original_sniff(path, **kwargs)
+                raise FileNotFoundError("fixture disappeared during header read")
+            return original_header_info(path, **kwargs)
 
-        monkeypatch.setattr(pi, "sniff", sniff)
+        monkeypatch.setattr(pi, "session_header_info", session_header_info)
     else:
         def records(path):
             if path == candidate:
@@ -663,7 +707,7 @@ def test_pi_session_listing_skips_non_pi_files_and_reports_incomplete_entry_read
     root = tmp_path / "sessions"
     root.mkdir()
     path = _write(root / "candidate.jsonl", _header())
-    monkeypatch.setattr(pi, "sniff", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(pi, "session_header_info", lambda *_args, **_kwargs: (None, False))
     assert sessions._list_pi_directory(root, recurse=True) == []
 
     from nyxloom.session_extract import locate
@@ -680,6 +724,28 @@ def test_pi_session_listing_skips_non_pi_files_and_reports_incomplete_entry_read
         sessions._list_pi_directory(root, recurse=True)
 
 
+def test_pi_header_search_skips_other_project_headers(tmp_path):
+    root = tmp_path / "sessions"
+    wanted_project = tmp_path / "wanted"
+    other_project = tmp_path / "other"
+    wanted_project.mkdir()
+    other_project.mkdir()
+    other = _header()
+    other["id"] = "other-project-session"
+    other["cwd"] = str(other_project)
+    _write(root / "other.jsonl", other)
+    wanted = _header()
+    wanted["id"] = "wanted-project-session"
+    wanted["cwd"] = str(wanted_project)
+    _write(root / "wanted.jsonl", wanted)
+
+    headers = sessions._list_pi_directory(
+        root, recurse=True, project_identity=wanted_project.resolve(), header_only=True,
+    )
+
+    assert [header.id for header in headers] == ["wanted-project-session"]
+
+
 def test_pi_sessions_report_unreadable_session_files(tmp_path, monkeypatch):
     root = tmp_path / "pi-sessions"
     _write(root / "candidate.jsonl", _header())
@@ -688,7 +754,7 @@ def test_pi_sessions_report_unreadable_session_files(tmp_path, monkeypatch):
         assert strict
         raise PermissionError("fixture denied read")
 
-    monkeypatch.setattr(pi, "sniff", unreadable)
+    monkeypatch.setattr(pi, "session_header_info", unreadable)
     with pytest.raises(
         ValueError,
         match=r"could not read .*/candidate\.jsonl.*fixture denied read",

@@ -992,6 +992,9 @@ CTX_HOOK_ROLE=agent run "$ROOT/pc-roleenv2.out" pre-compact "$(pc_json sess-R)" 
 SOLO=$ROOT/solo
 mkdir -p "$SOLO/scripts/controller/hooks" "$ROOT/elsewhere"
 cp -- "$HOOKS" "$SOLO/scripts/controller/hooks/ctx-hooks.py"
+# the hook DERIVES its ladder from the policy file beside it (one owner); a copied
+# tree needs that file too, exactly as a real checkout has it.
+cp -- "${HOOKS%/*}/../context-policy.json" "$SOLO/scripts/controller/context-policy.json"
 python3 "$ROOT/mk.py" "$ROOT/solo.jsonl" 151000
 SOLO_JSON='{"session_id":"solo","transcript_path":"'"$ROOT/solo.jsonl"'","cwd":"'"$ROOT/elsewhere"'"}'
 printf '%s' "$SOLO_JSON" | CTX_STATE_DIR='' python3 "$SOLO/scripts/controller/hooks/ctx-hooks.py" post-tool-use > "$ROOT/solo1.out" 2>&1 \

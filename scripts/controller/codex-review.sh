@@ -1,13 +1,1 @@
-#!/usr/bin/env bash
-# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
-# Start an independent Codex review; the prompt must require read-only review behavior.
-set -uo pipefail
-SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-# shellcheck source=lib.sh
-. "$SCRIPT_DIR/lib.sh"
-controller_init
-export CODEX_ROUTE=sol
-export CODEX_MODEL=${CODEX_REVIEW_MODEL:?CODEX_REVIEW_MODEL is not set: it comes from scripts/controller/.env.controller}
-export CODEX_EFFORT=${CODEX_REVIEW_EFFORT:?CODEX_REVIEW_EFFORT is not set: it comes from scripts/controller/.env.controller}
-export CODEX_HOME_OVERRIDE=${CODEX_HOME_REVIEW:-"$HOME/.codex"}
-exec "$SCRIPT_DIR/codex-impl.sh" "$@"
+h-codex-review.sh

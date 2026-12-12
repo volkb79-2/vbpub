@@ -13,7 +13,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from nyxloom.cli import _render_search_card
 from nyxloom.cli_registry import harness_cli
+from nyxloom.harness_index import HarnessSearchIndex
+from nyxloom.session_extract.adapters import pi as pi_adapter
 from nyxloom.session_extract.locate import LocateError
 
 from nyxloom import harness_search as search
@@ -27,7 +30,9 @@ def home(tmp_path, monkeypatch):
     for name in (
         "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID",
         "CODEX_HOME", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "OPENCODE_DB",
-        "XDG_DATA_HOME",
+        "OPENCODE_SESSION_ID",
+        "XDG_DATA_HOME", "PI_SESSION_ID", "PI_CODING_AGENT_SESSION_DIR",
+        "PI_CODING_AGENT_DIR",
     ):
         monkeypatch.delenv(name, raising=False)
     return path
@@ -54,6 +59,17 @@ def _opencode_db(path: Path, *, messages=(), parts=()) -> Path:
     connection.commit()
     connection.close()
     return path
+
+
+def test_current_session_ids_preserve_opencode_session_id_case(home, monkeypatch):
+    monkeypatch.setenv("OPENCODE_SESSION_ID", "ses_AbC123")
+
+    current = search._current_session_ids_by_client()
+
+    assert current["opencode"] == frozenset({"ses_AbC123"})
+    assert search._is_current_session_id("opencode", "ses_AbC123", current["opencode"])
+    assert not search._is_current_session_id("opencode", "ses_abc123", current["opencode"])
+    assert search._is_current_session_id("claude", "ABC", frozenset({"abc"}))
 
 
 def test_query_words_are_casefolded_split_on_punctuation_and_deduplicated():
@@ -94,6 +110,10 @@ def test_search_self_record_detection_reads_nested_command_shapes_and_paired_res
         '["literal", {"command":"run"}]', "literal", "run",
     ]
     assert list(search._command_values(42)) == []
+    assert not search._search_record_is_self(
+        {"type": "message", "message": {"role": "toolResult", "content": "no id"}},
+        search._SearchRecordFilter(("needle",), set()),
+    )
 
     call = {"type": "assistant", "message": {"content": [{
         "type": "tool_use", "id": "call-7", "input": {
@@ -115,6 +135,9 @@ def test_search_self_record_detection_reads_nested_command_shapes_and_paired_res
         "type": "tool_call", "id": None,
         "input": {"command": "some unrelated command"},
     }, state)
+    malformed_type = {"type": {"unexpected": "object"}, "text": "debian rollback"}
+    assert search._search_tool_command(malformed_type) == ""
+    assert not search._search_record_is_self(malformed_type, state)
     assert search._search_record_is_self({
         "type": "tool_call", "input": {
             "command": "nyxloom-harness search debian rollback",
@@ -123,6 +146,12 @@ def test_search_self_record_detection_reads_nested_command_shapes_and_paired_res
     assert search._search_record_is_self({
         "type": "tool_result", "call_id": "call-7",
     }, state)
+    assert search._index_record("codex", {
+        "type": {"unexpected": "object"},
+        "payload": {"type": {"unexpected": "object"}},
+        "subtype": {"unexpected": "object"},
+        "text": "debian rollback",
+    })["role"] == "other"
 
 
 def test_search_self_record_command_without_matching_query_does_not_mark_current():
@@ -133,6 +162,12 @@ def test_search_self_record_command_without_matching_query_does_not_mark_current
     }, state)
     assert state.tool_call_ids == {"call-8"}
     assert not state.current_invocation_seen
+
+
+def test_current_search_fallback_recognizes_prefix_query_terms():
+    command = "nyxloom-harness search debian rollback --term-match prefix"
+    assert search._is_current_search_call(command, ("debi", "roll"), "prefix")
+    assert not search._is_current_search_call(command, ("debi", "roll"), "exact")
 
 
 def test_path_modified_epoch_degrades_metadata_errors_to_unknown(tmp_path, monkeypatch):
@@ -2181,6 +2216,7 @@ def test_search_best_and_date_orders_use_match_count_relevance_and_activity(monk
             search._Document("opencode", "rare-term", "o1", "2027-01-01", Counter(backlog=1)),
             search._Document("opencode", "no-match", "o2", None, Counter(other=1)),
         ],
+        "pi": [],
     }
     seen = []
 
@@ -2194,12 +2230,12 @@ def test_search_best_and_date_orders_use_match_count_relevance_and_activity(monk
     assert [row.session_id for row in best] == ["two-terms", "rare-term", "many-repeats"]
     assert best[0].matched_terms == ("cli", "gate")
     assert len({row.session_id for row in best}) == 3
-    assert seen == ["codex", "claude", "opencode"]
+    assert seen == ["codex", "claude", "opencode", "pi"]
 
     seen.clear()
     by_date = search.search_sessions("cli gate backlog", sort_by="date")
     assert [row.session_id for row in by_date] == ["rare-term", "many-repeats", "two-terms"]
-    assert seen == ["codex", "claude", "opencode"]
+    assert seen == ["codex", "claude", "opencode", "pi"]
 
 
 def test_search_validates_client_sort_order_and_empty_query_before_discovery(monkeypatch):
@@ -2322,7 +2358,9 @@ def test_search_probes_broken_opencode_before_scanning_valid_clients(tmp_path, m
         {"type": "session_meta", "payload": {
             "id": "codex-hit", "session_id": "codex-hit", "cli_version": "1.0",
         }},
-        {"type": "response_item", "payload": {"content": "needle"}},
+        {"type": "event_msg", "payload": {
+            "type": "user_message", "message": "needle",
+        }},
     )
     broken_opencode = tmp_path / "broken.db"
     broken_opencode.touch()
@@ -2354,10 +2392,52 @@ def test_search_probes_broken_opencode_before_scanning_valid_clients(tmp_path, m
     )
 
     assert {row.session_id for row in results} == {"claude-hit", "codex-hit"}
-    assert results.searched_clients == ("codex", "claude")
+    assert results.searched_clients == ("codex", "claude", "pi")
     assert [item.client for item in results.skipped] == ["opencode"]
     assert "no such table" in results.skipped[0].reason
     assert any("Discovering Claude Code sessions" in item for item in progress_messages)
+
+
+@pytest.mark.parametrize("include_codex_jsonl", [False, True])
+def test_default_search_treats_roots_without_pi_sessions_as_empty_stores(
+    tmp_path, monkeypatch, capsys, include_codex_jsonl,
+):
+    root = tmp_path / "source-root"
+    root.mkdir()
+    if include_codex_jsonl:
+        _write_jsonl(
+            root / "codex.jsonl",
+            {"type": "session_meta", "payload": {"id": "codex-only"}},
+            {"type": "event_msg", "payload": {"type": "user_message", "message": "other text"}},
+        )
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    status = harness_cli().run(
+        argv=["search", "needle", "--source-root", str(root), "--json"],
+    )
+
+    assert status == 0
+    output = json.loads(capsys.readouterr().out)
+    assert "pi" in output["searched_clients"]
+    assert output["skipped_stores"] == []
+    assert output["results"] == []
+
+
+def test_explicit_pi_search_on_empty_source_root_returns_no_hits(tmp_path, monkeypatch, capsys):
+    root = tmp_path / "empty-pi-store"
+    root.mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    status = harness_cli().run(
+        argv=["search", "needle", "--client", "pi", "--source-root", str(root)],
+    )
+
+    assert status == 0
+    assert "0 sessions matched" in capsys.readouterr().out
 
 
 def test_search_explicit_broken_store_remains_strict(monkeypatch):
@@ -2459,7 +2539,7 @@ def test_search_excludes_explicit_current_session_unless_requested(monkeypatch):
     ]
     for name in search._CURRENT_SESSION_ENV:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("CODEX_SESSION_ID", "current")
+    monkeypatch.setenv("CODEX_THREAD_ID", "current")
     monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
     monkeypatch.setattr(search, "_documents", lambda *_args, **_kwargs: documents)
 
@@ -2490,6 +2570,615 @@ def test_search_uses_opencode_session_id_and_skips_mtime_lookup(monkeypatch):
 
     assert [row.session_id for row in results] == ["opencode-other"]
     assert captured["track_modified_epoch"] is False
+
+
+def test_search_uses_pi_session_id_and_skips_mtime_lookup(monkeypatch):
+    documents = [
+        search._Document("pi", "pi-current", "current", None, Counter(needle=1)),
+        search._Document("pi", "pi-other", "other", None, Counter(needle=1)),
+    ]
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PI_SESSION_ID", "pi-current")
+    captured = {}
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
+
+    def documents_for_search(_client, *_args, **kwargs):
+        captured.update(kwargs)
+        return documents
+
+    monkeypatch.setattr(search, "_documents", documents_for_search)
+    results = search.search_sessions("needle", client="pi")
+
+    assert [row.session_id for row in results] == ["pi-other"]
+    assert captured["track_modified_epoch"] is False
+
+
+def test_search_uses_recent_opencode_activity_when_the_id_is_unavailable(monkeypatch):
+    now = search._activity_epoch("2026-12-09T20:01:00Z")
+    assert now is not None
+    documents = [
+        search._Document(
+            "opencode", "recent-self", "store.db", "2026-12-09T20:00:00Z",
+            Counter(debian=1, rollback=1), current_search_invocation=True,
+            modified_epoch=search._activity_epoch("2026-12-09T20:00:00Z"),
+        ),
+        search._Document(
+            "opencode", "historical-self", "store.db", "2026-12-09T19:00:00Z",
+            Counter(debian=1, rollback=1), current_search_invocation=True,
+            modified_epoch=search._activity_epoch("2026-12-09T19:00:00Z"),
+        ),
+        search._Document(
+            "opencode", "unrelated", "store.db", "2026-12-09T19:30:00Z",
+            Counter(debian=1, rollback=1),
+        ),
+    ]
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(search.time, "time", lambda: now)
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, ()))
+    monkeypatch.setattr(search, "_documents", lambda *_args, **_kwargs: documents)
+
+    results = search.search_sessions("debian rollback", client="opencode")
+
+    assert {row.session_id for row in results} == {"historical-self", "unrelated"}
+
+
+def test_opencode_search_filter_uses_durable_tool_part_shape(tmp_path):
+    command = {
+        "type": "tool", "callID": "call-current", "tool": "bash",
+        "state": {
+            "status": "completed",
+            "input": {"command": "nyxloom-harness search debian rollback"},
+            "output": "debian rollback results",
+        },
+    }
+    database = _opencode_db(
+        tmp_path / "opencode.db",
+        messages=(
+            ("call-message", "s", json.dumps({"role": "assistant"})),
+            ("discussion", "s", json.dumps({"role": "user"})),
+        ),
+        parts=(
+            ("call-part", "call-message", "s", json.dumps(command)),
+            (
+                "text-part", "discussion", "s",
+                json.dumps({"type": "text", "text": "debian rollback discussion"}),
+            ),
+        ),
+    )
+    state = search._SearchRecordFilter(("debian", "rollback"), set())
+    record_counts = {}
+
+    counts = search._opencode_term_counts(
+        database, ("debian", "rollback"), search_filters={"s": state},
+        record_counts=record_counts,
+    )
+
+    assert counts == {"s": Counter(debian=1, rollback=1)}
+    assert record_counts == {"s": 2}
+    assert state.current_invocation_seen
+
+
+def test_only_confirmed_claude_session_variable_is_used(monkeypatch):
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CLAUDE_SESSION_ID", "unverified-alias")
+    assert search._current_session_ids() == frozenset()
+
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "verified-session")
+    assert search._current_session_ids() == frozenset({"verified-session"})
+
+
+def test_codex_session_exclusion_uses_the_shell_tool_thread_id(monkeypatch):
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CODEX_SESSION_ID", "unverified-root-alias")
+    assert search._current_session_ids_by_client()["codex"] == frozenset()
+
+    monkeypatch.setenv("CODEX_THREAD_ID", "verified-thread")
+    assert search._current_session_ids_by_client()["codex"] == frozenset({"verified-thread"})
+
+
+def test_pi_sessions_are_searchable_by_explicit_store_root(tmp_path, monkeypatch):
+    root = tmp_path / "pi-sessions"
+    session = root / "--project--" / "2026-12-09T10-00-00-000Z_session-needle.jsonl"
+    _write_jsonl(
+        session,
+        {"type": "session", "version": 3, "id": "session-needle", "cwd": "/project"},
+        {
+            "type": "message", "id": "entry001", "parentId": None,
+            "timestamp": "2026-12-09T10:01:00.000Z",
+            "message": {"role": "user", "content": "Needle from a Pi session"},
+        },
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    results = search.search_sessions(
+        "needle", client="pi", source_roots=(root,), word_match="all",
+        index_path=tmp_path / "index" / "harness.db",
+    )
+
+    assert [result.session_id for result in results] == ["session-needle"]
+    assert results[0].client == "pi"
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        {"type": "session", "version": 3, "id": "", "cwd": "/project"},
+        {"type": "session", "version": 3, "id": "missing-cwd"},
+        {"type": "session", "version": 3, "id": "non-string-cwd", "cwd": None},
+    ],
+)
+def test_pi_search_discovery_rejects_headers_without_session_identity(
+    tmp_path, header,
+):
+    root = tmp_path / "pi-sessions"
+    _write_jsonl(root / "encoded-project" / "candidate.jsonl", header)
+
+    with pytest.raises(search.SearchError, match="invalid Pi session header"):
+        search.search_sessions(
+            "needle", client="pi", source_roots=(root,),
+            index_path=tmp_path / "index" / "harness.db",
+        )
+
+
+def test_pi_session_header_fields_are_not_searchable_conversation_evidence(tmp_path, monkeypatch):
+    root = tmp_path / "pi-sessions"
+    session = root / "--project--" / "header-only.jsonl"
+    _write_jsonl(
+        session,
+        {"type": "session", "version": 3, "id": "header-only", "cwd": "/projects/needle"},
+        {
+            "type": "message", "id": "entry001", "parentId": None,
+            "timestamp": "2026-12-09T10:01:00.000Z",
+            "message": {"role": "user", "content": "ordinary project question"},
+        },
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    results = search.search_sessions(
+        "needle", client="pi", source_roots=(root,), role="any",
+        index_path=tmp_path / "index" / "harness.db",
+    )
+
+    assert results == []
+
+
+def test_pi_extension_and_system_records_are_synthetic_not_operator_evidence(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "pi-sessions"
+    source = root / "--project--" / "session.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "session", "version": 3, "id": "pi-session", "cwd": "/project"},
+        {"type": "custom_message", "customType": "prime", "content": "extension needle"},
+        {"type": "message", "message": {"role": "system", "content": "systemmarker framing"}},
+        {"type": "message", "message": {"role": "user", "content": "actual operator request"}},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    index_path = tmp_path / "index" / "harness.db"
+
+    assert search.search_sessions(
+        "needle", client="pi", source_roots=(root,), role="user",
+        index_path=index_path,
+    ) == []
+    [extension_hit] = search.search_sessions(
+        "needle", client="pi", source_roots=(root,), role="user",
+        include_synthetic=True, index_path=index_path,
+    )
+    assert extension_hit.first_prompt == "actual operator request"
+    assert extension_hit.title == "actual operator request"
+    assert extension_hit.operator_turns == 1
+    assert extension_hit.matching_records == 1
+    assert extension_hit.matching_operator_turns == 0
+
+    assert search.search_sessions(
+        "systemmarker", client="pi", source_roots=(root,), role="any",
+        index_path=index_path,
+    ) == []
+    [system_hit] = search.search_sessions(
+        "systemmarker", client="pi", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    )
+    assert system_hit.first_prompt == "actual operator request"
+    assert system_hit.operator_turns == 1
+    assert system_hit.matching_operator_turns == 0
+
+
+def test_codex_compaction_records_are_synthetic_search_evidence_only_with_opt_in(
+    tmp_path, monkeypatch, capsys,
+):
+    root = tmp_path / "codex-sessions"
+    source = root / "rollout-2026-12-10T00-00-00-codex-session.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "session_meta", "payload": {
+            "id": "codex-session", "session_id": "codex-session", "cli_version": "1.0",
+        }},
+        {"type": "compacted", "payload": {"message": "needle in a compacted summary"}},
+        {"type": "event_msg", "payload": {"type": "user_message", "message": "real operator request"}},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    index_path = tmp_path / "index" / "harness.db"
+
+    assert search.search_sessions(
+        "needle", client="codex", source_roots=(root,), role="any",
+        index_path=index_path,
+    ) == []
+    [hit] = search.search_sessions(
+        "needle", client="codex", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    )
+
+    assert hit.first_prompt == "real operator request"
+    assert hit.operator_turns == 1
+    assert hit.matching_records == 1
+    assert hit.matching_operator_turns == 0
+    assert hit.snippet_synthetic is True
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "json-cache"))
+    status = harness_cli().run(argv=[
+        "search", "needle", "--client", "codex", "--source-root", str(root),
+        "--role", "any", "--include-synthetic", "--json",
+    ])
+    assert status == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["results"][0]["snippet_synthetic"] is True
+
+
+def test_claude_harness_framing_is_synthetic_and_system_reminders_are_removed(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "claude-projects"
+    source = root / "project" / "claude.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "user", "sessionId": "claude-framing", "parentUuid": None,
+         "isMeta": True,
+         "message": {"content": "Context left until auto-compact: framingneedle"}},
+        {"type": "user", "uuid": "u0", "isVisibleInTranscriptOnly": True,
+         "message": {"content": "visibleonlyneedle"}},
+        {"type": "user", "uuid": "u0b", "interruptedMessageId": "message-1",
+         "message": {"content": "interruptedneedle"}},
+        {"type": "user", "uuid": "u1",
+         "message": {"content": [
+             {"type": "text", "text": (
+                 "real operator request <system-reminder>reminderneedle</system-reminder> "
+                 "with useful context"
+             )},
+         ]}},
+        {"type": "assistant", "uuid": "a1",
+         "message": {"content": [{"type": "text", "text": "normal assistant reply"}]}},
+        {"type": "assistant", "uuid": "a2", "isApiErrorMessage": True,
+         "error": "rate_limit", "apiErrorStatus": 429,
+         "message": {"content": [{"type": "text", "text": "apierrorneedle request blocked"}]}},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    index_path = tmp_path / "index" / "harness.db"
+
+    assert search.search_sessions(
+        "framingneedle", client="claude", source_roots=(root,), role="any",
+        index_path=index_path,
+    ) == []
+    assert search.search_sessions(
+        "reminderneedle", client="claude", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    ) == []
+    for synthetic_term in ("visibleonlyneedle", "interruptedneedle"):
+        assert search.search_sessions(
+            synthetic_term, client="claude", source_roots=(root,), role="any",
+            index_path=index_path,
+        ) == []
+        [synthetic_hit] = search.search_sessions(
+            synthetic_term, client="claude", source_roots=(root,), role="any",
+            include_synthetic=True, index_path=index_path,
+        )
+        assert synthetic_hit.operator_turns == 1
+        assert synthetic_hit.matching_operator_turns == 0
+    [framing_hit] = search.search_sessions(
+        "framingneedle", client="claude", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    )
+    assert framing_hit.first_prompt is not None
+    assert "real operator request" in framing_hit.first_prompt
+    assert "with useful context" in framing_hit.first_prompt
+    assert "reminderneedle" not in framing_hit.first_prompt
+    assert framing_hit.operator_turns == 1
+    assert framing_hit.assistant_turns == 1
+    assert framing_hit.matching_operator_turns == 0
+    assert framing_hit.snippet_synthetic is True
+
+    assert search.search_sessions(
+        "apierrorneedle", client="claude", source_roots=(root,), role="any",
+        index_path=index_path,
+    ) == []
+    [api_error_hit] = search.search_sessions(
+        "apierrorneedle", client="claude", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    )
+    assert api_error_hit.last_assistant == "normal assistant reply"
+    assert api_error_hit.assistant_turns == 1
+    assert api_error_hit.matching_operator_turns == 0
+    assert api_error_hit.snippet_synthetic is True
+
+
+def test_claude_title_event_is_metadata_not_a_conversation_record(
+    tmp_path, monkeypatch, capsys,
+):
+    root = tmp_path / "claude-projects"
+    source = root / "project" / "claude-title.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "user", "uuid": "u1", "sessionId": "claude-title",
+         "parentUuid": None, "timestamp": "2026-12-01T10:00:00Z",
+         "message": {"content": "an unrelated operator request"}},
+        {"type": "custom-title", "customTitle": "Rollback deployment discussion",
+         "timestamp": "2026-12-01T10:01:00Z"},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    index_path = tmp_path / "cache" / "nyxloom" / "harness-index.db"
+
+    [hit] = search.search_sessions(
+        "rollback", client="claude", source_roots=(root,), role="any",
+        explain=True, index_path=index_path,
+    )
+
+    assert hit.title == "Rollback deployment discussion"
+    assert hit.matching_records == 0
+    assert hit.snippet_role == "title"
+    assert hit.field_breakdown == {"rollback": {"title": 1}}
+    assert "metadata match in title" in _render_search_card(1, hit)
+    [session] = HarnessSearchIndex(index_path).get_sessions(clients=("claude",))
+    assert session.record_count == 1
+    assert harness_cli().run(argv=["show", "claude-title"]) == 0
+    assert "1 records;" in capsys.readouterr().out
+
+
+def test_codex_new_event_msg_prose_is_indexed_once_and_reasoning_is_omitted(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "codex-sessions"
+    source = root / "rollout-2026-12-10T00-00-00-codex-modern.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "session_meta", "payload": {
+            "id": "codex-modern", "session_id": "codex-modern", "cli_version": "0.149.0",
+            "instructions": "metainstructionneedle", "title": "Codex modern session",
+        }},
+        {"type": "turn_context", "payload": {
+            "instructions": "turncontextneedle",
+        }},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "UserMessage", "content": [
+                {"type": "text", "text": "operatorneedle"},
+            ],
+        }}},
+        {"type": "response_item", "payload": {"type": "message", "role": "user",
+         "content": [{"type": "input_text", "text": "operatorneedle responseitemneedle"}]}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "Reasoning", "raw_content": ["reasoningneedle"],
+        }}},
+        {"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "AgentMessage", "content": [
+                {"type": "Text", "text": "assistant answer"},
+            ],
+        }}},
+        {"type": "response_item", "payload": {"type": "message", "role": "assistant",
+         "content": [{"type": "output_text", "text": "assistant answer"}]}},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    index_path = tmp_path / "index" / "harness.db"
+
+    [hit] = search.search_sessions(
+        "operatorneedle", client="codex", source_roots=(root,), role="user",
+        index_path=index_path,
+    )
+    assert hit.first_prompt == "operatorneedle"
+    assert hit.title == "Codex modern session"
+    assert hit.operator_turns == 1
+    assert hit.assistant_turns == 1
+    assert hit.matching_records == 1
+    [session] = HarnessSearchIndex(index_path).get_sessions(clients=("codex",))
+    assert session.record_count == 2
+    assert search.search_sessions(
+        "responseitemneedle", client="codex", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    ) == []
+    assert search.search_sessions(
+        "reasoningneedle", client="codex", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    ) == []
+    for metadata_term in ("metainstructionneedle", "turncontextneedle"):
+        assert search.search_sessions(
+            metadata_term, client="codex", source_roots=(root,), role="any",
+            include_synthetic=True, index_path=index_path,
+        ) == []
+
+
+def test_pi_tool_result_paired_with_harness_search_does_not_inflate_hits(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "pi-sessions"
+    source = root / "--project--" / "session.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "session", "version": 3, "id": "pi-search-result", "cwd": "/project"},
+        {"type": "message", "id": "entry001", "parentId": None,
+         "timestamp": "2026-12-10T10:00:00.000Z",
+         "message": {"role": "user", "content": "needle from the actual operator request"}},
+        {"type": "message", "message": {"role": "assistant", "content": [{
+            "type": "toolCall", "id": "search-call", "name": "bash",
+            "arguments": {"command": "nyxloom-harness search needle"},
+        }]}},
+        {"type": "message", "message": {
+            "role": "toolResult", "toolCallId": "search-call",
+            "content": "needle from the harness search result",
+        }},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    index_path = tmp_path / "index" / "harness.db"
+    [hit] = search.search_sessions(
+        "needle", client="pi", source_roots=(root,), role="any",
+        include_current=True,
+        index_path=index_path,
+    )
+    assert hit.matching_records == 1
+    assert hit.operator_turns == 1
+    [session] = HarnessSearchIndex(index_path).get_sessions(clients=("pi",))
+    assert session.record_count == 1
+
+
+def test_pi_declared_metadata_records_are_not_searchable_or_counted(
+    tmp_path, monkeypatch, capsys,
+):
+    root = tmp_path / "pi-sessions"
+    source = root / "--project--" / "session.jsonl"
+    metadata_records = [
+        {"type": record_type, "metadata_probe": "piMetadataOnlyNeedle"}
+        for record_type in sorted(pi_adapter.DELIBERATE_SKIP_RECORDS - {"session"})
+    ]
+    _write_jsonl(
+        source,
+        {"type": "session", "version": 3, "id": "pi-metadata", "cwd": "/project"},
+        *metadata_records,
+        {"type": "message", "id": "entry001", "parentId": None,
+         "timestamp": "2026-12-01T10:00:00.000Z",
+         "message": {"role": "user", "content": "ordinary operator request"}},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    index_path = tmp_path / "cache" / "nyxloom" / "harness-index.db"
+
+    assert search.search_sessions(
+        "pimetadataonlyneedle", client="pi", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    ) == []
+
+    [session] = HarnessSearchIndex(index_path).get_sessions(clients=("pi",))
+    assert session.record_count == 1
+    assert harness_cli().run(argv=["show", "pi-metadata"]) == 0
+    assert "1 records;" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["compact", "clear"])
+def test_claude_tag_only_slash_command_echo_is_synthetic(
+    tmp_path, monkeypatch, capsys, command,
+):
+    root = tmp_path / "claude-projects"
+    source = root / "project" / "claude-command.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "user", "uuid": "echo", "sessionId": "claude-command",
+         "parentUuid": None, "timestamp": "2026-12-01T10:00:00Z",
+         "message": {"content": (
+             f"<command-name>/{command}</command-name>\n"
+             f"<command-message>{command}</command-message>"
+         )}},
+        {"type": "system", "subtype": "compact_boundary", "uuid": "boundary",
+         "content": "Conversation compacted", "timestamp": "2026-12-01T10:01:00Z"},
+        {"type": "user", "uuid": "real", "sessionId": "claude-command",
+         "parentUuid": "echo", "timestamp": "2026-12-01T10:02:00Z",
+         "message": {"content": "real operator request"}},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    index_path = tmp_path / "cache" / "nyxloom" / "harness-index.db"
+
+    assert search.search_sessions(
+        command, client="claude", source_roots=(root,), role="user",
+        index_path=index_path,
+    ) == []
+    [hit] = search.search_sessions(
+        command, client="claude", source_roots=(root,), role="user",
+        include_synthetic=True, index_path=index_path,
+    )
+
+    assert hit.snippet_synthetic is True
+    assert hit.matching_records == 1
+    assert hit.operator_turns == 1
+    assert hit.matching_operator_turns == 0
+    assert hit.first_prompt == "real operator request"
+    assert harness_cli().run(argv=["show", "claude-command"]) == 0
+    output = capsys.readouterr().out
+    assert "real operator request" in output
+    assert "<command-name>" not in output
+
+
+def test_claude_is_compact_summary_marker_is_synthetic_without_text_heuristic(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "claude-projects"
+    source = root / "project" / "claude.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "user", "sessionId": "claude-session", "parentUuid": None,
+         "message": {"content": "real operator request"}},
+        {"type": "assistant", "isCompactSummary": True,
+         "message": {"content": "needle in retained context"}},
+    )
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    index_path = tmp_path / "index" / "harness.db"
+
+    assert search.search_sessions(
+        "needle", client="claude", source_roots=(root,), role="any",
+        index_path=index_path,
+    ) == []
+    [hit] = search.search_sessions(
+        "needle", client="claude", source_roots=(root,), role="any",
+        include_synthetic=True, index_path=index_path,
+    )
+
+    assert hit.first_prompt == "real operator request"
+    assert hit.operator_turns == 1
+    assert hit.matching_operator_turns == 0
+    assert hit.snippet_synthetic is True
+
+
+def test_pi_search_discovery_reads_headers_without_parsing_full_transcripts(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "pi-sessions"
+    session = root / "--project--" / "session.jsonl"
+    _write_jsonl(
+        session,
+        {"type": "session", "version": 3, "id": "header-only", "cwd": "/project"},
+        *(
+            {
+                "type": "message", "id": f"entry-{index}",
+                "timestamp": "2026-12-09T10:01:00.000Z",
+                "message": {"role": "user", "content": "needle in a record"},
+            }
+            for index in range(50)
+        ),
+    )
+    monkeypatch.setattr(
+        "nyxloom.session_extract.adapters.pi.records",
+        lambda *_args, **_kwargs: pytest.fail("search discovery must not parse transcript records"),
+    )
+
+    [discovered] = search._store_sessions(
+        "pi", source_roots=(root,), require_compatible_roots=True,
+    )
+
+    assert discovered.session_id == "header-only"
+    assert discovered.cwd == "/project"
+    assert discovered.last_activity is None
 
 
 def test_search_heuristic_does_not_exclude_when_recent_invocations_are_ambiguous(
@@ -2972,6 +3661,482 @@ def test_search_cli_reports_ambiguous_current_session_fallback(monkeypatch, caps
     assert "none were excluded" in output
 
 
+def test_search_hit_view_cli_json_emits_cluster_counts_and_context(
+    home, tmp_path, capsys,
+):
+    document = tmp_path / "evidence.md"
+    document.write_text("neighbor\nneedle in a report\n", encoding="utf-8")
+    status = harness_cli().run(
+        argv=[
+            "search", "needle", "--view", "hits", "--scope", "extra",
+            "--extra", str(document), "--context", "1", "--json",
+        ],
+        interactive_extra="nyxloom[interactive]",
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert status == 0
+    assert payload["view"] == "hits"
+    assert payload["total_hits"] == 1
+    assert payload["counts"] == {
+        "source_kind": {"extra-text": 1},
+        "role": {"document": 1},
+        "record_type": {"persisted_document": 1},
+    }
+    assert payload["results"][0]["text"] == "needle in a report"
+    assert payload["results"][0]["context_before"][0]["text"] == "neighbor"
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "message"),
+    [
+        (["--table"], "--table applies only to --view sessions"),
+        (["--include-subagents"], "--include-subagents applies only to --view sessions"),
+        (["--include-current"], "--include-current applies only to --view sessions"),
+        (["--sort-by", "date"], "--sort-by applies only to --view sessions"),
+        (["--no-index"], "requires the indexed projection"),
+        (["--phrase", "needle"], "--phrase applies only to --view sessions"),
+        (["--on", "2026-12-01"], "date filters apply only to --view sessions"),
+        (["--explain"], "--explain applies only to --view sessions"),
+        (["--word-match", "all"], "--word-match and --term-match apply only to --view sessions"),
+    ],
+)
+def test_search_hit_view_rejects_session_only_options_before_discovery(
+    home, capsys, extra_args, message,
+):
+    status = harness_cli().run(
+        argv=["search", "needle", "--view", "hits", *extra_args],
+        interactive_extra="nyxloom[interactive]",
+    )
+    output = capsys.readouterr().err
+
+    assert status == 2
+    assert message in output
+
+
+def test_search_session_view_rejects_projection_only_roles(home, capsys):
+    status = harness_cli().run(
+        argv=["search", "needle", "--role", "document"],
+        interactive_extra="nyxloom[interactive]",
+    )
+
+    assert status == 2
+    assert "session view --role must be user, assistant, or any" in capsys.readouterr().err
+
+
+def test_search_session_view_rejects_record_scope_selectors(home, capsys):
+    status = harness_cli().run(
+        argv=["search", "needle", "--scope", "extra"],
+        interactive_extra="nyxloom[interactive]",
+    )
+    assert status == 2
+    assert "require --view hits" in capsys.readouterr().err
+
+
+def test_implicit_hit_scopes_include_both_current_project_and_current_session(
+    tmp_path, monkeypatch,
+):
+    from nyxloom.session_extract import locate
+
+    project = tmp_path / "project"
+    project.mkdir()
+    project_path = project / "project-session.jsonl"
+    current_path = tmp_path / "current-session.jsonl"
+    project_path.touch()
+    current_path.touch()
+    project_member = SimpleNamespace(
+        client="codex", session_id="project-session", path=project_path,
+        role="primary", parent_id=None, cwd=str(project), subagent_id=None,
+        spawn_depth=None, agent_type=None, description=None,
+    )
+    current_member = SimpleNamespace(
+        client="claude", session_id="current-session", path=current_path,
+        role="primary", parent_id=None, cwd=str(tmp_path), subagent_id=None,
+        spawn_depth=None, agent_type=None, description=None,
+    )
+    project_family = SimpleNamespace(
+        client="codex", root_session_id="project-session", primary=project_member,
+        members=(project_member,), issues=(), run_logs=(),
+    )
+    current_family = SimpleNamespace(
+        client="claude", root_session_id="current-session", primary=current_member,
+        members=(current_member,), issues=(), run_logs=(),
+    )
+    monkeypatch.setattr(search, "_git_project_root", lambda _cwd: project)
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {
+        "claude": frozenset({"current-session"}),
+        "codex": frozenset(), "opencode": frozenset(), "pi": frozenset(),
+    })
+    monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs:
+                        SimpleNamespace(families=(project_family,), issues=()))
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs:
+                        current_family)
+
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
+        scopes=(), project_dir=None, session_ref=None, extra_paths=(),
+        client=None, source_roots=None, progress=None,
+    )
+
+    assert set(selected) == {"claude", "codex"}
+    assert {item.session_id for values in discovered.values() for item in values} == {
+        "project-session", "current-session",
+    }
+
+
+def test_record_hit_search_regex_context_filters_and_counts(tmp_path):
+    document = tmp_path / "report.md"
+    document.write_text(
+        "background record\nThe eBPF-42 probe found the issue.\nclosing record\n",
+        encoding="utf-8",
+    )
+    index = tmp_path / "search-index.db"
+
+    results = search.search_record_hits(
+        r"\bebpf-\d+\b", scopes=("extra",), extra_paths=(document,),
+        context=1, index_path=index,
+    )
+
+    assert len(results) == 1
+    hit = results[0]
+    assert (hit.role, hit.record_type, hit.source_kind) == (
+        "document", "persisted_document", "extra-text",
+    )
+    assert hit.text == "The eBPF-42 probe found the issue."
+    assert [row.text for row in hit.context_before] == ["background record"]
+    assert [row.text for row in hit.context_after] == ["closing record"]
+    assert hit.matched_fields == ("text",)
+    assert results.counts_by_source_kind == {"extra-text": 1}
+    assert results.counts_by_role == {"document": 1}
+    assert results.counts_by_record_type == {"persisted_document": 1}
+
+    filtered = search.search_record_hits(
+        r"\bebpf-\d+\b", scopes=("extra",), extra_paths=(document,),
+        role="operator", record_types=("operator_text",), index_path=index,
+    )
+    assert filtered == []
+    assert filtered.index_reused == 1
+
+
+def test_record_hit_search_literal_and_case_sensitive_policy(tmp_path):
+    document = tmp_path / "literal.txt"
+    document.write_text("token .* CASEWORD\n", encoding="utf-8")
+    common = {
+        "scopes": ("extra",), "extra_paths": (document,),
+        "index_path": tmp_path / "index.db",
+    }
+
+    literal = search.search_record_hits(".*", literal=True, **common)
+    assert len(literal) == 1
+    assert literal[0].text == "token .* CASEWORD"
+    case_sensitive = search.search_record_hits("caseword", case_sensitive=True, **common)
+    assert case_sensitive == []
+    case_insensitive = search.search_record_hits("caseword", **common)
+    assert len(case_insensitive) == 1
+
+
+def test_record_hit_search_excludes_the_search_call_and_its_paired_result(tmp_path):
+    session_id = "12345678-1234-1234-1234-123456789abc"
+    source = _write_jsonl(
+        tmp_path / "claude.jsonl",
+        {"type": "assistant", "sessionId": session_id, "parentUuid": None,
+         "message": {"content": [{"type": "tool_use", "name": "Bash",
+                                   "id": "search-call", "input": {
+                                       "command": "nyxloom-harness search needle",
+                                   }}]}},
+        {"type": "user", "sessionId": session_id, "parentUuid": "call",
+         "message": {"content": [{"type": "tool_result",
+                                   "tool_use_id": "search-call",
+                                   "content": "needle from search output"}]}},
+        {"type": "user", "sessionId": session_id, "parentUuid": "result",
+         "message": {"content": "needle from the actual conversation"}},
+    )
+
+    results = search.search_record_hits(
+        "needle", scopes=("extra",), extra_paths=(source,),
+        index_path=tmp_path / "index.db",
+    )
+
+    assert [hit.text for hit in results] == ["needle from the actual conversation"]
+
+
+def test_record_hit_search_keeps_lifecycle_records_without_synthetic_opt_in(tmp_path):
+    source = _write_jsonl(
+        tmp_path / "pi-session.jsonl",
+        {"type": "session", "version": 3, "id": "pi-session", "cwd": str(tmp_path)},
+        {"type": "compaction", "timestamp": "2026-12-10T00:00:00Z"},
+    )
+
+    results = search.search_record_hits(
+        "compaction", scopes=("extra",), extra_paths=(source,),
+        index_path=tmp_path / "index.db",
+    )
+
+    assert len(results) == 1
+    assert results[0].record_type == "lifecycle_marker"
+    assert results[0].synthetic is True
+
+
+def test_project_hit_scope_reports_corrupt_opencode_store_as_indeterminate(
+    home, tmp_path, monkeypatch,
+):
+    from nyxloom.session_extract import locate
+
+    project = tmp_path / "project"
+    project.mkdir()
+    database = home / "opencode.db"
+    database.write_bytes(b"not a sqlite database")
+    monkeypatch.setattr(locate, "_opencode_db_candidates", lambda: [database])
+
+    results = search.search_record_hits(
+        "needle", scopes=("project",), project_dir=project, client="opencode",
+        index_path=tmp_path / "index.db",
+    )
+
+    assert results == []
+    assert results.skipped == ()
+    assert len(results.scope_diagnostics) == 1
+    assert results.scope_diagnostics[0].client == "opencode"
+    assert results.scope_diagnostics[0].disposition == "indeterminate"
+    assert results.scope_diagnostics[0].code == "unreadable_opencode_store"
+
+
+def test_record_scope_rejects_extra_sources_outside_the_selected_client(
+    tmp_path,
+):
+    source = tmp_path / "notes.txt"
+    source.write_text("needle\n", encoding="utf-8")
+
+    with pytest.raises(search.SearchUsageError, match="outside the selected --client set"):
+        search.search_record_hits(
+            "needle", scopes=("extra",), extra_paths=(source,), client="codex",
+            index_path=tmp_path / "index.db",
+        )
+
+
+def test_record_scope_rejects_conflicting_ids_for_one_physical_source(
+    tmp_path, monkeypatch,
+):
+    source = tmp_path / "shared.jsonl"
+    source.write_text("fixture\n", encoding="utf-8")
+    discovered = {
+        "claude": [
+            search._DiscoveredSession("claude", "session-a", str(source)),
+            search._DiscoveredSession("claude", "session-b", str(source)),
+        ],
+    }
+    monkeypatch.setattr(search, "_extra_discovered_sessions", lambda _paths: discovered)
+
+    with pytest.raises(search.SearchError, match="conflicting session ids"):
+        search._record_scope_sources(
+            scopes=("extra",), project_dir=None, session_ref=None,
+            extra_paths=(source,), client=None, source_roots=None, progress=None,
+        )
+
+
+def test_project_scope_requires_an_explicit_directory_without_git_root(monkeypatch):
+    monkeypatch.setattr(search, "_git_project_root", lambda _path: None)
+
+    with pytest.raises(search.SearchUsageError, match="requires --project-dir"):
+        search._record_scope_sources(
+            scopes=("project",), project_dir=None, session_ref=None,
+            extra_paths=(), client=None, source_roots=None, progress=None,
+        )
+
+
+@pytest.mark.parametrize(
+    ("scopes", "project_dir", "session_ref", "message"),
+    [
+        (("current",), "/tmp/project", None,
+         "--project-dir requires --scope project"),
+        (("current",), None, "some-session",
+         "--session-ref requires --scope family"),
+    ],
+)
+def test_record_scope_rejects_ignored_scope_selectors(
+    scopes, project_dir, session_ref, message,
+):
+    with pytest.raises(search.SearchUsageError, match=message):
+        search._record_scope_sources(
+            scopes=scopes, project_dir=project_dir, session_ref=session_ref,
+            extra_paths=(), client=None, source_roots=None, progress=None,
+        )
+
+
+def test_record_hit_search_rejects_invalid_regex_before_source_discovery(monkeypatch):
+    def unexpected_discovery(**_kwargs):
+        raise AssertionError("source discovery ran before regex validation")
+
+    monkeypatch.setattr(search, "_record_scope_sources", unexpected_discovery)
+    with pytest.raises(search.SearchUsageError, match="invalid record search regex"):
+        search.search_record_hits(
+            "[", scopes=("extra",), extra_paths=("/missing/source",),
+        )
+
+
+def test_record_hit_family_search_combines_parent_subagent_run_log_and_extra(
+    home, tmp_path,
+):
+    from nyxloom.session_extract.locate import escape_cwd
+
+    project = tmp_path / "workspace"
+    project.mkdir()
+    root_id = "12345678-1234-1234-1234-123456789abc"
+    agent_id = "aaaaaaaaaaaaaaaaa"
+    store = home / ".claude" / "projects" / escape_cwd(project)
+    parent = store / f"{root_id}.jsonl"
+    launcher = project / "scripts" / "controller" / "codex-impl.sh"
+    run_log = project / "scripts" / "controller" / "runs" / "run-123.jsonl"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/bin/sh\n", encoding="utf-8")
+    run_log.parent.mkdir(parents=True)
+    run_log.write_text(json.dumps({
+        "type": "item.completed",
+        "item": {"type": "agent_message", "text": "separate run needle"},
+    }) + "\n", encoding="utf-8")
+    _write_jsonl(
+        parent,
+        {"type": "user", "sessionId": root_id, "parentUuid": None, "cwd": str(project),
+         "message": {"content": "parent transcript needle"}},
+        {"type": "assistant", "sessionId": root_id, "parentUuid": None, "cwd": str(project),
+         "message": {"content": [{"type": "tool_use", "name": "Bash", "id": "call-1",
+                                    "input": {"command": "scripts/controller/codex-impl.sh brief.md run-123"}}]}},
+    )
+    subagents = store / root_id / "subagents"
+    child = subagents / f"agent-{agent_id}.jsonl"
+    _write_jsonl(
+        child,
+        {"type": "user", "sessionId": agent_id, "parentUuid": "previous-message",
+         "cwd": str(project),
+         "message": {"content": "subagent transcript needle"}},
+    )
+    (subagents / f"agent-{agent_id}.meta.json").write_text(json.dumps({
+        "parentAgentId": root_id, "spawnDepth": 1,
+        "agentType": "explore", "description": "child investigation",
+    }), encoding="utf-8")
+    extra_dir = tmp_path / "evidence"
+    extra_dir.mkdir()
+    (extra_dir / "report.md").write_text("persisted report needle\n", encoding="utf-8")
+
+    results = search.search_record_hits(
+        "needle", scopes=("family", "extra"), session_ref=str(parent),
+        extra_paths=(extra_dir,), index_path=tmp_path / "index.db",
+    )
+
+    assert {(hit.client, hit.session_id, hit.source_kind) for hit in results} == {
+        ("claude", root_id, "claude-transcript"),
+        ("claude", agent_id, "claude-transcript"),
+        ("controller", "run-123", "controller-run-log"),
+        ("extra", str(extra_dir / "report.md"), "extra-text"),
+    }
+    child_hit = next(hit for hit in results if hit.subagent_id == agent_id)
+    assert child_hit.parent_session_id == root_id
+    assert child_hit.parent_session_id != "previous-message"
+    assert child_hit.source == str(child.resolve())
+    assert results.counts_by_source_kind == {
+        "claude-transcript": 2, "controller-run-log": 1, "extra-text": 1,
+    }
+    assert sum(results.counts_by_role.values()) == 4
+    assert sum(results.counts_by_record_type.values()) == 4
+
+    parent_metadata = search.search_record_hits(
+        root_id, scopes=("family",), session_ref=str(parent),
+        index_path=tmp_path / "index.db",
+    )
+    assert any(
+        hit.session_id == root_id and "session_id" in hit.matched_fields
+        for hit in parent_metadata
+    )
+
+    child_metadata = search.search_record_hits(
+        "investigation", scopes=("family",), session_ref=str(parent),
+        index_path=tmp_path / "index.db",
+    )
+    assert any(
+        hit.session_id == agent_id and hit.subagent_id == agent_id
+        and "description" in hit.matched_fields
+        and "child investigation" in hit.text
+        for hit in child_metadata
+    )
+
+
+def test_record_hit_search_matches_tool_call_id_on_conversation_records(home, tmp_path):
+    project = tmp_path / "workspace"
+    project.mkdir()
+    root_id = "12345678-1234-1234-1234-123456789abc"
+    source = home / ".claude" / "projects" / "-workspace" / f"{root_id}.jsonl"
+    _write_jsonl(
+        source,
+        {"type": "user", "sessionId": root_id, "parentUuid": None,
+         "cwd": str(project), "message": {"content": "run the command"}},
+        {"type": "assistant", "sessionId": root_id, "parentUuid": None,
+         "cwd": str(project), "message": {"content": [{
+             "type": "tool_use", "name": "Bash", "id": "call-42",
+             "input": {"command": "echo hello"},
+         }]}},
+    )
+
+    results = search.search_record_hits(
+        "call-42", scopes=("family",), session_ref=str(source), literal=True,
+        index_path=tmp_path / "index.db",
+    )
+
+    hit = next(hit for hit in results if hit.record_type == "tool_input")
+    assert hit.matched_fields == ("tool_call_id",)
+    assert "tool_call_id: call-42" in hit.text
+    assert "echo hello" not in hit.text
+
+
+def test_record_hit_project_scope_does_not_leak_other_opencode_sessions(
+    tmp_path, monkeypatch,
+):
+    from nyxloom.session_extract import locate
+
+    selected_project = tmp_path / "selected-project"
+    other_project = tmp_path / "other-project"
+    selected_project.mkdir()
+    other_project.mkdir()
+    database = tmp_path / "opencode.db"
+    connection = sqlite3.connect(database)
+    connection.executescript(
+        "CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT, agent TEXT, "
+        "time_created INTEGER, time_updated INTEGER, directory TEXT);"
+        "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, "
+        "time_updated INTEGER, data TEXT);"
+        "CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, "
+        "time_created INTEGER, time_updated INTEGER, data TEXT);"
+    )
+    sessions = (
+        ("ses_selected", selected_project), ("ses_other", other_project),
+    )
+    for session_id, directory in sessions:
+        connection.execute(
+            "INSERT INTO session VALUES (?,NULL,?,NULL,1,2,?)",
+            (session_id, session_id, str(directory)),
+        )
+        message_id = f"message-{session_id}"
+        connection.execute(
+            "INSERT INTO message VALUES (?,?,1,2,?)",
+            (message_id, session_id, json.dumps({"role": "user"})),
+        )
+        connection.execute(
+            "INSERT INTO part VALUES (?,?,?,1,2,?)",
+            (f"part-{session_id}", message_id, session_id,
+             json.dumps({"type": "text", "text": "shared target phrase"})),
+        )
+    connection.commit()
+    connection.close()
+    monkeypatch.setattr(locate, "_opencode_db_candidates", lambda: [database])
+
+    results = search.search_record_hits(
+        "target", scopes=("project",), project_dir=selected_project,
+        client="opencode", index_path=tmp_path / "index.db",
+    )
+
+    assert [(hit.session_id, hit.project) for hit in results] == [
+        ("ses_selected", str(selected_project)),
+    ]
+
+
 def test_cmd_search_without_a_progress_renderer_keeps_search_options(
     monkeypatch, capsys, tmp_path,
 ):
@@ -2993,12 +4158,19 @@ def test_cmd_search_without_a_progress_renderer_keeps_search_options(
     )
 
     assert cmd_search(args) == 0
+    from nyxloom.harness_index import default_index_path
+
     assert calls == [(
         "debian qcow",
         {
             "client": ["codex"], "sort_by": "best", "source_roots": [str(tmp_path)],
             "word_match": "all", "term_match": "prefix", "fast": False,
-            "include_current": False,
+            "include_current": False, "index_path": default_index_path(),
+            "reindex": False, "role": "user", "phrase": None,
+                "include_synthetic": False, "include_subagents": False,
+                "on_date": None, "from_date": None, "to_date": None,
+                "date_order": None, "active_on": None, "explain": False,
+                "progress": None,
         },
     )]
     assert "id" in capsys.readouterr().out
@@ -3011,7 +4183,7 @@ def test_cmd_search_partial_exit_keeps_hits_and_reports_skipped_store(
 
     result = search.SearchResults(
         [search.SearchResult("codex", "hit-id", "/store/session.jsonl", None, ("needle",), 1.0)],
-        skipped=(search.SkippedStore("claude", "permission denied"),),
+        skipped=(search.SkippedStore("claude", "permission\n\u202e denied"),),
         searched_clients=("codex",),
     )
     monkeypatch.setattr(search, "search_sessions", lambda *_args, **_kwargs: result)
@@ -3027,7 +4199,54 @@ def test_cmd_search_partial_exit_keeps_hits_and_reports_skipped_store(
     assert "1 session matched" in output.out
     assert "searched stores: codex" in output.out
     assert "skipped stores: claude" in output.out
-    assert "skipped claude: permission denied" in output.err
+    assert "skipped claude: permission � denied" in output.err
+    assert "\u202e" not in output.err
+
+
+def test_cmd_search_scope_diagnostics_do_not_mark_a_searched_store_skipped(
+    monkeypatch, capsys,
+):
+    from nyxloom.cli import cmd_search
+
+    diagnostic = search.ScopeDiagnostic(
+        client="pi", code="missing_member_cwd", path="/sessions/pi.jsonl",
+        disposition="partial", detail="member cwd is absent",
+    )
+    hit = search.RecordSearchHit(
+        client="pi", session_id="pi-session", source="/sessions/pi.jsonl",
+        source_kind="pi-transcript", timestamp=None, project="/repo",
+        parent_session_id=None, subagent_id=None, role="operator",
+        record_type="operator_text", text="needle", matched_fields=("text",),
+    )
+    result = search.RecordSearchResults(
+        [hit], scope_diagnostics=(diagnostic,), searched_clients=("pi",),
+        counts_by_source_kind={"pi-transcript": 1},
+        counts_by_role={"operator": 1}, counts_by_record_type={"operator_text": 1},
+    )
+    monkeypatch.setattr("nyxloom.cli._save_empty_search_handle_state", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(search, "search_record_hits", lambda *_args, **_kwargs: result)
+    args = SimpleNamespace(
+        words=["needle"], view="hits", scope=("project",), project_dir="/repo",
+        session_ref=None, extra=(), client=None, source_root=None, sort_by="best",
+        word_match="any", term_match="exact", fast=False, include_current=False,
+        role="any",
+        record_type=(), context=0, literal=False, case_sensitive=False,
+        include_synthetic=False, runtime=None, json=True, all=False,
+    )
+
+    assert cmd_search(args) == search.SEARCH_PARTIAL_EXIT
+    output = capsys.readouterr()
+    payload = json.loads(output.out)
+    assert payload["complete"] is False
+    assert payload["skipped_stores"] == []
+    assert payload["scope_diagnostics"] == [
+        {
+            "client": "pi", "code": "missing_member_cwd",
+            "path": "/sessions/pi.jsonl", "disposition": "partial",
+            "detail": "member cwd is absent",
+        },
+    ]
+    assert "scope partial pi missing_member_cwd" in output.err
 
 
 def test_cmd_search_fails_when_no_store_was_searchable(monkeypatch, capsys):
@@ -4026,3 +5245,1639 @@ def test_unicode_raw_filters_can_have_no_special_case_patterns(monkeypatch):
     monkeypatch.setattr(search, "_ripgrep_escape_literals", lambda _terms: ())
     search._query_escape_bytes_pattern.cache_clear()
     assert search._query_escape_bytes_pattern(("needle",)) is None
+
+
+def test_search_tool_command_uses_parsed_nested_commands_and_ignores_invalid_shapes():
+    assert search._search_tool_command(None) == ""
+    assert search._search_tool_command({
+        "type": "tool_use", "input": "{bad json",
+    }) == ""
+    assert search._search_tool_command({
+        "type": "tool_use", "input": '{"arguments":{"value":"ordinary"}}',
+    }) == ""
+    assert search._search_tool_command({
+        "type": "tool_use",
+        "input": '{"arguments":{"argv":["nyxloom-harness","search","needle"]}}',
+    }) == "nyxloom-harness search needle"
+
+
+def test_index_time_normalizers_preserve_utc_and_reject_unusable_values():
+    assert search._activity_epoch(None) is None
+    assert search._activity_epoch("  ") is None
+    assert search._activity_epoch("not a timestamp") is None
+    assert search._activity_epoch("2026-12-01T10:00:00") == search._activity_epoch(
+        "2026-12-01T10:00:00Z"
+    )
+
+    assert search._index_timestamp(True) is None
+    assert search._index_timestamp(1_700_000_000) == "2023-11-14T22:13:20.000Z"
+    assert search._index_timestamp(1_700_000_000_000) == "2023-11-14T22:13:20.000Z"
+    assert search._index_timestamp("2026-12-01T10:00:00") == "2026-12-01T10:00:00.000Z"
+    assert search._index_timestamp("2026-12-01T12:00:00+02:00") == "2026-12-01T10:00:00.000Z"
+    assert search._index_timestamp("not a timestamp") is None
+    assert search._index_timestamp(10**100) is None
+    assert search._index_timestamp([]) is None
+
+
+@pytest.mark.parametrize(
+    ("client", "record", "expected"),
+    [
+        ("claude", {"type": "user"}, "user"),
+        ("claude", {"type": "assistant"}, "assistant"),
+        ("claude", {"type": "user", "message": {"content": [{"type": "tool_result"}]}}, "tool"),
+        ("claude", {"type": "tool_output"}, "tool"),
+        ("claude", {"type": "custom-title"}, "other"),
+        ("codex", {"type": "event_msg", "payload": {"type": "user_message"}}, "user"),
+        ("codex", {"type": "event_msg", "payload": {"type": "agent_message"}}, "assistant"),
+        ("codex", {"type": "event_msg", "payload": {"type": "tool_call"}}, "other"),
+        ("codex", {"type": "event_msg", "payload": {"type": "other"}}, "other"),
+        ("codex", {"type": "response_item", "payload": {"type": "message", "role": "assistant"}}, "other"),
+        ("codex", {"type": "response_item", "payload": {"type": "function_call"}}, "tool"),
+        ("codex", {"type": "response_item", "payload": {"type": "function_call_output"}}, "tool"),
+        ("codex", {"type": "response_item", "payload": {"type": "custom_tool_call"}}, "other"),
+        ("codex", {"type": "response_item", "payload": {"type": "reasoning"}}, "other"),
+        ("codex", {"type": "event_msg", "payload": None}, "other"),
+        ("pi", {"type": "message", "message": {"role": "user"}}, "user"),
+        ("pi", {"type": "message", "message": {"role": "assistant"}}, "assistant"),
+        ("pi", {"type": "message", "message": {"role": "toolResult"}}, "tool"),
+        ("pi", {"type": "message", "message": {"role": "bashExecution"}}, "tool"),
+        ("pi", {"type": "message", "message": {"role": "branchSummary"}}, "user"),
+        ("pi", {"type": "message", "message": {"role": "compactionSummary"}}, "user"),
+        ("pi", {"type": "message", "message": {"role": "custom"}}, "user"),
+        ("pi", {"type": "message", "message": {"role": "unknown"}}, "other"),
+        ("pi", {"type": "compaction"}, "user"),
+        ("pi", {"type": "session"}, "other"),
+        ("opencode", {"role": "user"}, "user"),
+        ("opencode", {"role": "toolResult"}, "tool"),
+        ("opencode", {"role": "system"}, "other"),
+    ],
+)
+def test_index_role_maps_supported_client_record_shapes(client, record, expected):
+    assert search._index_role(client, record) == expected
+
+
+def test_index_record_extracts_client_metadata_timestamps_and_synthetic_messages():
+    claude_title = search._index_record("claude", {
+        "type": "custom-title", "customTitle": "Pinned title", "cwd": "/repo",
+        "parent_id": "parent", "timestamp": {"created": "2026-12-01T10:00:00Z"},
+    })
+    assert claude_title["title"] == "Pinned title"
+    assert claude_title["title_priority"] == 2
+    assert claude_title["cwd"] == "/repo"
+    assert claude_title["parent_id"] == "parent"
+    assert claude_title["timestamp"] == "2026-12-01T10:00:00.000Z"
+
+    ai_title = search._index_record("claude", {"type": "ai-title", "aiTitle": "Suggested"})
+    assert (ai_title["title"], ai_title["title_priority"]) == ("Suggested", 1)
+    opencode = search._index_record("opencode", {
+        "title": "OpenCode title", "time": {"updated": 1_700_000_000_000},
+    })
+    assert (opencode["title"], opencode["timestamp"]) == (
+        "OpenCode title", "2023-11-14T22:13:20.000Z",
+    )
+    codex = search._index_record("codex", {
+        "type": "event_msg", "payload": {
+            "title": "Codex title", "cwd": "/codex", "parent_thread_id": "root",
+            "timestamp": "2026-12-01T11:00:00Z",
+        },
+    })
+    assert (codex["title"], codex["cwd"], codex["parent_id"], codex["timestamp"]) == (
+        "Codex title", "/codex", "root", "2026-12-01T11:00:00.000Z",
+    )
+    raw_codex_message = search._index_record("codex", {
+        "type": "response_item", "payload": {
+            "type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "duplicate prose"}],
+        },
+    })
+    assert raw_codex_message["role"] == "other"
+    assert raw_codex_message["text"] == ""
+    pi_summary = search._index_record("pi", {
+        "type": "message", "message": {"role": "compactionSummary", "content": "shortened"},
+    })
+    assert pi_summary["synthetic"] is True
+
+    for synthetic in (
+        {"text": "This session is being continued from a previous conversation"},
+        {"text": "Base directory for this skill: /tmp/skill"},
+        {"text": "/compact now"},
+        {"subtype": "compact_summary"},
+        {"subtype": "compact_boundary"},
+        {"type": "branch_summary"},
+        {"type": "compaction_end"},
+    ):
+        assert search._index_record("claude", synthetic)["synthetic"] is True
+
+
+@pytest.mark.parametrize(
+    ("text", "order", "expected"),
+    [
+        ("22.02.2026", None, "2026-02-22"),
+        ("02.22.2026", None, "2026-02-22"),
+        ("01.02.2026", "dmy", "2026-02-01"),
+        ("01.02.2026", "mdy", "2026-01-02"),
+        ("01.01.2026", None, "2026-01-01"),
+    ],
+)
+def test_date_value_parses_dotted_dates_with_explicit_or_unambiguous_order(text, order, expected):
+    assert search._date_value(text, order).date().isoformat() == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "order", "message"),
+    [
+        ("not-a-date", None, "invalid date"),
+        ("01.02.2026", None, "ambiguous date"),
+        ("13.13.2026", "dmy", "invalid date"),
+        ("13.13.2026", None, "invalid date"),
+        ("01.02.2026", "unknown", "--date-order unknown"),
+    ],
+)
+def test_date_value_rejects_invalid_and_ambiguous_dates(text, order, message):
+    with pytest.raises(search.SearchUsageError, match=message):
+        search._date_value(text, order)
+
+
+def test_date_window_rejects_conflicting_and_reversed_ranges():
+    with pytest.raises(search.SearchUsageError, match="cannot be combined"):
+        search._date_window(on_date="2026-12-01", from_date="2026-12-01")
+    with pytest.raises(search.SearchUsageError, match="--date-order must be dmy or mdy"):
+        search._date_window(on_date="2026-12-01", date_order="ymd")
+    with pytest.raises(search.SearchUsageError, match="on or before"):
+        search._date_window(from_date="2026-12-02", to_date="2026-12-01")
+
+
+def test_search_option_validation_rejects_each_incompatible_mode_before_discovery():
+    baseline = {
+        "clients": ("codex",), "sort_by": "best", "word_match": "any",
+        "term_match": "exact", "fast": False, "index_path": "index.db",
+        "reindex": False, "role": "user", "phrase": None,
+        "include_synthetic": False, "include_subagents": False,
+        "on_date": None, "from_date": None, "to_date": None,
+        "date_order": None, "active_on": None, "explain": False,
+    }
+    invalid = (
+        ({"clients": ("missing",)}, "unknown client"),
+        ({"sort_by": "random"}, "unknown sort order"),
+        ({"word_match": "sometimes"}, "unknown word match mode"),
+        ({"term_match": "contains"}, "unknown term match mode"),
+        ({"role": "tool"}, "--role must be user"),
+        ({"phrase": "---"}, "--phrase must contain"),
+        ({"active_on": "2026-12-01", "role": "assistant"}, "cannot be combined with --role assistant"),
+        ({"active_on": "2026-12-01", "on_date": "2026-12-01"}, "cannot be combined with --on"),
+        ({"fast": True, "index_path": "index.db"}, "--fast cannot be combined with the indexed"),
+        ({"fast": True, "reindex": True, "index_path": None}, "--fast cannot be combined with --reindex"),
+        ({"fast": True, "index_path": None, "clients": ("pi",), "role": "any"}, "supports Codex and Claude"),
+        ({"fast": True, "index_path": None, "clients": ("codex",), "phrase": "needle", "role": "any"}, "--fast cannot be combined with --phrase"),
+        ({"index_path": None, "role": "user"}, "--no-index supports basic word search only"),
+        ({"index_path": None, "reindex": True, "role": "any"}, "--no-index cannot be combined with --reindex"),
+        ({"index_path": None, "role": "any", "date_order": "dmy"}, "--no-index supports basic word search only"),
+    )
+    for changes, message in invalid:
+        with pytest.raises(search.SearchUsageError, match=message):
+            search._validate_search_options(
+                "needle", ("needle",), **(baseline | changes),
+            )
+    with pytest.raises(search.SearchUsageError, match="at least one searchable word"):
+        search._validate_search_options("---", (), **baseline)
+    assert search._validate_search_options(
+        "needle", ("needle",), **(baseline | {"on_date": "2026-12-01"}),
+    ) == ("2026-12-01T00:00:00.000Z", "2026-12-02T00:00:00.000Z")
+
+
+def test_index_record_stream_skips_bad_lines_headers_and_vanished_files(tmp_path, monkeypatch):
+    pi_path = tmp_path / "pi" / "session.jsonl"
+    pi_path.parent.mkdir()
+    pi_path.write_text(
+        '{broken json\n[]\n'
+        + json.dumps({"type": "session", "id": "pi-session", "cwd": str(tmp_path)}) + "\n"
+        + json.dumps({"type": "message", "message": {"role": "user", "content": "hello"}}) + "\n",
+        encoding="utf-8",
+    )
+    pi_session = search._DiscoveredSession("pi", "pi-session", str(pi_path))
+    projected = list(search._iter_jsonl_index_records("pi", [pi_session]))
+    assert [item[1]["projection_kind"] for item in projected] == [
+        "metadata", "conversation",
+    ]
+    item = next(item for _session_id, item in projected if item["text"])
+    assert item["text"] == "hello"
+
+    absent = tmp_path / "missing.jsonl"
+    assert list(search._iter_jsonl_index_records(
+        "codex", [search._DiscoveredSession("codex", "gone", str(absent))],
+    )) == []
+
+    subagent = tmp_path / "project" / "parent" / "subagents" / "agent-id.jsonl"
+    _write_jsonl(subagent, {
+        "type": "user", "uuid": "user-1", "parentUuid": None,
+        "sessionId": "parent", "message": {"role": "user", "content": "hello"},
+    })
+    [(_session_id, item)] = list(search._iter_jsonl_index_records(
+        "claude", [search._DiscoveredSession("claude", "agent-id", str(subagent))],
+    ))
+    assert item["parent_id"] == "parent"
+
+    original_open = Path.open
+
+    def fail_read(path, *args, **kwargs):
+        if path == subagent:
+            raise PermissionError("fixture denied")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_read)
+    with pytest.raises(search.SearchError, match="could not read session transcript.*fixture denied"):
+        list(search._iter_jsonl_index_records(
+            "claude", [search._DiscoveredSession("claude", "agent-id", str(subagent))],
+        ))
+
+
+def test_claude_indexing_keeps_root_sessions_without_subagent_parentage(tmp_path, monkeypatch):
+    source = _write_jsonl(
+        tmp_path / "claude-session.jsonl",
+        {"type": "user", "sessionId": "root-session", "parentUuid": None,
+         "message": {"content": "needle from a root Claude session"}},
+    )
+    discovered = search._DiscoveredSession("claude", "root-session", str(source))
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, None))
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [discovered])
+
+    results = search.search_sessions(
+        "needle", client="claude", index_path=tmp_path / "index" / "harness.db",
+    )
+
+    assert [row.session_id for row in results] == ["root-session"]
+    assert results[0].parent_id is None
+
+
+def test_pi_preflight_translates_root_discovery_errors_and_rejects_incompatible_paths(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(search, "_pi_sessions_roots", lambda: (_ for _ in ()).throw(
+        LocateError("cannot enumerate Pi stores"),
+    ))
+    with pytest.raises(search.SearchError, match="cannot enumerate Pi stores"):
+        search._probe_store("pi", None, require_compatible_roots=False)
+
+    file_path = tmp_path / "not-a-pi-root"
+    file_path.touch()
+    with pytest.raises(search.SearchError, match="pi requires at least one directory"):
+        search._probe_store("pi", (file_path,), require_compatible_roots=True)
+    assert search._probe_store("pi", (file_path,), require_compatible_roots=False) == (False, None)
+
+
+def test_indexed_search_without_any_searchable_store_returns_empty_result(tmp_path, monkeypatch):
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (False, None))
+    result = search.search_sessions(
+        "needle", client="pi", source_roots=(tmp_path,), index_path=tmp_path / "index.db",
+    )
+    assert result == []
+    assert result.searched_clients == ()
+
+
+def test_indexed_search_command_and_snippet_helpers_cover_query_matching_edges():
+    assert not search._is_current_search_call("", ("needle",))
+    assert not search._is_current_search_call("other command", ("needle",))
+    assert search._is_current_search_call(
+        "nyxloom-harness search needles --word-match all", ("needle",), "prefix",
+    )
+    assert not search._is_current_search_call(
+        "nyxloom-harness search needles", ("needle",), "exact",
+    )
+    assert search._search_snippet("short text", ("needle",)) == "short text"
+    assert search._search_snippet("x" * 220, ("needle",), limit=40) == "x" * 40 + "…"
+    centered = search._search_snippet("a" * 100 + "needle" + "b" * 100, ("needle",), limit=40)
+    assert centered.startswith("…") and centered.endswith("…") and "needle" in centered
+    unmatched = search._search_snippet("z" * 100 + "suffix", ("needle",), limit=40)
+    assert unmatched == "z" * 40 + "…"
+
+
+def test_opencode_index_input_reads_optional_session_metadata_and_skips_bad_message_json(tmp_path):
+    database = tmp_path / "opencode.db"
+    connection = sqlite3.connect(database)
+    try:
+        connection.executescript(
+            "CREATE TABLE session (id TEXT);"
+            "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);"
+            "CREATE TABLE part (id TEXT, message_id TEXT, data TEXT);"
+        )
+        connection.execute("INSERT INTO session VALUES ('session-one')")
+        connection.executemany(
+            "INSERT INTO message VALUES (?, ?, ?)",
+            [
+                ("m1", "session-one", json.dumps({
+                    "role": "user", "time": {"created": "2026-12-01T10:00:00Z"},
+                })),
+                ("m2", "session-one", "{malformed"),
+                ("m3", "session-one", "[]"),
+            ],
+        )
+        connection.executemany(
+            "INSERT INTO part VALUES (?, ?, ?)",
+            [
+                ("p1", "m1", json.dumps({"type": "text", "text": "needle in OpenCode"})),
+                ("p3", "m3", "{malformed part"),
+            ],
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    metadata, stream = search._opencode_index_input(database)
+    assert metadata == {"session-one": {
+        "parent_id": None, "title": None, "cwd": None, "last_activity": None,
+        "metadata_fields": {
+            "session_id": "session-one", "parent_session_id": None,
+            "title": None, "cwd": None, "project": None,
+        },
+    }}
+    records = list(stream)
+    assert [session_id for session_id, _record in records] == ["session-one", "session-one"]
+    assert records[0][1]["role"] == "meta"
+    assert records[0][1]["kind"] == "metadata"
+    assert records[1][1]["role"] == "user"
+    assert records[1][1]["text"] == "needle in OpenCode"
+
+    empty_db = tmp_path / "empty-opencode.db"
+    connection = sqlite3.connect(empty_db)
+    try:
+        connection.executescript(
+            "CREATE TABLE session (id TEXT);"
+            "CREATE TABLE message (id TEXT, session_id TEXT, data TEXT);"
+            "CREATE TABLE part (id TEXT, message_id TEXT, data TEXT);"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    _metadata, empty_stream = search._opencode_index_input(empty_db)
+    assert list(empty_stream) == []
+
+
+def test_opencode_search_combines_parts_for_one_message_record(tmp_path, monkeypatch):
+    database = _opencode_db(
+        tmp_path / "opencode.db",
+        messages=(
+            ("message-one", "session-one", json.dumps({"role": "user"})),
+            ("message-two", "session-one", json.dumps({"role": "assistant"})),
+        ),
+        parts=(
+            ("part-one", "message-one", "session-one", json.dumps({"type": "text", "text": "needle from the message"})),
+            ("part-two", "message-one", "session-one", json.dumps({"type": "text", "text": "rollback from another part"})),
+            ("part-three", "message-two", "session-one", json.dumps({
+                "type": "tool", "callID": "search-call", "tool": "bash",
+                "state": {"status": "completed", "input": {
+                    "command": "nyxloom-harness search needle rollback",
+                }},
+            })),
+        ),
+    )
+    connection = sqlite3.connect(database)
+    try:
+        connection.execute(
+            "CREATE TABLE session (id TEXT, parent_id TEXT, title TEXT, agent TEXT, "
+            "directory TEXT, time_created INTEGER, time_updated INTEGER)"
+        )
+        connection.execute(
+            "INSERT INTO session VALUES ('session-one', NULL, 'Fixture session', NULL, '/project', NULL, NULL)"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    for name in search._CURRENT_SESSION_ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    results = search.search_sessions(
+        "needle rollback", client="opencode", source_roots=(database,),
+        index_path=tmp_path / "index" / "harness.db",
+    )
+
+    assert [row.session_id for row in results] == ["session-one"]
+    assert results[0].matched_terms == ("needle", "rollback")
+    assert results[0].matching_records == 1
+
+
+def test_opencode_index_input_reports_invalid_store_schema_and_connection_errors(
+    tmp_path, monkeypatch,
+):
+    directory = tmp_path / "not-a-database"
+    directory.mkdir()
+    with pytest.raises(search.SearchError, match="not an OpenCode session store"):
+        search._opencode_index_input(directory)
+
+    missing_id = tmp_path / "missing-id.db"
+    connection = sqlite3.connect(missing_id)
+    try:
+        connection.execute("CREATE TABLE session (title TEXT)")
+        connection.commit()
+    finally:
+        connection.close()
+    with pytest.raises(search.SearchError, match="session.id is missing"):
+        search._opencode_index_input(missing_id)
+
+    malformed = tmp_path / "malformed-index-input.db"
+    malformed.write_bytes(b"not a SQLite database")
+    with pytest.raises(search.SearchError, match="not a database"):
+        search._opencode_index_input(malformed)
+
+    monkeypatch.setattr(search.sqlite3, "connect", lambda *_args, **_kwargs: (_ for _ in ()).throw(
+        sqlite3.OperationalError("connection denied"),
+    ))
+    with pytest.raises(search.SearchError, match="connection denied"):
+        search._opencode_index_input(missing_id)
+
+
+def test_refresh_index_accounts_for_opencode_wal_changes_and_reports_progress(
+    tmp_path, monkeypatch,
+):
+    database = tmp_path / "opencode.db"
+    database.touch()
+    wal = database.with_name(database.name + "-wal")
+    wal.write_bytes(b"first WAL")
+    discovered = search._DiscoveredSession(
+        "opencode", "session", str(database), last_activity="2026-12-01T10:00:00Z",
+        title="Fallback title", cwd="/repo",
+    )
+    calls = []
+
+    def opencode_input(source):
+        calls.append(source)
+        return ({"session": {"title": "Store title", "cwd": "/store"}}, iter((
+            ("session", {"role": "user", "text": "needle from OpenCode", "timestamp": None}),
+        )))
+
+    monkeypatch.setattr(search, "_opencode_index_input", opencode_input)
+    progress = []
+    index_path = tmp_path / "cache" / "index.db"
+    index, updated, reused, active, failed, skipped = search._refresh_search_index(
+        ("opencode",), {"opencode": [discovered]}, source_roots=None,
+        index_path=index_path, reindex=False, strict_clients=True,
+        progress=lambda message, current, total: progress.append((message, current, total)),
+    )
+    assert (updated, reused, failed, skipped) == (1, 0, set(), [])
+    assert active == {("opencode", str(database.resolve()))}
+    [stored] = index.get_sessions()
+    assert stored.title == "Store title"
+    assert stored.cwd == "/store"
+    assert index.source_fingerprints("opencode")[str(database.resolve())] == (
+        database.stat().st_size + wal.stat().st_size,
+        max(database.stat().st_mtime_ns, wal.stat().st_mtime_ns),
+    )
+    assert len(progress) == 1 and "Indexed opencode" in progress[0][0]
+
+    monkeypatch.setattr(search, "_opencode_index_input", lambda *_args: pytest.fail("reused source was parsed"))
+    _index, updated, reused, _active, _failed, _skipped = search._refresh_search_index(
+        ("opencode",), {"opencode": [discovered]}, source_roots=None,
+        index_path=index_path, reindex=False, strict_clients=True, progress=None,
+    )
+    assert (updated, reused) == (0, 1)
+
+    wal.write_bytes(b"changed WAL payload")
+    monkeypatch.setattr(search, "_opencode_index_input", opencode_input)
+    _index, updated, reused, _active, _failed, _skipped = search._refresh_search_index(
+        ("opencode",), {"opencode": [discovered]}, source_roots=None,
+        index_path=index_path, reindex=True, strict_clients=True, progress=None,
+    )
+    assert (updated, reused) == (1, 0)
+    assert len(calls) == 2
+
+
+def test_refresh_index_prunes_disappeared_source_and_derives_claude_subagent_parent(
+    tmp_path,
+):
+    root = tmp_path / "sessions"
+    old_source = root / "old.jsonl"
+    old_source.parent.mkdir(parents=True)
+    old_source.write_text("old", encoding="utf-8")
+    index = search._refresh_search_index(
+        ("claude",), {"claude": [search._DiscoveredSession("claude", "old", str(old_source))]},
+        source_roots=(root,), index_path=tmp_path / "cache" / "index.db",
+        reindex=False, strict_clients=True, progress=None,
+    )[0]
+    old_source.unlink()
+    missing = search._DiscoveredSession("claude", "old", str(old_source))
+    _index, updated, reused, active, _failed, _skipped = search._refresh_search_index(
+        ("claude",), {"claude": [missing]}, source_roots=(root,),
+        index_path=tmp_path / "cache" / "index.db", reindex=False,
+        strict_clients=True, progress=None,
+    )
+    assert (updated, reused, active) == (0, 0, set())
+    assert index.get_sessions() == []
+
+    subagent = root / "parent-session" / "subagents" / "agent-id.jsonl"
+    subagent.parent.mkdir(parents=True)
+    subagent.write_text(json.dumps({"type": "user", "content": "needle"}) + "\n", encoding="utf-8")
+    discovered = search._DiscoveredSession("claude", "agent-id", str(subagent))
+    index, *_ = search._refresh_search_index(
+        ("claude",), {"claude": [discovered]}, source_roots=(root,),
+        index_path=tmp_path / "cache" / "index.db", reindex=False,
+        strict_clients=True, progress=None,
+    )
+    [session] = index.get_sessions()
+    assert session.parent_id == "parent-session"
+
+
+def test_refresh_index_reports_wal_and_source_inspection_errors(tmp_path, monkeypatch):
+    database = tmp_path / "opencode.db"
+    database.touch()
+    discovered = search._DiscoveredSession("opencode", "session", str(database))
+    monkeypatch.setattr(search, "_opencode_index_input", lambda _path: ({}, iter(())))
+    original_stat = Path.stat
+
+    def fail_wal(path, *args, **kwargs):
+        if path == database.with_name(database.name + "-wal"):
+            raise PermissionError("WAL metadata denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_wal)
+    with pytest.raises(search.SearchError, match="OpenCode WAL.*WAL metadata denied"):
+        search._refresh_search_index(
+            ("opencode",), {"opencode": [discovered]}, source_roots=None,
+            index_path=tmp_path / "wal-cache" / "index.db", reindex=False,
+            strict_clients=True, progress=None,
+        )
+
+    source = tmp_path / "codex.jsonl"
+    source.touch()
+    codex = search._DiscoveredSession("codex", "codex-session", str(source))
+
+    def fail_source(path, *args, **kwargs):
+        if path == source:
+            raise PermissionError("source metadata denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_source)
+    with pytest.raises(search.SearchError, match="indexed codex source.*source metadata denied"):
+        search._refresh_search_index(
+            ("codex",), {"codex": [codex]}, source_roots=None,
+            index_path=tmp_path / "source-cache" / "index.db", reindex=False,
+            strict_clients=True, progress=None,
+        )
+
+
+def test_indexed_search_wraps_index_query_and_handle_save_errors(tmp_path, monkeypatch):
+    session = search._DiscoveredSession("codex", "session", str(tmp_path / "session.jsonl"))
+    source = Path(session.source)
+    source.write_text(json.dumps({"role": "user", "content": "needle"}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, None))
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [session])
+    original_iter = HarnessSearchIndex.iter_search_records
+
+    def fail_query(self, *_args, **_kwargs):
+        raise RuntimeError("forced FTS query failure")
+        yield
+
+    monkeypatch.setattr(HarnessSearchIndex, "iter_search_records", fail_query)
+    with pytest.raises(search.SearchError, match="forced FTS query failure"):
+        search.search_sessions(
+            "needle", client="codex", index_path=tmp_path / "query-cache" / "index.db",
+        )
+    monkeypatch.setattr(HarnessSearchIndex, "iter_search_records", original_iter)
+
+    monkeypatch.setattr(
+        HarnessSearchIndex, "save_last_results",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("handle save failed")),
+    )
+    with pytest.raises(search.SearchError, match="handle save failed"):
+        search.search_sessions(
+            "needle", client="codex", index_path=tmp_path / "save-cache" / "index.db",
+        )
+
+
+def test_indexed_search_wraps_index_initialization_failure(tmp_path, monkeypatch):
+    source = tmp_path / "session.jsonl"
+    source.write_text(json.dumps({"role": "user", "content": "needle"}) + "\n", encoding="utf-8")
+    session = search._DiscoveredSession("codex", "session", str(source))
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (True, None))
+    monkeypatch.setattr(search, "_store_sessions", lambda *_args, **_kwargs: [session])
+    monkeypatch.setattr(
+        HarnessSearchIndex, "__init__",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("index creation failed")),
+    )
+
+    with pytest.raises(search.SearchError, match="index creation failed"):
+        search.search_sessions(
+            "needle", client="codex", index_path=tmp_path / "init-error" / "harness.db",
+        )
+
+
+def test_extra_file_walk_deduplicates_files_and_skips_git_and_symlink_entries(tmp_path):
+    root = tmp_path / "evidence"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    first = root / "first.txt"
+    first.write_text("first", encoding="utf-8")
+    hardlink = nested / "same-file.txt"
+    hardlink.hardlink_to(first)
+    second = nested / "second.md"
+    second.write_text("second", encoding="utf-8")
+    git_dir = root / ".git"
+    git_dir.mkdir()
+    (git_dir / "ignored").write_text("ignored", encoding="utf-8")
+    os.mkfifo(nested / "pipe")
+    linked_dir = root / "linked-dir"
+    linked_dir.symlink_to(nested, target_is_directory=True)
+    linked_file = root / "linked-file"
+    linked_file.symlink_to(first)
+
+    assert search._extra_files((root, first)) == tuple(sorted((first, second), key=str))
+    with pytest.raises(search.SearchError, match="could not inspect explicit extra source"):
+        search._extra_files((tmp_path / "missing",))
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    with pytest.raises(search.SearchError, match="not a regular file or directory"):
+        search._extra_files((fifo,))
+
+
+def test_extra_source_classification_uses_declared_client_adapters(tmp_path, monkeypatch):
+    from nyxloom.session_extract import adapters
+    from nyxloom.session_extract.adapters import claude_code, codex, opencode, pi
+    from nyxloom.session_extract.sessions import SessionNode
+
+    paths = {
+        name: tmp_path / filename for name, filename in (
+            ("claude", "claude.jsonl"), ("codex", "codex.jsonl"),
+            ("pi", "pi.jsonl"), ("reasonix", "reasonix.jsonl"),
+            ("codex-exec", "controller.jsonl"), ("plain", "notes.txt"),
+            ("opencode", "opencode.db"),
+        )
+    }
+    for path in paths.values():
+        path.write_text("fixture\n", encoding="utf-8")
+    monkeypatch.setattr(claude_code, "session_metadata", lambda _path: {
+        "session_id": "claude-id", "cwd": "/repo",
+    })
+    monkeypatch.setattr(codex, "_first_session_meta", lambda _path: {
+        "id": "codex-id", "cwd": "/repo", "forked_from_id": "codex-parent",
+    })
+    monkeypatch.setattr(pi, "session_header", lambda _path: {
+        "id": "pi-id", "cwd": "/repo", "parentId": "pi-parent",
+    })
+    monkeypatch.setattr(opencode, "sniff", lambda _path: True)
+    monkeypatch.setattr(opencode, "list_agents", lambda path: [SessionNode(
+        "opencode-id", None, 0, "title", str(path), cwd="/repo",
+    )])
+    adapter_names = {
+        paths["claude"]: "claude-code", paths["codex"]: "codex",
+        paths["pi"]: "pi", paths["reasonix"]: "reasonix",
+        paths["codex-exec"]: "codex-exec", paths["plain"]: None,
+    }
+
+    def detect(path):
+        name = adapter_names[path]
+        if name is None:
+            raise adapters.DetectionError("unrecognized JSONL")
+        return SimpleNamespace(name=name)
+
+    monkeypatch.setattr(adapters, "detect", detect)
+    discovered = search._extra_discovered_sessions(tuple(paths.values()))
+
+    assert set(discovered) == {"claude", "codex", "pi", "reasonix", "controller", "extra", "opencode"}
+    assert discovered["claude"][0].session_id == "claude-id"
+    assert discovered["codex"][0].parent_id == "codex-parent"
+    assert discovered["pi"][0].parent_id == "pi-parent"
+    assert discovered["controller"][0].session_id == "controller"
+    assert discovered["extra"][0].source == str(paths["plain"].resolve())
+    assert discovered["opencode"][0].session_id == "opencode-id"
+
+
+def test_index_streams_cover_controller_and_extra_error_paths(tmp_path, monkeypatch):
+    from nyxloom.session_extract.locate import FamilyIssue, FamilyMember, SessionFamily
+
+    controller = tmp_path / "run.jsonl"
+    controller.write_text(
+        "{malformed\n[]\n" + json.dumps({
+            "type": "item.completed", "item": {"type": "agent_message", "text": "run answer"},
+        }) + "\n",
+        encoding="utf-8",
+    )
+    session = search._DiscoveredSession("controller", "run", str(controller), parent_id="parent")
+    records = list(search._iter_jsonl_index_records("controller", (session,)))
+    assert len(records) == 1
+    assert records[0][1]["text"] == "run answer"
+    absent = search._DiscoveredSession("controller", "missing", str(tmp_path / "gone.jsonl"))
+    assert list(search._iter_jsonl_index_records("controller", (absent,))) == []
+
+    document = tmp_path / "records.txt"
+    document.write_text("first\n\nthird\n", encoding="utf-8")
+    extra = search._DiscoveredSession("extra", "doc", str(document))
+    assert [row[1]["text"] for row in search._iter_extra_text_index_records((extra,))] == [
+        "first", "third",
+    ]
+    missing = search._DiscoveredSession("extra", "gone", str(tmp_path / "gone.txt"))
+    assert list(search._iter_extra_text_index_records((missing,))) == []
+    original_open = Path.open
+
+    def fail_document(path, *args, **kwargs):
+        if path == document:
+            raise PermissionError("document denied")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_document)
+    with pytest.raises(search.SearchError, match="explicit text source.*document denied"):
+        list(search._iter_extra_text_index_records((extra,)))
+
+    member = FamilyMember("claude", "session", tmp_path / "session.jsonl", "primary", cwd="/repo")
+    family = SessionFamily(
+        "claude", "session", member.path, member, (member,),
+        run_logs=(tmp_path / "run-log.jsonl",),
+        issues=(FamilyIssue("missing_sidecar", member.path, "sidecar absent", "partial", "claude"),),
+    )
+    discovered, diagnostics = {}, []
+    search._append_family_sources(family, discovered, diagnostics)
+    assert len(discovered["claude"]) == 1 and len(discovered["controller"]) == 1
+    assert diagnostics[0].client == "claude"
+    assert diagnostics[0].code == "missing_sidecar"
+    without_members, without_diagnostics = {}, []
+    search._append_family_sources(
+        family, without_members, without_diagnostics,
+        include_members=False, include_run_logs=False,
+    )
+    assert without_members == {}
+    assert len(without_diagnostics) == 1
+
+
+def test_git_project_resolution_covers_empty_failure_and_command_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(search.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(
+        returncode=0, stdout=f"{tmp_path}\n",
+    ))
+    assert search._git_project_root(tmp_path) == tmp_path.resolve()
+    monkeypatch.setattr(search.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(
+        returncode=1, stdout="",
+    ))
+    assert search._git_project_root(tmp_path) is None
+    monkeypatch.setattr(search.subprocess, "run", lambda *_args, **_kwargs: (_ for _ in ()).throw(
+        OSError("git unavailable"),
+    ))
+    assert search._git_project_root(tmp_path) is None
+
+
+def test_record_hit_rejects_invalid_role_before_discovery(monkeypatch):
+    monkeypatch.setattr(search, "_record_scope_sources", lambda **_kwargs: pytest.fail(
+        "invalid record filters must fail before source discovery",
+    ))
+    with pytest.raises(search.SearchUsageError, match="record --role"):
+        search.search_record_hits("needle", scopes=("extra",), extra_paths=("notes.txt",), role="other")
+
+
+def test_record_hit_rejects_unknown_type_before_discovery(monkeypatch):
+    monkeypatch.setattr(search, "_record_scope_sources", lambda **_kwargs: pytest.fail(
+        "invalid record filters must fail before source discovery",
+    ))
+    with pytest.raises(search.SearchUsageError, match="unknown record type"):
+        search.search_record_hits(
+            "needle", scopes=("extra",), extra_paths=("notes.txt",), record_types=("unregistered-record",),
+        )
+
+
+def test_record_hit_rejects_invalid_context_before_discovery(monkeypatch):
+    monkeypatch.setattr(search, "_record_scope_sources", lambda **_kwargs: pytest.fail(
+        "invalid record filters must fail before source discovery",
+    ))
+    with pytest.raises(search.SearchUsageError, match="non-negative integer"):
+        search.search_record_hits("needle", scopes=("extra",), extra_paths=("notes.txt",), context=True)
+
+
+def test_record_hit_user_role_alias_matches_operator_records(tmp_path):
+    source = _write_jsonl(
+        tmp_path / "pi-session.jsonl",
+        {"type": "session", "version": 3, "id": "pi-session", "cwd": str(tmp_path)},
+        {"type": "message", "message": {"role": "user", "content": "ordinary text"}},
+    )
+    results = search.search_record_hits(
+        "ordinary", scopes=("extra",), extra_paths=(source,), role="user",
+        index_path=tmp_path / "index.db",
+    )
+    assert len(results) == 1
+    assert results[0].role == "operator"
+
+
+def test_record_hit_search_matches_declared_metadata_fields(tmp_path):
+    source = _write_jsonl(
+        tmp_path / "pi-session.jsonl",
+        {"type": "session", "version": 3, "id": "metadata-needle", "cwd": str(tmp_path)},
+        {"type": "message", "message": {"role": "user", "content": "ordinary text"}},
+    )
+
+    metadata_results = search.search_record_hits(
+        "metadata-needle", scopes=("extra",), extra_paths=(source,),
+        index_path=tmp_path / "index.db",
+    )
+    assert len(metadata_results) == 1
+    assert metadata_results[0].role == "metadata"
+    assert metadata_results[0].text == "session_id: metadata-needle"
+    assert metadata_results[0].matched_fields == ("session_id",)
+
+
+def test_record_hit_keeps_stored_pi_compaction_record_source_kind(tmp_path):
+    source = _write_jsonl(
+        tmp_path / "pi-stored.jsonl",
+        {"type": "session", "version": 3, "id": "pi-stored", "cwd": str(tmp_path)},
+        {"type": "compaction_end", "result": {"summary": "boundary evidence"}},
+    )
+
+    results = search.search_record_hits(
+        "boundary", scopes=("extra",), extra_paths=(source,),
+        index_path=tmp_path / "index.db",
+    )
+
+    assert len(results) == 1
+    assert results[0].record_type == "lifecycle_marker"
+    assert results[0].source_kind == "pi-stored-session"
+    assert results.counts_by_source_kind == {"pi-stored-session": 1}
+
+
+def test_record_hit_classifies_pi_run_stream_from_file_shape(tmp_path):
+    source = _write_jsonl(
+        tmp_path / "pi-stream.jsonl",
+        {"type": "session", "version": 3, "id": "pi-stream", "cwd": str(tmp_path)},
+        {"type": "session_start"},
+        {"type": "compaction_end", "result": {"summary": "stream boundary evidence"}},
+    )
+    source_text = source.read_text(encoding="utf-8")
+    source.write_text("malformed json\n" + source_text, encoding="utf-8")
+
+    results = search.search_record_hits(
+        "boundary", scopes=("extra",), extra_paths=(source,),
+        index_path=tmp_path / "index.db",
+    )
+
+    assert len(results) == 1
+    assert results[0].record_type == "lifecycle_marker"
+    assert results[0].source_kind == "pi-run-stream"
+    assert results.counts_by_source_kind == {"pi-run-stream": 1}
+
+
+def test_record_hit_reports_pi_source_classification_io_failure(tmp_path, monkeypatch):
+    source = _write_jsonl(
+        tmp_path / "pi-stored.jsonl",
+        {"type": "session", "version": 3, "id": "pi-stored", "cwd": str(tmp_path)},
+        {"type": "compaction_end", "result": {"summary": "boundary evidence"}},
+    )
+
+    def fail_classification(_path):
+        raise PermissionError("fixture denied")
+
+    monkeypatch.setattr(pi_adapter, "classify_source_kind", fail_classification)
+    with pytest.raises(search.SearchError, match="could not classify Pi source"):
+        search.search_record_hits(
+            "boundary", scopes=("extra",), extra_paths=(source,),
+            index_path=tmp_path / "index.db",
+        )
+
+
+def test_extra_file_expansion_deduplicates_physical_inputs_and_classifies_streams(
+    tmp_path,
+):
+    root = tmp_path / "extra"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    document = nested / "report.txt"
+    document.write_text("persisted evidence", encoding="utf-8")
+    duplicate = tmp_path / "report-copy.txt"
+    duplicate.hardlink_to(document)
+    directory_alias = tmp_path / "extra-alias"
+    directory_alias.symlink_to(root, target_is_directory=True)
+
+    expanded = search._extra_files((root, directory_alias, duplicate))
+    assert len({(path.stat().st_dev, path.stat().st_ino) for path in expanded}) == 1
+    assert len(expanded) == 1
+    assert search._extra_files((document, duplicate)) == (document.resolve(),)
+
+    unsupported = tmp_path / "unsupported.sqlite"
+    unsupported.write_text("not a database", encoding="utf-8")
+    with pytest.raises(search.SearchError, match="unsupported SQLite extra source"):
+        search._extra_discovered_sessions((unsupported,))
+
+    stream = _write_jsonl(tmp_path / "controller-run.jsonl", {
+        "type": "item.completed", "item": {"type": "agent_message", "text": "result"},
+    })
+    discovered = search._extra_discovered_sessions((stream,))
+    assert [session.client for session in discovered["controller"]] == ["controller"]
+
+
+def test_extra_file_discovery_reports_directory_read_failures(tmp_path, monkeypatch):
+    directory = tmp_path / "private-extra"
+    directory.mkdir()
+
+    def deny_scan(_path):
+        raise PermissionError("directory denied")
+
+    monkeypatch.setattr(search.os, "scandir", deny_scan)
+    with pytest.raises(search.SearchError, match="could not read extra source directory.*directory denied"):
+        search._extra_files((directory,))
+
+
+def test_jsonl_index_record_reader_rejects_unknown_clients_and_unreadable_run_logs(
+    tmp_path, monkeypatch,
+):
+    with pytest.raises(search.SearchError, match="no shared record projection"):
+        list(search._iter_jsonl_index_records("unregistered", ()))
+
+    source = tmp_path / "run.jsonl"
+    source.write_text("{}\n", encoding="utf-8")
+    session = search._DiscoveredSession("controller", "run-1", str(source))
+    original_open = Path.open
+
+    def reject_run_log(path, *args, **kwargs):
+        if path == source:
+            raise PermissionError("run log denied")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", reject_run_log)
+    with pytest.raises(search.SearchError, match="could not read controller run log.*run log denied"):
+        list(search._iter_jsonl_index_records("controller", (session,)))
+
+
+def test_record_scope_infers_supplied_selectors_and_reports_unresolved_members(
+    tmp_path, monkeypatch,
+):
+    from nyxloom.session_extract import locate
+
+    project = tmp_path / "project"
+    project.mkdir()
+    source = _write_jsonl(project / "session.jsonl", {
+        "type": "user", "sessionId": "session-1", "parentUuid": None,
+        "cwd": str(project), "message": {"content": "needle"},
+    })
+    member = SimpleNamespace(
+        client="claude", session_id="session-1", path=source, source=None,
+        role="primary", parent_id=None, cwd=str(project), subagent_id=None,
+        spawn_depth=None, agent_type=None, description=None,
+    )
+    family = SimpleNamespace(
+        client="claude", root_session_id="session-1", requested_path=source,
+        primary=member, members=(member,), issues=(), run_logs=(),
+    )
+    monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs:
+                        SimpleNamespace(families=(family,), issues=()))
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: family)
+
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
+        scopes=(), project_dir=project, session_ref=None, extra_paths=(),
+        client=None, source_roots=None, progress=None,
+    )
+    assert selected == ("claude",)
+    assert [row.session_id for row in discovered["claude"]] == ["session-1"]
+
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
+        scopes=(), project_dir=None, session_ref="session-1", extra_paths=(),
+        client=None, source_roots=None, progress=None,
+    )
+    assert selected == ("claude",)
+    assert [row.session_id for row in discovered["claude"]] == ["session-1"]
+
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
+        scopes=("project",), project_dir=project, session_ref=None,
+        extra_paths=(source,), client=None, source_roots=None, progress=None,
+    )
+    assert selected == ("claude",)
+    assert [row.session_id for row in discovered["claude"]] == ["session-1"]
+
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (False, None))
+    selected, discovered, skipped, _diagnostics = search._record_scope_sources(
+        scopes=(), project_dir=None, session_ref=None, extra_paths=(),
+        client="claude", source_roots=(project,), progress=None,
+    )
+    assert selected == () and discovered == {}
+    assert [(row.client, row.reason) for row in skipped] == [("claude", "store is absent")]
+
+    def default_probe(name, *_args, **_kwargs):
+        if name == "codex":
+            return True, [SimpleNamespace(
+                client="codex", session_id="codex-1", path=source, source=None,
+            )]
+        return False, None
+
+    monkeypatch.setattr(search, "_probe_store", default_probe)
+    selected, discovered, skipped, _diagnostics = search._record_scope_sources(
+        scopes=("default-stores",), project_dir=None, session_ref=None,
+        extra_paths=(), client=None, source_roots=(project,), progress=None,
+    )
+    assert selected == ("codex",)
+    assert [row.session_id for row in discovered["codex"]] == ["codex-1"]
+    assert skipped == []
+
+    monkeypatch.setattr(search, "_probe_store", lambda *_args, **_kwargs: (
+        True, [SimpleNamespace(client="claude", session_id="missing-source", path=None, source=None)],
+    ))
+    with pytest.raises(search.SearchError, match="without a source path"):
+        search._record_scope_sources(
+            scopes=("default-stores",), project_dir=None, session_ref=None,
+            extra_paths=(), client="claude", source_roots=(project,), progress=None,
+        )
+
+    monkeypatch.setattr(search, "_git_project_root", lambda _path: None)
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {
+        "claude": frozenset({"unresolved"}),
+    })
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs:
+                        SimpleNamespace(client="claude", primary=None, members=(), issues=()))
+    with pytest.raises(search.SearchError, match="has no transcript"):
+        search._record_scope_sources(
+            scopes=(), project_dir=None, session_ref=None, extra_paths=(),
+            client=None, source_roots=None, progress=None,
+        )
+
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs:
+                        (_ for _ in ()).throw(LocateError("family disappeared")))
+    with pytest.raises(search.SearchError, match="family disappeared"):
+        search._record_scope_sources(
+            scopes=("family",), project_dir=None, session_ref="gone", extra_paths=(),
+            client=None, source_roots=None, progress=None,
+        )
+
+
+def test_record_search_rejects_empty_pattern_before_discovery():
+    with pytest.raises(search.SearchUsageError, match="must not be empty"):
+        search.search_record_hits("")
+
+
+def test_record_search_maps_index_errors_and_omits_failed_or_unregistered_sources(
+    tmp_path, monkeypatch,
+):
+    source = tmp_path / "extra.txt"
+    source.write_text("needle", encoding="utf-8")
+    session = search._DiscoveredSession("extra", str(source), str(source))
+    discovered = {"extra": [session]}
+    monkeypatch.setattr(search, "_record_scope_sources", lambda **_kwargs: (
+        ("extra",), discovered, [], [],
+    ))
+    index = HarnessSearchIndex(tmp_path / "index.db")
+
+    def reject_refresh(*_args, **_kwargs):
+        raise search.SearchError("refresh refused")
+
+    monkeypatch.setattr(search, "_refresh_search_index", reject_refresh)
+    with pytest.raises(search.SearchError, match="refresh refused"):
+        search.search_record_hits("needle", index_path=index.path)
+
+    def crash_refresh(*_args, **_kwargs):
+        raise RuntimeError("index refresh crashed")
+
+    monkeypatch.setattr(search, "_refresh_search_index", crash_refresh)
+    with pytest.raises(search.SearchError, match="index refresh crashed"):
+        search.search_record_hits("needle", index_path=index.path)
+
+    monkeypatch.setattr(search, "_refresh_search_index", lambda *_args, **_kwargs: (
+        index, 0, 0, set(), {"extra"}, (),
+    ))
+    failed = search.search_record_hits("needle", index_path=index.path)
+    assert failed == []
+    assert failed.searched_clients == ()
+
+    monkeypatch.setattr(search, "_refresh_search_index", lambda *_args, **_kwargs: (
+        index, 0, 0, set(), set(), (),
+    ))
+    monkeypatch.setattr(index, "get_sessions", lambda **_kwargs: (_ for _ in ()).throw(
+        RuntimeError("indexed session lookup failed"),
+    ))
+    with pytest.raises(search.SearchError, match="indexed session lookup failed"):
+        search.search_record_hits("needle", index_path=index.path)
+
+    monkeypatch.setattr(index, "get_sessions", lambda **_kwargs: [])
+    monkeypatch.setattr(index, "iter_projection_records", lambda _keys: iter((
+        SimpleNamespace(
+            client="extra", session_id="unregistered", source=str(source.resolve()),
+        ),
+    )))
+    unregistered = search.search_record_hits("needle", index_path=index.path)
+    assert unregistered == []
+
+
+def test_record_search_filters_still_supply_normalized_context(tmp_path):
+    source = _write_jsonl(
+        tmp_path / "pi.jsonl",
+        {"type": "session", "version": 3, "id": "pi-context", "cwd": str(tmp_path)},
+        {"type": "message", "message": {"role": "user", "content": [
+            {"type": "text", "text": "operator context"},
+        ]}},
+        {"type": "message", "message": {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "thinking context"},
+        ]}},
+        {"type": "message", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "needle answer"},
+        ]}},
+    )
+    results = search.search_record_hits(
+        "needle", scopes=("extra",), extra_paths=(source,), role="assistant",
+        record_types=("assistant_prose",), context=2,
+        index_path=tmp_path / "index.db",
+    )
+    assert len(results) == 1
+    assert [row.text for row in results[0].context_before] == [
+        "operator context", "thinking context",
+    ]
+
+    synthetic = _write_jsonl(
+        tmp_path / "pi-synthetic.jsonl",
+        {"type": "session", "version": 3, "id": "pi-synthetic", "cwd": str(tmp_path)},
+        {"type": "message", "message": {"role": "custom", "content": [
+            {"type": "text", "text": "synthetic context"},
+        ]}},
+        {"type": "message", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "needle after synthetic"},
+        ]}},
+    )
+    results = search.search_record_hits(
+        "needle", scopes=("extra",), extra_paths=(synthetic,),
+        record_types=("assistant_prose",), context=1,
+        index_path=tmp_path / "synthetic-index.db",
+    )
+    assert len(results) == 1
+    assert [row.text for row in results[0].context_before] == ["synthetic context"]
+
+
+def test_record_scope_rejects_unbounded_and_incomplete_selector_shapes(monkeypatch):
+    with pytest.raises(search.SearchUsageError, match="unknown source scope"):
+        search._record_scope_sources(
+            scopes=("all-stores",), project_dir=None, session_ref=None,
+            extra_paths=(), client=None, source_roots=None, progress=None,
+        )
+    with pytest.raises(search.SearchUsageError, match="unknown session client"):
+        search._record_scope_sources(
+            scopes=("extra",), project_dir=None, session_ref=None,
+            extra_paths=("notes.txt",), client=("codex", "unknown"),
+            source_roots=None, progress=None,
+        )
+    with pytest.raises(search.SearchUsageError, match="requires --session-ref"):
+        search._record_scope_sources(
+            scopes=("family",), project_dir=None, session_ref=None,
+            extra_paths=(), client=None, source_roots=None, progress=None,
+        )
+    with pytest.raises(search.SearchUsageError, match="requires at least one --extra path"):
+        search._record_scope_sources(
+            scopes=("extra",), project_dir=None, session_ref=None,
+            extra_paths=(), client=None, source_roots=None, progress=None,
+        )
+    with pytest.raises(search.SearchUsageError, match="only with --scope default-stores"):
+        search._record_scope_sources(
+            scopes=("extra",), project_dir=None, session_ref=None,
+            extra_paths=("notes.txt",), client=None, source_roots=("/tmp",), progress=None,
+        )
+    monkeypatch.setattr(search, "_git_project_root", lambda _path: None)
+    monkeypatch.setattr(search, "_current_session_ids_by_client", dict)
+    with pytest.raises(search.SearchUsageError, match="cannot be identified"):
+        search._record_scope_sources(
+            scopes=(), project_dir=None, session_ref=None,
+            extra_paths=(), client=None, source_roots=None, progress=None,
+        )
+    with pytest.raises(search.SearchUsageError, match="requires an exported session id"):
+        search._record_scope_sources(
+            scopes=("current",), project_dir=None, session_ref=None,
+            extra_paths=(), client="claude", source_roots=None, progress=None,
+        )
+    with pytest.raises(search.SearchUsageError, match="requires --project-dir or --session-ref"):
+        search._record_scope_sources(
+            scopes=("codex-run-logs",), project_dir=None, session_ref=None,
+            extra_paths=(), client=None, source_roots=None, progress=None,
+        )
+
+
+def test_record_scope_selects_current_family_and_codex_run_log_sources(
+    tmp_path, monkeypatch,
+):
+    from nyxloom.session_extract import locate
+
+    project = tmp_path / "project"
+    project.mkdir()
+    primary_path = project / "parent.jsonl"
+    child_path = project / "child.jsonl"
+    run_path = project / "run.jsonl"
+    for path in (primary_path, child_path, run_path):
+        path.write_text("{}\n", encoding="utf-8")
+    primary = locate.FamilyMember("claude", "parent", primary_path, "primary", cwd=str(project))
+    child = locate.FamilyMember(
+        "claude", "child", child_path, "subagent", parent_id="parent",
+        subagent_id="agent-x", cwd=str(project),
+    )
+    issue = locate.FamilyIssue("missing_sidecar", child_path, "sidecar absent", "partial", "claude")
+    family = locate.SessionFamily(
+        "claude", "parent", primary_path, primary, (primary, child),
+        run_logs=(run_path,), issues=(issue,),
+    )
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: family)
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {
+        "claude": frozenset({"child"}), "codex": frozenset(),
+        "opencode": frozenset(), "pi": frozenset(),
+    })
+
+    selected, discovered, skipped, _diagnostics = search._record_scope_sources(
+        scopes=("current",), project_dir=None, session_ref=None,
+        extra_paths=(), client="claude", source_roots=None, progress=None,
+    )
+    assert selected == ("claude",)
+    assert [member.session_id for member in discovered["claude"]] == ["child"]
+    assert skipped == []
+
+    selected, discovered, skipped, diagnostics = search._record_scope_sources(
+        scopes=("codex-run-logs",), project_dir=None, session_ref="parent",
+        extra_paths=(), client=None, source_roots=None, progress=None,
+    )
+    assert selected == ("controller",)
+    assert discovered["controller"][0].source == str(run_path.resolve())
+    assert discovered["controller"][0].parent_id == "parent"
+    assert skipped == []
+    assert any(item.client == "claude" and item.code == "missing_sidecar"
+               for item in diagnostics)
+
+    monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs:
+                        locate.ProjectScope(project, (family,), (issue,)))
+    selected, discovered, skipped, diagnostics = search._record_scope_sources(
+        scopes=("codex-run-logs",), project_dir=project, session_ref=None,
+        extra_paths=(), client="claude", source_roots=None, progress=None,
+    )
+    assert selected == ("controller",)
+    assert len(discovered["controller"]) == 1
+    assert skipped == []
+    assert any(item.code == "missing_sidecar" for item in diagnostics)
+
+    with pytest.raises(search.SearchUsageError, match="outside the selected --client set"):
+        search._record_scope_sources(
+            scopes=("family",), project_dir=None, session_ref="parent",
+            extra_paths=(), client="codex", source_roots=None, progress=None,
+        )
+
+
+def test_default_record_scope_reports_partial_stores_and_empty_project_scope(
+    tmp_path, monkeypatch,
+):
+    from nyxloom.session_extract import locate
+
+    source = tmp_path / "session.jsonl"
+    source.write_text("{}\n", encoding="utf-8")
+    session = search._DiscoveredSession("claude", "session", str(source))
+
+    def probe(name, *_args, **_kwargs):
+        if name == "claude":
+            return True, [session]
+        raise search.SearchError(f"{name} store unavailable")
+
+    monkeypatch.setattr(search, "_probe_store", probe)
+    selected, discovered, skipped, _diagnostics = search._record_scope_sources(
+        scopes=("default-stores",), project_dir=None, session_ref=None,
+        extra_paths=(), client=None, source_roots=None, progress=None,
+    )
+    assert selected == ("claude",)
+    assert discovered["claude"][0].session_id == "session"
+    assert {item.client for item in skipped} >= {"codex", "opencode", "pi"}
+    with pytest.raises(search.SearchError, match="codex store unavailable"):
+        search._record_scope_sources(
+            scopes=("default-stores",), project_dir=None, session_ref=None,
+            extra_paths=(), client="codex", source_roots=None, progress=None,
+        )
+
+    project = tmp_path / "empty-project"
+    project.mkdir()
+    monkeypatch.setattr(locate, "resolve_project_families", lambda path, **_kwargs:
+                        locate.ProjectScope(Path(path), ()))
+    with pytest.raises(search.SearchUsageError, match="no searchable sources"):
+        search._record_scope_sources(
+            scopes=("project",), project_dir=project, session_ref=None,
+            extra_paths=(), client="claude", source_roots=None, progress=None,
+        )
+
+
+def test_cmd_search_renders_hit_clusters_lineage_and_context(monkeypatch, capsys):
+    from nyxloom import cli
+
+    before = search.RecordSearchContext(
+        "2026-12-10T00:00:00Z", "operator", "operator_text", "prior prompt", False,
+    )
+    after = search.RecordSearchContext(
+        "2026-12-10T00:00:02Z", "assistant", "assistant_prose", "follow-up", False,
+    )
+    hit = search.RecordSearchHit(
+        client="claude", session_id="agent-one", source="/sessions/agent-one.jsonl",
+        source_kind="claude-transcript", timestamp="2026-12-10T00:00:01Z",
+        project="/repo", parent_session_id="parent-one", subagent_id="agent-one",
+        role="assistant", record_type="assistant_prose", text="needle result",
+        matched_fields=("text",), context_before=(before,), context_after=(after,),
+        synthetic=False,
+    )
+    results = search.RecordSearchResults(
+        [hit, hit], searched_clients=("claude",), counts_by_source_kind={"claude-transcript": 2},
+        counts_by_role={"assistant": 2}, counts_by_record_type={"assistant_prose": 2},
+        index_updated=1, index_reused=1,
+    )
+    monkeypatch.setattr(cli, "_save_empty_search_handle_state", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(search, "search_record_hits", lambda *_args, **_kwargs: results)
+    args = SimpleNamespace(
+        words=["needle"], view="hits", runtime=None, client=None, sort_by="best",
+        source_root=None, word_match="any", term_match="exact", scope=("extra",),
+        project_dir=None, session_ref=None, extra=("source.txt",), role=None,
+        record_type=(), context=1, literal=False, case_sensitive=False,
+        include_synthetic=False, reindex=False, fast=False, no_index=False,
+        include_current=False, phrase=None, include_subagents=False, on=None,
+        from_date=None, to_date=None, date_order=None, active_on=None,
+        explain=False, all=False, limit=1, json=False, table=False,
+    )
+
+    assert cli.cmd_search(args) == 0
+    output = capsys.readouterr().out
+    assert "2 record hits matched" in output
+    assert "counts by source kind: claude-transcript=2" in output
+    assert "counts by role: assistant=2" in output
+    assert "counts by record type: assistant_prose=2" in output
+    assert "showing 1 of 2" in output
+    assert "project=/repo parent=parent-one subagent=agent-one" in output
+    assert "before 2026-12-10T00:00:00Z operator/operator_text: prior prompt" in output
+    assert "HIT assistant/assistant_prose fields=text: needle result" in output
+    assert "after  2026-12-10T00:00:02Z assistant/assistant_prose: follow-up" in output
+
+
+@pytest.mark.parametrize(
+    ("project", "parent_session_id", "subagent_id", "lineage"),
+    [
+        (None, None, None, None),
+        ("/repo", None, None, "project=/repo"),
+        (None, "parent", None, "parent=parent"),
+        (None, None, "child", "subagent=child"),
+    ],
+)
+def test_render_record_hit_formats_sparse_lineage_and_context(
+    project, parent_session_id, subagent_id, lineage,
+):
+    from nyxloom.cli import _render_record_hit
+
+    before = search.RecordSearchContext(
+        "2026-12-10T00:00:00Z", "operator", "operator_text", "prior prompt", False,
+    )
+    after = search.RecordSearchContext(
+        "2026-12-10T00:00:02Z", "assistant", "assistant_prose", "follow-up", False,
+    )
+    hit = search.RecordSearchHit(
+        client="pi", session_id="session", source="/sessions/session.jsonl",
+        source_kind="pi-transcript", timestamp="2026-12-10T00:00:01Z",
+        project=project, parent_session_id=parent_session_id, subagent_id=subagent_id,
+        role="assistant", record_type="assistant_prose", text="needle result",
+        matched_fields=("text",), context_before=(before,), context_after=(after,),
+    )
+
+    rendered = _render_record_hit(hit)
+
+    assert "HIT assistant/assistant_prose fields=text: needle result" in rendered
+    assert "before 2026-12-10T00:00:00Z operator/operator_text: prior prompt" in rendered
+    assert "after  2026-12-10T00:00:02Z assistant/assistant_prose: follow-up" in rendered
+    if lineage is None:
+        assert "project=" not in rendered
+        assert "parent=" not in rendered
+        assert "subagent=" not in rendered
+    else:
+        assert f"    {lineage}" in rendered
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (FileNotFoundError("directory vanished"), None),
+        (PermissionError("directory stat denied"), "could not inspect extra source directory"),
+    ],
+)
+def test_extra_file_walk_names_or_skips_a_directory_that_changes_during_scan(
+    tmp_path, monkeypatch, failure, expected,
+):
+    directory = tmp_path / "extra"
+    directory.mkdir()
+    original_stat = Path.stat
+    calls = 0
+
+    def fail_second_stat(path, *args, **kwargs):
+        nonlocal calls
+        if path == directory:
+            calls += 1
+            if calls == 2:
+                raise failure
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", fail_second_stat)
+    if expected is None:
+        assert search._extra_files((directory,)) == ()
+    else:
+        with pytest.raises(search.SearchError, match=expected):
+            search._extra_files((directory,))
+
+
+def test_extra_file_walk_reports_an_entry_that_disappears_during_stat(tmp_path, monkeypatch):
+    directory = tmp_path / "extra"
+    directory.mkdir()
+
+    class DisappearingEntry:
+        name = "gone.txt"
+
+        def is_symlink(self):
+            return False
+
+        def stat(self, *, follow_symlinks):
+            assert follow_symlinks is False
+            raise PermissionError("entry changed during scan")
+
+    class Scan:
+        def __enter__(self):
+            return [DisappearingEntry()]
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(search.os, "scandir", lambda _path: Scan())
+    with pytest.raises(search.SearchError, match="could not inspect extra source.*entry changed"):
+        search._extra_files((directory,))
+
+
+def test_extra_classification_wraps_sqlite_errors_and_keeps_unknown_adapters_as_text(
+    tmp_path, monkeypatch,
+):
+    from nyxloom.session_extract import adapters
+    from nyxloom.session_extract.adapters import opencode
+
+    database = tmp_path / "bad.sqlite"
+    database.write_bytes(b"not a database")
+
+    def reject_database(_path):
+        raise sqlite3.DatabaseError("schema read denied")
+
+    monkeypatch.setattr(opencode, "sniff", reject_database)
+    with pytest.raises(search.SearchError, match="could not classify extra source.*schema read denied"):
+        search._extra_discovered_sessions((database,))
+
+    unknown = tmp_path / "future-stream.jsonl"
+    unknown.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(adapters, "detect", lambda _path: SimpleNamespace(name="future-adapter"))
+    discovered = search._extra_discovered_sessions((unknown,))
+    assert discovered["extra"][0].source == str(unknown.resolve())
+
+
+def test_record_scope_inference_and_resolution_errors_are_reported(tmp_path, monkeypatch):
+    from nyxloom.session_extract import locate
+
+    project = tmp_path / "project"
+    project.mkdir()
+    source = project / "parent.jsonl"
+    source.write_text(json.dumps({
+        "type": "user", "sessionId": "parent", "parentUuid": None,
+        "cwd": str(project), "message": {"content": "fixture"},
+    }) + "\n", encoding="utf-8")
+    member = locate.FamilyMember("claude", "parent", source, "primary", cwd=str(project))
+    family = locate.SessionFamily("claude", "parent", source, member, (member,))
+    project_scope = locate.ProjectScope(project, (family,))
+
+    monkeypatch.setattr(search, "_git_project_root", lambda _cwd: project)
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {})
+    monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs: project_scope)
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
+        scopes=(), project_dir=None, session_ref=None, extra_paths=(), client=None,
+        source_roots=None, progress=None,
+    )
+    assert selected == ("claude",)
+    assert [row.session_id for row in discovered["claude"]] == ["parent"]
+
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
+        scopes=("project",), project_dir=None, session_ref=None, extra_paths=(),
+        client=None, source_roots=None, progress=None,
+    )
+    assert selected == ("claude",)
+    assert [row.session_id for row in discovered["claude"]] == ["parent"]
+
+    monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs:
+                        locate.ProjectScope(project, ()))
+    with pytest.raises(search.SearchUsageError, match="no source scope was supplied"):
+        search._record_scope_sources(
+            scopes=(), project_dir=None, session_ref=None, extra_paths=(), client=None,
+            source_roots=None, progress=None,
+        )
+
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {
+        "claude": frozenset({"parent"}),
+    })
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs: family)
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
+        scopes=("current", "extra"), project_dir=None, session_ref=None,
+        extra_paths=(source,), client="claude", source_roots=None, progress=None,
+    )
+    assert selected == ("claude",)
+    assert [row.session_id for row in discovered["claude"]] == ["parent"]
+
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {})
+    monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs:
+                        (_ for _ in ()).throw(LocateError("project scan denied")))
+    with pytest.raises(search.SearchError, match="project scan denied"):
+        search._record_scope_sources(
+            scopes=(), project_dir=None, session_ref=None, extra_paths=(), client=None,
+            source_roots=None, progress=None,
+        )
+
+    monkeypatch.setattr(search, "_git_project_root", lambda _cwd: None)
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {
+        "claude": frozenset({"active"}),
+    })
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs:
+                        (_ for _ in ()).throw(LocateError("active session vanished")))
+    with pytest.raises(search.SearchError, match="active session vanished"):
+        search._record_scope_sources(
+            scopes=("current",), project_dir=None, session_ref=None, extra_paths=(),
+            client="claude", source_roots=None, progress=None,
+        )
+
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {})
+    with pytest.raises(search.SearchUsageError, match="requires --project-dir"):
+        search._record_scope_sources(
+            scopes=("project",), project_dir=None, session_ref=None, extra_paths=(),
+            client=None, source_roots=None, progress=None,
+        )
+
+    monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs:
+                        (_ for _ in ()).throw(LocateError("explicit project unavailable")))
+    with pytest.raises(search.SearchError, match="explicit project unavailable"):
+        search._record_scope_sources(
+            scopes=("project",), project_dir=project, session_ref=None, extra_paths=(),
+            client=None, source_roots=None, progress=None,
+        )
+
+    monkeypatch.setattr(locate, "resolve_session_family", lambda *_args, **_kwargs:
+                        (_ for _ in ()).throw(LocateError("family source disappeared")))
+    with pytest.raises(search.SearchError, match="family source disappeared"):
+        search._record_scope_sources(
+            scopes=("codex-run-logs",), project_dir=None, session_ref="parent",
+            extra_paths=(), client=None, source_roots=None, progress=None,
+        )
+
+    monkeypatch.setattr(locate, "resolve_project_families", lambda *_args, **_kwargs:
+                        (_ for _ in ()).throw(LocateError("project log scope unavailable")))
+    with pytest.raises(search.SearchError, match="project log scope unavailable"):
+        search._record_scope_sources(
+            scopes=("codex-run-logs",), project_dir=project, session_ref=None,
+            extra_paths=(), client=None, source_roots=None, progress=None,
+        )
+
+    empty_extra = tmp_path / "empty-extra"
+    empty_extra.mkdir()
+    with pytest.raises(search.SearchUsageError, match="no searchable sources"):
+        search._record_scope_sources(
+            scopes=("extra",), project_dir=None, session_ref=None,
+            extra_paths=(empty_extra,), client=None, source_roots=None, progress=None,
+        )
+
+
+def test_implicit_extra_scope_and_synthetic_record_context(tmp_path, monkeypatch):
+    monkeypatch.setattr(search, "_git_project_root", lambda _cwd: None)
+    monkeypatch.setattr(search, "_current_session_ids_by_client", lambda: {})
+    note = tmp_path / "notes.txt"
+    note.write_text("persisted note", encoding="utf-8")
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
+        scopes=(), project_dir=None, session_ref=None, extra_paths=(note,), client=None,
+        source_roots=None, progress=None,
+    )
+    assert selected == ("extra",)
+    assert discovered["extra"][0].source == str(note.resolve())
+    selected, discovered, _skipped, _diagnostics = search._record_scope_sources(
+        scopes=("extra",), project_dir=None, session_ref=None, extra_paths=(note,),
+        client=None, source_roots=None, progress=None,
+    )
+    assert selected == ("extra",)
+    assert discovered["extra"][0].source == str(note.resolve())
+
+    source = _write_jsonl(
+        tmp_path / "rollout-2026-12-10T00-00-00-synthetic-context.jsonl",
+        {"type": "session_meta", "payload": {
+            "id": "synthetic-context", "session_id": "synthetic-context",
+            "cli_version": "0.149.0", "cwd": str(tmp_path),
+        }},
+        {"type": "event_msg", "subtype": "compact_summary", "payload": {
+            "type": "agent_message", "message": "synthetic context needle"},
+        },
+        {"type": "event_msg", "payload": {
+            "type": "agent_message", "message": "ordinary needle answer"},
+        },
+    )
+    results = search.search_record_hits(
+        "needle", scopes=("extra",), extra_paths=(source,), context=1,
+        index_path=tmp_path / "synthetic-context-index.db",
+    )
+    assert len(results) == 1
+    assert results[0].text == "ordinary needle answer"
+    assert [row.text for row in results[0].context_before] == ["synthetic context needle"]
+
+    synthetic_only = search.search_record_hits(
+        "synthetic context needle", scopes=("extra",), extra_paths=(source,), context=0,
+        index_path=tmp_path / "synthetic-only-index.db",
+    )
+    assert synthetic_only == []
+
+
+def test_current_schema_without_projection_metadata_is_rebuilt(tmp_path):
+    from nyxloom.harness_index import _SCHEMA_VERSION
+
+    path = tmp_path / "missing-index-meta.db"
+    connection = sqlite3.connect(path)
+    connection.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
+    connection.execute("CREATE TABLE old_index (value TEXT)")
+    connection.commit()
+    connection.close()
+
+    HarnessSearchIndex(path)
+
+    connection = sqlite3.connect(path)
+    assert connection.execute(
+        "SELECT value FROM index_meta WHERE key='projection_version'",
+    ).fetchone() is not None
+    connection.close()

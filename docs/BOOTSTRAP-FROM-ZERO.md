@@ -39,6 +39,7 @@ L2: cgprofile, topos, vm-lab
 L3: run-gate-project
 L4: cmru
 L5: mdt-cockpit
+L6: mdt-vsc-companion
 ```
 
 Every project registered in `cmru.orchestration.toml` appears in this table,
@@ -51,6 +52,7 @@ cli-extended; the first week still ships facts and planning only, with no daemon
 or remote execution.
 Topos is at L2 because its runtime now consumes both `cli-extended` and
 `augeaswrap`.
+`mdt-vsc-companion` is at L6 because its release depends on `mdt-cockpit`.
 When you add a project to `cmru.orchestration.toml`, regenerate this block from
 `cmru dependencies` (the `LEVELS` section is the exact text).
 

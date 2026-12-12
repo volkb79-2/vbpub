@@ -73,7 +73,9 @@ if [[ -d $PI_IMPL_SOURCE_DIR/pi-shims ]]; then
 else
   cp -a -- "$SCRIPT_DIR/../pi-shims" "$TEST_CONTROLLER/pi-shims"
 fi
-cp -a -- "$PI_IMPL_SOURCE" "$TEST_CONTROLLER/pi-impl.sh"
+# -L: pi-impl.sh is a migration SYMLINK to h-pi-job.sh; copy the script, not a
+# link that would resolve inside $TEST_CONTROLLER where h-pi-job.sh is absent.
+cp -aL -- "$PI_IMPL_SOURCE" "$TEST_CONTROLLER/pi-impl.sh"
 SRC=$TEST_CONTROLLER/pi-impl.sh
 CTL=$TEST_CONTROLLER/pi-run-ctl.sh
 SHIM_DIR=$TEST_CONTROLLER/pi-shims
