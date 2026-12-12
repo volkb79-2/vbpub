@@ -29,8 +29,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   can be partial while its last write is in progress. Conflicting repeats make
   token and cost values unknown, retain the first row's metadata, and mark the
   family indeterminate. In `extract-report`, repeated content-block rows now
-  attribute usage once to the first rendered row without making aggregates
-  unknown; reused row UUIDs are withheld and disclosed as indeterminate.
+  attribute usage once to the first rendered non-boundary row without making
+  aggregates unknown; row UUIDs mapping to multiple message IDs are withheld
+  and disclosed as indeterminate.
 - `extract-report` Pi rows now use the shared usage projection for recorded
   effort, compaction trigger, token counts, and available duration; missing
   source duration stays absent instead of rendering as `0.0s`. Pi's manual

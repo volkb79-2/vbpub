@@ -24,6 +24,7 @@ from nyxloom.session_extract.usage_records import (
 from nyxloom.session_extract.usage_report import build_usage_report
 
 _SYNTHETIC_MESSAGE_IDS = itertools.count(1)
+_SYNTHETIC_UUIDS = itertools.count(1)
 
 
 def _write_jsonl(path: Path, records: list[dict]) -> Path:
@@ -51,7 +52,7 @@ def _claude_call(
         message["id"] = message_id or f"synthetic-message-{next(_SYNTHETIC_MESSAGE_IDS)}"
     return {
         "type": "assistant",
-        "uuid": f"call-{ts[-9:-1]}-{model}",
+        "uuid": f"synthetic-row-{next(_SYNTHETIC_UUIDS)}",
         "sessionId": "synthetic-session",
         "parentUuid": None,
         "timestamp": ts,
@@ -537,6 +538,10 @@ def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
     assert blocks[0].sum_input_tokens == 0
     assert blocks[0].sum_cache_read_tokens == 0
     assert blocks[0].peak_context_size == 20
+    assert blocks[0].n_trailing_calls == 0
+    assert blocks[0].n_checkpoints == 0
+    assert blocks[0].n_minor_updates == 1
+    assert "↳agents" not in stats.render_condensed(blocks)
     footer = next(
         line for line in stats.render_condensed(blocks).splitlines()
         if "rows shown" in line
@@ -762,7 +767,9 @@ def test_claude_content_block_rows_count_one_message_usage(
     second = _claude_call(
         "2026-12-10T00:00:00Z", "model-a", second_usage,
     )
-    second["uuid"] = "message-copy-two"
+    # A repeated transcript row UUID is safe when all copies point to the
+    # same message ID; usage remains an informational message duplicate.
+    second["uuid"] = first["uuid"]
     second["message"]["id"] = "message-1"
     second["message"]["content"] = [{"type": "tool_use", "name": "read"}]
     source = _write_jsonl(tmp_path / "claude.jsonl", [first, second])
@@ -780,6 +787,10 @@ def test_claude_content_block_rows_count_one_message_usage(
     assert session["tokens"]["input_tokens"]["total"] == expected_total
     assert session["tokens"]["input_tokens"]["missing_records"] == expected_missing
     assert issue_code in {issue["code"] for issue in report["family"]["issues"]}
+    if expected_status == "complete":
+        assert "ambiguous_claude_usage" not in {
+            issue["code"] for issue in report["family"]["issues"]
+        }
 
 
 def test_claude_duplicate_usage_ignores_model_and_effort_metadata_differences(tmp_path):

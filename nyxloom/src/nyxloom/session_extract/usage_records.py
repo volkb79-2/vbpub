@@ -129,7 +129,6 @@ def iter_unique_claude_messages(
     messages: dict[str, UsageRecord] = {}
     signatures: dict[str, tuple[Any, ...]] = {}
     conflicts: set[str] = set()
-    seen_markers: set[str] = set()
     events: list[tuple[str, str | UsageRecord]] = []
     read_error: OSError | sqlite3.Error | ValueError | None = None
     try:
@@ -144,9 +143,6 @@ def iter_unique_claude_messages(
                 if is_call and record.message_id is not None else None
             )
             if is_call:
-                if record.marker in seen_markers:
-                    stats.ambiguous_markers.add(record.marker)
-                seen_markers.add(record.marker)
                 stats.message_ids_by_marker.setdefault(record.marker, set()).add(message_id)
             if message_id is None:
                 if is_call:
@@ -169,6 +165,14 @@ def iter_unique_claude_messages(
     except (OSError, sqlite3.Error, ValueError) as exc:
         read_error = exc
 
+    # A row marker is ambiguous only when it maps to more than one message
+    # identity. Repeated copies with one safe message.id remain ordinary
+    # deduplicated rows; unidentified rows are disclosed by their own count.
+    stats.ambiguous_markers.update(
+        marker
+        for marker, message_ids in stats.message_ids_by_marker.items()
+        if len(message_ids) > 1
+    )
     stats.conflicting_ids.update(conflicts)
     for event_kind, value in events:
         if event_kind == "record":

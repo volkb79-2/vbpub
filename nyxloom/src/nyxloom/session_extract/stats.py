@@ -610,6 +610,10 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
     }
     first_rendered_row_by_message_id: dict[str, int] = {}
     for row_index, event in enumerate(events):
+        if event.kind in (
+            EventKind.OPERATOR_TEXT, EventKind.QA_PAIR, EventKind.LIFECYCLE_MARKER,
+        ):
+            continue
         message_id = message_id_by_marker.get(event.marker)
         if message_id is not None:
             first_rendered_row_by_message_id.setdefault(message_id, row_index)
@@ -623,8 +627,14 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
         if ev.marker in claude_dedupe.ambiguous_markers:
             usage = usage_by_marker.get(ev.marker)
         elif message_id is not None:
-            usage_duplicate = first_rendered_row_by_message_id[message_id] != row_index
-            usage = None if usage_duplicate else usage_by_message_id.get(message_id)
+            owner_row = first_rendered_row_by_message_id.get(message_id)
+            if owner_row is None:
+                # This message rendered only as boundary events. Keep those
+                # rows as boundaries; there is no response row to own usage.
+                usage = None
+            else:
+                usage_duplicate = owner_row != row_index
+                usage = None if usage_duplicate else usage_by_message_id.get(message_id)
         else:
             usage = usage_by_marker.get(ev.marker)
 
@@ -1101,9 +1111,18 @@ def build_blocks(rows: list[CallRow]) -> list[Block]:
         if not current:
             return
         trigger = current[0]
-        rest = current[1:]  # every call after the boundary row itself
-        first_response = rest[0] if rest else None
-        trailing = rest[1:]  # every call after the FIRST response
+        rest = current[1:]  # candidate responses after the boundary row itself
+        first_response_index = next(
+            (index for index, row in enumerate(rest) if not row.usage_duplicate),
+            None,
+        )
+        first_response = (
+            rest[first_response_index] if first_response_index is not None else None
+        )
+        trailing = (
+            rest[first_response_index + 1:]
+            if first_response_index is not None else []
+        )
         tool_counts: dict[str, int] = {}
         for r in current:
             for t in r.tools_called:
@@ -1124,9 +1143,14 @@ def build_blocks(rows: list[CallRow]) -> list[Block]:
             first_response_timestamp=first_response.timestamp if first_response else "",
             start_ts=current[0].timestamp,
             end_ts=current[-1].timestamp,
-            n_trailing_calls=len(trailing),
-            n_checkpoints=sum(1 for r in current if r.kind == "checkpoint"),
-            n_minor_updates=sum(1 for r in current if r.kind == "assistant_minor"),
+            n_trailing_calls=sum(1 for r in trailing if not r.usage_duplicate),
+            n_checkpoints=sum(
+                1 for r in current if r.kind == "checkpoint" and not r.usage_duplicate
+            ),
+            n_minor_updates=sum(
+                1 for r in current
+                if r.kind == "assistant_minor" and not r.usage_duplicate
+            ),
             tool_call_counts=tool_counts,
             sum_input_tokens=_sum_recorded(trailing, "input_tokens"),
             sum_cache_creation_tokens=_sum_recorded(trailing, "cache_creation_tokens"),

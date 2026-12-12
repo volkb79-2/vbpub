@@ -1130,8 +1130,9 @@ missing usage from an observed zero; they can be true while one or more token
 dimensions remain unknown. `recorded_cost_usd.total` sums only costs reported
 by sources, and `calls_reporting_usd` counts those calls; it is not an
 estimated full-family cost when some calls report no cost. That count does not
-distinguish a source omission from cost withheld for an ambiguous UUID or
-conflict; consult `family.issues` for the reason. Each issue has
+distinguish a source omission from cost withheld for a row UUID that maps to
+multiple Claude message IDs or a conflict; consult `family.issues` for the
+reason. Each issue has
 `code`, `disposition`, `path`, and `detail`; dispositions are `informational`, `partial`, or
 `indeterminate`. The vocabulary includes `malformed_source_record`, `no_usage_recorded`,
 `unidentified_claude_usage`,
