@@ -258,12 +258,15 @@ store from an observed UI reading.
 `↳agents` rows are block-level aggregates. `extract-usage` exists for the
 operator question that those rows cannot answer: which parent, subagent, and
 controller run used which tokens, and when did context growth and compaction
-occur. It resolves a family, reads source records incrementally, and retains
-only content-free usage metadata, so a large transcript does not require a
-transcript-sized in-memory copy and message or tool text never reaches output.
+occur. It resolves a family, reads source records incrementally, and never
+retains transcript or tool text. For Claude, resolving conflicting message IDs
+before aggregation requires buffering one content-free usage record per safe
+ID plus ordered references for retained non-ID events; memory is O(normalized
+source rows) in the worst case, independent of transcript text size.
 
-Token dimensions stay unknown when their source values are absent. Context is
-derived from input plus cache creation and cache read, while `codex exec
+Token dimensions stay unknown when their source values are absent or withheld
+for an unidentified/conflicted Claude row; the issue reports the cause.
+Context is derived from input plus cache creation and cache read, while `codex exec
 --json` supplies cumulative thread snapshots: the final snapshot supplies the
 run totals, turn-level group totals use successive deltas, and there is no
 per-call context observation for those runs. Pi compaction events use the
@@ -284,17 +287,24 @@ resumes in another file. A successfully read source with no recognized usage
 records has unknown token totals and an informational `no_usage_recorded` note;
 explicit zero snapshots remain measured zeros.
 Claude rows sharing a safe `message.id` collapse to one API usage observation.
-The source is read once. Content-free usage records and ordered event references
-are buffered so duplicate IDs can be resolved before aggregation while keeping
-context and compaction order. Memory grows with unique safe IDs and retained
-report events, and transcript text is not retained. Identical copies collapse
-informationally. Conflicting usage signatures make that call's token and cost
-values unknown, retain metadata from its first row, and make the family
-indeterminate. Rows without a safe ID remain separate calls with unknown token
-and cost values. Conflicted and unidentified costs are withheld from the
-reported-cost subtotal, not counted as observed zeroes. A source-reader IO
-failure produces an indeterminate `unreadable_*` issue; a parse or format error
-produces a partial `unsupported_*` issue while preserving rows already read. An
+Claude usage rows are read in one pass. Content-free usage records and ordered
+event references are buffered so duplicate IDs can be resolved before
+aggregation while keeping context and compaction order. A two-pass index was
+rejected because its snapshot can be stale by aggregation: a later conflicting
+copy can be discarded after the ID is marked consumed, leaving a falsely
+complete numeric total. One-pass resolution closes that race at the cost of
+O(normalized source rows) content-free memory in the worst case. The removed
+`claude_usage_index_mismatch` issue code described that two-pass design and was
+removed before release. Identical copies collapse informationally. Conflicting
+usage signatures make that call's token and cost values unknown, retain metadata
+from its first row, and make the family indeterminate. Rows without a safe ID
+remain separate calls with unknown token and cost values. Conflicted and
+unidentified costs are withheld from the reported-cost subtotal, not counted as
+observed zeroes. A source-reader IO failure produces an indeterminate
+`unreadable_*` issue and reports how many normalized records were read before
+it; a parse or format error produces a partial `unsupported_*` issue with the
+same count. Skipped malformed JSONL lines produce a partial
+`malformed_source_record` issue with their count and first physical line. An
 unavailable `--runs-dir` is reported as an indeterminate issue without
 discarding readable family sessions.
 The CLI rejects nonpositive `--every` values during argument parsing.

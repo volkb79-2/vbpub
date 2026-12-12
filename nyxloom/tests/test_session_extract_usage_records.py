@@ -106,6 +106,11 @@ def test_jsonl_iterator_skips_blank_invalid_and_non_object_records(tmp_path):
     source = tmp_path / "mixed.jsonl"
     source.write_text('\nnot-json\n[1, 2]\n{"type":"ok"}\n', encoding="utf-8")
     assert list(records.iter_jsonl_records(source)) == [(3, {"type": "ok"})]
+    malformed_line_indexes = []
+    assert list(records.iter_jsonl_records(
+        source, on_malformed_line=malformed_line_indexes.append,
+    )) == [(3, {"type": "ok"})]
+    assert malformed_line_indexes == [1, 2]
 
 
 def test_pi_projection_keeps_usage_cost_and_real_stored_compaction_metadata(tmp_path):

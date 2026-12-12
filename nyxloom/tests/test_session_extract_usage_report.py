@@ -534,7 +534,7 @@ def test_open_code_family_members_can_share_a_database_path(monkeypatch, tmp_pat
     )
     seen: list[str | None] = []
 
-    def records(_path, source_format, *, session_id=None):
+    def records(_path, source_format, *, session_id=None, on_malformed_line=None):
         assert source_format == "opencode"
         seen.append(session_id)
         yield UsageRecord(
@@ -659,7 +659,7 @@ def test_claude_content_block_rows_count_one_message_usage(
 
 def test_claude_duplicate_usage_ignores_model_and_effort_metadata_differences(tmp_path):
     first = _claude_call(
-        "2026-12-10T00:00:00Z", "model-a", _usage(10, 2, 3, 4),
+        "2026-12-10T00:00:00Z", "model-a", _usage(10, 2, 3, 4), effort="high",
         message_id="shared-message",
     )
     second = _claude_call(
@@ -720,8 +720,8 @@ def test_claude_rows_without_safe_message_ids_are_counted_and_disclosed(tmp_path
         "code": "unidentified_claude_usage", "disposition": "indeterminate",
         "path": str(source),
         "detail": (
-            "2 Claude usage rows lacked a safe message.id; token and cost usage "
-            "are unknown because the rows cannot be reliably deduplicated"
+            "2 Claude usage rows lacked a safe message.id. Token and cost usage "
+            "are unknown because safe IDs are required for reliable deduplication"
         ),
     }]
     schema_path = (
@@ -743,7 +743,7 @@ def test_claude_usage_is_deduplicated_in_one_ordered_source_pass(monkeypatch, tm
         marker="first", source_format="claude-code", kind="call",
         assistant_call=True, message_id="message-1",
         timestamp="2026-12-10T00:00:00Z", model="model-a",
-        input_tokens=10, cache_creation_tokens=0, cache_read_tokens=0,
+        effort="high", input_tokens=10, cache_creation_tokens=0, cache_read_tokens=0,
         output_tokens=2, context_tokens_override=10,
     )
     boundary = UsageRecord(
@@ -753,7 +753,8 @@ def test_claude_usage_is_deduplicated_in_one_ordered_source_pass(monkeypatch, tm
     )
     conflicting_copy = replace(
         first, marker="conflicting-copy", input_tokens=20,
-        timestamp="2026-12-10T00:00:02Z",
+        timestamp="2026-12-10T00:00:02Z", model="model-b", effort="low",
+        context_tokens_override=20,
     )
     later = replace(
         first, marker="later", message_id="message-2",
@@ -762,7 +763,7 @@ def test_claude_usage_is_deduplicated_in_one_ordered_source_pass(monkeypatch, tm
     )
     calls = 0
 
-    def records(_path, source_format, *, session_id=None):
+    def records(_path, source_format, *, session_id=None, on_malformed_line=None):
         nonlocal calls
         calls += 1
         assert source_format == "claude-code"
@@ -780,6 +781,10 @@ def test_claude_usage_is_deduplicated_in_one_ordered_source_pass(monkeypatch, tm
     assert session["tokens"]["input_tokens"] == {
         "total": None, "recorded_total": 5, "missing_records": 1,
     }
+    assert session["models"] == ["model-a"]
+    assert session["efforts"] == ["high"]
+    assert session["first_timestamp"] == "2026-12-10T00:00:00Z"
+    assert session["peak_context_tokens"] == 10
     assert report["compactions"][0]["timestamp"] == "2026-12-10T00:00:01Z"
     assert report["parent_context_growth"]["points"][0] == {
         "call": 1, "timestamp": "2026-12-10T00:00:01Z",
@@ -828,7 +833,7 @@ def test_conflicts_for_all_claude_ids_make_usage_unknown_and_pluralize(monkeypat
     ]
     calls = 0
 
-    def records(_path, source_format, *, session_id=None):
+    def records(_path, source_format, *, session_id=None, on_malformed_line=None):
         nonlocal calls
         calls += 1
         assert source_format == "claude-code"
@@ -846,6 +851,13 @@ def test_conflicts_for_all_claude_ids_make_usage_unknown_and_pluralize(monkeypat
     assert session["recorded_cost_usd"] == {
         "total": None, "calls_reporting_usd": 0,
     }
+    unknown_cost_dimensions = {
+        "unit": None, "calls_reporting_dimensions": 0,
+        "calls_reporting_by_dimension": {}, "totals": {},
+    }
+    assert session["recorded_cost_dimensions"] == unknown_cost_dimensions
+    assert report["totals"]["by_model"][0]["recorded_cost_dimensions"] == unknown_cost_dimensions
+    assert report["totals"]["by_day"][0]["recorded_cost_dimensions"] == unknown_cost_dimensions
     assert report["family"]["issues"] == [
         {
             "code": "duplicate_claude_usage", "disposition": "informational",
@@ -878,12 +890,12 @@ def test_claude_read_error_flushes_records_from_the_single_pass(monkeypatch, tmp
     second = replace(first, marker="second", message_id="message-2", input_tokens=4)
     calls = 0
 
-    def records(_path, source_format, *, session_id=None):
+    def records(_path, source_format, *, session_id=None, on_malformed_line=None):
         nonlocal calls
         calls += 1
         assert source_format == "claude-code"
         yield first
-        yield replace(first, marker="duplicate")
+        yield replace(first, marker="conflict", input_tokens=20)
         yield second
         raise OSError("synthetic source read failure")
 
@@ -892,19 +904,78 @@ def test_claude_read_error_flushes_records_from_the_single_pass(monkeypatch, tmp
 
     assert calls == 1
     assert report["sessions"][0]["assistant_calls"] == 2
-    assert report["sessions"][0]["tokens"]["input_tokens"]["total"] == 6
+    assert report["sessions"][0]["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 4, "missing_records": 1,
+    }
     assert report["family"]["status"] == "indeterminate"
     assert report["family"]["issues"] == [
         {
             "code": "unreadable_session", "disposition": "indeterminate",
-            "path": str(root_path), "detail": "OSError: synthetic source read failure",
+            "path": str(root_path),
+            "detail": (
+                "OSError: synthetic source read failure; after 3 normalized source records"
+            ),
         },
         {
             "code": "duplicate_claude_usage", "disposition": "informational",
             "path": str(root_path),
             "detail": "1 repeated Claude message usage row was collapsed by message ID",
         },
+        {
+            "code": "conflicting_claude_usage", "disposition": "indeterminate",
+            "path": str(root_path),
+            "detail": (
+                "1 Claude message ID had conflicting repeated usage rows; token and "
+                "cost values for those calls are unknown"
+            ),
+        },
     ]
+
+
+def test_malformed_jsonl_lines_are_disclosed_as_partial_source_coverage(tmp_path):
+    import jsonschema
+
+    first = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", _usage(3, 0, 0, 1),
+        message_id="message-1",
+    )
+    second = _claude_call(
+        "2026-12-10T00:00:02Z", "model-a", _usage(4, 0, 0, 1),
+        message_id="message-2",
+    )
+    root_path = tmp_path / "root.jsonl"
+    root_path.write_text(
+        f"{json.dumps(first)}\n\nnot-json\n[1, 2]\n{json.dumps(second)}\n",
+        encoding="utf-8",
+    )
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,),
+    )
+
+    report = build_usage_report(family)
+
+    assert report["family"]["status"] == "partial"
+    assert report["sessions"][0]["assistant_calls"] == 2
+    assert report["sessions"][0]["tokens"]["input_tokens"] == {
+        "total": 7, "recorded_total": 7, "missing_records": 0,
+    }
+    assert report["family"]["issues"] == [{
+        "code": "malformed_source_record", "disposition": "partial",
+        "path": str(root_path),
+        "detail": (
+            "2 nonblank JSONL lines were skipped because each was invalid or non-object; "
+            "first at physical line 3. "
+            "Reported usage may be incomplete"
+        ),
+    }]
+    schema_path = (
+        Path(__file__).resolve().parents[1] / "src" / "nyxloom" / "schemas"
+        / "session-family-usage-v1.schema.json"
+    )
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    jsonschema.Draft202012Validator(schema).validate(report)
 
 
 def test_claude_parse_error_keeps_read_rows_and_marks_partial(monkeypatch, tmp_path):
@@ -920,7 +991,7 @@ def test_claude_parse_error_keeps_read_rows_and_marks_partial(monkeypatch, tmp_p
         cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
     )
 
-    def records(_path, source_format, *, session_id=None):
+    def records(_path, source_format, *, session_id=None, on_malformed_line=None):
         assert source_format == "claude-code"
         yield observed
         raise ValueError("synthetic malformed source record")
@@ -933,7 +1004,10 @@ def test_claude_parse_error_keeps_read_rows_and_marks_partial(monkeypatch, tmp_p
     assert report["family"]["status"] == "partial"
     assert report["family"]["issues"] == [{
         "code": "unsupported_session_source", "disposition": "partial",
-        "path": str(root_path), "detail": "synthetic malformed source record",
+        "path": str(root_path),
+        "detail": (
+            "ValueError: synthetic malformed source record; after 1 normalized source record"
+        ),
     }]
 
 
@@ -1583,7 +1657,7 @@ def test_bad_member_stream_keeps_prior_rows_and_reports_indeterminate_source(mon
         primary=root, members=(root, child),
     )
 
-    def records(path, source_format, *, session_id=None):
+    def records(path, source_format, *, session_id=None, on_malformed_line=None):
         yield UsageRecord(
             marker="first", source_format=source_format, kind="call",
             assistant_call=True, message_id="first-message", model="model-a", input_tokens=1,
@@ -1600,7 +1674,8 @@ def test_bad_member_stream_keeps_prior_rows_and_reports_indeterminate_source(mon
     assert sum(row["assistant_calls"] for row in report["sessions"]) == 2
     assert report["family"]["issues"] == [{
         "code": "unreadable_session", "disposition": "indeterminate",
-        "path": str(root_path), "detail": "OSError: synthetic unreadable tail",
+        "path": str(root_path),
+        "detail": "OSError: synthetic unreadable tail; after 1 normalized source record",
     }]
 
 
@@ -1969,17 +2044,23 @@ def test_run_iterator_value_error_is_a_partial_issue(monkeypatch, tmp_path):
 
     original_iter = usage_report.iter_usage_records
 
-    def fail_run(path, source_format, *, session_id=None):
+    def fail_run(path, source_format, *, session_id=None, on_malformed_line=None):
         if path == run_path:
             raise ValueError("synthetic unsupported run shape")
-        yield from original_iter(path, source_format, session_id=session_id)
+        yield from original_iter(
+            path, source_format, session_id=session_id,
+            on_malformed_line=on_malformed_line,
+        )
 
     monkeypatch.setattr(usage_report, "iter_usage_records", fail_run)
     report = build_usage_report(family)
     assert report["family"]["status"] == "partial"
     assert report["family"]["issues"] == [{
         "code": "unsupported_run_log", "disposition": "partial",
-        "path": str(run_path), "detail": "synthetic unsupported run shape",
+        "path": str(run_path),
+        "detail": (
+            "ValueError: synthetic unsupported run shape; after 0 normalized source records"
+        ),
     }]
 
 

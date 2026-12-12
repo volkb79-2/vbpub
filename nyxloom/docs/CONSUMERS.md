@@ -1088,10 +1088,11 @@ requires a thread ID; unscoped snapshots are compared only within their file
 and can overcount if the same thread resumes in another file. Pi
 post-compaction token counts are estimates. Missing token dimensions remain
 unknown, and transcript content is never rendered. Claude assistant rows with
-the same safe `message.id` collapse to one usage observation. The source is
-read once; content-free records and ordered event references are buffered so
-duplicates can be resolved before aggregation without changing context or
-compaction order. Memory grows with unique safe IDs and retained report events.
+the same safe `message.id` collapse to one usage observation. Claude usage rows
+are read in one pass; content-free records and ordered event references are
+buffered so duplicates can be resolved before aggregation without changing
+context or compaction order. Memory grows with unique safe IDs and retained
+non-ID events, O(normalized source rows) in the worst case.
 Identical copies collapse informationally. Conflicting usage signatures make
 that call's token and cost values unknown, keep metadata from the first row,
 and make coverage indeterminate. Rows without a safe ID remain separate calls
@@ -1109,18 +1110,25 @@ Its top-level keys are
 `totals`, and `estimates`. Session rows include `source_path` and `thread_ids`
 for traceability. Token dimensions carry `total`, `recorded_total`, and
 `missing_records`; `total` is `null` when usage is absent or a record omitted
-that dimension. `usage_observed` and `usage_records_observed` distinguish
+that dimension. Rows withheld because their Claude ID is unidentified or
+conflicted also count in `missing_records`; `family.issues` gives the reason.
+`usage_observed` and `usage_records_observed` distinguish
 missing usage from an observed zero; they can be true while one or more token
 dimensions remain unknown. `recorded_cost_usd.total` sums only costs reported
 by sources, and `calls_reporting_usd` counts those calls; it is not an
-estimated full-family cost when some calls report no cost. Each issue has
+estimated full-family cost when some calls report no cost. That count does not
+distinguish a source omission from cost withheld for a conflict; consult
+`family.issues` for the conflict. Each issue has
 `code`, `disposition`, `path`, and `detail`; dispositions are `informational`, `partial`, or
-`indeterminate`. The vocabulary includes `no_usage_recorded`,
+`indeterminate`. The vocabulary includes `malformed_source_record`, `no_usage_recorded`,
 `unidentified_claude_usage`,
 `conflicting_claude_usage`,
 `run_source_relocated`, duplicate-source codes, missing/unsupported-source
 codes, and unreadable-source codes; the session-extract README lists the full
-code set by disposition. The schema also closes the issue-code, disposition,
+code set by disposition. A `malformed_source_record` detail gives the number of
+skipped malformed JSONL lines and the first physical line. Read errors report
+how many normalized source records were delivered before the failure. The
+schema also closes the issue-code, disposition,
 session-role, compaction-status, and context-point-kind enums.
 
 `--runs-dir` matches a linked missing path by filename only. A same-basename

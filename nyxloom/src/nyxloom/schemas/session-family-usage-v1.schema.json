@@ -49,7 +49,7 @@
           "conflicting_claude_usage", "duplicate_claude_usage", "duplicate_file_alias",
           "duplicate_member", "duplicate_run", "duplicate_sidecar_id", "duplicate_subagent_id",
           "incomplete_claude_family", "invalid_subagent_transcript", "lineage_gap",
-          "malformed_sidecar", "missing_family_entry", "missing_member_cwd", "missing_parent",
+          "malformed_sidecar", "malformed_source_record", "missing_family_entry", "missing_member_cwd", "missing_parent",
           "missing_pi_session", "missing_primary", "missing_primary_id", "missing_project_metadata",
           "missing_run_log", "missing_session_id", "missing_sidecar", "missing_subagent_transcript",
           "no_usage_recorded", "orphan_sidecar", "parent_cycle", "primary_identity_mismatch",
