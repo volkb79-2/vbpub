@@ -184,6 +184,9 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
     assert len(boundary_only) == 1
     assert boundary_only[0].kind == "qa"
     assert boundary_only[0].usage_duplicate is False
+    assert boundary_only[0].tools_called == ["AskUserQuestion"]
+    boundary_only_blocks = stats.build_blocks(boundary_only)
+    assert boundary_only_blocks[0].tool_call_counts == {"AskUserQuestion": 1}
 
 
 def test_elapsed_since_prev_tracks_real_gaps(tmp_path):
