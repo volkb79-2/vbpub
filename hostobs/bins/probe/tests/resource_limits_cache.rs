@@ -117,9 +117,9 @@ fn tick(seq: u64) -> Arc<Tick> {
 }
 
 /// A backend whose one published tick has already been stored, plus its resolver log.
-fn backend_for(
+fn backend_for<F: Fs + Send + 'static>(
     answer: Answer,
-    fs: SharedFs,
+    fs: F,
     temp: &TempDir,
     published: &Arc<Published>,
 ) -> (ProbeBackend, ResolverLog) {
@@ -222,6 +222,36 @@ impl Fs for SharedFs {
 
     fn meta(&self, path: &Path) -> Result<Meta, FsError> {
         self.tree.lock().expect("fixture fs").meta(path)
+    }
+}
+
+/// An `Fs` that counts every slice read, so a refusal witness can show that no cgroup file was
+/// opened instead of only that the refusal was returned.
+#[derive(Clone, Debug)]
+struct CountingFs {
+    tree: SharedFs,
+    reads: Arc<AtomicUsize>,
+}
+
+impl Fs for CountingFs {
+    fn read(&self, path: &Path, max_bytes: usize) -> Result<Vec<u8>, FsError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.tree.read(path, max_bytes)
+    }
+
+    fn list(&self, path: &Path, max_entries: usize) -> Result<Vec<Entry>, FsError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.tree.list(path, max_entries)
+    }
+
+    fn read_prefix(&self, path: &Path, max_bytes: usize) -> Result<Vec<u8>, FsError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.tree.read_prefix(path, max_bytes)
+    }
+
+    fn meta(&self, path: &Path) -> Result<Meta, FsError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.tree.meta(path)
     }
 }
 
@@ -534,9 +564,13 @@ fn an_authored_unit_answers_with_its_cgroup_and_each_enclosing_slice() {
 fn a_relative_control_group_is_refused_before_any_slice_is_read() {
     let temp = TempDir::new("limits-cache-relative-cgroup");
     let published = Arc::new(Published::new(1_000_000, WALL));
+    let reads = Arc::new(AtomicUsize::new(0));
     let (backend, log) = backend_for(
         Answer::Relative,
-        SharedFs::new(MemFs::new()),
+        CountingFs {
+            tree: SharedFs::new(MemFs::new()),
+            reads: Arc::clone(&reads),
+        },
         &temp,
         &published,
     );
@@ -549,7 +583,12 @@ fn a_relative_control_group_is_refused_before_any_slice_is_read() {
     assert_eq!(
         log.calls.load(Ordering::SeqCst),
         1,
-        "the refusal comes from the resolver's chain, before any slice is read"
+        "the refusal comes from the resolver's chain"
+    );
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        0,
+        "the chain is refused before any slice file is read"
     );
 }
 
