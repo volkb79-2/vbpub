@@ -6,6 +6,44 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Resume text is flattened before it reaches pi's editor; compaction give-up is recorded
+- `pi-resume-lib.sh` gains `pi_send_text`: MEASURED against pi 1.8.0, a literal LF typed into the
+  editor is dropped (neither submits nor inserts a newline), so multi-line resume prompts fused into
+  one run-together line. Anything read from a file now goes through `pi_send_text`, which flattens
+  blank-line runs to ` | ` and single breaks to a space (a one-line message keeps its structure) and
+  refuses empty text with exit 2. `pi-compact-resume.sh` and `pi-new-resume.sh` call it instead of
+  `send_text`. This landed together with commit `ee6a16266` (same batch, recorded here because that
+  commit's own message covers the CTL-113/CTL-114 entries only).
+- CTL-113 records the other half of the same incident: compaction ended at 85.3% -> `?%` and sent
+  nothing, so the operator wrote the restart prompt by hand; CTL-114 records the generic
+  `.controller-state/` helper paths that collided between sessions and their session-scoped fix.
+
+### The provider identity check is opt-in, with one boolean vocabulary (operator decision 2026-12-10)
+- A remote gate refused with `provider identity check for v1001 FAILED; refusing to contact the
+  host` while SSH to v1001 and r1002 worked and both hosts passed their on-host `guard`. The cause
+  was the netcup server-details API answering HTTP 503: the check was an AVAILABILITY dependency on
+  a third party, and the identity it proves (server-id 804027 / 799611) is already proven on every
+  remote command by the host table's `guard`.
+- Operator decision 2026-12-10: normal operation relies on DNS, the alias-bound pinned `known_hosts`
+  and the on-host guard, not on the provider API. `CONTROLLER_HOST_API_CHECK_REQUIRED` now
+  enables the provider call: `on`/`1`/`true`/`yes` on, `off`/`0`/`false`/`no` (and unset) off,
+  anything else REFUSES (`controller_flag_state` in `lib.sh`, and the same vocabulary in
+  `remote-gate.py`). A bare non-empty test would have read `0` as ON.
+- ONE switch, every entry point: `controller_host_api_check` in `lib.sh` now owns the decision, so
+  `hx.sh`, `host-sat-queue.sh` and `remote-gate.sh` cannot drift. `CONTROLLER_REMOTE_API_CHECK`
+  selects WHICH provider command runs; it no longer enables one by itself.
+- The switch is in `.env.controller` (default `off`) and documented in `docs/CONFIGURATION.md`,
+  `docs/DESIGN-GUIDE.md`, `README.md`, `docs/CONSUMERS.md` and `controller.local.env.example`.
+- `remote-gate.sh` now refuses an alias missing from the host table EXPLICITLY (exit 3): the
+  old refusal only happened because the provider check happened to resolve `api_check` first.
+- The runner's `Ctx.verified` is `Ctx.provider_verified` and records a host ONLY after the
+  provider API answered 0, so a reader cannot mistake "the check was skipped" for "verified".
+- Tests: `test-remote-gate.sh` (every accepted and rejected switch spelling, refusal before any
+  contact, the switch-off path still carrying the guard), `test-wrappers.sh` (hx.sh both paths),
+  four new mutants (switch ignored, switch lax, and two lib variants that read OFF as ON or
+  read `0` as ON), and the python suite (`test_remote_gate.py`: off-by-default, the vocabularies,
+  the refusal).
+
 ### Gate tool reliability (P-plat-34a)
 - `remote-gate.sh` reads a verdict only from a line at column one that names the requested lane exactly or in run-gate's own shard form `<lane>.shard<K>of<N>`; a similar name or a shard of another lane is never this run's verdict, and quoted lane output is never read as one. No verdict, no copied verdict JSON and no printed lane log is reported unless this invocation published its own `meta.json` record; a refusal says `run record: NOT CREATED` and never reads or copies an existing record's result.
 - A wrapper killed between its launch and that publication leaves its record staged under `<out>/.<name>.stage.*/`; the next invocation of the name publishes it with the same no-replacement rename (the staging directory carries the name, so ownership is proven), so `remote-gate status|logs|collect <name>` can read the interrupted run, and then refuses the name instead of taking it. Run names are `rgw-<UTC-second>-p<PID>-<lane>-<host>`, truncated to 60 characters AFTER the PID, so same-second launches cannot collapse to one name. `remote-gate.py` places `--base` before the lane's own extra argv words (7d8f2c621).

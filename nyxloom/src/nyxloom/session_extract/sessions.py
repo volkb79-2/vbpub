@@ -61,6 +61,16 @@ class SessionNode:
     record_count: int | None = None
     first_ts: str | None = None
     last_ts: str | None = None
+    cwd: str | None = None
+
+
+@dataclass(frozen=True)
+class PiSessionHeader:
+    """The small Pi identity record search needs before parsing a transcript."""
+
+    id: str
+    path: str
+    cwd: str
 
 
 def list_agents(
@@ -151,11 +161,9 @@ def list_pi_sessions_from_roots(
     but no parent/child agent identifiers. Nodes therefore remain flat with
     ``parent_id=None`` and ``depth=0``.
     """
-    from .adapters import pi
-
     project_identity = project.resolve(strict=False) if project is not None else None
     nodes: list[SessionNode] = []
-    seen_paths: set[Path] = set()
+    seen_paths: set[tuple[int, int]] = set()
     for root in roots:
         nodes.extend(_list_pi_directory(
             root, recurse=recurse, project_identity=project_identity,
@@ -176,11 +184,25 @@ def list_pi_sessions_from_roots(
     return nodes
 
 
+def list_pi_session_headers_from_roots(
+    roots: list[Path], *, recurse: bool = True,
+) -> list[PiSessionHeader]:
+    """Discover Pi sessions from their headers without parsing every record."""
+    nodes: list[PiSessionHeader] = []
+    seen_paths: set[tuple[int, int]] = set()
+    for root in roots:
+        nodes.extend(_list_pi_directory(
+            root, recurse=recurse, seen_paths=seen_paths, header_only=True,
+        ))
+    return sorted(nodes, key=lambda node: node.path)
+
+
 def _list_pi_directory(
     path: Path, *, recurse: bool, project_identity: Path | None = None,
-    seen_paths: set[Path] | None = None,
+    seen_paths: set[tuple[int, int]] | None = None,
     candidate_jsonl_seen: list[bool] | None = None,
-) -> list[SessionNode]:
+    header_only: bool = False,
+) -> list[SessionNode | PiSessionHeader]:
     from .adapters import pi
     from .locate import LocateError, _entry_mode_if_present, _scan_directory
 
@@ -191,7 +213,7 @@ def _list_pi_directory(
         raise ValueError(str(exc)) from exc
     if root_mode is None or not stat.S_ISDIR(root_mode):
         return []
-    nodes: list[SessionNode] = []
+    nodes: list[SessionNode | PiSessionHeader] = []
     if seen_paths is None:
         seen_paths = set()
 
@@ -235,23 +257,35 @@ def _list_pi_directory(
             if not stat.S_ISREG(mode) or session_path.suffix != ".jsonl":
                 continue
             try:
-                physical_path = session_path.resolve(strict=True)
+                metadata = session_path.stat()
             except FileNotFoundError:
                 continue
-            except (OSError, RuntimeError) as exc:
+            except OSError as exc:
                 raise ValueError(
-                    f"session lookup is indeterminate; could not resolve {session_path}: "
+                    f"session lookup is indeterminate; could not inspect {session_path}: "
                     f"{type(exc).__name__}: {exc}"
                 ) from exc
-            if physical_path in seen_paths:
+            physical_identity = (metadata.st_dev, metadata.st_ino)
+            if physical_identity in seen_paths:
                 continue
             records = None
+            header = None
             try:
-                if pi.sniff(session_path, strict=True):
+                header, saw_session_record = pi.session_header_info(
+                    session_path, strict=True,
+                )
+                if header is None and saw_session_record:
+                    raise ValueError(
+                        f"invalid Pi session header in {session_path}; "
+                        "the session record must have a valid version, id, and cwd."
+                    )
+                if not header_only and header is not None:
                     records = pi.records(session_path)
+            except ValueError:
+                raise
             except FileNotFoundError:
-                # The candidate can vanish after resolution but before the
-                # adapter reads it. It no longer contributes a session.
+                # The candidate can vanish after identity inspection but
+                # before the adapter reads it. It no longer contributes a session.
                 continue
             except OSError as exc:
                 raise ValueError(
@@ -263,22 +297,35 @@ def _list_pi_directory(
                     candidate_jsonl_seen[0] = True
                 else:
                     candidate_jsonl_seen.append(True)
-            if records is None:
-                continue
-            node = _pi_session_file(session_path, records=records)
-            if node is None:
-                continue
-            if project_identity is not None:
-                header_cwd = next((
-                    rec.get("cwd") for _index, rec in records
-                    if pi.record_type(rec) == "session"
-                ), None)
-                # _pi_session_file() already requires a string cwd before it
-                # returns a node, so this value is established here.
-                recorded_project = Path(header_cwd).expanduser().resolve(strict=False)
-                if recorded_project != project_identity:
+            if header_only:
+                if header is None:
                     continue
-            seen_paths.add(physical_path)
+                session_id = str(header["id"])
+                cwd = str(header["cwd"])
+                if project_identity is not None:
+                    recorded_project = Path(cwd).expanduser().resolve(strict=False)
+                    if recorded_project != project_identity:
+                        continue
+                node = PiSessionHeader(
+                    id=session_id, path=str(session_path), cwd=cwd,
+                )
+            else:
+                if records is None:
+                    continue
+                node = _pi_session_file(session_path, records=records)
+                if node is None:
+                    continue
+                if project_identity is not None:
+                    header_cwd = next((
+                        rec.get("cwd") for _index, rec in records
+                        if pi.record_type(rec) == "session"
+                    ), None)
+                    # _pi_session_file() already requires a string cwd before it
+                    # returns a node, so this value is established here.
+                    recorded_project = Path(header_cwd).expanduser().resolve(strict=False)
+                    if recorded_project != project_identity:
+                        continue
+            seen_paths.add(physical_identity)
             nodes.append(node)
     return sorted(nodes, key=lambda node: node.path)
 
@@ -292,7 +339,13 @@ def _pi_session_file(
     path = Path(path).expanduser()
     if records is None:
         try:
-            if not pi.sniff(path, strict=True):
+            header, saw_session_record = pi.session_header_info(path, strict=True)
+            if header is None:
+                if saw_session_record:
+                    raise ValueError(
+                        f"invalid Pi session header in {path}; "
+                        "the session record must have a valid version, id, and cwd."
+                    )
                 return None
             records = pi.records(path)
         except OSError as exc:
@@ -300,13 +353,13 @@ def _pi_session_file(
                 f"session lookup is indeterminate; could not read {path}: "
                 f"{type(exc).__name__}: {exc}"
             ) from exc
-    header = next((rec for _index, rec in records if pi.record_type(rec) == "session"), None)
+    header = next((
+        rec for _index, rec in records if pi.valid_session_header(rec)
+    ), None)
     if header is None:
         return None
     session_id = header.get("id")
     cwd = header.get("cwd")
-    if not isinstance(session_id, str) or not session_id or not isinstance(cwd, str):
-        return None
     timestamps = [
         timestamp for _index, rec in records
         if (timestamp := pi.record_timestamp(rec, pi.message_of(rec) or {}))
@@ -321,6 +374,7 @@ def _pi_session_file(
         record_count=len(records),
         first_ts=timestamps[0] if timestamps else None,
         last_ts=timestamps[-1] if timestamps else None,
+        cwd=cwd,
     )
 
 

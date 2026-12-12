@@ -1,0 +1,3 @@
+{"type":"session","version":3,"id":"synthetic-malformed-marker"}
+{"type":"model_change","provider":"synthetic-provider","modelId":"synthetic-model"}
+{"type":"message","message":{"role":"user","content":"AGCTL_STATE v1 unknown"}}

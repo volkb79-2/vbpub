@@ -166,6 +166,21 @@ caller. The guide for what ships is [`README.md`](../README.md), copy-ready conf
 commands are in [`CONSUMERS.md`](CONSUMERS.md), and the full equations and examples are in
 [`CONTEXT-ECONOMICS.md`](CONTEXT-ECONOMICS.md).
 
+### Pi session adapter
+
+The persisted Pi transcript adapter makes the observer reproducible from a named file through
+`advise --pi-session PATH --role ROLE`. It accepts Pi session version 3 and refuses other
+versions. It requires `--role`, since the transcript does not identify agctl's role. It selects
+the model active before the first finalized assistant request, refuses a missing model change,
+and refuses a later model switch because one observer session has one model. Only the six
+versioned `AGCTL_STATE v1` lines
+in user messages become observer markers; malformed lines with that prefix are rejected with
+their transcript line. Pi's `usage.output` is used as output as documented, including reasoning
+tokens; `input`, `cacheRead`, and `cacheWrite` map exactly to their exclusive input counts.
+A locally computed `cost.total` (`totalFromProvider: false`) and a zero total are unavailable,
+not observed zero-cost requests. The adapter stays offline and leaves the observer's report
+schemas unchanged.
+
 The earlier context sketch treated compaction as one fixed handoff charge and used one
 break-even count for both long-running and nearly complete work. That hides two different
 facts: each productive request rereads a retained prefix at the cache-read or miss price, and

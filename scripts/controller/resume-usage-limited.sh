@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
+# shellcheck source=lib.sh
 # shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Resume recently finished Codex runs stopped by a usage limit.
 # Usage: resume-usage-limited.sh [--dry-run] [--runs-dir DIR] [--skip RUN]...
+# shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh

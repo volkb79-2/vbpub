@@ -3,7 +3,7 @@ kind: backlog-entry
 schema_version: 1
 id: NL-47
 title: "nyxloom-harness search matches separate tokens, not phrases, and counts synthetic records as discussion"
-status: open
+status: fixed
 type: "feature"
 severity: "medium"
 component: "session-extract"
@@ -12,6 +12,8 @@ provenance: "operator request, 2026-10-15: search for 'cmru get-py' and 'install
 filed_by: "Claude Haiku 5.5 (Claude Code session f8e59e42)"
 spec_owner: "src/nyxloom/harness_search.py"
 filed_date: "2026-10-15"
+closed_date: "2026-12-10"
+closed_reason: "Phrase matching, role filters and synthetic-record handling are implemented and covered by the registered tester-unified lane."
 ---
 
 ## Observed mechanism and reproduction

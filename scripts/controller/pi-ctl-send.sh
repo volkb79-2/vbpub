@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
 # Queue one peer message into a pi sub-controller's inbox from any local shell.
 # The extension's own `send_message` tool is the only path for a running pi
 # session; this script is the same write for a caller that is not inside pi

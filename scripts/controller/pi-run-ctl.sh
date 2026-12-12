@@ -21,7 +21,7 @@
 # given to `state` or `abort`) also exit 2, and say which argument was wrong.
 #
 # The runs directory comes from `lib.sh` (`controller_init`), like every other
-# controller script, so `CONTROLLER_RUNS_DIR` and `controller.local.env` decide
+# controller script, so `CONTROLLER_RUNS_DIR` and `.env.controller.local` decide
 # it here exactly as they decide it for the launch.
 set -uo pipefail
 

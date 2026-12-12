@@ -230,6 +230,8 @@ Run the three verbs against the committed reference inputs:
 agctl context analyze --scenario examples/context/scenarios.json --json
 agctl context advise --config examples/context/advice.json \
   --events examples/context/events.jsonl --session impl-live --json
+agctl context advise --config examples/context/advice-pi.json \
+  --pi-session tests/context/fixtures/pi-session-v3.jsonl --role implementer --json
 AGCTL_TOML=examples/context/agctl-context.toml agctl context advise \
   --config examples/context/advice-profile.json \
   --events examples/context/events.jsonl --session impl-live --profile impl-example --json
@@ -245,6 +247,22 @@ supports agctl's global `--json`: `analyze` emits `compaction-batch/1` with nest
 `compaction-boundary-replay/1`. An unknown observation is `null` with a reason; an infeasible
 forecast has `feasible: false`, `cost_usd: null` and a reason. Advice never changes hard harness
 policy.
+
+The paste-ready Pi command above reads the committed **synthetic** fixture; it does not use an
+operator transcript. `--events` and `--pi-session` are mutually exclusive. Pi input requires
+`--role` because the file carries no agctl role; `--session` is optional and, when supplied,
+must match the session header. The adapter accepts session version 3 and refuses other
+versions, missing model changes before the first assistant request, and model switches after
+that request. These failures and malformed JSON or marker lines exit 2 and report the transcript
+file and line. It parses only exact `AGCTL_STATE v1 ...` marker lines from user messages.
+Assistant messages do not contribute markers.
+
+Pi `usage.output` is mapped directly to normalized output, with `usage.reasoning` already
+included in that documented output count; `input`, `cacheRead`, and `cacheWrite` remain the
+exact exclusive input counts. A cost total with `totalFromProvider: false` is a local estimate
+and is treated as absent, never free. Provider-confirmed zero is also absent. Reports preserve
+the unavailable-cost reason and reprice from the configured assumptions. The adapter does not
+change the `--json` schemas.
 
 The advice JSON accepts the sample-count overrides `min_growth_samples`, `recent_requests`, and
 `min_reset_samples`. `pending_prompt_tokens` is optional and is reported unavailable when absent.

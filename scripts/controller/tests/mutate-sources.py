@@ -2,6 +2,7 @@
 """Create hand mutations in a disposable test tree."""
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 
@@ -71,9 +72,26 @@ def mutant(source: str, name: str, before: str, after: str, destination: Path = 
     count = original.count(before)
     if count != 1:
         raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
+    # A hook mutant must keep the hook's own directory: ctx-hooks.py resolves
+    # context-policy.json relative to __file__, and a mutant staged one directory
+    # shallower died at import -- a "kill" that proved nothing.
+    if "/hooks/" in source:
+        destination = controller / "hooks"
+        destination.mkdir(parents=True, exist_ok=True)
     target = destination / name
     target.write_text(original.replace(before, after, 1), encoding="utf-8")
     target.chmod(0o755)
+    if "/hooks/" in source:
+        # The mutant must be able to LOAD: a semantic mutation that also fails at
+        # import would be "killed" by every test for the wrong reason.
+        loaded = subprocess.run(
+            [sys.executable, str(target), "--help"], capture_output=True, text=True
+        )
+        if loaded.returncode != 0:
+            raise SystemExit(
+                f"{name}: the staged mutant cannot load: "
+                f"exit {loaded.returncode}: {loaded.stderr.strip()[:400]}"
+            )
     return target
 
 
@@ -325,6 +343,36 @@ mutant("scripts/controller/job-check.sh", "job-check-mid-wait-resolution.sh",
        "            pending_wait = None", "            pending_wait = pending_wait")
 mutant("scripts/controller/hx.sh", "hx-identity.sh",
        'if ! controller_host_api_check "$host" >/dev/null; then', 'if false; then')
+# The switch lives in lib.sh, sourced from SCRIPT_DIR, so a lib mutant is judged through a
+# variant DIRECTORY holding the caller and the mutated library (the same shape as
+# gate_with_lib_mutant). Two defects that the old `-n` test had: OFF read as ON, and any
+# non-empty value (including `0`) read as ON.
+def remote_gate_with_lib_mutant(name: str, before: str, after: str) -> Path:
+    variant = controller / name
+    variant.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(repo / "scripts/controller/remote-gate.sh", variant / "remote-gate.sh")
+    copy_config(variant)
+    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
+    return variant / "remote-gate.sh"
+
+
+def hx_with_lib_mutant(name: str, before: str, after: str) -> Path:
+    variant = controller / name
+    variant.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(repo / "scripts/controller/hx.sh", variant / "hx.sh")
+    copy_config(variant)
+    mutant("scripts/controller/lib.sh", "lib.sh", before, after, variant)
+    return variant / "hx.sh"
+
+
+_SWITCH_OFF = "    ''|0|false|no|off) printf 'off\\n'; return 0 ;;"
+remote_gate_with_lib_mutant("remote-gate-lib-provider-switch-inverted", _SWITCH_OFF,
+                            "    ''|0|false|no|off) printf 'on\\n'; return 0 ;;")
+# The exact defect the vocabulary prevents: `0`/`false` read as ON by a non-empty test.
+remote_gate_with_lib_mutant("remote-gate-lib-provider-switch-nonempty", _SWITCH_OFF,
+                            "    ''|0|false|no|off) if [[ -n ${!key-} ]]; then printf 'on\\n'; return 0; fi; printf 'off\\n'; return 0 ;;")
+hx_with_lib_mutant("hx-lib-provider-switch-inverted", _SWITCH_OFF,
+                   "    ''|0|false|no|off) printf 'on\\n'; return 0 ;;")
 mutant("scripts/controller/release-from-wt.sh", "release-archive.sh",
        'if [[ $archive_mode == auto && $branch == rel-* ]] || [[ $archive_mode == on ]]; then',
        'if [[ $archive_mode == off ]]; then')
@@ -649,7 +697,7 @@ mutant("scripts/controller/gate-run.sh", "gate-run-poll-second-slot.sh",
        '    poll_lock "$slot" "$@"\n    rc=$?',
        '    if [[ $slot == 2 ]]; then continue; fi\n    poll_lock "$slot" "$@"\n    rc=$?')
 mutant("scripts/controller/gate-run.sh", "gate-run-refusal-example.sh",
-       'gate-run: CONTROLLER_GATE_LOCK and CONTROLLER_GATE2_LOCK must both be configured as absolute paths; copy both names from controller.local.env.example and export them before running',
+       'gate-run: CONTROLLER_GATE_LOCK and CONTROLLER_GATE2_LOCK must both be configured as absolute paths; copy both names from .env.controller.local.example and export them before running',
        'gate-run: configure the gate lock paths before running')
 for _name, _before, _after in (
     ("slots-range", '[[ $slots =~ ^[12345678]$ ]] || {', '[[ $slots =~ ^[0-9]+$ ]] || {'),
@@ -750,7 +798,7 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-sid-state.py",
        'return state / "hooks" / f"readback-state-{session}.json"', 'return state / "hooks" / "readback-state-x.json"')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-pressure-dir.py",
        'else state / "hooks" / f"{prefix}-{safe}.json"', 'else state / f"{prefix}-{safe}.json"')
-mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-force-at.py", 'FORCE_AT = 300_000', 'FORCE_AT = 350_000')
+mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-force-at.py", 'FORCE_AT = _controller_value("force_tokens")', 'FORCE_AT = _controller_value("force_tokens") + 50_000')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-force-grace.py", 'if used <= grace:', 'if used < grace:')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-force-below.py",
        '    if fill < force:\n        try:', '    if fill <= force:\n        try:')
@@ -1907,6 +1955,14 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-base-forward.sh",
        '[[ -z $base ]] || run_args+=(--base "$base")', ': # base dropped')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-api-override.sh",
        'if [[ -n ${CONTROLLER_REMOTE_API_CHECK:-} ]]; then', 'if false; then')
+# The switch, as remote-gate.sh reads it: ignoring the value (always off) and accepting any
+# non-boolean value (the `maybe` refusal is what pins the vocabulary).
+mutant("scripts/controller/remote-gate.sh", "remote-gate-api-switch-ignored.sh",
+       'provider_api_check=$(controller_flag_state CONTROLLER_HOST_API_CHECK_REQUIRED) || exit 2',
+       'provider_api_check=off')
+mutant("scripts/controller/remote-gate.sh", "remote-gate-api-switch-lax.sh",
+       'provider_api_check=$(controller_flag_state CONTROLLER_HOST_API_CHECK_REQUIRED) || exit 2',
+       "case ${CONTROLLER_HOST_API_CHECK_REQUIRED:-} in ''|*[!0a-zA-Z]*) provider_api_check=off ;; *) provider_api_check=on ;; esac")
 mutant("scripts/controller/remote-gate.sh", "remote-gate-runner-ref.sh",
        '    die "cannot read scripts/netcup/runner/remote-gate.py from $runner_ref" 3', '    : # unreadable runner ignored')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-base-passthrough.sh",

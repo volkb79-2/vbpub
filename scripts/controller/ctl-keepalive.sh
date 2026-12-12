@@ -30,7 +30,8 @@ KEEPALIVE_POLL=60                                 # seconds between polls
 KEEPALIVE_IDLE_MIN=3300                           # ping from 55 min after the anchor ...
 KEEPALIVE_IDLE_MAX=3540                           # ... to 59 min (after that the cache is gone: a ping would only pay twice)
 KEEPALIVE_MAX=3                                   # pings in a row without a real prompt (operator question 3, default 3)
-KEEPALIVE_CTX_MAX=300000                          # tokens: at or above, the session must compact instead
+# KEEPALIVE_CTX_MAX is DERIVED below, after lib.sh is sourced: it is the ladder's
+# forced-yield value, owned by context-policy.json, never a second copy here.
 KEEPALIVE_NAMES="vbpub-main-controller vbpub-platform vbpub-core vbpub-assay vbpub-hostobs vbpub-edge vbpub-rollback"
 KEEPALIVE_MIN_WIDTH=80                            # panes narrower than this could wrap the ping
 # The ping: no digits (they would select a numbered menu option), starts with `[` (never a slash command, `!` or `#`).
@@ -52,6 +53,13 @@ readback_wait=${KEEPALIVE_READBACK_WAIT:-1}
 log=$home_dir/logs/keepalive.log
 # shellcheck source=resume-lib.sh
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/resume-lib.sh"
+# shellcheck source=lib.sh
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+# The cap is NOT a second copy of the forced-yield threshold: context-policy.json's
+# `controller.force_tokens` is the ONE owner (`controller_policy_threshold` reads it),
+# so the watcher and the hook cannot disagree about when a session must compact.
+KEEPALIVE_CTX_MAX=$(controller_policy_threshold controller.force_tokens) \
+  || { printf 'ctl-keepalive: cannot read controller.force_tokens from context-policy.json\n' >&2; exit 2; }
 BUSY_MARKERS+=("$COMPACTING_MARKER")   # the spinner of a running compaction counts as busy, as in compact-resume.sh
 FOOT_LINES=6                           # ... and it sits higher than the working spinner
 

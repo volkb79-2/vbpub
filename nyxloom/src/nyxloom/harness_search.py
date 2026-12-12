@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import json
 import math
 import multiprocessing
 import os
 import re
 import select
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -19,30 +21,43 @@ import tempfile
 from threading import Lock
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import (
     FIRST_COMPLETED, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait,
 )
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from functools import lru_cache
 from itertools import product
 from pathlib import Path
 from typing import Any
 
-from .session_extract.adapters import codex, opencode
+from .harness_errors import SearchError, SearchUsageError
+from .harness_index import METADATA_KIND, IndexedSession
+from .session_extract.adapters import claude_code, codex, opencode, pi
+from .session_extract.layout import strip_system_reminders
 from .session_extract.locate import (
     LocateError,
     _claude_projects_root,
     _codex_sessions_roots,
     _opencode_db_candidates,
+    _pi_sessions_roots,
     _scan_directory,
 )
+from .session_extract.record_projection import (
+    CONTENT_SEARCHABLE_METADATA_FIELDS,
+    RECORD_TYPES,
+    SEARCHABLE_METADATA_FIELDS,
+    project_controller_run_record,
+    project_persisted_text,
+)
 
-CLIENTS = ("codex", "claude", "opencode")
+CLIENTS = ("codex", "claude", "opencode", "pi")
 SORT_ORDERS = ("best", "date")
 WORD_MATCHES = ("any", "all")
 TERM_MATCHES = ("exact", "prefix")
+# Results are available, but at least one requested source or scope was incomplete.
 SEARCH_PARTIAL_EXIT = 3
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _NONASCII_BYTES = re.compile(rb"[\x80-\xff]")
@@ -55,12 +70,14 @@ _TERM_FREQUENCY_CAP = 64
 _RECORD_FREQUENCY_CAP = 2_000
 _BM25_K1 = 1.2
 _BM25_B = 0.75
-_CURRENT_SESSION_ENV = (
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_SESSION_ID",
-    "CODEX_SESSION_ID",
-    "CODEX_THREAD_ID",
-    "OPENCODE_SESSION_ID",
+_CURRENT_SESSION_ENV_BY_CLIENT = {
+    "claude": ("CLAUDE_CODE_SESSION_ID",),
+    "codex": ("CODEX_THREAD_ID",),
+    "opencode": ("OPENCODE_SESSION_ID",),
+    "pi": ("PI_SESSION_ID",),
+}
+_CURRENT_SESSION_ENV = tuple(
+    name for names in _CURRENT_SESSION_ENV_BY_CLIENT.values() for name in names
 )
 _CURRENT_SESSION_HEURISTIC_SECONDS = 300
 _RIPGREP_PARALLEL_AFTER_CANDIDATES = 512
@@ -119,10 +136,6 @@ _METADATA_KEYS = {
 }
 
 
-class SearchError(ValueError):
-    """Search could not inspect a declared local session store completely."""
-
-
 @dataclass(frozen=True)
 class SearchResult:
     client: str
@@ -131,12 +144,45 @@ class SearchResult:
     last_activity: str | None
     matched_terms: tuple[str, ...]
     score: float
+    title: str | None = None
+    cwd: str | None = None
+    first_activity: str | None = None
+    first_prompt: str | None = None
+    last_assistant: str | None = None
+    operator_turns: int = 0
+    assistant_turns: int = 0
+    matching_records: int = 0
+    matching_operator_turns: int = 0
+    matched_snippet: str | None = None
+    snippet_role: str | None = None
+    parent_id: str | None = None
+    subagent_count: int = 0
+    current: bool = False
+    resume_command: str | None = None
+    extract_command: str | None = None
+    matched_sessions: tuple[str, ...] = ()
+    field_breakdown: dict[str, dict[str, int]] | None = None
+    snippet_synthetic: bool = False
+    pasted_content: bool = False
+    active_on_date: str | None = None
+    active_on_records: int = 0
+    active_on_first: str | None = None
+    active_on_last: str | None = None
 
 
 @dataclass(frozen=True)
 class SkippedStore:
     client: str
     reason: str
+
+
+@dataclass(frozen=True)
+class ScopeDiagnostic:
+    client: str
+    code: str
+    path: str
+    disposition: str
+    detail: str
 
 
 class SearchResults(list[SearchResult]):
@@ -147,13 +193,78 @@ class SearchResults(list[SearchResult]):
         results: Sequence[SearchResult] = (),
         *,
         skipped: Sequence[SkippedStore] = (),
+        scope_diagnostics: Sequence[ScopeDiagnostic] = (),
         searched_clients: Sequence[str] = (),
         current_session_ambiguity: int = 0,
+        total_hits: int | None = None,
+        index_updated: int = 0,
+        index_reused: int = 0,
     ) -> None:
         super().__init__(results)
         self.skipped = tuple(skipped)
+        self.scope_diagnostics = tuple(scope_diagnostics)
         self.searched_clients = tuple(searched_clients)
         self.current_session_ambiguity = current_session_ambiguity
+        self.total_hits = len(results) if total_hits is None else total_hits
+        self.index_updated = index_updated
+        self.index_reused = index_reused
+
+
+@dataclass(frozen=True)
+class RecordSearchContext:
+    timestamp: str | None
+    role: str
+    record_type: str
+    text: str
+    synthetic: bool
+
+
+@dataclass(frozen=True)
+class RecordSearchHit:
+    client: str
+    session_id: str
+    source: str
+    source_kind: str
+    timestamp: str | None
+    project: str | None
+    parent_session_id: str | None
+    subagent_id: str | None
+    role: str
+    record_type: str
+    text: str
+    matched_fields: tuple[str, ...]
+    context_before: tuple[RecordSearchContext, ...] = ()
+    context_after: tuple[RecordSearchContext, ...] = ()
+    synthetic: bool = False
+
+
+class RecordSearchResults(list[RecordSearchHit]):
+    """Record hits and aggregate counts from one scoped projection scan."""
+
+    def __init__(
+        self,
+        results: Sequence[RecordSearchHit] = (),
+        *,
+        skipped: Sequence[SkippedStore] = (),
+        scope_diagnostics: Sequence[ScopeDiagnostic] = (),
+        searched_clients: Sequence[str] = (),
+        total_hits: int | None = None,
+        counts_by_source_kind: Mapping[str, int] | None = None,
+        counts_by_role: Mapping[str, int] | None = None,
+        counts_by_record_type: Mapping[str, int] | None = None,
+        index_updated: int = 0,
+        index_reused: int = 0,
+    ) -> None:
+        super().__init__(results)
+        self.skipped = tuple(skipped)
+        self.scope_diagnostics = tuple(scope_diagnostics)
+        self.searched_clients = tuple(searched_clients)
+        self.total_hits = len(results) if total_hits is None else total_hits
+        self.counts_by_source_kind = dict(counts_by_source_kind or {})
+        self.counts_by_role = dict(counts_by_role or {})
+        self.counts_by_record_type = dict(counts_by_record_type or {})
+        self.index_updated = index_updated
+        self.index_reused = index_reused
 
 
 @dataclass(frozen=True)
@@ -177,27 +288,62 @@ class _SearchRecordFilter:
     current_invocation_seen: bool = False
 
 
+_SEARCH_RESULT_MARKERS = (
+    "tool_result", "function_call_output", "tool_output", "toolResult", "toolresult",
+)
+_SEARCH_COMMAND_MARKER = re.compile("nyxloom-harness", re.IGNORECASE)
+
+
 @dataclass(frozen=True)
 class _DiscoveredSession:
     client: str
     session_id: str
     source: str
     last_activity: str | None = None
+    parent_id: str | None = None
+    title: str | None = None
+    cwd: str | None = None
+    subagent_id: str | None = None
+    spawn_depth: int | None = None
+    agent_type: str | None = None
+    description: str | None = None
 
 
 def _terms(text: str) -> tuple[str, ...]:
     terms = tuple(dict.fromkeys(token.casefold() for token in _WORD.findall(text)))
     if not terms:
-        raise SearchError("search query must contain at least one word")
+        raise SearchUsageError("search query must contain at least one word")
     return terms
 
 
 def _current_session_ids() -> frozenset[str]:
     return frozenset(
-        value.casefold()
-        for name in _CURRENT_SESSION_ENV
-        if (value := os.environ.get(name, "").strip())
+        session_id
+        for values in _current_session_ids_by_client().values()
+        for session_id in values
     )
+
+
+def _is_current_session_id(
+    client: str, session_id: str, current_ids: Sequence[str] | frozenset[str],
+) -> bool:
+    """Respect OpenCode's case-sensitive ID namespace; UUID clients are folded."""
+    if client == "opencode":
+        return session_id in current_ids
+    folded = session_id.casefold()
+    return any(value.casefold() == folded for value in current_ids)
+
+
+def _current_session_ids_by_client() -> dict[str, frozenset[str]]:
+    """Return verified invoking-session IDs in their owning client namespace."""
+    return {
+        client: frozenset(
+            value
+            for name in names
+            if (value := os.environ.get(name, "").strip())
+        )
+        for client, names in _CURRENT_SESSION_ENV_BY_CLIENT.items()
+    }
 
 
 def _walk_mappings(value: Any) -> Iterator[dict[str, Any]]:
@@ -238,6 +384,35 @@ def _command_values(value: Any) -> Iterator[str]:
                 yield from _command_values(child)
 
 
+def _search_tool_command(record: Any) -> str:
+    """Keep the command text that identifies a stored harness search call."""
+    if not isinstance(record, dict):
+        return ""
+    commands: list[str] = []
+    for item in _walk_mappings(record):
+        item_type = item.get("type")
+        if not isinstance(item_type, str) or item_type not in {
+            "tool_use", "function_call", "tool_call", "toolCall", "tool",
+        }:
+            continue
+        for value in _command_values(item):
+            candidates = [value]
+            if value.lstrip().startswith(("{", "[")):
+                try:
+                    nested = json.loads(value)
+                except json.JSONDecodeError:
+                    pass
+                else:
+                    parsed_commands = list(_command_values(nested))
+                    if parsed_commands:
+                        candidates = parsed_commands
+            commands.extend(
+                command for command in candidates
+                if re.search(r"nyxloom-harness\s+search\b", command, re.IGNORECASE)
+            )
+    return next(iter(dict.fromkeys(commands)), "")
+
+
 def _search_record_is_self(
     record: Any,
     state: _SearchRecordFilter,
@@ -250,8 +425,14 @@ def _search_record_is_self(
     is_search_call = False
     current_invocation = False
     for item in _walk_mappings(record):
+        if item.get("role") == "toolResult":
+            identifier = item.get("toolCallId")
+            if isinstance(identifier, str) and identifier:
+                result_ids.add(identifier)
         item_type = item.get("type")
-        if item_type in {"tool_use", "function_call", "tool_call", "tool"}:
+        if not isinstance(item_type, str):
+            continue
+        if item_type in {"tool_use", "function_call", "tool_call", "toolCall", "tool"}:
             commands = tuple(_command_values(item))
             matching_commands = tuple(
                 command for command in commands
@@ -268,7 +449,7 @@ def _search_record_is_self(
                     }
                     if all(term in command_terms for term in state.query_terms):
                         current_invocation = True
-        elif item_type in {"tool_result", "function_call_output", "tool_output"}:
+        elif item_type in {"tool_result", "function_call_output", "tool_output", "toolResult"}:
             identifier = (
                 item.get("tool_use_id") or item.get("call_id")
                 or item.get("callID") or item.get("id")
@@ -280,7 +461,8 @@ def _search_record_is_self(
         state.tool_call_ids.update(call_ids)
     if current_invocation:
         state.current_invocation_seen = True
-    if is_search_call or (result_ids & state.tool_call_ids):
+    matched_results = result_ids & state.tool_call_ids
+    if is_search_call or matched_results:
         return True
     return False
 
@@ -499,6 +681,16 @@ def _probe_store(
             candidates = explicit_directories()
             if not candidates and require_compatible_roots:
                 raise SearchError("codex requires at least one directory --source-root")
+    elif client == "pi":
+        if source_roots is None:
+            try:
+                candidates = tuple(_pi_sessions_roots())
+            except LocateError as exc:
+                raise SearchError(str(exc)) from exc
+        else:
+            candidates = explicit_directories()
+            if not candidates and require_compatible_roots:
+                raise SearchError("pi requires at least one directory --source-root")
     else:
         candidates = _opencode_stores(source_roots)
         if source_roots is not None and not candidates and require_compatible_roots:
@@ -549,7 +741,10 @@ def _probe_store(
         except (OSError, sqlite3.Error, ValueError) as exc:
             raise SearchError(f"could not search OpenCode store {resolved}: {exc}") from exc
         discovered = [
-            _DiscoveredSession("opencode", node.id, node.path, node.last_ts)
+            _DiscoveredSession(
+                "opencode", node.id, node.path, node.last_ts,
+                parent_id=getattr(node, "parent_id", None),
+            )
             for node in nodes
         ]
         present = True
@@ -613,6 +808,25 @@ def _store_sessions(
             return []
         return _codex_sessions(roots, progress=progress)
 
+    if client == "pi":
+        from .session_extract.sessions import list_pi_session_headers_from_roots
+
+        roots = (
+            _pi_sessions_roots()
+            if source_roots is None
+            else list(_directory_roots(
+                source_roots, client, required=require_compatible_roots,
+            ))
+        )
+        try:
+            nodes = list_pi_session_headers_from_roots(roots)
+        except ValueError as exc:
+            raise SearchError(str(exc)) from exc
+        return [
+            _DiscoveredSession("pi", node.id, node.path, cwd=node.cwd)
+            for node in nodes
+        ]
+
     seen_stores: set[tuple[int, int] | Path] = set()
     found: list[_DiscoveredSession] = []
     stores = _opencode_stores(source_roots)
@@ -646,7 +860,10 @@ def _store_sessions(
         except (OSError, sqlite3.Error, ValueError) as exc:
             raise SearchError(f"could not search OpenCode store {resolved}: {exc}") from exc
         found.extend(
-            _DiscoveredSession("opencode", node.id, node.path, node.last_ts)
+            _DiscoveredSession(
+                "opencode", node.id, node.path, node.last_ts,
+                parent_id=getattr(node, "parent_id", None),
+            )
             for node in nodes
         )
     return found
@@ -859,7 +1076,15 @@ def _codex_sessions(
             if metadata is None or not isinstance(metadata.get("session_id"), str):
                 continue
             session_id = metadata.get("id") or str(path)
-            found.append(_DiscoveredSession("codex", str(session_id), str(path)))
+            found.append(_DiscoveredSession(
+                "codex", str(session_id), str(path),
+                parent_id=(
+                    str(metadata["forked_from_id"])
+                    if isinstance(metadata.get("forked_from_id"), str)
+                    else None
+                ),
+                cwd=(str(metadata["cwd"]) if isinstance(metadata.get("cwd"), str) else None),
+            ))
     return found
 
 
@@ -2028,6 +2253,1929 @@ def _jsonl_last_activity(
     return None
 
 
+def _activity_epoch(timestamp: str | None) -> float | None:
+    """Convert a source activity timestamp to epoch seconds for the fallback."""
+    if not isinstance(timestamp, str) or not timestamp.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(timestamp.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _current_fallback_epoch(session: IndexedSession) -> float | None:
+    """Use transcript activity for OpenCode, whose store may be touched by other sessions."""
+    if session.client == "opencode":
+        return _activity_epoch(session.last_activity)
+    return session.modified_epoch
+
+
+def _index_timestamp(value: Any) -> str | None:
+    """Normalize a source timestamp to UTC ISO text without inventing one."""
+    if isinstance(value, bool):
+        return None
+    try:
+        if isinstance(value, (int, float)):
+            seconds = value / 1000 if abs(value) >= 100_000_000_000 else value
+            parsed = datetime.fromtimestamp(seconds, tz=timezone.utc)
+        elif isinstance(value, str) and value.strip():
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            parsed = parsed.astimezone(timezone.utc)
+        else:
+            return None
+    except (OverflowError, OSError, TypeError, ValueError):
+        return None
+    return parsed.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _index_role(client: str, record: dict[str, Any]) -> str:
+    record_type = record.get("type")
+    if client == "claude":
+        if record_type in ("user", "assistant"):
+            if record_type == "user" and any(
+                item.get("type") == "tool_result" for item in _walk_mappings(record)
+            ):
+                return "tool"
+            return str(record_type)
+        if record_type in ("tool_result", "tool_output"):
+            return "tool"
+        return "other"
+    if client == "codex":
+        payload = record.get("payload")
+        if not isinstance(payload, dict):
+            return "other"
+        if record_type == "event_msg":
+            projection = codex.message_projection(record)
+            return projection[0] if projection is not None else "other"
+        if record_type == "response_item":
+            if payload.get("type") in ("message", "reasoning"):
+                return "other"
+            if payload.get("type") in ("function_call", "function_call_output"):
+                return "tool"
+        return "other"
+    if client == "pi":
+        message = record.get("message")
+        if record_type == "message" and isinstance(message, dict):
+            role = message.get("role")
+            if role in ("user", "assistant"):
+                return str(role)
+            if role in ("toolResult", "bashExecution"):
+                return "tool"
+            if role in ("branchSummary", "compactionSummary", "custom"):
+                return "user"
+        if record_type in ("branch_summary", "compaction", "compaction_end", "custom_message"):
+            return "user"
+        return "other"
+    role = record.get("role")
+    if role in ("user", "assistant"):
+        return str(role)
+    if role in ("tool", "toolResult"):
+        return "tool"
+    return "other"
+
+
+def _index_record(
+    client: str,
+    record: dict[str, Any],
+    *,
+    self_search: bool = False,
+    search_command: str = "",
+) -> dict[str, object]:
+    """Return the role, content and session metadata carried by one record."""
+    role = _index_role(client, record)
+    if client == "codex" and record.get("type") == "event_msg":
+        projection = codex.message_projection(record)
+        text = projection[1] if projection is not None else ""
+    elif client == "codex" and record.get("type") == "session_meta":
+        # Keep title/cwd/parent metadata below, without indexing runtime fields.
+        text = ""
+    elif client == "claude" and record.get("type") in {"custom-title", "ai-title"}:
+        # Title text is stored in the session metadata row, not as a transcript
+        # record that could inflate matches or BM25 document length.
+        text = ""
+    elif client == "codex" and record.get("type") == "response_item" and isinstance(
+        record.get("payload"), dict
+    ) and record["payload"].get("type") in {"message", "reasoning"}:
+        text = ""
+    else:
+        text = "\n".join(_text_values(record))
+    if client == "claude":
+        text = strip_system_reminders(text)
+    lower = " ".join(text.casefold().split())
+    subtype = record.get("subtype")
+    record_type = record.get("type")
+    synthetic = (
+        lower.startswith("this session is being continued from a previous conversation")
+        or "base directory for this skill:" in lower
+        or bool(re.match(r"^/compact(?:\s|$)", lower))
+        or (isinstance(subtype, str) and subtype in {"compact_summary", "compact_boundary"})
+        or (isinstance(record_type, str) and record_type in {
+            "branch_summary", "compaction", "compaction_end", "custom_message",
+            "compacted",
+        })
+        or record.get("isCompactSummary") is True
+    )
+    if client == "claude":
+        synthetic = synthetic or any((
+            claude_code.is_framing_record(record),
+            claude_code.is_interrupted_record(record),
+            claude_code.is_api_error_record(record),
+        )) or (bool(text.strip()) and claude_code.is_harness_tag_only(text))
+    if client == "pi":
+        message = record.get("message")
+        message_role = message.get("role") if isinstance(message, dict) else None
+        if isinstance(message_role, str) and message_role in {
+            "branchSummary", "compactionSummary", "custom", "system",
+        }:
+            synthetic = True
+
+    payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+    time_value = record.get("timestamp")
+    if time_value is None:
+        time_value = record.get("time")
+    if isinstance(time_value, dict):
+        time_value = time_value.get("created") or time_value.get("updated")
+    timestamp = _index_timestamp(time_value)
+    if timestamp is None and isinstance(payload, dict):
+        timestamp = _index_timestamp(payload.get("timestamp"))
+
+    title_value: Any = None
+    title_priority = 0
+    if client == "claude":
+        if isinstance(record_type, str) and record_type in {"custom-title", "ai-title"}:
+            title_value = (
+                record.get("customTitle") or record.get("aiTitle")
+                or record.get("title") or record.get("content")
+            )
+            title_priority = 2 if record_type == "custom-title" else 1
+    elif client == "opencode":
+        title_value = record.get("title")
+        title_priority = 1
+    elif client == "codex" and isinstance(payload, dict):
+        title_value = payload.get("title")
+        title_priority = 1
+    cwd = record.get("cwd")
+    if not isinstance(cwd, str) and isinstance(payload, dict):
+        cwd = payload.get("cwd")
+    parent_id = record.get("forked_from_id") or record.get("parent_id")
+    if not isinstance(parent_id, str) and isinstance(payload, dict):
+        parent_id = payload.get("forked_from_id") or payload.get("parent_thread_id")
+
+    return {
+        "role": role,
+        "kind": (
+            METADATA_KIND
+            if (
+                client == "codex" and record_type == "session_meta"
+                or client == "claude" and record_type in {"custom-title", "ai-title"}
+            )
+            else "record"
+        ),
+        "timestamp": timestamp,
+        "text": text,
+        "synthetic": synthetic,
+        "self_search": self_search,
+        "search_command": search_command,
+        "title": title_value if isinstance(title_value, str) else None,
+        "title_priority": title_priority,
+        "cwd": cwd if isinstance(cwd, str) else None,
+        "parent_id": parent_id if isinstance(parent_id, str) else None,
+    }
+
+
+def _date_value(value: str, date_order: str | None) -> datetime:
+    text = value.strip()
+    for fmt in ("%Y-%m-%d",):
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    if "." not in text:
+        raise SearchUsageError(f"invalid date {value!r}; use YYYY-MM-DD or DD.MM.YYYY")
+    formats = {"dmy": "%d.%m.%Y", "mdy": "%m.%d.%Y"}
+    if date_order is not None:
+        try:
+            return datetime.strptime(text, formats[date_order]).replace(tzinfo=timezone.utc)
+        except (KeyError, ValueError) as exc:
+            raise SearchUsageError(
+                f"invalid date {value!r} for --date-order {date_order}"
+            ) from exc
+    valid: dict[str, datetime] = {}
+    for order, fmt in formats.items():
+        try:
+            valid[order] = datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    if len(valid) == 1:
+        return next(iter(valid.values()))
+    if len(valid) == 2 and valid["dmy"] != valid["mdy"]:
+        raise SearchUsageError(
+            f"ambiguous date {value!r}; choose --date-order dmy or --date-order mdy"
+        )
+    if valid:
+        return next(iter(valid.values()))
+    raise SearchUsageError(f"invalid date {value!r}; use YYYY-MM-DD or DD.MM.YYYY")
+
+
+def _date_window(
+    *, on_date: str | None = None, from_date: str | None = None,
+    to_date: str | None = None, date_order: str | None = None,
+) -> tuple[str | None, str | None]:
+    if on_date and (from_date or to_date):
+        raise SearchUsageError("--on cannot be combined with --from or --to")
+    if date_order not in (None, "dmy", "mdy"):
+        raise SearchUsageError("--date-order must be dmy or mdy")
+    start = _date_value(on_date, date_order) if on_date else (
+        _date_value(from_date, date_order) if from_date else None
+    )
+    end = _date_value(to_date, date_order) if to_date else (
+        _date_value(on_date, date_order) if on_date else None
+    )
+    if start is not None and end is not None and start > end:
+        raise SearchUsageError("--from must be on or before --to")
+    lower = (
+        start.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        if start else None
+    )
+    upper = (end.replace(hour=0, minute=0, second=0, microsecond=0)
+             .timestamp() + 86_400 if end else None)
+    until = (
+        datetime.fromtimestamp(upper, tz=timezone.utc)
+        .isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        if upper else None
+    )
+    return lower, until
+
+
+def _validate_search_options(
+    query: str,
+    terms: tuple[str, ...],
+    *,
+    clients: Sequence[str],
+    sort_by: str,
+    word_match: str,
+    term_match: str,
+    fast: bool,
+    index_path: str | Path | None,
+    reindex: bool,
+    role: str,
+    phrase: str | None,
+    include_synthetic: bool,
+    include_subagents: bool,
+    on_date: str | None,
+    from_date: str | None,
+    to_date: str | None,
+    date_order: str | None,
+    active_on: str | None,
+    explain: bool,
+) -> tuple[str | None, str | None]:
+    """Validate search semantics once, before discovery or index refresh."""
+    if not terms:
+        raise SearchUsageError("query must contain at least one searchable word")
+    unknown_clients = [name for name in clients if name not in CLIENTS]
+    if unknown_clients:
+        raise SearchUsageError(
+            f"unknown client {unknown_clients[0]!r}; expected one of: {', '.join(CLIENTS)}"
+        )
+    if sort_by not in SORT_ORDERS:
+        raise SearchUsageError(
+            f"unknown sort order {sort_by!r}; expected one of: {', '.join(SORT_ORDERS)}"
+        )
+    if word_match not in WORD_MATCHES:
+        raise SearchUsageError(
+            f"unknown word match mode {word_match!r}; expected one of: {', '.join(WORD_MATCHES)}"
+        )
+    if term_match not in TERM_MATCHES:
+        raise SearchUsageError(
+            f"unknown term match mode {term_match!r}; expected one of: {', '.join(TERM_MATCHES)}"
+        )
+    if role not in ("user", "assistant", "any"):
+        raise SearchUsageError("--role must be user, assistant, or any")
+    if phrase is not None and _WORD.search(phrase) is None:
+        raise SearchUsageError("--phrase must contain at least one searchable word")
+    if active_on and role == "assistant":
+        raise SearchUsageError("--active-on ranks operator discussion and cannot be combined with --role assistant")
+    if active_on and (on_date or from_date or to_date):
+        raise SearchUsageError("--active-on cannot be combined with --on, --from, or --to")
+    if fast and index_path is not None:
+        raise SearchUsageError("--fast cannot be combined with the indexed session-card search")
+    if fast and reindex:
+        raise SearchUsageError("--fast cannot be combined with --reindex")
+    if fast and not all(token.isascii() for token in _WORD.findall(query)):
+        raise SearchUsageError("--fast currently supports ASCII query words only")
+
+    non_indexed = fast or index_path is None
+    if non_indexed:
+        unsupported = [
+            flag for flag, requested in (
+                ("--phrase", phrase is not None),
+                ("--role", role != "any"),
+                ("--include-synthetic", include_synthetic),
+                ("--include-subagents", include_subagents),
+                ("--on", on_date is not None),
+                ("--from", from_date is not None),
+                ("--to", to_date is not None),
+                ("--active-on", active_on is not None),
+                ("--date-order", date_order is not None),
+                ("--explain", explain),
+            ) if requested
+        ]
+        if unsupported and fast:
+            raise SearchUsageError(
+                f"--fast cannot be combined with {', '.join(unsupported)}"
+            )
+        if reindex:
+            mode = "--fast" if fast else "--no-index"
+            raise SearchUsageError(f"{mode} cannot be combined with --reindex")
+        if unsupported:
+            raise SearchUsageError(
+                f"--no-index supports basic word search only; remove {', '.join(unsupported)}"
+            )
+        if fast and (
+            not clients or any(name not in ("codex", "claude") for name in clients)
+        ):
+            raise SearchUsageError(
+                "--fast supports Codex and Claude JSONL stores only; select only "
+                "--client codex and/or --client claude"
+            )
+        return None, None
+
+    return _date_window(
+        on_date=on_date or active_on,
+        from_date=from_date,
+        to_date=to_date,
+        date_order=date_order,
+    )
+
+
+def _fts_expression(
+    terms: tuple[str, ...], term_match: str, *, all_terms: bool = False,
+) -> str:
+    suffix = "*" if term_match == "prefix" else ""
+    joiner = " AND " if all_terms else " OR "
+    return joiner.join(
+        f'"{term.replace(chr(34), chr(34) * 2)}"{suffix}' for term in terms
+    )
+
+
+def _indexed_match_terms(
+    text: str, terms: tuple[str, ...], term_match: str,
+) -> tuple[str, ...]:
+    tokens = tuple(token.casefold() for token in _WORD.findall(text))
+    return tuple(
+        term for term in terms
+        if any(token == term or (term_match == "prefix" and token.startswith(term)) for token in tokens)
+    )
+
+
+def _iter_jsonl_index_records(
+    client: str,
+    sessions: Sequence[_DiscoveredSession],
+    *,
+    source_kind: str | None = None,
+) -> Iterator[tuple[str, dict[str, object]]]:
+    from .session_extract.adapters import claude_code, reasonix
+
+    if client == "controller":
+        for session in sessions:
+            source = Path(session.source).resolve()
+            try:
+                with source.open("r", encoding="utf-8", errors="replace") as stream:
+                    for line in stream:
+                        try:
+                            raw = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(raw, dict):
+                            continue
+                        for projected in project_controller_run_record(
+                            raw, source_path=source, run_id=session.session_id,
+                            parent_session_id=session.parent_id,
+                        ):
+                            yield session.session_id, {
+                                "role": projected.role,
+                                "projection_role": projected.role,
+                                "kind": METADATA_KIND if projected.kind == "metadata" else "record",
+                                "timestamp": projected.timestamp,
+                                "text": projected.text,
+                                "synthetic": projected.synthetic,
+                                "projection_kind": projected.kind,
+                                "record_type": projected.record_type,
+                                "source_kind": projected.source_kind,
+                                "metadata_fields": dict(projected.metadata_fields or {}),
+                                "parent_id": session.parent_id,
+                            }
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise SearchError(f"could not read controller run log {source}: {exc}") from exc
+        return
+
+    adapters = {
+        "claude": claude_code,
+        "codex": codex,
+        "pi": pi,
+        "reasonix": reasonix,
+    }
+    adapter = adapters.get(client)
+    if adapter is None:
+        raise SearchError(f"no shared record projection is registered for {client!r}")
+    by_path: dict[str, list[_DiscoveredSession]] = {}
+    for session in sessions:
+        by_path.setdefault(str(Path(session.source).resolve()), []).append(session)
+    search_filters: dict[str, _SearchRecordFilter] = {
+        path: _SearchRecordFilter((), set()) for path in by_path
+    }
+    for path_text, path_sessions in by_path.items():
+        session_id = path_sessions[0].session_id
+        source = Path(path_text)
+        try:
+            with source.open("r", encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    try:
+                        record = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(record, dict):
+                        continue
+                    state = search_filters[path_text]
+                    contains_search_command = _SEARCH_COMMAND_MARKER.search(line) is not None
+                    may_contain_result = bool(state.tool_call_ids) and any(
+                        marker in line for marker in _SEARCH_RESULT_MARKERS
+                    )
+                    self_search = (
+                        _search_record_is_self(record, state)
+                        if contains_search_command or may_contain_result else False
+                    )
+                    search_command = (
+                        _search_tool_command(record)
+                        if self_search and contains_search_command else ""
+                    )
+                    source_path = Path(path_text)
+                    source_session = path_sessions[0]
+                    subagent_id = None
+                    parent_session_id = source_session.parent_id
+                    if client == "claude" and source_path.parent.name == "subagents":
+                        subagent_id = source_path.stem.removeprefix("agent-")
+                        if not parent_session_id:
+                            parent_session_id = source_path.parent.parent.name
+                    for projected in adapter.project_record(
+                        record,
+                        source_path=source_path,
+                        session_id=session_id,
+                        parent_session_id=parent_session_id,
+                        subagent_id=source_session.subagent_id or subagent_id,
+                        cwd=source_session.cwd,
+                        **({"source_kind": source_kind}
+                           if client == "pi" and source_kind is not None else {}),
+                    ):
+                        fields = dict(projected.metadata_fields or {})
+                        for field_name, field_value in (
+                            ("spawn_depth", source_session.spawn_depth),
+                            ("agent_type", source_session.agent_type),
+                            ("description", source_session.description),
+                        ):
+                            if field_value is not None:
+                                fields[field_name] = str(field_value)
+                        role = {
+                            "operator": "user", "assistant": "assistant",
+                            "tool": "tool", "agent": "other", "system": "other",
+                            "metadata": "meta", "document": "other",
+                        }[projected.role]
+                        projection_kind = projected.kind
+                        legacy_kind = METADATA_KIND if projection_kind == "metadata" else "record"
+                        title = fields.get("title")
+                        title_priority = (
+                            2 if client == "claude" and record.get("type") == "custom-title"
+                            else 1
+                        )
+                        yield session_id, {
+                            "role": role,
+                            "projection_role": projected.role,
+                            "kind": legacy_kind,
+                            "timestamp": projected.timestamp,
+                            "text": projected.text,
+                            "synthetic": (
+                                projected.synthetic
+                                or projection_kind in {"synthetic", "lifecycle"}
+                            ),
+                            "self_search": self_search,
+                            "search_command": search_command,
+                            "title": title,
+                            "title_priority": title_priority if title else 0,
+                            "cwd": fields.get("cwd"),
+                            "parent_id": fields.get("parent_session_id") or parent_session_id,
+                            "projection_kind": projection_kind,
+                            "record_type": projected.record_type,
+                            "source_kind": projected.source_kind,
+                            "metadata_fields": fields,
+                        }
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise SearchError(f"could not read session transcript {source}: {exc}") from exc
+
+
+def _iter_extra_text_index_records(
+    sessions: Sequence[_DiscoveredSession],
+) -> Iterator[tuple[str, dict[str, object]]]:
+    """Stream explicit non-session text sources into the shared projection index."""
+    for session in sessions:
+        source = Path(session.source).resolve()
+        try:
+            with source.open("r", encoding="utf-8", errors="replace") as stream:
+                for line_number, line in enumerate(stream, 1):
+                    text = line.rstrip("\r\n")
+                    if not text.strip():
+                        continue
+                    projected = project_persisted_text(
+                        text, source_path=source, line=line_number,
+                    )
+                    yield session.session_id, {
+                        "role": "document",
+                        "projection_role": projected.role,
+                        "kind": "record",
+                        "timestamp": projected.timestamp,
+                        "text": projected.text,
+                        "synthetic": projected.synthetic,
+                        "projection_kind": projected.kind,
+                        "record_type": projected.record_type,
+                        "source_kind": projected.source_kind,
+                        "metadata_fields": dict(projected.metadata_fields or {}),
+                    }
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise SearchError(f"could not read explicit text source {source}: {exc}") from exc
+
+
+def _refresh_search_index(
+    selected: Sequence[str],
+    discovered: Mapping[str, Sequence[_DiscoveredSession]],
+    *,
+    source_roots: tuple[Path, ...] | None,
+    index_path: str | Path | None,
+    reindex: bool,
+    strict_clients: bool,
+    progress: Progress | None,
+    prune_index: bool = True,
+):
+    from .harness_index import HarnessSearchIndex
+
+    try:
+        index = HarnessSearchIndex(index_path)
+    except RuntimeError as exc:
+        raise SearchError(str(exc)) from exc
+    active_sources: dict[str, set[str]] = {client: set() for client in selected}
+    failed_clients: set[str] = set()
+    skipped: list[SkippedStore] = []
+    updated = 0
+    reused = 0
+    for client in selected:
+        try:
+            sessions = list(discovered.get(client, ()))
+            by_source: dict[str, list[_DiscoveredSession]] = {}
+            for session in sessions:
+                source = str(Path(session.source).expanduser().resolve())
+                by_source.setdefault(source, []).append(session)
+            fingerprints = index.source_fingerprints(client)
+
+            for source_text, source_sessions in by_source.items():
+                source = Path(source_text)
+                try:
+                    source_stat = source.stat()
+                except FileNotFoundError:
+                    # Do not keep a cached hit for a source that vanished
+                    # between discovery and refresh.
+                    continue
+                except OSError as exc:
+                    raise SearchError(
+                        f"could not inspect indexed {client} source {source}: {exc}"
+                    ) from exc
+                source_size = source_stat.st_size
+                source_mtime_ns = source_stat.st_mtime_ns
+                source_modified_epoch = source_stat.st_mtime
+                if client == "opencode":
+                    # SQLite may keep recent writes in the WAL while the main
+                    # database timestamp and size remain unchanged.
+                    wal_path = source.with_name(source.name + "-wal")
+                    try:
+                        wal_stat = wal_path.stat()
+                    except FileNotFoundError:
+                        pass
+                    except OSError as exc:
+                        raise SearchError(
+                            f"could not inspect indexed OpenCode WAL {wal_path}: {exc}"
+                        ) from exc
+                    else:
+                        source_size += wal_stat.st_size
+                        source_mtime_ns = max(source_mtime_ns, wal_stat.st_mtime_ns)
+                        source_modified_epoch = max(source_modified_epoch, wal_stat.st_mtime)
+
+                active_sources[client].add(source_text)
+                if not reindex and fingerprints.get(source_text) == (
+                    source_size, source_mtime_ns,
+                ):
+                    reused += 1
+                    continue
+
+                defaults: dict[str, dict[str, object]]
+                if client == "opencode":
+                    defaults, records = _opencode_index_input(source)
+                    for session in source_sessions:
+                        values = defaults.setdefault(session.session_id, {})
+                        values["parent_id"] = values.get("parent_id") or session.parent_id
+                        values["title"] = values.get("title") or session.title
+                        values["cwd"] = values.get("cwd") or session.cwd
+                        values["last_activity"] = values.get("last_activity") or session.last_activity
+                        values["modified_epoch"] = source_modified_epoch
+                        values["title_priority"] = 1 if values.get("title") else 0
+                        metadata_fields = dict(values.get("metadata_fields") or {})
+                        metadata_fields.update({
+                            "session_id": session.session_id,
+                            "parent_session_id": session.parent_id or "",
+                            "title": values.get("title") or "",
+                            "cwd": values.get("cwd") or "",
+                            "project": values.get("cwd") or "",
+                            "source_kind": "opencode-session",
+                            "source_path": source_text,
+                        })
+                        values["metadata_fields"] = metadata_fields
+                elif client == "extra":
+                    defaults = {
+                        session.session_id: {
+                            "parent_id": None,
+                            "title": None,
+                            "cwd": None,
+                            "last_activity": None,
+                            "modified_epoch": source_stat.st_mtime,
+                            "metadata_fields": {
+                                "session_id": session.session_id,
+                                "source_kind": "extra-text",
+                                "source_path": source_text,
+                            },
+                        }
+                        for session in source_sessions
+                    }
+                    records = _iter_extra_text_index_records(source_sessions)
+                else:
+                    source_kind = {
+                        "claude": "claude-transcript",
+                        "codex": "codex-rollout",
+                        "pi": "pi-stored-session",
+                        "reasonix": "reasonix-transcript",
+                        "controller": "controller-run-log",
+                    }[client]
+                    if client == "pi":
+                        from .session_extract.adapters import pi
+
+                        try:
+                            source_kind = pi.classify_source_kind(source)
+                        except OSError as exc:
+                            raise SearchError(
+                                f"could not classify Pi source {source}: {exc}"
+                            ) from exc
+                    defaults = {}
+                    for session in source_sessions:
+                        parent_id = session.parent_id
+                        if client == "claude" and source.parent.name == "subagents":
+                            parent_id = source.parent.parent.name
+                        subagent_id = (
+                            session.session_id
+                            if client == "claude" and source.parent.name == "subagents"
+                            else None
+                        )
+                        defaults[session.session_id] = {
+                            "parent_id": parent_id,
+                            "title": session.title,
+                            "cwd": session.cwd,
+                            "last_activity": session.last_activity,
+                            "modified_epoch": source_stat.st_mtime,
+                            "metadata_fields": {
+                                "session_id": session.session_id,
+                                "cwd": session.cwd or "",
+                                "project": session.cwd or "",
+                                "parent_session_id": parent_id or "",
+                                "subagent_id": subagent_id or "",
+                                "source_kind": source_kind,
+                                "source_path": source_text,
+                                "spawn_depth": (
+                                    str(session.spawn_depth)
+                                    if session.spawn_depth is not None else ""
+                                ),
+                                "agent_type": session.agent_type or "",
+                                "description": session.description or "",
+                            },
+                        }
+                    records = _iter_jsonl_index_records(
+                        client, source_sessions, source_kind=source_kind,
+                    )
+
+                changed = index.refresh_source(
+                    client=client,
+                    source=source,
+                    size=source_size,
+                    mtime_ns=source_mtime_ns,
+                    sessions=defaults,
+                    records=records,
+                    force=reindex,
+                )
+                if changed:
+                    updated += 1
+                    _report(progress, f"Indexed {client} session source {source.name}")
+                else:
+                    reused += 1
+
+            if prune_index:
+                index.prune_scope(
+                    client=client,
+                    active_sources=active_sources[client],
+                    roots=source_roots,
+                )
+        except (RuntimeError, SearchError) as exc:
+            if strict_clients:
+                raise SearchError(str(exc)) from exc
+            failed_clients.add(client)
+            active_sources[client].clear()
+            skipped.append(SkippedStore(client, " ".join(str(exc).splitlines())))
+    active = {
+        (client, source)
+        for client, sources in active_sources.items()
+        for source in sources
+    }
+    return index, updated, reused, active, failed_clients, skipped
+
+
+def _git_project_root(path: Path) -> Path | None:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    value = result.stdout.strip()
+    return Path(value).resolve() if value else None
+
+
+def _extra_files(paths: Sequence[str | Path]) -> tuple[Path, ...]:
+    """Expand explicit files/directories without following directory symlinks."""
+    files: list[Path] = []
+    seen_files: set[tuple[int, int] | Path] = set()
+    seen_directories: set[tuple[int, int]] = set()
+    pending: list[Path] = []
+    for raw in paths:
+        path = Path(raw).expanduser()
+        try:
+            resolved = path.resolve(strict=True)
+            metadata = resolved.stat()
+        except (OSError, RuntimeError) as exc:
+            raise SearchError(f"could not inspect explicit extra source {path}: {exc}") from exc
+        if stat.S_ISREG(metadata.st_mode):
+            identity: tuple[int, int] | Path = (metadata.st_dev, metadata.st_ino)
+            if identity not in seen_files:
+                seen_files.add(identity)
+                files.append(resolved)
+        elif stat.S_ISDIR(metadata.st_mode):
+            pending.append(resolved)
+        else:
+            raise SearchError(f"extra source is not a regular file or directory: {path}")
+
+    while pending:
+        directory = pending.pop()
+        try:
+            metadata = directory.stat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise SearchError(f"could not inspect extra source directory {directory}: {exc}") from exc
+        identity = (metadata.st_dev, metadata.st_ino)
+        if identity in seen_directories:
+            continue
+        seen_directories.add(identity)
+        try:
+            with os.scandir(directory) as entries:
+                names = sorted(entries, key=lambda entry: entry.name)
+        except OSError as exc:
+            raise SearchError(f"could not read extra source directory {directory}: {exc}") from exc
+        for entry in names:
+            if entry.name == ".git" or entry.is_symlink():
+                continue
+            child = directory / entry.name
+            try:
+                mode = entry.stat(follow_symlinks=False).st_mode
+            except OSError as exc:
+                raise SearchError(f"could not inspect extra source {child}: {exc}") from exc
+            if stat.S_ISDIR(mode):
+                pending.append(child)
+            elif stat.S_ISREG(mode):
+                file_stat = entry.stat(follow_symlinks=False)
+                file_identity = (file_stat.st_dev, file_stat.st_ino)
+                if file_identity not in seen_files:
+                    seen_files.add(file_identity)
+                    files.append(child.resolve(strict=False))
+    return tuple(sorted(files, key=str))
+
+
+def _extra_discovered_sessions(paths: Sequence[str | Path]) -> dict[str, list[_DiscoveredSession]]:
+    """Classify explicit extra sources by declared adapter schema or as text."""
+    from .session_extract.adapters import (
+        DetectionError, claude_code, codex, detect, opencode, pi,
+    )
+
+    discovered: dict[str, list[_DiscoveredSession]] = {}
+    for source in _extra_files(paths):
+        try:
+            if source.suffix.lower() in {".db", ".sqlite", ".sqlite3"}:
+                if not opencode.sniff(source):
+                    raise SearchError(f"unsupported SQLite extra source: {source}")
+                for node in opencode.list_agents(source):
+                    discovered.setdefault("opencode", []).append(_DiscoveredSession(
+                        "opencode", node.id, node.path, node.last_ts,
+                        parent_id=node.parent_id, title=node.label, cwd=node.cwd,
+                    ))
+                continue
+            try:
+                adapter = detect(source)
+            except DetectionError:
+                adapter = None
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            if isinstance(exc, SearchError):
+                raise
+            raise SearchError(f"could not classify extra source {source}: {exc}") from exc
+
+        if adapter is None:
+            client_name = "extra"
+            session_id = str(source)
+            cwd = None
+            parent_id = None
+        elif adapter.name == "claude-code":
+            client_name = "claude"
+            metadata = claude_code.session_metadata(source) or {}
+            session_id = str(metadata.get("session_id") or source.stem)
+            cwd = metadata.get("cwd") if isinstance(metadata.get("cwd"), str) else None
+            parent_id = None
+        elif adapter.name == "codex":
+            client_name = "codex"
+            metadata = codex._first_session_meta(source) or {}
+            session_id = str(metadata.get("id") or source.stem)
+            cwd = metadata.get("cwd") if isinstance(metadata.get("cwd"), str) else None
+            parent_id = metadata.get("forked_from_id")
+            parent_id = parent_id if isinstance(parent_id, str) else None
+        elif adapter.name == "pi":
+            client_name = "pi"
+            metadata = pi.session_header(source) or {}
+            session_id = str(metadata.get("id") or source.stem)
+            cwd = metadata.get("cwd") if isinstance(metadata.get("cwd"), str) else None
+            parent_id = metadata.get("parentId") if isinstance(metadata.get("parentId"), str) else None
+        elif adapter.name == "reasonix":
+            client_name, session_id, cwd, parent_id = "reasonix", source.stem, None, None
+        elif adapter.name == "codex-exec":
+            client_name, session_id, cwd, parent_id = "controller", source.stem, None, None
+        else:
+            # OpenCode's supported source is its declared SQLite database;
+            # unknown JSON event streams remain explicit persisted text.
+            client_name, session_id, cwd, parent_id = "extra", str(source), None, None
+        discovered.setdefault(client_name, []).append(_DiscoveredSession(
+            client_name, session_id, str(source), parent_id=parent_id, cwd=cwd,
+        ))
+    return discovered
+
+
+def _append_family_sources(
+    family: Any,
+    discovered: dict[str, list[_DiscoveredSession]],
+    scope_diagnostics: list[ScopeDiagnostic],
+    *,
+    include_members: bool = True,
+    include_run_logs: bool = True,
+) -> None:
+    for issue in family.issues:
+        _append_scope_diagnostic(
+            scope_diagnostics, issue, default_client=family.client,
+        )
+    if include_members:
+        for member in family.members:
+            discovered.setdefault(member.client, []).append(_DiscoveredSession(
+                member.client, member.session_id, str(member.path),
+                parent_id=member.parent_id, cwd=member.cwd,
+                subagent_id=member.subagent_id, spawn_depth=member.spawn_depth,
+                agent_type=member.agent_type, description=member.description,
+            ))
+    if include_run_logs:
+        cwd = family.primary.cwd if family.primary is not None else None
+        for source in family.run_logs:
+            discovered.setdefault("controller", []).append(_DiscoveredSession(
+                "controller", source.stem, str(source),
+                parent_id=family.root_session_id, cwd=cwd,
+            ))
+
+
+def _append_scope_diagnostic(
+    diagnostics: list[ScopeDiagnostic], issue: Any, *, default_client: str,
+) -> None:
+    diagnostic = ScopeDiagnostic(
+        client=getattr(issue, "client", None) or default_client,
+        code=issue.code,
+        path=str(issue.path),
+        disposition=issue.disposition,
+        detail=issue.detail,
+    )
+    if diagnostic not in diagnostics:
+        diagnostics.append(diagnostic)
+
+
+def _record_scope_sources(
+    *,
+    scopes: Sequence[str],
+    project_dir: str | Path | None,
+    session_ref: str | None,
+    extra_paths: Sequence[str | Path],
+    client: str | Sequence[str] | None,
+    source_roots: Sequence[str | Path] | None,
+    progress: Progress | None,
+) -> tuple[
+    tuple[str, ...], dict[str, list[_DiscoveredSession]],
+    list[SkippedStore], list[ScopeDiagnostic],
+]:
+    from .session_extract.locate import (
+        _family_issue_client,
+        resolve_project_families,
+        resolve_session_family,
+    )
+
+    explicit_scopes = tuple(scopes)
+
+    allowed_scopes = {
+        "current", "project", "family", "default-stores", "codex-run-logs", "extra",
+    }
+    invalid = [scope for scope in scopes if scope not in allowed_scopes]
+    if invalid:
+        raise SearchUsageError(
+            f"unknown source scope {invalid[0]!r}; expected: "
+            + ", ".join(sorted(allowed_scopes))
+        )
+    if client is None:
+        clients = None
+    elif isinstance(client, str):
+        clients = (client,)
+    else:
+        clients = tuple(dict.fromkeys(client))
+    if clients is not None:
+        unknown = [name for name in clients if name not in CLIENTS]
+        if unknown:
+            raise SearchUsageError(
+                f"unknown session client {unknown[0]!r}; expected: {', '.join(CLIENTS)}"
+            )
+
+    selected_scopes = list(dict.fromkeys(scopes))
+    if not selected_scopes:
+        if project_dir is not None:
+            selected_scopes.append("project")
+        if session_ref:
+            selected_scopes.append("family")
+        if source_roots is not None or clients is not None:
+            selected_scopes.append("default-stores")
+        if extra_paths:
+            selected_scopes.append("extra")
+        if not selected_scopes:
+            # An omitted scope is intentionally narrow: infer the current Git
+            # project and exact exported sessions only. Never scan every home store.
+            current_project = _git_project_root(Path.cwd())
+            if current_project is not None:
+                try:
+                    project_scope = resolve_project_families(
+                        current_project,
+                        clients=tuple(clients or ("claude", "codex", "opencode", "pi")),
+                    )
+                except LocateError as exc:
+                    raise SearchError(str(exc)) from exc
+                if project_scope.families or project_scope.issues:
+                    selected_scopes.append("project")
+                    project_dir = current_project
+            if any(_current_session_ids_by_client().values()):
+                selected_scopes.append("current")
+            if not selected_scopes:
+                raise SearchUsageError(
+                    "no source scope was supplied and the current project/session "
+                    "cannot be identified; pass --scope with --project-dir, "
+                    "--session-ref, --source-root, or --extra"
+                )
+
+    explicit_scope_set = set(explicit_scopes)
+    if project_dir is not None and explicit_scope_set and not (
+        explicit_scope_set & {"project", "codex-run-logs"}
+    ):
+        raise SearchUsageError(
+            "--project-dir requires --scope project or --scope codex-run-logs"
+        )
+    if session_ref and explicit_scope_set and not (
+        explicit_scope_set & {"family", "codex-run-logs"}
+    ):
+        raise SearchUsageError(
+            "--session-ref requires --scope family or --scope codex-run-logs"
+        )
+
+    if extra_paths and "extra" not in selected_scopes:
+        selected_scopes.append("extra")
+    if "family" in selected_scopes and not session_ref:
+        raise SearchUsageError("--scope family requires --session-ref")
+    if "extra" in selected_scopes and not extra_paths:
+        raise SearchUsageError("--scope extra requires at least one --extra path")
+    roots = _source_roots(source_roots) if source_roots is not None else None
+    if roots is not None and "default-stores" not in selected_scopes:
+        raise SearchUsageError("--source-root can be used only with --scope default-stores")
+
+    discovered: dict[str, list[_DiscoveredSession]] = {}
+    skipped: list[SkippedStore] = []
+    scope_diagnostics: list[ScopeDiagnostic] = []
+    seen_members: set[tuple[str, str, tuple[int, int] | Path]] = set()
+
+    def add_member(member: Any) -> None:
+        source_value = getattr(member, "path", None) or getattr(member, "source", None)
+        if source_value is None:
+            raise SearchError("session discovery returned a member without a source path")
+        source = Path(source_value).expanduser().resolve(strict=False)
+        identity = _path_identity(source) or source
+        key = (member.client, member.session_id, identity)
+        if key in seen_members:
+            return
+        seen_members.add(key)
+        discovered.setdefault(member.client, []).append(_DiscoveredSession(
+            member.client, member.session_id, str(source),
+            parent_id=getattr(member, "parent_id", None),
+            cwd=getattr(member, "cwd", None),
+            subagent_id=getattr(member, "subagent_id", None),
+            spawn_depth=getattr(member, "spawn_depth", None),
+            agent_type=getattr(member, "agent_type", None),
+            description=getattr(member, "description", None),
+        ))
+
+    for scope_name in selected_scopes:
+        if scope_name == "current":
+            current_ids = _current_session_ids_by_client()
+            current_values = [
+                (name, value)
+                for name, values in current_ids.items()
+                for value in sorted(values)
+                if clients is None or name in clients
+            ]
+            if not current_values:
+                raise SearchUsageError(
+                    "--scope current requires an exported session id for a selected client"
+                )
+            for name, value in current_values:
+                try:
+                    family = resolve_session_family(value, Path.cwd(), client=name)
+                except LocateError as exc:
+                    raise SearchError(str(exc)) from exc
+                target = next(
+                    (member for member in family.members if member.session_id == value),
+                    family.primary,
+                )
+                if target is None:
+                    raise SearchError(f"current {name} session {value!r} has no transcript")
+                add_member(target)
+        elif scope_name == "family":
+            assert session_ref is not None
+            try:
+                family = resolve_session_family(
+                    session_ref, Path.cwd(),
+                    client=clients[0] if clients is not None and len(clients) == 1 else None,
+                )
+            except LocateError as exc:
+                raise SearchError(str(exc)) from exc
+            if clients is not None and family.client not in clients:
+                raise SearchUsageError(
+                    f"--session-ref resolved to {family.client}, outside the selected --client set"
+                )
+            _append_family_sources(family, discovered, scope_diagnostics)
+        elif scope_name == "project":
+            if project_dir is not None:
+                requested_project = Path(project_dir).expanduser()
+            else:
+                requested_project = _git_project_root(Path.cwd())
+                if requested_project is None:
+                    raise SearchUsageError(
+                        "--scope project requires --project-dir when the current Git "
+                        "project cannot be identified"
+                    )
+            try:
+                project = resolve_project_families(
+                    requested_project,
+                    clients=tuple(clients or ("claude", "codex", "opencode", "pi")),
+                )
+            except LocateError as exc:
+                raise SearchError(str(exc)) from exc
+            for issue in project.issues:
+                _append_scope_diagnostic(
+                    scope_diagnostics, issue,
+                    default_client=_family_issue_client(issue),
+                )
+            for family in project.families:
+                _append_family_sources(family, discovered, scope_diagnostics)
+        elif scope_name == "codex-run-logs":
+            if session_ref:
+                try:
+                    family_values = [resolve_session_family(session_ref, Path.cwd())]
+                except LocateError as exc:
+                    raise SearchError(str(exc)) from exc
+            elif project_dir is not None:
+                try:
+                    project = resolve_project_families(
+                        project_dir,
+                        clients=tuple(clients or ("claude", "codex", "opencode", "pi")),
+                    )
+                except LocateError as exc:
+                    raise SearchError(str(exc)) from exc
+                family_values = list(project.families)
+                for issue in project.issues:
+                    _append_scope_diagnostic(
+                        scope_diagnostics, issue,
+                        default_client=_family_issue_client(issue),
+                    )
+            else:
+                raise SearchUsageError(
+                    "--scope codex-run-logs requires --project-dir or --session-ref"
+                )
+            for family in family_values:
+                _append_family_sources(
+                    family, discovered, scope_diagnostics,
+                    include_members=False, include_run_logs=True,
+                )
+        elif scope_name == "default-stores":
+            names = tuple(clients or CLIENTS)
+            for name in names:
+                try:
+                    present, preflight = _probe_store(
+                        name, roots, require_compatible_roots=client is not None,
+                    )
+                    if not present:
+                        # The unselected default set includes stores a user may
+                        # never have created. An absent optional store contains
+                        # no searchable local history and is not a partial read;
+                        # an explicitly requested client remains a skipped source.
+                        if client is not None:
+                            skipped.append(SkippedStore(name, "store is absent"))
+                        continue
+                    sessions = preflight if preflight is not None else _store_sessions(
+                        name, source_roots=roots, progress=progress,
+                        require_compatible_roots=client is not None,
+                    )
+                except SearchError as exc:
+                    if client is not None:
+                        raise
+                    skipped.append(SkippedStore(name, " ".join(str(exc).splitlines())))
+                    continue
+                for session in sessions:
+                    add_member(session)
+        else:
+            for name, sessions in _extra_discovered_sessions(extra_paths).items():
+                if clients is not None and name not in clients:
+                    source = sessions[0].source if sessions else "<unknown>"
+                    raise SearchUsageError(
+                        f"extra source {source} resolved to {name}, outside the selected "
+                        f"--client set ({', '.join(clients)})"
+                    )
+                for session in sessions:
+                    add_member(session)
+
+    selected = tuple(
+        name for name in (*CLIENTS, "reasonix", "controller", "extra")
+        if discovered.get(name)
+    )
+    # A project may legitimately contain no sessions; its explicit diagnostics
+    # remain visible without claiming that a session store was skipped.
+    if not selected and not skipped and not scope_diagnostics:
+        raise SearchUsageError("the selected scopes contain no searchable sources")
+    deduplicated: dict[str, list[_DiscoveredSession]] = {}
+    physical_session_ids: dict[tuple[str, tuple[int, int] | Path], str] = {}
+    sessions_by_identity: dict[
+        tuple[str, str, tuple[int, int] | Path], _DiscoveredSession
+    ] = {}
+    for name in selected:
+        for session in discovered.get(name, ()):
+            path = Path(session.source).resolve(strict=False)
+            identity = _path_identity(path) or path
+            if name != "opencode":
+                physical_key = (name, identity)
+                prior_id = physical_session_ids.get(physical_key)
+                if prior_id is not None and prior_id != session.session_id:
+                    raise SearchError(
+                        f"{name} source {path} is associated with conflicting session "
+                        f"ids {prior_id!r} and {session.session_id!r}"
+                    )
+                physical_session_ids[physical_key] = session.session_id
+            key = (name, session.session_id, identity)
+            prior = sessions_by_identity.get(key)
+            if prior is None:
+                sessions_by_identity[key] = dataclasses.replace(
+                    session, source=str(path),
+                )
+                continue
+            # The same physical transcript can be selected by project, family,
+            # default-store, and explicit-extra scopes. Keep one source row,
+            # while retaining metadata discovered by any of those routes.
+            sessions_by_identity[key] = dataclasses.replace(
+                prior,
+                last_activity=prior.last_activity or session.last_activity,
+                parent_id=prior.parent_id or session.parent_id,
+                title=prior.title or session.title,
+                cwd=prior.cwd or session.cwd,
+                subagent_id=prior.subagent_id or session.subagent_id,
+                spawn_depth=prior.spawn_depth if prior.spawn_depth is not None
+                else session.spawn_depth,
+                agent_type=prior.agent_type or session.agent_type,
+                description=prior.description or session.description,
+            )
+    for (name, _session_id, _identity), session in sessions_by_identity.items():
+        deduplicated.setdefault(name, []).append(session)
+    return selected, deduplicated, skipped, scope_diagnostics
+
+
+def _opencode_index_input(
+    store: Path,
+) -> tuple[dict[str, dict[str, object]], Iterator[tuple[str, dict[str, object]]]]:
+    """Read OpenCode session metadata and stream its message/part records."""
+    database = opencode._db_path(store)
+    if database is None:
+        raise SearchError(f"not an OpenCode session store: {store}")
+    try:
+        connection = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error as exc:
+        raise SearchError(f"could not search OpenCode store {store}: {exc}") from exc
+    try:
+        connection.row_factory = sqlite3.Row
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(session)").fetchall()
+        }
+        if "id" not in columns:
+            raise SearchError(f"could not search OpenCode store {store}: session.id is missing")
+        optional = {
+            name: (name if name in columns else f"NULL AS {name}")
+            for name in ("parent_id", "title", "directory", "time_created", "time_updated")
+        }
+        session_query = (
+            "SELECT id," + ",".join(optional.values()) + " FROM session"
+        )
+        metadata: dict[str, dict[str, object]] = {}
+        for row in connection.execute(session_query):
+            session_id = str(row["id"])
+            created = _index_timestamp(row["time_created"])
+            updated = _index_timestamp(row["time_updated"])
+            metadata[session_id] = {
+                "parent_id": row["parent_id"],
+                "title": row["title"],
+                "cwd": row["directory"],
+                "last_activity": updated or created,
+                "metadata_fields": {
+                    "session_id": session_id,
+                    "parent_session_id": row["parent_id"],
+                    "title": row["title"],
+                    "cwd": row["directory"],
+                    "project": row["directory"],
+                },
+            }
+        connection.close()
+
+        def records() -> Iterator[tuple[str, dict[str, object]]]:
+            record_connection = sqlite3.connect(
+                f"{database.as_uri()}?mode=ro", uri=True,
+            )
+            message_columns = {
+                str(row[1]) for row in record_connection.execute(
+                    "PRAGMA table_info(message)",
+                ).fetchall()
+            }
+            time_column = "m.time_created" if "time_created" in message_columns else "NULL"
+            query = (
+                f"SELECT m.id,m.session_id,{time_column},m.data,p.data FROM message AS m "
+                "LEFT JOIN part AS p ON p.message_id=m.id "
+                "ORDER BY m.session_id,m.id,p.id"
+            )
+            current_key: tuple[str, str] | None = None
+            current_session = ""
+            current_time_created: object = None
+            raw_items: list[str] = []
+            search_filters: dict[str, _SearchRecordFilter] = {}
+
+            for session_id, values in metadata.items():
+                projected = opencode.project_session_metadata(
+                    source_path=database,
+                    session_id=session_id,
+                    fields=values.get("metadata_fields", {}),
+                )
+                yield session_id, {
+                    "role": "meta", "projection_role": "metadata",
+                    "kind": METADATA_KIND, "text": "",
+                    "synthetic": False, "projection_kind": projected.kind,
+                    "record_type": projected.record_type,
+                    "source_kind": projected.source_kind,
+                    "metadata_fields": dict(projected.metadata_fields or {}),
+                    "title": values.get("title"), "title_priority": 1,
+                    "cwd": values.get("cwd"), "parent_id": values.get("parent_id"),
+                }
+
+            def convert() -> list[tuple[str, dict[str, object]]]:
+                if current_key is None:
+                    return []
+                parsed: list[Any] = []
+                for raw in raw_items:
+                    try:
+                        parsed.append(json.loads(raw))
+                    except (TypeError, json.JSONDecodeError):
+                        continue
+                if not parsed:
+                    return []
+                message = parsed[0] if isinstance(parsed[0], dict) else {}
+                if current_session not in search_filters:
+                    search_filters[current_session] = _SearchRecordFilter((), set())
+                state = search_filters[current_session]
+                wrapper = {
+                    "role": message.get("role"),
+                    "message": message,
+                    "parts": parsed[1:],
+                    "timestamp": message.get("time", {}).get("created")
+                    if isinstance(message.get("time"), dict) else current_time_created,
+                }
+                self_search = _search_record_is_self(wrapper, state)
+                source_values = metadata.get(current_session, {})
+                projected_records = opencode.project_record(
+                    wrapper, source_path=database, session_id=current_session,
+                    parent_session_id=(
+                        source_values.get("parent_id")
+                        if isinstance(source_values.get("parent_id"), str) else None
+                    ),
+                    cwd=(
+                        source_values.get("cwd")
+                        if isinstance(source_values.get("cwd"), str) else None
+                    ),
+                )
+                out = []
+                for projected in projected_records:
+                    fields = dict(projected.metadata_fields or {})
+                    out.append((current_session, {
+                        "role": "user" if projected.role == "operator" else projected.role,
+                        "projection_role": projected.role,
+                        "kind": METADATA_KIND if projected.kind == "metadata" else "record",
+                        "timestamp": projected.timestamp,
+                        "text": projected.text,
+                        "synthetic": (
+                            projected.synthetic
+                            or projected.kind in {"synthetic", "lifecycle"}
+                        ),
+                        "self_search": self_search,
+                        "search_command": _search_tool_command(wrapper) if self_search else "",
+                        "projection_kind": projected.kind,
+                        "record_type": projected.record_type,
+                        "source_kind": projected.source_kind,
+                        "metadata_fields": fields,
+                        "title": fields.get("title"), "title_priority": 1,
+                        "cwd": fields.get("cwd"),
+                        "parent_id": fields.get("parent_session_id"),
+                    }))
+                return out
+
+            try:
+                rows = record_connection.execute(query)
+                for _message_id, session_id, time_created, message_data, part_data in rows:
+                    key = (str(session_id), str(_message_id))
+                    if current_key is not None and key != current_key:
+                        yield from convert()
+                    if key != current_key:
+                        current_key = key
+                        current_session = str(session_id)
+                        current_time_created = time_created
+                        raw_items = [message_data]
+                    if part_data is not None:
+                        raw_items.append(part_data)
+                yield from convert()
+            finally:
+                record_connection.close()
+
+        return metadata, records()
+    except SearchError:
+        connection.close()
+        raise
+    except sqlite3.Error as exc:
+        connection.close()
+        raise SearchError(f"could not search OpenCode store {store}: {exc}") from exc
+
+
+def _resume_command(client: str, session_id: str, cwd: str | None) -> str:
+    executable, flag = {
+        "claude": ("claude", "--resume"),
+        "codex": ("codex", "resume"),
+        "opencode": ("opencode", "--session"),
+        "pi": ("pi", "--session"),
+    }[client]
+    invocation = f"{executable} {flag} {shlex.quote(session_id)}"
+    if cwd:
+        return f"cd -- {shlex.quote(cwd)} && {invocation}"
+    return invocation
+
+
+def _extract_command(client: str, session_id: str, source: str) -> str:
+    fmt = {"claude": "claude-code", "codex": "codex", "opencode": "opencode", "pi": "pi"}[client]
+    command = f"nyxloom-harness extract {shlex.quote(source)} --format {fmt}"
+    if client == "opencode":
+        command += f" --opencode-session {shlex.quote(session_id)}"
+    return command
+
+
+def _search_indexed_sessions(
+    query: str,
+    terms: tuple[str, ...],
+    *,
+    selected: Sequence[str],
+    discovered: Mapping[str, Sequence[_DiscoveredSession]],
+    searchable_clients: Sequence[str],
+    skipped: Sequence[SkippedStore],
+    source_roots: tuple[Path, ...] | None,
+    index_path: str | Path | None,
+    reindex: bool,
+    strict_clients: bool,
+    sort_by: str,
+    word_match: str,
+    term_match: str,
+    include_current: bool,
+    role: str,
+    phrase: str | None,
+    include_synthetic: bool,
+    include_subagents: bool,
+    date_lower: str | None,
+    date_upper: str | None,
+    active_on: str | None,
+    explain: bool,
+    progress: Progress | None,
+) -> SearchResults:
+    index, updated, reused, active_sources, failed_clients, index_skips = _refresh_search_index(
+        selected,
+        discovered,
+        source_roots=source_roots,
+        index_path=index_path,
+        reindex=reindex,
+        strict_clients=strict_clients,
+        progress=progress,
+    )
+    selected = tuple(client for client in selected if client not in failed_clients)
+    searchable_clients = tuple(client for client in searchable_clients if client not in failed_clients)
+    skipped = tuple(skipped) + tuple(index_skips)
+    phrase_terms = _terms(phrase) if phrase else ()
+    candidate_terms = tuple(dict.fromkeys((*terms, *phrase_terms)))
+    expression = _fts_expression(candidate_terms, term_match)
+
+    def candidate_stream() -> Iterator[Any]:
+        try:
+            for record in index.iter_search_records(
+                expression,
+                clients=selected,
+                sources=active_sources,
+                roles=None if role == "any" else (role,),
+                since=date_lower,
+                until=date_upper,
+                include_synthetic=include_synthetic,
+            ):
+                if record.record_type != "assistant_thinking":
+                    yield record
+        except RuntimeError as exc:
+            raise SearchError(str(exc)) from exc
+
+    try:
+        candidate_records = candidate_stream()
+        all_sessions = index.get_sessions(clients=selected)
+    except RuntimeError as exc:
+        raise SearchError(str(exc)) from exc
+    all_sessions = [
+        session for session in all_sessions
+        if (session.client, session.source) in active_sources
+    ]
+    session_by_key = {
+        (session.client, session.session_id, session.source): session
+        for session in all_sessions
+    }
+    result_data: dict[tuple[str, str, str], dict[str, Any]] = {}
+    active_on_label = date_lower[:10] if active_on and date_lower else None
+    phrase_normalized = " ".join(phrase.casefold().split()) if phrase else None
+    for record in candidate_records:
+        key = (record.client, record.session_id, record.source)
+        session = session_by_key.get(key)
+        if session is None:
+            continue
+        is_metadata = record.kind == METADATA_KIND
+        if is_metadata:
+            fields = (("title", record.title_text), ("prompt", record.prompt_text))
+        else:
+            if role != "any" and record.role != role:
+                continue
+            field_name = {
+                "user": "operator", "assistant": "assistant", "tool": "tool",
+            }.get(record.role, "other")
+            fields = ((field_name, record.text),)
+
+        matching_fields: list[tuple[str, str, tuple[str, ...]]] = []
+        for field_name, text in fields:
+            if not text:
+                continue
+            if phrase_normalized is not None:
+                if not _phrase_occurs(text, phrase_normalized):
+                    continue
+            matched_terms = _indexed_match_terms(text, terms, term_match)
+            if matched_terms:
+                matching_fields.append((field_name, text, matched_terms))
+        if not matching_fields:
+            continue
+        bucket = result_data.setdefault(key, {
+            "term_fields": {term: Counter() for term in terms},
+            "matched_terms": set(),
+            "record_ids": set(),
+            "operator_ids": set(),
+            "matching_records": 0,
+            "snippet": None,
+            "snippet_role": None,
+            "snippet_synthetic": False,
+            "snippet_weight": -1,
+            "same_record": False,
+            "pasted": False,
+            "active_operator_timestamps": [],
+        })
+        all_record_terms: set[str] = set()
+        for field_name, text, matched_terms in matching_fields:
+            for term in matched_terms:
+                bucket["term_fields"][term][field_name] += 1
+                bucket["matched_terms"].add(term)
+                all_record_terms.add(term)
+        if is_metadata:
+            # Metadata is a search field, not a conversation turn.
+            snippet_role = matching_fields[0][0]
+            snippet_text = matching_fields[0][1]
+            snippet_weight = 2
+            snippet_synthetic = False
+        else:
+            bucket["record_ids"].add(record.ordinal)
+            if record.role == "user" and not record.synthetic:
+                bucket["operator_ids"].add(record.ordinal)
+                if active_on and record.timestamp:
+                    bucket["active_operator_timestamps"].append(record.timestamp)
+            bucket["matching_records"] = len(bucket["record_ids"])
+            snippet_role = record.role
+            snippet_text = record.text
+            snippet_weight = {"user": 5, "assistant": 3, "tool": 1}.get(record.role, 0)
+            snippet_synthetic = record.synthetic
+            bucket["pasted"] = bucket["pasted"] or "<pasted_content>" in record.text.casefold()
+        bucket["same_record"] = bucket["same_record"] or set(terms).issubset(all_record_terms)
+        if snippet_weight > bucket["snippet_weight"]:
+            bucket["snippet"] = _search_snippet(snippet_text, candidate_terms)
+            bucket["snippet_role"] = snippet_role
+            bucket["snippet_synthetic"] = snippet_synthetic
+            bucket["snippet_weight"] = snippet_weight
+
+    current_ids_by_client = _current_session_ids_by_client()
+    current_keys: set[tuple[str, str, str]] = {
+        (session.client, session.session_id, session.source)
+        for session in all_sessions
+        if _is_current_session_id(
+            session.client, session.session_id,
+            current_ids_by_client.get(session.client, ()),
+        )
+    }
+    current_ambiguity = 0
+    fallback_clients = tuple(
+        client for client in selected if not current_ids_by_client.get(client)
+    )
+    if fallback_clients:
+        # Derive this per invocation. A query-specific bit stored in the
+        # session row becomes stale when the query changes but the source does not.
+        try:
+            self_terms = tuple(dict.fromkeys(("nyxloom", "harness", "search", *terms)))
+            search_calls = index.iter_search_records(
+                _fts_expression(self_terms, term_match, all_terms=True),
+                clients=fallback_clients,
+                sources=active_sources,
+                include_synthetic=True,
+                exclude_self=False,
+                only_self=True,
+            )
+        except RuntimeError as exc:
+            raise SearchError(str(exc)) from exc
+        recent_keys = set()
+        for record in search_calls:
+            key = (record.client, record.session_id, record.source)
+            if not record.self_search or not _is_current_search_call(
+                record.search_command, terms, term_match,
+            ):
+                continue
+            session = session_by_key.get(key)
+            if session is None:
+                continue
+            activity_epoch = _current_fallback_epoch(session)
+            if (
+                activity_epoch is not None
+                and 0 <= time.time() - activity_epoch <= _CURRENT_SESSION_HEURISTIC_SECONDS
+            ):
+                recent_keys.add(key)
+        if len(recent_keys) == 1:
+            current_keys.update(recent_keys)
+        elif len(recent_keys) > 1:
+            current_ambiguity = len(recent_keys)
+    excluded_family_ids = {
+        (session.client, session.session_id)
+        for session in all_sessions
+        if (session.client, session.session_id, session.source) in current_keys
+    }
+    if not include_current and excluded_family_ids:
+        # Exclude the current session and its descendants. Keep its parent and
+        # siblings searchable; excluding siblings was the old family-filter bug.
+        pending = set(excluded_family_ids)
+        while pending:
+            descendants = {
+                (session.client, session.session_id)
+                for session in all_sessions
+                if session.parent_id is not None
+                and (session.client, session.parent_id) in pending
+                and (session.client, session.session_id) not in excluded_family_ids
+            }
+            excluded_family_ids.update(descendants)
+            pending = descendants
+        result_data = {
+            key: value for key, value in result_data.items()
+            if (key[0], key[1]) not in excluded_family_ids
+        }
+
+    term_doc_frequency = Counter(
+        term
+        for data in result_data.values()
+        for term in terms
+        if sum(data["term_fields"][term].values()) > 0
+    )
+    average_length = (
+        sum(max(session.record_count, 1) for session in all_sessions) / len(all_sessions)
+        if all_sessions else 1.0
+    )
+    weights = {
+        "title": 8.0, "prompt": 6.0, "operator": 4.0,
+        "assistant": 1.5, "tool": 0.5, "other": 0.25,
+    }
+    scored: list[SearchResult] = []
+    for key, data in result_data.items():
+        session = session_by_key[key]
+        if active_on and not data["active_operator_timestamps"]:
+            continue
+        matched = tuple(term for term in terms if term in data["matched_terms"])
+        if word_match == "all" and len(matched) < len(terms):
+            continue
+        score = 0.0
+        breakdown: dict[str, dict[str, int]] = {}
+        for term in matched:
+            fields = data["term_fields"][term]
+            breakdown[term] = dict(fields)
+            frequency = sum(fields.get(field, 0) * weight for field, weight in weights.items())
+            df = term_doc_frequency[term]
+            idf = math.log(1.0 + (len(all_sessions) - df + 0.5) / (df + 0.5))
+            length_norm = _BM25_K1 * (
+                1.0 - _BM25_B
+                + _BM25_B * max(session.record_count, 1) / average_length
+            )
+            score += idf * frequency / (frequency + length_norm) if frequency else 0.0
+        operator_breadth = len(data["operator_ids"])
+        score += min(0.75, operator_breadth * 0.05)
+        if data["same_record"] and len(terms) > 1:
+            score += 0.35
+        if phrase and phrase_normalized:
+            score += 0.5
+        if active_on:
+            score += min(2.0, operator_breadth * 0.1)
+        title = session.title or (session.first_prompt or "")[:80] or None
+        resume = _resume_command(session.client, session.session_id, session.cwd)
+        result = SearchResult(
+            client=session.client,
+            session_id=session.session_id,
+            source=session.source,
+            last_activity=session.last_activity,
+            matched_terms=matched,
+            score=score,
+            title=title,
+            cwd=session.cwd,
+            first_activity=session.first_activity,
+            first_prompt=session.first_prompt,
+            last_assistant=session.last_assistant,
+            operator_turns=session.operator_turns,
+            assistant_turns=session.assistant_turns,
+            matching_records=int(data["matching_records"]),
+            matching_operator_turns=operator_breadth,
+            matched_snippet=data["snippet"],
+            snippet_role=data["snippet_role"],
+            parent_id=session.parent_id,
+            current=(key in current_keys),
+            resume_command=resume,
+            extract_command=_extract_command(session.client, session.session_id, session.source),
+            matched_sessions=(session.session_id,),
+            field_breakdown=breakdown if explain else None,
+            snippet_synthetic=bool(data["snippet_synthetic"]),
+            pasted_content=bool(data["pasted"]),
+            active_on_date=active_on_label,
+            active_on_records=len(data["active_operator_timestamps"]),
+            active_on_first=min(data["active_operator_timestamps"], default=None),
+            active_on_last=max(data["active_operator_timestamps"], default=None),
+        )
+        scored.append(result)
+
+    # Multiple stores or copied files may expose the same logical session id.
+    # Keep one deterministic representative so duplicate sources cannot create
+    # duplicate cards or inflate family counts.
+    unique_scored: dict[tuple[str, str], list[SearchResult]] = {}
+    for result in scored:
+        identity = (result.client, result.session_id)
+        unique_scored.setdefault(identity, []).append(result)
+    scored = [
+        max(
+            candidates,
+            key=lambda result: (result.score, result.last_activity or "", result.source),
+        )
+        for candidates in unique_scored.values()
+    ]
+
+    children: dict[tuple[str, str], dict[str, IndexedSession]] = {}
+    for session in all_sessions:
+        if session.parent_id:
+            children.setdefault((session.client, session.parent_id), {}).setdefault(
+                session.session_id, session,
+            )
+    if include_subagents:
+        scored = [
+            dataclasses.replace(
+                result,
+                subagent_count=len(children.get((result.client, result.session_id), ())),
+            )
+            for result in scored
+        ]
+    else:
+        grouped: dict[tuple[str, str], list[SearchResult]] = {}
+        for result in scored:
+            family_id = result.parent_id or result.session_id
+            grouped.setdefault((result.client, family_id), []).append(result)
+        family_results: list[SearchResult] = []
+        for (client_name, family_id), members in grouped.items():
+            parent_session = next(
+                (session for session in all_sessions
+                 if session.client == client_name and session.session_id == family_id
+                 and not session.parent_id),
+                None,
+            )
+            parent_result = next(
+                (item for item in members if item.session_id == family_id), None,
+            )
+            child_results = [item for item in members if item.session_id != family_id]
+            best_child = max(child_results, key=lambda item: item.score, default=None)
+            base = parent_result or (best_child if parent_session is None else None)
+            if base is None:
+                assert parent_session is not None
+                base = SearchResult(
+                    client=parent_session.client,
+                    session_id=parent_session.session_id,
+                    source=parent_session.source,
+                    last_activity=parent_session.last_activity,
+                    matched_terms=(),
+                    score=0.0,
+                    title=parent_session.title or (parent_session.first_prompt or "")[:80] or None,
+                    cwd=parent_session.cwd,
+                    first_activity=parent_session.first_activity,
+                    first_prompt=parent_session.first_prompt,
+                    last_assistant=parent_session.last_assistant,
+                    operator_turns=parent_session.operator_turns,
+                    assistant_turns=parent_session.assistant_turns,
+                    resume_command=_resume_command(
+                        parent_session.client, parent_session.session_id, parent_session.cwd,
+                    ),
+                    extract_command=_extract_command(
+                        parent_session.client, parent_session.session_id, parent_session.source,
+                    ),
+                )
+            score = (parent_result.score if parent_result else 0.0) + (
+                0.35 * best_child.score if best_child else 0.0
+            )
+            evidence = max(members, key=lambda item: item.score)
+            family_terms = tuple(dict.fromkeys(
+                term for item in members for term in item.matched_terms
+            ))
+            family_breakdown: dict[str, Counter[str]] = {}
+            for item in members:
+                for term, fields in (item.field_breakdown or {}).items():
+                    family_breakdown.setdefault(term, Counter()).update(fields)
+            activity_values = [item.last_activity for item in members if item.last_activity]
+            first_activity_values = [item.first_activity for item in members if item.first_activity]
+            family_results.append(dataclasses.replace(
+                base,
+                matched_terms=family_terms,
+                score=score,
+                last_activity=max(activity_values, default=base.last_activity),
+                first_activity=min(first_activity_values, default=base.first_activity),
+                matched_snippet=evidence.matched_snippet,
+                snippet_role=evidence.snippet_role,
+                snippet_synthetic=evidence.snippet_synthetic,
+                operator_turns=sum(item.operator_turns for item in members),
+                assistant_turns=sum(item.assistant_turns for item in members),
+                matching_records=sum(item.matching_records for item in members),
+                matching_operator_turns=sum(item.matching_operator_turns for item in members),
+                subagent_count=len(children.get((client_name, family_id), ())),
+                matched_sessions=tuple(item.session_id for item in members),
+                field_breakdown={term: dict(fields) for term, fields in family_breakdown.items()} or None,
+                current=any(item.current for item in members),
+                pasted_content=any(item.pasted_content for item in members),
+                active_on_date=active_on_label,
+                active_on_records=sum(item.active_on_records for item in members),
+                active_on_first=min(
+                    (item.active_on_first for item in members if item.active_on_first),
+                    default=None,
+                ),
+                active_on_last=max(
+                    (item.active_on_last for item in members if item.active_on_last),
+                    default=None,
+                ),
+            ))
+        scored = family_results
+
+    if active_on:
+        if sort_by == "date":
+            scored.sort(key=lambda result: (
+                result.matching_operator_turns, result.last_activity or "",
+                round(result.score, 3),
+            ), reverse=True)
+        else:
+            scored.sort(key=lambda result: (
+                result.matching_operator_turns, round(result.score, 3),
+                result.last_activity or "",
+            ), reverse=True)
+    elif sort_by == "date":
+        scored.sort(key=lambda result: (
+            result.last_activity or "", round(result.score, 3),
+        ), reverse=True)
+    else:
+        scored.sort(key=lambda result: (
+            round(result.score, 3), len(result.matched_terms),
+            result.matching_operator_turns, result.last_activity or "",
+        ), reverse=True)
+    try:
+        index.save_last_results([
+            (result.client, result.session_id, result.source, result.score)
+            for result in scored
+        ], query=query, mode="indexed")
+    except RuntimeError as exc:
+        raise SearchError(str(exc)) from exc
+    return SearchResults(
+        scored,
+        skipped=skipped,
+        searched_clients=searchable_clients,
+        current_session_ambiguity=current_ambiguity,
+        total_hits=len(scored),
+        index_updated=updated,
+        index_reused=reused,
+    )
+
+
+def _search_snippet(text: str, terms: Sequence[str], *, limit: int = 180) -> str:
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= limit:
+        return cleaned
+    starts = [cleaned.casefold().find(term.casefold()) for term in terms]
+    starts = [position for position in starts if position >= 0]
+    start = max(0, min(starts) - limit // 4) if starts else 0
+    end = min(len(cleaned), start + limit)
+    snippet = cleaned[start:end]
+    if start:
+        snippet = "…" + snippet
+    if end < len(cleaned):
+        snippet += "…"
+    return snippet
+
+
+def _phrase_occurs(text: str, phrase: str) -> bool:
+    normalized_text = " ".join(text.casefold().split())
+    normalized_phrase = " ".join(phrase.casefold().split())
+    pattern = r"(?<!\w)" + re.escape(normalized_phrase) + r"(?!\w)"
+    return re.search(pattern, normalized_text) is not None
+
+
+def _is_current_search_call(
+    text: str, terms: tuple[str, ...], term_match: str = "exact",
+) -> bool:
+    """Recognize the stored command for this query without caching query state."""
+    if not text or not re.search(r"\bnyxloom-harness\s+search\b", text, re.IGNORECASE):
+        return False
+    present = set(_terms(text))
+    if term_match == "prefix":
+        return all(any(token.startswith(term) for token in present) for term in terms)
+    return all(term in present for term in terms)
+
+
 def _opencode_term_counts(
     store: Path,
     terms: tuple[str, ...] | None = None,
@@ -2256,9 +4404,9 @@ def _documents(
     track_modified_epoch: bool = True,
     discovered_sessions: Sequence[_DiscoveredSession] | None = None,
 ) -> list[_Document]:
-    if fast and client == "opencode":
+    if fast and client not in ("codex", "claude"):
         raise SearchError(
-            "--fast supports Codex and Claude JSONL stores only; select them with "
+            "--fast supports Codex and Claude JSONL stores only; select only "
             "--client codex and/or --client claude"
         )
     found = (
@@ -2435,7 +4583,9 @@ def _documents(
             current_invocation = bool(
                 search_filter and search_filter.current_invocation_seen
             )
-            modified_epoch = None
+            modified_epoch = (
+                _activity_epoch(last_activity) if track_modified_epoch else None
+            )
         elif rg_counts is not None:
             counts = counts_by_identity.get(file_identity, Counter())
             if file_identity not in activity_by_identity:
@@ -2507,6 +4657,18 @@ def search_sessions(
     term_match: str = "exact",
     fast: bool = False,
     include_current: bool = False,
+    index_path: str | Path | None = None,
+    reindex: bool = False,
+    role: str | None = None,
+    phrase: str | None = None,
+    include_synthetic: bool = False,
+    include_subagents: bool = False,
+    on_date: str | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    date_order: str | None = None,
+    active_on: str | None = None,
+    explain: bool = False,
     progress: Progress | None = None,
 ) -> SearchResults:
     """Find sessions containing the requested query words and rank matches.
@@ -2524,46 +4686,47 @@ def search_sessions(
     explicit client selections still raise on an unusable store.
 
     The invoking session is excluded unless ``include_current`` is true. An
-    exported session ID is authoritative. When none is available, a five-minute
-    modification-time fallback looks for transcripts containing this search
-    command. It excludes a transcript only when exactly one qualifies; when
-    several qualify, none are excluded and
+    exported session ID is authoritative for its own client. When a selected
+    client has no ID, a five-minute modification-time fallback looks for
+    transcripts containing this search command. It excludes a source only
+    when exactly one qualifies; when several qualify, none are excluded and
     ``SearchResults.current_session_ambiguity`` reports the count.
     """
     terms = _terms(query)
-    if fast and not all(token.isascii() for token in _WORD.findall(query)):
-        raise SearchError("--fast currently supports ASCII query words only")
     if client is None:
         selected = CLIENTS
     elif isinstance(client, str):
         selected = (client,)
     else:
         selected = tuple(dict.fromkeys(client))
-    unknown_clients = [name for name in selected if name not in CLIENTS]
-    if unknown_clients:
-        raise SearchError(
-            f"unknown client {unknown_clients[0]!r}; expected one of: {', '.join(CLIENTS)}"
-        )
-    if fast and (
-        not selected or any(name == "opencode" for name in selected)
-    ):
-        raise SearchError(
-            "--fast supports Codex and Claude JSONL stores only; select them with "
-            "--client codex and/or --client claude"
-        )
-    if sort_by not in SORT_ORDERS:
-        raise SearchError(f"unknown sort order {sort_by!r}; expected one of: {', '.join(SORT_ORDERS)}")
-    if word_match not in WORD_MATCHES:
-        raise SearchError(
-            f"unknown word match mode {word_match!r}; expected one of: {', '.join(WORD_MATCHES)}"
-        )
-    if term_match not in TERM_MATCHES:
-        raise SearchError(
-            f"unknown term match mode {term_match!r}; expected one of: {', '.join(TERM_MATCHES)}"
-        )
+    if role is None:
+        role = "any" if fast or index_path is None else "user"
+    date_lower, date_upper = _validate_search_options(
+        query,
+        terms,
+        clients=selected,
+        sort_by=sort_by,
+        word_match=word_match,
+        term_match=term_match,
+        fast=fast,
+        index_path=index_path,
+        reindex=reindex,
+        role=role,
+        phrase=phrase,
+        include_synthetic=include_synthetic,
+        include_subagents=include_subagents,
+        on_date=on_date,
+        from_date=from_date,
+        to_date=to_date,
+        date_order=date_order,
+        active_on=active_on,
+        explain=explain,
+    )
     roots = _source_roots(source_roots)
-    current_ids = _current_session_ids()
-    track_modified_epoch = not include_current and not current_ids
+    current_ids_by_client = _current_session_ids_by_client()
+    track_modified_epoch = not include_current and any(
+        not current_ids_by_client.get(name) for name in selected
+    )
 
     # Probe every selected store before starting the longer transcript pass.
     # Default discovery is resilient: an unavailable client is retained as a
@@ -2629,8 +4792,42 @@ def search_sessions(
                 discovery_failed.add(name)
                 continue
 
-    documents: list[_Document] = []
     searchable_clients: list[str] = []
+    for name in probe_passed:
+        if name not in discovery_failed and name in present_clients:
+            searchable_clients.append(name)
+    if index_path is not None:
+        if not searchable_clients:
+            return SearchResults(
+                (), skipped=skipped, searched_clients=(), total_hits=0,
+            )
+        return _search_indexed_sessions(
+            query,
+            terms,
+            selected=searchable_clients,
+            discovered=discovered,
+            searchable_clients=searchable_clients,
+            skipped=skipped,
+            source_roots=roots,
+            index_path=index_path,
+            reindex=reindex,
+            strict_clients=client is not None,
+            sort_by=sort_by,
+            word_match=word_match,
+            term_match=term_match,
+            include_current=include_current,
+            role=role,
+            phrase=phrase,
+            include_synthetic=include_synthetic,
+            include_subagents=include_subagents,
+            date_lower=date_lower,
+            date_upper=date_upper,
+            active_on=active_on,
+            explain=explain,
+            progress=progress,
+        )
+
+    documents: list[_Document] = []
     for name in probe_passed:
         if name in discovery_failed:
             continue
@@ -2651,20 +4848,22 @@ def search_sessions(
                 raise
             skipped.append(SkippedStore(name, " ".join(str(exc).splitlines())))
             continue
-        if name in present_clients:
-            searchable_clients.append(name)
 
     current_session_ambiguity = 0
     if not include_current:
-        if current_ids:
-            documents = [
-                document for document in documents
-                if document.session_id.casefold() not in current_ids
-            ]
-        else:
+        documents = [
+            document for document in documents
+            if document.session_id.casefold()
+            not in current_ids_by_client.get(document.client, ())
+        ]
+        fallback_documents = [
+            document for document in documents
+            if not current_ids_by_client.get(document.client)
+        ]
+        if fallback_documents:
             now = time.time()
             recent_invocations = [
-                document for document in documents
+                document for document in fallback_documents
                 if document.current_search_invocation
                 and document.modified_epoch is not None
                 and 0 <= now - document.modified_epoch <= _CURRENT_SESSION_HEURISTIC_SECONDS
@@ -2733,4 +4932,230 @@ def search_sessions(
         skipped=skipped,
         searched_clients=searchable_clients,
         current_session_ambiguity=current_session_ambiguity,
+    )
+
+
+def _compile_record_pattern(
+    pattern: str, *, literal: bool, case_sensitive: bool,
+) -> re.Pattern[str]:
+    if not pattern:
+        raise SearchUsageError("record search pattern must not be empty")
+    expression = re.escape(pattern) if literal else pattern
+    flags = 0 if case_sensitive else re.IGNORECASE
+    try:
+        return re.compile(expression, flags)
+    except re.error as exc:
+        raise SearchUsageError(f"invalid record search regex: {exc}") from exc
+
+
+def _projection_context(record: Any) -> RecordSearchContext:
+    return RecordSearchContext(
+        timestamp=record.timestamp,
+        role=record.projection_role,
+        record_type=record.record_type,
+        text=record.text,
+        synthetic=record.synthetic,
+    )
+
+
+def search_record_hits(
+    pattern: str,
+    *,
+    scopes: Sequence[str] = (),
+    project_dir: str | Path | None = None,
+    session_ref: str | None = None,
+    extra_paths: Sequence[str | Path] = (),
+    client: str | Sequence[str] | None = None,
+    source_roots: Sequence[str | Path] | None = None,
+    role: str = "any",
+    record_types: Sequence[str] = (),
+    context: int = 0,
+    literal: bool = False,
+    case_sensitive: bool = False,
+    include_synthetic: bool = False,
+    index_path: str | Path | None = None,
+    reindex: bool = False,
+    progress: Progress | None = None,
+) -> RecordSearchResults:
+    """Find normalized record hits in explicitly bounded, indexed sources.
+
+    The regex is compiled before any source path is inspected. Selected source
+    records are refreshed through the shared projection index, then matched in
+    one ordered streaming pass; context and aggregate counts use that same pass.
+    """
+    matcher = _compile_record_pattern(
+        pattern, literal=literal, case_sensitive=case_sensitive,
+    )
+    if role == "user":
+        role = "operator"
+    if role not in {
+        "any", "operator", "assistant", "tool", "agent", "system",
+        "document", "metadata",
+    }:
+        raise SearchUsageError(
+            "record --role must be operator, assistant, tool, agent, system, "
+            "document, metadata, or any"
+        )
+    invalid_types = [name for name in record_types if name not in RECORD_TYPES]
+    if invalid_types:
+        raise SearchUsageError(
+            f"unknown record type {invalid_types[0]!r}; expected: "
+            + ", ".join(sorted(RECORD_TYPES))
+        )
+    if isinstance(context, bool) or not isinstance(context, int) or context < 0:
+        raise SearchUsageError("--context must be a non-negative integer")
+    selected, discovered, scope_skips, scope_diagnostics = _record_scope_sources(
+        scopes=scopes,
+        project_dir=project_dir,
+        session_ref=session_ref,
+        extra_paths=extra_paths,
+        client=client,
+        source_roots=source_roots,
+        progress=progress,
+    )
+    try:
+        index, updated, reused, _active, failed, index_skips = _refresh_search_index(
+            selected,
+            discovered,
+            source_roots=None,
+            index_path=index_path,
+            reindex=reindex,
+            strict_clients=True,
+            progress=progress,
+            prune_index=False,
+        )
+    except SearchError:
+        raise
+    except RuntimeError as exc:
+        raise SearchError(str(exc)) from exc
+    if failed:
+        selected = tuple(name for name in selected if name not in failed)
+    skipped = tuple(scope_skips) + tuple(index_skips)
+    keys = tuple(
+        (name, session.session_id, str(Path(session.source).expanduser().resolve()))
+        for name in selected
+        for session in discovered.get(name, ())
+    )
+    try:
+        sessions = index.get_sessions(keys=keys)
+        session_keys = {
+            (session.client, session.session_id, session.source) for session in sessions
+        }
+        records = index.iter_projection_records(keys)
+    except RuntimeError as exc:
+        raise SearchError(str(exc)) from exc
+
+    role_filter = None if role == "any" else role
+    record_type_filter = set(record_types)
+    hits: list[RecordSearchHit] = []
+    counts_by_source_kind: Counter[str] = Counter()
+    counts_by_role: Counter[str] = Counter()
+    counts_by_record_type: Counter[str] = Counter()
+    pending: list[dict[str, Any]] = []
+    previous: list[RecordSearchContext] = []
+    current_key: tuple[str, str, str] | None = None
+
+    def finish_pending() -> None:
+        for item in pending:
+            hits.append(dataclasses.replace(
+                item["hit"], context_after=tuple(item["after"]),
+            ))
+        pending.clear()
+
+    def matches_record(record: Any) -> tuple[str, ...]:
+        matched = ["text"] if matcher.search(record.text) else []
+        fields = record.metadata_fields or {}
+        searchable_fields = (
+            SEARCHABLE_METADATA_FIELDS
+            if record.projection_kind == "metadata"
+            else CONTENT_SEARCHABLE_METADATA_FIELDS
+        )
+        matched.extend(
+            name for name in sorted(searchable_fields)
+            if isinstance(fields.get(name), str) and matcher.search(fields[name])
+        )
+        return tuple(matched)
+
+    for record in records:
+        key = (record.client, record.session_id, record.source)
+        if key not in session_keys:
+            continue
+        if current_key is not None and key != current_key:
+            finish_pending()
+            previous.clear()
+        current_key = key
+        if record.self_search:
+            continue
+        if record.text:
+            context_row = _projection_context(record)
+            for item in pending:
+                item["after"].append(context_row)
+                item["remaining"] -= 1
+            ready = [item for item in pending if item["remaining"] == 0]
+            for item in ready:
+                hits.append(dataclasses.replace(
+                    item["hit"], context_after=tuple(item["after"]),
+                ))
+                pending.remove(item)
+
+        projected_role = record.projection_role
+        if role_filter is not None and projected_role != role_filter:
+            if record.text and context:
+                previous = (previous + [_projection_context(record)])[-context:]
+            continue
+        if record_type_filter and record.record_type not in record_type_filter:
+            if record.text and context:
+                previous = (previous + [_projection_context(record)])[-context:]
+            continue
+        if record.projection_kind == "synthetic" and not include_synthetic:
+            if record.text and context:
+                previous = (previous + [_projection_context(record)])[-context:]
+            continue
+        matched_fields = matches_record(record)
+        if matched_fields:
+            fields = record.metadata_fields or {}
+            display_parts = ([record.text] if "text" in matched_fields else [])
+            display_parts.extend(
+                f"{name}: {fields[name]}"
+                for name in matched_fields if name != "text"
+            )
+            display_text = "\n".join(display_parts)
+            hit = RecordSearchHit(
+                client=record.client,
+                session_id=record.session_id,
+                source=record.source,
+                source_kind=record.source_kind,
+                timestamp=record.timestamp,
+                project=fields.get("project"),
+                parent_session_id=fields.get("parent_session_id"),
+                subagent_id=fields.get("subagent_id"),
+                role=projected_role,
+                record_type=record.record_type,
+                text=display_text,
+                matched_fields=matched_fields,
+                context_before=tuple(previous[-context:]) if context else (),
+                synthetic=record.synthetic,
+            )
+            counts_by_source_kind[record.source_kind] += 1
+            counts_by_role[projected_role] += 1
+            counts_by_record_type[record.record_type] += 1
+            item = {"hit": hit, "after": [], "remaining": context}
+            if context:
+                pending.append(item)
+            else:
+                hits.append(hit)
+        if record.text and context:
+            previous = (previous + [_projection_context(record)])[-context:]
+    finish_pending()
+    return RecordSearchResults(
+        hits,
+        skipped=skipped,
+        scope_diagnostics=scope_diagnostics,
+        searched_clients=selected,
+        total_hits=len(hits),
+        counts_by_source_kind=counts_by_source_kind,
+        counts_by_role=counts_by_role,
+        counts_by_record_type=counts_by_record_type,
+        index_updated=updated,
+        index_reused=reused,
     )

@@ -5,6 +5,12 @@ All notable changes to `agctl` are recorded here.
 ## [Unreleased]
 
 ### Added
+- A read-only adapter for persisted Pi session version 3 files, used by
+  `agctl context advise --pi-session PATH --role ROLE`. It normalizes finalized
+  assistant usage and exact `AGCTL_STATE v1` marker lines in user messages,
+  refuses unknown session versions and later model switches, and treats
+  `totalFromProvider: false` cost estimates as absent. The documented consumer
+  command uses a synthetic fixture.
 - First-party context economics in `src/agctl/context/` and the read-only
   `agctl context analyze|advise|replay` verbs. Inputs are explicit scenario JSON,
   normalized event JSONL and advice/replay JSON; outputs use

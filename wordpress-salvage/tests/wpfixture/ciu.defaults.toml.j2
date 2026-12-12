@@ -1,0 +1,43 @@
+# WordPress salvage disposable test origin. CIU renders this source and owns
+# its runtime config, secret materialization, and Compose lifecycle.
+[wpfixture]
+name = "wpfixture"
+container_prefix = "{% if deploy is defined %}{{ deploy.project_name }}-{{ deploy.environment_tag }}{% else %}wpsalvage-fixture{% endif %}"
+base_url = "{{ deploy.env.shared.WPSFIXTURE_BASE_URL }}"
+title = "Salvage Fixture"
+admin_user = "fixture-admin"
+admin_email = "admin@example.invalid"
+db_name = "wpfixture"
+db_user = "wpfixture"
+cli_image = "wordpress:cli-3.0.1-php8.3@sha256:06b0e31efc424ad870f9c536eb9cf9f10073d854ef8fa7f33d3702d340218df8"
+seed_revision = "salvage-fixture-v1"
+
+[wpfixture.db]
+image = "mariadb:11.4.10@sha256:3b4dfcc32247eb07adbebec0793afae2a8eafa6860ec523ee56af4d3dec42f7f"
+
+[wpfixture.wordpress]
+image = "wordpress:6.9.4-php8.3-apache@sha256:5d2c212561c4b5442ebc4d98933a9cbadcf3dee8888ed3fd9ed44667c27cc905"
+
+[wpfixture.secrets]
+db_password = { directive = "GEN_LOCAL:wpfixture/db_password", mode = "0600", expose_env = "WPFIXTURE_DB_PASSWORD" }
+db_root_password = { directive = "GEN_LOCAL:wpfixture/db_root_password", mode = "0600", expose_env = "WPFIXTURE_DB_ROOT_PASSWORD" }
+admin_password = { directive = "GEN_LOCAL:wpfixture/admin_password", mode = "0600", consumed_by = "hook" }
+
+[wpfixture.hooks]
+post_compose = ["hooks/post_compose_seed.py"]
+
+[wpfixture.health]
+interval = "2s"
+timeout = "5s"
+retries = 30
+start_period = "60s"
+
+[wpfixture.logging]
+max_size = "10m"
+max_file = "3"
+
+[wpfixture.governance]
+enabled = true
+mem_limit = "2g"
+mem_swap_limit = "2g"
+cpus = "2"

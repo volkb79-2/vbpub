@@ -68,6 +68,12 @@ pwmcp/client/*
 # tester-unified reads tls-edge's test extra for the dependency closure
 # generator; the gate binds the source checkout, so only metadata is copied.
 !tls-edge
+# wordpress-salvage is built with the repository-root context only to read its
+# pyproject for the dependency closure; expose NOTHING else (the project and its
+# fixture keep their own build contexts).
+!wordpress-salvage
+wordpress-salvage/*
+!wordpress-salvage/pyproject.toml
 tls-edge/*
 !tls-edge/pyproject.toml
 

@@ -74,6 +74,10 @@ PROJECTS = (
     ("libraries/patchseries/pyproject.toml", ("test",)),
     ("pwmcp/client/pyproject.toml", ("test",)),
     ("tls-edge/pyproject.toml", ("test",)),
+    # wordpress-salvage's LIVE lane runs in this image (tests/runner/); the gate
+    # image must carry its runtime closure (requests, beautifulsoup4) or neither
+    # the live nor the hermetic lane can import the judged checkout.
+    ("wordpress-salvage/pyproject.toml", ("test",)),
 )
 
 #: Projects whose ``[project].dependencies`` are NOT part of the tester closure: the gate needs only

@@ -66,7 +66,9 @@ class TestRealEstate:
         assert report.levels["run-gate-project"] == 3
         assert report.levels["cmru"] == 4
         assert report.levels["nyxloom"] == 1
-        assert report.levels["mdt-cockpit"] == max(report.levels.values()) == 5
+        assert report.levels["mdt-cockpit"] == 5
+        assert report.levels["mdt-vsc-companion"] == 6
+        assert max(report.levels.values()) == 6
         # TLS Edge's current orchestration declaration depends on cli-extended, making it L1.
         assert {name: report.levels[name] for name in ("assay", "tls-edge", "tester-base")} == {
             "assay": 0, "tls-edge": 1, "tester-base": 0,

@@ -3,7 +3,7 @@ kind: backlog-entry
 schema_version: 1
 id: NL-89
 title: "Add Pi support to nyxloom-harness extract-debug"
-status: open
+status: fixed
 type: feature
 severity: low
 component: session-extract
@@ -11,6 +11,8 @@ context_estimate: small
 provenance: "Independent Volker review, 2026-12-09: Pi is supported by extraction, listing and reporting, while extract-debug remains Claude Code only."
 filed_by: "Codex"
 filed_date: "2026-12-09"
+closed_date: "2026-12-10"
+closed_reason: "Pi extract-debug support was already implemented and is verified by the registered behavioral suite; the backlog entry was stale."
 ---
 
 ## Problem

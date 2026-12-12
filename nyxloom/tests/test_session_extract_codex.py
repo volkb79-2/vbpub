@@ -240,6 +240,47 @@ def test_new_generation_item_completed_schema_is_parsed(tmp_path):
     assert "schema migration verified" in visible_marker.text
 
 
+def test_search_projection_and_follow_state_share_event_msg_classification():
+    assert codex.message_projection({"type": "event_msg", "payload": None}) is None
+    assert codex.message_projection({
+        "type": "event_msg", "payload": {"type": "item_completed", "item": None},
+    }) is None
+    assert codex.message_projection({
+        "type": "event_msg", "payload": {
+            "type": "item_completed", "item": {"type": "Reasoning"},
+        },
+    }) is None
+    assert codex.message_projection({
+        "type": "event_msg", "payload": {"type": "user_message"},
+    }) == ("user", "")
+
+    state = codex.StreamState()
+    state.pending_prose_copies.append(([{"title": "question"}], True))
+    codex._advance_stream_state(
+        {"type": "event_msg", "payload": {
+            "type": "user_message", "message": "",
+        }},
+        state,
+        prompt_emitted=True,
+    )
+    assert state.pending_prose_copies
+    codex._advance_stream_state(
+        {"type": "event_msg", "payload": {
+            "type": "user_message", "message": "an answer",
+        }},
+        state,
+        prompt_emitted=True,
+    )
+    assert state.pending_prose_copies == []
+    codex._advance_stream_state(
+        {"type": "event_msg", "payload": {
+            "type": "agent_message", "message": "assistant prose",
+        }},
+        state,
+        prompt_emitted=True,
+    )
+
+
 def test_new_generation_reasoning_emitted_only_when_include_thinking_set(tmp_path):
     fp = _write_new_generation_fixture(tmp_path)
     default = codex.parse(fp, str(fp), ExtractConfig())
