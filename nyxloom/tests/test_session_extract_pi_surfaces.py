@@ -859,6 +859,27 @@ def test_pi_report_handles_record_and_message_summary_rows_and_renders_all_views
     assert stats.render_pi_call_ledger([row for row in rows if not row.pi_is_assistant]) == ""
 
 
+def test_pi_report_keeps_raw_message_projection_for_summary_roles(tmp_path):
+    path = _write(
+        tmp_path / "session.jsonl",
+        _header(),
+        {"type": "message", "message": {
+            "role": "compactionSummary", "summary": "Synthetic summary role.",
+            "model": "synthetic-model", "usage": {"input": 7, "output": 2},
+            "cost": {"input": 0.1, "total": 0.2},
+        }},
+    )
+
+    rows = stats.build_call_rows(path, fmt="pi")
+    summary = next(row for row in rows if "Synthetic summary role." in row.text_preview)
+
+    assert summary.model == "synthetic-model"
+    assert summary.pi_usage == {"input": 7, "output": 2}
+    assert summary.pi_cost == {"input": 0.1, "total": 0.2}
+    assert not summary.pi_is_assistant
+    assert summary.input_tokens == 0
+
+
 @pytest.mark.parametrize(
     ("usage", "key", "expected"),
     [

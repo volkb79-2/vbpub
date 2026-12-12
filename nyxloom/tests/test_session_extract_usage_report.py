@@ -167,6 +167,36 @@ def _family(tmp_path: Path) -> tuple[SessionFamily, Path]:
     return family, runs_dir
 
 
+def test_usage_report_v1_matches_published_json_schema(tmp_path):
+    import jsonschema
+
+    family, runs_dir = _family(tmp_path)
+    report = build_usage_report(family, runs_dir=runs_dir)
+    schema_path = (
+        Path(__file__).resolve().parents[1] / "src" / "nyxloom" / "schemas"
+        / "session-family-usage-v1.schema.json"
+    )
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    validator = jsonschema.Draft202012Validator(schema)
+
+    assert validator.is_valid(report)
+    invalid_code = json.loads(json.dumps(report))
+    invalid_code["family"]["issues"] = [{
+        "code": "future-unreviewed-issue", "disposition": "partial",
+        "path": "/synthetic/source", "detail": "synthetic issue",
+    }]
+    assert not validator.is_valid(invalid_code)
+    invalid_status = json.loads(json.dumps(report))
+    invalid_status["family"]["status"] = "unknown"
+    assert not validator.is_valid(invalid_status)
+    invalid_role = json.loads(json.dumps(report))
+    invalid_role["sessions"][0]["role"] = "future-role"
+    assert not validator.is_valid(invalid_role)
+    invalid_point = json.loads(json.dumps(report))
+    invalid_point["parent_context_growth"]["points"][0]["kind"] = "future-point"
+    assert not validator.is_valid(invalid_point)
+
+
 def test_family_usage_summarizes_sessions_compactions_curve_and_model_day_totals(tmp_path):
     family, runs_dir = _family(tmp_path)
     report = build_usage_report(family, runs_dir=runs_dir, every=2)
@@ -303,6 +333,17 @@ def test_extract_usage_rejects_an_explicitly_empty_runs_dir(capsys, monkeypatch)
     assert "path must not be empty" in output.err
 
 
+def test_extract_usage_rejects_nonpositive_every_before_session_resolution(capsys, monkeypatch):
+    def should_not_resolve(*_args, **_kwargs):
+        raise AssertionError("argument validation must happen before session resolution")
+
+    monkeypatch.setattr(locate, "resolve_session_family", should_not_resolve)
+    result = harness_main(["extract-usage", "missing-session", "--every", "0"])
+    output = capsys.readouterr()
+    assert result != 0
+    assert "must be a positive integer" in output.err
+
+
 def test_shared_usage_projection_matches_extract_report_and_jsonl_metrics(tmp_path):
     first = _claude_call(
         "2026-12-10T00:00:01.000Z", "claude-opus-5", _usage(12, 3, 5, 7),
@@ -386,6 +427,34 @@ def test_usage_reader_yields_before_consuming_later_records(monkeypatch, tmp_pat
     first = next(iter_usage_records(tmp_path / "unused.jsonl", "claude-code"))
     assert first.marker == "first"
     assert first.context_tokens == 1
+
+
+def test_claude_usage_markers_match_filtered_adapter_positions(tmp_path):
+    source = _write_jsonl(tmp_path / "claude.jsonl", [
+        {"type": "file-history-snapshot", "messageId": "metadata-before-transcript"},
+        {
+            "type": "assistant", "timestamp": "2026-12-10T00:00:00Z",
+            "message": {
+                "role": "assistant", "model": "model-a",
+                "usage": _usage(1, 0, 0, 1),
+                "content": [{"type": "text", "text": "Synthetic response."}],
+            },
+        },
+        {
+            "type": "system", "subtype": "compact_boundary",
+            "timestamp": "2026-12-10T00:01:00Z",
+            "compactMetadata": {"trigger": "auto", "preTokens": 20, "postTokens": 5},
+        },
+    ])
+
+    usage_markers = [item.marker for item in iter_usage_records(source, "claude-code")]
+    rows = stats.build_call_rows(source, fmt="claude-code")
+    compact = next(row for row in rows if row.kind == "lifecycle")
+
+    assert usage_markers == ["line0", "line1"]
+    assert compact.marker == "line1"
+    assert compact.is_real_lifecycle
+    assert compact.compact_pre_tokens == 20
 
 
 def test_open_code_family_members_can_share_a_database_path(monkeypatch, tmp_path):
@@ -484,6 +553,42 @@ def test_dates_and_empty_family_report_keep_unknowns_explicit():
     assert "no context observations" in usage_report.render_usage_report(report)
     with pytest.raises(ValueError, match="at least 1"):
         build_usage_report(family, every=0)
+
+
+@pytest.mark.parametrize(
+    ("second_usage", "expected_status", "expected_total", "expected_missing", "issue_code"),
+    [
+        (_usage(10, 2, 3, 4), "complete", 10, 0, "duplicate_claude_usage"),
+        (_usage(20, 2, 3, 4), "indeterminate", None, 1, "conflicting_claude_usage"),
+    ],
+)
+def test_claude_content_block_rows_count_one_message_usage(
+    tmp_path, second_usage, expected_status, expected_total, expected_missing, issue_code,
+):
+    first = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", _usage(10, 2, 3, 4),
+    )
+    first["message"]["id"] = "message-1"
+    second = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", second_usage,
+    )
+    second["message"]["id"] = "message-1"
+    second["message"]["content"] = [{"type": "tool_use", "name": "read"}]
+    source = _write_jsonl(tmp_path / "claude.jsonl", [first, second])
+    member = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=member, members=(member,),
+    )
+
+    report = build_usage_report(family)
+    session = report["sessions"][0]
+    assert report["family"]["status"] == expected_status
+    assert session["assistant_calls"] == 1
+    assert session["usage_records_observed"] == 1
+    assert session["tokens"]["input_tokens"]["total"] == expected_total
+    assert session["tokens"]["input_tokens"]["missing_records"] == expected_missing
+    assert issue_code in {issue["code"] for issue in report["family"]["issues"]}
 
 
 def test_codex_missing_cache_subsets_do_not_become_zeroes():
@@ -1184,7 +1289,8 @@ def test_run_issues_keep_safe_path_details_and_duplicate_sources_are_reported(
         },
         {
             "code": "duplicate_run", "disposition": "informational",
-            "path": str(unsupported), "detail": "run source was listed more than once",
+            "path": str(unsupported),
+            "detail": "run source was resolved from more than one family reference",
         },
         {
             "code": "unsupported_run_log", "disposition": "partial",
@@ -1437,7 +1543,8 @@ def test_codex_exec_resumed_thread_files_remain_distinct_runs(tmp_path):
         "detail": "source contains no recognized token-usage records; token totals are unknown",
     }, {
         "code": "duplicate_run", "disposition": "informational",
-        "path": str(first), "detail": "run source was listed more than once",
+        "path": str(first),
+        "detail": "run source was resolved from more than one family reference",
     }, {
         "code": "no_usage_recorded", "disposition": "informational",
         "path": str(second),
@@ -1678,6 +1785,23 @@ def test_ambiguous_linked_run_detection_is_partial_with_specific_issue(monkeypat
     }]
 
 
+def test_ambiguous_detect_suggests_format_but_linked_report_does_not(monkeypatch, tmp_path):
+    from nyxloom.session_extract import adapters
+
+    run_path = _write_jsonl(tmp_path / "ambiguous.jsonl", [{"synthetic": True}])
+    monkeypatch.setattr(adapters, "ADAPTERS", [
+        SimpleNamespace(name="fixture-a", sniff=lambda _path: True),
+        SimpleNamespace(name="fixture-b", sniff=lambda _path: True),
+    ])
+    with pytest.raises(adapters.DetectionError, match="pass --format explicitly"):
+        adapters.detect(run_path)
+    # A linked run is autodetected independently; the root's --format does
+    # not choose a parser for this path.
+    with pytest.raises(usage_report._AmbiguousUsageSource) as caught:
+        usage_report._run_format(run_path)
+    assert "pass --format explicitly" not in str(caught.value)
+
+
 def test_run_format_rejects_detected_but_unsupported_usage_adapter(monkeypatch, tmp_path):
     from nyxloom.session_extract import adapters
 
@@ -1699,9 +1823,21 @@ def test_totals_do_not_treat_identity_metadata_as_token_usage():
 
 
 def test_run_directory_must_exist_as_a_directory(tmp_path):
+    source = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    member = FamilyMember("claude", "root", source, "primary")
     family = SessionFamily(
-        client="pi", root_session_id=None, requested_path=tmp_path,
-        primary=None, members=(),
+        client="claude", root_session_id="root", requested_path=source,
+        primary=member, members=(member,),
     )
-    with pytest.raises(ValueError, match="runs directory is not a directory"):
-        build_usage_report(family, runs_dir=tmp_path / "missing-runs")
+    missing = tmp_path / "missing-runs"
+    report = build_usage_report(family, runs_dir=missing)
+
+    assert report["family"]["status"] == "indeterminate"
+    assert report["sessions"][0]["assistant_calls"] == 1
+    assert report["family"]["issues"] == [{
+        "code": "runs_dir_unavailable", "disposition": "indeterminate",
+        "path": str(missing),
+        "detail": f"ValueError: runs directory is not a directory: {missing}",
+    }]
