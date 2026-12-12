@@ -1715,6 +1715,19 @@ practice. The events ring and span table stay on the server thread after that ch
 first so the internal shutdown path has the required signal behavior before writer ownership is
 introduced.
 
+**Evidence status (2026-12-12).** The precondition is met: HOB-92 closed in S3 (`de7919732`, the
+signalfd stop path). The criterion itself is still **unmeasured**, and not for want of traffic: the
+probe prints one line per sealed append (`bins/probe/src/live.rs:730`, `seal_stall_line`, fed by the
+injected clock at `:104`) with **no threshold**, but no recorded run has ever kept the probe's
+stderr. `.controller-state/hostobs/evidence/s1-vm-20261209/serial-transcript.txt` (161 KB) and
+`evidence/hob99-native-container-20261210/{out4,out5,out6}/transcript.txt` contain **zero**
+`hostobs-probe:` lines, so neither the S1 VM run nor the three HOB-99 live runs can answer this.
+An append seals only when it reaches the segment's own bound (`record_event` → `AppendOutcome
+{ sealed }`); `seal_all` at stop (`:470`) reports failures only, with no elapsed time. The next step
+is therefore a run that keeps probe stderr (journal or a redirected file) across at least one
+rotation — an ad-hoc container on a test host, which needs the operator's word — not a code change.
+Do not build the writer thread from a stall the probe has never printed.
+
 Source: M3 B5 operator decision, 2026-11-26.
 
 ## HOB-110 — Accepted point has no idle-arm test
