@@ -70,7 +70,19 @@ The slice reads are anchored at the cgroup mount, not at the sampler's root. sys
 rejected: PROBE-PROCESS.md §(g) licenses that key to be a subtree or a fixture tree, so re-rooting
 systemd's absolute paths under it makes a healthy slice answer `unsupported` for six files that
 exist — a complete, plausible reply that says the wrong thing. The read root is therefore a fixed
-host fact and not a configuration key.
+host fact and not a configuration key. The slice chain is read out of that same path —
+`slice_ancestors` walks the `.slice` components of the resolved absolute `ControlGroup` — so a
+`loaded` unit whose `ControlGroup` is empty has no chain to walk, and it answers `unit-not-running`
+(WIRE §4.13) rather than with a partial fact set.
+
+Reading systemd's `Slice` property is the recorded alternative to that refusal: a fourth `-p` on the
+same `systemctl show` child, not a guess, would let a loaded-but-not-running `.service` still answer
+its ancestor slices, with the reply's `control_group` absent. Its cost is exactly that —
+`control_group` becomes nullable, so every consumer must tell "this build did not ask" apart from
+"the unit has no cgroup". It is not taken now: a nullable field outlives the round that adds it, and
+the queue that wants it (HOB-124's vm-lab retarget, slice limits for a unit that is not running)
+can pay for it in its own contract change. When that request arrives, this paragraph is the answer to
+"why not now".
 
 Two facts stay host facts, and no gate here proves them: whether the configured program exists
 and can reach a running systemd, and whether a real cgroup tree answers the six reads. A third
