@@ -21,6 +21,7 @@ events_ring_bytes = 4194304
 [resource_limits]
 authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
 # The systemd client the resolver executes: absolute, never a `PATH` name. A host that keeps
-# its client elsewhere overrides this beside the shipped file; the installed unit needs no
-# new grant for it (the resolver only reads and connects, see the design guide).
+# its client elsewhere overrides this beside the shipped file. The installed unit needs no new
+# *path* grant for it; whether the configured program can reach a running systemd is a host
+# fact, not a grant, and no gate proves it (design guide, "Two facts stay host facts").
 systemctl_path = "/usr/bin/systemctl"

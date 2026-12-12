@@ -322,7 +322,8 @@ impl UnitResolver for RefusingResolver {
 /// # Errors
 ///
 /// [`LimitsRefusal::UnitUnresolvable`], [`LimitsRefusal::UnitNotLoaded`],
-/// [`LimitsRefusal::CgroupPathNotAbsolute`] or [`LimitsRefusal::Internal`].
+/// [`LimitsRefusal::UnitNotRunning`], [`LimitsRefusal::CgroupPathNotAbsolute`] or
+/// [`LimitsRefusal::Internal`].
 pub fn limits_facts(host_facts: &HostFacts, unit: &str) -> Result<LimitsFacts, LimitsRefusal> {
     let resolution = host_facts.resolver.show(unit)?;
     let resolved = crate::systemd::resolve(&resolution, &host_facts.authored_fragment_roots)?;
