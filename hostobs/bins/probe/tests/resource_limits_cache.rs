@@ -312,4 +312,22 @@ fn the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts() 
         2,
         "a resolution belongs to the tick that paid for it and no longer"
     );
+
+    // The key is the published sequence, not the turn's clock: `begin_turn` sets `now_ns` too,
+    // so a cache keyed on the clock would read this as a new turn. Advancing only the clock,
+    // while tick 2 stays the published tick, must not resolve again.
+    assert!(
+        !backend.begin_turn(3),
+        "tick 2 is still the published tick"
+    );
+    let fourth = backend
+        .resource_limits(&args("foo.service"))
+        .expect("an authored unit");
+    assert_eq!(fourth.slices[0].memory.current, Fact::u64(8192));
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the cache is keyed by the published sequence: a newer turn's clock alone resolves \
+         nothing"
+    );
 }
