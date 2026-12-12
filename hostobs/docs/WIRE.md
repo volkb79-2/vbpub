@@ -801,7 +801,9 @@ facts `unknown` (the resolver's cgroup was not under the tree that was read), wh
 inside a directory that exists keeps the `unsupported` meaning above. For `cpu.max`, quota and period remain separate: quota `"max"` means no quota and is
 never converted to a large number. A returned unit must resolve through systemd to `LoadState =
 loaded`, with a `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`; it
-must not be inferred from a name or cgroup directory alone. The allowed roots come from the required,
+must not be inferred from a name or cgroup directory alone. The resolved unit belongs to the
+turn's published tick, so `control_group` may have been resolved earlier in that tick, while the
+`slices` facts are read for the request itself. The allowed roots come from the required,
 nonempty `[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml`, and the
 systemd client the probe executes comes from the required, absolute `[resource_limits].systemctl_path`
 beside it (there is no `PATH` lookup); there is no
