@@ -6,12 +6,14 @@ import io
 import json
 import socket
 from argparse import Namespace
+from pathlib import Path
 
 import pytest
 from cli_extended import CliIdentity
 
 from agctl import config as ag_config
 from agctl.cli import build_cli
+from agctl.context.pi_session import read_pi_session_events
 from agctl.context.verbs import _advice_inputs, load_scenarios
 
 
@@ -118,6 +120,132 @@ def test_advise_emits_reference_advice_and_is_deterministic(
     assert report["renewal"]["threshold_tokens"] == 171720
     assert report["session"]["availability"]["growth"]["state"] == "available"
     assert list(isolated_controller_home.iterdir()) == []
+
+
+def test_advise_pi_session_matches_normalized_events_and_keeps_schema(
+    context_examples, isolated_controller_home, tmp_path
+):
+    pi_session = Path(__file__).parent / "fixtures" / "pi-session-v3.jsonl"
+    normalized_events = tmp_path / "normalized-events.jsonl"
+    events = read_pi_session_events(pi_session, "implementer")
+    normalized_events.write_text(
+        "".join(json.dumps(event, separators=(",", ":")) + "\n" for event in events),
+        encoding="utf-8",
+    )
+    common = [
+        "context",
+        "advise",
+        "--config",
+        str(context_examples / "advice-pi.json"),
+        "--json",
+    ]
+
+    pi_first = _run(
+        _app(), [*common, "--pi-session", str(pi_session), "--role", "implementer"]
+    )
+    pi_second = _run(
+        _app(), [*common, "--pi-session", str(pi_session), "--role", "implementer"]
+    )
+    pi_with_matching_id = _run(
+        _app(),
+        [
+            *common,
+            "--pi-session",
+            str(pi_session),
+            "--role",
+            "implementer",
+            "--session",
+            "synthetic-pi-session",
+        ],
+    )
+    explicit = _run(
+        _app(), [*common, "--events", str(normalized_events), "--session", "synthetic-pi-session"]
+    )
+
+    assert pi_first == pi_second == pi_with_matching_id == explicit
+    assert json.loads(pi_first[1])["schema"] == "compaction-advice/1"
+    assert json.loads(pi_first[1])["session"]["phase"] == "productive"
+
+
+def test_advise_pi_session_role_and_source_options_are_validated(
+    context_examples, isolated_controller_home
+):
+    common = ["context", "advise", "--config", str(context_examples / "advice.json")]
+    status, _, error = _run(_app(), [*common, "--pi-session", "missing-role.json"])
+    assert status == 2
+    assert "--role" in error and "--pi-session" in error and "required" in error
+    assert "missing-role.json" in error
+
+    status, _, error = _run(
+        _app(), [*common, "--events", str(context_examples / "events.jsonl"), "--role", "reviewer"]
+    )
+    assert status == 2 and "--role requires --pi-session" in error
+
+    status, _, error = _run(_app(), [*common, "--events", str(context_examples / "events.jsonl")])
+    assert status == 2 and "--session is required with --events" in error
+
+    status, _, error = _run(_app(), common)
+    assert status == 2 and "one of the arguments --events --pi-session is required" in error
+
+    pi_session = Path(__file__).parent / "fixtures" / "pi-session-v3.jsonl"
+    status, _, error = _run(
+        _app(),
+        [
+            *common,
+            "--pi-session",
+            str(pi_session),
+            "--role",
+            "implementer",
+            "--session",
+            "different-session",
+        ],
+    )
+    assert status == 2 and "not 'different-session'" in error
+    assert pi_session.name in error
+
+    status, _, error = _run(
+        _app(),
+        [
+            *common,
+            "--events",
+            str(context_examples / "events.jsonl"),
+            "--pi-session",
+            "also-session.jsonl",
+            "--role",
+            "reviewer",
+        ],
+    )
+    assert status == 2 and "not allowed with argument" in error
+
+
+def test_advise_pi_session_refusals_keep_file_line_and_exit_two(
+    context_examples, isolated_controller_home
+):
+    common = ["context", "advise", "--config", str(context_examples / "advice.json")]
+    cases = (
+        ("pi-session-unknown-version.jsonl", 1, "unsupported session version 99"),
+        (
+            "pi-session-missing-model.jsonl",
+            2,
+            "no model_change before the first assistant request",
+        ),
+    )
+    fixture_dir = Path(__file__).parent / "fixtures"
+    for name, line_number, message in cases:
+        path = fixture_dir / name
+        status, _, error = _run(
+            _app(),
+            [
+                *common,
+                "--pi-session",
+                str(path),
+                "--role",
+                "implementer",
+            ],
+        )
+        assert status == 2
+        assert f"{path}:line {line_number}:" in error
+        assert message in error
 
 
 def test_advise_uses_selected_agctl_role_profile_for_missing_facts(context_examples, isolated_controller_home):

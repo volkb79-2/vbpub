@@ -35,7 +35,7 @@
 | KI-205 | OPEN (filed 2026-11-24, P-core-06 review follow-ups: watchdog escaped PIDs unprinted, SystemExit(143) swallowed by refusal handlers, test gaps, stale 0.3.0 prose) | — |
 | KI-204 | OPEN (filed 2026-11-24, tester-unified/build-image.sh by hand: undeclared env and builder assumptions) | — |
 | KI-203 | OPEN (filed 2026-11-24, operator challenge: promotion refuses a clean merge when main touched the project) | — |
-| KI-202 | OPEN (filed 2026-11-24, repo-wide GitHub "Latest" follows the last cmru release) | — |
+| KI-202 | OPEN — **the 8.1.0 `make_latest: "false"` did NOT fix it** (measured 2026-12-09/10: `false` is a no-op in every form; only `true` moves the badge, which is assigned to the newest non-draft/non-prerelease release and can never be cleared). Badge restored to `cmru-v8.0.0`. Real options are prerelease/draft publishing, documenting it, or an operator PATCH per publish; the installer single-page limit also remains | — |
 | KI-201 | OPEN (filed 2026-11-24, test-policy-v0.1.0 push failure) | — |
 | KI-200 | OPEN (filed 2026-11-24, Opus design review) | — |
 | KI-199 | OPEN (filed 2026-11-24, Opus design review) | — |
@@ -4411,9 +4411,34 @@ Review notes for the implementation (2026-11-24):
 
 ## KI-202 - every cmru release becomes the repository-wide GitHub "Latest"
 
-**Status:** OPEN (filed 2026-11-24); severity: medium.
+**Status:** PARTIALLY FIXED in 8.1.0, and its stated FIX IS MEASURED WRONG (2026-12-10); severity
+STILL OPEN. `create_release` now sends `"make_latest": "false"` (commit `71d44e74f`), but that
+does **not** prevent the badge: measured on v8.1.0's own release minutes after publishing,
+`releases/latest` returned `cmru-v8.1.0`, and direct API experiments on 2026-12-10 established:
 
-`release.GitHubAPI.create_release` (`release.py:219`) posts `{tag_name, name, body[, target_commitish]}` with no `make_latest` field. GitHub defaults `make_latest` to `true` for a non-draft, non-prerelease release, so every cmru release, including the thin `<prefix>-latest` pointer releases, takes over the repo-global Latest badge and the `releases/latest` endpoint. On 2026-11-24 `gh api repos/volkb79-2/vbpub/releases/latest` returned `test-policy-latest`. In a monorepo with per-tool tag prefixes, "Latest" is meaningless and misleads anything that follows it: docs links, install one-liners, and third-party tooling that defaults to `releases/latest`. cmru's own resolution is not affected: `resolve_latest` scans `<prefix>-v*` across pages.
+| request | effect on `releases/latest` |
+|---|---|
+| `{"make_latest": true}` (either JSON boolean or the string `"true"`) | moves the badge to that release |
+| `{"make_latest": false}` (JSON boolean) | **ignored** — badge unchanged |
+| `{"make_latest": "false"}` (string, what cmru sends) | **ignored** — badge unchanged |
+
+So `false` is not an instruction to release the badge; it is a no-op. The badge is assigned to
+the newest non-draft, non-prerelease release and can only be MOVED, never cleared. The only
+routes that actually keep a monorepo badge off a tool's release are therefore: (a) publish that
+tool's releases as **prerelease** or **draft** (they are then never candidates), or (b) accept the
+badge and document that `releases/latest` is meaningless in a monorepo, or (c) an operator
+PATCHing the badge to a chosen release after each publish — which is the same manual step KI-202
+was filed to remove. The `"make_latest": "false"` field is harmless and stays (it does state the
+intent), but it must not be recorded as the fix.
+
+**What the item originally said, kept for the record.** `release.GitHubAPI.create_release`
+(`release.py:219`) posted `{tag_name, name, body[, target_commitish]}` with no `make_latest`
+field, so every cmru release, including the thin `<prefix>-latest` pointer releases, took over
+the repo-global Latest badge. On 2026-11-24 `releases/latest` returned `test-policy-latest`. In a
+monorepo with per-tool tag prefixes, "Latest" is meaningless and misleads anything that follows
+it: docs links, install one-liners, and third-party tooling that defaults to `releases/latest`.
+cmru's own resolution is not affected: `resolve_latest` scans `<prefix>-v*` across pages. The
+second half (the installer `resolve_latest_tag` single-page limit) remains unfixed.
 
 A second, related limit is in the generated installer `templates/get.py.tmpl` (rendered into `ciu/get.py`, `pwmcp/get.py` and `tls-edge/get.py`). `resolve_latest_tag` reads ONE page (`?per_page=100`) and filters by prefix. Once more than 100 newer releases of other tools exist, a tool's newest release falls off that page: the installer then picks an older version, or fails with "No ... releases found".
 

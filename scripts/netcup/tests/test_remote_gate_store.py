@@ -412,7 +412,7 @@ def test_a_pack_that_fails_on_its_own_is_still_collect_failed_inside_the_cancel_
 
 def lane_stop_skipped(sandbox):
     """A fake docker that records the handler's lane stop instead of running it. In this scenario the lane has already EXITED, so its
-    recorded pid may belong to an unrelated process by now (the pre-existing hazard NC-76); a test must never signal that."""
+    recorded pid may belong to an unrelated process by now (the pre-existing hazard NC-77); a test must never signal that."""
     real = sandbox.tmp / "bin" / "docker-orig"
     (sandbox.tmp / "bin" / "docker").rename(real)
     _exe(sandbox.tmp / "bin" / "docker", f'''#!/usr/bin/env bash

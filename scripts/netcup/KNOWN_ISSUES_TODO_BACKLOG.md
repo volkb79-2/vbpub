@@ -2,6 +2,11 @@
 <!-- Evidence scrub 2026-11-10: environment-specific home, checkout, worktree, and per-run temporary paths were normalized to neutral placeholders; command output and verdict text are otherwise unchanged. -->
 # netcup — known issues, TODO, and backlog
 
+<!-- 2026-12-12 merge of origin/main: main allocated NC-72 to the v1001 reboot-cockpit entry
+(filed 2026-12-10) while this branch had allocated NC-72..NC-77 on 2026-12-09, so the branch's
+six entries were renumbered NC-73..NC-78 on merge. Allocation in this file is thus only
+single-branch; the merge commit records the renumbering. -->
+
 Created 2026-10-21 from the INT-03 review
 (INT-03 review, N-01). IDs are
 `NC-N`, allocated sequentially in this file (no other allocator exists).
@@ -77,12 +82,13 @@ docs landed together.
 | NC-69 | Concurrent remote-gate runs from one controller checkout share the temporary ref `refs/remote-gate/base`, so one run can ship another run's base and fail rc 72 | Should-fix | OPEN 2026-11-24 |
 | NC-70 | `--base main~1` / `main^` (and a declared `judge.base = "main~1"`) still resolve against the stale local `main`; carries the plat-24 nits N2-N4 | Minor | OPEN 2026-11-24 |
 | NC-71 | `remote-gate.py` status/logs/collect/cancel read the host table only from the default hosts file, so a gate launched through `scripts/controller/remote-gate.sh` cannot be cancelled without `--hosts-file` | Should-fix | OPEN 2026-11-24 |
-| NC-72 | the cancel handler's cockpit-side lane stop is not bounded by the 120 s cancel window | Minor | OPEN 2026-12-09 |
-| NC-73 | `runner/README.md`'s store section does not document the cancel behaviour or the two new `STORE-*` lines | Minor | OPEN 2026-12-09 |
-| NC-74 | the `scripts/netcup` `suite` lane is red on `origin/main`: two `debian-install-v2` plan-layout tests disagree with the shipped `debian_install_v2` source | Should-fix | OPEN 2026-12-09 |
-| NC-75 | a cancelled run cannot be cancelled again while its own `--collect-store` collection runs (`trap '' TERM INT` is permanent) | Minor | OPEN 2026-12-10 |
-| NC-76 | `cancel_lane` can TERM a reused pid inside the cockpit container: the pid file outlives the lane (**pre-existing**) | Should-fix | OPEN 2026-12-10 |
-| NC-77 | `store_cut` reports a genuine tree error that lands in the same wall second as window expiry as `CUT-SHORT` | Minor | OPEN 2026-12-10 |
+| NC-72 | A host reboot leaves the runner cockpit down until someone notices: its preflight refusal names no remedy, and nothing verifies the container's restart policy | Must-fix | OPEN 2026-12-10 (measured on v1001) |
+| NC-73 | the cancel handler's cockpit-side lane stop is not bounded by the 120 s cancel window | Minor | OPEN 2026-12-09 |
+| NC-74 | `runner/README.md`'s store section does not document the cancel behaviour or the two new `STORE-*` lines | Minor | OPEN 2026-12-09 |
+| NC-75 | the `scripts/netcup` `suite` lane is red on `origin/main`: two `debian-install-v2` plan-layout tests disagree with the shipped `debian_install_v2` source | Should-fix | OPEN 2026-12-09 |
+| NC-76 | a cancelled run cannot be cancelled again while its own `--collect-store` collection runs (`trap '' TERM INT` is permanent) | Minor | OPEN 2026-12-10 |
+| NC-77 | `cancel_lane` can TERM a reused pid inside the cockpit container: the pid file outlives the lane (**pre-existing**) | Should-fix | OPEN 2026-12-10 |
+| NC-78 | `store_cut` reports a genuine tree error that lands in the same wall second as window expiry as `CUT-SHORT` | Minor | OPEN 2026-12-10 |
 
 ---
 
@@ -2058,7 +2064,52 @@ grows `status`/`logs`/`collect`/`cancel` verbs that pass the table and the out-d
 `remote-gate.py --hosts-file <table> --out-dir <dir> cancel <id>`, or export `REMOTE_GATE_HOSTS`. Close when a test launches with a non-default table
 and cancels the run without naming the table again.
 
-## NC-72 — the cancel handler's cockpit-side lane stop is not bounded by the 120 s cancel window
+## NC-72 — A host reboot leaves the runner cockpit down, and the preflight refusal names no remedy
+
+**Status:** OPEN (filed 2026-12-10); Must-fix. Measured on v1001 the same day.
+
+`vbpub-reboot-check.timer` (installed by debian-install-v2, `OnCalendar=*-*-* 03:00:00`,
+`RandomizedDelaySec=300`, `Persistent=false`) reboots a host that has `/var/run/reboot-required`, which it did on
+v1001 at **2026-12-10 03:05Z** (uptime `up 2:48` at 05:53Z; the "back up after scheduled reboot" receipt
+`/etc/vbpub/rebooted-for-updates` had already been consumed by `vbpub-boot-notify.service`). That reboot is
+by design and is not the defect.
+
+The defect is what the reboot exposed:
+
+1. **`mdt-cockpit-runner` on v1001 came back in state `Exited (127)` with `RestartPolicy=no`.** Its container
+   predates the `--restart unless-stopped` that `runner/start-cockpit-runner.sh:33` now passes, so the container
+   stayed down for the whole maintenance window. Every `scripts/controller/remote-gate.sh v1001 …` then refused at
+   preflight (exit 4, nothing created) and every gate of an in-flight wave had to move to the other host.
+   Nothing checks the policy: a cockpit recreated from an older argv is silently reboot-fragile.
+2. **The refusal prescribes nothing.** `remote-gate.py:828` adds `cockpit container $COCKPIT is not running`; the
+   caller prints `bring-up steps: scripts/netcup/CONSUMERS.md, 'Remote gate' -> 'Per-repo prerequisites'`, a
+   multi-page guide. The one command that fixes it — `docker start "$COCKPIT"`, or
+   `~/runner-scripts/start-cockpit-runner.sh` when the container is gone — is not named. An error message that
+   prescribes a fix must prescribe a *correct and specific* one.
+3. **Related, measured, and the reason (2) needs care:** the image is present on v1001 only as an **untagged**
+   local image (`docker image ls -a` shows `ghcr.io/volkb79-2/mdt-cockpit-devcontainer:<none>`, id `98057de2`,
+   8.34 GB), while `~/runner-scripts/runner.env` pins the manifest-list digest
+   `sha256:be8d913f095f35ab…`. `start-cockpit-runner.sh` therefore pulls (or fails) rather than reusing the
+   present image, and `docker images` (tagged only) makes the image look absent. Verified 2026-12-10: that digest
+   is public in GHCR (manifest HTTP 200), so the recovery path works — it just needs a multi-GB pull that the
+   refusal does not announce.
+
+Fix: `check_prereqs` distinguishes "container exists, stopped" (prescribe `docker start <name>`) from "container
+absent" (prescribe `start-cockpit-runner.sh` and its pull) from "container up but cannot exec" (a third message);
+`ctl-doctor` / a host check verifies `RestartPolicy` is `unless-stopped` on every runner cockpit; and
+`CONSUMERS.md`'s recovery section states both facts (untagged-image reuse via `docker start`, and the pull for a
+recreate). Close when a test drives all three message shapes from a fake docker, and one live probe on a test host
+shows a stopped-but-present container recovered by the prescribed command alone.
+
+### 2026-12-10 v1001 recovery, recorded
+
+`mdt-cockpit-runner` was found `Exited (127)` at 03:57Z; by 05:52Z it was `Up 21 minutes`, recreated (new container
+id `f7de4592…`, `RestartPolicy=unless-stopped`, `StartedAt 04:47:18Z`) with the image digest `98057de2…` — i.e.
+recovered by someone (the operator or another agent) between 03:57Z and 04:47Z, not by a mechanism in this repo.
+`lint` on `3aecf9833` then **PASS**ed on v1001 at 05:52Z, so the host is usable again. The manual step is exactly
+the gap this entry describes.
+
+## NC-73 — the cancel handler's cockpit-side lane stop is not bounded by the 120 s cancel window
 
 **Status:** OPEN (filed 2026-12-09, plat-29); Minor. Source: the plat-29 implementer, reading `runner/remote-gate.py`'s own claim.
 
@@ -2067,12 +2118,12 @@ and cancels the run without naming the table again.
 itself (`:660`): that is one local `docker exec ... sh -c 'kill -TERM <pid>'`
 client call, run synchronously before the window is opened, so a wedged docker client (or a wedged cockpit) would hold the handler
 before the window starts. The job could then hang on a cancel, which the feature exists to prevent. The code comment says so
-(`remote-gate.py:700-701`, "the cockpit-side `kill` itself is one local docker client call and is not bounded (NC-72)"). Fix: open
+(`remote-gate.py:700-701`, "the cockpit-side `kill` itself is one local docker client call and is not bounded (NC-73)"). Fix: open
 the window before the stop and run the stop through a bounded call (`timeout` cannot run a shell function, so `cancel_lane` needs its
 own `store_run`-style body), then log one line when the window is what ended it. It cannot be proven at the fake seams: the hang
 needs a real docker client, so the acceptance is a live host probe (a stopped cockpit container).
 
-## NC-73 — `runner/README.md`'s store section predates the cancel behaviour
+## NC-74 — `runner/README.md`'s store section predates the cancel behaviour
 
 **Status:** OPEN (filed 2026-12-09, plat-29); Minor. Source: the plat-29 implementer; the runner guide was outside that package's allowed files.
 
@@ -2084,7 +2135,7 @@ fact that `cancel` packs the store while the checkout still exists, the two line
 `CONSUMERS.md` ("Cancelled run: the store survives") documents it; the runner guide, which a runner-host operator opens, does not.
 Fix: one paragraph plus the two lines in that section, linking `CONSUMERS.md`. Close when the guide names both lines and the 143/77 split.
 
-## NC-74 — the netcup `suite` lane is red on `origin/main` (two debian-install-v2 layout tests)
+## NC-75 — the netcup `suite` lane is red on `origin/main` (two debian-install-v2 layout tests)
 
 **Status:** OPEN (filed 2026-12-09, plat-29); Should-fix. Source: the plat-29 implementer's gate runs; it blocked a PASS on the code head.
 
@@ -2106,7 +2157,7 @@ Fix: decide which side is right (the shipped example JSON or the plan resolver),
 `estate-lint`/`suite` for `debian-install-v2` is the natural lane for the resolver half. Close when the netcup `suite` lane passes on
 `origin/main`.
 
-## NC-75 — a cancelled run cannot be cancelled again while its own store collection runs
+## NC-76 — a cancelled run cannot be cancelled again while its own store collection runs
 
 **Status:** OPEN (filed 2026-12-10, plat-29 fix round 2); Minor. Source: the plat-29 round-1 review (N2).
 
@@ -2119,7 +2170,7 @@ own-collection (which has no window: an uncancelled collection stays unbounded) 
 archive. Close when a test drives two TERMs into the job during its own collection and the second one shortens the collection’s
 remaining bound (as a line, not a kill).
 
-## NC-76 — `cancel_lane` can TERM a reused pid inside the cockpit container (pre-existing)
+## NC-77 — `cancel_lane` can TERM a reused pid inside the cockpit container (pre-existing)
 
 **Status:** OPEN (filed 2026-12-10, plat-29 fix round 2); Should-fix. **Pre-existing**: the pre-plat-29 handler did the same.
 Source: the plat-29 round-1 review (N6).
@@ -2133,7 +2184,7 @@ but before `finish()`'s `rm` can therefore signal an unrelated, reused container
 find a pid nobody owns; a stronger version records the pid together with the lane's start time and refuses a mismatch. It cannot
 be proven at the fake docker seams: acceptance needs a live cockpit where a cancel lands after the lane exited.
 
-## NC-77 — `store_cut` reports a tree error that lands in the same wall second as expiry as a cut
+## NC-78 — `store_cut` reports a tree error that lands in the same wall second as expiry as a cut
 
 **Status:** OPEN (filed 2026-12-10, plat-29 fix round 2); Minor. Source: the plat-29 round-1 review (N1).
 
