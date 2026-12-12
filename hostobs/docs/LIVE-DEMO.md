@@ -108,6 +108,64 @@ scope is (the container cgroup holds the probe **and** the clients and this harn
 honest figure is the probe's process CPU), the two measured facts that make the container's own
 cgroup root the only quiet target, and the recorded first native figure. It inherits the PASS rules above unchanged.
 
+## Re-judging a recorded transcript
+
+A recording is a text file, so the rules are only worth anything if they can be applied to it
+again. `tools/live-demo.py` has a second mode that reads one and judges it with the same
+`assess()` the run uses:
+
+```sh
+python3 -I tools/live-demo.py --assess-transcript /tmp/hostobs-live-demo.txt --ticks 10
+```
+
+It prints exactly one line, `ASSESS PASS` or `ASSESS FAIL <reason>`, where `<reason>` is
+`assess()`'s own text, and exits **0** on PASS, **1** on FAIL and **2** on a usage refusal: a
+missing or unreadable `--assess-transcript` path (the message names it), a missing or
+non-positive `--ticks`, or any run option (`--probe`, `--watch`, `--cgroup-root`, `--out`)
+given beside the mode. The mode reads the file and does nothing else — no probe process, no
+socket, no temporary directory — so it needs no dev/lane container marker.
+
+**Why it exists.** The P-11(b) guest checker was bash, because the Debian cloud image has no
+`python3`, and it matched substrings: `blocks=60` anywhere on a line, `closed<TAB>blocks=1` for
+the operator stream, distinct sequence numbers without a row count. A transcript that
+duplicated a tick, lost ten rows of one tick or replayed a sequence replayed PASS. Judging the
+recording here gives a guest's transcript — or an old run — the verdict its rows imply, with
+`assess()` as the only rule set.
+
+**A full-table selection.** The demo's default selection asks three metrics. A run that should
+exercise the model table passes `--selection` explicitly, naming every metric
+`sampler_baseline()` declares (`crates/model/src/metric.rs:665-996`, 55 names, inside §4.2's
+64-name bound):
+
+```sh
+hostobs-watch --socket /run/hostobs/observe/hostobs.sock --level observe --ticks 60 \
+  --selection '{
+  "entities":[{"all":true}],"metrics":[
+  "cgevents.frozen", "cgevents.populated", "cgroup.freeze", "cpu.busy_pct",
+  "cpu.system_usec", "cpu.usage_usec", "cpu.user_usec", "derived.cpu_pct",
+  "host.ctxt", "host.forks", "host.load1", "host.load15",
+  "host.load5", "host.procs_blocked", "host.procs_running", "io.cost.indelay",
+  "io.cost.usage", "io.cost.vrate", "io.cost.wait", "io.dbytes",
+  "io.dios", "io.rbytes", "io.rios", "io.wbytes",
+  "io.wios", "ksm.pages_sharing", "ksm.run", "limit.cpu.max.period",
+  "limit.cpu.max.quota", "mem.anon", "mem.current", "mem.file",
+  "mem.swap_current", "memev.oom_kill", "memevl.oom_kill", "pids.current",
+  "probe.cgroups_skipped", "probe.resets", "probe.ticks_skipped", "psi.cpu.full.avg10",
+  "psi.cpu.full.total", "psi.cpu.some.avg10", "psi.cpu.some.total", "psi.io.full.avg10",
+  "psi.io.full.total", "psi.io.some.avg10", "psi.io.some.total", "psi.memory.full.avg10",
+  "psi.memory.full.total", "psi.memory.some.avg10", "psi.memory.some.total", "zswap.enabled",
+  "zswap.max_pool_percent", "zswap.pool_bytes", "zswap.stored_bytes"
+]}'
+```
+
+Each tick line is one `(entity, metric)` cell, so a block printed with fewer metric columns has
+fewer rows and the equal-row-count rule fails it. A full-table selection is a superset request,
+not a promise of 55 columns: the `host.*` columns and the daemon's own `probe.*` are `absent` on
+every row but the root, derived metrics are not produced, and a metric the turn has no column
+for yields no column (`docs/WIRE.md` §4.7). Those `absent` cells are legitimate rows — the
+quality rule accepts any non-`ok` code whose value is `<not-measured>`, so `absent` is not a
+`FAIL` by itself, and a recording that carries them passes when the rest of the rules hold.
+
 ## Part (b): Debian VM/systemd outline
 
 Follow these steps in order, for a fresh install and for an upgrade.
