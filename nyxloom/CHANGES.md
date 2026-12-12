@@ -30,7 +30,8 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   token and cost values unknown, retain the first row's metadata, and mark the
   family indeterminate.
 - `extract-report` Pi rows now use the shared usage projection for recorded
-  effort, compaction trigger, token counts, and duration. Pi's manual
+  effort, compaction trigger, token counts, and available duration; missing
+  source duration stays absent instead of rendering as `0.0s`. Pi's manual
   compaction reason is exposed as `manual`, matching the family report.
 - `nyxloom-harness search --view hits` searches normalized source records with
   regex/literal matching, role and record-type filters, normalized context,

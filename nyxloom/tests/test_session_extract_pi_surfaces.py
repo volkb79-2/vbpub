@@ -939,4 +939,14 @@ def test_pi_block_cost_stays_unknown_without_a_verified_currency(tmp_path):
 
 
 def test_pi_cost_overflow_is_reported_as_unknown():
+    projected = usage_records.pi_usage_record(1, {
+        "type": "message",
+        "message": {
+            "role": "assistant", "usage": {},
+            "cost": {"total": 10 ** 10000, "input": 7},
+        },
+    })
+    assert projected is not None
+    assert projected.pi_cost == {"input": 7}
+    assert type(projected.pi_cost["input"]) is int
     assert usage_records._cost(10 ** 10000) is None

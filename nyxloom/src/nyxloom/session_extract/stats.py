@@ -135,14 +135,16 @@ from .config import PROFILES, ExtractConfig
 from .events import EventKind, NormalizedEvent
 from .select import select
 from .usage_records import (
-    UsageRecord,
     _PI_COST_KEYS,
     _PI_USAGE_KEYS,
+    ClaudeDedupeStats,
+    UsageRecord,
     _pi_cost_map,
     _pi_count_map,
     claude_compaction_metadata,
     codex_usage_record,
     iter_jsonl_records,
+    iter_unique_claude_messages,
     iter_usage_records,
 )
 
@@ -586,8 +588,11 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
 
     profile_running = {name: _simulate_profile(events, cfg) for name, cfg in PROFILES.items()}
 
+    claude_dedupe = ClaudeDedupeStats()
     usage_by_marker = {
-        record.marker: record for record in iter_usage_records(path, "claude-code")
+        record.marker: record for record in iter_unique_claude_messages(
+            iter_usage_records(path, "claude-code"), claude_dedupe,
+        )
     }
 
     rows: list[CallRow] = []
@@ -595,6 +600,10 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
 
     for ev in events:
         usage = usage_by_marker.get(ev.marker)
+        duplicate_usage = (
+            ev.marker in claude_dedupe.duplicate_markers
+            or ev.marker in claude_dedupe.ambiguous_markers
+        )
 
         ts = _parse_ts(ev.timestamp)
         elapsed = (ts - prev_ts).total_seconds() if ts and prev_ts else None
@@ -608,13 +617,34 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
             kind=_event_kind_str(ev, checkpoint_threshold),
             text_preview=ev.text[:80].replace("\n", " "),
             words=len(ev.text.split()),
-            input_tokens=(usage.input_tokens or 0) if usage else 0,
-            cache_creation_tokens=(usage.cache_creation_tokens or 0) if usage else 0,
-            cache_creation_1h_tokens=(usage.cache_creation_1h_tokens or 0) if usage else 0,
-            cache_creation_5m_tokens=(usage.cache_creation_5m_tokens or 0) if usage else 0,
-            cache_read_tokens=(usage.cache_read_tokens or 0) if usage else 0,
-            output_tokens=(usage.output_tokens or 0) if usage else 0,
-            thinking_tokens=(usage.thinking_tokens or 0) if usage else 0,
+            input_tokens=(
+                None if duplicate_usage else usage.input_tokens
+                if usage is not None else 0
+            ),
+            cache_creation_tokens=(
+                None if duplicate_usage else usage.cache_creation_tokens
+                if usage is not None else 0
+            ),
+            cache_creation_1h_tokens=(
+                None if duplicate_usage else usage.cache_creation_1h_tokens
+                if usage is not None else 0
+            ),
+            cache_creation_5m_tokens=(
+                None if duplicate_usage else usage.cache_creation_5m_tokens
+                if usage is not None else 0
+            ),
+            cache_read_tokens=(
+                None if duplicate_usage else usage.cache_read_tokens
+                if usage is not None else 0
+            ),
+            output_tokens=(
+                None if duplicate_usage else usage.output_tokens
+                if usage is not None else 0
+            ),
+            thinking_tokens=(
+                None if duplicate_usage else usage.thinking_tokens
+                if usage is not None else 0
+            ),
             model=usage.model if usage else None,
             effort=usage.effort if usage else None,
             tools_called=list(usage.tool_names) if usage else [],
@@ -1333,8 +1363,9 @@ def _compaction_label(b: Block) -> str:
     label = _COMPACT_LABEL.get(b.compact_trigger, b.compact_trigger or "unknown")
     detail = ""
     if b.compact_pre_tokens is not None and b.compact_post_tokens is not None:
-        dur_s = (b.compact_duration_ms or 0) / 1000.0
-        detail = f", {b.compact_pre_tokens:,}→{b.compact_post_tokens:,} tok, {dur_s:.1f}s"
+        detail = f", {b.compact_pre_tokens:,}→{b.compact_post_tokens:,} tok"
+        if b.compact_duration_ms is not None:
+            detail += f", {b.compact_duration_ms / 1000.0:.1f}s"
     return f"[{label}, LLM-Endpoint{detail}]"
 
 

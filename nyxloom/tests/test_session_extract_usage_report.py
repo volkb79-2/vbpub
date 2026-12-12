@@ -480,6 +480,68 @@ def test_shared_usage_projection_matches_extract_report_and_jsonl_metrics(tmp_pa
     ]
 
 
+def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
+    first = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", _usage(12, 3, 5, 7),
+        message_id="shared-message",
+    )
+    first["uuid"] = "claude-first-copy"
+    first["message"]["content"] = [{
+        "type": "text", "text": "Synthetic first response.",
+    }, {
+        "type": "tool_use", "id": "tool-first", "name": "read",
+        "input": {"file_path": "/tmp/private-a"},
+    }]
+    repeated = _claude_call(
+        "2026-12-10T00:00:01Z", "model-b", _usage(12, 3, 5, 7),
+        message_id="shared-message",
+    )
+    repeated["uuid"] = "claude-repeated-copy"
+    repeated["message"]["content"] = [{
+        "type": "text", "text": "Synthetic repeated response.",
+    }, {
+        "type": "tool_use", "id": "tool-repeated", "name": "edit",
+        "input": {"file_path": "/tmp/private-b"},
+    }]
+    identical_path = _write_jsonl(tmp_path / "claude-identical.jsonl", [first, repeated])
+
+    rows = stats.build_call_rows(identical_path, fmt="claude-code")
+    first_rows = [row for row in rows if row.marker == "claude-first-copy"]
+    repeated_rows = [row for row in rows if row.marker == "claude-repeated-copy"]
+    assert first_rows and all(row.input_tokens == 12 for row in first_rows)
+    assert repeated_rows and all(row.input_tokens is None for row in repeated_rows)
+
+    metrics_path = Path(__file__).resolve().parents[1] / "tools" / "jsonl-metrics.py"
+    spec = importlib.util.spec_from_file_location("nl70_jsonl_metrics_dedupe", metrics_path)
+    assert spec is not None and spec.loader is not None
+    metrics = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = metrics
+    spec.loader.exec_module(metrics)
+    calls = metrics.load_calls(identical_path)
+    assert len(calls) == 1
+    assert calls[0].input_tokens == 12
+    tool_uses = list(metrics.iter_tool_uses_full_records(identical_path))
+    assert [(index, tool_id, name) for index, tool_id, name, _input in tool_uses] == [
+        (0, "tool-first", "read"), (0, "tool-repeated", "edit"),
+    ]
+
+    conflict = _claude_call(
+        "2026-12-10T00:00:02Z", "model-c", _usage(99, 3, 5, 7),
+        message_id="conflicting-message",
+    )
+    conflict["uuid"] = "claude-conflicting-copy"
+    conflict_copy = _claude_call(
+        "2026-12-10T00:00:03Z", "model-c", _usage(100, 3, 5, 7),
+        message_id="conflicting-message",
+    )
+    conflict_copy["uuid"] = "claude-conflicting-repeat"
+    conflict_path = _write_jsonl(tmp_path / "claude-conflict.jsonl", [conflict, conflict_copy])
+    conflict_rows = stats.build_call_rows(conflict_path, fmt="claude-code")
+    assert conflict_rows
+    assert all(row.input_tokens is None for row in conflict_rows)
+    assert metrics.load_calls(conflict_path) == []
+
+
 def test_usage_reader_yields_before_consuming_later_records(monkeypatch, tmp_path):
     from nyxloom.session_extract import usage_records
 
@@ -1324,6 +1386,104 @@ def test_pi_run_stream_as_primary_keeps_controller_run_role_and_counts(tmp_path)
     assert row["source_format"] == "pi"
     assert report["family"]["controller_run_count"] == 1
     assert report["family"]["codex_run_count"] == 0
+
+
+def test_unresolvable_family_reference_is_reported_without_aborting(tmp_path):
+    source = _write_jsonl(tmp_path / "claude.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    loop = tmp_path / "self-loop"
+    loop.symlink_to(loop)
+    primary = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=primary, members=(primary,),
+        issues=(FamilyIssue(
+            code="missing_run_log", path=loop, detail="synthetic unresolved path",
+            disposition="partial",
+        ),),
+    )
+
+    report = build_usage_report(family)
+
+    assert report["family"]["status"] == "indeterminate"
+    assert any(issue["code"] == "path_resolution_failed" for issue in report["family"]["issues"])
+
+
+def test_pi_extract_report_projection_matches_family_totals_with_partial_fields(tmp_path):
+    source = _write_jsonl(tmp_path / "pi-cross-surface.jsonl", [
+        {"type": "session", "version": 3, "id": "pi-cross", "cwd": "/tmp/synthetic"},
+        {"type": "message_end", "message": {
+            "role": "assistant", "model": "model-pi",
+            "timestamp": "2026-12-10T00:00:00Z",
+            "usage": {
+                "input": 12, "cacheRead": 3, "cacheWrite": 4,
+                "output": 5, "reasoning": 2, "totalTokens": 26,
+            },
+            "cost": {
+                "input": 0.1, "output": 0.2, "cacheRead": 0.03,
+                "cacheWrite": 0.04, "total": 0.37,
+            },
+        }},
+        {"type": "compaction_end", "reason": "threshold", "aborted": False,
+         "timestamp": "2026-12-10T00:01:00Z", "result": {
+             "summary": "PRIVATE COMPACTION SUMMARY", "tokensBefore": 50,
+             "estimatedTokensAfter": 10,
+             "usage": {"input": 2, "output": 1, "cost": 0.01},
+         }},
+        {"type": "message", "message": {
+            "role": "compactionSummary", "timestamp": "2026-12-10T00:01:01Z",
+            "tokensBefore": 50, "content": "PRIVATE COMPACTION SUMMARY",
+        }},
+        {"type": "message_end", "message": {
+            "role": "assistant", "model": "model-pi",
+            "timestamp": "2026-12-10T00:02:00Z",
+            "usage": {
+                "input": 6, "cacheRead": 1, "cacheWrite": -1,
+                "output": 2, "reasoning": 1,
+            },
+            "cost": {"input": -0.1, "output": 0.1, "cacheRead": "bad"},
+        }},
+    ])
+    primary = FamilyMember("pi", "pi-cross", source, "primary")
+    family = SessionFamily(
+        client="pi", root_session_id="pi-cross", requested_path=source,
+        primary=primary, members=(primary,),
+    )
+
+    rows = stats.build_call_rows(source, fmt="pi")
+    assistant_rows = [row for row in rows if getattr(row, "pi_is_assistant", False)]
+    report = build_usage_report(family, every=1)
+    session = report["sessions"][0]
+
+    assert len(assistant_rows) == session["assistant_calls"] == 2
+    assert len(report["compactions"]) == 1
+    assert report["compactions"][0]["trigger"] == "auto"
+    assert "PRIVATE COMPACTION SUMMARY" not in usage_report.render_usage_report(report)
+    token_projection = {
+        "input": "input_tokens",
+        "cacheWrite": "cache_creation_tokens",
+        "cacheRead": "cache_read_tokens",
+        "output": "output_tokens",
+        "reasoning": "thinking_tokens",
+    }
+    for pi_key, report_key in token_projection.items():
+        values = [(row.pi_usage or {}).get(pi_key) for row in assistant_rows]
+        dimension = session["tokens"][report_key]
+        assert dimension["recorded_total"] == sum(value or 0 for value in values)
+        assert dimension["missing_records"] == sum(value is None for value in values)
+        assert dimension["total"] == (
+            dimension["recorded_total"] if dimension["missing_records"] == 0 else None
+        )
+
+    reported_costs = session["recorded_cost_dimensions"]
+    cost_keys = set().union(*(row.pi_cost or {} for row in assistant_rows))
+    for key in cost_keys:
+        values = [(row.pi_cost or {}).get(key) for row in assistant_rows]
+        assert reported_costs["totals"][key] == round(sum(value or 0 for value in values), 8)
+        assert reported_costs["calls_reporting_by_dimension"][key] == sum(
+            value is not None for value in values
+        )
 
 
 def test_pi_role_falls_back_when_source_classification_cannot_read(monkeypatch, tmp_path):

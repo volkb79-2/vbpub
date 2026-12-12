@@ -125,6 +125,13 @@ the sessions. Directory discovery recurses by default; for example,
 `CODEX_HOME="$HOME/.codex2" nyxloom-harness extract-sessions codex` scans
 `~/.codex2/sessions` and its dated subdirectories.
 
+Claude `report-detailed`/CSV rows retain their source markers, but usage is
+counted once per safe `message.id`. Identical repeated rows after the first
+have blank usage fields. Conflicting repeats and rows without a safe ID also
+have blank usage fields because their token and cost values are unknown.
+`jsonl-metrics.py curve` uses the same ID and conflict policy for its call
+indices, and tool indices stay aligned with those unique calls.
+
 ## Session-family usage report
 
 `extract-usage SESSION_OR_FAMILY` resolves a session family and prints one
@@ -163,8 +170,9 @@ parent curve includes each sampling interval, each compaction boundary and the
 final observed call; child rows retain their peak and last context values.
 In JSON, the known common compaction `trigger` values are `auto` and `manual`;
 Pi's `reason: "threshold"` and `reason: "manual"` normalize to those values.
-Other valid source trigger strings are preserved; `null` means the source did
-not provide a valid trigger.
+Claude's other valid source trigger strings are preserved. Pi maps only
+`threshold` and `manual`; other Pi reasons and invalid/missing source values
+produce `null`.
 Model and UTC-day totals follow, with source-reported costs when available.
 Codex exec usage is cumulative per thread: `thread_totals` exposes the final
 snapshot, while each run-file session row and model/day totals show successive
@@ -223,7 +231,14 @@ informationally. If copies have different usage signatures,
 the one reported call keeps the first row's metadata and has unknown token and
 cost dimensions; the conflict makes family coverage indeterminate. Timestamp,
 model, effort, and context metadata come from the first row for that ID. This
-report-layer rule does not change the per-record `extract-report` ledger.
+reader uses safe `message.id` and keeps the first row to preserve source order.
+That differs from the historical requestId/last-line rule in the
+[2026-10-28 usage analysis](../../../docs/plan-usage-analysis-2026-10-28.md#streaming-duplicates):
+the shared reader has no requestId projection, and a message ID is the stable
+identity available across content-block copies. `extract-report` now applies
+the same deduplication to usage columns while retaining its source rows;
+`jsonl-metrics.py` counts one call per ID and retains tool blocks from every
+copy. Conflicts and missing IDs remain unknown on all three surfaces.
 Rows without a safe ID remain separate calls, but their token and cost values
 are unknown and the family is indeterminate because they cannot be reliably
 deduplicated. A conflict or missing ID withholds its cost as unknown: it is
@@ -250,7 +265,7 @@ Partial codes include `duplicate_file_alias`, `duplicate_sidecar_id`,
 `unreadable_run_log`, `unreadable_session`, `unreadable_sidecar`,
 `unreadable_subagent_directory`, and `unreadable_subagent_transcript`,
 `unidentified_claude_usage`, `conflicting_claude_usage`, and
-`runs_dir_unavailable`.
+`runs_dir_unavailable`, and `path_resolution_failed`.
 `unidentified_claude_usage` marks rows whose missing safe ID makes token and
 cost totals indeterminate. `conflicting_claude_usage` marks repeated IDs with
 different usage signatures; their token and cost values are unknown under an

@@ -1088,15 +1088,18 @@ requires a thread ID; unscoped snapshots are compared only within their file
 and can overcount if the same thread resumes in another file. Pi
 post-compaction token counts are estimates. The known common compaction
 `trigger` values are `auto` and `manual`; Pi's `reason: "threshold"` and
-`reason: "manual"` normalize to those values. Other valid source trigger
-strings are preserved; `null` means the source did not provide a valid
-trigger. Missing token dimensions remain
+`reason: "manual"` normalize to those values. Claude's other valid trigger
+strings are preserved. Pi maps only `threshold` and `manual`; other Pi reasons
+and invalid or missing source values produce `null`. Missing token dimensions remain
 unknown, and transcript content is never rendered. Claude assistant rows with
 the same safe `message.id` collapse to one usage observation. Claude usage rows
 are read in one pass; content-free records and ordered event references are
 buffered so duplicates can be resolved before aggregation without changing
 context or compaction order. Memory grows with unique safe IDs and retained
 non-ID events, O(normalized source rows) in the worst case.
+`extract-report` applies the same identity and conflict rules to its usage
+columns while preserving source rows. `jsonl-metrics.py` counts a Claude call
+once per safe ID and keeps tool blocks from every copy on that call's index.
 Identical copies collapse informationally. Conflicting usage signatures make
 that call's token and cost values unknown, keep metadata from the first row,
 and make coverage indeterminate. Rows without a safe ID remain separate calls
