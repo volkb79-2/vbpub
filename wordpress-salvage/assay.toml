@@ -1,0 +1,99 @@
+# Assay lanes for wordpress-salvage.
+#
+# Why this exists: a hand-run `pytest --cov` is not a gate verdict (assay's
+# mandate), and Run-Gate's `tests` lane alone is R0-only. This lane adds assay's
+# whole-target line+branch R1 over the shipped package, so a coverage claim in a
+# review or merge decision cites a verdict-JSON instead of a pasted report.
+#
+# R0/R1/R3 here mirror the shape tls-edge's release-gate uses; R2 (mutation) is
+# deliberately absent: mutation needs a killed-mutant budget this project has not
+# earned yet, and an R2 lane that mostly reports survivors trains people to ignore
+# it. Add it once the ratchet below is meaningfully raised. The measured R1
+# figures live in the ratchet comment beside `fail_under`, so there is exactly one
+# place to maintain them.
+schema_version = 2
+
+[lanes.coverage]
+scope = "S1"
+rigor = ["R0", "R1", "R3"]
+enforcement = "gate"
+# The lane is a script, not a bare pytest call, because the contract tests spawn
+# the CLI in a child interpreter: tests/coverage_lane.sh starts coverage in that
+# child (sitecustomize + COVERAGE_PROCESS_START) and combines the parallel data
+# files before writing coverage.json. `cli.py` read 0% while the child ran
+# uninstrumented.
+argv = ["bash", "tests/coverage_lane.sh"]
+env = { PYTHONDONTWRITEBYTECODE = "1" }
+env_passthrough = ["PATH"]
+budget = "10m"
+allow_argv_append = false
+
+[lanes.coverage.isolation]
+# The project lives INSIDE the vbpub worktree, so the snapshot covers the whole
+# worktree -- including topos's absolute-symlink security fixtures. Keep the
+# estate-approved omission list byte-for-byte aligned with the other vbpub
+# Assay consumers.
+snapshot_selection = "repository-minus-unsafe-symlinks"
+unsafe_symlink_omissions = [
+  "topos/tests/fixtures/inspect_files/_danger/passwd_link",
+  "topos/tests/fixtures/inspect_files/cgroup_escape/system.slice/ssh.service/dangerous_link/passwd_escape",
+  "topos/tests/fixtures/inspect_files/cgroup_nonreg/system.slice/ssh.service/memory.current",
+]
+
+[lanes.coverage.judge]
+language = "python"
+source_roots = ["src/wpsalvage"]
+# ORDER IS PART OF THE CONTRACT, not cosmetics: assay records
+# `judgment.r1.targets` UNIQUE AND SORTED (assay/verdict.py, R1Policy), and its
+# campaign closeout compares that recorded policy against this declaration
+# verbatim, so a declaration written in any other order is reported as an
+# `evidence_error` ("R1 verdict policy 'targets' differs from the named lane
+# declaration" -- assay backlog B654) even though the same files are measured.
+# Keep this list sorted; add new files in their sorted position.
+mode = "whole_target"
+targets = [
+  # __init__.py carries no executable line (assay refuses a zero-line target);
+  # __main__.py is the real console entry point and must be measured.
+  "src/wpsalvage/__main__.py",
+  "src/wpsalvage/cli.py",
+  "src/wpsalvage/crawl.py",
+  "src/wpsalvage/errors.py",
+  "src/wpsalvage/extract.py",
+  "src/wpsalvage/log.py",
+  "src/wpsalvage/net.py",
+  "src/wpsalvage/paths.py",
+  "src/wpsalvage/publish.py",
+  "src/wpsalvage/report.py",
+  "src/wpsalvage/rewrite.py",
+  "src/wpsalvage/serve.py",
+  "src/wpsalvage/sitemap.py",
+  "src/wpsalvage/urls.py",
+  "src/wpsalvage/verify.py",
+  "src/wpsalvage/wxr.py",
+]
+# RATCHET: 31.6 stays the floor. Measured on 2026-12-12 (`run-gate coverage`,
+# head 05c488c97, verdict `judgment.r1.coverage`): 583 of 1559 executable lines
+# plus 89 of 538 branches = 32.046% combined, i.e. 0.45 points of headroom. Raised
+# from 20.0 after the child-instrumentation fix (cli.py 51% not 0%); `__main__.py`
+# replaced the zero-line `__init__.py` as a target on the same day (executable
+# 1559, branches 538). Never lower it to make a lane pass; raise it with every
+# batch of tests. Real target: 80/60.
+fail_under = 31.6
+# No coverage-ordering escape hatch: this package carries no `# pragma: no cover`,
+# so an exclusion appearing later is a decision that has to be reviewed here.
+allow_excluded = false
+require_branch = true
+
+[lanes.coverage.judge.coverage]
+format = "coverage-py-json"
+artifact = "coverage.json"
+
+[lanes.coverage.judge.canary]
+# R3: break an import the CLI needs at startup and require the lane's own
+# command to reject it. The contract tests load every verb, so a broken
+# `urls.Site` import must fail the lane -- otherwise the green verdict does not
+# prove the suite exercises the shipped surface.
+mechanism = "import-break"
+target = "src/wpsalvage/urls.py"
+budget_per_attempt = "10m"
+

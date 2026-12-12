@@ -1,0 +1,72 @@
+# wordpress-salvage's executable gate matrix.
+#
+# `tests` is the fast, hermetic lane: pytest over the package plus a loopback HTTP
+# fixture. It never reads the live estate, a credential or a session transcript, so
+# the verdict cannot depend on host load.
+#
+# `wpfixture` starts a real WordPress in containers and is therefore NOT part of the
+# default release gate; it is opt-in (`run-gate wpfixture`) while its image digests
+# settle.
+#
+# cli-extended is a REAL wheel dependency (CX-D1); until it is in tester-unified the
+# lane puts libraries/cli-extended/src on PYTHONPATH rather than vendoring it.
+schema_version = 1
+
+[lanes.tests]
+kind = "command"
+environment = "tester-unified"
+argv = [
+  "bash", "-c",
+  "cd {worktree}/wordpress-salvage && mkdir -p .assay && COVERAGE_FILE=.assay/.coverage-tests PYTHONPATH=src:{worktree}/libraries/cli-extended/src PYTHONDONTWRITEBYTECODE=1 /opt/tester-venv/bin/python3 -m pytest tests -q --cov=wpsalvage --cov-branch --cov-report=term-missing --cov-report=json:.assay/tests-coverage.json",
+]
+clean_tree = false
+budget = "10m"
+stall_timeout = "10m"
+# NOT `coverage.json`. That path is reserved for the R1 lane's declared artifact
+# (`assay.toml` `judge.artifact`), which `tests/coverage_lane.sh` writes after
+# combining the CLI child's data files. A second producer at the same path made
+# `run-gate`'s closeout re-verify the verified R1 verdict from this lane's plain
+# `pytest --cov` measurement instead of the lane's own, and report the honest
+# disagreement as "coverage artifact re-evaluation disagrees with the verified
+# R1 verdict field 'status'" (22.5% vs the instrumented 32.0%). Artifacts live
+# under the gitignored `.assay/` so a run leaves no untracked file behind.
+#
+# `COVERAGE_FILE` is the same rule one level deeper: the R1 lane's `combine()`
+# reads every data file whose name starts with ITS `COVERAGE_FILE`, and its
+# cleanup deletes them, so this lane must not write into the default `.coverage`
+# prefix the R1 lane owns (`.assay/.coverage-r1`). Two lanes in one worktree then
+# can never read or delete one another's raw data.
+artifacts = [".assay/tests-coverage.json"]
+
+[lanes.tests.resources]
+memory = "1g"
+io_sync = "durable"
+
+# Assay R0+R1 (whole-target line+branch coverage) over src/wpsalvage. This is the
+# lane whose verdict a review may cite for coverage; `pytest --cov` by hand is
+# not a verdict. Opt-in until the ratchet in assay.toml reaches the target.
+[lanes.coverage]
+kind = "assay"
+assay_lane = "coverage"
+environment = "tester-unified"
+budget = "15m"
+stall_timeout = "10m"
+
+[lanes.coverage.resources]
+cpus = "1"
+memory = "1g"
+
+[lanes.wpfixture]
+# LIVE lane: exec into the long-running runner stack on the per-worktree bridge.
+# The runner reaches WordPress at http://wordpress (container DNS); the fixture
+# publishes no host port. Bring-up is explicit (`ciu up --deploy --healthcheck`)
+# and is never the lane's job. Hermetic `tests` remains the release gate.
+kind = "command"
+environment = "wpsalvage-live-runner"
+argv = [
+  "bash", "-c",
+  "cd {worktree}/wordpress-salvage && bash tests/wpfixture/lane.sh",
+]
+clean_tree = false
+budget = "30m"
+stall_timeout = "20m"
