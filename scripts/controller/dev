@@ -65,7 +65,7 @@ stage=$(mktemp -d); tmpdirs+=("$stage"); ctl_env_file=$stage/ctl.env
 load_controller_env() {
   # The controller configuration `dev` needs: the host list remote-gate.sh reads, and
   # the two AGENT_DEV_* defaults that live in `.env.controller` beside it
-  # (controller.local.env overrides them, caller environment wins over both).
+  # (.env.controller.local overrides them, caller environment wins over both).
   # Imported rather than sourced wholesale: this is the one place `dev` decides what
   # of the controller configuration reaches the container it builds.
   local lib=$script_dir/lib.sh
@@ -85,7 +85,7 @@ load_controller_env
 # ---- identity of this worktree and the host -----------------------------------------------------------
 worktree_hex=$(printf '%s' "$worktree" | sha256sum | cut -c1-12)
 [[ $worktree_hex =~ ^[0-9a-f]{12}$ ]] || die 2 'cannot derive the worktree identity'
-host=${AGENT_DEV_HOST:?AGENT_DEV_HOST is not set: it comes from scripts/controller/.env.controller (v1001 or r1002), overridden per host in controller.local.env}
+host=${AGENT_DEV_HOST:?AGENT_DEV_HOST is not set: it comes from scripts/controller/.env.controller (v1001 or r1002), overridden per host in .env.controller.local}
 [[ $host == v1001 || $host == r1002 ]] || die 2 "dev runs on v1001 (default) or r1002 only, not '$host'"
 if [[ $host == r1002 ]]; then
   case " ${CONTROLLER_REMOTE_GATE_HOSTS:-} " in *" r1002 "*) ;; *) die 2 'r1002 needs r1002 in CONTROLLER_REMOTE_GATE_HOSTS (set per lease)' ;; esac

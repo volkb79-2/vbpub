@@ -56,7 +56,7 @@ fi
 
 controller_init
 backup_dir=${CONTROLLER_BACKUP_DIR:-}
-[[ -n $backup_dir ]] || die 'CONTROLLER_BACKUP_DIR is not set: name an existing or creatable directory OUTSIDE every git work tree (controller.local.env)'
+[[ -n $backup_dir ]] || die 'CONTROLLER_BACKUP_DIR is not set: name an existing or creatable directory OUTSIDE every git work tree (.env.controller.local)'
 [[ $backup_dir == /* ]] || die 'CONTROLLER_BACKUP_DIR must be an absolute path'
 anchor=$backup_dir
 while [[ ! -d $anchor ]]; do anchor=$(dirname -- "$anchor"); done
