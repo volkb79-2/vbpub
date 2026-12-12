@@ -11,8 +11,8 @@ no separate version number, so entries are grouped by the work that landed.
   implementer-mode default cannot append the implementer yield block or omit
   the review rules. `h-codex-job.sh` passes `--ephemeral` for review runs,
   while retaining the authorized `danger-full-access` sandbox. The review
-  prompt rules now state the actual contract: do not run commands or make
-  changes; the caller records the worktree state before and after.
+  prompt rules now state the actual contract: use read-only shell commands for
+  inspection, and execute nothing that changes the tree or run no tests/gates.
 - `test-wrappers.sh` pins the selected review rules, the absence of the yield
   block, `--ephemeral` on the primary and auto-resumed calls, the sandbox, and
   the caller-selected medium effort.
