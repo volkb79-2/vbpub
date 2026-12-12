@@ -2213,9 +2213,8 @@ code; and `unit-not-running` reached the server with no counterpart at the clien
 
 **Closed 2026-12-12 (`D-HOB128-1`).** `fixtures/registry/error-codes.json` holds the list once —
 the Rust identifier, the wire spelling, the fixed `message`, the `detail` keys and the 1-based
-`position` per code, in
-§10's published order — and each copy has exactly one comparison to it, with no copy compared to
-another: `the_enum_list_is_the_registry_in_order`, `the_wire_spellings_are_the_registry_in_order`
+`position` per code, in §10's published order — and each copy has exactly one comparison to it,
+with no copy compared to another: `the_enum_list_is_the_registry_in_order`, `the_wire_spellings_are_the_registry_in_order`
 and `the_fixed_messages_are_the_registrys` (`crates/serve/tests/error_codes.rs`);
 `the_clients_closed_list_is_the_registry_in_order` (`crates/client/tests/error_codes.rs`);
 `test_the_python_fixture_is_the_registrys_list`, `test_the_wire_list_is_the_registry_in_order`

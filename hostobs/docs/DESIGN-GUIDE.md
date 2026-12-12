@@ -279,8 +279,9 @@ pairwise pin covers the pair somebody wrote, and the pair nobody wrote is where 
 `message`, the `detail` keys and the 1-based `position`, in §10's published order. Each copy has
 one comparison to that file, one test per copy, and a failure names the copy and the code — the
 counts, the first position whose order or spelling disagrees with both sides' text, and every
-name one side has and the other lacks. Nothing is generated from the file: the enum, the Rust lists and §10 are written
-by hand, and the comparisons are what keep them one list. Add a code to the registry first;
+name one side has and the other lacks. Nothing is generated from the file: the enum, the Rust
+lists and §10 are written by hand, and the comparisons are what keep them one list. Add a code
+to the registry first;
 [the recipe](ADDING-AN-ERROR-CODE.md) is the five-file change.
 
 **The order has a witness of its own.** Every entry states its 1-based `position`, and both
