@@ -6,6 +6,7 @@ set -uo pipefail
 # a check reads or writes. Relying on the caller ("run it with env -u") moved the
 # same defect into the operator's shell, where it read as a product bug.
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
+unset CODEX_RUN_MODE CODEX_AUTO_CONTINUE
 unset CODEX_ROUTE CODEX_HOME_OVERRIDE CODEX_HOME_LUNA CODEX_HOME_DEEPSEEK_VOLKER CODEX_HOME_DEEPSEEK_GITHUB2 CODEX_HOME_REVIEW CODEX_MODEL CODEX_EFFORT
 unset CODEX_REVIEW_MODEL CODEX_REVIEW_EFFORT CODEX_SQLITE_HOME
 unset CONTROLLER_OD_STATE CONTROLLER_OD_PREFER_EXPIRING CONTROLLER_OD_UNKNOWN_BLOCK_SECONDS OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
@@ -35,6 +36,7 @@ SH
 cat > "$ROOT/bin/codex" <<'SH'
 #!/usr/bin/env bash
 printf 'HOME=%s\nSQLITE=%s\nARGS=%s\n' "$CODEX_HOME" "$CODEX_SQLITE_HOME" "$*" >> "$CODEX_LOG"
+if [[ -n ${CODEX_INPUT_LOG:-} ]]; then cat > "$CODEX_INPUT_LOG"; fi
 hold_this_call=0
 if [[ -n ${FAKE_CODEX_HOLD_UNTIL:-} ]]; then
   hold_this_call=1
@@ -1171,13 +1173,27 @@ if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" C
   "$CODEX_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" bad-route > "$ROOT/route.out" 2>&1; then
   fail 'unknown Codex route was accepted'
 fi
+review_log_start=$(wc -l < "$CODEX_LOG")
 if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
-  CODEX_HOME_REVIEW="$ROOT/codex-review" CODEX_HOME_OVERRIDE="$ROOT/codex-hijack" CODEX_LOG="$CODEX_LOG" \
+  CODEX_HOME_REVIEW="$ROOT/codex-review" CODEX_HOME_OVERRIDE="$ROOT/codex-hijack" \
+  CODEX_RUN_MODE=implementer CODEX_REVIEW_EFFORT=medium CODEX_AUTO_CONTINUE=1 \
+  FAKE_CODEX_REASONING=1 FAKE_CODEX_RESUME_SEQUENCE=reasoning-text \
+  CODEX_INPUT_LOG="$ROOT/review-input.log" CODEX_LOG="$CODEX_LOG" \
   "$SCRIPT_DIR/../codex-review.sh" "$ROOT/worktree" "$ROOT/brief.md" review-run > "$ROOT/review.out" 2>&1; then :; else fail 'Codex review wrapper failed'; fi
+review_log_end=$(wc -l < "$CODEX_LOG")
+sed -n "$((review_log_start + 1)),${review_log_end}p" "$CODEX_LOG" > "$ROOT/review-codex-call.log"
 contains "$CODEX_LOG" "HOME=$ROOT/codex-review" 'review uses its separately configured profile'
 not_contains "$CODEX_LOG" "HOME=$ROOT/codex-hijack" 'review ignores a caller CODEX_HOME_OVERRIDE'
 contains "$CODEX_LOG" 'gpt-6-sol' 'review uses the independent review model default'
 contains "$ROOT/controller/runs/review-run.route" sol 'the review wrapper records the sol route'
+contains "$ROOT/controller/runs/review-run.done" 'EFFORT=medium' 'review wrapper honors the caller-selected medium effort'
+contains "$ROOT/controller/runs/review-run.done" 'AUTORESUME=1' 'review fixture reaches one auto-resume'
+[[ $(grep -cF -- '--ephemeral' "$ROOT/review-codex-call.log") == 2 ]] \
+  || fail 'the primary review launch and its auto-resume must both be ephemeral'
+contains "$ROOT/review-codex-call.log" '-s danger-full-access' 'Codex review uses the authorized sandbox boundary'
+contains "$ROOT/review-input.log" 'This run is a REVIEW.' 'review wrapper selects the review-only prompt rules'
+not_contains "$ROOT/review-input.log" 'Your run name is review-run, your priming-brief path is' \
+  'review wrapper does not append the implementer yield block'
 
 PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
   OPENCODE_COMMAND="$ROOT/bin/opencode" OPENCODE_LOG="$OPENCODE_LOG" \

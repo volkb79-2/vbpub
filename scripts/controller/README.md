@@ -342,7 +342,9 @@ Use this order for each implementation task.
    `codex-review.sh` are for a review that the main or topic controller orders
    IN ADDITION to that series review; only for such an ordered review do the
    per-route defaults below apply. For a Luna implementation, `codex-review.sh`
-   defaults to the Sol review profile. An OpenCode implementation is reviewed
+   selects review mode, runs the Sol profile ephemerally, and requires a prompt
+   that forbids commands and mutations because its sandbox is
+   `danger-full-access`. An OpenCode implementation is reviewed
    by Luna or by a separate review session. A DeepSeek implementation is
    reviewed by `pi-review.sh`, which runs the reviewer with a shell-less,
    writer-less tool set on the OTHER Open Design account, under a
