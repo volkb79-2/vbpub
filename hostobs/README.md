@@ -32,10 +32,11 @@ functional:
   where a missing module, an unmounted debugfs or absent KSM is `unsupported` by reason, never a
   zero), the cgroup's own `memory.events.local`, plus the identity inputs (`(device, inode)`,
   boot id, `starttime` ticks) and an injectable clock. The sampler publishes `cpu.busy_pct` from
-  its own two `/proc/stat` aggregate readings (the interval is its tick period, the first tick is
-  `absent`), and one test compares the model table's registered names against the sampler's
-  `METRIC_MAPPINGS` in **both** directions, so a registered name with no column and a mapping with
-  no registration are both red ([design rationale](docs/DESIGN-GUIDE.md#data-model-the-sampler-serves-the-table-and-absence-carries-a-reason)).
+  its own two `/proc/stat` aggregate readings (the interval is its tick period widened by any
+  skipped deadline, the first tick is `absent`), and one test compares the model table's
+  registered names against the sampler's `METRIC_MAPPINGS` in **both** directions, so a
+  registered name with no column and a mapping with no registration are both red
+  ([design rationale](docs/DESIGN-GUIDE.md#data-model-the-sampler-serves-the-table-and-absence-carries-a-reason)).
   Every file access goes through one
   root-anchored, read-only `Fs` trait carrying a byte bound, a line bound and an
   entry bound; every parse failure is a typed error carrying a quality code, never a zero.
@@ -239,11 +240,11 @@ which carries it). `selftest` is the workspace's own
 R0/R1 baseline (nextest, doctests, llvm-cov and the per-crate line/region floors).
 
 **`assay-r1` is the estate-standard coverage verdict**: assay's Rust R1 judge reads the
-same `lcov.info` and judges the 69 declared `src` files beneath its eight `source_roots` —
+same `lcov.info` and judges the 70 declared `src` files beneath its eight `source_roots` —
 the seven crates (`model`, `proto`, `serve`, `kernel`, `store`, `client` and `act`) plus
 `bins/probe` — against
 a 95.0% line floor (derived by rounding one point down from the historical 96.04% measured
-at head `3b46df06` over the initial 33-file set; the current declaration has 69 files — see
+at head `3b46df06` over the initial 33-file set; the current declaration has 70 files — see
 [`assay.toml`](assay.toml)). The verdict carries the measured totals, lists the uncovered
 lines as findings, and reports branch coverage as **unavailable** (stable Rust emits no
 branch arcs; assay B523), never as zero-of-zero. R3 (canary) is not registered for Rust yet.
@@ -257,7 +258,7 @@ that re-declaration). `selftest` stays as the enforced baseline alongside it. Hi
 at head `3b46df06`, when the lane declared 33 targets, recorded `PASS` 15100/15723 = 96.0377 %
 in the lane's own log and `FAIL/UNCOVERED_LINES` 14777/15723 = 93.9833 % when one kernel test
 file was deleted and that deletion was committed in a temporary worktree. The current
-declaration has 69 targets, so those historical totals are not a current-head result.
+declaration has 70 targets, so those historical totals are not a current-head result.
 
 **`assay-r2` is hand-run, never a default gate (assay B245 U8b).** It judges mutation (R2) of
 the lines a change touches in the seven judged crates by ingesting cargo-mutants' report

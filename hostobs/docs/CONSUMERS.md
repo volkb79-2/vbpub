@@ -156,7 +156,7 @@ this directory (git-ignored), and the verdict is
 `hostobs/.assay/verdict-assay-r1.json`.
 
 The verdict's R1 claim carries measured totals, not a restated floor. The current declaration
-in `assay.toml` judges 69 `src` files across the seven judged crates and `bins/probe` (eight
+in `assay.toml` judges 70 `src` files across the seven judged crates and `bins/probe` (eight
 `source_roots`). The
 example below is a historical verdict from head `3b46df06`, when the declaration had 33 files;
 it shows the shape, not the current file count or a current-head result:
@@ -230,10 +230,10 @@ B549 records the same finding from the judge's side.
 
 - **Branches** — unavailable on stable Rust (see above). A branch number here would be invented.
 - **Mutation (R2)** — a hand-run `assay-r2` lane is registered. `assay.toml` judges changed
-  lines in `crates/model/src`, `proto/src`, `serve/src`, `kernel/src`, `store/src` and
-  `client/src` by ingesting cargo-mutants' outcomes; `run-gate.toml` declares the command lane
-  and does not put it in a default sequence. The first hostobs-sized campaign is tracked by K15,
-  so lane registration is not a pass. The hand-mutation campaigns in
+  lines in `crates/model/src`, `proto/src`, `serve/src`, `kernel/src`, `store/src`,
+  `client/src` and `act/src` by ingesting cargo-mutants' outcomes; `run-gate.toml` declares
+  the command lane and does not put it in a default sequence. The first hostobs-sized campaign
+  is tracked by K15, so lane registration is not a pass. The hand-mutation campaigns in
   [`HAND-MUTANTS-M1.md`](HAND-MUTANTS-M1.md), [`HAND-MUTANTS-M1B.md`](HAND-MUTANTS-M1B.md) and
   [`HAND-MUTANTS-M1C.md`](HAND-MUTANTS-M1C.md) remain the test-quality evidence;
   [`HAND-MUTANTS-M1D.md`](HAND-MUTANTS-M1D.md) holds the stored patches of the P0 bug fold-in,
@@ -256,7 +256,7 @@ B549 records the same finding from the judge's side.
   `client`) are module declarations and `//!` documentation only, so cargo-llvm-cov emits no
   LCOV record for them and they are not declared targets; Assay refuses a declared target it
   cannot measure rather than excusing it. `crates/kernel/src/lib.rs` does carry `Bounds`
-  (7 executable lines, all covered), so it is one of the current 69 targets. The seventh,
+  (7 executable lines, all covered), so it is one of the current 70 targets. The seventh,
   `crates/act/src/lib.rs`, carries `package_name`, so the artifact DOES record it; it is still
   not a declared target (HOB-130 added only the `crates/act/src` source root that
   `crates/act/src/command.rs` needs).
@@ -721,7 +721,10 @@ names `sampler_baseline()` registers, in the canonical sorted order the server s
 (`crates/serve/src/selection.rs` sorts the metric list); `derived.cpu_pct` is deliberately not
 among them, because the sampler produces no column for a derived metric (WIRE §4.7). Naming it
 anyway is not a refusal: the selection is accepted and the block simply has no column for that
-name — a selection naming only it returns `rows=<n> columns=0`.
+name — a selection naming only it returns `rows=<n> columns=0`. `probe.resets` is no longer
+declared (HOB-129 removed it; see [`CHANGES.md`](../CHANGES.md)): a selection that still names it
+gets no column for that name, exactly as for any name the server does not register — the
+selection is accepted, not refused.
 
 ```sh
 hostobs-watch --socket /run/hostobs/observe/hostobs.sock --level observe --ticks 60 \
