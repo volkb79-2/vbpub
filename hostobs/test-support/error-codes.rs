@@ -103,8 +103,9 @@ pub fn check(text: &str, source: &str) -> Vec<Entry> {
 const FIELDS: [&str; 5] = ["detail", "message", "name", "position", "variant"];
 
 /// The file's header, both fields read: `version` is 1, and `presented_in` names a document and
-/// a section heading it has, so a section move cannot leave the file stale. The object's fields
-/// are the header and `codes` exactly, so an added field is not silently ignored.
+/// a section heading it has, so a section move cannot leave the file stale. Its path is
+/// repo-relative: an absolute one is refused rather than read. The object's fields are the
+/// header and `codes` exactly, so an added field is not silently ignored.
 fn assert_header(parsed: &json::Json, source: &str) {
     let json::Json::Object(map) = parsed else {
         panic!("{source}: not a JSON object");
@@ -127,6 +128,10 @@ fn assert_header(parsed: &json::Json, source: &str) {
     let (path, section) = presented_in
         .rsplit_once(" section ")
         .unwrap_or_else(|| panic!("{source}: `presented_in` is not `<path> section <n>`"));
+    assert!(
+        !path.starts_with('/'),
+        "{source}: `presented_in` names the absolute path {path}; its path is repo-relative"
+    );
     let document = format!("{REPO_ROOT}{path}");
     let text = std::fs::read_to_string(&document)
         .unwrap_or_else(|error| panic!("{source}: `presented_in` names {document}: {error}"));

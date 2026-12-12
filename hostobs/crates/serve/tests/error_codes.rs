@@ -81,6 +81,15 @@ fn presented_in_must_name_a_section_the_document_has() {
 
 #[test]
 #[should_panic(
+    expected = "the test's registry: `presented_in` names the absolute path /tmp/WIRE.md"
+)]
+fn presented_in_must_be_repo_relative() {
+    let text = registry_text(1, ONE_CODE).replace("docs/WIRE.md", "/tmp/WIRE.md");
+    let _ = registry::check(&text, "the test's registry");
+}
+
+#[test]
+#[should_panic(
     expected = r#"the test's registry: the file has the fields ["codes", "note", "presented_in", "version"], not ["codes", "presented_in", "version"]"#
 )]
 fn a_header_with_an_extra_field_is_rejected() {
