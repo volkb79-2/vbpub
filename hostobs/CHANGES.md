@@ -14,8 +14,9 @@
   `test_the_python_fixture_is_the_registrys_list`, `test_the_wire_list_is_the_registry_in_order`
   (membership **and** order) and `test_the_detail_keys_are_the_registrys`
   (`python/tests/test_closed_vocabularies.py`). §10 was pinned only to the enum, pairwise — a
-  WIRE-side edit and an enum-side edit could agree while both drifted from the published list —
-  and the fixture was pinned to `Code::name`'s arms, never to §10. The pairwise pins are gone:
+  WIRE-side edit and an enum-side edit could agree while the published contract changed with no
+  other copy to disagree — and the fixture was pinned to `Code::name`'s arms, never to §10.
+  The pairwise pins are gone:
   `Code::ALL` compared to a 28-name literal, `ERROR_CODES` compared to `Code::ALL` and to
   `Code::from_name`, and this suite's reading of `Code::name`'s arms out of the Rust source.
   `Code::ALL` and `ERROR_CODES` are
