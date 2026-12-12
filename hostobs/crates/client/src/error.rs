@@ -27,7 +27,7 @@ pub const FATAL_CODES: [&str; 10] = [
 ];
 
 /// The closed list of wire error codes (WIRE.md §10).
-pub const ERROR_CODES: [&str; 23] = [
+pub const ERROR_CODES: [&str; 26] = [
     "unknown-mode",
     "unsupported-version",
     "hello-required",
@@ -51,6 +51,9 @@ pub const ERROR_CODES: [&str; 23] = [
     "session-lost",
     "window-lost",
     "internal",
+    "unit-unresolvable",
+    "unit-not-loaded",
+    "cgroup-path-not-absolute",
 ];
 
 /// Whether `code` is one of the connection-fatal codes of WIRE.md §5.4.

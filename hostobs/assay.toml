@@ -184,6 +184,7 @@ targets = [
   "crates/serve/src/lines.rs",
   "crates/serve/src/query.rs",
   "crates/serve/src/registry.rs",
+  "crates/serve/src/resource_limits.rs",
   "crates/serve/src/selection.rs",
   "crates/serve/src/server.rs",
   "crates/serve/src/tick.rs",

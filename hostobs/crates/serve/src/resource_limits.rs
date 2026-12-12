@@ -1,0 +1,562 @@
+//! `resource-limits/1` (WIRE.md §4.3, §4.13): the strict one-key request schema, the typed
+//! result, and the encoder for the closed fact vocabulary.
+//!
+//! This module is pure: it reads no host fact and touches no clock. A backend hands it a
+//! [`LimitsFacts`] (or a [`LimitsRefusal`]) and [`result_json`] writes the exact WIRE field names.
+//!
+//! # Contracts
+//!
+//! - **`cpu.max` keeps quota and period apart.** A quota of `max` is the string `"max"` with
+//!   `state: "value"` — no quota, never a large number — and the period stays its own fact.
+//! - **A fact that was not established keeps `value: null` and its own state.** `unsupported`
+//!   (the kernel does not provide it), `not-implemented` (this build does not read it) and
+//!   `unknown` (it could not be determined) are distinct; none of them is a `0`, a budget, or a
+//!   second quality language.
+//! - **A non-finite float is not a value.** `NaN` and the infinities cannot be written as JSON
+//!   numbers, so [`Fact::f64`] turns them into an `unknown` fact instead of emitting `NaN`.
+//! - **The unit name is the only client string in the request**, and it is checked against
+//!   systemd's own charset before any resolver sees it; a leading `-` is refused because the name
+//!   reaches a resolver as one argv element.
+
+use crate::args::{ArgError, Obj};
+use crate::codes::Code;
+use crate::encode::push_string;
+
+/// The longest accepted systemd unit name (a `name` of WIRE §4.2 is 64 bytes; a unit file name
+/// is longer, and the kernel's own limit is 255 for a file name).
+pub const MAX_UNIT_BYTES: usize = 256;
+
+/// The checked `resource-limits` arguments: exactly one member, `unit`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LimitsArgs {
+    /// The requested systemd unit name.
+    pub unit: String,
+}
+
+/// Read the `resource-limits` arguments: exactly `{"unit": <systemd-unit-name>}`.
+///
+/// # Errors
+///
+/// An [`ArgError`] for any member other than `unit`, a missing or non-string `unit`, a name over
+/// [`MAX_UNIT_BYTES`] or one outside the unit-name grammar.
+pub fn args(text: &[u8]) -> Result<LimitsArgs, ArgError> {
+    let object = Obj::parse(text, "")?;
+    object.only(&["unit"])?;
+    let unit = object.string("unit", MAX_UNIT_BYTES)?;
+    if !unit_name(&unit) {
+        return Err(ArgError {
+            key: String::from("unit"),
+        });
+    }
+    Ok(LimitsArgs { unit })
+}
+
+/// Whether `name` is a systemd unit name this reader accepts.
+///
+/// The grammar is systemd's own charset (`A-Za-z0-9`, `:`, `_`, `.`, `@`, `\`, `-`), without a
+/// leading `-` and at most [`MAX_UNIT_BYTES`]. This decides only that the name is *shapeable*: it
+/// never decides that the unit exists, and it is never evidence of trust (WIRE §4.13).
+#[must_use]
+pub fn unit_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    if !matches!(bytes.next(), Some(first) if first != b'-') {
+        return false;
+    }
+    name.len() <= MAX_UNIT_BYTES
+        && bytes.all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'@' | b'\\' | b'-')
+        })
+}
+
+/// The state of one fact leaf (WIRE §4.13's closed vocabulary).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FactState {
+    /// A readable value.
+    Value,
+    /// The kernel does not provide this fact.
+    Unsupported,
+    /// This build does not read this fact.
+    NotImplemented,
+    /// The fact could not be determined.
+    Unknown,
+}
+
+impl FactState {
+    /// The wire spelling of the state.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            FactState::Value => "value",
+            FactState::Unsupported => "unsupported",
+            FactState::NotImplemented => "not-implemented",
+            FactState::Unknown => "unknown",
+        }
+    }
+}
+
+/// One fact's value: a number, the kernel's own word `max`, or `null` when there is no value.
+#[derive(Clone, Copy, Debug)]
+pub enum FactValue {
+    /// An unsigned integer fact (bytes, microseconds, a count).
+    U64(u64),
+    /// A ratio fact (a PSI `avg` percentage).
+    F64(f64),
+    /// The kernel's word `max`: "no limit", not a number.
+    Max,
+    /// No value; the state says why.
+    Null,
+}
+
+impl PartialEq for FactValue {
+    fn eq(&self, other: &FactValue) -> bool {
+        match (self, other) {
+            (FactValue::U64(left), FactValue::U64(right)) => left == right,
+            (FactValue::F64(left), FactValue::F64(right)) => left.to_bits() == right.to_bits(),
+            (FactValue::Max, FactValue::Max) | (FactValue::Null, FactValue::Null) => true,
+            _ => false,
+        }
+    }
+}
+
+// Two floats with the same bits are the same value, so the relation is an equivalence even when
+// one of them is `NaN`; no fact carries a `NaN` past `Fact::f64` anyway.
+impl Eq for FactValue {}
+
+/// One fact leaf: `{"value": <u64|f64|"max"|null>, "state": <state>}`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Fact {
+    /// The value, or [`FactValue::Null`] when the state is not `value`.
+    pub value: FactValue,
+    /// What the value means.
+    pub state: FactState,
+}
+
+impl Fact {
+    /// A readable unsigned integer.
+    #[must_use]
+    pub const fn u64(value: u64) -> Fact {
+        Fact {
+            value: FactValue::U64(value),
+            state: FactState::Value,
+        }
+    }
+
+    /// A readable float; a non-finite one becomes an `unknown` fact, because `NaN` and the
+    /// infinities are not JSON numbers.
+    #[must_use]
+    pub fn f64(value: f64) -> Fact {
+        if value.is_finite() {
+            Fact {
+                value: FactValue::F64(value),
+                state: FactState::Value,
+            }
+        } else {
+            Fact::unknown()
+        }
+    }
+
+    /// The kernel's word `max`: a readable "no limit".
+    #[must_use]
+    pub const fn max() -> Fact {
+        Fact {
+            value: FactValue::Max,
+            state: FactState::Value,
+        }
+    }
+
+    /// The kernel does not provide this fact.
+    #[must_use]
+    pub const fn unsupported() -> Fact {
+        Fact {
+            value: FactValue::Null,
+            state: FactState::Unsupported,
+        }
+    }
+
+    /// This build does not read this fact.
+    #[must_use]
+    pub const fn not_implemented() -> Fact {
+        Fact {
+            value: FactValue::Null,
+            state: FactState::NotImplemented,
+        }
+    }
+
+    /// The fact could not be determined.
+    #[must_use]
+    pub const fn unknown() -> Fact {
+        Fact {
+            value: FactValue::Null,
+            state: FactState::Unknown,
+        }
+    }
+}
+
+/// One slice's memory facts (`current`, `max`, `high`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MemoryFacts {
+    /// `memory.current`.
+    pub current: Fact,
+    /// `memory.max`.
+    pub max: Fact,
+    /// `memory.high`.
+    pub high: Fact,
+}
+
+/// One slice's `cpu.max`, quota and period apart.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CpuMaxFacts {
+    /// The quota in microseconds, or `"max"` for no quota.
+    pub quota: Fact,
+    /// The period in microseconds.
+    pub period: Fact,
+}
+
+/// One slice's CPU facts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CpuFacts {
+    /// `cpu.max`.
+    pub max: CpuMaxFacts,
+}
+
+/// One PSI line's three kernel windows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PsiWindow {
+    /// `avg10`.
+    pub avg10: Fact,
+    /// `avg60`.
+    pub avg60: Fact,
+    /// `avg300`.
+    pub avg300: Fact,
+}
+
+/// One PSI resource's `some` and `full` lines.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PsiDomain {
+    /// The `some` line.
+    pub some: PsiWindow,
+    /// The `full` line.
+    pub full: PsiWindow,
+}
+
+/// One slice's two pressure domains.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PsiFacts {
+    /// The `cpu.pressure` facts.
+    pub cpu: PsiDomain,
+    /// The `memory.pressure` facts.
+    pub memory: PsiDomain,
+}
+
+/// One item of `slices`: a slice, its cgroup, and its facts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SliceRow {
+    /// The slice's systemd unit name (`-.slice` for the root).
+    pub unit: String,
+    /// The slice's absolute `ControlGroup`.
+    pub control_group: String,
+    /// The memory facts.
+    pub memory: MemoryFacts,
+    /// The CPU facts.
+    pub cpu: CpuFacts,
+    /// The pressure facts.
+    pub psi: PsiFacts,
+}
+
+/// The checked answer of one `resource-limits/1` request: exactly `unit`, `control_group` and
+/// `slices`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LimitsFacts {
+    /// The requested unit name.
+    pub unit: String,
+    /// The requested unit's absolute `ControlGroup`.
+    pub control_group: String,
+    /// The nearest slice containing the unit's cgroup (or the unit itself when it is a slice),
+    /// then each ancestor, nearest first.
+    pub slices: Vec<SliceRow>,
+}
+
+/// A refused `resource-limits/1` request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LimitsRefusal {
+    /// Systemd cannot resolve the named unit.
+    UnitUnresolvable,
+    /// The unit is not `loaded` from an authored fragment root.
+    UnitNotLoaded,
+    /// The resolved `ControlGroup` is not absolute.
+    CgroupPathNotAbsolute,
+    /// The probe could not answer at all.
+    Internal,
+}
+
+impl LimitsRefusal {
+    /// The wire code of the refusal (WIRE §10).
+    #[must_use]
+    pub const fn code(self) -> Code {
+        match self {
+            LimitsRefusal::UnitUnresolvable => Code::UnitUnresolvable,
+            LimitsRefusal::UnitNotLoaded => Code::UnitNotLoaded,
+            LimitsRefusal::CgroupPathNotAbsolute => Code::CgroupPathNotAbsolute,
+            LimitsRefusal::Internal => Code::Internal,
+        }
+    }
+}
+
+fn push_fact(out: &mut String, fact: &Fact) {
+    debug_assert_eq!(
+        matches!(fact.state, FactState::Value),
+        !matches!(fact.value, FactValue::Null),
+        "a value's state is `value` and no other state carries one"
+    );
+    out.push_str("{\"value\":");
+    match fact.value {
+        FactValue::U64(value) => out.push_str(&format!("{value}")),
+        FactValue::F64(value) => {
+            debug_assert!(value.is_finite(), "Fact::f64 refuses a non-finite value");
+            out.push_str(&format!("{value}"));
+        }
+        FactValue::Max => out.push_str("\"max\""),
+        FactValue::Null => out.push_str("null"),
+    }
+    out.push_str(",\"state\":");
+    push_string(out, fact.state.name());
+    out.push('}');
+}
+
+fn push_window(out: &mut String, window: &PsiWindow) {
+    out.push_str("{\"avg10\":");
+    push_fact(out, &window.avg10);
+    out.push_str(",\"avg60\":");
+    push_fact(out, &window.avg60);
+    out.push_str(",\"avg300\":");
+    push_fact(out, &window.avg300);
+    out.push('}');
+}
+
+fn push_domain(out: &mut String, domain: &PsiDomain) {
+    out.push_str("{\"some\":");
+    push_window(out, &domain.some);
+    out.push_str(",\"full\":");
+    push_window(out, &domain.full);
+    out.push('}');
+}
+
+fn push_slice(out: &mut String, row: &SliceRow) {
+    out.push_str("{\"unit\":");
+    push_string(out, &row.unit);
+    out.push_str(",\"control_group\":");
+    push_string(out, &row.control_group);
+    out.push_str(",\"memory\":{\"current\":");
+    push_fact(out, &row.memory.current);
+    out.push_str(",\"max\":");
+    push_fact(out, &row.memory.max);
+    out.push_str(",\"high\":");
+    push_fact(out, &row.memory.high);
+    out.push_str("},\"cpu\":{\"max\":{\"quota\":");
+    push_fact(out, &row.cpu.max.quota);
+    out.push_str(",\"period\":");
+    push_fact(out, &row.cpu.max.period);
+    out.push_str("}},\"psi\":{\"cpu\":");
+    push_domain(out, &row.psi.cpu);
+    out.push_str(",\"memory\":");
+    push_domain(out, &row.psi.memory);
+    out.push_str("}}");
+}
+
+/// The `result` member of one `resource-limits/1` REP, with WIRE §4.13's exact field names.
+#[must_use]
+pub fn result_json(facts: &LimitsFacts) -> String {
+    let mut out = String::from("{\"unit\":");
+    push_string(&mut out, &facts.unit);
+    out.push_str(",\"control_group\":");
+    push_string(&mut out, &facts.control_group);
+    out.push_str(",\"slices\":[");
+    for (index, row) in facts.slices.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        push_slice(&mut out, row);
+    }
+    out.push_str("]}");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        args, result_json, unit_name, CpuFacts, CpuMaxFacts, Fact, LimitsArgs, LimitsFacts,
+        LimitsRefusal, MemoryFacts, PsiDomain, PsiFacts, PsiWindow, SliceRow, MAX_UNIT_BYTES,
+    };
+    use crate::codes::Code;
+
+    fn window(avg10: f64, avg60: f64, avg60_x100: f64) -> PsiWindow {
+        PsiWindow {
+            avg10: Fact::f64(avg10),
+            avg60: Fact::f64(avg60),
+            avg300: Fact::f64(avg60_x100),
+        }
+    }
+
+    fn slice(unit: &str) -> SliceRow {
+        SliceRow {
+            unit: String::from(unit),
+            control_group: format!("/{unit}"),
+            memory: MemoryFacts {
+                current: Fact::u64(123_456),
+                max: Fact::max(),
+                high: Fact::u64(262_144),
+            },
+            cpu: CpuFacts {
+                max: CpuMaxFacts {
+                    quota: Fact::max(),
+                    period: Fact::u64(100_000),
+                },
+            },
+            psi: PsiFacts {
+                cpu: PsiDomain {
+                    some: window(0.01, 0.02, 0.03),
+                    full: window(0.0, 0.0, 0.0),
+                },
+                memory: PsiDomain {
+                    some: window(0.0, 0.0, 0.0),
+                    full: window(0.0, 0.0, 0.0),
+                },
+            },
+        }
+    }
+
+    fn facts() -> LimitsFacts {
+        LimitsFacts {
+            unit: String::from("dev.slice"),
+            control_group: String::from("/dev.slice"),
+            slices: vec![slice("dev.slice")],
+        }
+    }
+
+    #[test]
+    fn the_request_is_exactly_one_unit_member() {
+        assert_eq!(
+            args(b"{\"unit\":\"dev.slice\"}"),
+            Ok(LimitsArgs {
+                unit: String::from("dev.slice")
+            })
+        );
+        for refused in [
+            &b"{}"[..],
+            b"{\"unit\":\"dev.slice\",\"extra\":1}",
+            b"{\"unit\":1}",
+            b"{\"unit\":\"\"}",
+            b"{\"unit\":\"-p\"}",
+            b"{\"unit\":\"a/b\"}",
+            b"{\"unit\":\"a b\"}",
+            b"{\"unit\":\"dev.slice\",\"unit\":\"x\"}",
+            b"[]",
+        ] {
+            let error = args(refused).expect_err("refused");
+            assert!(error.key.is_empty() || error.key == "unit" || error.key == "extra");
+        }
+    }
+
+    #[test]
+    fn the_unit_name_grammar_is_systemds_charset_without_a_leading_dash() {
+        for accepted in [
+            "dev.slice",
+            "system-getty.slice",
+            "a@b.service",
+            "foo\\x2dbar.service",
+            "getty@tty1.service",
+            "x.scope",
+            "session-3.scope",
+        ] {
+            assert!(unit_name(accepted), "{accepted}");
+        }
+        for refused in ["", "-p", "--property=x", "a/b", "a b", "a\"b"] {
+            assert!(!unit_name(refused), "{refused}");
+        }
+        // `a..b` is inside systemd's charset and the name is never one of our path components.
+        assert!(unit_name("a..b"));
+        let long = "a".repeat(MAX_UNIT_BYTES);
+        assert!(unit_name(&long));
+        let too_long = "a".repeat(MAX_UNIT_BYTES + 1);
+        assert!(!unit_name(&too_long));
+    }
+
+    #[test]
+    fn the_result_carries_exactly_the_wire_field_names() {
+        let json = result_json(&facts());
+        assert_eq!(
+            json,
+            concat!(
+                "{\"unit\":\"dev.slice\",\"control_group\":\"/dev.slice\",\"slices\":[",
+                "{\"unit\":\"dev.slice\",\"control_group\":\"/dev.slice\",",
+                "\"memory\":{\"current\":{\"value\":123456,\"state\":\"value\"},",
+                "\"max\":{\"value\":\"max\",\"state\":\"value\"},",
+                "\"high\":{\"value\":262144,\"state\":\"value\"}},",
+                "\"cpu\":{\"max\":{\"quota\":{\"value\":\"max\",\"state\":\"value\"},",
+                "\"period\":{\"value\":100000,\"state\":\"value\"}}},",
+                "\"psi\":{\"cpu\":{",
+                "\"some\":{\"avg10\":{\"value\":0.01,\"state\":\"value\"},",
+                "\"avg60\":{\"value\":0.02,\"state\":\"value\"},",
+                "\"avg300\":{\"value\":0.03,\"state\":\"value\"}},",
+                "\"full\":{\"avg10\":{\"value\":0,\"state\":\"value\"},",
+                "\"avg60\":{\"value\":0,\"state\":\"value\"},",
+                "\"avg300\":{\"value\":0,\"state\":\"value\"}}},",
+                "\"memory\":{",
+                "\"some\":{\"avg10\":{\"value\":0,\"state\":\"value\"},",
+                "\"avg60\":{\"value\":0,\"state\":\"value\"},",
+                "\"avg300\":{\"value\":0,\"state\":\"value\"}},",
+                "\"full\":{\"avg10\":{\"value\":0,\"state\":\"value\"},",
+                "\"avg60\":{\"value\":0,\"state\":\"value\"},",
+                "\"avg300\":{\"value\":0,\"state\":\"value\"}}}}}]}"
+            )
+        );
+        assert_eq!(json.matches("\"value\":").count(), 3 + 2 + 12);
+    }
+
+    #[test]
+    fn a_missing_fact_keeps_a_null_and_its_own_state() {
+        let mut facts = facts();
+        facts.slices[0].memory.high = Fact::unsupported();
+        facts.slices[0].cpu.max.period = Fact::not_implemented();
+        facts.slices[0].psi.memory.full.avg300 = Fact::unknown();
+        let json = result_json(&facts);
+        assert!(json.contains("\"high\":{\"value\":null,\"state\":\"unsupported\"}"));
+        assert!(json.contains("\"period\":{\"value\":null,\"state\":\"not-implemented\"}"));
+        assert!(!json.contains("NaN"));
+        let states = ["unsupported", "not-implemented", "unknown"];
+        for state in states {
+            assert!(json.contains(&format!("\"state\":\"{state}\"")), "{state}");
+        }
+    }
+
+    #[test]
+    fn a_non_finite_float_is_an_unknown_fact() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let fact = Fact::f64(value);
+            assert_eq!(fact.value, super::FactValue::Null);
+            assert_eq!(fact.state, super::FactState::Unknown);
+        }
+        assert_eq!(Fact::f64(0.5).state, super::FactState::Value);
+    }
+
+    #[test]
+    fn each_refusal_maps_to_its_wire_code() {
+        assert_eq!(LimitsRefusal::UnitUnresolvable.code(), Code::UnitUnresolvable);
+        assert_eq!(LimitsRefusal::UnitNotLoaded.code(), Code::UnitNotLoaded);
+        assert_eq!(
+            LimitsRefusal::CgroupPathNotAbsolute.code(),
+            Code::CgroupPathNotAbsolute
+        );
+        assert_eq!(LimitsRefusal::Internal.code(), Code::Internal);
+    }
+
+    #[test]
+    fn two_fact_values_are_equal_by_bits() {
+        assert_eq!(super::FactValue::U64(1), super::FactValue::U64(1));
+        assert_ne!(super::FactValue::U64(1), super::FactValue::U64(2));
+        assert_eq!(super::FactValue::Max, super::FactValue::Max);
+        assert_ne!(super::FactValue::Max, super::FactValue::Null);
+        assert_eq!(Fact::u64(7), Fact::u64(7));
+        assert_ne!(Fact::u64(7), Fact::max());
+    }
+}

@@ -28,6 +28,7 @@ ERROR_CODES = (
     "idle", "slow-client", "shutting-down", "bad-request", "unknown-verb", "forbidden", "binary-required",
     "too-many-requests", "budget", "rate-limited", "not-found", "cursor-invalid", "span-unknown",
     "unsupported-feature", "session-lost", "window-lost", "internal",
+    "unit-unresolvable", "unit-not-loaded", "cgroup-path-not-absolute",
 )
 REQ, REP, EVT, DICT, BLOCK, END = 1, 2, 3, 4, 5, 6
 
