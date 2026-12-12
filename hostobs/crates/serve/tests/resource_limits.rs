@@ -244,10 +244,7 @@ fn binary(level: Level, payload: &[u8]) -> Query<'_> {
         mode: Mode::Binary,
         phase: Phase::Ready,
         level,
-        prefix: Prefix {
-            major: 1,
-            minor: 2,
-        },
+        prefix: Prefix { major: 1, minor: 2 },
         payload,
     }
 }
@@ -285,8 +282,10 @@ fn the_request_schema_is_exactly_one_unit_member() {
     ];
     for (args, key) in cases {
         let payload = format!("{{\"verb\":\"resource-limits\",\"args\":{args}}}");
-        let result =
-            classify_with(&binary(Level::Observer, payload.as_bytes()), &ConnFacts::default());
+        let result = classify_with(
+            &binary(Level::Observer, payload.as_bytes()),
+            &ConnFacts::default(),
+        );
         match key {
             None => assert!(result.is_ok(), "{args}"),
             Some(key) => {
@@ -309,10 +308,7 @@ fn a_backend_with_no_host_fact_reader_answers_internal() {
     let args = LimitsArgs {
         unit: String::from("dev.slice"),
     };
-    assert_eq!(
-        backend.resource_limits(&args),
-        Err(LimitsRefusal::Internal)
-    );
+    assert_eq!(backend.resource_limits(&args), Err(LimitsRefusal::Internal));
 }
 
 #[test]
@@ -391,14 +387,15 @@ fn each_request_refusal_reaches_the_client_as_its_own_code() {
 #[test]
 fn a_schema_defect_is_bad_request_on_the_frame_corr_and_keeps_the_connection() {
     let mut rig = Rig::new(Level::Observer);
-    let line = rig.request(
-        "{\"verb\":\"resource-limits\",\"corr\":2,\"args\":{\"unit\":1}}",
-    );
+    let line = rig.request("{\"verb\":\"resource-limits\",\"corr\":2,\"args\":{\"unit\":1}}");
     assert!(line.contains("\"code\":\"bad-request\""), "{line}");
     assert!(line.contains("\"detail\":{\"key\":\"unit\"}"), "{line}");
     // The connection stays usable: the next well-formed request is answered.
     let next = rig.request(&request_line(3, "dev.slice"));
-    assert!(next.starts_with("{\"ok\":true,\"corr\":3,\"result\":{"), "{next}");
+    assert!(
+        next.starts_with("{\"ok\":true,\"corr\":3,\"result\":{"),
+        "{next}"
+    );
 }
 
 #[test]
