@@ -269,8 +269,8 @@ WIRE §10's closed list existed as four copies — `Code::ALL`'s order and `Code
 held together by pairwise text pins (`ERROR_CODES` against `Code::ALL`, the fixture against
 `Code::name`'s arms, `Code::ALL` against `name()`). §10 was pinned only to the enum, pairwise — a
 WIRE-side edit and an enum-side edit could agree while the published contract changed with no
-other copy to disagree — and the fixture was pinned to `Code::name`'s arms, never to §10. The
-drift survived in the pairs
+third, independent copy to disagree — and the fixture was pinned to `Code::name`'s arms,
+never to §10. The drift survived in the pairs
 nobody spanned: the fixture was missing `data-gap` and `unit-not-running` while a test asserted
 it held every code, and `unit-not-running` reached the server with no client counterpart. A
 pairwise pin covers the pair somebody wrote, and the pair nobody wrote is where the list drifts.
@@ -315,9 +315,9 @@ unread field fails the load rather than standing as a claim without a witness.
 
 - **Do nothing: the pins "cover" it.** They do not, and this round's drift is the measurement:
   §10 was pinned only to the enum, pairwise — a WIRE-side edit and an enum-side edit could agree
-  while the published contract changed with no other copy to disagree — and the fixture was
-  pinned to `Code::name`'s arms, never to §10. A different test asserted the fixture held every
-  code. A pin is only as wide as
+  while the published contract changed with no third, independent copy to disagree — and the
+  fixture was pinned to `Code::name`'s arms, never to §10. A different test asserted the
+  fixture held every code. A pin is only as wide as
   the pair in it.
 - **A `build.rs`-generated `.rs`, or a generated copy of the list.** The enum's variants must
   exist as source anyway, so generation puts the list back in a second place — a build step

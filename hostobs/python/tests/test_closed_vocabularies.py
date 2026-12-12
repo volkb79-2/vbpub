@@ -6,9 +6,9 @@ spellings in ``crates/serve/src/codes.rs``, ``client::ERROR_CODES``, this suite'
 ``fake_probe.ERROR_CODES`` and WIRE section 10. They used to agree only through pairwise text
 pins, and pairwise pins are how the drift survived: §10 was pinned only to the enum, pairwise —
 a WIRE-side edit and an enum-side edit could agree while the published contract changed with no
-other copy to disagree — and the fixture was pinned to ``Code::name``'s arms, never to §10. The
-fixture was missing two codes while a test asserted it held every code. The one source is
-``fixtures/registry/error-codes.json``, and every copy is
+third, independent copy to disagree — and the fixture was pinned to ``Code::name``'s arms,
+never to §10. The fixture was missing two codes while a test asserted it held every code.
+The one source is ``fixtures/registry/error-codes.json``, and every copy is
 compared to it — one test per copy, each naming the copy and the code (the Rust copies are
 compared by the Rust tests beside them; this file owns the fixture, section 10 and section 10's
 ``detail`` paragraph). The one pairwise pin left in this file is ``ClosedFactStates``: the
