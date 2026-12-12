@@ -38,16 +38,18 @@ slices and their lengths are compared to this file.
 - an entry in `Code::ALL` at the same position;
 - an arm in `Code::fatal()` only if WIRE §5.4 makes the code connection-fatal; §5.4 owns that
   list, not this registry. The arm turns `exactly_the_ten_section_5_4_codes_are_fatal`
-  (`crates/serve/src/codes.rs:297`) red: §5.4 owns the ten, so a new fatal code is a §5.4 change
-  first and this registry follows it.
+  (`crates/serve/src/codes.rs:297`) and `the_fatal_set_is_exactly_the_ten_codes`
+  (`crates/serve/tests/serving_hostile.rs:394`) red — the second compares `Code::ALL`'s fatal
+  arms to its own `FATAL` — so a new fatal code is a §5.4 change first and this registry
+  follows it.
 
 ## 3. `crates/client/src/error.rs`
 
 - an entry in `ERROR_CODES` at the same position, and in `FATAL_CODES` if the code is fatal. An
   eleventh `FATAL_CODES` entry turns `fatal_codes_are_a_subset_of_the_closed_list`
-  (`crates/client/src/error.rs:238`, `len() == 10`) and `the_fatal_set_is_exactly_the_ten_codes`
-  (`crates/serve/tests/serving_hostile.rs:394`, `FATAL: [Code; 10]`) red: §5.4 owns the fatal
-  set, and `FATAL_CODES`' order is §5.4's order, not the registry's.
+  (`crates/client/src/error.rs:238`, `len() == 10`) red, and that is the only pin that reads it;
+  a new `Code::fatal()` arm is what reddens the other two. The three pins hold the same ten
+  codes in two orders: `FATAL_CODES` is §5.4's order, `serving_hostile`'s `FATAL` is §10's.
 
 ## 4. `python/tests/fake_probe.py`
 
