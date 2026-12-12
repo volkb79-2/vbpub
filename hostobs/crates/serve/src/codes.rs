@@ -302,6 +302,9 @@ mod tests {
                 "session-lost",
                 "window-lost",
                 "internal",
+                "unit-unresolvable",
+                "unit-not-loaded",
+                "cgroup-path-not-absolute",
             ]
         );
         for (index, name) in names.iter().enumerate() {
