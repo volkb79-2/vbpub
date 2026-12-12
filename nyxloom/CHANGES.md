@@ -20,8 +20,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   logs use the host-configured `--runs-dir`, and repeated sources do not mark
   an otherwise complete report partial. Claude content-block rows collapse by
   safe `message.id`; rows without a safe ID retain call counts but make token
-  and cost totals unknown. Claude sources are read once and duplicate usage is
-  resolved before aggregation while preserving compaction order. Conflicting
+  and cost totals unknown. Claude usage rows are read in one pass and duplicate
+  usage is resolved before aggregation while preserving compaction order.
+  Skipped malformed JSONL lines are disclosed as partial coverage. Conflicting
   repeats make token and cost values unknown, retain the first row's metadata,
   and mark the family indeterminate.
 - `nyxloom-harness search --view hits` searches normalized source records with

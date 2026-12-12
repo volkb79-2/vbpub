@@ -193,21 +193,26 @@ and has `schema_version`, `family`,
 fields, assistant/turn counts, context values, and token/cost dimensions. Each
 token dimension has `total`, `recorded_total`, and `missing_records`; `total`
 is `null` when no usage was observed or any record omitted that dimension.
+Rows withheld because their Claude ID is unidentified or conflicted also
+increment `missing_records`; `family.issues` gives the reason.
 `usage_observed` and `usage_records_observed` distinguish absent usage from
 explicit zeroes; they can be true while one or more dimensions remain unknown.
 `recorded_cost_usd.total` sums only costs reported by sources, and
 `calls_reporting_usd` counts those calls; the total is not an estimate when
-some calls report no cost. `family.issues` entries have `code`, `disposition`,
+some calls report no cost. Withheld conflicts do not increment this count,
+just as source omissions do not; `family.issues` distinguishes known conflicts.
+`family.issues` entries have `code`, `disposition`,
 `path`, and `detail`; dispositions are `informational`, `partial`, and `indeterminate`.
 `family.status` is `complete` when no coverage issue exists, `partial` when a
 partial issue exists, or `indeterminate` when any indeterminate issue exists.
 Claude assistant rows that share a safe `message.id` count as one API usage
-observation even when Claude writes one row per content block. The source is
-read once. The report buffers content-free usage records and ordered event
-references, then resolves duplicate IDs before aggregation so context and
-compaction order stay intact. Memory grows with the number of unique safe IDs
-and retained report events; transcript text is never retained. Identical usage
-copies collapse informationally. If copies have different usage signatures,
+observation even when Claude writes one row per content block. Claude usage
+rows are read in one pass. The report buffers content-free usage records and
+ordered event references, then resolves duplicate IDs before aggregation so
+context and compaction order stay intact. Memory grows with unique safe IDs and
+retained non-ID events; in the worst case that is O(normalized source rows).
+Transcript text is never retained. Identical usage copies collapse
+informationally. If copies have different usage signatures,
 the one reported call keeps the first row's metadata and has unknown token and
 cost dimensions; the conflict makes family coverage indeterminate. Timestamp,
 model, effort, and context metadata come from the first row for that ID. This
@@ -223,7 +228,7 @@ after comparing signatures; conflicts have a separate issue),
 `run_source_relocated` (filename match with unverified identity).
 Partial codes include `duplicate_file_alias`, `duplicate_sidecar_id`,
 `duplicate_subagent_id`, `invalid_subagent_transcript`, `malformed_sidecar`,
-`missing_family_entry`, `missing_member_cwd`, `missing_parent`,
+`malformed_source_record`, `missing_family_entry`, `missing_member_cwd`, `missing_parent`,
 `missing_pi_session`, `missing_primary`, `missing_primary_id`,
 `missing_project_metadata`, `missing_run_log`, `missing_session_id`,
 `missing_sidecar`, `missing_subagent_transcript`, `orphan_sidecar`,
@@ -244,7 +249,10 @@ cost totals indeterminate. `conflicting_claude_usage` marks repeated IDs with
 different usage signatures; their token and cost values are unknown under an
 indeterminate family status. `unsupported_session_source` and
 `unsupported_run_log` remain partial when a source reader raises a parse or
-format error; any records read before the error are preserved.
+format error; any normalized records read before the error are preserved and
+counted in the issue detail. `malformed_source_record` marks skipped nonblank
+JSONL lines that were invalid JSON or non-object JSON; its detail gives their
+count and first physical line.
 `lineage_gap` is partial. The schema closes the issue-code, disposition,
 session-role, compaction-status, and context-point-kind enums for consumers.
 Missing codes identify absent family, member, or run metadata; duplicate and

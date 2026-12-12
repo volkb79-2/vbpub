@@ -12,7 +12,7 @@ import json
 import math
 import re
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -74,8 +74,10 @@ class UsageRecord:
         return None if any(value is None for value in values) else sum(values)
 
 
-def iter_jsonl_records(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
-    """Yield parseable object records one line at a time with physical indexes."""
+def iter_jsonl_records(
+    path: Path, *, on_malformed_line: Callable[[int], None] | None = None,
+) -> Iterator[tuple[int, dict[str, Any]]]:
+    """Yield object records and optionally report skipped malformed line indexes."""
     with Path(path).open("r", encoding="utf-8", errors="replace") as stream:
         for line_index, line in enumerate(stream):
             line = line.strip()
@@ -84,9 +86,13 @@ def iter_jsonl_records(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
             try:
                 record = json.loads(line)
             except json.JSONDecodeError:
+                if on_malformed_line is not None:
+                    on_malformed_line(line_index)
                 continue
             if isinstance(record, dict):
                 yield line_index, record
+            elif on_malformed_line is not None:
+                on_malformed_line(line_index)
 
 
 def _text(value: Any) -> str | None:
@@ -471,14 +477,22 @@ def _opencode_usage_records(path: Path, session_id: str | None) -> Iterator[Usag
 
 def iter_usage_records(
     path: Path, source_format: str, *, session_id: str | None = None,
+    on_malformed_line: Callable[[int], None] | None = None,
 ) -> Iterator[UsageRecord]:
     """Yield content-free usage, compaction, and identity metadata incrementally."""
     path = Path(path)
+
+    def jsonl_records() -> Iterator[tuple[int, dict[str, Any]]]:
+        if on_malformed_line is None:
+            yield from iter_jsonl_records(path)
+        else:
+            yield from iter_jsonl_records(path, on_malformed_line=on_malformed_line)
+
     if source_format == "claude-code":
         from .adapters import claude_code
 
         filtered_position = 0
-        for _line_index, record in iter_jsonl_records(path):
+        for _line_index, record in jsonl_records():
             if not claude_code.is_conversation_record(record):
                 continue
             marker = str(record.get("uuid") or f"line{filtered_position}")
@@ -497,7 +511,7 @@ def iter_usage_records(
         legacy_position = 0
         current_model: str | None = None
         current_effort: str | None = None
-        for _line_index, record in iter_jsonl_records(path):
+        for _line_index, record in jsonl_records():
             if record.get("type") == "turn_context":
                 payload = record.get("payload")
                 if isinstance(payload, dict):
@@ -532,7 +546,7 @@ def iter_usage_records(
         return
 
     if source_format == "pi":
-        for line_index, record in iter_jsonl_records(path):
+        for line_index, record in jsonl_records():
             observation = pi_usage_record(line_index, record)
             if observation is not None:
                 yield observation
@@ -540,7 +554,7 @@ def iter_usage_records(
 
     if source_format == "codex-exec":
         current_thread_id: str | None = None
-        for line_index, record in iter_jsonl_records(path):
+        for line_index, record in jsonl_records():
             if record.get("type") == "thread.started":
                 current_thread_id = _text(record.get("thread_id")) or current_thread_id
                 yield UsageRecord(

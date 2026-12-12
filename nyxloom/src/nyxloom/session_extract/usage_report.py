@@ -486,6 +486,26 @@ class _ClaudeDedupeStats:
     unidentified_rows: int = 0
 
 
+@dataclass
+class _SourceReadStats:
+    records_observed: int = 0
+    malformed_line_count: int = 0
+    first_malformed_line: int | None = None
+
+    def observe_malformed_line(self, line_index: int) -> None:
+        self.malformed_line_count += 1
+        if self.first_malformed_line is None:
+            self.first_malformed_line = line_index + 1
+
+
+def _count_source_records(
+    records: Iterable[UsageRecord], stats: _SourceReadStats,
+) -> Iterable[UsageRecord]:
+    for record in records:
+        stats.records_observed += 1
+        yield record
+
+
 def _read_source(
     session: _Session, path: Path, source_format: str, *, is_parent: bool,
     by_model: dict[str, _Totals], by_day: dict[str, _Totals],
@@ -495,6 +515,7 @@ def _read_source(
     thread_totals: dict[str, _ThreadTotals],
 ) -> None:
     read_completed = False
+    source_stats = _SourceReadStats()
     claude_stats = _ClaudeDedupeStats()
     read_error: OSError | sqlite3.Error | ValueError | None = None
     try:
@@ -502,7 +523,9 @@ def _read_source(
             path,
             source_format,
             session_id=session.session_id if kind == "member" else None,
+            on_malformed_line=source_stats.observe_malformed_line,
         )
+        records = _count_source_records(records, source_stats)
         if source_format == "claude-code":
             records = _iter_unique_claude_messages(records, claude_stats)
         _read_call_records(
@@ -522,22 +545,42 @@ def _read_source(
         code = "unreadable_session" if kind == "member" else "unreadable_run_log"
         _append_issue(
             issues, seen_issues, code=code, disposition="indeterminate", path=path,
-            detail=f"{type(read_error).__name__}: {read_error}",
+            detail=(
+                f"{type(read_error).__name__}: {read_error}; after "
+                f"{_count_phrase(source_stats.records_observed, 'normalized source record', 'normalized source records')}"
+            ),
         )
     elif isinstance(read_error, ValueError):
         code = "unsupported_session_source" if kind == "member" else "unsupported_run_log"
         _append_issue(
             issues, seen_issues, code=code, disposition="partial", path=path,
-            detail=str(read_error),
+            detail=(
+                f"{type(read_error).__name__}: {read_error}; after "
+                f"{_count_phrase(source_stats.records_observed, 'normalized source record', 'normalized source records')}"
+            ),
+        )
+    if source_stats.malformed_line_count:
+        count = source_stats.malformed_line_count
+        first_line = source_stats.first_malformed_line
+        assert first_line is not None
+        _append_issue(
+            issues, seen_issues, code="malformed_source_record",
+            disposition="partial", path=path,
+            detail=(
+                f"{_count_phrase(count, 'nonblank JSONL line', 'nonblank JSONL lines')} "
+                f"{'was' if count == 1 else 'were'} skipped because each was invalid or non-object; "
+                f"first at physical line {first_line}. "
+                "Reported usage may be incomplete"
+            ),
         )
     if claude_stats.unidentified_rows:
         _append_issue(
             issues, seen_issues, code="unidentified_claude_usage",
             disposition="indeterminate", path=path,
             detail=(
-                f"{_count_phrase(claude_stats.unidentified_rows, 'Claude usage row', 'Claude usage rows')} lacked a safe "
-                "message.id; token and cost usage are unknown because the rows "
-                "cannot be reliably deduplicated"
+                f"{_count_phrase(claude_stats.unidentified_rows, 'Claude usage row', 'Claude usage rows')} lacked a safe message.id. "
+                "Token and cost usage are unknown because safe IDs are required "
+                "for reliable deduplication"
             ),
         )
     if claude_stats.duplicate_rows:
@@ -587,8 +630,6 @@ def _unknown_claude_usage(record: UsageRecord) -> UsageRecord:
         record,
         input_tokens=None,
         cache_creation_tokens=None,
-        cache_creation_1h_tokens=None,
-        cache_creation_5m_tokens=None,
         cache_read_tokens=None,
         output_tokens=None,
         thinking_tokens=None,
