@@ -74,7 +74,7 @@ if os.environ.get("FAKE_NO_RECORD") == "1":
     print("fake runner refused before creating its run record")
     sys.exit(2)
 os.makedirs(os.path.join(d, "artifacts"))
-open(os.path.join(d, "job.log"), "w").write(f"checkout /x at {sha}\n")
+open(os.path.join(d, "job.log"), "w").write(os.environ.get("FAKE_JOB_LOG", f"checkout /x at {sha}\n"))
 lane = a[a.index("run") + 3]
 # like the real lane.log: the lane's own output, then run-gate's verdict line for this lane last
 vline = os.environ.get("FAKE_VERDICT_LINE", f"run-gate: lane '{lane}' verdict PASS; exit_code 0")
@@ -166,6 +166,17 @@ contains "$ROOT/ok.out" 'verdicts: 1 JSON file(s)' 'verdict JSON files are count
 contains "$SSH_LOG" 'GUARD-FAIL' 'host probes carry the remote guard'
 contains "$SSH_LOG" 'gate-a-marker' 'host probes carry the guard text from the host table'
 contains "$SSH_LOG" 'dev-gates.slice/memory.events' 'host probe reads the gate slice OOM counter'
+
+# A green runner result is not a readable PASS unless its job log names this commit:
+# otherwise the PASS line could describe a checkout some other run placed there.
+reset_logs
+FAKE_JOB_LOG='' OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/unbound-pass.out" 2>&1; rc=$?
+[[ $rc == 3 ]] || fail "an unbound PASS exited $rc, expected 3"
+not_contains "$ROOT/unbound-pass.out" "verdict:  run-gate: lane 'small' verdict PASS" 'an unbound PASS is not reported as this run verdict'
+contains "$ROOT/unbound-pass.out" 'verdict:  PASS NOT READ (its job log does not bind checkout to run-gate.commit' \
+  'an unbound PASS says why it was refused'
+contains "$ROOT/unbound-pass.out" 'verdicts: 0 JSON file(s) copied' 'an unbound PASS copies no verdict artifact'
+[[ $(find "$ROOT/controller/logs" -name '*.verdict-*.json' | wc -l) == 0 ]] || fail 'an unbound PASS copied a verdict artifact'
 
 # --- the origin of the runner: snapshot from a reference, never from the working tree
 reset_logs
