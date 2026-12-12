@@ -343,6 +343,13 @@ impl<B: Backend> Backend for StatusView<'_, B> {
         self.backend.spans(args)
     }
 
+    fn resource_limits(
+        &self,
+        args: &crate::resource_limits::LimitsArgs,
+    ) -> Result<crate::resource_limits::LimitsFacts, crate::resource_limits::LimitsRefusal> {
+        self.backend.resource_limits(args)
+    }
+
     fn connection_closed(&mut self, conn: ConnId) {
         self.backend.connection_closed(conn);
     }
