@@ -91,7 +91,7 @@ holds the full bodies.
 | HOB-97 | `watch`'s hello-derived interval default loses its reason and can refuse a legal hello | Minor | OPEN (P-hostobs-11(a) r2) |
 | HOB-98 | P-hostobs-11/P-12 residual doc, lane-comment and coverage-header nits | Minor | PARTLY FIXED, rest OPEN ((e) closed by the P-11(b) follow-ups; (a)-(d) open) |
 | HOB-99 | The probe's self-overhead was unmeasured on native hardware with a release build | Major | PARTLY MEASURED (native release figure in a container, 2026-12-10, 1 entity); host own-cgroup variant OPEN |
-| HOB-100 | The next VM run must check the tightened verdict rules, the full model table, a reboot, a non-root operator member and the cgroup controller files | Minor | OPEN (P-11(b) final review F2/F5/F7) |
+| HOB-100 | The next VM run must check the tightened verdict rules, the full model table, a reboot, a non-root operator member and the cgroup controller files | Minor | FIXED (2026-12-12 VM run: checker hands its transcript to `assess()`, full table, second boot, non-root operator, controller files) |
 | HOB-101 | `watch` prints the client's own loop count in its `closed` line, not the server's END `blocks`/`dropped` | Minor | OPEN (P-11(b) final review F6) |
 | HOB-102 | Freeze state is not a sampled metric | Major | FIXED in tree (M3 B8); live frozen-scope evidence open |
 | HOB-103 | Effective CPU time needs server-side M5 window verbs and event attribution | Major | OPEN (M5 window/1) |
@@ -103,6 +103,7 @@ holds the full bodies.
 | HOB-109 | `SpanTable` has no production caller after M3 B5 | Minor | CLOSED (S3 removal) |
 | HOB-126 | The `resource-limits` resolver blocks the single serve turn for up to 2 s with no meter, so one client's retry loop slips every other client's reply and subscription tick | Minor | OPEN (M5 fix round review F9; per-tick cache and/or a per-uid credit) |
 | HOB-127 | A reply carrying a code outside `ERROR_CODES` has no witness in either client: WIRE §9.1/§10's client MUST (raw text, never a protocol error) is stated and unexercised | Minor | OPEN (M5 fix round's delta review, item 2) |
+| HOB-129 | Nine registered model metrics are never served: the model table and the sampler's `METRIC_MAPPINGS` disagree | Minor | OPEN (HOB-100 VM run, 2026-12-12) |
 | HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | OPEN (M5 fix round's delta review, design critique) |
 
 ---
@@ -1546,8 +1547,62 @@ verdict that can pass a transcript it should reject.
   and for each cgroup that carries an `absent` cell, so `docs/LIVE-DEMO.md`'s `absent` table is
   shown by the kernel rather than inferred (final review F7).
 
+**Closed 2026-12-12.** A VM run on v1001 (Debian 13 cloud image, kernel 6.12.121) installed the
+shipped units, rebooted once, and measured all five: the verdict stream is `assess()`'s
+(`tools/live-demo.py --assess-transcript`, `ASSESS PASS`, 60 ticks × 45 columns, transcript
+sha256 verified against the guest's own declaration); the three sockets were active at
+08:33:32 with `ActiveEnterTimestamp` before this unit's first read at 08:33:35; a non-root
+`hostobs-operator` member completed one operator tick (`exit 0`) while a non-root non-member
+was refused (`exit 1`); and `cgroup.controllers`/`cgroup.subtree_control` were captured for
+`/` (`cpuset cpu io memory hugetlb pids rdma misc` / `memory pids`). The same run answered
+`resource-limits/1` on a real systemd body: a running unit with an authored fragment returned
+its control group, slice chain and live memory/PSI facts; a loaded-but-inactive unit returned
+`unit-not-running`; an unresolvable name returned `unit-unresolvable`.
+
+What the run also produced, and what it could not: **nine of the model table's 55 names
+yielded no column** — `cpu.busy_pct`, `zswap.*`, `ksm.*`, `memevl.oom_kill`, `probe.resets`
+(HOB-129); the full-table selection was split (all 54 produced metrics on the root row, 44
+cgroup-scope metrics on `/system.slice`) because `max_rows` is 1024 and 54 × 36 entities does
+not fit; `derived.cpu_pct` was requested alone and yielded a zero-row block, which is WIRE
+§4.7's "derived metrics are not produced" witnessed rather than assumed; and `cpu.max`
+quota/period came back `unsupported` on this guest, which is the host's own answer rather than
+a defect.
+
+Harness facts measured the hard way, recorded so the next run does not pay for them again:
+`systemctl daemon-reload`/`enable` called from inside a cloud-init unit deadlocks (two attempts
+stopped there); a backgrounded reboot child is killed with the cloud-init unit's cgroup, so the
+reboot needs `systemctl reboot`, and `reboot` is at `/bin/reboot`, never `/usr/bin/reboot`; the
+serial console silently drops a ~250 KB tick stream while the guest keeps running, so the
+transcript travels gzipped-base64 at 76 columns with a declared byte count and sha256, and the
+host refuses a hash mismatch rather than trusting a short transcript; and `vm-lab` guests sit
+on QEMU's slirp (`10.0.2.2`), so there is no route back to a host listener.
+
 Source: `reviews/p11b-final-opus.md` F2, F5, F7; `reviews/p11b-r1-evidence.md` N2, N2b, N3 and
 "Follow-up candidates"; `evidence/p11b-vm-20261124/scripts/guest-check-attempt5.sh:276,361`.
+
+## HOB-129 — Nine registered model metrics are never served, so the model table and the selection disagree
+
+**Where:** `crates/model/src/metric.rs` (55 `declare` calls, one of them `Source::Derived`) and
+`bins/probe/src/sampler.rs` (`METRIC_MAPPINGS`, the table `supported_metrics` reads).
+
+**Measured (2026-12-12, HOB-100 VM run):** a selection naming all 54 non-derived registered
+metrics returned 45 columns on every tick. Nine registered names never produced a column on
+that guest: `cpu.busy_pct`, `zswap.enabled`, `zswap.max_pool_percent`, `zswap.pool_bytes`,
+`zswap.stored_bytes`, `ksm.run`, `ksm.pages_sharing`, `memevl.oom_kill` and `probe.resets`.
+`derived.cpu_pct` is the tenth and is expected (WIRE §4.7: derived metrics are not produced).
+
+**Why it matters:** a consumer that reads the model table to build a selection — which is what
+`docs/LIVE-DEMO.md` now tells it to do — gets a selection whose columns silently shrink. The
+same class as the four copies of the error-code list: two tables that must agree, with no
+comparison between them. `supported_metrics` fails loudly only on a *missing* mapping, not on
+an extra registration.
+
+**Exit criteria.** One test compares `metric::registry()`'s names against `METRIC_MAPPINGS` and
+names both directions (`registry-only` vs `sampler-only`, the derived name excepted by its
+`Source`), so a registration without a mapping and a mapping without a registration are both
+red; or the nine are declared deliberately unmapped with a reason in the table itself, and the
+comparison asserts that set exactly. `docs/LIVE-DEMO.md`'s full-table paragraph then says which
+of the table's names a selection actually resolves.
 
 ## HOB-101 — `watch` prints the client's own loop count in its `closed` line
 
