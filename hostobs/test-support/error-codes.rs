@@ -38,6 +38,10 @@ pub const REGISTRY_PATH: &str = concat!(
 /// `REGISTRY_PATH` is an absolute build-time path.
 pub const REGISTRY_FILE: &str = "fixtures/registry/error-codes.json";
 
+/// The repository root as the build tree sees it, where `presented_in`'s repo-relative path
+/// starts.
+const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
+
 /// One code of the registry, in the registry's order.
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -77,6 +81,7 @@ pub fn check(text: &str, source: &str) -> Vec<Entry> {
             error.position, error.message
         )
     });
+    assert_header(&parsed, source);
     let codes = parsed
         .field("codes")
         .as_array()
@@ -100,6 +105,42 @@ pub fn check(text: &str, source: &str) -> Vec<Entry> {
 
 /// The fields an entry carries, and only these: an added field would be a claim no loader reads.
 const FIELDS: [&str; 5] = ["detail", "message", "name", "position", "variant"];
+
+/// The file's header, both fields read: `version` is 1, and `presented_in` names a document and
+/// a section heading it has, so a section move cannot leave the file stale. The object's fields
+/// are the header and `codes` exactly, so an added field is not silently ignored.
+fn assert_header(parsed: &json::Json, source: &str) {
+    let json::Json::Object(map) = parsed else {
+        panic!("{source}: not a JSON object");
+    };
+    let keys: Vec<&str> = map.keys().map(String::as_str).collect();
+    const HEADER_FIELDS: [&str; 3] = ["codes", "presented_in", "version"];
+    assert_eq!(
+        keys,
+        HEADER_FIELDS,
+        "{source}: the file has the fields {keys:?}, not {HEADER_FIELDS:?}"
+    );
+    let version = parsed
+        .field("version")
+        .as_u64()
+        .unwrap_or_else(|| panic!("{source}: no `version` number"));
+    assert_eq!(version, 1, "{source}: `version` is {version}, not 1");
+    let presented_in = parsed
+        .field("presented_in")
+        .as_str()
+        .unwrap_or_else(|| panic!("{source}: no `presented_in` string"));
+    let (path, section) = presented_in
+        .rsplit_once(" section ")
+        .unwrap_or_else(|| panic!("{source}: `presented_in` is not `<path> section <n>`"));
+    let document = format!("{REPO_ROOT}{path}");
+    let text = std::fs::read_to_string(&document)
+        .unwrap_or_else(|error| panic!("{source}: `presented_in` names {document}: {error}"));
+    let heading = format!("## {section}.");
+    assert!(
+        text.lines().any(|line| line.starts_with(&heading)),
+        "{source}: `presented_in` names section {section}, and {document} has no `{heading}` heading"
+    );
+}
 
 /// One entry's shape: exactly [`FIELDS`] (the object's keys are sorted, so the lists compare),
 /// the 1-based `position` of its place in the file, and no empty field. Returns the position.
@@ -148,14 +189,18 @@ fn detail_keys(code: &json::Json, at: usize, source: &str) -> Vec<String> {
         .unwrap_or_else(|| panic!("{source}: entry {} has no `detail` array", at + 1));
     keys.iter()
         .map(|key| {
-            key.as_str()
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{source}: entry {} has a `detail` key that is not a string",
-                        at + 1
-                    )
-                })
-                .to_string()
+            let key = key.as_str().unwrap_or_else(|| {
+                panic!(
+                    "{source}: entry {} has a `detail` key that is not a string",
+                    at + 1
+                )
+            });
+            assert!(
+                !key.is_empty(),
+                "{source}: entry {} has an empty `detail` key",
+                at + 1
+            );
+            key.to_string()
         })
         .collect()
 }
