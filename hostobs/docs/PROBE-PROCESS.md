@@ -61,7 +61,7 @@ archive: `Arc` publish, the sampler's deadline schedule and the stall evidence (
 2. `annotate` and `resource-limits` are the two backend exceptions. `resource-limits` is
    bounded by its child's deadline; `annotate` carries no bound — an append can block the turn
    on an fsync when it seals a segment or evicts, and the clock measures that stall without
-   capping it (rule 3 above, WIRE §4.12).
+   capping it (rule 3 below, WIRE §4.12).
    `annotate` synchronously calls `Store::record_event` on the
    server thread and may perform filesystem I/O. It does not fsync for an ordinary append; sealing
    a segment and any eviction done by that append can fsync. The injected monotonic clock measures
