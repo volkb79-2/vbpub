@@ -2,6 +2,45 @@
 
 ## [Unreleased]
 
+<!-- cmru: release history -->
+
+## [0.1.0] - 2026-12-12
+<!-- cmru: generated -->
+<!-- cmru: source-end=144df9eac41ff5ffbd0efe05f07d82e32d37579f -->
+
+### Changed
+- _installed: a Docker failure that never reached WP-CLI is not "pristine" (f7485ce79)
+- Seed hook: a pristine stack provisions end to end (payload modes, measured) (fe1d26c4c)
+- Review round 2: the pristine-site verdict, per-lane coverage data, the guide step (c03c89cfa)
+- run-gate.toml: one producer per coverage artifact path (aa6fbafbc)
+- assay.toml: declare the coverage targets in sorted order, and record the rule (6c8f5c755)
+- assay: measure __main__.py, not the zero-line __init__.py (whole-target refusal) (05c488c97)
+- Review fixes for the LIVE lane and the coverage tier (8aada772d)
+- wpsalvage: resolve the bare root correctly, and witness the B1 semantic fixes (357cb7c8b)
+- assay: drop the superseded 22%/36-branch ratchet comment (24a25ddc9)
+- B3 ratchet: fail_under 31.6, the measured 31.69 floor to one decimal (4d3f89f50)
+- seed hook: place the WP-CLI one-shot on the host tier, refuse without one (ddab4d850)
+- B2 docs: canonical runner origin, the exec runner README, and the interim image recipe (8f77856fe)
+- B1/B2 docs and packaging: honest fixture README, project README/CHANGES, no phantom package data (7f2bcc38a)
+- live test: tolerate the fixture legacy ?page_id link, assert everything else resolves (e36546f10)
+- live test: the workspace pre-creates the mirror root, so publish force-replaces it (ef745fd6d)
+- live test: publish the raw tree into the mirror before asserting index.html (7f8e2864d)
+- assay: snapshot the whole worktree minus the estate symlink omissions (cf5855081)
+- B3: instrument the CLI child and ratchet coverage to 31% (b39b3e1e7)
+- B2 wiring: mount at the checkout path, import from the checkout, no argv subcommand (736a39e69)
+- B2: live runner stack + exec lane on the per-worktree bridge (3f268df67)
+- B1: install on a pristine site, and count DISTINCT menu terms (b68d2c3cb)
+- B1: the fixture seed reports WHICH command failed and a bounded stderr tail (61dbb87de)
+- Declare an assay coverage lane (R0+R1), not just a pytest --cov run (0fbf95294)
+- Correct the live-lane rationale; name the intended exec-runner pattern (a32776ade)
+- Wire the opt-in live fixture lane (b1438ead8)
+- Adopt the deployed-instance config pattern for the fixture stack (f50a528de)
+- Add the wordpress-salvage project (wpsalvage toolkit + ciu fixture) (dc2e44d37)
+
+### Documentation
+- docs: the CI gate proposal (topology, runner design, CMRU release gates) as agreed (3043d5bd2)
+
+<!-- cmru: pending release notes begin -->
 - The seed hook chmods its staged payload to 0644/0755 before `docker cp`. WordPress
   tests uploads with `is_readable` as uid 33, and a payload written under a restrictive
   umask landed `600` owned by the caller, so every media upload failed with
@@ -45,3 +84,4 @@
 - Seed hook reports the failing command and a bounded stderr tail; `_installed`
   uses `wp core is-installed` and the WXR guard counts distinct menu terms.
 - `wpsalvage` package and CLI contract tests.
+<!-- cmru: pending release notes end -->
