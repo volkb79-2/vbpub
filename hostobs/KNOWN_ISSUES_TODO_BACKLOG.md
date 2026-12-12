@@ -2300,9 +2300,9 @@ the churn the cap leaves unmetered.
 
 1. A burst of distinct unit names from one uid is refused after its credit, and a second uid's
    request in the same turn is still answered. The seam carries no uid today:
-   `Backend::resource_limits(&self, args)` (`bins/probe/src/live.rs`) receives only the args,
-   which `crates/serve/src/conn.rs` passes, while `annotate` is handed the connection and its
-   peer. Thread the peer/uid into the backend call as `annotate` is threaded (or meter in the
+   `Backend::resource_limits(&self, args)` (`crates/serve/src/backend.rs`, implemented in
+   `bins/probe/src/live.rs`) receives only the args, which `crates/serve/src/conn.rs` passes,
+   while `annotate` is handed the connection and its peer. Thread the peer/uid into the backend call as `annotate` is threaded (or meter in the
    conn/server layer instead), then have a test spend one uid's credit and get a reply for
    another uid on the same backend, so the burst costs at most its credit in children rather
    than one child per name.

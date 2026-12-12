@@ -3,8 +3,8 @@
 //! The cache belongs to the published tick, not to the request clock: every request naming
 //! one unit inside one tick is answered from the one bounded resolution the first request
 //! paid for, and a refusal is kept the same way, while the tick's cache keeps the name — so a
-//! retry loop cannot multiply the `systemctl show` children either. Past the map's cap
-//! (`MAX_CACHED_UNITS`) a name is resolved per request and not kept. The slice facts are
+//! retry loop cannot multiply the `systemctl show` children either. A name the map has no
+//! room to keep (past `MAX_CACHED_UNITS`) is resolved per request. The slice facts are
 //! deliberately not cached: each request reads its own memory, `cpu.max` and PSI files.
 
 use std::path::{Path, PathBuf};

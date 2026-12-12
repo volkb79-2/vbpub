@@ -8,8 +8,9 @@
   retry loop cannot multiply the bounded `systemctl show` children either. The slice facts
   (`memory.current/max/high`, `cpu.max` and the PSI windows) are still read on every request.
   The per-tick map is capped at `MAX_CACHED_UNITS` (128 distinct names, the observer level's
-  connection count; each name is at most 256 B): past the cap a name is still resolved but not kept, and no entry the tick
-  already served is evicted, so a cached answer stays that tick's answer. A consumer walking
+  connection count; each name is at most 256 B): past the cap a name is still resolved but
+  not kept, and no entry the tick already served is evicted, so a cached answer stays that
+  tick's answer. A consumer walking
   many distinct units still pays one bounded resolution per distinct name per tick, with no
   meter, and a resolution — a refusal included — answers for the rest of the tick while it is
   kept (up to 60 s);
