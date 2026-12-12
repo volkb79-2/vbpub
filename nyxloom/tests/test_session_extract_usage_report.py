@@ -958,6 +958,7 @@ def test_value_error_during_claude_index_makes_coverage_indeterminate(
         assistant_call=True, message_id="message-1", input_tokens=4,
         cache_creation_tokens=0, cache_read_tokens=0, output_tokens=2,
     )
+    new_record = replace(record, marker="new", message_id="message-2", input_tokens=6)
     calls = 0
 
     def records(_path, source_format, *, session_id=None):
@@ -967,15 +968,24 @@ def test_value_error_during_claude_index_makes_coverage_indeterminate(
         yield record
         if calls == 1:
             raise ValueError("synthetic malformed index record")
+        yield new_record
 
     monkeypatch.setattr(usage_report, "iter_usage_records", records)
     report = build_usage_report(family)
 
     assert calls == 2
+    assert report["sessions"][0]["assistant_calls"] == 2
+    assert report["sessions"][0]["tokens"]["input_tokens"] == {
+        "total": 10, "recorded_total": 10, "missing_records": 0,
+    }
     assert report["family"]["status"] == "indeterminate"
     assert report["family"]["issues"] == [{
         "code": "unsupported_session_source", "disposition": "indeterminate",
-        "path": str(root_path), "detail": "synthetic malformed index record",
+        "path": str(root_path),
+        "detail": (
+            "synthetic malformed index record; 1 message IDs absent from the "
+            "incomplete index were retained once with observed usage"
+        ),
     }]
 
 
