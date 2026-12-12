@@ -187,6 +187,9 @@ Thresholds come from `scripts/controller/context-policy.json` (soft 120 000, har
   writes end the boundary, but that command scan is heuristic: arbitrary programs can
   write in ways it cannot recognize, so the output does not claim a complete boundary
   when Bash calls are present.
+- Claude `jsonl-metrics.py` call indices are assigned only to assistant usage rows
+  with timezone-qualified timestamps. Tool-use indices share that same sequence;
+  missing, invalid, and naive timestamps are excluded from both call and tool indices.
 - `pi-impl.sh` appends `implementer-prompt-rules.md` (which carries the batching rule) and
   the yield block. It does **not** append `implementer-run-and-selfcheck-block.md` — the
   caller must. Rendered, with the package's own project and lanes.

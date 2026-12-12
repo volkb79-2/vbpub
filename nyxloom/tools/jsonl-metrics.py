@@ -15,6 +15,11 @@ Transcript line schema (Claude Code subagent/session JSONL):
     list of blocks, tool_use blocks carry {type:"tool_use", name, input}
   - top-level `timestamp` is ISO-8601 UTC ("...Z") on every line
 
+Call indices follow the shared usage projection: assistant usage rows are
+indexed only when their timestamps parse and include a timezone. Tool uses
+share that same index space, so rows with missing, invalid, or naive
+timestamps do not receive a call index.
+
 pi run-stream line schema (`pi --mode json`, the shape the controller keeps
 under `artifacts/*/codex/runs/*.jsonl`):
   - version-3 `session` header record, then `turn_start`/`message_*`/`tool_execution_*`
@@ -124,6 +129,7 @@ def _parse_ts(s: str) -> datetime:
 
 
 def load_calls(path: Path) -> list[Call]:
+    """Load timestamp-qualified assistant usage rows in sequential call order."""
     calls: list[Call] = []
     idx = 0
     for raw_position, (_line_index, record) in enumerate(iter_jsonl_records(path)):

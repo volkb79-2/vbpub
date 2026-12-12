@@ -1085,9 +1085,16 @@ zero snapshots remain measured zeros. Cross-file snapshot deduplication
 requires a thread ID; unscoped snapshots are compared only within their file
 and can overcount if the same thread resumes in another file. Pi
 post-compaction token counts are estimates. Missing token dimensions remain
-unknown, and transcript content is never rendered.
+unknown, and transcript content is never rendered. Claude assistant rows with
+the same safe `message.id` collapse to one usage observation. Conflicting
+copies make that message's token and cost dimensions unknown and family
+coverage indeterminate. An unavailable or non-directory `--runs-dir` also
+produces an indeterminate issue while readable session data is preserved;
+`--every` must be a positive integer and fails during argument parsing.
 
-The `--json` schema is `session-family-usage-v1`. Its top-level keys are
+The `--json` contract is `session-family-usage-v1`, defined in
+[`src/nyxloom/schemas/session-family-usage-v1.schema.json`](../src/nyxloom/schemas/session-family-usage-v1.schema.json).
+Its top-level keys are
 `schema_version`, `family`, `sessions`, `parent_context_growth`, `compactions`, `last_compaction`,
 `last_compaction_status`, `compactions_with_naive_timestamps`, `thread_totals`,
 `totals`, and `estimates`. Session rows include `source_path` and `thread_ids`
@@ -1099,7 +1106,8 @@ missing usage from an observed zero. Each issue has `code`, `disposition`,
 `indeterminate`. The vocabulary includes `no_usage_recorded`,
 `run_source_relocated`, duplicate-source codes, missing/unsupported-source
 codes, and unreadable-source codes; the session-extract README lists the full
-code set by disposition.
+code set by disposition. The schema also closes the issue-code, disposition,
+session-role, compaction-status, and context-point-kind enums.
 
 `--runs-dir` matches a linked missing path by filename only. A same-basename
 file may belong to another run; distinct missing references with that basename
