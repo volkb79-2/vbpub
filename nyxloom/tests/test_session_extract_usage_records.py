@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+
 from nyxloom.session_extract import usage_records as records
 
 
@@ -164,7 +165,7 @@ def test_pi_projection_keeps_usage_cost_and_real_stored_compaction_metadata(tmp_
     assert records.pi_usage_record(5, {
         "type": "compaction_end", "reason": "manual", "aborted": False,
         "result": {"tokensBefore": 50, "estimatedTokensAfter": 10},
-    }).compact_trigger == "steered"
+    }).compact_trigger == "manual"
     unknown_trigger = records.pi_usage_record(6, {
         "type": "compaction_end", "reason": "future-reason", "aborted": False,
         "result": {"tokensBefore": 50, "estimatedTokensAfter": 10},

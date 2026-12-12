@@ -108,6 +108,15 @@ def _converts_to_integer(converter) -> bool:
         return False
 
 
+def _converts_to_decimal(converter) -> bool:
+    if converter is None:
+        return False
+    try:
+        return type(converter("1")) is float
+    except (argparse.ArgumentTypeError, TypeError, ValueError):
+        return False
+
+
 @pytest.mark.parametrize(
     ("factory", "argv", "expected"),
     [
@@ -474,7 +483,7 @@ def test_option_matrix_covers_each_local_option_with_placement_and_effect():
                         assert "boolean flag" in declaration and "0 values" in declaration, key
                     elif _converts_to_integer(action.type):
                         assert "integer" in declaration, key
-                    elif action.type is float:
+                    elif _converts_to_decimal(action.type):
                         assert "decimal" in declaration, key
                     elif action.type is not None and getattr(action.type, "__name__", "") == "_finding_field":
                         assert "string" in declaration and "key=value" in declaration, key

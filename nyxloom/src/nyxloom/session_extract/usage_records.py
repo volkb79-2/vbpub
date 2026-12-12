@@ -217,6 +217,10 @@ def _pi_count_map(source: Any, keys: tuple[str, ...]) -> dict[str, int] | None:
     }
 
 
+_PI_USAGE_KEYS = ("input", "cacheRead", "cacheWrite", "output", "reasoning", "totalTokens")
+_PI_COST_KEYS = ("input", "output", "cacheRead", "cacheWrite", "total")
+
+
 def _pi_cost_map(source: Any, keys: tuple[str, ...]) -> dict[str, int | float] | None:
     if not isinstance(source, dict):
         return None
@@ -259,9 +263,9 @@ def pi_usage_record(line_index: int, record: dict[str, Any]) -> UsageRecord | No
         usage = message.get("usage")
         costs = message.get("cost")
         usage_map = _pi_count_map(
-            usage, ("input", "cacheRead", "cacheWrite", "output", "reasoning", "totalTokens"),
+            usage, _PI_USAGE_KEYS,
         )
-        cost_map = _pi_cost_map(costs, ("input", "output", "cacheRead", "cacheWrite", "total"))
+        cost_map = _pi_cost_map(costs, _PI_COST_KEYS)
         return UsageRecord(
             marker=f"line{line_index}",
             source_format="pi",
@@ -305,7 +309,7 @@ def pi_usage_record(line_index: int, record: dict[str, Any]) -> UsageRecord | No
             compact_post_tokens=_count(nested.get("estimatedTokensAfter")),
             compact_post_estimated=_count(nested.get("estimatedTokensAfter")) is not None,
             compact_usage=_pi_count_map(
-                usage, ("input", "cacheRead", "cacheWrite", "output", "reasoning", "totalTokens"),
+                usage, _PI_USAGE_KEYS,
             ),
             compact_cost=cost,
         )
@@ -321,7 +325,7 @@ def pi_usage_record(line_index: int, record: dict[str, Any]) -> UsageRecord | No
             compact_post_tokens=_count(record.get("estimatedTokensAfter")),
             compact_post_estimated=_count(record.get("estimatedTokensAfter")) is not None,
             compact_usage=_pi_count_map(
-                usage, ("input", "cacheRead", "cacheWrite", "output", "reasoning", "totalTokens"),
+                usage, _PI_USAGE_KEYS,
             ),
             compact_cost=cost,
         )
