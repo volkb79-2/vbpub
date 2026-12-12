@@ -2205,10 +2205,11 @@ paragraph).
 
 **What was wrong.** Four copies of one closed list, joined pairwise by text pins: `ERROR_CODES`
 was compared with `Code::ALL`, the fixture with `Code::name`'s arms, WIRE §10 with `Code::name`'s
-arms, and `Code::ALL` with `name()`. Pairwise pins are how the drift survived: no test compared
-§10 to anything, so its order disagreed with the enum; the fixture was missing `data-gap` and
-`unit-not-running` while a test asserted it held every code; and `unit-not-running` reached the
-server with no counterpart at the client end.
+arms, and `Code::ALL` with `name()`. Pairwise pins are how the drift survived: §10 was pinned
+only to the enum, pairwise — a WIRE-side edit and an enum-side edit could agree while both
+drifted from the published list — and the fixture was pinned to `Code::name`'s arms, never to
+§10. The fixture was missing `data-gap` and `unit-not-running` while a test asserted it held every
+code; and `unit-not-running` reached the server with no counterpart at the client end.
 
 **Closed 2026-12-12 (`D-HOB128-1`).** `fixtures/registry/error-codes.json` holds the list once —
 the Rust identifier, the wire spelling, the fixed `message` and the `detail` keys per code, in
