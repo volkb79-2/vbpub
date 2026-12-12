@@ -1021,6 +1021,69 @@ def test_claude_usage_missing_from_aggregation_pass_is_disclosed(monkeypatch, tm
     assert "1 indexed message ID was missing from aggregation" in report["family"]["issues"][0]["detail"]
 
 
+def test_changed_claude_metadata_is_not_attributed_to_either_pass(monkeypatch, tmp_path):
+    root_path = tmp_path / "root.jsonl"
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,),
+    )
+    indexed = UsageRecord(
+        marker="indexed", source_format="claude-code", kind="call",
+        assistant_call=True, message_id="changed",
+        timestamp="2026-12-10T00:00:00Z", model="model-a", effort="high",
+        input_tokens=8, cache_creation_tokens=2,
+        cache_creation_1h_tokens=1, cache_creation_5m_tokens=1,
+        cache_read_tokens=3, output_tokens=4, thinking_tokens=1,
+        context_tokens_override=20, cost_usd=0.25,
+        cost_dimensions={"usd": 0.25}, cost_unit="USD",
+    )
+    aggregated = replace(
+        indexed, marker="aggregated", timestamp="2026-12-11T00:00:00Z",
+        model="model-b", effort="low", context_tokens_override=30,
+    )
+    calls = 0
+
+    def records(_path, source_format, *, session_id=None):
+        nonlocal calls
+        calls += 1
+        assert source_format == "claude-code"
+        yield indexed if calls == 1 else aggregated
+
+    monkeypatch.setattr(usage_report, "iter_usage_records", records)
+    report = build_usage_report(family)
+
+    assert calls == 2
+    session = report["sessions"][0]
+    assert report["family"]["status"] == "indeterminate"
+    assert session["assistant_calls"] == 1
+    assert session["models"] == []
+    assert session["model"] is None
+    assert session["first_timestamp"] is None
+    assert session["last_timestamp"] is None
+    assert session["peak_context_tokens"] is None
+    assert session["tokens"] == {
+        dimension: {"total": None, "recorded_total": 0, "missing_records": 1}
+        for dimension in (
+            "input_tokens", "output_tokens", "cache_creation_tokens",
+            "cache_read_tokens", "thinking_tokens",
+        )
+    }
+    assert session["recorded_cost_usd"] == {
+        "total": None, "calls_reporting_usd": 0,
+    }
+    assert report["totals"]["by_model"][0]["model"] == "unknown"
+    assert report["totals"]["by_day"][0]["day"] == "unknown"
+    assert report["family"]["issues"] == [{
+        "code": "claude_usage_index_mismatch", "disposition": "indeterminate",
+        "path": str(root_path),
+        "detail": (
+            "Claude usage indexing and aggregation passes disagreed; 1 message ID "
+            "changed between passes and was represented once with unknown usage"
+        ),
+    }]
+
+
 def test_partial_claude_index_reports_distinct_failures_from_both_passes(
     monkeypatch, tmp_path,
 ):
