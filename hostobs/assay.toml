@@ -28,8 +28,11 @@
 #   `crates/kernel/src/activation.rs`, `bins/probe/src/config.rs` and `driver.rs`, still 61;
 #   after P12 moved 14 executable files (13 from `bins/probe` and `proto/src/hub.rs`) into
 #   `crates/serve` (the measurements below are the historical 33); 62 after M3 B3 added
-#   `crates/proto/src/event.rs`, 63 since HOB-129 added and declared
-#   `crates/kernel/src/sysfs.rs`
+#   `crates/proto/src/event.rs`; 69 since M3 B4/B5, P5b-3 and M5a/M5b added and declared
+#   `crates/store/src/dedupe.rs`, `crates/store/src/annotate.rs`, `crates/serve/src/query.rs`,
+#   `crates/serve/src/resource_limits.rs`, `crates/kernel/src/resource_limits.rs`,
+#   `bins/probe/src/systemd.rs` and `crates/act/src/command.rs`; 70 since HOB-129 added and
+#   declared `crates/kernel/src/sysfs.rs`
 #   coverage:   15100 / 15723 executable lines = 96.0377 %
 #               model 98.09 % (2004/2043), proto 99.71 % (3454/3464),
 #               kernel 93.52 % (2627/2809), store 94.71 % (7015/7407)
@@ -41,10 +44,13 @@
 #   lane's argv) remain the tighter bound and are never lowered to accommodate
 #   this lane, and a floor is never lowered for a crate whose coverage drops.
 #
-# Five of the six judged `crates/*/src/lib.rs` files are NOT targets: `model`, `proto`, `serve`,
-# `store` and `client` are module declarations, re-exports and `//!` documentation only, so
-# cargo-llvm-cov emits no `SF:` record for them. `kernel`'s `lib.rs` carries `Bounds`, so it IS
-# declared (7 executable lines, all covered).
+# Five of the seven judged `crates/*/src/lib.rs` files carry nothing to judge: `model`, `proto`,
+# `serve`, `store` and `client` are module declarations, re-exports and `//!` documentation only,
+# so cargo-llvm-cov emits no `SF:` record for them. `kernel`'s `lib.rs` carries `Bounds`, so it IS
+# declared (7 executable lines, all covered). `crates/act/src/lib.rs` is the seventh and the
+# harder case: it carries `package_name`, which the crate's own inline test calls, so the artifact
+# DOES record it, and it is still not declared here -- HOB-130 added the `crates/act/src` SOURCE
+# ROOT that `crates/act/src/command.rs` needs, and left that decision where it was.
 # Assay's whole-target mode refuses a declared target with
 # no artifact entry (`NO_MEASUREMENT/TARGET_NOT_MEASURED`) rather than excusing
 # it, which is the correct behaviour and the reason they are excluded HERE, in
@@ -56,6 +62,30 @@
 # files, and a test file is exercised by the lane rather than judged for
 # coverage, so declaring it would add its own lines to the denominator where a
 # floor would mean nothing.
+#
+# ## What the `crates/act/src` root widens (HOB-130)
+#
+# `crates/act/src` joined `[lanes.assay-r1.judge].source_roots` so this lane could load at
+# all: assay 12.4.1 refuses a declared target outside every root with
+# `ERROR/BAD_LANE_CONFIG`, and M5b's `23c7ffd19` added `crates/act/src/command.rs` to
+# `judge.targets` without adding the root, so `assay-r1` refused before it judged anything
+# at every head from that commit on. The target belongs in the lane (`crates/act` is a judged
+# package in `coverage-floors.toml`); the source root is what was missing.
+#
+# One crate-root list, two lanes, two modes -- so the widening reaches mutation as well:
+#
+# - `assay-r1` is `mode = "whole_target"`: every executable line of every declared target
+#   is judged, `judge.targets` is required, and the new root changes NOTHING about which
+#   targets are judged. `crates/act/src/command.rs` was already one; it simply had no root
+#   that contained it.
+# - `assay-r2` declares the same crate roots (it is this lane's changed-lines twin) and is
+#   `mode = "changed_lines"` with `base_source = "request"`: assay writes the diff of the
+#   requested base against the judged commit, restricted to `source_roots`, and hands it to
+#   `cargo-mutants` through `--in-diff`. Adding `crates/act/src` there means a diff-based
+#   mutant run NOW CONSIDERS `crates/act/src`: a change to `command.rs` or to the crate's
+#   `lib.rs` enters the diff, and its mutants are judged by the `hostobs-act` package's own
+#   tests (the lane's explicit `--test-workspace=false`). Before HOB-130 that tree was
+#   outside every r2 root, so such a change produced no mutants at all.
 #
 # ## What R1 does not cover (by design, documented limit)
 #
@@ -136,6 +166,7 @@ source_roots = [
   "crates/kernel/src",
   "crates/store/src",
   "crates/client/src",
+  "crates/act/src",
   "bins/probe/src",
 ]
 # whole_target: every executable line of every declared target is judged, not
@@ -227,7 +258,7 @@ format = "lcov"
 artifact = "lcov.info"
 
 # ---------------------------------------------------------------------------
-# assay-r2: Rust R2 (mutation) over the CHANGED lines of the six judged crates,
+# assay-r2: Rust R2 (mutation) over the CHANGED lines of the seven judged crates,
 # by ingesting cargo-mutants' own report (assay B245 U8b; template and rules:
 # assay/docs/CONSUMERS.md "Rust R2 lanes (cargo-mutants)").
 #
@@ -247,7 +278,10 @@ artifact = "lcov.info"
 #   `ERROR/BAD_LANE_CONFIG`, and through run-gate a missing `--base` falls back to the
 #   worktree's recorded fork point or `@{upstream}` (and refuses with `no-base` if none
 #   exists), so ALWAYS pass `--base` explicitly.
-# - `source_roots` are the six `crates/<name>/src` roots `assay-r1` judges. The
+# - `source_roots` are the seven `crates/<name>/src` roots `assay-r1` judges (it is the
+#   same crate-root list, so HOB-130's added `crates/act/src` reaches this lane too: a
+#   change there is now in the diff `cargo-mutants` is handed, where before HOB-130
+#   `crates/act/src` sat outside every r2 root and such a change yielded no mutants). The
 #   output directory `assay-mutants-out` sits beside, not under, them (an artifact
 #   inside a source root is refused at lane load) and is git-ignored in
 #   `hostobs/.gitignore`; assay creates it empty. It is spelled three times (argv
@@ -331,6 +365,7 @@ source_roots = [
   "crates/kernel/src",
   "crates/store/src",
   "crates/client/src",
+  "crates/act/src",
 ]
 base_source = "request"
 
