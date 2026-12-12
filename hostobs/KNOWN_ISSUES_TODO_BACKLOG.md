@@ -1944,10 +1944,18 @@ Source: M3 B560 closure review finding L1 (`.controller-state/hostobs/reviews/m3
 
 ## HOB-124: Host facts for containerised consumers: the requirement is hostobs's, `resource-limits` is the delivery, vm-lab is the first consumer
 
-**Where:** `docs/WIRE.md` §4.3 (verb table: `resource-limits` is *reserved for M5* at the observer
-level); `deploy/systemd/hostobs-observe.socket` (`0660 root:hostobs-observe`); consumers: `vm-lab`
+**Where:** `docs/WIRE.md` §4.3 (verb table: `resource-limits` is served at the observer level
+since M5); `deploy/systemd/hostobs-observe.socket` (`0660 root:hostobs-observe`); consumers: `vm-lab`
 (containerised inspector and its `hostctx-bridge`, deployed from `mdt-cockpit/host-setup`) and, today,
 `cgprofile`'s `host` verb (`cgprofilectl host`).
+
+**Status:** the delivery is built — `resource-limits/1` served at `observer`, the six slice-file
+readers and the four fact states in `crates/kernel/src/resource_limits.rs`, the bounded
+`systemctl show` adapter in `crates/act`, and the required `[resource_limits]` table (authored
+fragment roots and the absolute `systemctl_path`). What is NOT delivered is host proof: no gate
+runs a real systemd or reads a real cgroup tree, so acceptance on a host or VM is still owed,
+and vm-lab's retarget (`hostctx-bridge`'s D-Bus mount and `/hostproc` dropped) is the next
+consumer step.
 
 **IDs 121–123** are held for the three parked drafts in `.controller-state/hostobs/prompts/` (see the
 topic state); this entry therefore starts at 124.
