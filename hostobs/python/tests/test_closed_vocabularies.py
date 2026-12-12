@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Every copy of a closed vocabulary is compared to its source, and the comparison can go red.
+"""Every copy of a closed vocabulary is compared to its one source, and the comparison can go red.
 
-Three lists have a copy that nobody compares, and a copy nobody compares drifts:
-``fake_probe.ERROR_CODES`` was missing ``data-gap`` and ``unit-not-running`` while
-``test_client_conn.test_every_error_code_raises_server_error`` asserted it held every code; the
-kernel's ``FACT_STATES`` had no counterpart on the serving side to be compared with at all; and
-WIRE section 10's prose list, the copy ``Code::ALL``'s own doc comment says it follows, was
-compared with nothing.
+The wire error-code list exists as four copies: ``Code::ALL``'s order and ``Code::name``'s
+spellings in ``crates/serve/src/codes.rs``, ``client::ERROR_CODES``, this suite's
+``fake_probe.ERROR_CODES`` and WIRE section 10. They used to agree only through pairwise text
+pins, and pairwise pins are how the drift survived: no test compared section 10 to anything, so
+its order disagreed with the enum, and the fixture was missing two codes while a test asserted
+it held every code. The one source is ``fixtures/registry/error-codes.json``, and every copy is
+compared to it — one test per copy, each naming the copy and the code (the Rust copies are
+compared by the Rust tests beside them; this file owns the fixture, section 10 and section 10's
+``detail`` paragraph).
 The crates do not depend on one another (``serve`` is ``proto``-only, ``kernel`` is
-``model``-only), so no Rust test can see both sides of either Rust list; these read the Rust
-sources and ``docs/WIRE.md`` as text and state the one thing each holds equal. For the two
-fact-state lists that one thing is the identifiers and their order, never the wire spellings:
-those are pinned on the serving side by its own reply-bytes tests. Every comparison asserts its
-own anchor first and its count second, so a moved, renamed or shortened list fails here instead
-of passing on an empty match.
+``model``-only), so these read the registry, the Rust sources and ``docs/WIRE.md`` as text and
+state the one thing each holds equal. For the two fact-state lists that one thing is the
+identifiers and their order, never the wire spellings: those are pinned on the serving side by
+its own reply-bytes tests. Every comparison asserts its own anchor first and its count second,
+so a moved, renamed or shortened list fails here instead of passing on an empty match.
 
     python3 -I -m unittest discover -s python/tests -p 'test_closed_vocabularies.py' -v
 """
@@ -27,7 +29,6 @@ import unittest
 from pathlib import Path
 
 HOSTOBS = Path(__file__).resolve().parents[2]
-CODES = HOSTOBS / "crates" / "serve" / "src" / "codes.rs"
 SERVE_LIMITS = HOSTOBS / "crates" / "serve" / "src" / "resource_limits.rs"
 KERNEL_LIMITS = HOSTOBS / "crates" / "kernel" / "src" / "resource_limits.rs"
 WIRE = HOSTOBS / "docs" / "WIRE.md"
@@ -38,11 +39,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fake_probe import ERROR_CODES  # noqa: E402
 
-#: The `Code::X => "x-y"` arms of `Code::name`: the wire spelling of every code, in the order
-#: `Code::ALL` declares (the Rust-side comparison of those two is `crates/client/tests/error_codes.rs`).
-NAME_ARM = re.compile(r'Code::(\w+)\s*=>\s*"(\w[\w-]*)"')
-#: The declared length of `Code::ALL`, so an arm and the enum's count cannot disagree quietly.
-CODE_COUNT = re.compile(r"pub const ALL: \[Code; (\d+)\]")
 #: `FactState::X`, the identifier half of a fact-state list.
 FACT_STATE = re.compile(r"FactState::(\w+)")
 #: The `FactState::X => "x-y"` arms of the serving side's `FactState::name`: one arm per variant
@@ -95,18 +91,6 @@ def declared(text: str, pattern: re.Pattern[str], path: Path) -> int:
     if match is None:
         raise AssertionError(f"{path}: no declaration matching `{pattern.pattern}`")
     return int(match.group(1))
-
-
-def code_names() -> list[str]:
-    text = read(CODES)
-    body = between(text, "pub const fn name(", "pub fn from_name(", CODES)
-    names = [match.group(2) for match in NAME_ARM.finditer(body)]
-    if len(names) != declared(text, CODE_COUNT, CODES):
-        raise AssertionError(
-            f"{CODES}: `Code::name` spells {len(names)} codes, `Code::ALL` declares "
-            f"{declared(text, CODE_COUNT, CODES)}"
-        )
-    return names
 
 
 def fact_states(path: Path, marker: str, count: re.Pattern[str]) -> list[str]:
@@ -215,35 +199,17 @@ def served_state_names() -> list[str]:
 
 
 class ClosedErrorCodes(unittest.TestCase):
-    def test_the_python_fixture_is_the_servers_list(self) -> None:
-        self.assertEqual(
-            list(ERROR_CODES),
-            code_names(),
-            "fake_probe.ERROR_CODES is not `Code::ALL` in order, so the exhaustive "
-            "fixture test proves only the codes both lists happen to share",
-        )
-
     def test_the_python_fixture_is_the_registrys_list(self) -> None:
         compare_copy("fake_probe.ERROR_CODES", list(ERROR_CODES), registry_names())
 
     def test_the_registry_is_a_non_empty_list_of_distinct_codes(self) -> None:
-        # `registry_entries` asserts the distinctness; the count is the list's own guard against
-        # a registry that shrank to one entry and would then agree with anything.
-        self.assertGreater(len(registry_entries()), 1, "the registry is the closed list")
+        entries = registry_entries()
+        self.assertGreater(len(entries), 1, "the registry is the closed list, not one code")
+        names = [entry["name"] for entry in entries]
+        self.assertEqual(len(set(names)), len(names), f"{REGISTRY_FILE}: a code name repeats")
 
 
 class SectionTenOrder(unittest.TestCase):
-    def test_the_wire_list_is_the_enum_in_order(self) -> None:
-        self.assertEqual(
-            section_10_codes(),
-            code_names(),
-            "WIRE section 10's list is not `Code::ALL` in order, although `Code::ALL`'s own "
-            "comment says it follows that list and the client and the fixture both copy its "
-            "order: a reader ordering the codes from the document orders them differently from "
-            "every code copy in the tree (this document is one of the copies; the comparison "
-            "covers the section-10 list only)",
-        )
-
     def test_the_wire_list_is_the_registry_in_order(self) -> None:
         compare_copy("WIRE section 10", section_10_codes(), registry_names())
 
