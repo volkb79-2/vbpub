@@ -4,12 +4,12 @@
 //! The child itself lives in `hostobs_act::command` (the one package the workspace lint
 //! lets start a process), so this module stays pure: a test drives every refusal with a
 //! canned [`Resolution`] and never runs `systemctl`. The production resolver asks
-//! systemd's own client for three properties with a bounded wait and no fallback — when the
-//! child cannot answer, the request is refused `internal` rather than guessed, and
-//! `unit-unresolvable` is kept for the one condition systemd itself reports (`not-found`)
-//! (DESIGN-GUIDE.md §"Observer host facts", PROBE-PROCESS.md §(b)). The program it runs is
-//! not a compiled-in name: it is the deployment's `[resource_limits].systemctl_path`, so no
-//! `PATH` entry can substitute a different client.
+//! systemd's own client for three properties with a bounded wait and no fallback
+//! (DESIGN-GUIDE.md §"Observer host facts", PROBE-PROCESS.md §(b)): when the child cannot answer
+//! or its output establishes nothing, the request is refused `internal` rather than guessed, and
+//! `unit-unresolvable` is kept for the one condition systemd itself reports (`not-found`).
+//! The program it runs is not a compiled-in name: it is the deployment's
+//! `[resource_limits].systemctl_path`, so no `PATH` entry can substitute a different client.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

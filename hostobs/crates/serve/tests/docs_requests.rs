@@ -33,8 +33,9 @@ use hostobs_serve::limits::Level;
 
 /// The three documents that face an adopter, relative to the project root (`hostobs/`).
 ///
-/// They are this project's own documents, not the monorepo's: `../../docs/CONSUMERS.md` would
-/// resolve to another checkout's copy of the name and certify a document nobody here wrote.
+/// They are this project's own documents: `../../docs/CONSUMERS.md` resolved one level above
+/// the repository root (outside the checkout), and the shorter `../docs/CONSUMERS.md` would
+/// have read the monorepo root's copy of that name — a different project's document.
 const DOCUMENTS: [&str; 3] = ["README.md", "docs/DESIGN-GUIDE.md", "docs/CONSUMERS.md"];
 
 /// Examples a document shows *in order to be refused*, each with the reason it is shown that
