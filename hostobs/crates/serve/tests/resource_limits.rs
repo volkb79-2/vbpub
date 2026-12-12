@@ -329,7 +329,7 @@ fn the_reply_bytes_are_the_wire_contract() {
             "\"avg300\":{\"value\":0,\"state\":\"value\"}},",
             "\"full\":{\"avg10\":{\"value\":0,\"state\":\"value\"},",
             "\"avg60\":{\"value\":0,\"state\":\"value\"},",
-            "\"avg300\":{\"value\":0,\"state\":\"value\"}}}},",
+            "\"avg300\":{\"value\":0,\"state\":\"value\"}}}}},",
             "{\"unit\":\"-.slice\",\"control_group\":\"/\",",
             "\"memory\":{\"current\":{\"value\":123456,\"state\":\"value\"},",
             "\"max\":{\"value\":\"max\",\"state\":\"value\"},",
@@ -349,7 +349,7 @@ fn the_reply_bytes_are_the_wire_contract() {
             "\"avg300\":{\"value\":0,\"state\":\"value\"}},",
             "\"full\":{\"avg10\":{\"value\":0,\"state\":\"value\"},",
             "\"avg60\":{\"value\":0,\"state\":\"value\"},",
-            "\"avg300\":{\"value\":0,\"state\":\"value\"}}}}]}"
+            "\"avg300\":{\"value\":0,\"state\":\"value\"}}}}}]}"
         )
     );
 }
