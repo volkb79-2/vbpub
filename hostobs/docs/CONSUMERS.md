@@ -66,8 +66,9 @@ A representative successful reply has these exact WIRE field names (ellipses sta
 
 ```
 
-Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, and
-`cgroup-path-not-absolute` identify distinct unit-resolution failures. A fact state of `unsupported`
+Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, `unit-not-running` and
+`cgroup-path-not-absolute` identify distinct unit-resolution failures. `unit-not-running` means the
+unit is loaded but is not running, so it has no cgroup right now: start it, or ask again while it runs. A fact state of `unsupported`
 means the kernel does not provide it; `not-implemented` means this build does not read it; `unknown`
 means it could not be determined. `budget` is not used for any of these. The verb is served at
 `observer` only: a request at `observe`, `operator` or `control` is `forbidden` (a known verb at

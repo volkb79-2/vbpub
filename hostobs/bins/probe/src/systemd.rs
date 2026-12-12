@@ -103,12 +103,16 @@ fn property(line: &[u8]) -> Option<(&[u8], String)> {
 /// facts"): `not-found` is `unit-unresolvable` (systemd does not know the name), any other
 /// state than `loaded` and a fragment that is not an absolute unit file below one of the
 /// authored roots are `unit-not-loaded` (a transient, masked or foreign unit looks live but
-/// proves nothing), and an empty or relative `ControlGroup` is `cgroup-path-not-absolute`.
+/// proves nothing), an empty `ControlGroup` is `unit-not-running` (systemd knows the unit and
+/// it is not running, so it has no cgroup *now* — the state of most units on a healthy host,
+/// not an error about a path), and a non-empty `ControlGroup` without a leading `/` is
+/// `cgroup-path-not-absolute`, which keeps that literal meaning.
 ///
 /// # Errors
 ///
-/// [`LimitsRefusal::UnitUnresolvable`], [`LimitsRefusal::UnitNotLoaded`] or
-/// [`LimitsRefusal::CgroupPathNotAbsolute`] for a chain that cannot be established.
+/// [`LimitsRefusal::UnitUnresolvable`], [`LimitsRefusal::UnitNotLoaded`],
+/// [`LimitsRefusal::UnitNotRunning`] or [`LimitsRefusal::CgroupPathNotAbsolute`] for a chain
+/// that cannot be established.
 pub fn resolve(
     resolution: &Resolution,
     authored_roots: &[PathBuf],
@@ -126,7 +130,10 @@ pub fn resolve(
     {
         return Err(LimitsRefusal::UnitNotLoaded);
     }
-    if resolution.control_group.is_empty() || !resolution.control_group.starts_with('/') {
+    if resolution.control_group.is_empty() {
+        return Err(LimitsRefusal::UnitNotRunning);
+    }
+    if !resolution.control_group.starts_with('/') {
         return Err(LimitsRefusal::CgroupPathNotAbsolute);
     }
     Ok(ResolvedUnit {
