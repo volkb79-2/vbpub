@@ -609,11 +609,11 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
         and None not in message_ids
     }
     first_rendered_row_by_message_id: dict[str, int] = {}
-    first_rendered_row_by_marker: dict[str, int] = {}
+    first_row_by_marker: dict[str, int] = {}
     for row_index, event in enumerate(events):
+        first_row_by_marker.setdefault(event.marker, row_index)
         if _event_kind_str(event, checkpoint_threshold) in _BOUNDARY_KINDS:
             continue
-        first_rendered_row_by_marker.setdefault(event.marker, row_index)
         message_id = message_id_by_marker.get(event.marker)
         if message_id is not None:
             first_rendered_row_by_message_id.setdefault(message_id, row_index)
@@ -694,7 +694,7 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
             usage_duplicate=usage_duplicate,
             tools_called=(
                 list(claude_dedupe.tool_names_by_marker.get(ev.marker, ()))
-                if first_rendered_row_by_marker.get(ev.marker) == row_index else []
+                if first_row_by_marker.get(ev.marker) == row_index else []
             ),
         )
         rows.append(row)

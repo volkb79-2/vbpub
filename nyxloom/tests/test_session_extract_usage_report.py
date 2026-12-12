@@ -547,6 +547,12 @@ def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
     condensed = stats.render_condensed(blocks)
     assert "↳agents" in condensed
     assert "read×1" in condensed and "edit×1" in condensed
+    import csv
+    import io
+    csv_rows = list(csv.DictReader(io.StringIO(stats.render_detailed_csv(rows))))
+    csv_by_marker = {row["marker"]: row for row in csv_rows}
+    assert csv_by_marker["claude-tool-copy"]["tools_called"] == "read"
+    assert csv_by_marker["claude-last-copy"]["tools_called"] == "edit"
     footer = next(
         line for line in condensed.splitlines()
         if "rows shown" in line
