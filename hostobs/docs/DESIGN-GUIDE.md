@@ -639,7 +639,8 @@ readers have to dedupe again.
 `lint` runs formatting, Clippy with `-D warnings`, rustdoc with `-D warnings`, cargo-deny
 and the source lints; `selftest` runs nextest, doctests, llvm-cov and the per-crate
 line/region floors from `coverage-floors.toml`; `assay-r1` runs the same workspace command
-and lets assay's Rust R1 judge render the coverage verdict over 61 declared `src` files
+and lets assay's Rust R1 judge render the coverage verdict over 69 declared `src` files
+(its eight `source_roots`: the seven crates and `bins/probe`)
 at a 95.0% line floor. `conformance` runs the standard-library-only Python tests (no cargo).
 All four run in the `tester-unified-rust` image with Docker networking disabled, and the three
 that call cargo are offline and locked.
