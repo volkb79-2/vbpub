@@ -1300,18 +1300,20 @@ unknown version is refused, `frame.rs` `decode_block`). Unknown optional section
 `len`; unknown required ones are refused, surfaced to the client caller as `unsupported-section`.
 9.3 A major change changes the frame grammar; only the 8-byte prefix survives it.
 9.4 Minor 1 = kind 6 `subject` (and `series_batch`, which needs it); minor 2 = the `cgroup_id`
-selector (§4.2). `PROTO_MINOR` is 2 (`HOB-48`, B9). The §3.6 time length is not a minor: it is layout
-version 1 (§13 V-1).
+selector (§4.2) and the `resource-limits` verb (§4.13). `PROTO_MINOR` is 2 (`HOB-48`, B9). The
+§3.6 time length is not a minor: it is layout version 1 (§13 V-1).
 
 ## 10. Wire error codes (closed list, minor 0 + 1 + 2)
 
-`unknown-mode`, `binary-required`, `unsupported-version`, `hello-required`, `bad-frame`,
-`frame-too-large`, `deadline`, `idle`, `slow-client`, `shutting-down` (the §5.4 fatal set),
-`bad-request`, `unknown-verb`, `forbidden`, `too-many-requests`, `budget`, `rate-limited`, `not-found`,
-`cursor-invalid`, `span-unknown`, `unsupported-feature`, `session-lost`, `window-lost`, `data-gap`,
-`internal`, `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`, `unit-not-running` (the
-request refusals of `resource-limits/1`, §4.13; the list grows only with a verb's own capability, never
-inside one).
+`unknown-mode`, `unsupported-version`, `hello-required`, `bad-frame`, `frame-too-large`,
+`deadline`, `idle`, `slow-client`, `shutting-down`, `bad-request`, `unknown-verb`, `forbidden`,
+`binary-required`, `too-many-requests`, `budget`, `rate-limited`, `not-found`, `data-gap`,
+`cursor-invalid`, `span-unknown`, `unsupported-feature`, `session-lost`, `window-lost`, `internal`,
+`unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`, `unit-not-running`
+(the request refusals of `resource-limits/1`, §4.13; a code added to that capability later keeps the
+minor of the verb that introduced it, §9.1).
+The §5.4 fatal set is `unknown-mode`, `unsupported-version`, `hello-required`, `bad-frame`,
+`frame-too-large`, `deadline`, `idle`, `slow-client`, `shutting-down`, `binary-required`.
 The codes after `internal` are `resource-limits/1`'s (§4.13), and they belong to minor 2 — the minor
 that introduced that verb; none of them is a minor of its own (§9.1). The list is closed for the
 server and not for the client: a client MUST carry a code it does not recognize as its raw text
