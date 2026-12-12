@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The seed hook chmods its staged payload to 0644/0755 before `docker cp`. WordPress
+  tests uploads with `is_readable` as uid 33, and a payload written under a restrictive
+  umask landed `600` owned by the caller, so every media upload failed with
+  "Specified file failed upload test". A pristine `ciu up --deploy --healthcheck`
+  now provisions, seeds and exports end to end (measured 2026-12-12: 11 pages, 2
+  menus, 8 menu items, 3 media, 1 post; health gate passed).
+- The fixture guide records that this checkout's stack containers are unlabelled, so
+  `ciu down`/`ciu clean` cannot attribute them; teardown is by exact name.
 - The seed hook's `_installed` now decides from the probe's **exit status** and the
   absence of WP-CLI's own `Error:` line, not from the words "not installed" in the
   message. Measured against the pinned `wordpress:cli-3.0.1`: a pristine database
