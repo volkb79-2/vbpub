@@ -1669,8 +1669,9 @@ def cmd_extract_report(args) -> int:
     find out WHICH sessions/sub-agents exist before targeting one, see
     `extract-sessions` -- a different question (discovery vs. reporting on
     a session you've already identified). report-sheet is the condensed
-    operator overview. report-detailed shows one human-readable row per API
-    call. csv writes the detailed per-call data for spreadsheet/import use.
+    operator overview. report-detailed shows one human-readable row per
+    rendered event. csv writes the detailed rendered-event rows for
+    spreadsheet/import use.
     --json emits the selected report shape as JSON; Pi's report-sheet JSON
     includes both blocks and its exact per-call usage/cost ledger. Its
     `↳agents` rows remain aggregates; use `extract-usage SESSION` for one row
