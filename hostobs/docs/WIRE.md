@@ -454,12 +454,13 @@ than data, and the fixed backend behind the unit tests is bring-up data only.
 | procs | ✓ (no cmdline) | ✓ (+cmdline) | | | JSON | P5b-3 |
 | annotate | | | ✓ | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
 | export | reserved for M6 | reserved for M6 | | | BLK | M6 reserved |
-| resource-limits, window-open, window-close | | | reserved for M5 | | JSON | `resource-limits/1`: observer-only when served; reserved/unserved now |
+| resource-limits | | | ✓ | | JSON | `resource-limits/1`, M5 |
+| window-open, window-close | | | reserved for M5 | | JSON | M5 reserved |
 | version, host, session.start/stop/status/watch/list/spans, gc, reload | | | | reserved for M6 | JSON (`watch`: REP + EVT* + END) | M6 reserved |
 
 A known verb at the wrong level is `forbidden`; an unknown verb is `unknown-verb`. Observe and
-operator serve `events`, `spans`, `snapshot_at`, `series_batch` and `procs`; observer keeps
-`hello, annotate`.
+operator serve `events`, `spans`, `snapshot_at`, `series_batch` and `procs`; observer serves
+`hello, annotate, resource-limits`.
 
 4.4 **hello** — args `{"client": str ≤ 64, "proto": {"major": 1, "minor": u16}}` (binary: `proto` MUST
 equal the client's own prefix, major 1 and its highest minor C, not the negotiated N, else `bad-request`
@@ -739,21 +740,21 @@ A segment seal can fsync inside an append and stall this server turn. Every clie
 subscription tick waits for that turn: a stall shorter than a tick interval delays the tick, while a longer
 stall lets the sampler publish several ticks and the server delivers only the newest one on the next turn.
 
-4.13 **M5/M6 reserved.** `resource-limits`, `window-open`, `window-close`, `export`, `version`, `host`,
-`session.*`, `gc`, `reload` use the envelopes, strictness, errors and budgets of this document now;
-their `args`/`result` keys are fixed by the M5/M6 packages (`resource-limits/1`, `window/1`, `summary/2`,
-`spans/1`, `host/1`), which MUST add them here before code lands. Until then the server answers
-`unknown-verb`. `session.watch` streams EVT frames with its corr and ends with END.
+4.13 **M5/M6 reserved.** `window-open`, `window-close`, `export`, `version`, `host`, `session.*`, `gc`
+and `reload` use the envelopes, strictness, errors and budgets of this document now; their
+`args`/`result` keys are fixed by the M5/M6 packages (`window/1`, `summary/2`, `spans/1`, `host/1`),
+which MUST add them here before code lands. Until then the server answers `unknown-verb`.
+`resource-limits` left this list with M5 (its contract is below). `session.watch` streams EVT frames
+with its corr and ends with END.
 
-`resource-limits` is reserved for M5: its declared `resource-limits/1` contract serves observer-level
-host facts (memory limits, `cpu.max` quota/period, cpu and memory PSI for the slice and ancestors, plus
-fail-closed systemd unit resolution); it is unserved in this build. It is not a metric column, sample
-or window. Its closed refusal vocabulary is `unit-unresolvable`, `unit-not-loaded`,
-`cgroup-path-not-absolute`, `unsupported`, `not-implemented`, `unknown`; `budget` is not used. Once served,
-a request at `observe`, `operator` or `control` is `forbidden`; while this build reserves it, the classifier
-returns `unknown-verb` before the level check at every level.
+`resource-limits` is served by M5: its `resource-limits/1` contract serves observer-level host facts
+(memory limits, `cpu.max` quota/period, cpu and memory PSI for the slice and ancestors, plus fail-closed
+systemd unit resolution). It is not a metric column, sample or window. Its closed refusal vocabulary is
+`unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`, `unsupported`, `not-implemented`,
+`unknown`; `budget` is not used. A request at `observe`, `operator` or `control` is `forbidden` (the
+verb is known there and served at neither of those levels).
 
-**`resource-limits/1` — declared consumer contract, unserved in this build.** It is an annotation-grade
+**`resource-limits/1` — served at `observer`.** It is an annotation-grade
 host-fact surface, not a metric column: one request reads a fact set and is neither sampled nor a window.
 The request is `{"verb":"resource-limits","corr":<non-zero>,"args":{"unit":<systemd-unit-name>}}` on the observer
 socket selected by `HOSTOBS_OBSERVER_SOCKET`. The exact result keys are `unit`, `control_group`
@@ -765,19 +766,17 @@ when `value` is null. For `cpu.max`, quota and period remain separate: quota `"m
 never converted to a large number. A returned unit must resolve through systemd to `LoadState =
 loaded`, with a `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`; it
 must not be inferred from a name or cgroup directory alone. The allowed roots come from the required,
-nonempty `[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml` when the verb
-is served; there is no code fallback for an absent list. Do not add this list before M5: the shipped
-parser refuses unknown tables (exit 2).
+nonempty `[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml`; there is no
+code fallback for an absent list, and a missing or empty list is a probe start-up refusal.
 
 The refusal vocabulary is closed: `unit-unresolvable` means systemd cannot resolve the named unit;
 `unit-not-loaded` means it is not `loaded` from an authored fragment root (including a transient or
 typo-created slice); `cgroup-path-not-absolute` means the resolved `ControlGroup` is not absolute.
 For an individual fact, `unsupported` means the kernel does not provide it, `not-implemented` means
 this build does not read it, and `unknown` means it could not be determined. These meanings are
-distinct; `budget` MUST NOT stand for any of them. Once served, the verb is served at `observer`;
-asking for it at `observe`, `operator` or `control` is `forbidden`. In this build it remains reserved and unserved, so the
-classifier answers `unknown-verb` before the level check at every level. This is not a metric column,
-a sample, or a time window.
+distinct; `budget` MUST NOT stand for any of them. The verb is served at `observer` only; asking for it
+at `observe`, `operator` or `control` is `forbidden`. This is not a metric column, a sample, or a time
+window.
 
 ## 5. Budgets, streams and state machines
 
@@ -1287,7 +1286,9 @@ version 1 (§13 V-1).
 `unknown-mode`, `binary-required`, `unsupported-version`, `hello-required`, `bad-frame`,
 `frame-too-large`, `deadline`, `idle`, `slow-client`, `shutting-down` (the §5.4 fatal set),
 `bad-request`, `unknown-verb`, `forbidden`, `too-many-requests`, `budget`, `rate-limited`, `not-found`,
-`cursor-invalid`, `span-unknown`, `unsupported-feature`, `session-lost`, `window-lost`, `internal`.
+`cursor-invalid`, `span-unknown`, `unsupported-feature`, `session-lost`, `window-lost`, `data-gap`,
+`internal`, `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute` (the three request refusals of
+`resource-limits/1`, §4.13; the list grows only with a verb's own capability, never inside one).
 `detail` keys: `budget` → `{"pool": "subscriptions"|"uid-selections"|"selections"|"rows"|"query"|"spans"}`
 `rate-limited` → `{"retry_after_ms": u32}`; `bad-request` → `{"key": str}` (dotted path of the
 offending key, `""` for a JSON text error); `unsupported-feature` → `{"feature": str}`; every other

@@ -300,7 +300,7 @@ class RealProbeSocket(unittest.TestCase):
             connection = Connection.open(
                 self.address, "observer", client="m3-b5-annotate", timeout_s=CHILD_WAIT_S
             )
-            self.assertEqual(connection.verbs, ["hello", "annotate"])
+            self.assertEqual(connection.verbs, ["hello", "annotate", "resource-limits"])
             # WIRE 4.4: a level that serves no block verb reports the block keys as 0.
             self.assertEqual(connection.limits["max_rows"], 0)
 
@@ -435,7 +435,7 @@ class RealProbeSocket(unittest.TestCase):
             )
             self.assertIn("events", observe.verbs)
             self.assertIn("spans", observe.verbs)
-            self.assertEqual(observer.verbs, ["hello", "annotate"])
+            self.assertEqual(observer.verbs, ["hello", "annotate", "resource-limits"])
             status = observe.request("status", {})
             started = status["started_real_ns"]
             key = f"b6-{os.getpid()}-{time.monotonic_ns()}"
