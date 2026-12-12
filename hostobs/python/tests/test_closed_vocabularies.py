@@ -54,6 +54,10 @@ SERVE_COUNT = re.compile(r"pub const ALL: \[FactState; (\d+)\]")
 #: rewritten heading or a reworded closing sentence fails here loudly instead of comparing a
 #: shorter list.
 SECTION_10 = "## 10. Wire error codes"
+#: The window ends where the list's own parenthetical begins. **The window must contain the list
+#: only**: a backticked token added between the heading and this anchor (a note naming a code, or a
+#: sentence moved up) is read as a list element, and the order check then reports a defect where
+#: the order is right. The guard below fails loudly, but the fix is to keep the window clean.
 SECTION_10_END = "request refusals of"
 #: A wire code as section 10 spells it: lower case and hyphens only, so an explanation, a path or
 #: a `detail` key added to the sentence is not read as a code.
@@ -145,7 +149,8 @@ class SectionTenOrder(unittest.TestCase):
             "WIRE section 10's list is not `Code::ALL` in order, although `Code::ALL`'s own "
             "comment says it follows that list and the client and the fixture both copy its "
             "order: a reader ordering the codes from the document orders them differently from "
-            "every copy in the tree",
+            "every code copy in the tree (this document is one of the copies; the comparison "
+            "covers the section-10 list only)",
         )
 
 
