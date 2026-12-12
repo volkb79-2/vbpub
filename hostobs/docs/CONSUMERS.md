@@ -95,7 +95,7 @@ that admission and `run-gate` refuses container lanes on the main checkout, so d
 as the way to run these.
 
 The separately registered `assay-r2` command lane is hand-run only. `assay.toml` scopes its
-changed-line mutation judge to six crate `src` roots; registration does not establish a passing
+changed-line mutation judge to seven crate `src` roots; registration does not establish a passing
 run (HOB-45/K15).
 
 **Locally**, from the project directory `hostobs/` of a *linked worktree* (never the main
@@ -156,7 +156,8 @@ this directory (git-ignored), and the verdict is
 `hostobs/.assay/verdict-assay-r1.json`.
 
 The verdict's R1 claim carries measured totals, not a restated floor. The current declaration
-in `assay.toml` judges 61 `src` files across the six functional crates and `bins/probe`. The
+in `assay.toml` judges 69 `src` files across the seven judged crates and `bins/probe` (eight
+`source_roots`). The
 example below is a historical verdict from head `3b46df06`, when the declaration had 33 files;
 it shows the shape, not the current file count or a current-head result:
 
@@ -251,12 +252,14 @@ B549 records the same finding from the judge's side.
   a drop of the 629-line headroom lands almost entirely on product code, so 95.0 % is looser
   on product code than it reads (the sampled uncovered line `store/src/tier.rs:1553` is a test
   `assert!` message argument). The per-crate floors in the lane's argv carry the same bias.
-- **Five of the six judged `crates/*/src/lib.rs` files** (`model`, `proto`, `serve`, `store`,
-  `client`) are module
-  declarations and `//!` documentation only, so cargo-llvm-cov emits no LCOV record for them and
-  they are not declared targets; Assay refuses a declared target it cannot measure rather than
-  excusing it. `crates/kernel/src/lib.rs` does carry `Bounds` (7 executable lines, all covered),
-  so it is one of the current 61 targets.
+- **Five of the seven judged `crates/*/src/lib.rs` files** (`model`, `proto`, `serve`, `store`,
+  `client`) are module declarations and `//!` documentation only, so cargo-llvm-cov emits no
+  LCOV record for them and they are not declared targets; Assay refuses a declared target it
+  cannot measure rather than excusing it. `crates/kernel/src/lib.rs` does carry `Bounds`
+  (7 executable lines, all covered), so it is one of the current 69 targets. The seventh,
+  `crates/act/src/lib.rs`, carries `package_name`, so the artifact DOES record it; it is still
+  not a declared target (HOB-130 added only the `crates/act/src` source root that
+  `crates/act/src/command.rs` needs).
 
 ## The independent Python cross-check run
 
