@@ -4906,6 +4906,89 @@ def test_record_age_verdict_is_absent_without_a_record_and_never_crashes_on_a_ba
         assert versions._record_age(value, now) is None
 
 
+def test_record_age_is_not_stale_at_the_exact_limit_but_is_stale_one_second_later():
+    now = datetime(2026, 12, 12, 12, tzinfo=timezone.utc)
+    exact_limit = {
+        "resolved_at": versions._timestamp(
+            now - timedelta(days=versions.RECORD_MAX_AGE_DAYS)
+        ),
+    }
+    one_second_older = {
+        "resolved_at": versions._timestamp(
+            now - timedelta(days=versions.RECORD_MAX_AGE_DAYS, seconds=1)
+        ),
+    }
+
+    at_limit = versions._record_age(exact_limit, now)
+    older = versions._record_age(one_second_older, now)
+    assert at_limit is not None and at_limit[1] is False
+    assert older is not None and older[1] is True
+
+
+def test_record_refresh_command_requires_both_staleness_and_a_command():
+    now = datetime(2026, 12, 12, 12, tzinfo=timezone.utc)
+    result = _result(
+        "pypi.requests", "pypi", "2.32.0", now - timedelta(days=1),
+    )
+    declaration = {"mode": "single", "constraint": "*"}
+    stale_record = {
+        "version": result.version,
+        "resolved_at": versions._timestamp(
+            now - timedelta(days=versions.RECORD_MAX_AGE_DAYS + 1)
+        ),
+    }
+    fresh_record = {
+        "version": result.version,
+        "resolved_at": versions._timestamp(
+            now - timedelta(days=versions.RECORD_MAX_AGE_DAYS - 1)
+        ),
+    }
+    cases = (
+        (stale_record, None, None),
+        (fresh_record, "x", None),
+        (stale_record, "x", "x"),
+    )
+
+    for current, command, expected in cases:
+        row = versions._report_record(
+            result, declaration, current, now=now, refresh_command=command,
+        )
+        assert row.get("refresh_record") == expected
+
+
+def test_record_age_column_distinguishes_stale_fresh_and_unrecorded_records():
+    common = {
+        "owner": "demo",
+        "recorded_version": "1.2.3",
+        "eligible_version": "1.2.3",
+        "status": "matches",
+        "age_window_days": 14,
+        "sources": {"pypi": {"age_source": "fixture"}},
+    }
+    records = [
+        {
+            **common, "target": "stale", "recorded_at": "2026-11-01T00:00:00Z",
+            "stale_record": True,
+        },
+        {
+            **common, "target": "fresh", "recorded_at": "2026-12-01T00:00:00Z",
+            "stale_record": False,
+        },
+        {**common, "target": "unrecorded", "stale_record": False},
+    ]
+
+    rendered = versions._render_report(records)
+    cells = {}
+    for target in ("stale", "fresh", "unrecorded"):
+        row = next(
+            line for line in rendered.splitlines()
+            if line.split()[:2] == ["demo", target]
+        )
+        cells[target] = row.split()[-1]
+
+    assert cells == {"stale": "STALE", "fresh": "fresh", "unrecorded": "—"}
+
+
 def test_semver_oci_digest_true_matches_the_undeclared_default(monkeypatch):
     now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
     digest = "sha256:" + "c" * 64
