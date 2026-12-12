@@ -44,7 +44,10 @@ VOCABULARY = {
         "cgroup-path-not-absolute",
     ),
     "resource-limits fact states": ("value", "unsupported", "not-implemented", "unknown"),
-    "required resource-limits config": ("[resource_limits].authored_fragment_roots",),
+    "required resource-limits config": (
+        "[resource_limits].authored_fragment_roots",
+        "[resource_limits].systemctl_path",
+    ),
 }
 
 #: A markdown link target: `[text](target)` and `![alt](target)`.
@@ -189,6 +192,13 @@ class DeployedConfig(unittest.TestCase):
             data["resource_limits"]["authored_fragment_roots"],
             ["/usr/lib/systemd/system", "/etc/systemd/system"],
             "[resource_limits] authored_fragment_roots",
+        )
+        # The program the resolver executes is a deployment fact, named here rather than
+        # resolved from PATH inside the probe; the shipped value is the distro's location.
+        self.assertEqual(
+            data["resource_limits"]["systemctl_path"],
+            "/usr/bin/systemctl",
+            "[resource_limits] systemctl_path",
         )
 
 

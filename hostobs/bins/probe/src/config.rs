@@ -1082,6 +1082,34 @@ max_rows = 1
     }
 
     #[test]
+    fn the_resource_limits_table_names_the_resolver_program() {
+        let without = "[probe]\nlevels=[\"observe\"]\ntick_ms=100\ncgroup_root=\"/\"\n\
+                       [limits]\nmax_rows=1\nannotate_rate_per_s=50\nannotate_burst=64\n";
+        let base = format!(
+            "{without}{TEST_STORE}[resource_limits]\n\
+             authored_fragment_roots = [\"/usr/lib/systemd/system\"]\n"
+        );
+        let error = one_line(parse(&base).expect_err("a roots-only table is incomplete"));
+        assert!(
+            error.contains("systemctl_path"),
+            "the refusal names the missing key: {error}"
+        );
+        for program in [
+            "\"\"",
+            "\"systemctl\"",
+            "\"/usr/../bin/systemctl\"",
+            "\"/usr/bin/systemctl\\t\"",
+        ] {
+            let text = format!("{base}systemctl_path = {program}\n");
+            let error = one_line(parse(&text).expect_err("a bad program path is refused"));
+            assert!(
+                error.contains("resource_limits.systemctl_path"),
+                "the refusal names the key: {error}"
+            );
+        }
+    }
+
+    #[test]
     fn levels_are_a_nonempty_duplicate_free_subset_of_the_served_levels() {
         for levels in [
             "[]",
