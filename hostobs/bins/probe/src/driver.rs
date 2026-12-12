@@ -1408,7 +1408,7 @@ mod tests {
             Arc::new(Published::new(started_mono_ns, started_real_ns)),
             store,
             Annotator::new(50, 64).expect("annotator"),
-            HostFacts::refusing("/sys/fs/cgroup"),
+            HostFacts::refusing(),
             || 0,
         );
         let close_signal = eventfd(0, EventfdFlags::CLOEXEC).expect("close eventfd");

@@ -130,7 +130,6 @@ fn serve(config_path: &Path) -> Result<i32, ProcessError> {
     let host_facts = HostFacts {
         resolver: Box::new(SystemctlResolver::new(&config.systemctl_path)),
         fs: Box::new(RealFs::new()),
-        cgroup_root: config.cgroup_root.clone(),
         authored_fragment_roots: config.authored_fragment_roots.clone(),
     };
     let backend_clock = clock;

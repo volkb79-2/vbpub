@@ -123,7 +123,6 @@ fn host(answer: Result<Resolution, LimitsRefusal>, fs: MemFs) -> HostFacts {
     HostFacts {
         resolver: Box::new(CannedResolver { answer }),
         fs: Box::new(fs),
-        cgroup_root: PathBuf::from("/cg"),
         authored_fragment_roots: authored_roots(),
     }
 }
@@ -132,6 +131,7 @@ fn host(answer: Result<Resolution, LimitsRefusal>, fs: MemFs) -> HostFacts {
 const CGROUP_MOUNT: &str = "/sys/fs/cgroup";
 
 fn add_slice(fs: &mut MemFs, path: &str, memory: &str, quota: &str, inode: u64) {
+    fs.directory(format!("{CGROUP_MOUNT}{path}"), inode);
     fs.file(
         format!("{CGROUP_MOUNT}{path}/memory.current"),
         memory,

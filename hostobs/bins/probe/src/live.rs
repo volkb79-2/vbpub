@@ -1,7 +1,7 @@
 //! The production backend: answers from the turn's immutable published tick only.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hostobs_kernel::fs::{Fs, RealFs};
@@ -266,6 +266,15 @@ hostobs_serve::unavailable_query_backend!(
     hostobs_serve::codes::Pool::Procs
 );
 
+/// The cgroup mount systemd's absolute `ControlGroup` paths are relative to (WIRE §4.13).
+///
+/// `ControlGroup` is by definition the path below the cgroup mount, so the slice facts are
+/// read at `CGROUP_MOUNT<ControlGroup>` and nowhere else: `probe.cgroup_root` is the *sampler's*
+/// subtree root (PROBE-PROCESS.md §(g) lets it be a subtree or a fixture tree), and re-rooting
+/// systemd's absolute paths under it makes a healthy slice answer `unsupported` for six files
+/// that exist.
+pub const CGROUP_MOUNT: &str = "/sys/fs/cgroup";
+
 /// The host-fact seams `resource-limits/1` reads through.
 ///
 /// Its production value is systemd's own client, the real cgroup tree and the configured
@@ -274,10 +283,8 @@ hostobs_serve::unavailable_query_backend!(
 pub struct HostFacts {
     /// The unit resolver (systemd's own client in production).
     pub resolver: Box<dyn UnitResolver + Send>,
-    /// The cgroup tree each slice's six files are read from.
+    /// The filesystem the slice files are read through (the real tree, or a fixture).
     pub fs: Box<dyn Fs + Send>,
-    /// The cgroup mount root the slice paths are joined below.
-    pub cgroup_root: PathBuf,
     /// The authored systemd fragment roots from the required configuration list.
     pub authored_fragment_roots: Vec<PathBuf>,
 }
@@ -289,11 +296,10 @@ impl HostFacts {
     /// This exists for a test or a build that has no resolver; it states the refusal
     /// explicitly instead of answering an invented fact set.
     #[must_use]
-    pub fn refusing(cgroup_root: impl Into<PathBuf>) -> HostFacts {
+    pub fn refusing() -> HostFacts {
         HostFacts {
             resolver: Box::new(RefusingResolver),
             fs: Box::new(RealFs::new()),
-            cgroup_root: cgroup_root.into(),
             authored_fragment_roots: Vec::new(),
         }
     }
@@ -333,7 +339,7 @@ fn slice_rows(host_facts: &HostFacts, control_group: &str) -> Vec<SliceRow> {
         .map(|ancestor| {
             let facts = slice::read_slice(
                 host_facts.fs.as_ref(),
-                &host_facts.cgroup_root,
+                Path::new(CGROUP_MOUNT),
                 &ancestor.control_group,
                 Bounds::POLICY,
             );
