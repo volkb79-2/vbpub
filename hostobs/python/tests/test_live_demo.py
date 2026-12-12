@@ -445,7 +445,7 @@ class TranscriptMode(unittest.TestCase):
                 # `close_line` prints the line with `repr()`, so its tabs are the two
                 # characters backslash-t, not a tab: the expectation is a raw string for that
                 # reason, and a real tab here would make the assertion unfindable.
-                r"closed line has no block count: 'closed	blocks=6x0	reason=unsubscribed'",
+                r"closed line has no block count: 'closed\tblocks=6x0\treason=unsubscribed'",
             ),
             (closed(2) + "\textra=1", "closed line is not the client's contract form"),
         ):
