@@ -757,10 +757,12 @@ def test_claude_content_block_rows_count_one_message_usage(
     first = _claude_call(
         "2026-12-10T00:00:00Z", "model-a", _usage(10, 2, 3, 4),
     )
+    first["uuid"] = "message-copy-one"
     first["message"]["id"] = "message-1"
     second = _claude_call(
         "2026-12-10T00:00:00Z", "model-a", second_usage,
     )
+    second["uuid"] = "message-copy-two"
     second["message"]["id"] = "message-1"
     second["message"]["content"] = [{"type": "tool_use", "name": "read"}]
     source = _write_jsonl(tmp_path / "claude.jsonl", [first, second])
