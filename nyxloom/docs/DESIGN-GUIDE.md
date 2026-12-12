@@ -283,6 +283,11 @@ compared only within each source file and can overcount if the same thread
 resumes in another file. A successfully read source with no recognized usage
 records has unknown token totals and an informational `no_usage_recorded` note;
 explicit zero snapshots remain measured zeros.
+Claude rows sharing a safe `message.id` collapse to one API usage observation.
+Conflicting token or cost metadata makes that message's values unknown and the
+family indeterminate. An unavailable `--runs-dir` is reported as an
+indeterminate issue without discarding readable family sessions. The CLI
+rejects nonpositive `--every` values during argument parsing.
 
 Each linked `codex exec --json` file remains a separate session row. Its token
 totals are the increment since the preceding linked snapshot for the same
@@ -309,6 +314,7 @@ separate absent usage from explicit zeros; `source_path` and `thread_ids` retain
 source traceability. Its issue records carry a stable code, disposition,
 source path, and detail; `no_usage_recorded` is informational, while missing,
 unsupported, and unreadable sources affect coverage status. See the
+[complete nested JSON Schema](../src/nyxloom/schemas/session-family-usage-v1.schema.json) and
 [consumer recipe](CONSUMERS.md#extract-a-session-family-usage-report).
 
 ## Usage chart data

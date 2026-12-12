@@ -140,7 +140,10 @@ Linked files may be Claude transcripts, Pi run streams, Codex rollouts, or
 `opencode run --format json` stream has no usage adapter yet; it appears as an
 unsupported partial-coverage issue rather than a zero-usage run. `--json`
 emits the same data as structured JSON; `--every N` controls parent
-context-curve sampling (default 25 calls, or every call with `--every 1`).
+context-curve sampling (default 25 calls, or every call with `--every 1`);
+`N` must be positive and is rejected before session lookup. A missing,
+unreadable, or non-directory `--runs-dir` adds an indeterminate
+`runs_dir_unavailable` issue while readable family sessions are still shown.
 
 One invocation answers the common operator questions together:
 
@@ -180,7 +183,9 @@ references share a basename, both resolve to that one file and duplicate
 detection may count it only once. Omit `--runs-dir` when no alternate directory
 is configured; an explicitly empty path is rejected.
 
-With `--json`, the frozen `session-family-usage-v1` object has `schema_version`, `family`,
+With `--json`, the frozen `session-family-usage-v1` object is defined by
+[`schemas/session-family-usage-v1.schema.json`](../schemas/session-family-usage-v1.schema.json)
+and has `schema_version`, `family`,
 `sessions`, `parent_context_growth`, `compactions`, `last_compaction`,
 `last_compaction_status`, `compactions_with_naive_timestamps`, `thread_totals`,
 `totals`, and `estimates`. Session rows include source identity and traceability
@@ -193,9 +198,15 @@ explicit zeroes. `family.issues` entries have `code`, `disposition`, `path`, and
 `detail`; dispositions are `informational`, `partial`, and `indeterminate`.
 `family.status` is `complete` when no coverage issue exists, `partial` when a
 partial issue exists, or `indeterminate` when any indeterminate issue exists.
-Informational codes are `duplicate_member`,
-`duplicate_run`, `no_usage_recorded` (readable source without token-usage
-records), and `run_source_relocated` (filename match with unverified identity).
+Claude assistant rows that share a safe `message.id` count as one API usage
+observation even when Claude writes one row per content block. Identical usage
+copies collapse; conflicting copies count as one call with unknown token and
+cost dimensions and make coverage indeterminate. This report-layer rule does
+not change the per-record `extract-report` ledger.
+Informational codes include `duplicate_member`, `duplicate_run`,
+`duplicate_claude_usage` (repeated identical Claude usage rows collapsed by
+message ID), `no_usage_recorded` (readable source without token-usage records),
+and `run_source_relocated` (filename match with unverified identity).
 Partial codes include `duplicate_file_alias`, `duplicate_sidecar_id`,
 `duplicate_subagent_id`, `invalid_subagent_transcript`, `malformed_sidecar`,
 `missing_family_entry`, `missing_member_cwd`, `missing_parent`,
@@ -212,6 +223,9 @@ Partial codes include `duplicate_file_alias`, `duplicate_sidecar_id`,
 `unreadable_pi_session`, `unreadable_pi_store`, `unreadable_primary`,
 `unreadable_run_log`, `unreadable_session`, `unreadable_sidecar`,
 `unreadable_subagent_directory`, and `unreadable_subagent_transcript`.
+`conflicting_claude_usage` and `runs_dir_unavailable` are indeterminate;
+`lineage_gap` is partial. The schema closes the issue-code, disposition,
+session-role, compaction-status, and context-point-kind enums for consumers.
 Missing codes identify absent family, member, or run metadata; duplicate and
 alias codes identify repeated references; unsupported codes mean no usage
 adapter can parse that source; unreadable codes mean the source could not be

@@ -58,6 +58,7 @@ class UsageRecord:
     compact_duration_ms: int | None = None
     compact_usage: dict[str, int] | None = None
     compact_cost: float | None = None
+    message_id: str | None = None
 
     @property
     def context_tokens(self) -> int | None:
@@ -169,6 +170,12 @@ def claude_usage_record(
         marker=marker,
         source_format="claude-code",
         kind="call",
+        message_id=(
+            message.get("id")
+            if isinstance(message.get("id"), str)
+            and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", message["id"])
+            else None
+        ),
         timestamp=_text(record.get("timestamp")) or "",
         assistant_call=has_usage,
         model=_text(message.get("model")),
@@ -468,8 +475,14 @@ def iter_usage_records(
     """Yield content-free usage, compaction, and identity metadata incrementally."""
     path = Path(path)
     if source_format == "claude-code":
-        for raw_position, (_line_index, record) in enumerate(iter_jsonl_records(path)):
-            marker = str(record.get("uuid") or f"line{raw_position}")
+        from .adapters import claude_code
+
+        filtered_position = 0
+        for _line_index, record in iter_jsonl_records(path):
+            if not claude_code.is_conversation_record(record):
+                continue
+            marker = str(record.get("uuid") or f"line{filtered_position}")
+            filtered_position += 1
             observation = claude_usage_record(record, marker=marker)
             if observation is not None:
                 yield observation

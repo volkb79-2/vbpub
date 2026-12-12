@@ -41,6 +41,7 @@ def detect(path: Path) -> ModuleType:
         )
     names = ", ".join(a.name for a in matches)
     raise DetectionError(
-        f"{path} matches more than one known format ({names})",
+        f"{path} matches more than one known format ({names}); "
+        "pass --format explicitly",
         ambiguous=True,
     )

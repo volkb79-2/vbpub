@@ -429,7 +429,10 @@ def _run_format(path: Path) -> str | None:
         adapter = detect(path)
     except DetectionError as exc:
         if exc.ambiguous:
-            raise _AmbiguousUsageSource(str(exc)) from exc
+            # The root-session --format option does not choose the format of
+            # each linked run. Do not prescribe it as a remedy here.
+            detail = str(exc).split("; pass --format explicitly", 1)[0]
+            raise _AmbiguousUsageSource(detail) from exc
         return None
     if adapter.name == "pi":
         from .adapters import pi
@@ -479,10 +482,29 @@ def _read_source(
     thread_totals: dict[str, _ThreadTotals],
 ) -> None:
     read_completed = False
+    duplicate_claude_records = 0
+    conflicting_claude_records = 0
     try:
+        records: Iterable[UsageRecord] = iter_usage_records(
+            path,
+            source_format,
+            session_id=session.session_id if kind == "member" else None,
+        )
+        if source_format == "claude-code":
+            message_index, duplicate_claude_records, conflicting_claude_records = (
+                _index_claude_message_records(records)
+            )
+            records = _iter_unique_claude_messages(
+                iter_usage_records(
+                    path,
+                    source_format,
+                    session_id=session.session_id if kind == "member" else None,
+                ),
+                message_index,
+            )
         _read_call_records(
             session,
-            iter_usage_records(path, source_format, session_id=session.session_id if kind == "member" else None),
+            records,
             is_parent=is_parent,
             by_model=by_model,
             by_day=by_day,
@@ -503,12 +525,123 @@ def _read_source(
             issues, seen_issues, code=code, disposition="partial", path=path,
             detail=str(exc),
         )
+    if read_completed and duplicate_claude_records:
+        _append_issue(
+            issues, seen_issues, code="duplicate_claude_usage", disposition="informational",
+            path=path,
+            detail=(
+                f"{duplicate_claude_records} repeated Claude message usage rows were "
+                "collapsed by message ID"
+            ),
+        )
+    if read_completed and conflicting_claude_records:
+        _append_issue(
+            issues, seen_issues, code="conflicting_claude_usage", disposition="indeterminate",
+            path=path,
+            detail=(
+                f"{conflicting_claude_records} Claude message IDs had conflicting repeated "
+                "usage metadata; their token and cost values are unknown"
+            ),
+        )
     if read_completed and session.totals.usage_records_observed == 0:
         _append_issue(
             issues, seen_issues, code="no_usage_recorded", disposition="informational",
             path=path,
             detail="source contains no recognized token-usage records; token totals are unknown",
         )
+
+
+def _claude_usage_signature(record: UsageRecord) -> tuple[Any, ...]:
+    return (
+        record.model,
+        record.effort,
+        record.input_tokens,
+        record.cache_creation_tokens,
+        record.cache_creation_1h_tokens,
+        record.cache_creation_5m_tokens,
+        record.cache_read_tokens,
+        record.output_tokens,
+        record.thinking_tokens,
+        record.cost_usd,
+        record.cost_unit,
+        tuple(sorted((record.cost_dimensions or {}).items())),
+    )
+
+
+def _unknown_claude_message(record: UsageRecord) -> UsageRecord:
+    return replace(
+        record,
+        timestamp="",
+        model=None,
+        effort=None,
+        input_tokens=None,
+        cache_creation_tokens=None,
+        cache_creation_1h_tokens=None,
+        cache_creation_5m_tokens=None,
+        cache_read_tokens=None,
+        output_tokens=None,
+        thinking_tokens=None,
+        context_tokens_override=None,
+        cost_usd=None,
+        cost_dimensions=None,
+        cost_unit=None,
+    )
+
+
+def _index_claude_message_records(
+    records: Iterable[UsageRecord],
+) -> tuple[dict[str, tuple[tuple[Any, ...], bool]], int, int]:
+    """Index compact metadata needed to deduplicate Claude rows by message ID.
+
+    Claude Code may persist one assistant message once per content block while
+    repeating the same usage payload on each row. A first pass keeps only safe
+    usage signatures, not transcript rows. Conflicting copies become one
+    unknown record in the second streaming pass.
+    """
+    signatures: dict[str, tuple[tuple[Any, ...], bool]] = {}
+    duplicates = 0
+    conflicts = 0
+    for record in records:
+        message_id = _claude_message_id(record)
+        if message_id is None:
+            continue
+        signature = _claude_usage_signature(record)
+        previous = signatures.get(message_id)
+        if previous is None:
+            signatures[message_id] = (signature, False)
+            continue
+        duplicates += 1
+        if previous[0] != signature and not previous[1]:
+            signatures[message_id] = (previous[0], True)
+            conflicts += 1
+    return signatures, duplicates, conflicts
+
+
+def _claude_message_id(record: UsageRecord) -> str | None:
+    if (
+        record.source_format == "claude-code"
+        and record.kind == "call"
+        and record.assistant_call
+    ):
+        return record.message_id
+    return None
+
+
+def _iter_unique_claude_messages(
+    records: Iterable[UsageRecord],
+    message_index: dict[str, tuple[tuple[Any, ...], bool]],
+) -> Iterable[UsageRecord]:
+    """Stream one Claude usage row per message ID without retaining call rows."""
+    for record in records:
+        message_id = _claude_message_id(record)
+        if message_id is None:
+            yield record
+            continue
+        indexed = message_index.pop(message_id, None)
+        if indexed is None:
+            continue
+        _signature, conflicted = indexed
+        yield _unknown_claude_message(record) if conflicted else record
 
 
 def build_usage_report(
@@ -518,9 +651,16 @@ def build_usage_report(
     if every < 1:
         raise ValueError("--every must be at least 1")
 
-    runs_dir_paths = (
-        _list_run_dir(Path(runs_dir).expanduser()) if runs_dir is not None else []
-    )
+    resolved_runs_dir = Path(runs_dir).expanduser() if runs_dir is not None else None
+    runs_dir_issue: str | None = None
+    if resolved_runs_dir is None:
+        runs_dir_paths = []
+    else:
+        try:
+            runs_dir_paths = _list_run_dir(resolved_runs_dir)
+        except (OSError, ValueError) as exc:
+            runs_dir_paths = []
+            runs_dir_issue = f"{type(exc).__name__}: {exc}"
     runs_dir_by_name = {path.name: path for path in runs_dir_paths}
     missing_run_paths = {
         issue.path.resolve(strict=False) for issue in family.issues
@@ -538,6 +678,11 @@ def build_usage_report(
     by_day: dict[str, _Totals] = {}
     issues: list[dict[str, str]] = []
     seen_issues: set[tuple[str, str]] = set()
+    if runs_dir_issue is not None and resolved_runs_dir is not None:
+        _append_issue(
+            issues, seen_issues, code="runs_dir_unavailable", disposition="indeterminate",
+            path=resolved_runs_dir, detail=runs_dir_issue,
+        )
     for issue in family.issues:
         if (
             issue.code == "missing_run_log"
@@ -636,7 +781,8 @@ def build_usage_report(
         if path_key in seen_run_paths:
             _append_issue(
                 issues, seen_issues, code="duplicate_run", disposition="informational",
-                path=path, detail="run source was listed more than once",
+                path=path,
+                detail="run source was resolved from more than one family reference",
             )
             continue
         seen_run_paths.add(path_key)

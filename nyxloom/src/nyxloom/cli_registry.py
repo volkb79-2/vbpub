@@ -72,6 +72,17 @@ def _nonempty_path(value: str) -> str:
     return value
 
 
+def _positive_int(value: str) -> int:
+    """Parse a positive integer option before command dispatch."""
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a positive integer") from exc
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
+
+
 def _arg(
     name: str,
     description: str,
@@ -1431,7 +1442,7 @@ With --follow, Nyxloom prints a one-shot prefix and then reads only appended pay
             _opt("--opencode-session", "Select an OpenCode session id", default=None),
             _opt("--format", "Session source format", choices=("claude-code", "codex", "pi", "opencode"), default=None),
             _opt("--runs-dir", "Resolve linked run-log names from this directory; ignore unrelated files", metavar="DIR", type=_nonempty_path, default=None),
-            _opt("--every", "Sample the parent context curve every N assistant calls", type=int, default=25),
+            _opt("--every", "Sample the parent context curve every N assistant calls", type=_positive_int, default=25),
             _opt("--json", "Emit structured JSON output", action="store_true"),
         )))
     registry.register(_leaf("nyxloom-harness", "extract-sessions", "Discover sessions and available lineage; Pi can list session files from a store or match a project's recorded cwd, but its results are flat because it records no parent/child agent relationships.", cli.cmd_extract_sessions,
