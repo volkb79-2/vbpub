@@ -123,12 +123,23 @@ impl PartialEq for FactValue {
 impl Eq for FactValue {}
 
 /// One fact leaf: `{"value": <u64|f64|"max"|null>, "state": <state>}`.
+///
+/// The value and the state cannot disagree, because they are one private [`Leaf`]: a readable
+/// leaf carries a value and reports state `value`, and a leaf with no value carries one of the
+/// three reasons. WIRE §4.13 states that invariant; a pair of public fields could only uphold
+/// it with an assertion the release binary does not compile in (review F8).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Fact {
-    /// The value, or [`FactValue::Null`] when the state is not `value`.
-    pub value: FactValue,
-    /// What the value means.
-    pub state: FactState,
+    leaf: Leaf,
+}
+
+/// The two legal leaf shapes: a value, or no value with the reason it is missing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Leaf {
+    /// A readable value; this leaf's state is [`FactState::Value`].
+    Readable(FactValue),
+    /// No value, with the state that says why.
+    Missing(FactState),
 }
 
 impl Fact {
@@ -136,8 +147,7 @@ impl Fact {
     #[must_use]
     pub const fn u64(value: u64) -> Fact {
         Fact {
-            value: FactValue::U64(value),
-            state: FactState::Value,
+            leaf: Leaf::Readable(FactValue::U64(value)),
         }
     }
 
@@ -147,8 +157,7 @@ impl Fact {
     pub fn f64(value: f64) -> Fact {
         if value.is_finite() {
             Fact {
-                value: FactValue::F64(value),
-                state: FactState::Value,
+                leaf: Leaf::Readable(FactValue::F64(value)),
             }
         } else {
             Fact::unknown()
@@ -159,8 +168,7 @@ impl Fact {
     #[must_use]
     pub const fn max() -> Fact {
         Fact {
-            value: FactValue::Max,
-            state: FactState::Value,
+            leaf: Leaf::Readable(FactValue::Max),
         }
     }
 
@@ -168,8 +176,7 @@ impl Fact {
     #[must_use]
     pub const fn unsupported() -> Fact {
         Fact {
-            value: FactValue::Null,
-            state: FactState::Unsupported,
+            leaf: Leaf::Missing(FactState::Unsupported),
         }
     }
 
@@ -177,8 +184,7 @@ impl Fact {
     #[must_use]
     pub const fn not_implemented() -> Fact {
         Fact {
-            value: FactValue::Null,
-            state: FactState::NotImplemented,
+            leaf: Leaf::Missing(FactState::NotImplemented),
         }
     }
 
@@ -186,8 +192,25 @@ impl Fact {
     #[must_use]
     pub const fn unknown() -> Fact {
         Fact {
-            value: FactValue::Null,
-            state: FactState::Unknown,
+            leaf: Leaf::Missing(FactState::Unknown),
+        }
+    }
+
+    /// The value this leaf carries, [`FactValue::Null`] when it carries none.
+    #[must_use]
+    pub const fn value(self) -> FactValue {
+        match self.leaf {
+            Leaf::Readable(value) => value,
+            Leaf::Missing(_) => FactValue::Null,
+        }
+    }
+
+    /// The state this leaf carries: [`FactState::Value`] for a readable leaf, else its reason.
+    #[must_use]
+    pub const fn state(self) -> FactState {
+        match self.leaf {
+            Leaf::Readable(_) => FactState::Value,
+            Leaf::Missing(state) => state,
         }
     }
 }
@@ -307,23 +330,15 @@ impl LimitsRefusal {
 }
 
 fn push_fact(out: &mut String, fact: &Fact) {
-    debug_assert_eq!(
-        matches!(fact.state, FactState::Value),
-        !matches!(fact.value, FactValue::Null),
-        "a value's state is `value` and no other state carries one"
-    );
     out.push_str("{\"value\":");
-    match fact.value {
+    match fact.value() {
         FactValue::U64(value) => out.push_str(&format!("{value}")),
-        FactValue::F64(value) => {
-            debug_assert!(value.is_finite(), "Fact::f64 refuses a non-finite value");
-            out.push_str(&format!("{value}"));
-        }
+        FactValue::F64(value) => out.push_str(&format!("{value}")),
         FactValue::Max => out.push_str("\"max\""),
         FactValue::Null => out.push_str("null"),
     }
     out.push_str(",\"state\":");
-    push_string(out, fact.state.name());
+    push_string(out, fact.state().name());
     out.push('}');
 }
 
