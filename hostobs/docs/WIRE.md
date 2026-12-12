@@ -751,13 +751,19 @@ with its corr and ends with END.
 (memory limits, `cpu.max` quota/period, cpu and memory PSI for the slice and ancestors, plus fail-closed
 systemd unit resolution). It is not a metric column, sample or window. Its closed refusal vocabulary is
 `unit-unresolvable`, `unit-not-loaded`, `unit-not-running`, `cgroup-path-not-absolute`, `unsupported`,
-`not-implemented`, `unknown`; `budget` is not used. A request at `observe`, `operator` or `control` is `forbidden` (the
-verb is known there and served at neither of those levels).
+`not-implemented`, `unknown`; `budget` is not used. A request at `observe`, `operator` or `control` is
+`forbidden`: the level does not know that verb (§4.2 step 6), which is not the `unknown-verb` of §4.2
+step 9 (a verb the level knows and this build does not serve there).
 
 **`resource-limits/1` — served at `observer`.** It is an annotation-grade
 host-fact surface, not a metric column: one request reads a fact set and is neither sampled nor a window.
 The request is `{"verb":"resource-limits","corr":<non-zero>,"args":{"unit":<systemd-unit-name>}}` on the observer
-socket selected by `HOSTOBS_OBSERVER_SOCKET`. The exact result keys are `unit`, `control_group`
+socket selected by `HOSTOBS_OBSERVER_SOCKET`. `unit` is the only client string in the request: 1..256
+bytes of systemd's own charset — the class `[A-Za-z0-9:_.@\-]` plus the backslash `\` systemd uses
+to escape a character — with no leading `-` because the name reaches the resolver as one argv
+element. This is not §4.2's `name` grammar: unit names are case-sensitive and carry `@` and `:`.
+A name outside that shape is `bad-request` with `detail.key` `"unit"`, judged before any resolver
+sees it. The exact result keys are `unit`, `control_group`
 and `slices`. `unit` is the requested systemd unit; `control_group` is its absolute `ControlGroup`; `slices` contains the nearest slice containing the requested unit's cgroup (or the requested unit itself when it is a slice), followed by each ancestor, nearest first. Each `slices` item has `unit`, `control_group`, `memory` (`current`, `max`, `high`), `cpu`
 (`max.quota`, `max.period`) and `psi` (`cpu` and `memory`, each with `some` and `full`, each with
 `avg10`, `avg60`, `avg300`). Each leaf fact is `{"value":<u64|f64|"max"|null>,"state":<state>}`;
