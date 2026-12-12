@@ -41,8 +41,12 @@ VOCABULARY = {
     "resource-limits refusals": (
         "unit-unresolvable",
         "unit-not-loaded",
+        "unit-not-running",
         "cgroup-path-not-absolute",
     ),
+    # The wire-visible bound and the grammar the reader enforces (WIRE §4.13), which is
+    # systemd's own charset rather than §4.2's `name` grammar.
+    "resource-limits unit-name grammar": (r"[A-Za-z0-9:_.@\-]",),
     "resource-limits fact states": ("value", "unsupported", "not-implemented", "unknown"),
     "required resource-limits config": (
         "[resource_limits].authored_fragment_roots",

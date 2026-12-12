@@ -285,6 +285,8 @@ pub enum LimitsRefusal {
     UnitNotLoaded,
     /// The resolved `ControlGroup` is not absolute.
     CgroupPathNotAbsolute,
+    /// The unit is loaded but has no control group: it is not running.
+    UnitNotRunning,
     /// The probe could not answer at all.
     Internal,
 }
@@ -297,6 +299,7 @@ impl LimitsRefusal {
             LimitsRefusal::UnitUnresolvable => Code::UnitUnresolvable,
             LimitsRefusal::UnitNotLoaded => Code::UnitNotLoaded,
             LimitsRefusal::CgroupPathNotAbsolute => Code::CgroupPathNotAbsolute,
+            LimitsRefusal::UnitNotRunning => Code::UnitNotRunning,
             LimitsRefusal::Internal => Code::Internal,
         }
     }
@@ -550,6 +553,7 @@ mod tests {
             LimitsRefusal::CgroupPathNotAbsolute.code(),
             Code::CgroupPathNotAbsolute
         );
+        assert_eq!(LimitsRefusal::UnitNotRunning.code(), Code::UnitNotRunning);
         assert_eq!(LimitsRefusal::Internal.code(), Code::Internal);
     }
 

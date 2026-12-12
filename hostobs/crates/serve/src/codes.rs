@@ -62,6 +62,8 @@ pub enum Code {
     UnitNotLoaded,
     /// `resource-limits`: the resolved `ControlGroup` is not absolute.
     CgroupPathNotAbsolute,
+    /// `resource-limits`: the unit is loaded but has no control group (it is not running).
+    UnitNotRunning,
 }
 
 /// The budget pool named by a `budget` error's `detail` (WIRE.md section 10).
@@ -110,7 +112,7 @@ impl Pool {
 
 impl Code {
     /// Every code, in the order of WIRE.md section 10.
-    pub const ALL: [Code; 27] = [
+    pub const ALL: [Code; 28] = [
         Code::UnknownMode,
         Code::UnsupportedVersion,
         Code::HelloRequired,
@@ -138,6 +140,7 @@ impl Code {
         Code::UnitUnresolvable,
         Code::UnitNotLoaded,
         Code::CgroupPathNotAbsolute,
+        Code::UnitNotRunning,
     ];
 
     /// The wire spelling of the code.
@@ -171,6 +174,7 @@ impl Code {
             Code::UnitUnresolvable => "unit-unresolvable",
             Code::UnitNotLoaded => "unit-not-loaded",
             Code::CgroupPathNotAbsolute => "cgroup-path-not-absolute",
+            Code::UnitNotRunning => "unit-not-running",
         }
     }
 
@@ -230,6 +234,7 @@ impl Code {
             Code::UnitUnresolvable => "systemd does not resolve the named unit",
             Code::UnitNotLoaded => "the unit is not loaded from an authored fragment root",
             Code::CgroupPathNotAbsolute => "the unit's control group is not absolute",
+            Code::UnitNotRunning => "the unit is loaded but is not running",
         }
     }
 }
@@ -305,6 +310,7 @@ mod tests {
                 "unit-unresolvable",
                 "unit-not-loaded",
                 "cgroup-path-not-absolute",
+                "unit-not-running",
             ]
         );
         for (index, name) in names.iter().enumerate() {

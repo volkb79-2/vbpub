@@ -28,8 +28,8 @@ use hostobs_serve::conn::Peer;
 use hostobs_serve::hub::ConnId;
 use hostobs_serve::limits::Level;
 use hostobs_serve::resource_limits::{
-    self, CpuFacts, CpuMaxFacts, Fact, LimitsArgs, LimitsFacts, LimitsRefusal, MemoryFacts,
-    PsiDomain, PsiFacts, PsiWindow, SliceRow,
+    self, CpuFacts, CpuMaxFacts, Fact, FactState, FactValue, LimitsArgs, LimitsFacts,
+    LimitsRefusal, MemoryFacts, PsiDomain, PsiFacts, PsiWindow, SliceRow,
 };
 use hostobs_serve::selection::Selection;
 use hostobs_serve::server::{Accept, Server, ServerLimits};
@@ -155,6 +155,10 @@ fn backend() -> LimitsBackend {
     answers.insert(
         String::from("relative.slice"),
         Err(LimitsRefusal::CgroupPathNotAbsolute),
+    );
+    answers.insert(
+        String::from("inactive.slice"),
+        Err(LimitsRefusal::UnitNotRunning),
     );
     LimitsBackend {
         fixed: FixedBackend::new(),
@@ -367,6 +371,7 @@ fn each_request_refusal_reaches_the_client_as_its_own_code() {
         ("unknown.slice", Code::UnitUnresolvable),
         ("unloaded.slice", Code::UnitNotLoaded),
         ("relative.slice", Code::CgroupPathNotAbsolute),
+        ("inactive.slice", Code::UnitNotRunning),
     ] {
         let mut rig = Rig::new(Level::Observer);
         let line = rig.request(&request_line(2, unit));
@@ -393,6 +398,20 @@ fn a_schema_defect_is_bad_request_on_the_frame_corr_and_keeps_the_connection() {
         next.starts_with("{\"ok\":true,\"corr\":3,\"result\":{"),
         "{next}"
     );
+}
+
+#[test]
+fn an_illegal_leaf_is_only_guarded_by_a_debug_assertion() {
+    // WIRE §4.13: the state is `"value"` exactly when there is a value. This pair is legal to
+    // *construct* today (both fields are public) and the only thing between it and the wire is
+    // a `debug_assert!`, which the release binary that serves hosts does not compile in.
+    let mut facts = facts();
+    facts.slices[0].memory.high = Fact {
+        value: FactValue::Null,
+        state: FactState::Value,
+    };
+    let json = resource_limits::result_json(&facts);
+    assert!(!json.contains("{\"value\":null,\"state\":\"value\"}"));
 }
 
 #[test]

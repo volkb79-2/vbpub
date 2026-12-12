@@ -7,5 +7,11 @@ publish = false
 [dependencies]
 hostobs-proto = { path = "../proto" }
 
+# The closed wire code list has two Rust copies (`ERROR_CODES` here and `Code::ALL` in
+# `hostobs-serve`) and a third in WIRE.md §10; `tests/error_codes.rs` is what holds them
+# together, so the server crate is a test-only dependency of this one.
+[dev-dependencies]
+hostobs-serve = { path = "../serve" }
+
 [lints]
 workspace = true

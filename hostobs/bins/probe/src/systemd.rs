@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use hostobs_act::command::Answer;
 use hostobs_serve::resource_limits::LimitsRefusal;
 
 /// The longest accepted `systemctl show` answer, in bytes.
@@ -166,24 +167,82 @@ impl UnitResolver for SystemctlResolver {
             "ControlGroup",
             unit,
         ];
-        let answer = hostobs_act::command::bounded(
+        interpret(hostobs_act::command::bounded(
             &self.program,
             &args,
             RESOLVE_DEADLINE,
             RESOLVE_POLL,
             MAX_SHOW_BYTES,
-        )
-        .ok_or(LimitsRefusal::UnitUnresolvable)?;
-        if !answer.success {
-            return Err(LimitsRefusal::UnitUnresolvable);
-        }
-        parse_show(&answer.stdout)
+        ))
     }
+}
+
+/// Interpret one child's answer: [`None`] when the child never answered, else its stdout.
+///
+/// The seam is a plain value so a canned [`Answer`] drives the mapping without starting a
+/// process (the child itself is only reachable through `hostobs_act::command::bounded`).
+fn interpret(answer: Option<Answer>) -> Result<Resolution, LimitsRefusal> {
+    let answer = answer.ok_or(LimitsRefusal::UnitUnresolvable)?;
+    if !answer.success {
+        return Err(LimitsRefusal::UnitUnresolvable);
+    }
+    parse_show(&answer.stdout)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_show, LimitsRefusal};
+    use super::{interpret, parse_show, Answer, LimitsRefusal};
+
+    /// One canned child answer.
+    fn answered(success: bool, stdout: &str) -> Option<Answer> {
+        Some(Answer {
+            success,
+            stdout: stdout.as_bytes().to_vec(),
+        })
+    }
+
+    #[test]
+    fn a_child_that_never_answered_established_nothing() {
+        // `bounded` returns `None` for a spawn failure, a deadline, an oversized answer and
+        // an unreadable pipe; the interpreter cannot tell them apart and must not pretend
+        // it established the unit.
+        assert_eq!(interpret(None), Err(LimitsRefusal::Internal));
+    }
+
+    #[test]
+    fn a_not_found_unit_is_unresolvable_even_when_the_child_exited_non_zero() {
+        // `systemctl show` prints `LoadState=not-found` and exits non-zero for a name it
+        // does not know; the stdout is the answer that names the unit.
+        let resolution = interpret(answered(false, "LoadState=not-found\n")).expect("not-found");
+        assert_eq!(resolution.load_state, "not-found");
+    }
+
+    #[test]
+    fn a_child_that_failed_without_saying_not_found_is_internal() {
+        for stdout in [
+            "LoadState=loaded\nFragmentPath=/usr/lib/systemd/system/foo.service\n",
+            "LoadState=masked\n",
+            "noise\n",
+            "",
+        ] {
+            assert_eq!(
+                interpret(answered(false, stdout)),
+                Err(LimitsRefusal::Internal),
+                "{stdout}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_child_that_answered_is_parsed() {
+        let resolution = interpret(answered(
+            true,
+            "LoadState=loaded\nFragmentPath=/usr/lib/systemd/system/foo.service\n\
+             ControlGroup=/system.slice/foo.service\n",
+        ))
+        .expect("a complete answer");
+        assert_eq!(resolution.control_group, "/system.slice/foo.service");
+    }
 
     #[test]
     fn the_three_properties_are_read_in_any_order() {
@@ -204,11 +263,11 @@ mod tests {
     fn an_answer_without_a_load_state_established_nothing() {
         assert_eq!(
             parse_show(b"FragmentPath=/usr/lib/systemd/system/foo.service\n"),
-            Err(LimitsRefusal::UnitUnresolvable)
+            Err(LimitsRefusal::Internal)
         );
         assert_eq!(
             parse_show(b""),
-            Err(LimitsRefusal::UnitUnresolvable),
+            Err(LimitsRefusal::Internal),
             "systemctl printing nothing is not an answer"
         );
     }
