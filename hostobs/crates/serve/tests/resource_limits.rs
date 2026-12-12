@@ -401,17 +401,32 @@ fn a_schema_defect_is_bad_request_on_the_frame_corr_and_keeps_the_connection() {
 }
 
 #[test]
-fn an_illegal_leaf_is_only_guarded_by_a_debug_assertion() {
-    // WIRE §4.13: the state is `"value"` exactly when there is a value. This pair is legal to
-    // *construct* today (both fields are public) and the only thing between it and the wire is
-    // a `debug_assert!`, which the release binary that serves hosts does not compile in.
-    let mut facts = facts();
-    facts.slices[0].memory.high = Fact {
-        value: FactValue::Null,
-        state: FactState::Value,
-    };
-    let json = resource_limits::result_json(&facts);
-    assert!(!json.contains("{\"value\":null,\"state\":\"value\"}"));
+fn every_constructor_names_one_legal_leaf() {
+    // WIRE §4.13: the state is `"value"` exactly when there is a value. The illegal pair an
+    // earlier `Fact { value, state }` literal could build (a `Value` state with no value) now
+    // has no field to write and no constructor to name it, so this test pins the remaining
+    // surface: every constructor produces one of the two legal shapes.
+    let leaves = [
+        Fact::u64(1),
+        Fact::f64(2.5),
+        Fact::f64(f64::NAN),
+        Fact::max(),
+        Fact::unsupported(),
+        Fact::not_implemented(),
+        Fact::unknown(),
+    ];
+    for fact in leaves {
+        match fact.state() {
+            FactState::Value => assert!(
+                !matches!(fact.value(), FactValue::Null),
+                "a readable leaf carries a value: {fact:?}"
+            ),
+            state => assert!(
+                matches!(fact.value(), FactValue::Null),
+                "{state:?} carries no value: {fact:?}"
+            ),
+        }
+    }
 }
 
 #[test]
