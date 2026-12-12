@@ -56,7 +56,8 @@ targets = [
   "src/wpsalvage/rewrite.py",
   "src/wpsalvage/serve.py",
   "src/wpsalvage/sitemap.py",
-  "src/wpsalvage/__init__.py",
+  # __init__.py carries no executable line (assay refuses a zero-line target);
+  # __main__.py is the real console entry point and must be measured.
   "src/wpsalvage/__main__.py",
   "src/wpsalvage/urls.py",
   "src/wpsalvage/verify.py",
