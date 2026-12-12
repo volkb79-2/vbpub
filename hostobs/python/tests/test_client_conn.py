@@ -194,6 +194,23 @@ class Requests(RigCase):
         self.probe.rep_ok(3, {})
         self.assertEqual(conn.request("status", {}), {})
 
+    def test_a_code_outside_the_known_list_is_carried_as_raw_text_and_keeps_the_connection(self) -> None:
+        # WIRE §9.1/§10's client MUST: the list is closed for the server, never for the client.
+        # A plainly unknown string, not a near-miss of a real code.
+        conn = self.connect()
+        self.probe.rep_err(2, "no-such-code-xyz", "msg", {"pool": "rows"})
+        with self.assertRaises(ServerError) as raised:
+            conn.request("status", {})
+        # If the implementation validated the code, this would be a ProtocolError instead;
+        # the class check is what fails first in that case.
+        self.assertIsInstance(raised.exception, ServerError)
+        self.assertEqual((raised.exception.code, raised.exception.message), ("no-such-code-xyz", "msg"))
+        self.assertEqual(raised.exception.detail, {"pool": "rows"})
+        self.assertFalse(conn.closed, "an unrecognized code is not a protocol error")
+        self.probe.rep_ok(3, {})
+        self.assertEqual(conn.request("status", {}), {})
+        self.assertEqual([corr for corr, _verb, _args in self.probe.requests()][-2:], [2, 3])
+
     def test_corr_zero_error_reply_is_fatal(self) -> None:
         conn = self.connect()
         self.probe.rep_err(0, "bad-frame")
