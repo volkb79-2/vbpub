@@ -4101,7 +4101,7 @@ test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[3
 id = "case:route:entrypoint:nyxloom-harness/extract-usage/minimum"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:8e56abf7a6cd91e2c3ec471e4e6c8cf6164672e7fb16e0f26766cbae13dfba15"
+reviewed_signature = "sha256:eb27c8ff3046437f46a30c342944c515eff9a82ac30afa4a5a37c6b00c25f7dc"
 rationale = "The minimum valid invocation of `nyxloom-harness extract-usage` supplies its required positional argument."
 invocation = ["extract-usage", "sample"]
 expected_exit_status = 0
@@ -4179,14 +4179,14 @@ test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[0
 id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--every/--every"
 state = "active"
 decision = "accept"
-reviewed_signature = "sha256:ad9964e8a10218c982255f917cf9a44953b63429663e4e66da38fac31da8b0ee"
-rationale = "`--every` is an accepted option spelling on `nyxloom-harness extract-usage`."
+reviewed_signature = "sha256:c5947709ed7a3df02c7e0c36ace6791153c6f122296ba7d6c83d8d47d9ac7e12"
+rationale = "`--every` accepts positive integer intervals; zero, negatives, and non-integers are rejected during argument parsing before session lookup."
 invocation = ["extract-usage", "sample", "--every", "2"]
 expected_exit_status = 0
 expected_stdout_contains = ""
 expected_stderr_contains = ""
 effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
-test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[a39921e50fc4]"]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[a39921e50fc4]", "tests/test_session_extract_usage_report.py::test_extract_usage_rejects_nonpositive_every_before_session_resolution"]
 
 [[cases]]
 id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--format/--format"

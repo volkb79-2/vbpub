@@ -456,7 +456,9 @@ def test_option_matrix_covers_each_local_option_with_placement_and_effect():
 
                     if action.nargs == 0:
                         assert "boolean flag" in declaration and "0 values" in declaration, key
-                    elif action.type is int:
+                    elif action.type is int or getattr(
+                        action.type, "__name__", ""
+                    ) == "_positive_int":
                         assert "integer" in declaration, key
                     elif action.type is float:
                         assert "decimal" in declaration, key
