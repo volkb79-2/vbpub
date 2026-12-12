@@ -87,7 +87,10 @@ run() { # <script> <args…>: prints the exit code; stdout+stderr go to $ROOT/ou
   local script=$1 rc
   shift
   set +e
-  env "PATH=$ROOT/bin:$PATH" "STUB_DIR=$ROOT" bash "$SCRIPT_DIR/../$script" "$@" >"$ROOT/out" 2>&1
+  # These cases pin the DISABLED-fallback contract (4/8, nothing sent); the
+  # fallback-enabled path has its own case below. A caller's value still wins.
+  env "PATH=$ROOT/bin:$PATH" "STUB_DIR=$ROOT" "PI_COMPACT_FALLBACK=${PI_COMPACT_FALLBACK:-0}" \
+    bash "$SCRIPT_DIR/../$script" "$@" >"$ROOT/out" 2>&1
   rc=$?
   printf '%s' "$rc"
 }
@@ -143,13 +146,25 @@ expect "$(run pi-compact-resume.sh %9 "$ROOT/guid" "$ROOT/prompt" "$ROOT/log")" 
 [[ $(text_count) == 1 ]] || fail 'no-drop: only the /compact text was sent'
 contains "$ROOT/log" 'without a context drop' 'no-drop: reason logged'
 
+# the SAME no-drop with the fallback ENABLED (the shipped default): the prompt is
+# sent flattened, with exit 9 and a WARN in the log -- a dead session must restart.
+PI_COMPACT_FALLBACK=1
+reset compact
+for i in 1 2 3; do frame start "$i" I; done
+frame compact 1 C
+for i in 2 3 4 5 6 7 8; do frame compact "$i" Z; done
+expect "$(run pi-compact-resume.sh %9 "$ROOT/guid" "$ROOT/prompt" "$ROOT/log")" 9 no-drop-fallback
+[[ $(text_count) == 2 ]] || fail 'no-drop-fallback: the prompt was not sent after /compact'
+contains "$ROOT/log" 'WARN' 'no-drop-fallback: the reason is logged as a WARN'
+unset PI_COMPACT_FALLBACK
+
 # nothing happens after /compact (no busy marker, no drop): exit 8, prompt not sent
 reset compact
 for i in 1 2 3; do frame start "$i" I; done
 for i in 1 2 3 4 5 6; do frame compact "$i" Z; done
 expect "$(run pi-compact-resume.sh %9 "$ROOT/guid" "$ROOT/prompt" "$ROOT/log")" 8 nothing-started
-contains "$ROOT/log" 'no compaction started' 'nothing-started: reason logged'
-[[ $(text_count) == 1 ]] || fail 'nothing-started: prompt not sent'
+contains "$ROOT/log" 'no compaction started after 2 attempts' 'nothing-started: reason logged'
+contains "$ROOT/log" 'resume prompt NOT sent' 'nothing-started: prompt not sent'
 
 # an unknown pre-compaction percentage: confirmed by idle-after-compaction, logged as a WARN
 reset compact

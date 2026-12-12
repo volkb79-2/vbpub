@@ -120,6 +120,21 @@ def test_parse_shapes(tmp_path):
     assert [e.seq for e in events] == sorted(e.seq for e in events)
 
 
+def test_readback_preserves_source_text_when_search_projection_is_narrower(monkeypatch):
+    monkeypatch.setattr(claude_code, "project_record", lambda *args, **kwargs: ())
+    events = claude_code.parse_record(
+        _rec(type="user", uuid="u-source", message={
+            "role": "user",
+            "content": "<system-reminder>not evidence</system-reminder>\nvalid source prose",
+        }),
+        0, "line0", ExtractConfig(), claude_code.StreamState(),
+    )
+
+    assert len(events) == 1
+    assert events[0].kind is EventKind.OPERATOR_TEXT
+    assert events[0].text == "valid source prose"
+
+
 def test_since_marker_slices_forward(tmp_path):
     fp = _write_fixture(tmp_path)
     cfg = ExtractConfig(since_marker="u4")
@@ -457,6 +472,22 @@ def test_is_compact_summary_flag_is_a_lifecycle_marker(tmp_path):
     fp = tmp_path / "session.jsonl"
     fp.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
     events = claude_code.parse(fp, str(fp), ExtractConfig())
+    assert len(events) == 1
+    assert events[0].kind is EventKind.LIFECYCLE_MARKER
+    assert events[0].text == "[compact summary]"
+
+
+def test_assistant_compact_summary_uses_the_same_lifecycle_projection(tmp_path):
+    record = _rec(
+        type="assistant", uuid="a-summary", timestamp="2026-01-01T00:00:00Z",
+        isCompactSummary=True,
+        message={"role": "assistant", "content": "retained context summary"},
+    )
+    fp = tmp_path / "session.jsonl"
+    fp.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    events = claude_code.parse(fp, str(fp), ExtractConfig())
+
     assert len(events) == 1
     assert events[0].kind is EventKind.LIFECYCLE_MARKER
     assert events[0].text == "[compact summary]"

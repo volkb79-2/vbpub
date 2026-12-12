@@ -12,6 +12,43 @@
 #   CLAUDE_OD_SETTINGS=/path/settings.json
 set -euo pipefail
 
+case ${1-} in
+  -h|--help)
+    cat <<'HELP'
+claude-od — Claude Code on an Open Design (DeepSeek) account.
+
+USAGE
+  claude-od [claude arguments...]        interactive Claude Code on the selected route
+  claude-od --help                       this text (claude's own help: claude-od -- --help)
+  claude-od -p "PROMPT"                  headless; every argument is forwarded to claude
+
+ACCOUNT SELECTION (one route key is exported, the other ~/.env.ai values never reach claude)
+  CLAUDE_OD_ACCOUNT=github2   OPENDESIGN_API_KEY_GITHUB2   (default)
+  CLAUDE_OD_ACCOUNT=volker    OPENDESIGN_API_KEY_VOLKER
+  The Anthropic subscription route is plain `claude`, not this launcher.
+
+ENVIRONMENT VARIABLES CONSUMED
+  CLAUDE_OD_ACCOUNT     github2 | volker                          default: github2
+  CLAUDE_OD_SETTINGS    route facts (base URL, model names)       default: $HOME/.config/claude-od/settings.json
+  OPENDESIGN_ENV_FILE   file holding the Open Design keys         default: $HOME/.env.ai
+  CLAUDE_OD_PYTHON      interpreter that reads the settings      default: python3
+  ANTHROPIC_BASE_URL    refused unless https://amr-link.open-design.ai (that base takes no /v1)
+
+GOOD TO KNOW
+  Sessions are NOT redirected (no CLAUDE_CONFIG_DIR): this route shares ~/.claude with every
+  subscription session, so `--resume` sees sessions from both routes.
+  The base URL check runs twice: on the environment and inside the settings file, because a
+  --settings env block would otherwise win silently.
+
+EXIT CODES
+  2  unreadable/missing settings or env file, unknown account, empty key, bad base URL
+  3  the settings file has no usable route facts
+     otherwise claude's own exit status.
+HELP
+    exit 0
+    ;;
+esac
+
 settings=${CLAUDE_OD_SETTINGS:-$HOME/.config/claude-od/settings.json}
 env_file=${OPENDESIGN_ENV_FILE:-$HOME/.env.ai}
 account=${CLAUDE_OD_ACCOUNT:-github2}

@@ -53,3 +53,5 @@ P0: NL-79 store isolation, NL-80 self-hit, NL-81 without the field weights. P1: 
 ## Updates
 
 **2026-11-17** — 2026-11-17: execution plan for P0 (NL-79/80/81-minimum) and P1 (card) is docs/PLAN-2026-11-HARNESS-SESSION-FINDER.md: intent, evidence, code map, per-package contract, tests, budget, ETA.
+
+**2026-12-10** — Indexed search, family grouping, stable result handles and `show` drilldown are implemented. Intent presets remain; the optional TUI is excluded from this series. Keep this entry open.

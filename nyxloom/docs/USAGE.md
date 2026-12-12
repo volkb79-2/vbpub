@@ -236,49 +236,87 @@ because Pi does not record parent/child agent lineage. Extraction does not need
 Nyxloom project registration or a running daemon.
 
 To locate sessions by remembered content, search the local stores. The best
-matches are listed first, and only identifiers and metadata are printed:
+matches are listed first with a short role-labelled transcript snippet and
+enough session context to choose a result:
 
 ```bash
 nyxloom-harness search debian iso cloud qcow
 nyxloom-harness search debian iso cloud qcow --term-match prefix --word-match all
 nyxloom-harness search debian iso cloud qcow --client codex --source-root ~/.codex/sessions --term-match prefix
+nyxloom-harness search debian iso cloud qcow --phrase 'base image' --from 2026-12-01 --to 2026-12-08
+nyxloom-harness show '#1'
 nyxloom-harness search debian iso cloud qcow --fast --client codex --source-root ~/.codex/sessions
+nyxloom-harness search debian iso cloud qcow --no-index --client codex
 ```
 
 See the [search design](DESIGN-GUIDE.md#local-session-search) for matching
-and ranking behavior and [the consumer recipe](CONSUMERS.md#search-local-session-history)
-for source selection and progress controls. Exact word matching and any query
-word are the defaults; `prefix` matches `qcow` in `qcow2`, and `all` requires
-every query word. Best order uses length-normalized BM25 over distinct matching
-records, with at most 2,000 distinct records per term contributing to each
-session's score. This limits ranking contribution, but selected stores are
-still scanned. The current
-session is excluded when a selected client provides its ID through a
-recognized environment variable. Without an ID, the five-minute
-modification-time fallback applies to Claude Code and Codex JSONL transcripts.
-OpenCode rows have no per-session file mtime; without an ID, search may still
-return other matching records from that session. Recognized search-call/result
-pairs are filtered in every session when their records match Nyxloom's search
-signature, including historical invocations. The JSONL fallback excludes a
-transcript only when exactly one recent transcript contains the search
-invocation; if several qualify, it excludes none and reports the ambiguity. A
-single historical invocation can still be mistaken for the current session,
-so an exported ID is the reliable choice. `--include-current` disables session
-exclusion but keeps the call/result-pair filter. Only
-`CLAUDE_CODE_SESSION_ID` is confirmed by the controller integration; secondary
-Claude/Codex names and the OpenCode name still need validation (NL-88 and
-NL-86).
-For approximate raw matching, `--fast` requires ripgrep, ASCII query words, and
-explicit Codex and/or Claude selection. It counts tokens from matching
-serialized records (so metadata can match), parses candidates only to filter
-the search call/result pair, makes a record-count pass for ranking, skips
-activity-tail reads, and sorts by filesystem mtime as a labeled proxy. See the
+and ranking behavior and the [consumer recipe](CONSUMERS.md#search-local-session-history)
+for source selection and progress controls. Pi is included by default and
+accepts session directories as roots. Search returns cards with title, project,
+activity range, prompt, matching snippet, family context, resume command, and
+extract command. `--json` emits the same data in structured form; `--table`
+keeps a compact listing. `--role` defaults to operator conversation records;
+`assistant` and `any` select other conversation evidence. Title and first-prompt
+metadata remain searchable for every role and are not counted as conversation
+turns. `show '#1'` reads the existing current-schema index and opens a bounded
+session sheet from the last search, reporting its query, UTC save time, and
+mode; an unavailable handle names the last search. It does not create or change
+the index. If the index is absent or stale, run search first. A session ID or
+source path can select an indexed session directly.
+
+Exact matching and any query word are the defaults; `prefix` matches `qcow` in
+`qcow2`, and `all` requires every query word. `--phrase` requires an exact
+phrase in one field of a record that matches at least one query word; with
+`--word-match all`, query words may match across the session. `--role` selects
+operator or assistant evidence; title and first-prompt metadata remain eligible for
+every role. `--on`, `--from`, and `--to` scope conversation records by their
+timestamps; title and prompt metadata are excluded from date-bounded searches.
+`--active-on` requires
+matching operator records and cannot be combined with `--role assistant` or
+`--on`/`--from`/`--to`. Families roll up subagent matches
+by default; `--include-subagents` returns separate cards. `--active-on` cards
+show the matched operator-record count and first/last matching times on that
+day. Family cards list matched member IDs, and a synthetic best snippet is
+labeled. Nyxloom's own search records remain available for current-session
+detection but do not inflate turn or record totals. An empty Pi root produces
+no hits; malformed Pi session identity remains an unusable-store error. The
+index is stored
+at `$XDG_CACHE_HOME/nyxloom/harness-index.db` or `~/.cache/nyxloom/`, with
+private directory/file modes. It contains full searchable transcript-record
+text plus session metadata, so treat it like the source logs. Sources are
+refreshed when their size or modification time changes. The first indexed
+search reads every selected source and can take time and disk space;
+`--no-index` runs the basic streaming search without retaining transcript text.
+`--reindex` forces a rebuild.
+
+Current-session IDs are matched only against their owning client. The verified
+names are `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID`,
+and `PI_SESSION_ID`, in the execution contexts described in the
+[consumer recipe](CONSUMERS.md#search-local-session-history). Export the
+matching name when invoking Nyxloom through another wrapper. If no ID is
+available, a five-minute fallback checks for a unique recent search command;
+JSONL clients use source-file time and OpenCode uses session last activity.
+Historical commands in that window can still be mistaken for the current
+session. Search-call/result pairs are filtered in every session.
+`--include-current` keeps current-session hits while retaining that pair filter.
+
+For approximate raw matching, `--fast` bypasses the index and requires
+ripgrep, ASCII query words, and explicit Codex and/or Claude selection. It
+counts matching serialized records, so metadata can match, and sorts by
+filesystem mtime as a labeled proxy. Phrase, role, synthetic, family, date,
+and ranking filters are unavailable in fast mode. See the
 [search design](DESIGN-GUIDE.md#local-session-search) and
 [consumer recipe](CONSUMERS.md#search-local-session-history) for its scope.
 
+`--no-index` bypasses SQLite when the cache is unavailable. It runs the basic
+word-search path and does not support role, phrase, synthetic-record, date,
+family, or explain filters. Both bypass modes omit `show '#N'` handles; they
+clear previously saved handles when the existing cache is writable.
+
 | Command | Purpose |
 |---|---|
-| `nyxloom-harness search WORD...` | Search local Claude Code, Codex, and OpenCode sessions; choose word matching, client list, and source roots. |
+| `nyxloom-harness search WORD...` | Search Claude Code, Codex, Pi, and OpenCode; return ranked cards or structured JSON. |
+| `nyxloom-harness show SESSION_OR_HANDLE` | Show indexed session details by a quoted `#N` search handle, session ID, or source path. |
 | `nyxloom-harness extract SESSION_LOG` | Produce a compact, classified brief with operator text, Q&A pairs, and selected checkpoints. |
 | `nyxloom-harness extract-lossless SESSION_LOG` | Dump every recoverable prose/thinking block, dropping only tool calls and harness bookkeeping. |
 | `nyxloom-harness extract-debug SESSION_LOG` | Compare the lossless dump with what `extract` keeps, including drop reasons. |

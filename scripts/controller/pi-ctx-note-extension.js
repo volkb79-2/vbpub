@@ -1,0 +1,95 @@
+// Interactive context/pane signal (companion to pi-ctx-extension.js, which is the HEADLESS
+// implementer guard and BLOCKS calls near the hard limit -- never load that one in a controller
+// session). This extension only APPENDS one note to a tool result, so a running session learns
+// its tmux pane and its context size without spending a tool call:
+//
+//   [ctx] pane %87 · 77k/328k (23.6%) · every 15 calls / 10k step
+//
+// When it speaks: every PI_CTX_EVERY_CALLS tool calls (default 15), and whenever the session
+// crosses a PI_CTX_STEP_TOKENS boundary (default 10000 tokens). Above the compaction hint the note
+// says to consider /compact -- the decision stays with the session. The hint is
+// PI_CTX_COMPACT_HINT, else AGCTL_CTX_COMPACT_HINT (agctl's context-economy value when it exports
+// one), else the policy's compact_hint_percent. A value below the note's floor is
+// REFUSED at load, never silently clamped. Non-interactive runs print `pane n/a` and, when PI_CTX_RUN is set, the run name:
+// context must be knowable in EVERY mode, so this extension is safe to load headless too.
+//
+// Loaded from ~/.pi/agent/extensions/ (global, one level deep, discovered at session start).
+// Install: ln -sf <repo>/scripts/controller/pi-ctx-note-extension.js ~/.pi/agent/extensions/
+//
+// The numbers come from context-policy.json's `controller` block (the ONE owner), NOT from literals
+// here: this file is reached through a SYMLINK, so the module's REAL path is resolved first or the
+// sibling JSON is looked for under ~/.pi/agent/extensions/ and found missing.
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+function controllerPolicy() {
+  let policyPath;
+  try {
+    policyPath = join(dirname(realpathSync(fileURLToPath(import.meta.url))), "context-policy.json");
+  } catch {
+    policyPath = join(dirname(fileURLToPath(import.meta.url)), "context-policy.json");
+  }
+  const policy = JSON.parse(readFileSync(policyPath, "utf8")).controller;
+  for (const key of ["note_every_calls", "note_step_tokens", "compact_hint_percent"]) {
+    if (!Number.isInteger(policy[key]) || policy[key] <= 0) {
+      throw new Error(`context policy: controller.${key} must be a positive integer`);
+    }
+  }
+  return policy;
+}
+
+export default function (pi) {
+  const policy = controllerPolicy();
+  const atLeast = (name, raw, floor, fallback) => {
+    const value = Number(raw ?? fallback);
+    if (!Number.isFinite(value) || value < floor) {
+      throw new Error(`${name} must be a number >= ${floor} (got ${raw ?? fallback})`);
+    }
+    return value;
+  };
+  const everyCalls = atLeast("PI_CTX_EVERY_CALLS", process.env.PI_CTX_EVERY_CALLS, 1, policy.note_every_calls);
+  const stepTokens = atLeast("PI_CTX_STEP_TOKENS", process.env.PI_CTX_STEP_TOKENS, 1000, policy.note_step_tokens);
+  const hintAt = atLeast(
+    "compact hint percent",
+    process.env.PI_CTX_COMPACT_HINT || process.env.AGCTL_CTX_COMPACT_HINT,
+    10,
+    policy.compact_hint_percent,
+  );
+  const pane = process.env.TMUX_PANE || null;
+  const run = process.env.PI_CTX_RUN || null;
+  let calls = 0;
+  let lastStep = -1;
+
+  pi.on("tool_result", (event, ctx) => {
+    // Without a content list the patch would REPLACE the tool's output instead of appending.
+    if (!Array.isArray(event.content)) return undefined;
+    calls += 1;
+    const usage = (ctx && typeof ctx.getContextUsage === "function" && ctx.getContextUsage()) || {};
+    const tokens = Number.isFinite(usage.tokens) ? usage.tokens : null;
+    const window = Number.isFinite(usage.contextWindow) && usage.contextWindow > 0 ? usage.contextWindow : null;
+    const step = tokens === null ? lastStep : Math.floor(tokens / stepTokens);
+    const crossed = tokens !== null && step > lastStep;
+    if (tokens !== null) lastStep = step;
+    if (!crossed && calls % everyCalls !== 0) return undefined;
+
+    const k = (n) => (n === null ? "?" : String(Math.round(n / 1000)));
+    const pct = tokens !== null && window !== null ? ((tokens / window) * 100).toFixed(1) : "?";
+    const hintSource = process.env.PI_CTX_COMPACT_HINT
+      ? "env"
+      : process.env.AGCTL_CTX_COMPACT_HINT
+        ? "agctl"
+        : "policy";
+    const parts = [
+      pane ? `pane ${pane}` : "pane n/a",
+      `${k(tokens)}k/${k(window)}k (${pct}%)`,
+      `every ${everyCalls} calls / ${stepTokens / 1000}k step (hint ${hintSource} ${hintAt}%)`,
+    ];
+    if (run) parts.push(`run ${run}`);
+    if (pct !== "?" && Number(pct) >= hintAt) parts.push("consider /compact");
+    const text = `[ctx] ${parts.join(" · ")}`;
+    const patch = { content: [...event.content, { type: "text", text }] };
+    if (event.structuredContent !== undefined) patch.structuredContent = event.structuredContent;
+    return patch;
+  });
+}

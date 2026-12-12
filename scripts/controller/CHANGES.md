@@ -6,6 +6,18 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Resume text is flattened before it reaches pi's editor; compaction give-up is recorded
+- `pi-resume-lib.sh` gains `pi_send_text`: MEASURED against pi 1.8.0, a literal LF typed into the
+  editor is dropped (neither submits nor inserts a newline), so multi-line resume prompts fused into
+  one run-together line. Anything read from a file now goes through `pi_send_text`, which flattens
+  blank-line runs to ` | ` and single breaks to a space (a one-line message keeps its structure) and
+  refuses empty text with exit 2. `pi-compact-resume.sh` and `pi-new-resume.sh` call it instead of
+  `send_text`. This landed together with commit `ee6a16266` (same batch, recorded here because that
+  commit's own message covers the CTL-113/CTL-114 entries only).
+- CTL-113 records the other half of the same incident: compaction ended at 85.3% -> `?%` and sent
+  nothing, so the operator wrote the restart prompt by hand; CTL-114 records the generic
+  `.controller-state/` helper paths that collided between sessions and their session-scoped fix.
+
 ### The provider identity check is opt-in, with one boolean vocabulary (operator decision 2026-12-10)
 - A remote gate refused with `provider identity check for v1001 FAILED; refusing to contact the
   host` while SSH to v1001 and r1002 worked and both hosts passed their on-host `guard`. The cause

@@ -189,6 +189,12 @@ and the dev tool runs remotely on the gate host (measured 2026-11-24 with the pr
 [`../scripts/controller/docs/DEV.md`](../scripts/controller/docs/DEV.md); the Rust dev image (build,
 toolchain, debugging): [`../tester-unified-rust/docs/DEV.md`](../tester-unified-rust/docs/DEV.md).
 
+The probe's own CPU cost and the re-runnable recipe that measures it (release build, native
+kernel, container cgroup scope and probe process scope in one block):
+[`docs/OBSERVED-OVERHEAD.md`](docs/OBSERVED-OVERHEAD.md), HOB-99. Re-run it after a change that
+alters the walk, the store or the tick cadence; a figure is only comparable with the scope line
+printed beside it.
+
 ## Gates
 
 The registered default lanes are `lint`, `selftest`, `assay-r1` and `conformance` (the hand-run
@@ -202,7 +208,7 @@ gate wrappers, not a bare `run-gate` (which skips slot admission and refuses con
 on the main checkout). Locally, from this directory in a **linked worktree**:
 
 ```sh
-. "$HOME/controller/controller.local.env"
+. "$HOME/controller/.env.controller.local"
 <repo>/scripts/controller/gate-run.sh lint        # then selftest, assay-r1, conformance
 ```
 

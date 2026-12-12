@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# The pane the controller launches inside tmux; arguments come from pi-ctl-launch.sh.
+# Usage: pi-ctl-pane.sh <role> <provider> <model> <thinking> <run-token> <state-dir> <prime-file> <harness> <session-dir> <extensions...>
+# shellcheck disable=SC1091 # the shared help helper is sourced by path, not followed
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
+case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -euo pipefail
 
 if (($# != 13)); then
@@ -10,6 +15,15 @@ command -v flock >/dev/null 2>&1 || {
   echo 'ERROR: flock is required to hold the controller session lock' >&2
   exit 2
 }
+
+# The pane was created by tmux, whose children inherit the SERVER's environment,
+# not the launcher caller's: source the configured account files here so a key
+# available in the operator's shell also reaches this pane (CTL_SOURCE_FILES).
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=lib.sh disable=SC1091
+. "$SCRIPT_DIR/lib.sh"
+controller_load_config
+controller_source_env_files
 
 role=$1
 provider=$2

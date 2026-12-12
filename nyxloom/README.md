@@ -155,40 +155,56 @@ and summaries. `extract-sessions` discovers Claude Code, Codex, Pi, and
 opencode families; Pi listings are flat because its store has no recorded
 parent/child agent lineage. `extract-report` reports cost/timeline data for
 Claude Code, Codex, Pi, and OpenCode.
-`search` scans locally stored Claude Code, Codex, and OpenCode sessions for
-query words, reports progress, and prints session IDs plus matching metadata,
-never transcript text. It uses ripgrep when available and keeps no index.
-Clients and source roots can be limited; any/all query words and exact/prefix
-matching are selectable. Best order scores distinct matching records with
-length-normalized BM25; each term contributes at most 2,000 distinct matching
-records per session. This caps its ranking contribution; selected stores are
-still scanned.
-Nyxloom reads current-session IDs from `CLAUDE_CODE_SESSION_ID`,
-`CLAUDE_SESSION_ID`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID`, and
-`OPENCODE_SESSION_ID`; only `CLAUDE_CODE_SESSION_ID` is confirmed by the
-repository's controller integration. The other names still need validation
-against their harnesses (Claude/Codex: NL-88; OpenCode: NL-86); callers must
-export any recognized name themselves. Without an ID, a
-five-minute modification-time fallback checks Claude Code and Codex JSONL
-transcripts. It excludes a transcript only when exactly one recent transcript
-contains this search invocation; if several qualify, it excludes none and
-reports the ambiguity. A single historical invocation in the time window can
-still be mistaken for the current session, so an exported ID is the reliable
-choice. OpenCode rows have no per-session file mtime, so without an ID search
-may return other matching records from that session. Recognized search
-call/result pairs are filtered in every session when their records match the
-Nyxloom search signature, including historical invocations. Pass
-`--include-current` to disable session exclusion; the search call/result pair
-filter still applies.
-For a quicker approximate search of Codex or Claude JSONL stores, `--fast`
-decodes and tokenizes candidate serialized record lines emitted by ripgrep. It
-JSON-parses candidates only to filter the search call/result pair, and makes a
-separate record-count pass for ranking; it does not read activity tails. It
-requires ASCII query words and an explicit `--client` selection that excludes
-OpenCode; its date column is filesystem modification time, and serialized
-metadata or escaped text can affect matches. If all stores are unavailable,
-search exits 1; if only some stores are unavailable it reports the skipped
-stores and exits 3. Example:
+`search` scans locally stored Claude Code, Codex, Pi, and OpenCode sessions for
+query words, reports progress, and returns result cards with titles, dates,
+record counts, matching snippets, resume commands, and extract commands. The
+default search maintains a private incremental SQLite FTS5 cache in
+`$XDG_CACHE_HOME/nyxloom/harness-index.db` (or `~/.cache/nyxloom/`); the cache
+contains full searchable transcript-record text and should be protected like
+the source logs. It is local and never sends session content to a service.
+
+Clients and source roots can be limited. Search defaults to operator messages
+and supports any/all query words, exact/prefix matching, phrases, role and date
+filters, subagent family cards, JSON output, and `show` drilldown by a quoted
+`#N` result handle, session ID, or file-backed source path. `--role` filters
+conversation records; title and first-prompt metadata remain searchable for
+every role and do not count as conversation turns. Date filters apply to
+conversation-record timestamps; title and prompt metadata are excluded from a
+date-bounded search. `--active-on` requires
+matching operator records and cannot be combined with `--role assistant` or
+`--on`/`--from`/`--to`. Best ranking
+weights titles and operator evidence above assistant
+and tool records, with family evidence included in the card. The first search
+indexes each selected source; later searches reuse unchanged sources and
+refresh changed ones. Empty Pi roots return no hits, while malformed Pi session
+identity remains an unusable-store error. Family cards list matched member
+IDs. A synthetic best snippet is labeled in text output and reported as
+`snippet_synthetic` in JSON; Nyxloom's own search records remain queryable for
+current-session detection but are excluded from session turn and record totals.
+
+Current-session IDs are scoped to their harness. The verified variables are
+`CLAUDE_CODE_SESSION_ID` (controller integration), `CODEX_THREAD_ID` (Codex
+[shell environment](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/shell_environment.rs)),
+`OPENCODE_SESSION_ID` (OpenCode shell tools), and `PI_SESSION_ID` (Pi's
+LLM-callable bash and PowerShell tools). OpenCode and Pi do not inject these
+values into user-entered terminal commands; see the [OpenCode shell-tool
+change](https://github.com/anomalyco/opencode/pull/51975) and [Pi
+environment-variable contract](https://github.com/pi-packages/earendil-works-pi/blob/main/packages/coding-agent/docs/environment-variables.md).
+Without an ID, search uses a five-minute fallback for one unique recent source
+containing the matching search command. JSONL clients use source-file time;
+OpenCode uses that session's last activity. If several sources
+qualify, none are excluded and the result summary reports the ambiguity.
+Historical commands inside that window can still be mistaken for the current
+session, so a supported exported ID is the reliable choice. Search-call/result
+pairs are filtered in every session. Pass `--include-current` to keep
+current-session results while retaining that pair filter.
+
+`--fast` remains an approximate mode for Codex or Claude JSONL stores. It
+bypasses the index, requires ripgrep, ASCII query words, and an explicit
+Codex/Claude selection; advanced phrase, role, family, and date filters are
+unavailable. Since it scans serialized JSON, metadata can match and escaped
+text can be missed. If all stores are unavailable search exits 1; if only some
+stores are unavailable it reports them and exits 3. Example:
 `nyxloom-harness search debian iso cloud qcow --fast --client codex`.
 See the
 [search design](docs/DESIGN-GUIDE.md#local-session-search) and

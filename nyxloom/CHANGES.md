@@ -10,6 +10,66 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   every previously valid value remains valid.
 
 ### Added
+- `nyxloom-harness search --view hits` searches normalized source records with
+  regex/literal matching, role and record-type filters, normalized context,
+  counts, and JSON output across explicit session-family, project, store,
+  Codex-run-log, and extra-path scopes. Session and project identity is resolved
+  through the shared family resolver; `extract --include-subagents` opts into
+  family extraction while the default remains one transcript.
+- Search and extraction now share a versioned per-client record projection.
+  Metadata-only rows have a closed field vocabulary and do not become
+  conversation evidence. Pi `context_edit` exposes only its target and
+  remove/replace action, message timestamps take precedence over wrapper
+  timestamps, raw `/compact` is a lifecycle record, and stored sessions remain
+  distinct from `pi-run-stream` evidence. Claude thinking blocks and tool-call
+  IDs are searchable through their declared record and metadata fields;
+  extraction preserves valid source prose when the search projection omits it,
+  and a lifecycle command in one Claude text block does not absorb later prose.
+  The index tracks the projection version separately from its schema version.
+- `tools/jsonl-metrics.py orient` measures version-3 `pi --mode json` run
+  streams as well as Claude Code transcripts. Auto-detection recognizes Claude
+  `assistant`/`user` message envelopes or a Pi run-only record in the first 16
+  lines; stored Pi sessions, unsupported Pi schema versions, and unrecognized
+  JSONL shapes are refused rather than reported as zero-call Claude transcripts.
+  Compaction records alone do not identify a Pi run because stored sessions can
+  contain them too. Calls pair by `toolCallId`; each result's text
+  length is measured and discarded, while cumulative `tool_execution_update`
+  and `message_update` snapshots are excluded (one measured stream had 210
+  `tool_execution_update` records against 88 completed calls). Native writes
+  and recognized Bash-mediated writes end the measured interval. The Bash
+  detector is explicitly heuristic, and the output reports that limitation,
+  unknown record types, duplicate starts, unmeasured result shapes, incomplete
+  result pairs and unclassified file paths. Duplicate starts do not count as
+  orientation calls or charge the same result twice. Record completeness is
+  reported separately from path counts; cwd-relative bare filenames are
+  classified when the stream gives a cwd, and otherwise remain visible as
+  unclassified. Pi path accounting
+  handles worktree-relative `cd`, `awk`, `wc`, and sed slices; wildcard patterns
+  are not counted as files. Claude Bash rows retain `kind=cmd`, while Pi Bash
+  rows report `full` or `slice` from its command-level reader. `--json` and `--handoff`
+  remain available, with a pi-only `tool split:` line. The tester-unified lane
+  now instruments `tools/` and declares `tools/jsonl-metrics.py` as an
+  exact-file Assay source root, so R1 judges the changed implementation.
+- The tester-unified lane has no repository-level memory hard cap. The gate
+  host owns `dev-gates.slice` capacity, and D-025 keeps pytest-xdist's worker
+  cap host-configured rather than deriving it from a serial-run measurement.
+- Claude `orient` prints the count of unclassified absolute file paths on
+  every report; the line describes measured exceptions without
+  claiming every path in every command was discovered.
+- The existing Claude `orient` engine now stops on recognized Bash-mediated
+  writes and counts every pre-boundary result in the run total, including calls
+  without a classified repository path. Shared `awk`/`wc`/glob path accounting
+  also changes `readset`, overlap, and pack inputs; historical comparisons can
+  therefore shift. Its boundary index is an assistant-message number. When one
+  Bash call reads several files, its result length is charged to the first file
+  only and later file rows carry zero tokens.
+- Bash boundary detection now splits punctuation-aware command chains and
+  unwraps loop bodies, common wrappers, nested `bash -c`, and `find -exec`;
+  redirect scanning includes nested `-c` script text and unspaced operators.
+  Nested scanning stops at 32 levels, and a redirected `{}` inside `find
+  -exec` is rendered as `<find target>` consistently with writer-command
+  handling. This can change the first recognized write, path counts, gate
+  detection, and edit-cluster boundaries. It remains a command-line heuristic.
 - `nyxloom-harness extract --format pi` reads both pi session shapes with one
   adapter (`session_extract/adapters/pi.py`): the durable stored session under
   `~/.pi/agent/sessions/<encoded-cwd>/<time>_<uuid>.jsonl` (including a `resume`
@@ -67,26 +127,93 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   cwd; the output is flat because Pi stores no parent/child agent lineage.
 
 ### Fixed
+- Shared record search now retains Codex compaction summaries as synthetic
+  evidence, keeps Pi extension messages searchable through the operator role
+  without counting them as turns, and indexes OpenCode tool inputs/results.
+  Claude extraction preserves source prose when a narrower search projection
+  cannot classify it. Readback tail budgeting now reserves space for protected
+  operator/interview material before assigning recent prose to the tail.
+- Indexed search now closes each SQLite connection after its transaction,
+  including error and rollback paths, so repeated searches do not leave cache
+  handles open.
+- `oci.mdt-base` explicitly records its zero-day age window at target level,
+  matching the resolved state and the internal-image policy.
 - `nyxloom-harness search` probes stores before transcript scanning and isolates
   unusable clients. Default searches keep hits from usable stores, report each
   skipped store, and return status 3 for a partial search; an explicit
   `--client` selection still fails when its selected store is unusable (NL-79).
   When no store can be searched, it reports that fact and exits 1 instead of
   presenting an empty result as a successful search.
+- Harness search now discovers and searches Pi session JSONL files alongside
+  Claude Code, Codex, and OpenCode. `extract-debug --format pi` uses Pi's
+  lossless source renderer. Current-session IDs are scoped to their harness:
+  Claude Code, Codex, OpenCode, and Pi. Codex, OpenCode, and Pi ID variables are
+  scoped to documented shell-tool contexts. OpenCode tool-part fixtures cover
+  known call/result shapes; verifying the invoking search call in a live store
+  remains open under NL-86.
 - Search excludes its invocation and paired tool result from record counts,
   excludes the current session by default where its identity is available with
   `--include-current` as an opt-in,
-  and prints match/store totals even for zero hits (NL-80). Best ranking now
-  uses distinct matching records and length-normalized BM25, with a 2,000-record
-  per-term cap on ranking contribution. Selected stores are still scanned (NL-81 P0).
-- When no session ID is available, the five-minute modification-time fallback
-  applies to Claude Code and Codex JSONL transcripts. It excludes only a unique
-  recent transcript containing the search invocation; multiple candidates are
-  left in the results and reported as ambiguous. A unique historical invocation
-  can still be mistaken for the current session, so an exported ID is the
-  reliable choice. OpenCode rows have no per-session file mtime; without an ID
-  its other matching records may still appear. The fixture-backed OpenCode
-  self-call shape and ID variable remain unverified against a real store (NL-86).
+  and prints match/store totals even for zero hits (NL-80). A five-minute
+  modified-time fallback applies per client when that client has no ID; it
+  excludes only a unique recent source containing the matching search command.
+  Multiple candidates remain visible and are reported as ambiguous. A
+  historical command inside the window can still be mistaken for the current
+  session, so an exported ID is the reliable choice.
+- Perl/sed in-place write detection parses option/value boundaries and reports
+  only input-file operands, so script text and sed program files are not
+  mistaken for modified targets.
+- Default search now uses a private incremental SQLite FTS5 index, refreshes
+  changed sources, and prunes stale entries under explicit roots or, when none
+  are supplied, all cached sources for each selected client (NL-49,
+  NL-82). Cards expose titles, prompts, role-labelled snippets, family evidence,
+  resume/extract commands, and ranking breakdowns. `show '#N'` opens a bounded
+  session sheet from the last indexed search; IDs select every indexed client,
+  while source paths select file-backed sessions (NL-48, NL-50, NL-82).
+- Indexed ranking weights title, first-prompt, operator, assistant, tool, and
+  other evidence; groups subagent hits by parent by default and supports
+  `--include-subagents` for separate cards (NL-48, NL-81). Search adds
+  record-scoped `--phrase`, role, synthetic-record, date, and active-day
+  filters. The 2,000-record per-term contribution cap applies to the
+  non-indexed streaming modes (`--fast` and `--no-index`); indexed search does
+  not use that approximation.
+- Included synthetic records may match a query but do not inflate operator-turn
+  counts or the operator-breadth ranking bonus. Pi extension `custom_message`
+  and system records, Codex `compacted` records, and Claude records marked
+  `isCompactSummary`, `isMeta`, `isVisibleInTranscriptOnly`,
+  `interruptedMessageId`, `isApiErrorMessage`, or tag-only slash-command echoes
+  use this classification. Pi file-entry and duplicate run-stream records in
+  the adapter's deliberate-skip set are excluded from transcript indexing.
+  Schema v9 rebuilds older cache rows and clears saved search handles; cards
+  label a synthetic best snippet, and JSON exposes that fact.
+- Codex prose search uses the adapter's canonical `event_msg` projection for
+  old and `item_completed` records. Raw `response_item.message` copies,
+  reasoning, runtime instructions, and machine events are excluded. Claude
+  `<system-reminder>` blocks are removed from indexed prose. Title and
+  session metadata remain searchable without becoming conversation records;
+  `show` record totals count transcript evidence only.
+- Pi search treats a configured root with no Pi session records as an empty
+  store, while a malformed Pi session identity remains an indeterminate store.
+  Nyxloom's own search invocation stays indexed for current-session detection
+  but no longer inflates the session's turn or record totals. Family cards show
+  the matched member IDs, and multi-match `show` diagnostics sanitize paths and
+  identifiers before printing.
+- Duplicate copies of a client session ID produce one result and do not inflate
+  family counts. `--active-on` keeps operator breadth primary and uses
+  `--sort-by` to order equal-breadth results. `show` opens the existing index
+  read-only and refuses an absent or stale schema with instructions to search
+  first. Session titles and search/show diagnostics collapse to one sanitized
+  terminal line.
+- Search role filters leave title and first-prompt metadata searchable, while
+  date filters remain conversation-record scoped; current-session exclusion
+  removes descendants without dropping siblings. Saved `#N`
+  handles carry query, UTC time, and mode, and search invocations rejected by
+  the search guard or handler, plus non-indexed searches, clear stale handles
+  when the private index is writable. Terminal output
+  replaces bidi-format controls while preserving ordinary Unicode text. Title-
+  only cards identify the metadata match, usage errors record their own failed
+  mode, and OpenCode current-session fallback uses session activity rather than
+  database modification time.
 - Pi lossless output now handles string-form message content and includes the
   adapter's deliberate/unknown skip counts. Pi report output keeps only known,
   finite numeric ledger dimensions; it leaves generic `cost_usd` blank because

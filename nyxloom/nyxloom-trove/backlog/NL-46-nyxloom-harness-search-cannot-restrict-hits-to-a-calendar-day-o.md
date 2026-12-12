@@ -42,3 +42,5 @@ Session discovery, timestamp parsing and the Claude/Codex/OpenCode adapters alre
 `src/nyxloom/harness_search.py` owns the search contract. Update the `search` help text, `docs/CLI-REFERENCE.md`, and the Claude/Codex metadata reader that supplies record timestamps.
 
 ## Updates
+
+**2026-12-10** — UTC calendar-day, inclusive date-window and active-day filters are implemented with tests and CLI documentation. Timezone selection through `--tz` remains unimplemented; keep this entry open for that requirement.

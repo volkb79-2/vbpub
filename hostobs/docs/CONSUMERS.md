@@ -96,7 +96,7 @@ checkout):
 
 ```sh
 cd <linked-worktree>/hostobs
-. "$HOME/controller/controller.local.env"        # CONTROLLER_HOME's controller.local.env
+. "$HOME/controller/.env.controller.local"        # CONTROLLER_HOME's .env.controller.local
 scripts_dir=<repo>/scripts/controller
 "$scripts_dir/gate-run.sh" lint
 "$scripts_dir/gate-run.sh" selftest

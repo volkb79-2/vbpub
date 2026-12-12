@@ -47,3 +47,5 @@ Search results are the entry point to `extract`. The handoff from "found it" to 
 ## Updates
 
 **2026-11-17** — 2026-11-17 repro: 'debian rollback --word-match all --client claude' returned 555 rows; over 500 were subagent files of one controller session, and the target session ranked 5th under --sort-by best but about 96th under --sort-by date. Subagent rows print the agent id as SESSION ID, which is not resumable and carries no parent id.
+
+**2026-12-10** — Family grouping, matched snippets, resume/extract commands and `show` drilldown are implemented. A date-scoped `extract --on` handoff remains unimplemented; keep this entry open.

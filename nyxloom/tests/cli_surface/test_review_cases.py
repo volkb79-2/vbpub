@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from cli_extended.parser import UsageError
 from cli_extended.review import check_cli_surface
 from nyxloom.cli_registry import harness_cli, primary_cli
 
@@ -118,7 +117,9 @@ def test_reviewed_parser_case(reviewed: tuple) -> None:
             assert actual is not None
 
 
-def test_extract_debug_rejects_pi_format() -> None:
-    """Pi is supported by extraction, but not by the debug subcommand."""
-    with pytest.raises(UsageError, match="invalid choice"):
-        harness_cli().parse_args(["extract-debug", "sample-session.jsonl", "--format", "pi"])
+def test_extract_debug_accepts_pi_format() -> None:
+    """Pi's lossless parser supports the debug view as well as extraction."""
+    parsed = harness_cli().parse_args(
+        ["extract-debug", "sample-session.jsonl", "--format", "pi"],
+    )
+    assert parsed.format == "pi"

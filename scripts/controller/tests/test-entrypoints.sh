@@ -16,6 +16,13 @@ while read -r mode _ _ path; do
     [[ $name == "$excluded" ]] && continue 2
   done
   rows=$((rows + 1))
+  # A SAFE-ALIAS `h-<harness>-<role>.sh` is a SYMLINK (git mode 120000) to the
+    # executable script; what makes it an entry point is that it resolves and
+    # runs, so accept 120000 only when the target is executable on disk.
+  if [[ $mode == 120000 ]]; then
+    [[ -x $REPO_ROOT/$path ]] || bad+=("$path (symlink target not executable)")
+    continue
+  fi
   [[ $mode == 100755 ]] || bad+=("$path ($mode)")
 done < <(git -C "$REPO_ROOT" ls-files -s -- ':(glob)scripts/controller/*.sh')
 # A listing that produced nothing must not read as a pass: the process substitution swallows a `git ls-files` failure
