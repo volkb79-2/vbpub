@@ -28,3 +28,15 @@ fn the_fixed_messages_are_the_registrys() {
     let messages: Vec<&str> = Code::ALL.iter().map(|code| code.message()).collect();
     registry::assert_messages("`Code::message`", &messages, &registry::load());
 }
+
+/// A registry of two codes whose stated positions are the reverse of their file order.
+const TWO_CODES: &str = r#"{"version": 1, "presented_in": "docs/WIRE.md section 10", "codes": [
+    {"position": 2, "variant": "UnknownMode", "name": "unknown-mode", "message": "one", "detail": []},
+    {"position": 1, "variant": "Idle", "name": "idle", "message": "two", "detail": []}
+]}"#;
+
+#[test]
+#[should_panic(expected = "entry 1 states position 2, not 1")]
+fn a_position_that_contradicts_the_file_order_is_rejected() {
+    registry::check(TWO_CODES, "the test's registry");
+}

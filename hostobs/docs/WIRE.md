@@ -1349,7 +1349,9 @@ capability later keeps the minor of the verb that introduced it, §9.1).
 The connection-fatal ones are the ten `Code::fatal()` marks, in §5.4's own order; they are a set,
 so that sentence does not define a second ordering.
 **This list is the registry `fixtures/registry/error-codes.json`**, which holds each code's name,
-its position, its fixed `message` and its `detail` keys. Every copy is compared to that one file:
+its 1-based `position` in this list, its fixed `message` and its `detail` keys. The positions and
+the file's order are asserted to agree, so a reordering that leaves the numbers behind fails
+before any copy is compared. Every copy is compared to that one file:
 `Code::ALL`'s order and `Code::name`'s spellings and `Code::message`
 (`crates/serve/tests/error_codes.rs`), `ERROR_CODES` (`crates/client/tests/error_codes.rs`), and
 this section's list and `detail` paragraph (`python/tests/test_closed_vocabularies.py`). The file
