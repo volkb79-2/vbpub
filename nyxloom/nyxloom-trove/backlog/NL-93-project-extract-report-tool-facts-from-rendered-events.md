@@ -8,7 +8,7 @@ type: enhancement
 severity: low
 component: harness
 context_estimate: medium
-provenance: "Pi Open Design GitHub2 review r21 of NL-70, 2026-12-12"
+provenance: "Pi Open Design GitHub2 reviews r21-r22 of NL-70, 2026-12-12"
 filed_by: "controller"
 priority: 3
 filed_date: "2026-12-12"
@@ -24,24 +24,29 @@ usage-duplicate policy across renderers. The source record can contain prose,
 several tools, and a Q&A boundary, while some tool calls are intentionally not
 rendered by the active extraction configuration. This makes source-row identity
 and rendered-row ownership easy to confuse, as seen in the `isSidechain`
-dedupe edge found during NL-70 review.
+dedupe edge found during NL-70 review. Boundary-only messages also have usage
+with no rendered response owner, while duplicate-only blocks currently look
+like a measured zero-call, zero-token answer.
 
 ## Wanted
 
 Have the Claude adapter annotate emitted tool events with their tool name,
 including `QA_PAIR` events. Build one row projection that carries the event,
-its usage observation, duplicate status, and tool names. Where a source tool has
-no rendered call event, preserve the current source-row fallback. Keep the
-report's tool facts tied to the rendered row that owns them without retaining
-tool inputs or transcript content.
+its usage observation, duplicate or unowned status, and tool names. Where a
+source tool has no rendered call event, preserve the current source-row
+fallback. Keep tool facts tied to the rendered row that owns them without
+retaining tool inputs or transcript content. Render an unowned message with
+blank token dimensions, and show duplicate-only blocks with their duplicate
+rows excluded from unique call and token totals rather than as measured zero
+responses.
 
 ## Close when
 
 - `TOOL_CALL` and `QA_PAIR` event metadata identifies the owning tool.
-- One projection supplies each report row's usage, duplicate status, and tool
+- One projection supplies each report row's usage, duplicate/unowned status, and tool
   names to all relevant renderers.
 - Behavioral tests cover prose plus a regular tool and `AskUserQuestion`,
   boundary-only questions, calls hidden by extraction configuration, repeated
   source rows, and discarded sidechain copies.
-- Row, CSV, block, and condensed output preserve the current attribution and
-  privacy contract, and the registered gate passes.
+- Row, CSV, block, and condensed output distinguish unowned usage and copied
+  rows while preserving attribution and privacy, and the registered gate passes.

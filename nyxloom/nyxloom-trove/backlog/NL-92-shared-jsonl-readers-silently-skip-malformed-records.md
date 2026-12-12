@@ -23,6 +23,12 @@ The shared Claude reader now deduplicates `jsonl-metrics.py` calls by safe
 yet report those intentional omissions as a count. Include them in the same
 coverage contract.
 
+The Claude adapter's `_load_records` and the shared usage reader also accept
+different source universes for valid non-object JSON: `_load_records` calls
+`.get()` while classifying the decoded value and raises, while the shared JSONL
+reader skips it. Align the adapter's behavior with the documented malformed-row
+contract rather than letting one consumer fail and another report partial data.
+
 ## Wanted
 
 Define and implement a content-free malformed-source coverage contract for the remaining shared-reader consumers. Preserve valid rows around malformed input, disclose counts and source positions without printing row contents, and ensure the output cannot be mistaken for a complete measured total. Keep the existing default behavior only where a caller explicitly documents why it does not report coverage.
@@ -32,6 +38,12 @@ they affect measurement scope. In particular, retain counts for timestamp-
 unqualified and conflicting or unidentified Claude usage excluded from
 `jsonl-metrics.py` indices, and consider excluded-row counts in readset,
 orientation, and boundary reports.
+
+Record the `_iter_indexed_claude_calls` exclusion for rows whose core token
+dimensions are all absent; an omitted call must not silently shift later call
+indices. Avoid rebuilding the same Claude message-ID/index projection in
+`load_calls` and `_iter_tool_uses_full_records`; share one content-free index
+while preserving its timestamp and usage qualification rules.
 
 Track the existing `jsonl-metrics.py` projection that converts absent Claude
 token dimensions to zero (`value or 0`) as an intentional-omission issue: a

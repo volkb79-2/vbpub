@@ -13,14 +13,14 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   boundary rows such as `AskUserQuestion`. Identical tool-name sequences on
   repeated rows with the same marker, message identity, and sidechain status
   count once, while repeated tool blocks within one row remain separate
-  occurrences. Boundary-
-  only message usage has no owning row and is absent from block/session
-  aggregates. The
-  `jsonl-metrics.py` call index now uses a later qualified timestamp when the
-  first duplicate copy has an invalid timestamp; tool indices stay aligned
+  occurrences. Boundary-only message usage has no owning row and is absent
+  from block/session aggregates. The `jsonl-metrics.py` call index now uses a
+  later qualified timestamp when the first duplicate copy has an invalid
+  timestamp; tool indices stay aligned
   with that message's unique call. JSON per-call rows document the
-  `usage_duplicate` marker, and usage-report `missing_records` coverage text
-  includes ambiguous row UUIDs.
+  `usage_duplicate` marker; detailed event rows expose duplicate and unowned
+  usage states. Usage-report `missing_records` coverage text includes
+  ambiguous row UUIDs.
 
 ### Added
 - `nyxloom-harness extract-usage SESSION_OR_FAMILY` reports per-session,
