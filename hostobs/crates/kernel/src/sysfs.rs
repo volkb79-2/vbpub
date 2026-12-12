@@ -421,10 +421,10 @@ mod tests {
             outcome(zswap_stored_bytes(
                 &fs,
                 std::path::Path::new(SYS),
-                Ok(4096),
+                Ok(16_384),
                 Bounds::POLICY
             )),
-            (Some(3 * 4096), QualityCode::Ok),
+            (Some(3 * 16_384), QualityCode::Ok),
             "stored_pages is a page count; the byte value needs the page size"
         );
         assert_eq!(
