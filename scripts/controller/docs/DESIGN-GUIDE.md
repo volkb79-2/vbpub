@@ -295,6 +295,35 @@ longer matches (a permanent loophole). Rejected: extending
 `tests/test-controller-config.sh`'s fixed key list, which is why 53 defaults
 were invisible until this sweep.
 
+### An uninterpretable config line refuses the load (B658, 2026-12-12)
+
+The parser accepts blank and comment lines plus one `NAME=value` assignment per
+line. It is deliberately not a shell interpreter. Any other non-comment line
+now produces a `file:line` refusal for its unsupported leading token, and an
+assignment whose value fails expansion is refused under its key. Either error
+exits the configuration load with status 2. This prevents the masked-default
+shape where a host file contained a `: "${VAR:?message}"` guard, the parser
+skipped it, and a release gate ran with committed defaults as if the intended
+setting had no objection.
+
+This was not a recorded product decision to skip lines. The parser arrived in
+`ca44beab7` as a replacement for sourcing, and that commit says replacing `. file`
+means reproducing sourcing's behavior; it never cites or makes a decision to
+discard syntax the replacement did not implement. The later parser-truth wording
+documented the resulting behavior without a safety rationale or decision id.
+
+Rejected: executing unknown lines to recover their effects (the parser exists to
+keep precedence and assignment handling explicit, and a partly understood file
+would again alter process state); silently warning and continuing (the warning is
+invisible to a child gate and still permits a defaults run); and making
+`ctl-doctor.sh` the only check (the release gate and non-doctor entry points load
+the same file directly).
+
+The supported ANSI-C quoted value remains one shell word rather than text with
+quotes stripped, so a legal newline in a path reaches the caller unchanged.
+The existing precedence rules stay exactly as they were, including the
+explicitly-empty caller fallback.
+
 ### Why every pi prompt carries a rule paragraph, and where enforcement applies
 
 Both modes append a fixed paragraph to every prompt: the implementer one names

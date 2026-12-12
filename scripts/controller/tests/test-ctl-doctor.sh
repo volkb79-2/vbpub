@@ -237,13 +237,13 @@ line '^FAIL env-file: the host override does not parse as shell' 'syntax error'
 fixture env-stray; printf 'touch %s\n' "$ROOT/PWNED" >> "$H/.env.controller.local"
 run_doctor --
 expect_rc 1 'a command line in controller.local.env'
-line '^FAIL env-file: the host override has lines that are not NAME=value assignments' 'stray command'
+line '^FAIL env-file: the host override has lines that are not NAME=value assignments.*the loader REFUSES them' 'stray command'
 [[ ! -e $ROOT/PWNED ]] || fail 'the doctor must not execute a non-assignment line of controller.local.env'
-# The documented limit: the env file is SOURCED, so an assignment that carries a command substitution runs (the doctor only
-# flags non-assignment lines). The docs must say so instead of claiming nothing is executed.
+# The documented limit: the assignment parser EXPANDS a valid value, so a command substitution runs; refusing the
+# line is not a promise that no valid assignment can execute.
 fixture env-substitution; printf 'SUBST=$(echo ran > %s)\n' "$ROOT/SUBST-RAN" >> "$H/.env.controller.local"
 run_doctor --
-[[ -e $ROOT/SUBST-RAN ]] || fail 'the documented limit changed: an assignment with a command substitution is no longer executed when sourced'
+[[ -e $ROOT/SUBST-RAN ]] || fail 'the documented limit changed: a valid assignment with a command substitution is no longer executed'
 ! grep -qE 'refused, never executed|runs nothing' "$SCRIPT_DIR/../README.md" "$SCRIPT_DIR/../docs/CONFIGURATION.md" "$DOCTOR" || fail 'the docs claim the env file is never executed'
 grep -qF 'PARSED as NAME=value assignments by lib.sh' "$DOCTOR" || fail 'the doctor header must say that the host file is parsed, not sourced'
 grep -qF 'PARSED (not sourced as a script) by' "$SCRIPT_DIR/../docs/CONFIGURATION.md" || fail 'CONFIGURATION must say that the host file is parsed, not sourced'

@@ -22,7 +22,9 @@ back to the configured value), because `VAR=` has to be able to mean "use what i
 configured". Both files are read by `controller_load_config` in `lib.sh`, which
 every controller entrypoint calls; a value in either file may reference another
 variable (`PI_SESSION_DIR="$HOME/.pi/agent/sessions"`) and it expands at load time,
-exactly as sourcing it always did.
+exactly as sourcing it always did. An uninterpretable non-comment line, or an
+assignment whose value cannot be expanded, is a hard refusal (exit 2) naming the
+file and line; the loader never skips it and continues with defaults.
 
 **No script invents its own default.** If a key is missing from both files, an
 entrypoint refuses with `${KEY:?}` rather than falling back to a literal. That is
@@ -78,14 +80,16 @@ that derives it or validates it elsewhere:
 This is shell-assignment syntax PARSED (not sourced as a script) by
 `controller_load_config` (`scripts/controller/lib.sh`) in every controller tool:
 one `NAME=value` per line; a value is expanded with `eval`, so a substitution
-such as `A=$(cmd)` still runs, while a line that is not an assignment is SKIPPED
-(a setting written as an `if` block is silently lost). The LEGACY name `$CONTROLLER_HOME/controller.local.env` is read for one
-release, with a WARNING naming the `mv`; the new name wins when both exist, and
-`CONTROLLER_CONFIG_HOST_FILE` replaces the search entirely) (also read by
-`ctl-doctor.sh`): it must contain plain `NAME=value` assignment lines only.
-`ctl-doctor.sh` flags any other line, which the loader would SKIP (never execute
-as a statement); an assignment such as `A=$(cmd)` still runs when its value is
-expanded.
+such as `A=$(cmd)` still runs. A line that is not a blank, comment, or
+`NAME=value` assignment is REFUSED with its leading token and line number, and
+an assignment whose value expansion fails is refused under its key; neither is
+skipped. `$'...'` ANSI-C quoting remains supported, so a newline inside a value
+does not shift the next assignment. The LEGACY name
+`$CONTROLLER_HOME/controller.local.env` is read for one release, with a WARNING
+naming the `mv`; the new name wins when both exist, and
+`CONTROLLER_CONFIG_HOST_FILE` replaces the search entirely. `ctl-doctor.sh`
+preflights the same assignments-only shape, but the loader itself now enforces
+it for every caller.
 Set the selected
 Codex profile directories, shared Codex session database, controller checkout,
 OpenCode command if needed, chosen CMRU engine venv, and provider token-file

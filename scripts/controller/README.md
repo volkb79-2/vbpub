@@ -82,8 +82,9 @@ every WARN and FAIL. It checks: `$CONTROLLER_HOME` and the host override file
 (the new name, the legacy name while it is still accepted, or the explicit
 `CONTROLLER_CONFIG_HOST_FILE`)
 (the env file is PARSED as NAME=value assignments by `lib.sh` like for every
-controller tool: the doctor flags any other line, which the loader skips rather
-than executes, but a value's `A=$(cmd)` substitution still runs); every
+controller tool: the doctor flags any other line, and the loader now refuses it
+with the file and line instead of skipping it; a value whose expansion fails is
+refused too, while a valid `A=$(cmd)` substitution still runs); every
 host-table alias (`ssh`, `api_check`, `guard`, `queue_lanes`, the SSH key file with
 mode 600, the pinned `known_hosts` file, `StrictHostKeyChecking=yes`, and -- when the
 `api_check` column is filled in, which the table validator requires -- that the identity

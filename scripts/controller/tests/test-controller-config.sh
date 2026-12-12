@@ -7,15 +7,17 @@ set -uo pipefail
 # pi-ctl-launch.sh and `high` in pi-impl.sh, and the first anyone noticed was a
 # test disagreeing with the code.
 #
-# Its three jobs:
+# Its four jobs:
 #   1. the loader's precedence is right (caller > host file > committed default);
-#   2. the rule is not hollow: the entrypoints must NOT carry inline config
+#   2. every line/value that the assignment parser does not implement refuses
+#      the load instead of disappearing from a partly read configuration;
+#   3. the rule is not hollow: the entrypoints must NOT carry inline config
 #      fallbacks, which is what this check reads from the files themselves;
-#   3. the committed default set is itself valid and complete enough to launch.
+#   4. the committed default set is itself valid and complete enough to launch.
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
-LIB=$CONTROLLER_DIR/lib.sh
+LIB=${CONTROLLER_LIB_SCRIPT:-$CONTROLLER_DIR/lib.sh}
 DEFAULTS=$CONTROLLER_DIR/.env.controller
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-config-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
@@ -139,30 +141,6 @@ RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=pri
     || { echo "FAIL: a configured value did not expand at load time ($PI_SESSION_DIR)" >&2; exit 1; }
 ) || fail 'a $VAR value in the host file was not expanded at load time'
 
-# 5f. The parser implements assignments and comments, not shell statements. A
-#     command hidden in the host file must refuse the load rather than disappear:
-#     a `set -u` failure under `:` is exactly the broken-file shape assay plants.
-mkdir -p "$ROOT/h5f"
-printf '%s\n' \
-  'CONTROLLER_CONFIG_TEST_PROBE=keep' \
-  ': "${CONTROLLER_CONFIG_TEST_MISSING:?the controller file needs an unset variable}"' \
-  > "$ROOT/h5f/.env.controller.local"
-expect_config_refusal \
-  'unsupported shell construct' \
-  "$ROOT/h5f" \
-  "cannot interpret configuration line 2 of $ROOT/h5f/.env.controller.local: unsupported shell construct ':'" \
-  || fail 'an unsupported shell construct was skipped instead of refused'
-
-# 5g. An assignment the shell cannot parse is not a value to carry forward. The
-#     old parser kept the raw text after a failed expansion, so defaults ran on.
-mkdir -p "$ROOT/h5g"
-printf '%s\n' 'CONTROLLER_CONFIG_TEST_BROKEN="unterminated' > "$ROOT/h5g/.env.controller.local"
-expect_config_refusal \
-  'uninterpretable assignment value' \
-  "$ROOT/h5g" \
-  "cannot interpret the value of CONTROLLER_CONFIG_TEST_BROKEN on configuration line 1 of $ROOT/h5g/.env.controller.local" \
-  || fail 'an unparseable assignment value was retained instead of refused'
-
 # 5c. The LEGACY host-file name is still read (with a WARNING naming the move),
 #     so an upgrade does not silently drop a host's overrides.
 (
@@ -211,6 +189,69 @@ expect_config_refusal \
     || { echo "FAIL: CONTROLLER_CONFIG_HOST_FILE did not replace the search ($PI_CTL_MODEL)" >&2; exit 1; }
 ) || fail 'CONTROLLER_CONFIG_HOST_FILE did not replace the host-file search'
 
+# 5f. The parser implements assignments and comments, not shell statements. A
+#     command hidden in the host file must refuse the load rather than disappear:
+#     a `set -u` failure under `:` is exactly the broken-file shape assay plants.
+mkdir -p "$ROOT/h5f"
+printf '%s\n' \
+  'CONTROLLER_CONFIG_TEST_PROBE=keep' \
+  ': "${CONTROLLER_CONFIG_TEST_MISSING:?the controller file needs an unset variable}"' \
+  > "$ROOT/h5f/.env.controller.local"
+expect_config_refusal \
+  'unsupported shell construct' \
+  "$ROOT/h5f" \
+  "cannot interpret configuration line 2 of $ROOT/h5f/.env.controller.local: unsupported shell construct ':'" \
+  || fail 'an unsupported shell construct was skipped instead of refused'
+
+# 5g. An assignment the shell cannot parse is not a value to carry forward. The
+#     old parser kept the raw text after a failed expansion, so defaults ran on.
+mkdir -p "$ROOT/h5g"
+printf '%s\n' 'CONTROLLER_CONFIG_TEST_BROKEN="unterminated' > "$ROOT/h5g/.env.controller.local"
+expect_config_refusal \
+  'unparseable assignment syntax' \
+  "$ROOT/h5g" \
+  "cannot interpret the value of CONTROLLER_CONFIG_TEST_BROKEN on configuration line 1 of $ROOT/h5g/.env.controller.local" \
+  || fail 'an unparseable assignment value was retained instead of refused'
+
+# 5h. A syntactically valid assignment can still fail while its value expands.
+#     `set -u` and `${VAR:?message}` must refuse like the sourced reader did,
+#     with the key and file location attached by the parser.
+mkdir -p "$ROOT/h5h"
+printf '%s\n' \
+  'CONTROLLER_CONFIG_TEST_EXPANSION=${CONTROLLER_CONFIG_TEST_MISSING:?still unset}' \
+  > "$ROOT/h5h/.env.controller.local"
+expect_config_refusal \
+  'failed assignment expansion' \
+  "$ROOT/h5h" \
+  "cannot interpret the value of CONTROLLER_CONFIG_TEST_EXPANSION on configuration line 1 of $ROOT/h5h/.env.controller.local" \
+  || fail 'a failed assignment expansion was retained instead of refused'
+
+# 5i. ANSI-C quoting is shell syntax this parser supports: a newline is a legal
+#     path byte, and the value must survive without shifting the next key.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h5i
+  mkdir -p "$CONTROLLER_HOME"
+  printf '%s\n' "CONTROLLER_CONFIG_TEST_NEWLINE=\$'one\\ntwo'" \
+    > "$CONTROLLER_HOME/.env.controller.local"
+  controller_load_config
+  [[ ${CONTROLLER_CONFIG_TEST_NEWLINE-} == $'one\ntwo' ]] \
+    || { echo "FAIL: ANSI-C newline value was not interpreted exactly (${CONTROLLER_CONFIG_TEST_NEWLINE-})" >&2; exit 1; }
+) || fail 'an ANSI-C quoted newline value was not interpreted exactly'
+
+# 5j. Adjacent ANSI-C words are valid shell but more than the parser implements.
+#     They must refuse rather than enter the opaque expansion path.
+mkdir -p "$ROOT/h5j"
+printf '%s\n' "CONTROLLER_CONFIG_TEST_CONCATENATED=\$'one'\$'two'" \
+  > "$ROOT/h5j/.env.controller.local"
+expect_config_refusal \
+  'concatenated ANSI-C words' \
+  "$ROOT/h5j" \
+  "cannot interpret the value of CONTROLLER_CONFIG_TEST_CONCATENATED on configuration line 1 of $ROOT/h5j/.env.controller.local" \
+  || fail 'concatenated ANSI-C words entered the expansion path'
+
 # 6. The rule itself, read from the entrypoints: an inline `:-literal` default for
 #    a CONFIG key is the defect this file exists to prevent. TWO forms are correct
 #    and must NOT be flagged:
@@ -245,4 +286,4 @@ done
 grep -qxF 'PI_CTL_PIDNS=off' "$DEFAULTS" \
   || fail 'the committed default set does not set PI_CTL_PIDNS=off (bwrap must default off)'
 
-echo 'PASS controller-config: committed defaults, caller>host>default precedence, no inline config in the entrypoints, bwrap off by default'
+echo 'PASS controller-config: committed defaults, caller>host>default precedence, uninterpretable lines and values refused, no inline config in the entrypoints, bwrap off by default'

@@ -30,8 +30,13 @@ controller_apply_config_file() {
   # already names. It may only replace keys whose value CAME from the default
   # set, which is tracked in `CONTROLLER_CONFIG_DEFAULT_KEYS`; a key the caller
   # exported is still never touched.
-  local file=$1 may_replace_defaults=${2:-0} line key value
+  local file=$1 may_replace_defaults=${2:-0} line key value line_no=0 first_token
+  local expanded='' ansi_c=0 expansion_rc=0
+  local config_re_assignment='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
   local config_re_single="^'([^']*)'\$" config_re_double='^"([^"]*)"$'
+  local config_re_ansi="^[$]'([^'\\\\]|\\\\.)*'\$"
+  local config_ansi_prefix="\$'"
+  local error_file='' expansion_error=''
   # Recorded, then applied, so a key named TWICE takes the LAST value, exactly as
   # `. file` does -- the host files rely on it (a default line followed by an
   # override line).
@@ -40,9 +45,20 @@ controller_apply_config_file() {
   local idx=0 found=0 seen_keys=' '
   [[ -r $file ]] || return 0
   while IFS= read -r line || [[ -n $line ]]; do
+    line_no=$((line_no + 1))
+    ansi_c=0 expansion_rc=0
     line=${line%$'\r'}
     [[ $line =~ ^[[:space:]]*([#]|[[:space:]]*$) ]] && continue
-    [[ $line =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+    if [[ ! $line =~ $config_re_assignment ]]; then
+      first_token=$line
+      first_token=${first_token#"${first_token%%[![:space:]]*}"}
+      first_token=${first_token%%[[:space:]]*}
+      first_token=${first_token:0:80}
+      printf "controller: ERROR: cannot interpret configuration line %s of %s: unsupported shell construct '%s'; only blank/comment and NAME=value assignment lines are supported\\n" \
+        "$line_no" "$file" "$first_token" >&2
+      [[ -z $error_file ]] || rm -f -- "$error_file"
+      return 1
+    fi
     key=${BASH_REMATCH[2]}
     value=${BASH_REMATCH[3]}
     # A value that references an EARLIER key in this same file must see it
@@ -50,7 +66,17 @@ controller_apply_config_file() {
     # the expansion below happens line by line as the file is read. Replacing a
     # pending value keeps the position but takes the newest text, which is what
     # makes "last assignment wins" true without breaking forward references.
-    if [[ $value =~ $config_re_single ]]; then
+    if [[ $value =~ $config_re_ansi ]]; then
+      # ANSI-C quoting is a shell word, not quotes around a value to strip. Keep
+      # its syntax for expansion: the newline test depends on $'...' producing a
+      # real newline, exactly as sourcing did.
+      ansi_c=1
+    elif [[ $value == "$config_ansi_prefix"* ]]; then
+      printf 'controller: ERROR: cannot interpret the value of %s on configuration line %s of %s: only one complete ANSI-C quoted word is supported\n' \
+        "$key" "$line_no" "$file" >&2
+      [[ -z $error_file ]] || rm -f -- "$error_file"
+      return 1
+    elif [[ $value =~ $config_re_single ]]; then
       value=${BASH_REMATCH[1]}
     elif [[ $value =~ $config_re_double ]]; then
       value=${BASH_REMATCH[1]}
@@ -66,9 +92,28 @@ controller_apply_config_file() {
     # a newline; a command substitution or backtick is still expanded, exactly
     # like sourcing, which is why this file is host-owned and never committed.
     if [[ -n $value ]]; then
-      # On an expansion failure keep the RAW text rather than the empty result,
-      # so a broken value is visible instead of silently becoming "".
-      expanded=$(eval "printf '%s' \"$value\"") 2>/dev/null || expanded=$value
+      if [[ -z $error_file ]]; then
+        error_file=$(mktemp "${TMPDIR:-/tmp}/controller-config-expand.XXXXXX") || {
+          printf 'controller: ERROR: cannot create a temporary file to interpret %s\n' "$file" >&2
+          return 1
+        }
+      fi
+      if (( ansi_c == 1 )); then
+        # A direct assignment preserves a trailing newline; command substitution
+        # would strip it. The strict $'...' shape contains no command to execute.
+        eval "expanded=$value" 2>"$error_file" || expansion_rc=$?
+      else
+        expanded=$(eval "printf '%s' \"$value\"") 2>"$error_file" || expansion_rc=$?
+      fi
+      if (( expansion_rc != 0 )); then
+        expansion_error=$(<"$error_file")
+        expansion_error=${expansion_error##*$'\n'}
+        [[ -n $expansion_error ]] || expansion_error='the shell rejected it'
+        printf 'controller: ERROR: cannot interpret the value of %s on configuration line %s of %s: %s\n' \
+          "$key" "$line_no" "$file" "$expansion_error" >&2
+        rm -f -- "$error_file"
+        return 1
+      fi
       value=$expanded
     fi
     # This file may set a key when it was unset, when it came from the shipped
@@ -109,6 +154,7 @@ controller_apply_config_file() {
       fi
     fi
   done < "$file"
+  [[ -z $error_file ]] || rm -f -- "$error_file"
 }
 
 
@@ -151,13 +197,16 @@ controller_load_config() {
   # A missing default set is reported, not tolerated silently: without it a script
   # would fall back to whatever literal it still carries, which is the sprawl this
   # replaced.
+  # A readable file that contains a line the assignment parser cannot interpret,
+  # or an assignment whose value expansion fails, is fatal (exit 2). Skipping it
+  # would let the caller continue on defaults after only partly reading the file.
   local lib_dir defaults_file host_file legacy_file
   lib_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 0
   defaults_file=$lib_dir/.env.controller
   host_file=${CONTROLLER_CONFIG_HOST_FILE:-"${CONTROLLER_HOME:-$HOME/controller}/.env.controller.local"}
   legacy_file=${CONTROLLER_HOME:-$HOME/controller}/controller.local.env
   if [[ -r $defaults_file ]]; then
-    controller_apply_config_file "$defaults_file" 0
+    controller_apply_config_file "$defaults_file" 0 || exit 2
   else
     printf 'controller: WARNING: the committed default set is missing: %s\n' "$defaults_file" >&2
   fi
@@ -165,7 +214,7 @@ controller_load_config() {
     # The host file overrides the shipped default, so it may replace a key that ONLY
     # the default set provided. The caller's own environment still wins over both:
     # only origin=default values are eligible for replacement here.
-    controller_apply_config_file "$host_file" 1
+    controller_apply_config_file "$host_file" 1 || exit 2
   elif [[ -e $host_file ]]; then
     printf 'controller: WARNING: the host config file is unreadable: %s\n' "$host_file" >&2
   elif [[ -z ${CONTROLLER_CONFIG_HOST_FILE:-} && -r $legacy_file ]]; then
@@ -173,7 +222,7 @@ controller_load_config() {
     # must not silently lose its gate slots and account homes. The warning names
     # both files so the fix is a `mv`, not a search.
     printf 'controller: WARNING: %s uses the LEGACY host-file name; move it to %s (the legacy name is read for one release)\n' "$legacy_file" "$host_file" >&2
-    controller_apply_config_file "$legacy_file" 1
+    controller_apply_config_file "$legacy_file" 1 || exit 2
   fi
   if [[ -z ${CONTROLLER_CONFIG_HOST_FILE:-} && -e $host_file && -e $legacy_file ]]; then
     printf 'controller: WARNING: ignoring the LEGACY host file %s; the new name wins: %s\n' "$legacy_file" "$host_file" >&2
