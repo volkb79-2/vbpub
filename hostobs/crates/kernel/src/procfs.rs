@@ -1033,8 +1033,7 @@ mod tests {
         assert_eq!(read_page_bytes(&fs, &proc, Bounds::POLICY), Ok(4096));
         let empty = MemFs::new();
         assert_eq!(
-            read_page_bytes(&empty, &proc, Bounds::POLICY)
-                .map_err(|error| error.quality()),
+            read_page_bytes(&empty, &proc, Bounds::POLICY).map_err(|error| error.quality()),
             Err(QualityCode::Absent),
             "a missing auxv is an absence, not a 4096-byte guess"
         );

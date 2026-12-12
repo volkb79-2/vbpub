@@ -534,7 +534,11 @@ fn memory_events_local_is_read_under_the_memevl_prefix_and_never_as_a_zero() {
 
     let mut fs = MemFs::new();
     fs.directory("/cg", 1);
-    fs.file("/cg/memory.events.local", "oom_kill 0\noom_group_kill 0\n", 2);
+    fs.file(
+        "/cg/memory.events.local",
+        "oom_kill 0\noom_group_kill 0\n",
+        2,
+    );
     let present = read_cgroup(&fs, Path::new("/cg"), Bounds::POLICY, &topology);
     assert_eq!(
         present

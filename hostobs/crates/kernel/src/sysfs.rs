@@ -84,11 +84,7 @@ impl Switch {
 }
 
 /// Read one feature file through the filesystem bridge; a missing file is `unsupported`.
-fn read_bytes<F: Fs + ?Sized>(
-    fs: &F,
-    path: &Path,
-    bounds: Bounds,
-) -> Result<Vec<u8>, KernelError> {
+fn read_bytes<F: Fs + ?Sized>(fs: &F, path: &Path, bounds: Bounds) -> Result<Vec<u8>, KernelError> {
     fs.read(path, bounds.max_file_bytes)
         .map_err(|error| read_file_error(error, Absence::Feature))
 }
@@ -214,11 +210,7 @@ pub fn zswap_stored_bytes<F: Fs + ?Sized>(
 ///
 /// [`KernelError::Absent`]`(unsupported)` for a missing file, [`KernelError::Parse`] for a
 /// text outside the switch vocabulary, [`KernelError::Read`] for a failed read.
-pub fn ksm_run<F: Fs + ?Sized>(
-    fs: &F,
-    sys: &Path,
-    bounds: Bounds,
-) -> Result<Reading, KernelError> {
+pub fn ksm_run<F: Fs + ?Sized>(fs: &F, sys: &Path, bounds: Bounds) -> Result<Reading, KernelError> {
     let path = sys.join(KSM).join("run");
     let bytes = read_bytes(fs, &path, bounds)?;
     let switch = Switch::from_text(&bytes, "ksm.run")?;
@@ -278,7 +270,11 @@ mod tests {
             assert_eq!(Switch::from_code(switch.code()), Some(switch));
         }
         for code in 2u8..=u8::MAX {
-            assert_eq!(Switch::from_code(code), None, "code {code} is outside the table");
+            assert_eq!(
+                Switch::from_code(code),
+                None,
+                "code {code} is outside the table"
+            );
         }
 
         let fs = tree(&[
@@ -286,7 +282,11 @@ mod tests {
             ("/sys/kernel/mm/ksm/run", "1\n"),
         ]);
         assert_eq!(
-            outcome(zswap_enabled(&fs, std::path::Path::new(SYS), Bounds::POLICY)),
+            outcome(zswap_enabled(
+                &fs,
+                std::path::Path::new(SYS),
+                Bounds::POLICY
+            )),
             (Some(u64::from(Switch::On.code())), QualityCode::Ok)
         );
         assert_eq!(
@@ -302,7 +302,11 @@ mod tests {
         ] {
             let fs = tree(&[("/sys/module/zswap/parameters/enabled", text)]);
             assert_eq!(
-                outcome(zswap_enabled(&fs, std::path::Path::new(SYS), Bounds::POLICY)),
+                outcome(zswap_enabled(
+                    &fs,
+                    std::path::Path::new(SYS),
+                    Bounds::POLICY
+                )),
                 (Some(u64::from(expected.code())), QualityCode::Ok),
                 "{text:?} is one of the four switch spellings"
             );
@@ -314,14 +318,22 @@ mod tests {
         for text in ["yes\n", "true\n", "", "2\n"] {
             let fs = tree(&[("/sys/module/zswap/parameters/enabled", text)]);
             assert_eq!(
-                outcome(zswap_enabled(&fs, std::path::Path::new(SYS), Bounds::POLICY)),
+                outcome(zswap_enabled(
+                    &fs,
+                    std::path::Path::new(SYS),
+                    Bounds::POLICY
+                )),
                 (None, QualityCode::Unreadable),
                 "{text:?} must not be read as an off switch"
             );
         }
         let empty = tree(&[]);
         assert_eq!(
-            outcome(zswap_enabled(&empty, std::path::Path::new(SYS), Bounds::POLICY)),
+            outcome(zswap_enabled(
+                &empty,
+                std::path::Path::new(SYS),
+                Bounds::POLICY
+            )),
             (None, QualityCode::Unsupported),
             "a kernel without the zswap module does not provide the fact"
         );
@@ -348,7 +360,11 @@ mod tests {
             (Some(20), QualityCode::Ok)
         );
         assert_eq!(
-            outcome(zswap_pool_bytes(&fs, std::path::Path::new(SYS), Bounds::POLICY)),
+            outcome(zswap_pool_bytes(
+                &fs,
+                std::path::Path::new(SYS),
+                Bounds::POLICY
+            )),
             (Some(8192), QualityCode::Ok)
         );
         assert_eq!(
@@ -432,7 +448,10 @@ mod tests {
             "the page size's own failure keeps its quality"
         );
 
-        let huge = tree(&[("/sys/kernel/debug/zswap/stored_pages", "18446744073709551615\n")]);
+        let huge = tree(&[(
+            "/sys/kernel/debug/zswap/stored_pages",
+            "18446744073709551615\n",
+        )]);
         assert_eq!(
             outcome(zswap_stored_bytes(
                 &huge,

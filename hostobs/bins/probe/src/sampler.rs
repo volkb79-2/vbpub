@@ -84,11 +84,7 @@ const METRIC_MAPPINGS: &[MetricMapping] = &[
     ("io.stat", "io.cost.indelay", "io.cost.indelay"),
     ("io.stat", "io.cost.vrate", "io.cost.vrate"),
     ("memory.events", "memev.oom_kill", "memev.oom_kill"),
-    (
-        "memory.events.local",
-        "memevl.oom_kill",
-        "memevl.oom_kill",
-    ),
+    ("memory.events.local", "memevl.oom_kill", "memevl.oom_kill"),
     ("cpu.pressure", "psi.cpu.some.avg10", "psi.cpu.some.avg10"),
     ("cpu.pressure", "psi.cpu.full.avg10", "psi.cpu.full.avg10"),
     ("cpu.pressure", "psi.cpu.some.total", "psi.cpu.some.total"),
@@ -695,7 +691,12 @@ fn fill_cgroup<F: Fs>(
     for &(file, reader, published) in METRIC_MAPPINGS {
         if matches!(
             file,
-            "proc.stat" | "loadavg" | "daemon" | "sysfs.zswap" | "sysfs.zswap.debugfs" | "sysfs.ksm"
+            "proc.stat"
+                | "loadavg"
+                | "daemon"
+                | "sysfs.zswap"
+                | "sysfs.zswap.debugfs"
+                | "sysfs.ksm"
         ) {
             continue;
         }
@@ -773,10 +774,7 @@ fn cpu_ticks(readings: &cgroup::Readings) -> Result<(u64, u64), Quality> {
         })?;
     let idle = field("idle")?;
     let iowait = field("iowait")?;
-    Ok((
-        busy,
-        busy.saturating_add(idle).saturating_add(iowait),
-    ))
+    Ok((busy, busy.saturating_add(idle).saturating_add(iowait)))
 }
 
 fn sample_of(reading: Result<Sample, KernelError>) -> Sample {
