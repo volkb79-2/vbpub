@@ -206,16 +206,17 @@ not change the per-record `extract-report` ledger.
 Claude sources are read in two streaming passes: the first builds a compact,
 content-free usage index keyed by safe message IDs, and the second aggregates
 the rows. Memory for this index grows with the number of unique safe IDs. If
-the passes disagree, newly seen or changed IDs are retained once with unknown
-usage, and indexed IDs missing from the second pass are represented once with
-unknown usage; the family is marked indeterminate. Rows without a safe ID
-remain separate observations and are disclosed because they cannot be reliably
-deduplicated.
+the passes disagree, new IDs seen only during aggregation are retained once
+with the usage values read there; changed IDs and indexed IDs missing from the
+second pass are represented once with unknown usage. The family is marked
+indeterminate. If indexing fails, IDs absent from its partial index are still
+retained once from the aggregation pass with observed usage, while the
+unreadable-source issue records incomplete coverage. Rows without a safe ID
+remain separate calls, but their token and cost values are unknown and the
+family is indeterminate because they cannot be reliably deduplicated.
 Informational codes include `duplicate_member`, `duplicate_run`,
 `duplicate_claude_usage` (repeated identical Claude usage rows collapsed by
-message ID), `unidentified_claude_usage` (assistant usage rows without a safe
-`message.id`, retained separately because they cannot be deduplicated),
-`no_usage_recorded` (readable source without token-usage records), and
+message ID), `no_usage_recorded` (readable source without token-usage records), and
 `run_source_relocated` (filename match with unverified identity).
 Partial codes include `duplicate_file_alias`, `duplicate_sidecar_id`,
 `duplicate_subagent_id`, `invalid_subagent_transcript`, `malformed_sidecar`,
@@ -233,6 +234,8 @@ Partial codes include `duplicate_file_alias`, `duplicate_sidecar_id`,
 `unreadable_pi_session`, `unreadable_pi_store`, `unreadable_primary`,
 `unreadable_run_log`, `unreadable_session`, `unreadable_sidecar`,
 `unreadable_subagent_directory`, and `unreadable_subagent_transcript`.
+`unidentified_claude_usage` marks rows whose missing safe ID makes token and
+cost totals indeterminate.
 `unsupported_session_source` and `unsupported_run_log` are indeterminate when
 a Claude indexing pass fails, because the usage index may be incomplete;
 unsupported sources discovered during the aggregation pass remain partial.
@@ -241,9 +244,10 @@ unsupported sources discovered during the aggregation pass remain partial.
 `lineage_gap` is partial. The schema closes the issue-code, disposition,
 session-role, compaction-status, and context-point-kind enums for consumers.
 Missing codes identify absent family, member, or run metadata; duplicate and
-alias codes identify repeated references; unsupported codes mean no usage
-adapter can parse that source; unreadable codes mean the source could not be
-inspected reliably.
+alias codes identify repeated references. Unsupported codes normally mean no
+usage adapter can parse that source; when emitted because Claude indexing
+failed, the aggregation pass did parse it but coverage remains indeterminate.
+Unreadable codes mean the source could not be inspected reliably.
 
 Transcripts are read line by line, and only usage metadata is retained. Message
 text, tool arguments, results, and compaction summaries are never included in
@@ -263,7 +267,8 @@ observed context and is marked estimated. The parent curve keeps source order
 when timestamps are missing, have no timezone, or move backward.
 The report names the latest compaction only when every family compaction has a
 timezone-qualified timestamp; otherwise its order is unknown and the report
-says so.
+says so. The `compactions` array lists timezone-qualified entries
+chronologically, followed by entries with unusable timestamps in source order.
 `extract-report`'s `↳agents` rows remain block aggregates; use `extract-usage`
 when you need the individual session rows.
 

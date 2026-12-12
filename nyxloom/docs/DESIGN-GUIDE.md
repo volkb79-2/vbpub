@@ -288,11 +288,14 @@ Conflicting token or cost metadata makes that message's values unknown and the
 family indeterminate. Claude files are read twice: a first streaming pass keeps
 only a compact usage signature per safe message ID, and a second pass aggregates
 usage. This avoids retaining transcript rows or text, while index memory grows
-with the number of unique safe IDs. Rows without a safe ID remain separate and
-produce an informational issue because deduplication is not reliable. If the
-passes disagree, newly seen or changed IDs are retained once with unknown
-usage, and indexed IDs missing from the second pass are represented once with
-unknown usage; coverage is indeterminate. An unavailable `--runs-dir` is
+with the number of unique safe IDs. New IDs seen only during aggregation are
+retained once with the values read there; changed IDs and indexed IDs missing
+from the second pass are represented once with unknown usage. If indexing
+fails, IDs absent from its partial index are still retained once from the
+aggregation pass with observed usage, while the unreadable-source issue marks
+coverage indeterminate. Rows without a safe ID remain separate calls, but
+their token and cost values are unknown and the family is indeterminate
+because they cannot be reliably deduplicated. An unavailable `--runs-dir` is
 reported as an indeterminate issue without discarding readable family sessions.
 The CLI rejects nonpositive `--every` values during argument parsing.
 

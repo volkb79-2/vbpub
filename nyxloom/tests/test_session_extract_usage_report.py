@@ -679,13 +679,15 @@ def test_claude_duplicate_usage_ignores_model_and_effort_metadata_differences(tm
     assert report["family"]["issues"] == [{
         "code": "duplicate_claude_usage", "disposition": "informational",
         "path": str(source),
-        "detail": "1 repeated Claude message usage rows were collapsed by message ID",
+        "detail": "1 repeated Claude message usage row was collapsed by message ID",
     }]
     assert report["sessions"][0]["assistant_calls"] == 1
     assert report["sessions"][0]["tokens"]["input_tokens"]["total"] == 10
 
 
 def test_claude_rows_without_safe_message_ids_are_counted_and_disclosed(tmp_path):
+    import jsonschema
+
     first = _claude_call(
         "2026-12-10T00:00:00Z", "model-a", _usage(10, 0, 0, 2),
         include_message_id=False,
@@ -703,14 +705,25 @@ def test_claude_rows_without_safe_message_ids_are_counted_and_disclosed(tmp_path
 
     report = build_usage_report(family)
 
-    assert report["family"]["status"] == "complete"
+    assert report["family"]["status"] == "indeterminate"
     assert report["sessions"][0]["assistant_calls"] == 2
-    assert report["sessions"][0]["tokens"]["input_tokens"]["total"] == 20
+    assert report["sessions"][0]["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 0, "missing_records": 2,
+    }
     assert report["family"]["issues"] == [{
-        "code": "unidentified_claude_usage", "disposition": "informational",
+        "code": "unidentified_claude_usage", "disposition": "indeterminate",
         "path": str(source),
-        "detail": "2 Claude usage rows lacked a safe message.id and were retained as separate observations",
+        "detail": (
+            "2 Claude usage rows lacked a safe message.id; token and cost usage "
+            "are unknown because the rows cannot be reliably deduplicated"
+        ),
     }]
+    schema_path = (
+        Path(__file__).resolve().parents[1] / "src" / "nyxloom" / "schemas"
+        / "session-family-usage-v1.schema.json"
+    )
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    jsonschema.Draft202012Validator(schema).validate(report)
 
 
 def test_partial_claude_index_does_not_double_count_unindexed_duplicate_ids(
@@ -757,12 +770,16 @@ def test_partial_claude_index_does_not_double_count_unindexed_duplicate_ids(
     assert calls == 2
     assert session["assistant_calls"] == 2
     assert session["tokens"]["input_tokens"] == {
-        "total": None, "recorded_total": 1, "missing_records": 1,
+        "total": 11, "recorded_total": 11, "missing_records": 0,
     }
     assert report["family"]["status"] == "indeterminate"
     assert report["family"]["issues"] == [{
         "code": "unreadable_session", "disposition": "indeterminate",
-        "path": str(root_path), "detail": "OSError: synthetic index pass failure",
+        "path": str(root_path),
+        "detail": (
+            "OSError: synthetic index pass failure; 1 message IDs absent from "
+            "the incomplete index were retained once with observed usage"
+        ),
     }]
 
 
@@ -826,7 +843,7 @@ def test_claude_usage_changed_between_passes_is_unknown_and_deduplicated(
     assert calls == 2
     assert session["assistant_calls"] == 3
     assert session["tokens"]["input_tokens"] == {
-        "total": None, "recorded_total": 1, "missing_records": 2,
+        "total": None, "recorded_total": 11, "missing_records": 1,
     }
     assert report["family"]["status"] == "indeterminate"
     assert report["family"]["issues"] == [{
@@ -835,7 +852,8 @@ def test_claude_usage_changed_between_passes_is_unknown_and_deduplicated(
         "detail": (
             "Claude usage indexing and aggregation passes disagreed: 1 new message IDs, "
             "1 changed message IDs, 0 indexed message IDs missing from aggregation; "
-            "affected IDs were represented once with unknown usage"
+            "new IDs were retained once with observed usage; changed and missing "
+            "IDs were represented once with unknown usage"
         ),
     }]
 
@@ -849,7 +867,8 @@ def test_claude_usage_missing_from_aggregation_pass_is_disclosed(monkeypatch, tm
     )
     retained = UsageRecord(
         marker="retained", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="retained", input_tokens=2,
+        assistant_call=True, message_id="retained",
+        timestamp="2026-12-10T00:00:00Z", model="model-a", input_tokens=2,
         cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
     )
     missing = replace(retained, marker="missing", message_id="missing", input_tokens=4)
@@ -873,6 +892,23 @@ def test_claude_usage_missing_from_aggregation_pass_is_disclosed(monkeypatch, tm
     assert report["sessions"][0]["tokens"]["input_tokens"] == {
         "total": None, "recorded_total": 2, "missing_records": 1,
     }
+    assert report["totals"]["by_model"] == [{
+        "model": "model-a", "usage_observed": True, "usage_records_observed": 2,
+        "assistant_calls": 2, "turns": 0,
+        "tokens": {
+            "input_tokens": {"total": None, "recorded_total": 2, "missing_records": 1},
+            "output_tokens": {"total": None, "recorded_total": 1, "missing_records": 1},
+            "cache_creation_tokens": {"total": None, "recorded_total": 0, "missing_records": 1},
+            "cache_read_tokens": {"total": None, "recorded_total": 0, "missing_records": 1},
+            "thinking_tokens": {"total": None, "recorded_total": 0, "missing_records": 2},
+        },
+        "recorded_cost_usd": {"total": None, "calls_reporting_usd": 0},
+        "recorded_cost_dimensions": {
+            "unit": None, "calls_reporting_dimensions": 0,
+            "calls_reporting_by_dimension": {}, "totals": {},
+        },
+    }]
+    assert report["totals"]["by_day"][0]["day"] == "2026-12-10"
     assert report["family"]["status"] == "indeterminate"
     assert report["family"]["issues"][0]["code"] == "claude_usage_index_mismatch"
     assert "1 indexed message IDs missing" in report["family"]["issues"][0]["detail"]
