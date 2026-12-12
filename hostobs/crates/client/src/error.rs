@@ -27,7 +27,11 @@ pub const FATAL_CODES: [&str; 10] = [
 ];
 
 /// The closed list of wire error codes (WIRE.md §10).
-pub const ERROR_CODES: [&str; 23] = [
+///
+/// `crates/client/tests/error_codes.rs` compares this list with `hostobs_serve::codes::Code::ALL`
+/// in this order, so a code added to one copy and not the other is a test failure rather than a
+/// consumer that cannot classify a code a real server sends.
+pub const ERROR_CODES: [&str; 28] = [
     "unknown-mode",
     "unsupported-version",
     "hello-required",
@@ -45,12 +49,17 @@ pub const ERROR_CODES: [&str; 23] = [
     "budget",
     "rate-limited",
     "not-found",
+    "data-gap",
     "cursor-invalid",
     "span-unknown",
     "unsupported-feature",
     "session-lost",
     "window-lost",
     "internal",
+    "unit-unresolvable",
+    "unit-not-loaded",
+    "cgroup-path-not-absolute",
+    "unit-not-running",
 ];
 
 /// Whether `code` is one of the connection-fatal codes of WIRE.md §5.4.

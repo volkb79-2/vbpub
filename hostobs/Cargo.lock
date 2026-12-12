@@ -46,6 +46,7 @@ name = "hostobs-client"
 version = "0.1.0"
 dependencies = [
  "hostobs-proto",
+ "hostobs-serve",
 ]
 
 [[package]]
@@ -68,6 +69,7 @@ version = "0.1.0"
 name = "hostobs-probe"
 version = "0.1.0"
 dependencies = [
+ "hostobs-act",
  "hostobs-kernel",
  "hostobs-model",
  "hostobs-proto",

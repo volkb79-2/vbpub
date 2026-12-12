@@ -20,8 +20,11 @@ paths are not retained together. HOB-124 records the evidence and delivery crite
 
 The observer-level request uses `HOSTOBS_OBSERVER_SOCKET`. Trusted systemd fragment roots come
 from the required, nonempty `[resource_limits].authored_fragment_roots` list in
-`/etc/hostobs/hostobsd.toml` when this verb ships; the reader will have no inline fallback.
-Do not add this table before M5: the shipped parser refuses unknown tables (exit 2). It is an annotation-grade host fact: a
+`/etc/hostobs/hostobsd.toml`, and the systemd client the reader executes comes from the required,
+absolute `[resource_limits].systemctl_path` key beside it; the reader has no inline fallback for
+either, and since M5 the table is
+required: the parser refuses a configuration without it and a start-up refuses an empty list
+(an empty list would accept no unit while the observer advertises the verb). It is an annotation-grade host fact: a
 caller reads a current answer and writes its own annotation. The result carries facts directly, not
 as a metric column, a sample or a time window. Sampling would attach an age and tick boundary to
 host policy that the caller needs at the time it acts; a window would attribute facts over an
@@ -34,6 +37,70 @@ estate's documented typo'd-slice hazard is why the reader requires `LoadState = 
 `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`. It refuses the
 request if any part of that chain cannot be established.
 
+The systemd read is one bounded `systemctl show` child (three properties, a two-second deadline
+and a 16 KiB output bound) started in `crates/act`, the one package `tools/check-lints.py` lets
+start a process. It runs on the server thread, so `resource-limits` is the second backend call
+allowed to block after `annotate` (PROBE-PROCESS.md §(b)); what bounds it is the deadline itself
+plus six byte-bounded file reads per slice. The program is the configured
+`[resource_limits].systemctl_path`, never a compiled-in name looked up in `PATH`. Two alternatives stay rejected: a system-bus client
+of our own (no such crate is in the lock file, and a hand-rolled bus is a second protocol to
+keep correct) and a worker pool with completion events (PROBE-PROCESS.md §(b), lost with D5).
+The unit's quality vocabulary is translated to the four wire states in exactly one place,
+`crates/kernel/src/resource_limits.rs`; the probe copies the four states variant for variant and
+adds no second interpretation.
+
+**The deployment grants the reader reads and nothing else.** The installed unit
+(`deploy/systemd/hostobs-probe.service`) needed no change for this adapter, and that is a
+result rather than an omission. `ProtectSystem=strict` mounts the whole hierarchy except
+`/dev`, `/proc` and `/sys` read-only, so the configured program, both fragment roots and
+`/etc/hostobs/hostobsd.toml` stay readable, and `ProtectControlGroups=yes` does the same for
+`/sys/fs/cgroup`; read-only is enough for a reader. `RestrictAddressFamilies=AF_UNIX` already
+covers the pathname unix socket `systemctl` connects to and the three listening sockets, and
+`PrivateNetwork=yes` costs the resolver nothing because a network namespace does not unshare a
+filesystem socket, and `SystemCallFilter=@system-service` already includes `@process`, so starting
+the child needs no change either. No `ReadOnlyPaths=`, `BindPaths=`, `BindReadOnlyPaths=`, `TemporaryFileSystem=`
+or `InaccessiblePaths=` entry is added: a path exception would be a second place to keep the
+deployment's paths in sync with the configuration, and it would buy nothing that a read-only
+mount does not already give. `python/tests/test_deploy_units.py` pins the argument (ProtectSystem
+is `strict`, none of those five keys is set, `AF_UNIX` is the only address family,
+`PrivateNetwork` is present and the configured program and roots live under `/usr` and `/etc`).
+The slice reads are anchored at the cgroup mount, not at the sampler's root. systemd's
+`ControlGroup` is by definition the path below the cgroup mount, so the six files are read at
+`/sys/fs/cgroup<ControlGroup>`. Reusing `probe.cgroup_root` for them was the alternative, and it is
+rejected: PROBE-PROCESS.md §(g) licenses that key to be a subtree or a fixture tree, so re-rooting
+systemd's absolute paths under it makes a healthy slice answer `unsupported` for six files that
+exist — a complete, plausible reply that says the wrong thing. The read root is therefore a fixed
+host fact and not a configuration key. The slice chain is read out of that same path —
+`slice_ancestors` walks the `.slice` components of the resolved absolute `ControlGroup` — so a
+`loaded` unit whose `ControlGroup` is empty has no chain to walk, and it answers `unit-not-running`
+(WIRE §4.13) rather than with a partial fact set.
+
+Reading systemd's `Slice` property is the recorded alternative to that refusal: a fourth `-p` on the
+same `systemctl show` child, not a guess, would let a loaded-but-not-running `.service` still answer
+its ancestor slices, with the reply's `control_group` absent. Its cost is exactly that —
+`control_group` becomes nullable, so every consumer must tell "this build did not ask" apart from
+"the unit has no cgroup". It is not taken now: a nullable field outlives the round that adds it, and
+the queue that wants it (HOB-124's vm-lab retarget, slice limits for a unit that is not running)
+can pay for it in its own contract change. When that request arrives, this paragraph is the answer to
+"why not now".
+
+Two facts stay host facts, and no gate here proves them: whether the configured program exists
+and can reach a running systemd, and whether a real cgroup tree answers the six reads. A third
+assumption is the cgroup namespace: the probe must read the same cgroup tree systemd answers from.
+A probe whose cgroup namespace differs (the containerised deployment HOB-124 exists for) answers
+`unknown` for a slice it cannot see — "could not be determined" — and never `unsupported`, which
+would claim the kernel lacks the files.
+
+**The child's program is a deployment fact.** `systemctl_path` is required, absolute and
+without `..`; the probe validates its shape at start-up and never its existence, so a host with
+no systemd client still starts and refuses each `resource-limits` request with `internal` — this
+build could not ask systemd, which is a different fact from `unit-unresolvable` (systemd reports
+that one itself, as `LoadState=not-found`). A bare `systemctl` resolved from `PATH` was rejected:
+the installed unit's
+`PATH` begins at `/usr/local/bin`, where a stray program would silently replace systemd's own
+client, and an inline name in code is a deployment fact hidden from the review that owns the
+configuration.
+
 `cpu.max` stays as quota and period. Dividing them into one derived number would lose the kernel's
 inputs, make `max` look numeric, and hide how callers should compare a child with its ancestors. A
 quota of `max` is no quota, not a very large quota; period remains its own value. PSI `avg10`,
@@ -41,10 +108,21 @@ quota of `max` is no quota, not a very large quota; period remains its own value
 
 The public refusal vocabulary is closed: `unit-unresolvable` (systemd cannot resolve the unit),
 `unit-not-loaded` (not loaded from an authored fragment root, including transient or typo-created
-slices), `cgroup-path-not-absolute` (resolved `ControlGroup` is not absolute), `unsupported` (the
+slices), `unit-not-running` (loaded, and its `ControlGroup` is empty because it is not running),
+`cgroup-path-not-absolute` (the `ControlGroup` it did resolve is not absolute), `unsupported` (the
 kernel does not provide a fact), `not-implemented` (this build does not read a fact), and `unknown`
 (the fact could not be determined). The last three are fact states; they are not interchangeable,
-and `budget` is never used for them. The current build still reserves and does not serve the verb.
+and `budget` is never used for them. The verb is served at `observer`: the probe resolves one
+unit through systemd and reads each enclosing slice. No gate proves a real host's systemd or
+cgroup answer; only a host run does (the adapter's seams are what the gate tests).
+
+**The unit name is shaped before any resolver sees it.** `unit` is 1..256 bytes of systemd's own
+charset: the class `[A-Za-z0-9:_.@\-]` plus the backslash `\` systemd uses to escape a
+character. It is deliberately not §4.2's 64-byte lower-case `name` grammar — unit names are
+case-sensitive and carry `@`, `:` and `\` — and it may not start with `-`: the name is handed to
+the configured client as one argv element, so a leading dash is refused before it can look like an
+option. A name outside that shape is `bad-request` with `detail.key` `unit`, and systemd is never
+asked; the shape decides only that the name is spellable, never that the unit exists.
 
 **One vocabulary for fact states.** A leaf `state` is not a second quality language: it maps the
 `model` quality vocabulary to the four `resource-limits/1` states once, here. `value` is the

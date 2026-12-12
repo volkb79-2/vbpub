@@ -58,12 +58,20 @@ archive: `Arc` publish, the sampler's deadline schedule and the stall evidence (
 1. Read verbs use **only the turn's published immutable state**: the `Arc<Tick>` and the turn's
    `now_ns`, which the driver sets before the turn's first core call (`Turn::begin_turn`, §(b)
    seam). `current` stops at `max_rows + 1` rows (`TooManyRows`), as it does now.
-2. `annotate` is the one backend exception: it synchronously calls `Store::record_event` on the
+2. `annotate` and `resource-limits` are the two backend exceptions, and each is bounded.
+   `annotate` synchronously calls `Store::record_event` on the
    server thread and may perform filesystem I/O. It does not fsync for an ordinary append; sealing
    a segment and any eviction done by that append can fsync. The injected monotonic clock measures
    around each append; a seal emits `hostobs-probe: events segment <name> sealed, the append
    stalled the server turn <ms> ms`. Append errors produce one line when failures begin and one
    when appends succeed again; requests do not log client strings.
+   `resource-limits` resolves the unit with one bounded child (`hostobs_act::command::bounded`:
+   a two-second deadline and a 16 KiB output bound, killed and reaped at the deadline) and then
+   reads six files of each enclosing slice through `kernel::resource_limits`, every read bounded
+   by `Bounds::POLICY`. A resolver that never answered, or answered with output that
+   established nothing about the unit, refuses `internal`; only `LoadState=not-found` (which
+   systemd prints itself, even on a failed exit) is `unit-unresolvable`. It never falls
+   back to a guess. Both exceptions still finish in the turn that parsed the request.
 3. The sampler publishes the newest `Arc<Tick>` under `Published`'s short mutex, and `begin_turn`
    clones that pointer before the turn's core calls. A seal stall blocks the server loop, including
    every client's reply and subscription tick. A stall shorter than a tick interval delays that
@@ -301,7 +309,8 @@ no path is compiled in. The installed path is `/etc/hostobs/hostobsd.toml`, and 
 unit/P-11 passes it explicitly. The file is read whole, bounded to 64 KiB, and parsed with
 `toml::from_str` into serde-derived structs carrying `toml::Spanned` fields. `toml` and `serde`
 are workspace dependencies from the P-09 lock patch; `deny_unknown_fields` is applied at the
-root, `[probe]`, `[limits]` and `[store]`. **Every key is required and there are no others:**
+root, `[probe]`, `[limits]`, `[store]` and `[resource_limits]`. **Every key is required and
+there are no others:**
 
 ```toml
 [probe]
@@ -319,11 +328,28 @@ dir = "/var/lib/hostobs/probe"     # durable cold and events root
 tmpfs_dir = "/run/hostobs/tiers"   # hot and warm tiers; must be on tmpfs
 events_cap_bytes = 67108864        # positive, at most 16 GiB, at least one segment bound
 events_ring_bytes = 4194304        # 4096..=1 GiB
+
+[resource_limits]
+authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
+                                   # required and nonempty; absolute, no `..`; the roots a
+                                   # unit's FragmentPath must be under for resource-limits
+systemctl_path = "/usr/bin/systemctl"
+                                   # required; absolute, no `..`; the systemd client the
+                                   # resolver executes
 ```
 
 - `levels` is a non-empty subset of `observe`, `operator` and `observer`, with no duplicates.
   The shipped `deploy/hostobsd.toml` serves all three.
 - `cgroup_root` is absolute, has no `..` component and contains no NUL or control character.
+- `authored_fragment_roots` is nonempty and every root is absolute with no `..` component and
+  no control character; an empty list is a start-up refusal, because it would accept no unit
+  while the observer advertises `resource-limits`.
+- `systemctl_path` is an absolute path with no `..` component and no control character: it is
+  the program the resolver executes, so the deployment names it instead of letting a `PATH`
+  entry substitute a client (under the installed unit `PATH` begins at `/usr/local/bin`).
+  Only the shape is checked at start-up. Whether the program exists and can reach systemd is
+  a host fact: it is never a start-up condition, and a resolver that cannot answer refuses
+  the request `internal` (DESIGN-GUIDE.md §"Observer host facts").
 - `store.dir` and `store.tmpfs_dir` are absolute, have no `..` component or control character,
   differ, and neither contains the other. Startup refuses an unknown or non-tmpfs
   `store.tmpfs_dir`; it never redirects tmpfs tiers below durable `store.dir`.
@@ -348,7 +374,8 @@ events_ring_bytes = 4194304        # 4096..=1 GiB
 - Every other bound stays at its compiled default (WIRE §5.1 as amended by P-06) and is announced
   in `hello.limits`. A package that needs a key adds it, required from then on.
 - `cgroup_root` is configurable so the probe can watch a subtree, or a fixture tree in a test.
-  `/proc` is fixed.
+  `/proc` is fixed. It is the sampler's root and nothing else: `resource-limits` reads systemd's
+  absolute `ControlGroup` paths below `/sys/fs/cgroup` and never below this key (WIRE §4.13).
 
 **Alternative: a full `[limits.<level>]` table mirroring `Limits`.** Lost: 69 keys (23 per level,
 three levels) that nobody changes in the slice, and P-06 is moving the unified ones to probe-wide

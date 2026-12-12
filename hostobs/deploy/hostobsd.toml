@@ -4,10 +4,6 @@ levels = ["observe", "operator", "observer"]
 tick_ms = 1000
 cgroup_root = "/sys/fs/cgroup"
 
-# Do not add [resource_limits] here before M5: the shipped parser is deny_unknown_fields
-# over these three tables and exits 2 on an unknown table. The table (with its required
-# authored_fragment_roots key) lands with the resource-limits verb.
-
 [limits]
 max_rows = 1024
 annotate_rate_per_s = 50
@@ -18,3 +14,14 @@ dir = "/var/lib/hostobs/probe"
 tmpfs_dir = "/run/hostobs/tiers"
 events_cap_bytes = 67108864
 events_ring_bytes = 4194304
+
+# HOB-124: the fragment roots `resource-limits/1` trusts. The table and both keys are
+# required (the parser refuses a configuration without them); an empty list would accept
+# no unit at all, so it is a start-up refusal too.
+[resource_limits]
+authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
+# The systemd client the resolver executes: absolute, never a `PATH` name. A host that keeps
+# its client elsewhere overrides this beside the shipped file. The installed unit needs no new
+# *path* grant for it; whether the configured program can reach a running systemd is a host
+# fact, not a grant, and no gate proves it (design guide, "Two facts stay host facts").
+systemctl_path = "/usr/bin/systemctl"

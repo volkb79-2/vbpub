@@ -37,17 +37,20 @@ HOSTOBS_OBSERVER_SOCKET=/run/hostobs/observer/hostobs.sock \
 
 Usage errors exit 2 (WIRE §8.5 and `hostobs/python/hostobs_client/mark.py`).
 
-## Observer host facts: `resource-limits/1` (declared, unserved)
+## Observer host facts: `resource-limits/1` (served at `observer`)
 
-The future observer-level `resource-limits/1` request asks for one systemd unit and returns its
+The observer-level `resource-limits/1` request asks for one systemd unit and returns its
 resolved cgroup plus per-slice facts for its containing slice and slice ancestors; if the requested unit is itself a slice, that slice is included. Connect through the public socket
 config key `HOSTOBS_OBSERVER_SOCKET`. The host config also requires a nonempty
-`[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml` when the verb ships;
-the daemon will not invent a root when this list is absent. Do not add this table before M5:
-the shipped parser refuses unknown tables (exit 2). The request is one JSON line in JSON mode:
+`[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml` and an absolute
+`[resource_limits].systemctl_path`: the systemd client the probe executes (the shipped file names
+`/usr/bin/systemctl`, never a name looked up in `PATH`). The daemon
+refuses to start without the table, will not invent a root when the list is empty, and refuses a
+program path that is not absolute. The
+request is one JSON line in JSON mode:
 
 ```sh
-python3 -c 'import os,socket; s=socket.socket(socket.AF_UNIX); s.connect(os.environ["HOSTOBS_OBSERVER_SOCKET"]); s.sendall(b"{\"verb\":\"resource-limits\",\"args\":{\"unit\":\"dev.slice\"}}\n"); print(s.makefile("r").readline(), end="")'
+python3 -c 'import os,socket; s=socket.socket(socket.AF_UNIX); s.connect(os.environ["HOSTOBS_OBSERVER_SOCKET"]); s.sendall(b"{\"verb\":\"resource-limits\",\"corr\":1,\"args\":{\"unit\":\"dev.slice\"}}\n"); print(s.makefile("r").readline(), end="")'
 ```
 
 The request line sent by that example is:
@@ -60,20 +63,24 @@ A representative successful reply has these exact WIRE field names (ellipses sta
 
 ```json
 {"ok":true,"corr":1,"result":{"unit":"dev.slice","control_group":"/dev.slice","slices":[{"unit":"dev.slice","control_group":"/dev.slice","memory":{"current":{"value":123456,"state":"value"},"max":{"value":"max","state":"value"},"high":{"value":262144,"state":"value"}},"cpu":{"max":{"quota":{"value":"max","state":"value"},"period":{"value":100000,"state":"value"}}},"psi":{"cpu":{"some":{"avg10":{"value":0.01,"state":"value"},"avg60":{"value":0.02,"state":"value"},"avg300":{"value":0.03,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}},"memory":{"some":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}}}}]}}
-||||||| de7919732
-{"ok":true,"corr":1,"result":{"unit":"dev.slice","load_state":"loaded","control_group":"/dev.slice","slices":[{"unit":"dev.slice","control_group":"/dev.slice","memory":{"current":{"value":123456,"state":"value"},"max":{"value":"max","state":"value"},"high":{"value":262144,"state":"value"}},"cpu":{"max":{"quota":{"value":"max","state":"value"},"period":{"value":100000,"state":"value"}}},"psi":{"cpu":{"some":{"avg10":{"value":0.01,"state":"value"},"avg60":{"value":0.02,"state":"value"},"avg300":{"value":0.03,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}},"memory":{"some":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}}}}]}}
 
 ```
 
-Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, and
-`cgroup-path-not-absolute` identify distinct unit-resolution failures. A fact state of `unsupported`
+Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, `unit-not-running` and
+`cgroup-path-not-absolute` identify distinct unit-resolution failures. `unit-unresolvable` is only
+systemd's own `LoadState=not-found`; when the probe cannot get an answer at all — no client, a
+deadline, an oversized or `LoadState`-less answer — the refusal is `internal` (WIRE §10), which
+is a statement about this build rather than about the unit. `unit-not-running` means the
+unit is loaded but is not running, so it has no cgroup right now: start it, or ask again while it runs. A fact state of `unsupported`
 means the kernel does not provide it; `not-implemented` means this build does not read it; `unknown`
-means it could not be determined. `budget` is not used for any of these. Once served, requests at
-`observe`, `operator` and `control` are `forbidden` (a known verb at the wrong level, WIRE §4.3); in
-the current build the reserved verb answers `unknown-verb` at every level.
+means it could not be determined. `budget` is not used for any of these. The verb is served at
+`observer` only: a request at `observe`, `operator` or `control` is `forbidden` (that level does
+not know the verb, so it is not `unknown-verb`; WIRE §4.2). What the lanes prove is the adapter's seams and the refusal
+vocabulary; no gate here runs a real systemd or reads a real cgroup tree, so a host or VM run is
+still the only proof of a real answer.
 
-**Retargeting.** Until `resource-limits` ships, the interim is cgpd extended: add `cpu.max` and one
-generic unit/pid fact verb. When this verb ships, vm-lab drops the bridge's D-Bus mount and `/hostproc`.
+**Retargeting.** The interim is cgpd extended with `cpu.max` and one generic unit/pid fact verb
+until vm-lab moves onto this verb; then vm-lab drops the bridge's D-Bus mount and `/hostproc`.
 The design keeps one privileged path, never both. See [the rationale](DESIGN-GUIDE.md#observer-host-facts-hob-124)
 and [HOB-124](../KNOWN_ISSUES_TODO_BACKLOG.md#hob-124-host-facts-for-containerised-consumers-the-requirement-is-hostobss-resource-limits-is-the-delivery-vm-lab-is-the-first-consumer).
 

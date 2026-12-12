@@ -61,6 +61,7 @@ pub mod fs;
 pub mod identity;
 pub mod parse;
 pub mod procfs;
+pub mod resource_limits;
 
 /// The model-owned quality vocabulary used by kernel readings.
 pub mod quality {

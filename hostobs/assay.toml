@@ -49,6 +49,13 @@
 # it, which is the correct behaviour and the reason they are excluded HERE, in
 # a declared list, instead of being silently absorbed.
 #
+# The M5b fix round added two integration test files,
+# `crates/serve/tests/docs_requests.rs` and `crates/client/tests/error_codes.rs`.
+# They are NOT targets either: `judge.targets` names the measured product `src`
+# files, and a test file is exercised by the lane rather than judged for
+# coverage, so declaring it would add its own lines to the denominator where a
+# floor would mean nothing.
+#
 # ## What R1 does not cover (by design, documented limit)
 #
 # - **Branches.** Stable Rust's cargo-llvm-cov writes no `BRDA:` records; it
@@ -142,6 +149,8 @@ targets = [
   "bins/probe/src/live.rs",
   "bins/probe/src/main.rs",
   "bins/probe/src/sampler.rs",
+  "bins/probe/src/systemd.rs",
+  "crates/act/src/command.rs",
   "crates/client/src/client.rs",
   "crates/client/src/error.rs",
   "crates/client/src/hello.rs",
@@ -158,6 +167,7 @@ targets = [
   "crates/kernel/src/lib.rs",
   "crates/kernel/src/parse.rs",
   "crates/kernel/src/procfs.rs",
+  "crates/kernel/src/resource_limits.rs",
   "crates/model/src/identity.rs",
   "crates/model/src/metric.rs",
   "crates/model/src/quality.rs",
@@ -184,6 +194,7 @@ targets = [
   "crates/serve/src/lines.rs",
   "crates/serve/src/query.rs",
   "crates/serve/src/registry.rs",
+  "crates/serve/src/resource_limits.rs",
   "crates/serve/src/selection.rs",
   "crates/serve/src/server.rs",
   "crates/serve/src/tick.rs",
