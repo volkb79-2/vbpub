@@ -101,6 +101,7 @@ holds the full bodies.
 | HOB-107 | Inferred span ends lose the initiating event's event/1 fields | Minor | RESOLVED (M3 B5) |
 | HOB-108 | Build the writer thread when measured seal stalls exceed one tick interval in practice | Major | OPEN (M3 B5 decision) |
 | HOB-109 | `SpanTable` has no production caller after M3 B5 | Minor | CLOSED (S3 removal) |
+| HOB-126 | The `resource-limits` resolver blocks the single serve turn for up to 2 s with no meter, so one client's retry loop slips every other client's reply and subscription tick | Minor | OPEN (M5 fix round review F9; per-tick cache and/or a per-uid credit) |
 
 ---
 
@@ -2037,3 +2038,32 @@ tests are deleted, not kept as a fallback.
 Source: the HOB-99 round-2 independent review's design critique
 (`artifacts/release-program-20261027/logs/hob99-recipe-review-20261210.md`, "Design critique"),
 and `tools/live-demo.py:332-365`.
+
+## HOB-126 — `resource-limits` blocks the single serve turn for up to two seconds with no meter
+
+**Where:** `bins/probe/src/systemd.rs:23` (`RESOLVE_DEADLINE`), `crates/act/src/command.rs:30-52`
+(`bounded`'s `thread::sleep(poll)` loop), `bins/probe/src/live.rs:402` (`resource_limits`, handled
+inline on the serve turn).
+
+`resource-limits` is the second exception to PROBE-PROCESS §(b) rule 1, and the only one with no
+meter. `annotate`, the other blocking call, is bounded by a per-uid token bucket (WIRE §4.12);
+this verb may be issued back-to-back, and each request can hold the single serve turn for up to
+two seconds while `bounded` polls its child, so every other observer client's reply and every
+subscription tick slips behind it. That defeats §(a)'s guarantee in the direction nobody expected:
+not a slow client delaying another, but a *fast* one — or any consumer retry loop during a slow
+systemd. It is also the only host contact on the request path, which a per-tick cache would remove
+entirely, at the cost of at most one tick of staleness on a verb that is explicitly
+annotation-grade *current* rather than a window.
+
+**Proposal.** Two cheap shapes, either of which is enough: (a) cache the resolution (and even the
+six slice reads) per tick in the probe's backend, so a burst of N requests for one unit resolves
+once and is answered from the published tick afterwards; (b) give the verb a per-uid credit like
+`annotate`'s, so a retry loop spends its own budget instead of every client's turn time. (a) is the
+smaller change and the better one for a consumer that queries one unit per tick; (b) covers the
+unit-churn case (a) does not.
+
+**Not this round.** Not a merge blocker: each request is bounded, and the finding is about what
+that bound costs the *other* clients. A cache needs one decision first — which tick a resolution
+belongs to (the sampler's published tick, not the request's clock).
+
+Source: the M5 fix round's independent review, finding F9, and `docs/PROBE-PROCESS.md` §(b) rule 2.

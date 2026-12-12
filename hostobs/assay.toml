@@ -49,6 +49,13 @@
 # it, which is the correct behaviour and the reason they are excluded HERE, in
 # a declared list, instead of being silently absorbed.
 #
+# The M5b fix round added two integration test files,
+# `crates/serve/tests/docs_requests.rs` and `crates/client/tests/error_codes.rs`.
+# They are NOT targets either: `judge.targets` names the measured product `src`
+# files, and a test file is exercised by the lane rather than judged for
+# coverage, so declaring it would add its own lines to the denominator where a
+# floor would mean nothing.
+#
 # ## What R1 does not cover (by design, documented limit)
 #
 # - **Branches.** Stable Rust's cargo-llvm-cov writes no `BRDA:` records; it
