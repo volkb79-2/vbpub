@@ -1308,10 +1308,10 @@ selector (§4.2) and the `resource-limits` verb (§4.13). `PROTO_MINOR` is 2 (`H
 `unknown-mode`, `unsupported-version`, `hello-required`, `bad-frame`, `frame-too-large`,
 `deadline`, `idle`, `slow-client`, `shutting-down`, `bad-request`, `unknown-verb`, `forbidden`,
 `binary-required`, `too-many-requests`, `budget`, `rate-limited`, `not-found`, `data-gap`,
-`cursor-invalid`, `span-unknown`, `unsupported-feature`, `session-lost`, `window-lost`, `internal`,
-`unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`, `unit-not-running`
-(the request refusals of `resource-limits/1`, §4.13; a code added to that capability later keeps the
-minor of the verb that introduced it, §9.1).
+`cursor-invalid`, `span-unknown`, `unsupported-feature`, `session-lost`, `window-lost`,
+`internal`, `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`,
+`unit-not-running` (the request refusals of `resource-limits/1`, §4.13; a code added to that
+capability later keeps the minor of the verb that introduced it, §9.1).
 The §5.4 fatal set is `unknown-mode`, `unsupported-version`, `hello-required`, `bad-frame`,
 `frame-too-large`, `deadline`, `idle`, `slow-client`, `shutting-down`, `binary-required`.
 The codes after `internal` are `resource-limits/1`'s (§4.13), and they belong to minor 2 — the minor
