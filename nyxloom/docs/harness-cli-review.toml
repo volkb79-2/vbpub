@@ -4186,7 +4186,7 @@ expected_exit_status = 0
 expected_stdout_contains = ""
 expected_stderr_contains = ""
 effects = ["Parser only: accepts this public grammar case and returns its parsed namespace; no command handler or filesystem effect runs."]
-test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[a39921e50fc4]", "tests/test_session_extract_usage_report.py::test_extract_usage_rejects_nonpositive_every_before_session_resolution"]
+test_ids = ["tests/cli_surface/test_review_cases.py::test_reviewed_parser_case[a39921e50fc4]", "tests/test_session_extract_usage_report.py::test_extract_usage_rejects_nonpositive_every_before_session_resolution", "tests/test_session_extract_usage_report.py::test_extract_usage_rejects_non_integer_every_before_session_resolution"]
 
 [[cases]]
 id = "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--format/--format"

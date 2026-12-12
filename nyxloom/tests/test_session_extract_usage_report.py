@@ -393,6 +393,22 @@ def test_extract_usage_rejects_nonpositive_every_before_session_resolution(capsy
     assert "must be a positive integer" in output.err
 
 
+@pytest.mark.cli_case(
+    "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/"
+    "option:route:entrypoint:nyxloom-harness/extract-usage/--every/--every",
+)
+def test_extract_usage_rejects_non_integer_every_before_session_resolution(capsys, monkeypatch):
+    def should_not_resolve(*_args, **_kwargs):
+        raise AssertionError("argument validation must happen before session resolution")
+
+    monkeypatch.setattr(locate, "resolve_session_family", should_not_resolve)
+    result = harness_main(["extract-usage", "missing-session", "--every", "not-an-integer"])
+    error = capsys.readouterr().err
+
+    assert result != 0
+    assert "must be a positive integer" in error
+
+
 def test_shared_usage_projection_matches_extract_report_and_jsonl_metrics(tmp_path):
     first = _claude_call(
         "2026-12-10T00:00:01.000Z", "claude-opus-5", _usage(12, 3, 5, 7),
@@ -811,6 +827,38 @@ def test_value_error_during_claude_index_makes_coverage_indeterminate(
     assert report["family"]["issues"] == [{
         "code": "unsupported_session_source", "disposition": "indeterminate",
         "path": str(root_path), "detail": "synthetic malformed index record",
+    }]
+
+
+def test_distinct_value_errors_from_claude_passes_are_reported(
+    monkeypatch, tmp_path,
+):
+    root_path = tmp_path / "root.jsonl"
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,),
+    )
+    calls = 0
+
+    def records(_path, source_format, *, session_id=None):
+        nonlocal calls
+        calls += 1
+        assert source_format == "claude-code"
+        raise ValueError(
+            "read pass failure" if calls == 2 else "index pass failure"
+        )
+        yield  # pragma: no cover - make this an iterator
+
+    monkeypatch.setattr(usage_report, "iter_usage_records", records)
+    report = build_usage_report(family)
+
+    assert calls == 2
+    assert report["family"]["status"] == "indeterminate"
+    assert report["family"]["issues"] == [{
+        "code": "unsupported_session_source", "disposition": "indeterminate",
+        "path": str(root_path),
+        "detail": "read pass failure; indexing pass also failed with ValueError: index pass failure",
     }]
 
 
