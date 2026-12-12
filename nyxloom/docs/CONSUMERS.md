@@ -1077,7 +1077,9 @@ when its order is knowable, a sampled parent context curve, and totals by model
 and UTC day. Codex exec usage is cumulative per thread: each linked run-file
 row contains the increment since the previous linked snapshot, while
 `thread_totals` exposes the final cumulative snapshot. Model/day totals use the
-same successive deltas. Real `codex exec --json` streams commonly omit model,
+same successive deltas. The `compactions` array lists timezone-qualified
+entries chronologically, followed by entries with unusable timestamps in
+source order. Real `codex exec --json` streams commonly omit model,
 effort, and timestamp on `turn.completed`; those values group under `unknown`,
 and First/Last/Wall remain `?`. A source with no recognized token-usage record
 has unknown token totals and an informational `no_usage_recorded` issue; explicit
@@ -1091,11 +1093,13 @@ copies make that message's token and cost dimensions unknown and family
 coverage indeterminate. Claude sources are read twice: a first streaming pass
 builds a compact, content-free usage index by safe message ID, and a second
 pass aggregates rows. Index memory grows with the number of unique safe IDs.
-Rows without a safe ID remain separate and produce an informational issue
-because they cannot be deduplicated reliably. If the passes disagree, newly
-seen or changed IDs are retained once with unknown usage, and indexed IDs
-missing from the second pass are represented once with unknown usage;
-`claude_usage_index_mismatch` marks coverage indeterminate. An unavailable or
+New IDs seen only during aggregation are retained once with the values read
+there; changed IDs and indexed IDs missing from the second pass are represented
+once with unknown usage. If indexing fails, IDs absent from its partial index
+are still retained once from the aggregation pass with observed usage, while
+the unreadable-source issue marks coverage indeterminate. Rows without a safe
+ID remain separate calls, but their token and cost values are unknown and the
+family is indeterminate because they cannot be reliably deduplicated. An unavailable or
 non-directory `--runs-dir` also produces an indeterminate issue while readable
 session data is preserved;
 `--every` must be a positive integer and fails during argument parsing.

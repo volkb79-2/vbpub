@@ -553,6 +553,11 @@ def _read_source(
                 f"; indexing pass also failed with "
                 f"{type(index_error).__name__}: {index_error}"
             )
+        if unindexed_claude_ids:
+            detail += (
+                f"; {len(unindexed_claude_ids)} message IDs absent from the "
+                "incomplete index were retained once with observed usage"
+            )
         _append_issue(
             issues, seen_issues, code=code, disposition="indeterminate", path=path,
             detail=detail,
@@ -568,6 +573,11 @@ def _read_source(
             detail += (
                 f"; indexing pass also failed with "
                 f"{type(index_error).__name__}: {index_error}"
+            )
+        if unindexed_claude_ids:
+            detail += (
+                f"; {len(unindexed_claude_ids)} message IDs absent from the "
+                "incomplete index were retained once with observed usage"
             )
         _append_issue(
             issues, seen_issues, code=code, disposition="indeterminate", path=path,
@@ -590,25 +600,29 @@ def _read_source(
                 f"{len(unindexed_claude_ids)} new message IDs, "
                 f"{len(changed_claude_ids)} changed message IDs, "
                 f"{len(missing_claude_ids)} indexed message IDs missing from aggregation; "
-                "affected IDs were represented once with unknown usage"
+                "new IDs were retained once with observed usage; changed and missing "
+                "IDs were represented once with unknown usage"
             ),
         )
     if unidentified_claude_records[0]:
         _append_issue(
             issues, seen_issues, code="unidentified_claude_usage",
-            disposition="informational", path=path,
+            disposition="indeterminate", path=path,
             detail=(
                 f"{unidentified_claude_records[0]} Claude usage rows lacked a safe "
-                "message.id and were retained as separate observations"
+                "message.id; token and cost usage are unknown because the rows "
+                "cannot be reliably deduplicated"
             ),
         )
     if read_completed and index_error is None and duplicate_claude_records:
+        duplicate_noun = "row" if duplicate_claude_records == 1 else "rows"
+        duplicate_verb = "was" if duplicate_claude_records == 1 else "were"
         _append_issue(
             issues, seen_issues, code="duplicate_claude_usage", disposition="informational",
             path=path,
             detail=(
-                f"{duplicate_claude_records} repeated Claude message usage rows were "
-                "collapsed by message ID"
+                f"{duplicate_claude_records} repeated Claude message usage "
+                f"{duplicate_noun} {duplicate_verb} collapsed by message ID"
             ),
         )
     if read_completed and index_error is None and conflicting_claude_records:
@@ -674,6 +688,23 @@ def _unknown_claude_message(record: UsageRecord) -> UsageRecord:
     )
 
 
+def _unknown_claude_usage(record: UsageRecord) -> UsageRecord:
+    """Keep row metadata but avoid presenting possibly duplicated usage as total."""
+    return replace(
+        record,
+        input_tokens=None,
+        cache_creation_tokens=None,
+        cache_creation_1h_tokens=None,
+        cache_creation_5m_tokens=None,
+        cache_read_tokens=None,
+        output_tokens=None,
+        thinking_tokens=None,
+        cost_usd=None,
+        cost_dimensions=None,
+        cost_unit=None,
+    )
+
+
 def _index_claude_message_records(
     records: Iterable[UsageRecord],
 ) -> tuple[
@@ -707,9 +738,10 @@ def _index_claude_message_records(
                 signatures[message_id] = (previous[0], previous[1], True)
                 conflicts += 1
     except (OSError, sqlite3.Error, ValueError) as exc:
-        # A failed indexing pass must not discard rows observed before the
-        # failure. The report pass below re-reads and aggregates that prefix,
-        # while _read_source retains an indeterminate issue.
+        # A failed indexing pass must not discard usage readable on the report
+        # pass. IDs missing from the partial index are deduplicated there and
+        # retained from their first observed row; _read_source marks coverage
+        # indeterminate because the index could not be completed.
         error = exc
     return signatures, duplicates, conflicts, error
 
@@ -742,14 +774,19 @@ def _iter_unique_claude_messages(
                 and record.assistant_call
             ):
                 unidentified_count[0] += 1
+                yield _unknown_claude_usage(record)
+                continue
             yield record
             continue
         if message_id not in message_index:
-            # A first-pass failure or source change can reveal IDs absent from
-            # the index. Count each once, but do not claim observed usage values.
+            # A first-pass failure or source append can reveal a new ID only in
+            # the aggregation pass. Its values were read directly, so keep the
+            # first observation and collapse later rows for the same ID. The
+            # caller still marks this source indeterminate because the passes
+            # disagree.
             if message_id not in unindexed_ids:
                 unindexed_ids.add(message_id)
-                yield _unknown_claude_message(record)
+                yield record
             continue
         indexed = message_index[message_id]
         if indexed is None:
@@ -764,11 +801,18 @@ def _iter_unique_claude_messages(
         if indexed is not None:
             missing_ids.add(message_id)
             message_index[message_id] = None
+            _, reporting_signature, _ = indexed
+            timestamp, model, effort, context_tokens, turn_count, _ = reporting_signature
             yield UsageRecord(
                 marker="claude-index-missing",
                 source_format="claude-code",
                 kind="call",
                 assistant_call=True,
+                timestamp=timestamp,
+                model=model,
+                effort=effort,
+                context_tokens_override=context_tokens,
+                turn_count=turn_count,
                 message_id=message_id,
             )
 

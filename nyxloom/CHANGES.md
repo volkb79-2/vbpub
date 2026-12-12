@@ -19,8 +19,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   compactions use their source schema and exclude failed attempts. Controller
   logs use the host-configured `--runs-dir`, and repeated sources do not mark
   an otherwise complete report partial. Claude content-block rows collapse by
-  safe `message.id`; missing IDs are disclosed, while Claude index/read-pass
-  mismatches preserve one unknown row per affected ID and mark coverage
+  safe `message.id`; rows without a safe ID retain call counts but make token
+  and cost totals unknown. New IDs seen during aggregation keep their observed
+  usage, while changed or missing IDs remain unknown and mark coverage
   indeterminate.
 - `nyxloom-harness search --view hits` searches normalized source records with
   regex/literal matching, role and record-type filters, normalized context,
