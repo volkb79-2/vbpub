@@ -16,6 +16,7 @@ from nyxloom.cli_harness import main as harness_main
 from nyxloom.session_extract import follow as follow_mod
 from nyxloom.session_extract import read_since_marker
 from nyxloom.session_extract.locate import escape_cwd
+from nyxloom.session_extract import stats as stats_mod
 
 from nyxloom import cli
 
@@ -619,6 +620,25 @@ def test_extract_report_condensed_view_by_default(tmp_path, capsys):
     assert exit_code == 0
     assert "trigger text" in out  # condensed view's header row
     assert "blocks total)" in out
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError("source disappeared"), sqlite3.OperationalError("database read failed")],
+    ids=["os-error", "sqlite-error"],
+)
+def test_extract_report_converts_source_read_errors_to_cli_errors(
+    tmp_path, capsys, monkeypatch, error,
+):
+    fp = _write_claude_code_fixture(tmp_path)
+
+    def fail_read(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(stats_mod, "build_call_rows", fail_read)
+
+    assert harness_main(["extract-report", str(fp)]) == 1
+    assert capsys.readouterr().err == f"error: {error}\n"
 
 
 def test_extract_report_detailed_is_csv_with_one_row_per_call(tmp_path, capsys):

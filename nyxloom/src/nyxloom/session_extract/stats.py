@@ -291,6 +291,8 @@ class Block:
     compact_duration_ms: int | None = None
     # Rendered rows whose usage is attributed to another row.
     n_duplicate_rows: int = 0
+    # Source messages with usage but no rendered non-boundary row to own it.
+    n_unowned_rows: int = 0
 
 
 def _parse_ts(ts: str) -> datetime | None:
@@ -632,20 +634,24 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
         message_id = message_id_by_marker.get(ev.marker)
         usage_duplicate = False
         usage_unowned = False
+        row_facts: UsageRecord | None = None
         if ev.marker in claude_dedupe.ambiguous_markers:
             usage = usage_by_marker.get(ev.marker)
         elif message_id is not None:
+            message_usage = usage_by_message_id.get(message_id)
+            row_facts = message_usage
             owner_row = first_rendered_row_by_message_id.get(message_id)
             if owner_row is None:
                 # This message rendered only as boundary events. Keep those
                 # rows as boundaries; source usage, if present, has no owner.
-                usage_unowned = usage_by_message_id.get(message_id) is not None
+                usage_unowned = message_usage is not None
                 usage = None
             else:
                 usage_duplicate = owner_row != row_index
-                usage = None if usage_duplicate else usage_by_message_id.get(message_id)
+                usage = None if usage_duplicate else message_usage
         else:
             usage = usage_by_marker.get(ev.marker)
+            row_facts = usage
 
         ts = _parse_ts(ev.timestamp)
         elapsed = (ts - prev_ts).total_seconds() if ts and prev_ts else None
@@ -704,8 +710,10 @@ def _build_call_rows_claude_code(path: Path, session_id: str | None) -> list[Cal
                 None if usage_is_unattributed else usage.thinking_tokens
                 if usage is not None else 0
             ),
-            model=usage.model if usage else None,
-            effort=usage.effort if usage else None,
+            # Model and effort describe the source message even when this
+            # rendered row must not carry its usage dimensions.
+            model=row_facts.model if row_facts else None,
+            effort=row_facts.effort if row_facts else None,
             checkpoint_score=ev.checkpoint_score,
             is_real_lifecycle=(
                 ev.kind is EventKind.LIFECYCLE_MARKER
@@ -1089,7 +1097,7 @@ def _sum_recorded(rows: list[CallRow], field_name: str) -> int | None:
         getattr(row, field_name) for row in rows
         if not row.usage_duplicate and not row.usage_unowned
     ]
-    return None if any(value is None for value in values) else sum(values)
+    return None if not values or any(value is None for value in values) else sum(values)
 
 
 def _block_cost(rows: list[CallRow]) -> float | None:
@@ -1208,6 +1216,7 @@ def build_blocks(rows: list[CallRow]) -> list[Block]:
             compact_post_tokens=trigger.compact_post_tokens if is_real else None,
             compact_duration_ms=trigger.compact_duration_ms if is_real else None,
             n_duplicate_rows=sum(1 for row in current if row.usage_duplicate),
+            n_unowned_rows=sum(1 for row in current if row.usage_unowned),
         ))
 
     for row in rows:
@@ -1261,8 +1270,10 @@ def _merge_compaction_cluster(run: list[Block], real_trigger: Block | None = Non
     real = next((m for m in run if m.contains_real_lifecycle_marker), run[0])
     last = run[-1]
     duplicate_rows = sum(member.n_duplicate_rows for member in run)
+    unowned_rows = sum(member.n_unowned_rows for member in run)
     if real_trigger is not None:
         duplicate_rows += real_trigger.n_duplicate_rows
+        unowned_rows += real_trigger.n_unowned_rows
     if real_trigger is not None:
         return replace(
             last,
@@ -1277,6 +1288,7 @@ def _merge_compaction_cluster(run: list[Block], real_trigger: Block | None = Non
             compact_post_tokens=real.compact_post_tokens,
             compact_duration_ms=real.compact_duration_ms,
             n_duplicate_rows=duplicate_rows,
+            n_unowned_rows=unowned_rows,
         )
     dated = [(t, m) for m in run if (t := _parse_ts(m.trigger_timestamp))]
     earliest = min(dated, key=lambda pair: pair[0])[1].trigger_timestamp if dated else real.trigger_timestamp
@@ -1293,6 +1305,7 @@ def _merge_compaction_cluster(run: list[Block], real_trigger: Block | None = Non
         compact_post_tokens=real.compact_post_tokens,
         compact_duration_ms=real.compact_duration_ms,
         n_duplicate_rows=duplicate_rows,
+        n_unowned_rows=unowned_rows,
     )
 
 
@@ -1440,7 +1453,7 @@ def render_detailed_text(rows: list[CallRow]) -> str:
     return "\n".join(lines) + "\n"
 
 
-_TABLE_WIDTH = 115
+_TABLE_WIDTH = 124
 
 # compactMetadata.trigger's real observed values (dstdns 8ebff140 replay,
 # E-009/E-012) -> the reader-facing label. "Steered" over "Manual" to match
@@ -1541,7 +1554,7 @@ def render_condensed(blocks: list[Block]) -> str:
     lines = [
         (
             "cp = checkpoint-scored assistant turns; minor = other (non-checkpoint) assistant prose turns; "
-            "calls = unique responses; duplicates = rows whose usage is attributed elsewhere; "
+            "calls = unique responses; duplicates = repeated rows; unowned = usage present only on boundary rows; "
             "row 1/block = the first real response (cache_r/cache_w here is the actual cache-warmth signal); "
             "dur = this row's own span (start of its first call to the return of its last), not a gap to the next row"
         ),
@@ -1550,7 +1563,7 @@ def render_condensed(blocks: list[Block]) -> str:
             "(also input tokens, just already-cached ones -- in + cache_w + cache_r = this call's real input size)"
         ),
         (
-            f"{'#':>3} {'kind':<11} {'time':<8} {'dur':>7} {'calls':>5} {'duplicates':>10} {'cp':>3} {'minor':>5} "
+            f"{'#':>3} {'kind':<11} {'time':<8} {'dur':>7} {'calls':>5} {'duplicates':>10} {'unowned':>8} {'cp':>3} {'minor':>5} "
             f"{'in':>8} {'cache_w':>8} {'cache_r':>8} {'out':>7} {'peak_ctx':>9}  trigger text"
         ),
         "-" * _TABLE_WIDTH,
@@ -1559,7 +1572,7 @@ def render_condensed(blocks: list[Block]) -> str:
     shown = 0
     line_no = 0  # every PRINTED row's own number, trigger and ↳agents alike
     total_calls = total_cp = total_minor = 0
-    total_duplicates = 0
+    total_duplicates = total_unowned = 0
     total_in: int | None = 0
     total_cache_w: int | None = 0
     total_cache_r: int | None = 0
@@ -1569,23 +1582,24 @@ def render_condensed(blocks: list[Block]) -> str:
     for b in blocks:
         total_calls += (1 if b.has_response else 0) + b.n_trailing_calls
         total_duplicates += b.n_duplicate_rows
+        total_unowned += b.n_unowned_rows
         total_cp += b.n_checkpoints
         total_minor += b.n_minor_updates
         total_in = _add_recorded(total_in, _add_recorded(
             b.first_response_input_tokens if b.has_response else 0,
-            b.sum_input_tokens,
+            b.sum_input_tokens if b.n_trailing_calls else 0,
         ))
         total_cache_w = _add_recorded(total_cache_w, _add_recorded(
             b.first_response_cache_creation_tokens if b.has_response else 0,
-            b.sum_cache_creation_tokens,
+            b.sum_cache_creation_tokens if b.n_trailing_calls else 0,
         ))
         total_cache_r = _add_recorded(total_cache_r, _add_recorded(
             b.first_response_cache_read_tokens if b.has_response else 0,
-            b.sum_cache_read_tokens,
+            b.sum_cache_read_tokens if b.n_trailing_calls else 0,
         ))
         total_out = _add_recorded(total_out, _add_recorded(
             b.first_response_output_tokens if b.has_response else 0,
-            b.sum_output_tokens,
+            b.sum_output_tokens if b.n_trailing_calls else 0,
         ))
         if b.has_response or b.n_trailing_calls:
             if total_peak_ctx is None or b.peak_context_size is None:
@@ -1600,7 +1614,7 @@ def render_condensed(blocks: list[Block]) -> str:
         own_dur = _row_duration_s(b.trigger_timestamp, b.first_response_timestamp) if b.has_response else None
         lines.append(
             f"{line_no:>3} {b.trigger_kind:<11} {_fmt_time(b.trigger_timestamp):<8} "
-            f"{_fmt_elapsed(own_dur):>7} {(1 if b.has_response else 0):>5} {b.n_duplicate_rows:>10} "
+            f"{_fmt_elapsed(own_dur):>7} {(1 if b.has_response else 0):>5} {b.n_duplicate_rows:>10} {b.n_unowned_rows:>8} "
             f"{0:>3} {0:>5} "
             f"{_display_count(b.first_response_input_tokens if b.has_response else None):>8} "
             f"{_display_count(b.first_response_cache_creation_tokens if b.has_response else None):>8} "
@@ -1614,22 +1628,26 @@ def render_condensed(blocks: list[Block]) -> str:
             top_tools = sorted(b.tool_call_counts.items(), key=lambda kv: -kv[1])[:4]
             tool_summary = ", ".join(f"{t}×{n}" for t, n in top_tools)
             lines.append(
-                f"{line_no:>3} {'  ↳agents':<11} {'':<8} {_fmt_elapsed(trailing_dur):>7} {b.n_trailing_calls:>5} "
-                f"{'':>10} {b.n_checkpoints:>3} {b.n_minor_updates:>5} "
-                f"{_display_count(b.sum_input_tokens):>8} "
-                f"{_display_count(b.sum_cache_creation_tokens):>8} "
-                f"{_display_count(b.sum_cache_read_tokens):>8} "
-                f"{_display_count(b.sum_output_tokens):>7} "
-                f"{_display_count(b.peak_context_size):>9}  {tool_summary}"
+                f"{line_no:>3} {'  ↳agents':<11} {'':<8} {_fmt_elapsed(trailing_dur):>7} "
+                f"{_display_count(b.n_trailing_calls if b.n_trailing_calls else None):>5} "
+                f"{'':>10} {'':>8} {b.n_checkpoints:>3} {b.n_minor_updates:>5} "
+                f"{_display_count(b.sum_input_tokens if b.n_trailing_calls else None):>8} "
+                f"{_display_count(b.sum_cache_creation_tokens if b.n_trailing_calls else None):>8} "
+                f"{_display_count(b.sum_cache_read_tokens if b.n_trailing_calls else None):>8} "
+                f"{_display_count(b.sum_output_tokens if b.n_trailing_calls else None):>7} "
+                f"{_display_count(b.peak_context_size if b.n_trailing_calls else None):>9}  {tool_summary}"
             )
 
+    if total_calls == 0:
+        total_in = total_cache_w = total_cache_r = total_out = total_peak_ctx = None
     lines.append("-" * _TABLE_WIDTH)
     lines.append(
-        f"{'':>3} {'':<11} {'':<8} {'':>7} {total_calls:>5} {total_duplicates:>10} {total_cp:>3} {total_minor:>5} "
+        f"{'':>3} {'':<11} {'':<8} {'':>7} {total_calls:>5} {total_duplicates:>10} {total_unowned:>8} {total_cp:>3} {total_minor:>5} "
         f"{_display_count(total_in):>8} {_display_count(total_cache_w):>8} "
         f"{_display_count(total_cache_r):>8} {_display_count(total_out):>7} "
         f"{_display_count(total_peak_ctx):>9}  "
-        f"({shown} rows shown, {len(blocks)} blocks total; duplicate rows excluded: {total_duplicates})"
+        f"({shown} rows shown, {len(blocks)} blocks total) "
+        f"(duplicate rows excluded: {total_duplicates}; unowned rows excluded: {total_unowned})"
     )
     return "\n".join(lines) + "\n"
 

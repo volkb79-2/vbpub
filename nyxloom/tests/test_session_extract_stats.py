@@ -148,6 +148,7 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
     }
     question = _rec(
         type="assistant", uuid="ask-user-copy", timestamp="2026-01-01T00:00:01Z",
+        effort="high",
         message={**shared_message, "content": [{
             "type": "tool_use", "id": "ask-1", "name": "AskUserQuestion",
             "input": {"questions": [{
@@ -189,11 +190,20 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
     assert boundary_only[0].cache_creation_tokens is None
     assert boundary_only[0].cache_read_tokens is None
     assert boundary_only[0].output_tokens is None
+    assert boundary_only[0].model == "claude-sonnet-5"
+    assert boundary_only[0].effort == "high"
     assert boundary_only[0].tools_called == ["AskUserQuestion"]
     boundary_only_blocks = stats.build_blocks(boundary_only)
     assert boundary_only_blocks[0].tool_call_counts == {"AskUserQuestion": 1}
+    assert boundary_only_blocks[0].n_unowned_rows == 1
     assert boundary_only_blocks[0].first_response_input_tokens is None
     assert boundary_only_blocks[0].peak_context_size is None
+    condensed_boundary_only = stats.render_condensed(boundary_only_blocks)
+    agent_line = next(line for line in condensed_boundary_only.splitlines() if "↳agents" in line)
+    agent_fields = agent_line.split()
+    assert agent_fields[3] == "—" and agent_fields[6:10] == ["—"] * 4
+    assert "unowned rows excluded: 1" in condensed_boundary_only
+    assert "unowned" in condensed_boundary_only.splitlines()[2]
 
     import csv
     import io
@@ -236,6 +246,36 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
 
     csv_rows = list(csv.DictReader(io.StringIO(stats.render_detailed_csv(mixed_rows))))
     assert [row["tools_called"] for row in csv_rows] == ["read", "AskUserQuestion"]
+
+
+def test_ambiguous_claude_row_marker_keeps_usage_unknown(tmp_path):
+    records = [
+        _rec(
+            type="assistant", uuid="reused-row", timestamp="2026-01-01T00:00:01Z",
+            message={
+                "role": "assistant", "id": "message-one", "model": "model-one",
+                "usage": _usage(input_tokens=12),
+                "content": [{"type": "text", "text": "First source row."}],
+            },
+        ),
+        _rec(
+            type="assistant", uuid="reused-row", timestamp="2026-01-01T00:00:02Z",
+            message={
+                "role": "assistant", "id": "message-two", "model": "model-two",
+                "usage": _usage(input_tokens=20),
+                "content": [{"type": "text", "text": "Second source row."}],
+            },
+        ),
+    ]
+    path = tmp_path / "ambiguous-claude-row-marker.jsonl"
+    path.write_text("\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8")
+
+    rows = stats.build_call_rows(path, fmt="claude-code")
+
+    assert len(rows) == 2
+    assert [row.marker for row in rows] == ["reused-row", "reused-row"]
+    assert all(row.input_tokens is None for row in rows)
+    assert all(row.model is None for row in rows)
 
 
 def test_claude_tool_names_survive_matching_discarded_sidechain_copy(tmp_path):
@@ -327,7 +367,7 @@ def test_condensed_marks_duplicate_only_response_as_a_copy_not_a_zero_answer(tmp
     second_line = next(line for line in condensed.splitlines() if "Second ask." in line)
     fields = second_line.partition("Second ask.")[0].split()
     assert fields[3:5] == ["0", "1"]  # zero unique calls, one duplicate usage row
-    assert fields[7:12] == ["—"] * 5  # no measured zero response is printed
+    assert fields[8:13] == ["—"] * 5  # no measured zero response is printed
     assert "duplicates" in condensed
     assert "duplicate rows excluded: 1" in condensed
 
@@ -624,6 +664,10 @@ def _write_compaction_recovery_fixture(tmp_path: Path) -> Path:
                        "usage": _usage(cache_read=900000), "content": [{"type": "text", "text": "Here it is."}]}),
         _rec(type="user", uuid="u_dispatch", timestamp="2026-01-01T00:00:06Z",
              message={"role": "user", "content": "/compact KEEP: exact per-package state"}),
+        _rec(type="assistant", uuid="a1-cluster-copy", timestamp="2026-01-01T00:00:07Z",
+             message={"role": "assistant", "id": "message-a1", "model": "claude-sonnet-5",
+                       "usage": _usage(cache_read=900000),
+                       "content": [{"type": "text", "text": "Repeated before compaction."}]}),
         _rec(type="system", subtype="compact_boundary", uuid="lc1", timestamp="2026-01-01T00:00:10Z",
              compactMetadata={"trigger": "manual", "preTokens": 500000, "postTokens": 10000, "durationMs": 100000}),
         _rec(type="user", uuid="lcs1", timestamp="2026-01-01T00:00:11Z", isCompactSummary=True,
@@ -651,6 +695,8 @@ def test_coalesce_compaction_cluster_keeps_the_real_post_compaction_work_visible
     blocks = stats.build_blocks(rows)
     a3 = next(r for r in rows if r.marker == "a3")
     a4 = next(r for r in rows if r.marker == "a4")
+    repeated = next(r for r in rows if r.marker == "a1-cluster-copy")
+    assert repeated.usage_duplicate
 
     # u1 ("give me a compaction prompt"), the merged compaction cluster
     # (u_dispatch + lc1 + lcs1), and u2 -- three blocks, not five: the run
@@ -674,6 +720,7 @@ def test_coalesce_compaction_cluster_keeps_the_real_post_compaction_work_visible
     assert compaction.first_response_cache_read_tokens == a3.cache_read_tokens
     assert compaction.n_trailing_calls == 1
     assert compaction.sum_cache_read_tokens == a4.cache_read_tokens
+    assert compaction.n_duplicate_rows == 1
 
     text = stats.render_condensed(blocks)
     assert "[Steered, LLM-Endpoint, 500,000→10,000 tok, 100.0s]" in text
@@ -682,6 +729,7 @@ def test_coalesce_compaction_cluster_keeps_the_real_post_compaction_work_visible
     assert "40000" in text
     assert "45000" in text
     assert "Bash×1" in text
+    assert "duplicate rows excluded: 1" in text
 
 
 def _write_auto_compaction_swallowed_ask_fixture(tmp_path: Path) -> Path:

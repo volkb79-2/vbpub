@@ -26,8 +26,22 @@ coverage contract.
 The Claude adapter's `_load_records` and the shared usage reader also accept
 different source universes for valid non-object JSON: `_load_records` calls
 `.get()` while classifying the decoded value and raises, while the shared JSONL
-reader skips it. Align the adapter's behavior with the documented malformed-row
-contract rather than letting one consumer fail and another report partial data.
+reader skips it. Their UTF-8 error policies differ too: `_load_records` decodes
+with `errors="ignore"`, while the shared reader uses `errors="replace"`; a
+corrupt byte can therefore disappear in one consumer but become a replacement
+character (and possibly invalid JSON) in another, changing source positions and
+coverage counts. Align both behaviors with the documented malformed-row
+contract rather than letting consumers see different source records.
+
+The Claude projection in `jsonl-metrics.py` indexes only safe, non-conflicted
+message IDs with a qualified timestamp and at least one valid core token
+dimension. Its tool-use pass rebuilds that call index, then associates tool
+blocks from every matching copy (including a copy with an invalid timestamp)
+with the indexed call. Conflicted, unidentified, timestamp-unqualified, and
+all-unknown-usage rows are omitted without a count; record this exclusion policy
+and share the content-free projection where possible. `load_calls` also maps
+missing token dimensions to zero (`value or 0`), so unknown usage can appear as a
+measured zero; preserve unknowns or disclose that conversion.
 
 ## Wanted
 

@@ -7,6 +7,7 @@ Handlers keep their lazy imports and domain-specific safeguards here.
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -1686,7 +1687,7 @@ def cmd_extract_report(args) -> int:
     try:
         resolved_format = args.format or detect(path).name
         rows = stats.build_call_rows(path, fmt=resolved_format, session_id=session_id)
-    except (NotImplementedError, ValueError) as e:
+    except (NotImplementedError, OSError, sqlite3.Error, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
