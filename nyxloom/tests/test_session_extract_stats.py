@@ -139,6 +139,53 @@ def test_build_call_rows_pulls_real_usage_fields(tmp_path):
     assert lc.compact_duration_ms == 150000
 
 
+def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
+    shared_message = {
+        "role": "assistant",
+        "id": "ask-user-message",
+        "model": "claude-sonnet-5",
+        "usage": _usage(input_tokens=12, cache_creation=3, cache_read=5, output_tokens=7),
+    }
+    question = _rec(
+        type="assistant", uuid="ask-user-copy", timestamp="2026-01-01T00:00:01Z",
+        message={**shared_message, "content": [{
+            "type": "tool_use", "id": "ask-1", "name": "AskUserQuestion",
+            "input": {"questions": [{
+                "question": "Which host?", "header": "Host",
+                "options": [{"label": "A", "description": "The first host."}],
+            }]},
+        }]},
+    )
+    text = _rec(
+        type="assistant", uuid="ask-user-text-copy", timestamp="2026-01-01T00:00:02Z",
+        message={**shared_message, "content": [{"type": "text", "text": "Use host A."}]},
+    )
+    path = tmp_path / "ask-user-copy.jsonl"
+    path.write_text(
+        "\n".join(json.dumps(record) for record in (question, text)) + "\n",
+        encoding="utf-8",
+    )
+
+    rows = stats.build_call_rows(path, fmt="claude-code")
+    boundary = next(row for row in rows if row.marker == "ask-user-copy")
+    response = next(row for row in rows if row.marker == "ask-user-text-copy")
+
+    assert boundary.kind == "qa" and boundary.usage_duplicate
+    assert response.kind == "assistant_minor"
+    assert response.usage_duplicate is False
+    assert response.input_tokens == 12
+    blocks = stats.build_blocks(rows)
+    assert blocks[0].first_response_input_tokens == 12
+    assert blocks[0].n_trailing_calls == 0
+
+    boundary_only_path = tmp_path / "ask-user-boundary-only.jsonl"
+    boundary_only_path.write_text(json.dumps(question) + "\n", encoding="utf-8")
+    boundary_only = stats.build_call_rows(boundary_only_path, fmt="claude-code")
+    assert len(boundary_only) == 1
+    assert boundary_only[0].kind == "qa"
+    assert boundary_only[0].usage_duplicate is False
+
+
 def test_elapsed_since_prev_tracks_real_gaps(tmp_path):
     fp = _write_fixture(tmp_path)
     rows = stats.build_call_rows(fp)

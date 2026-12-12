@@ -295,12 +295,19 @@ copy can be discarded after the ID is marked consumed, leaving a falsely
 complete numeric total. One-pass resolution closes that race at the cost of
 O(normalized source rows) content-free memory in the worst case. The removed
 `claude_usage_index_mismatch` issue code described that two-pass design and was
-removed before release. Identical copies collapse informationally. Conflicting
-usage signatures make that call's token and cost values unknown, retain metadata
-from its first row, and make the family indeterminate. Rows without a safe ID
-remain separate calls with unknown token and cost values. Conflicted and
-unidentified costs are withheld from the reported-cost subtotal, not counted as
-observed zeroes. A source-reader IO failure produces an indeterminate
+removed before release. Usage belongs to a safe `message.id`, so `extract-report`
+attributes it once to the first rendered non-boundary row and marks later rows
+as copies, not missing usage; if no non-boundary event renders, no boundary
+row owns that usage. A reused row UUID withholds usage when its rows
+map to different message IDs (including a missing ID alongside a safe ID),
+because that marker no longer identifies one message; repeats that map to the
+same safe ID remain ordinary message duplicates. Identical copies collapse
+informationally. Conflicting usage signatures make that call's token and cost
+values unknown, retain metadata from its first row, and make the family
+indeterminate. Rows without a safe ID remain separate calls with unknown token
+and cost values. Conflicted and unidentified costs are withheld from the
+reported-cost subtotal, not counted as observed zeroes. A source-reader IO
+failure produces an indeterminate
 `unreadable_*` issue and reports how many normalized records were read before
 it; a parse or format error produces a partial `unsupported_*` issue with the
 same count. Skipped malformed JSONL lines and malformed OpenCode message rows
