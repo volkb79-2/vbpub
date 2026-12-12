@@ -108,4 +108,3 @@ fn a_relative_control_group_is_not_absolute() {
         Err(LimitsRefusal::CgroupPathNotAbsolute)
     );
 }
-
