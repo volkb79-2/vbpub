@@ -132,8 +132,16 @@ fn host(answer: Result<Resolution, LimitsRefusal>, fs: MemFs) -> HostFacts {
 const CGROUP_MOUNT: &str = "/sys/fs/cgroup";
 
 fn add_slice(fs: &mut MemFs, path: &str, memory: &str, quota: &str, inode: u64) {
-    fs.file(format!("{CGROUP_MOUNT}{path}/memory.current"), memory, inode);
-    fs.file(format!("{CGROUP_MOUNT}{path}/memory.max"), "max\n", inode + 1);
+    fs.file(
+        format!("{CGROUP_MOUNT}{path}/memory.current"),
+        memory,
+        inode,
+    );
+    fs.file(
+        format!("{CGROUP_MOUNT}{path}/memory.max"),
+        "max\n",
+        inode + 1,
+    );
     fs.file(format!("{CGROUP_MOUNT}{path}/cpu.max"), quota, inode + 2);
     fs.file(
         format!("{CGROUP_MOUNT}{path}/cpu.pressure"),

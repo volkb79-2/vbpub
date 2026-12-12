@@ -99,16 +99,20 @@ fn every_request_example_in_the_adopter_documents_is_accepted() {
                 .iter()
                 .find(|(refused, _)| refused == &example)
             {
-                assert!(classify(&observer_request(example.as_bytes())).is_err(), "{reason}");
+                assert!(
+                    classify(&observer_request(example.as_bytes())).is_err(),
+                    "{reason}"
+                );
                 continue;
             }
-            let dispatch = classify(&observer_request(example.as_bytes())).unwrap_or_else(|refusal| {
-                panic!(
-                    "{document}: {example} is refused: {} {:?}",
-                    refusal.code.name(),
-                    refusal.detail
-                )
-            });
+            let dispatch =
+                classify(&observer_request(example.as_bytes())).unwrap_or_else(|refusal| {
+                    panic!(
+                        "{document}: {example} is refused: {} {:?}",
+                        refusal.code.name(),
+                        refusal.detail
+                    )
+                });
             assert_ne!(dispatch.corr, 0, "{document}: {example}");
         }
     }
