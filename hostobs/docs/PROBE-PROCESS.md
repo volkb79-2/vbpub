@@ -59,8 +59,9 @@ archive: `Arc` publish, the sampler's deadline schedule and the stall evidence (
    `now_ns`, which the driver sets before the turn's first core call (`Turn::begin_turn`, §(b)
    seam). `current` stops at `max_rows + 1` rows (`TooManyRows`), as it does now.
 2. `annotate` and `resource-limits` are the two backend exceptions. `resource-limits` is
-   bounded by its child's deadline; `annotate` is bounded only by measurement — an append can
-   block the turn on an fsync when it seals a segment or evicts (rule 3 above, WIRE §4.12).
+   bounded by its child's deadline; `annotate` carries no bound — an append can block the turn
+   on an fsync when it seals a segment or evicts, and the clock measures that stall without
+   capping it (rule 3 above, WIRE §4.12).
    `annotate` synchronously calls `Store::record_event` on the
    server thread and may perform filesystem I/O. It does not fsync for an ordinary append; sealing
    a segment and any eviction done by that append can fsync. The injected monotonic clock measures

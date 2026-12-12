@@ -11,7 +11,8 @@
   at most 256 B): past the cap a name is still resolved but not kept, and no entry the tick
   already served is evicted, so a cached answer stays that tick's answer. A consumer walking
   many distinct units still pays one bounded resolution per distinct name per tick, with no
-  meter, and a resolution — a refusal included — answers for the rest of the tick (up to 60 s);
+  meter, and a resolution — a refusal included — answers for the rest of the tick while it is
+  kept (up to 60 s);
   the per-uid credit that would meter that churn is filed as HOB-133. Witnesses:
   `one_tick_resolves_a_unit_once_however_many_requests_name_it`,
   `a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver`,

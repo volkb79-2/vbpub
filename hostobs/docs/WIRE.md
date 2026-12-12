@@ -803,11 +803,13 @@ never converted to a large number. A returned unit must resolve through systemd 
 loaded`, with a `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`; it
 must not be inferred from a name or cgroup directory alone. The resolved unit belongs to the
 turn's published tick: the resolution — a `control_group` or one of the refusals below — is what
-the probe established for that tick, so it may have been resolved earlier in that tick, and a
-unit that starts or stops inside a tick keeps answering with that tick's resolution (an earlier
-`unit-not-running`, or a `control_group` the unit has since left, whose slice facts are then
-`unknown`) until a request is served under the next published tick; the `slices` facts are read
-for the request itself. The allowed roots come from the required,
+the probe established for that tick, and it is kept for the rest of that tick (a tick's cache
+holds at most 128 distinct names; past that cap a name is resolved again), so `control_group` may
+have been resolved earlier in that tick, and a unit that starts or stops inside a tick may keep
+answering with that tick's earlier resolution — an earlier `unit-not-running`, or a
+`control_group` the unit has since left, whose slice facts read at that path and are `unknown`
+when the path is gone — until a request is served under the next published tick; the `slices`
+facts are read for the request itself. The allowed roots come from the required,
 nonempty `[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml`, and the
 systemd client the probe executes comes from the required, absolute `[resource_limits].systemctl_path`
 beside it (there is no `PATH` lookup); there is no

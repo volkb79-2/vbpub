@@ -73,8 +73,9 @@ deadline, an oversized or `LoadState`-less answer — the refusal is `internal` 
 is a statement about this build rather than about the unit. `unit-not-running` means the
 unit is loaded but was not running when the tick's resolution was made, so it had no cgroup in
 that tick: start it, or ask again in the next published tick. A resolution — a refusal
-included — belongs to the tick it was made in (WIRE §4.13), so a retry inside that tick repeats
-it, and a unit that starts or stops mid-tick keeps answering with it until the next tick. A fact state of `unsupported`
+included — belongs to the tick it was resolved in (WIRE §4.13), so a retry inside that tick
+repeats it while the tick's cache holds that name (a tick keeps at most 128 distinct names),
+and the next tick is the reliable answer. A fact state of `unsupported`
 means the kernel does not provide it; `not-implemented` means this build does not read it; `unknown`
 means it could not be determined. `budget` is not used for any of these. The verb is served at
 `observer` only: a request at `observe`, `operator` or `control` is `forbidden` (that level does
