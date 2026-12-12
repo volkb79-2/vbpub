@@ -1089,17 +1089,27 @@ and can overcount if the same thread resumes in another file. Pi
 post-compaction token counts are estimates. Missing token dimensions remain
 unknown, and transcript content is never rendered. Claude assistant rows with
 the same safe `message.id` collapse to one usage observation. Conflicting
-copies make that message's token and cost dimensions unknown and family
-coverage indeterminate. Claude sources are read twice: a first streaming pass
-builds a compact, content-free usage index by safe message ID, and a second
-pass aggregates rows. Index memory grows with the number of unique safe IDs.
-New IDs seen only during aggregation are retained once with the values read
-there; changed IDs and indexed IDs missing from the second pass are represented
-once with unknown usage. If indexing fails, IDs absent from its partial index
-are still retained once from the aggregation pass with observed usage, while
-the unreadable-source issue marks coverage indeterminate. Rows without a safe
-ID remain separate calls, but their token and cost values are unknown and the
-family is indeterminate because they cannot be reliably deduplicated. An unavailable or
+copies for indexed IDs make token and cost usage unknown; conflicting copies
+of new IDs first seen during aggregation retain the first observed usage. Both
+conflicts make coverage indeterminate and are disclosed in `family.issues`.
+Timestamp, model, effort, and context metadata are retained for unknown-usage
+rows only when both passes agree on those fields. Claude sources are read
+twice: a first streaming pass builds a compact, content-free usage
+index by safe message ID, and a second pass aggregates rows. Index memory grows
+with the number of unique safe IDs. New IDs seen only during aggregation are
+retained once with the values read there; an unconflicted new ID is an ordinary
+append and does not make coverage indeterminate. Repeated rows for those IDs
+are compared by usage signature; identical copies collapse informationally,
+while conflicting copies make coverage indeterminate and retain the first
+observed values. Changed IDs and indexed IDs missing from the second pass are
+represented once with unknown usage and make coverage indeterminate. If
+indexing fails, IDs absent from its partial index are retained once from
+aggregation with observed usage, with repeated/conflicting rows and
+changed/missing IDs included in the issue detail. IO failures use
+`unreadable_*`; a parse-only index failure uses `unsupported_*`; both make
+coverage indeterminate. Rows without a safe ID remain separate calls, but
+their token and cost values are unknown and the family is indeterminate
+because they cannot be reliably deduplicated. An unavailable or
 non-directory `--runs-dir` also produces an indeterminate issue while readable
 session data is preserved;
 `--every` must be a positive integer and fails during argument parsing.
@@ -1113,10 +1123,14 @@ Its top-level keys are
 for traceability. Token dimensions carry `total`, `recorded_total`, and
 `missing_records`; `total` is `null` when usage is absent or a record omitted
 that dimension. `usage_observed` and `usage_records_observed` distinguish
-missing usage from an observed zero. Each issue has `code`, `disposition`,
-`path`, and `detail`; dispositions are `informational`, `partial`, or
+missing usage from an observed zero; they can be true while one or more token
+dimensions remain unknown. `recorded_cost_usd.total` sums only costs reported
+by sources, and `calls_reporting_usd` counts those calls; it is not an
+estimated full-family cost when some calls report no cost. Each issue has
+`code`, `disposition`, `path`, and `detail`; dispositions are `informational`, `partial`, or
 `indeterminate`. The vocabulary includes `no_usage_recorded`,
 `unidentified_claude_usage`, `claude_usage_index_mismatch`,
+`conflicting_claude_usage`,
 `run_source_relocated`, duplicate-source codes, missing/unsupported-source
 codes, and unreadable-source codes; the session-extract README lists the full
 code set by disposition. An unsupported-source issue from a failed Claude

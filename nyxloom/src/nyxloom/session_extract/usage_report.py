@@ -478,6 +478,48 @@ def _append_issue(
     })
 
 
+def _count_phrase(count: int, singular: str, plural: str) -> str:
+    return f"{count} {singular if count == 1 else plural}"
+
+
+def _index_failure_detail(
+    detail: str, *, unindexed_ids: dict[str, tuple[Any, ...]], unindexed_duplicates: int,
+    unindexed_conflicts: set[str], changed_ids: set[str], missing_ids: set[str],
+) -> str:
+    details: list[str] = []
+    if unindexed_ids:
+        count = len(unindexed_ids)
+        details.append(
+            f"{_count_phrase(count, 'message ID', 'message IDs')} absent from the "
+            f"incomplete index {'was' if count == 1 else 'were'} retained once with observed usage"
+        )
+    if unindexed_duplicates:
+        count = unindexed_duplicates
+        details.append(
+            f"{_count_phrase(count, 'repeated row', 'repeated rows')} for unindexed IDs "
+            f"{'was' if count == 1 else 'were'} collapsed after comparing usage signatures"
+        )
+    if unindexed_conflicts:
+        details.append(
+            f"{_count_phrase(len(unindexed_conflicts), 'unindexed ID', 'unindexed IDs')} "
+            "had conflicting usage signatures; first observed usage was retained"
+        )
+    if changed_ids:
+        count = len(changed_ids)
+        details.append(
+            f"{_count_phrase(count, 'indexed ID', 'indexed IDs')} changed between passes "
+            f"and {'was' if count == 1 else 'were'} represented once with unknown usage"
+        )
+    if missing_ids:
+        count = len(missing_ids)
+        details.append(
+            f"{_count_phrase(count, 'indexed ID', 'indexed IDs')} "
+            f"{'was' if count == 1 else 'were'} missing from aggregation and represented "
+            "once with unknown usage"
+        )
+    return f"{detail}; {'; '.join(details)}" if details else detail
+
+
 def _read_source(
     session: _Session, path: Path, source_format: str, *, is_parent: bool,
     by_model: dict[str, _Totals], by_day: dict[str, _Totals],
@@ -490,7 +532,9 @@ def _read_source(
     duplicate_claude_records = 0
     conflicting_claude_records = 0
     unidentified_claude_records = [0]
-    unindexed_claude_ids: set[str] = set()
+    unindexed_claude_ids: dict[str, tuple[Any, ...]] = {}
+    unindexed_duplicate_records = [0]
+    unindexed_conflicting_ids: set[str] = set()
     changed_claude_ids: set[str] = set()
     missing_claude_ids: set[str] = set()
     message_index: dict[str, _ClaudeMessageIndexEntry] | None = None
@@ -521,6 +565,8 @@ def _read_source(
                 message_index,
                 unidentified_claude_records,
                 unindexed_claude_ids,
+                unindexed_duplicate_records,
+                unindexed_conflicting_ids,
                 changed_claude_ids,
                 missing_claude_ids,
             )
@@ -553,11 +599,14 @@ def _read_source(
                 f"; indexing pass also failed with "
                 f"{type(index_error).__name__}: {index_error}"
             )
-        if unindexed_claude_ids:
-            detail += (
-                f"; {len(unindexed_claude_ids)} message IDs absent from the "
-                "incomplete index were retained once with observed usage"
-            )
+        detail = _index_failure_detail(
+            detail,
+            unindexed_ids=unindexed_claude_ids,
+            unindexed_duplicates=unindexed_duplicate_records[0],
+            unindexed_conflicts=unindexed_conflicting_ids,
+            changed_ids=changed_claude_ids,
+            missing_ids=missing_claude_ids,
+        )
         _append_issue(
             issues, seen_issues, code=code, disposition="indeterminate", path=path,
             detail=detail,
@@ -574,11 +623,14 @@ def _read_source(
                 f"; indexing pass also failed with "
                 f"{type(index_error).__name__}: {index_error}"
             )
-        if unindexed_claude_ids:
-            detail += (
-                f"; {len(unindexed_claude_ids)} message IDs absent from the "
-                "incomplete index were retained once with observed usage"
-            )
+        detail = _index_failure_detail(
+            detail,
+            unindexed_ids=unindexed_claude_ids,
+            unindexed_duplicates=unindexed_duplicate_records[0],
+            unindexed_conflicts=unindexed_conflicting_ids,
+            changed_ids=changed_claude_ids,
+            missing_ids=missing_claude_ids,
+        )
         _append_issue(
             issues, seen_issues, code=code, disposition="indeterminate", path=path,
             detail=detail,
@@ -590,49 +642,73 @@ def _read_source(
             detail=str(read_error),
         )
     if read_completed and index_error is None and (
-        unindexed_claude_ids or changed_claude_ids or missing_claude_ids
+        changed_claude_ids or missing_claude_ids
     ):
+        details = ["Claude usage indexing and aggregation passes disagreed"]
+        if changed_claude_ids:
+            count = len(changed_claude_ids)
+            details.append(
+                f"{_count_phrase(count, 'message ID', 'message IDs')} changed "
+                f"between passes and {'was' if count == 1 else 'were'} represented "
+                "once with unknown usage"
+            )
+        if missing_claude_ids:
+            count = len(missing_claude_ids)
+            details.append(
+                f"{_count_phrase(count, 'indexed message ID', 'indexed message IDs')} "
+                f"{'was' if count == 1 else 'were'} missing from aggregation and "
+                "represented once with unknown usage"
+            )
+        if unindexed_claude_ids:
+            count = len(unindexed_claude_ids)
+            details.append(
+                f"{_count_phrase(count, 'new message ID', 'new message IDs')} "
+                f"{'was' if count == 1 else 'were'} seen only during aggregation "
+                "and retained once with observed usage"
+            )
         _append_issue(
             issues, seen_issues, code="claude_usage_index_mismatch",
             disposition="indeterminate", path=path,
-            detail=(
-                "Claude usage indexing and aggregation passes disagreed: "
-                f"{len(unindexed_claude_ids)} new message IDs, "
-                f"{len(changed_claude_ids)} changed message IDs, "
-                f"{len(missing_claude_ids)} indexed message IDs missing from aggregation; "
-                "new IDs were retained once with observed usage; changed and missing "
-                "IDs were represented once with unknown usage"
-            ),
+            detail="; ".join(details),
         )
     if unidentified_claude_records[0]:
         _append_issue(
             issues, seen_issues, code="unidentified_claude_usage",
             disposition="indeterminate", path=path,
             detail=(
-                f"{unidentified_claude_records[0]} Claude usage rows lacked a safe "
+                f"{_count_phrase(unidentified_claude_records[0], 'Claude usage row', 'Claude usage rows')} lacked a safe "
                 "message.id; token and cost usage are unknown because the rows "
                 "cannot be reliably deduplicated"
             ),
         )
-    if read_completed and index_error is None and duplicate_claude_records:
-        duplicate_noun = "row" if duplicate_claude_records == 1 else "rows"
-        duplicate_verb = "was" if duplicate_claude_records == 1 else "were"
+    duplicate_total = duplicate_claude_records + unindexed_duplicate_records[0]
+    if read_completed and index_error is None and duplicate_total:
         _append_issue(
             issues, seen_issues, code="duplicate_claude_usage", disposition="informational",
             path=path,
             detail=(
-                f"{duplicate_claude_records} repeated Claude message usage "
-                f"{duplicate_noun} {duplicate_verb} collapsed by message ID"
+                f"{_count_phrase(duplicate_total, 'repeated Claude message usage row', 'repeated Claude message usage rows')} "
+                f"{'was' if duplicate_total == 1 else 'were'} collapsed by message ID"
             ),
         )
-    if read_completed and index_error is None and conflicting_claude_records:
+    if read_completed and index_error is None and (
+        conflicting_claude_records or unindexed_conflicting_ids
+    ):
+        conflict_details: list[str] = []
+        if conflicting_claude_records:
+            conflict_details.append(
+                f"{_count_phrase(conflicting_claude_records, 'indexed Claude message ID', 'indexed Claude message IDs')} "
+                "had conflicting repeated usage metadata; token and cost values are unknown"
+            )
+        if unindexed_conflicting_ids:
+            conflict_details.append(
+                f"{_count_phrase(len(unindexed_conflicting_ids), 'new Claude message ID', 'new Claude message IDs')} "
+                "had conflicting repeated usage signatures; first observed usage was retained"
+            )
         _append_issue(
             issues, seen_issues, code="conflicting_claude_usage", disposition="indeterminate",
             path=path,
-            detail=(
-                f"{conflicting_claude_records} Claude message IDs had conflicting repeated "
-                "usage metadata; their token and cost values are unknown"
-            ),
+            detail="; ".join(conflict_details),
         )
     if read_completed and session.totals.usage_records_observed == 0:
         _append_issue(
@@ -659,12 +735,18 @@ def _claude_usage_signature(record: UsageRecord) -> tuple[Any, ...]:
 
 def _claude_reporting_signature(record: UsageRecord) -> tuple[Any, ...]:
     return (
+        *_claude_metadata_signature(record),
+        _claude_usage_signature(record),
+    )
+
+
+def _claude_metadata_signature(record: UsageRecord) -> tuple[Any, ...]:
+    return (
         record.timestamp,
         record.model,
         record.effort,
         record.context_tokens_override,
         record.turn_count,
-        _claude_usage_signature(record),
     )
 
 
@@ -716,7 +798,9 @@ def _index_claude_message_records(
     Claude Code may persist one assistant message once per content block while
     repeating the same usage payload on each row. A first pass keeps only safe
     usage and report-metadata signatures, not transcript rows. Conflicting
-    copies become one unknown record in the second streaming pass.
+    indexed copies become one unknown-usage record in the second pass; conflicts
+    among IDs absent from the index are detected during aggregation and reported
+    while retaining the first observed usage.
     """
     signatures: dict[str, _ClaudeMessageIndexEntry] = {}
     duplicates = 0
@@ -737,11 +821,12 @@ def _index_claude_message_records(
             if previous[0] != signature and not previous[2]:
                 signatures[message_id] = (previous[0], previous[1], True)
                 conflicts += 1
-    except (OSError, sqlite3.Error, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         # A failed indexing pass must not discard usage readable on the report
         # pass. IDs missing from the partial index are deduplicated there and
         # retained from their first observed row; _read_source marks coverage
-        # indeterminate because the index could not be completed.
+        # indeterminate because the index could not be completed. Claude's
+        # reader is JSONL, so SQLite errors are handled only by other adapters.
         error = exc
     return signatures, duplicates, conflicts, error
 
@@ -760,11 +845,13 @@ def _iter_unique_claude_messages(
     records: Iterable[UsageRecord],
     message_index: dict[str, _ClaudeMessageIndexEntry],
     unidentified_count: list[int],
-    unindexed_ids: set[str],
+    unindexed_ids: dict[str, tuple[Any, ...]],
+    unindexed_duplicate_records: list[int],
+    unindexed_conflicting_ids: set[str],
     changed_ids: set[str],
     missing_ids: set[str],
 ) -> Iterable[UsageRecord]:
-    """Stream one Claude usage row per message ID without retaining call rows."""
+    """Stream one Claude usage row per ID; consumes entries from ``message_index``."""
     for record in records:
         message_id = _claude_message_id(record)
         if message_id is None:
@@ -779,14 +866,18 @@ def _iter_unique_claude_messages(
             yield record
             continue
         if message_id not in message_index:
-            # A first-pass failure or source append can reveal a new ID only in
-            # the aggregation pass. Its values were read directly, so keep the
-            # first observation and collapse later rows for the same ID. The
-            # caller still marks this source indeterminate because the passes
-            # disagree.
-            if message_id not in unindexed_ids:
-                unindexed_ids.add(message_id)
+            # A source append can introduce a valid ID after indexing. Keep its
+            # observed usage and compare any repeated rows within this pass; an
+            # unconflicted new ID alone does not make coverage indeterminate.
+            signature = _claude_usage_signature(record)
+            previous_signature = unindexed_ids.get(message_id)
+            if previous_signature is None:
+                unindexed_ids[message_id] = signature
                 yield record
+            else:
+                unindexed_duplicate_records[0] += 1
+                if signature != previous_signature:
+                    unindexed_conflicting_ids.add(message_id)
             continue
         indexed = message_index[message_id]
         if indexed is None:
@@ -796,7 +887,16 @@ def _iter_unique_claude_messages(
         changed = _claude_reporting_signature(record) != reporting_signature
         if changed and not conflicted:
             changed_ids.add(message_id)
-        yield _unknown_claude_message(record) if conflicted or changed else record
+        metadata_changed = (
+            _claude_metadata_signature(record) != reporting_signature[:5]
+        )
+        if conflicted or changed:
+            yield (
+                _unknown_claude_message(record)
+                if metadata_changed else _unknown_claude_usage(record)
+            )
+        else:
+            yield record
     for message_id, indexed in message_index.items():
         if indexed is not None:
             missing_ids.add(message_id)

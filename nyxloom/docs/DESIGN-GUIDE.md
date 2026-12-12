@@ -284,19 +284,26 @@ resumes in another file. A successfully read source with no recognized usage
 records has unknown token totals and an informational `no_usage_recorded` note;
 explicit zero snapshots remain measured zeros.
 Claude rows sharing a safe `message.id` collapse to one API usage observation.
-Conflicting token or cost metadata makes that message's values unknown and the
-family indeterminate. Claude files are read twice: a first streaming pass keeps
-only a compact usage signature per safe message ID, and a second pass aggregates
-usage. This avoids retaining transcript rows or text, while index memory grows
-with the number of unique safe IDs. New IDs seen only during aggregation are
-retained once with the values read there; changed IDs and indexed IDs missing
-from the second pass are represented once with unknown usage. If indexing
-fails, IDs absent from its partial index are still retained once from the
-aggregation pass with observed usage, while the unreadable-source issue marks
-coverage indeterminate. Rows without a safe ID remain separate calls, but
-their token and cost values are unknown and the family is indeterminate
-because they cannot be reliably deduplicated. An unavailable `--runs-dir` is
-reported as an indeterminate issue without discarding readable family sessions.
+Conflicting copies for indexed IDs make token and cost usage unknown; conflicting
+copies of new IDs first seen during aggregation retain the first observed usage.
+Both cases make the family indeterminate and are disclosed in its issues.
+Timestamp, model, effort, and context are kept for unknown-usage rows only when
+the two passes agree on them. Claude files are read twice: a first streaming
+pass keeps only a compact usage signature per safe message ID, and a second
+pass aggregates usage. This avoids retaining transcript rows or text, while
+index memory grows with the number of unique safe IDs. New IDs seen only during
+aggregation are retained once with the values read there; an unconflicted ID
+is an ordinary append and does not make coverage indeterminate. Changed IDs
+and indexed IDs missing from the second pass are represented once with unknown
+usage and make coverage indeterminate. If indexing fails, IDs absent from its
+partial index are retained once from aggregation with observed usage, while
+the issue describes repeated/conflicting rows and changed/missing IDs as
+applicable. IO failures use an `unreadable_*` issue; a parse-only index failure
+uses `unsupported_*`; both make coverage indeterminate. Rows without a safe ID
+remain separate calls, but their token and cost values are unknown and the
+family is indeterminate because they cannot be reliably deduplicated. An
+unavailable `--runs-dir` is reported as an indeterminate issue without
+discarding readable family sessions.
 The CLI rejects nonpositive `--every` values during argument parsing.
 
 Each linked `codex exec --json` file remains a separate session row. Its token
