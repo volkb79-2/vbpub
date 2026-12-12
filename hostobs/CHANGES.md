@@ -9,7 +9,8 @@
   the PSI windows) are still read on every request. A consumer walking many distinct units
   still pays one bounded resolution per distinct name per tick; the per-uid credit for that
   churn remains a separate change. Witnesses:
-  `one_tick_resolves_a_unit_once_however_many_requests_name_it` and
+  `one_tick_resolves_a_unit_once_however_many_requests_name_it`,
+  `a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver` and
   `the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts`.
 
 - **Fixed (HOB-127):** both clients now carry a scripted witness for WIRE §9.1/§10's client
