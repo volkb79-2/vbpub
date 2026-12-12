@@ -21,9 +21,6 @@ _TOKEN_FIELDS = {
     "thinking_tokens": "thinking_tokens",
 }
 
-_ClaudeMessageIndexEntry = tuple[tuple[Any, ...], tuple[Any, ...], bool] | None
-
-
 def _parse_time(value: str | None) -> datetime | None:
     if not value:
         return None
@@ -482,42 +479,11 @@ def _count_phrase(count: int, singular: str, plural: str) -> str:
     return f"{count} {singular if count == 1 else plural}"
 
 
-def _index_failure_detail(
-    detail: str, *, unindexed_ids: dict[str, tuple[Any, ...]], unindexed_duplicates: int,
-    unindexed_conflicts: set[str], changed_ids: set[str], missing_ids: set[str],
-) -> str:
-    details: list[str] = []
-    if unindexed_ids:
-        count = len(unindexed_ids)
-        details.append(
-            f"{_count_phrase(count, 'message ID', 'message IDs')} absent from the "
-            f"incomplete index {'was' if count == 1 else 'were'} retained once with observed usage"
-        )
-    if unindexed_duplicates:
-        count = unindexed_duplicates
-        details.append(
-            f"{_count_phrase(count, 'repeated row', 'repeated rows')} for unindexed IDs "
-            f"{'was' if count == 1 else 'were'} collapsed after comparing usage signatures"
-        )
-    if unindexed_conflicts:
-        details.append(
-            f"{_count_phrase(len(unindexed_conflicts), 'unindexed ID', 'unindexed IDs')} "
-            "had conflicting usage signatures; first observed usage was retained"
-        )
-    if changed_ids:
-        count = len(changed_ids)
-        details.append(
-            f"{_count_phrase(count, 'indexed ID', 'indexed IDs')} changed between passes "
-            f"and {'was' if count == 1 else 'were'} represented once with unknown usage"
-        )
-    if missing_ids:
-        count = len(missing_ids)
-        details.append(
-            f"{_count_phrase(count, 'indexed ID', 'indexed IDs')} "
-            f"{'was' if count == 1 else 'were'} missing from aggregation and represented "
-            "once with unknown usage"
-        )
-    return f"{detail}; {'; '.join(details)}" if details else detail
+@dataclass
+class _ClaudeDedupeStats:
+    duplicate_rows: int = 0
+    conflicting_ids: set[str] = field(default_factory=set)
+    unidentified_rows: int = 0
 
 
 def _read_source(
@@ -529,16 +495,7 @@ def _read_source(
     thread_totals: dict[str, _ThreadTotals],
 ) -> None:
     read_completed = False
-    duplicate_claude_records = 0
-    conflicting_claude_records = 0
-    unidentified_claude_records = [0]
-    unindexed_claude_ids: dict[str, tuple[Any, ...]] = {}
-    unindexed_duplicate_records = [0]
-    unindexed_conflicting_ids: set[str] = set()
-    changed_claude_ids: set[str] = set()
-    missing_claude_ids: set[str] = set()
-    message_index: dict[str, _ClaudeMessageIndexEntry] | None = None
-    index_error: OSError | sqlite3.Error | ValueError | None = None
+    claude_stats = _ClaudeDedupeStats()
     read_error: OSError | sqlite3.Error | ValueError | None = None
     try:
         records: Iterable[UsageRecord] = iter_usage_records(
@@ -547,29 +504,7 @@ def _read_source(
             session_id=session.session_id if kind == "member" else None,
         )
         if source_format == "claude-code":
-            (
-                message_index,
-                duplicate_claude_records,
-                conflicting_claude_records,
-                index_error,
-            ) = (
-                _index_claude_message_records(records)
-            )
-            assert message_index is not None
-            records = _iter_unique_claude_messages(
-                iter_usage_records(
-                    path,
-                    source_format,
-                    session_id=session.session_id if kind == "member" else None,
-                ),
-                message_index,
-                unidentified_claude_records,
-                unindexed_claude_ids,
-                unindexed_duplicate_records,
-                unindexed_conflicting_ids,
-                changed_claude_ids,
-                missing_claude_ids,
-            )
+            records = _iter_unique_claude_messages(records, claude_stats)
         _read_call_records(
             session,
             records,
@@ -583,57 +518,11 @@ def _read_source(
         read_completed = True
     except (OSError, sqlite3.Error, ValueError) as exc:
         read_error = exc
-    has_read_error = isinstance(read_error, (OSError, sqlite3.Error))
-    has_index_io_error = isinstance(index_error, (OSError, sqlite3.Error))
-    if has_read_error or has_index_io_error:
+    if isinstance(read_error, (OSError, sqlite3.Error)):
         code = "unreadable_session" if kind == "member" else "unreadable_run_log"
-        error = read_error if read_error is not None else index_error
-        assert error is not None
-        detail = f"{type(error).__name__}: {error}"
-        if (
-            read_error is not None
-            and index_error is not None
-            and (type(read_error), str(read_error)) != (type(index_error), str(index_error))
-        ):
-            detail += (
-                f"; indexing pass also failed with "
-                f"{type(index_error).__name__}: {index_error}"
-            )
-        detail = _index_failure_detail(
-            detail,
-            unindexed_ids=unindexed_claude_ids,
-            unindexed_duplicates=unindexed_duplicate_records[0],
-            unindexed_conflicts=unindexed_conflicting_ids,
-            changed_ids=changed_claude_ids,
-            missing_ids=missing_claude_ids,
-        )
         _append_issue(
             issues, seen_issues, code=code, disposition="indeterminate", path=path,
-            detail=detail,
-        )
-    elif index_error is not None:
-        code = "unsupported_session_source" if kind == "member" else "unsupported_run_log"
-        error = read_error if read_error is not None else index_error
-        detail = str(error)
-        if (
-            read_error is not None
-            and (type(read_error), str(read_error)) != (type(index_error), str(index_error))
-        ):
-            detail += (
-                f"; indexing pass also failed with "
-                f"{type(index_error).__name__}: {index_error}"
-            )
-        detail = _index_failure_detail(
-            detail,
-            unindexed_ids=unindexed_claude_ids,
-            unindexed_duplicates=unindexed_duplicate_records[0],
-            unindexed_conflicts=unindexed_conflicting_ids,
-            changed_ids=changed_claude_ids,
-            missing_ids=missing_claude_ids,
-        )
-        _append_issue(
-            issues, seen_issues, code=code, disposition="indeterminate", path=path,
-            detail=detail,
+            detail=f"{type(read_error).__name__}: {read_error}",
         )
     elif isinstance(read_error, ValueError):
         code = "unsupported_session_source" if kind == "member" else "unsupported_run_log"
@@ -641,74 +530,33 @@ def _read_source(
             issues, seen_issues, code=code, disposition="partial", path=path,
             detail=str(read_error),
         )
-    if read_completed and index_error is None and (
-        changed_claude_ids or missing_claude_ids
-    ):
-        details = ["Claude usage indexing and aggregation passes disagreed"]
-        if changed_claude_ids:
-            count = len(changed_claude_ids)
-            details.append(
-                f"{_count_phrase(count, 'message ID', 'message IDs')} changed "
-                f"between passes and {'was' if count == 1 else 'were'} represented "
-                "once with unknown usage"
-            )
-        if missing_claude_ids:
-            count = len(missing_claude_ids)
-            details.append(
-                f"{_count_phrase(count, 'indexed message ID', 'indexed message IDs')} "
-                f"{'was' if count == 1 else 'were'} missing from aggregation and "
-                "represented once with unknown usage"
-            )
-        if unindexed_claude_ids:
-            count = len(unindexed_claude_ids)
-            details.append(
-                f"{_count_phrase(count, 'new message ID', 'new message IDs')} "
-                f"{'was' if count == 1 else 'were'} seen only during aggregation "
-                "and retained once with observed usage"
-            )
-        _append_issue(
-            issues, seen_issues, code="claude_usage_index_mismatch",
-            disposition="indeterminate", path=path,
-            detail="; ".join(details),
-        )
-    if unidentified_claude_records[0]:
+    if claude_stats.unidentified_rows:
         _append_issue(
             issues, seen_issues, code="unidentified_claude_usage",
             disposition="indeterminate", path=path,
             detail=(
-                f"{_count_phrase(unidentified_claude_records[0], 'Claude usage row', 'Claude usage rows')} lacked a safe "
+                f"{_count_phrase(claude_stats.unidentified_rows, 'Claude usage row', 'Claude usage rows')} lacked a safe "
                 "message.id; token and cost usage are unknown because the rows "
                 "cannot be reliably deduplicated"
             ),
         )
-    duplicate_total = duplicate_claude_records + unindexed_duplicate_records[0]
-    if read_completed and index_error is None and duplicate_total:
+    if claude_stats.duplicate_rows:
         _append_issue(
             issues, seen_issues, code="duplicate_claude_usage", disposition="informational",
             path=path,
             detail=(
-                f"{_count_phrase(duplicate_total, 'repeated Claude message usage row', 'repeated Claude message usage rows')} "
-                f"{'was' if duplicate_total == 1 else 'were'} collapsed by message ID"
+                f"{_count_phrase(claude_stats.duplicate_rows, 'repeated Claude message usage row', 'repeated Claude message usage rows')} "
+                f"{'was' if claude_stats.duplicate_rows == 1 else 'were'} collapsed by message ID"
             ),
         )
-    if read_completed and index_error is None and (
-        conflicting_claude_records or unindexed_conflicting_ids
-    ):
-        conflict_details: list[str] = []
-        if conflicting_claude_records:
-            conflict_details.append(
-                f"{_count_phrase(conflicting_claude_records, 'indexed Claude message ID', 'indexed Claude message IDs')} "
-                "had conflicting repeated usage metadata; token and cost values are unknown"
-            )
-        if unindexed_conflicting_ids:
-            conflict_details.append(
-                f"{_count_phrase(len(unindexed_conflicting_ids), 'new Claude message ID', 'new Claude message IDs')} "
-                "had conflicting repeated usage signatures; first observed usage was retained"
-            )
+    if claude_stats.conflicting_ids:
         _append_issue(
             issues, seen_issues, code="conflicting_claude_usage", disposition="indeterminate",
             path=path,
-            detail="; ".join(conflict_details),
+            detail=(
+                f"{_count_phrase(len(claude_stats.conflicting_ids), 'Claude message ID', 'Claude message IDs')} "
+                "had conflicting repeated usage rows; token and cost values for those calls are unknown"
+            ),
         )
     if read_completed and session.totals.usage_records_observed == 0:
         _append_issue(
@@ -733,43 +581,6 @@ def _claude_usage_signature(record: UsageRecord) -> tuple[Any, ...]:
     )
 
 
-def _claude_reporting_signature(record: UsageRecord) -> tuple[Any, ...]:
-    return (
-        *_claude_metadata_signature(record),
-        _claude_usage_signature(record),
-    )
-
-
-def _claude_metadata_signature(record: UsageRecord) -> tuple[Any, ...]:
-    return (
-        record.timestamp,
-        record.model,
-        record.effort,
-        record.context_tokens_override,
-        record.turn_count,
-    )
-
-
-def _unknown_claude_message(record: UsageRecord) -> UsageRecord:
-    return replace(
-        record,
-        timestamp="",
-        model=None,
-        effort=None,
-        input_tokens=None,
-        cache_creation_tokens=None,
-        cache_creation_1h_tokens=None,
-        cache_creation_5m_tokens=None,
-        cache_read_tokens=None,
-        output_tokens=None,
-        thinking_tokens=None,
-        context_tokens_override=None,
-        cost_usd=None,
-        cost_dimensions=None,
-        cost_unit=None,
-    )
-
-
 def _unknown_claude_usage(record: UsageRecord) -> UsageRecord:
     """Keep row metadata but avoid presenting possibly duplicated usage as total."""
     return replace(
@@ -787,50 +598,6 @@ def _unknown_claude_usage(record: UsageRecord) -> UsageRecord:
     )
 
 
-def _index_claude_message_records(
-    records: Iterable[UsageRecord],
-) -> tuple[
-    dict[str, _ClaudeMessageIndexEntry],
-    int, int, Exception | None,
-]:
-    """Index compact metadata needed to deduplicate Claude rows by message ID.
-
-    Claude Code may persist one assistant message once per content block while
-    repeating the same usage payload on each row. A first pass keeps only safe
-    usage and report-metadata signatures, not transcript rows. Conflicting
-    indexed copies become one unknown-usage record in the second pass; conflicts
-    among IDs absent from the index are detected during aggregation and reported
-    while retaining the first observed usage.
-    """
-    signatures: dict[str, _ClaudeMessageIndexEntry] = {}
-    duplicates = 0
-    conflicts = 0
-    error: Exception | None = None
-    try:
-        for record in records:
-            message_id = _claude_message_id(record)
-            if message_id is None:
-                continue
-            signature = _claude_usage_signature(record)
-            reporting_signature = _claude_reporting_signature(record)
-            previous = signatures.get(message_id)
-            if previous is None:
-                signatures[message_id] = (signature, reporting_signature, False)
-                continue
-            duplicates += 1
-            if previous[0] != signature and not previous[2]:
-                signatures[message_id] = (previous[0], previous[1], True)
-                conflicts += 1
-    except (OSError, ValueError) as exc:
-        # A failed indexing pass must not discard usage readable on the report
-        # pass. IDs missing from the partial index are deduplicated there and
-        # retained from their first observed row; _read_source marks coverage
-        # indeterminate because the index could not be completed. Claude's
-        # reader is JSONL, so SQLite errors are handled only by other adapters.
-        error = exc
-    return signatures, duplicates, conflicts, error
-
-
 def _claude_message_id(record: UsageRecord) -> str | None:
     if (
         record.source_format == "claude-code"
@@ -843,78 +610,59 @@ def _claude_message_id(record: UsageRecord) -> str | None:
 
 def _iter_unique_claude_messages(
     records: Iterable[UsageRecord],
-    message_index: dict[str, _ClaudeMessageIndexEntry],
-    unidentified_count: list[int],
-    unindexed_ids: dict[str, tuple[Any, ...]],
-    unindexed_duplicate_records: list[int],
-    unindexed_conflicting_ids: set[str],
-    changed_ids: set[str],
-    missing_ids: set[str],
+    stats: _ClaudeDedupeStats,
 ) -> Iterable[UsageRecord]:
-    """Stream one Claude usage row per ID; consumes entries from ``message_index``."""
-    for record in records:
-        message_id = _claude_message_id(record)
-        if message_id is None:
-            if (
-                record.source_format == "claude-code"
-                and record.kind == "call"
-                and record.assistant_call
-            ):
-                unidentified_count[0] += 1
-                yield _unknown_claude_usage(record)
+    """Deduplicate one Claude source pass while retaining only usage metadata.
+
+    Events preserve source order for context and compaction reporting. Message
+    IDs are resolved after EOF so every observed conflict makes the single
+    emitted call unknown, including conflicts separated by other records.
+    """
+    messages: dict[str, UsageRecord] = {}
+    signatures: dict[str, tuple[Any, ...]] = {}
+    conflicts: set[str] = set()
+    events: list[tuple[str, str | UsageRecord]] = []
+    read_error: OSError | sqlite3.Error | ValueError | None = None
+    try:
+        for record in records:
+            message_id = _claude_message_id(record)
+            if message_id is None:
+                if (
+                    record.source_format == "claude-code"
+                    and record.kind == "call"
+                    and record.assistant_call
+                ):
+                    stats.unidentified_rows += 1
+                    events.append(("record", _unknown_claude_usage(record)))
+                else:
+                    events.append(("record", record))
                 continue
-            yield record
-            continue
-        if message_id not in message_index:
-            # A source append can introduce a valid ID after indexing. Keep its
-            # observed usage and compare any repeated rows within this pass; an
-            # unconflicted new ID alone does not make coverage indeterminate.
+
             signature = _claude_usage_signature(record)
-            previous_signature = unindexed_ids.get(message_id)
-            if previous_signature is None:
-                unindexed_ids[message_id] = signature
-                yield record
-            else:
-                unindexed_duplicate_records[0] += 1
-                if signature != previous_signature:
-                    unindexed_conflicting_ids.add(message_id)
+            if message_id not in messages:
+                messages[message_id] = record
+                signatures[message_id] = signature
+                events.append(("message", message_id))
+                continue
+
+            stats.duplicate_rows += 1
+            if signatures[message_id] != signature:
+                conflicts.add(message_id)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        read_error = exc
+
+    stats.conflicting_ids.update(conflicts)
+    for event_kind, value in events:
+        if event_kind == "record":
+            assert isinstance(value, UsageRecord)
+            yield value
             continue
-        indexed = message_index[message_id]
-        if indexed is None:
-            continue
-        message_index[message_id] = None
-        _usage_signature, reporting_signature, conflicted = indexed
-        changed = _claude_reporting_signature(record) != reporting_signature
-        if changed and not conflicted:
-            changed_ids.add(message_id)
-        metadata_changed = (
-            _claude_metadata_signature(record) != reporting_signature[:5]
-        )
-        if conflicted or changed:
-            yield (
-                _unknown_claude_message(record)
-                if metadata_changed else _unknown_claude_usage(record)
-            )
-        else:
-            yield record
-    for message_id, indexed in message_index.items():
-        if indexed is not None:
-            missing_ids.add(message_id)
-            message_index[message_id] = None
-            _, reporting_signature, _ = indexed
-            timestamp, model, effort, context_tokens, turn_count, _ = reporting_signature
-            yield UsageRecord(
-                marker="claude-index-missing",
-                source_format="claude-code",
-                kind="call",
-                assistant_call=True,
-                timestamp=timestamp,
-                model=model,
-                effort=effort,
-                context_tokens_override=context_tokens,
-                turn_count=turn_count,
-                message_id=message_id,
-            )
+        assert isinstance(value, str)
+        record = messages[value]
+        yield _unknown_claude_usage(record) if value in conflicts else record
+
+    if read_error is not None:
+        raise read_error
 
 
 def build_usage_report(

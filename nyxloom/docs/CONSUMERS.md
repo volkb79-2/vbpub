@@ -1088,28 +1088,15 @@ requires a thread ID; unscoped snapshots are compared only within their file
 and can overcount if the same thread resumes in another file. Pi
 post-compaction token counts are estimates. Missing token dimensions remain
 unknown, and transcript content is never rendered. Claude assistant rows with
-the same safe `message.id` collapse to one usage observation. Conflicting
-copies for indexed IDs make token and cost usage unknown; conflicting copies
-of new IDs first seen during aggregation retain the first observed usage. Both
-conflicts make coverage indeterminate and are disclosed in `family.issues`.
-Timestamp, model, effort, and context metadata are retained for unknown-usage
-rows only when both passes agree on those fields. Claude sources are read
-twice: a first streaming pass builds a compact, content-free usage
-index by safe message ID, and a second pass aggregates rows. Index memory grows
-with the number of unique safe IDs. New IDs seen only during aggregation are
-retained once with the values read there; an unconflicted new ID is an ordinary
-append and does not make coverage indeterminate. Repeated rows for those IDs
-are compared by usage signature; identical copies collapse informationally,
-while conflicting copies make coverage indeterminate and retain the first
-observed values. Changed IDs and indexed IDs missing from the second pass are
-represented once with unknown usage and make coverage indeterminate. If
-indexing fails, IDs absent from its partial index are retained once from
-aggregation with observed usage, with repeated/conflicting rows and
-changed/missing IDs included in the issue detail. IO failures use
-`unreadable_*`; a parse-only index failure uses `unsupported_*`; both make
-coverage indeterminate. Rows without a safe ID remain separate calls, but
-their token and cost values are unknown and the family is indeterminate
-because they cannot be reliably deduplicated. An unavailable or
+the same safe `message.id` collapse to one usage observation. The source is
+read once; content-free records and ordered event references are buffered so
+duplicates can be resolved before aggregation without changing context or
+compaction order. Memory grows with unique safe IDs and retained report events.
+Identical copies collapse informationally. Conflicting usage signatures make
+that call's token and cost values unknown, keep metadata from the first row,
+and make coverage indeterminate. Rows without a safe ID remain separate calls
+with unknown token and cost values. Conflicted or unidentified costs are
+withheld from the reported-cost subtotal and are not observed zeroes. An unavailable or
 non-directory `--runs-dir` also produces an indeterminate issue while readable
 session data is preserved;
 `--every` must be a positive integer and fails during argument parsing.
@@ -1129,13 +1116,11 @@ by sources, and `calls_reporting_usd` counts those calls; it is not an
 estimated full-family cost when some calls report no cost. Each issue has
 `code`, `disposition`, `path`, and `detail`; dispositions are `informational`, `partial`, or
 `indeterminate`. The vocabulary includes `no_usage_recorded`,
-`unidentified_claude_usage`, `claude_usage_index_mismatch`,
+`unidentified_claude_usage`,
 `conflicting_claude_usage`,
 `run_source_relocated`, duplicate-source codes, missing/unsupported-source
 codes, and unreadable-source codes; the session-extract README lists the full
-code set by disposition. An unsupported-source issue from a failed Claude
-indexing pass is indeterminate because coverage may be incomplete. The schema
-also closes the issue-code, disposition,
+code set by disposition. The schema also closes the issue-code, disposition,
 session-role, compaction-status, and context-point-kind enums.
 
 `--runs-dir` matches a linked missing path by filename only. A same-basename

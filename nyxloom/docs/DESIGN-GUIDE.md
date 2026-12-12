@@ -284,24 +284,17 @@ resumes in another file. A successfully read source with no recognized usage
 records has unknown token totals and an informational `no_usage_recorded` note;
 explicit zero snapshots remain measured zeros.
 Claude rows sharing a safe `message.id` collapse to one API usage observation.
-Conflicting copies for indexed IDs make token and cost usage unknown; conflicting
-copies of new IDs first seen during aggregation retain the first observed usage.
-Both cases make the family indeterminate and are disclosed in its issues.
-Timestamp, model, effort, and context are kept for unknown-usage rows only when
-the two passes agree on them. Claude files are read twice: a first streaming
-pass keeps only a compact usage signature per safe message ID, and a second
-pass aggregates usage. This avoids retaining transcript rows or text, while
-index memory grows with the number of unique safe IDs. New IDs seen only during
-aggregation are retained once with the values read there; an unconflicted ID
-is an ordinary append and does not make coverage indeterminate. Changed IDs
-and indexed IDs missing from the second pass are represented once with unknown
-usage and make coverage indeterminate. If indexing fails, IDs absent from its
-partial index are retained once from aggregation with observed usage, while
-the issue describes repeated/conflicting rows and changed/missing IDs as
-applicable. IO failures use an `unreadable_*` issue; a parse-only index failure
-uses `unsupported_*`; both make coverage indeterminate. Rows without a safe ID
-remain separate calls, but their token and cost values are unknown and the
-family is indeterminate because they cannot be reliably deduplicated. An
+The source is read once. Content-free usage records and ordered event references
+are buffered so duplicate IDs can be resolved before aggregation while keeping
+context and compaction order. Memory grows with unique safe IDs and retained
+report events, and transcript text is not retained. Identical copies collapse
+informationally. Conflicting usage signatures make that call's token and cost
+values unknown, retain metadata from its first row, and make the family
+indeterminate. Rows without a safe ID remain separate calls with unknown token
+and cost values. Conflicted and unidentified costs are withheld from the
+reported-cost subtotal, not counted as observed zeroes. A source-reader IO
+failure produces an indeterminate `unreadable_*` issue; a parse or format error
+produces a partial `unsupported_*` issue while preserving rows already read. An
 unavailable `--runs-dir` is reported as an indeterminate issue without
 discarding readable family sessions.
 The CLI rejects nonpositive `--every` values during argument parsing.

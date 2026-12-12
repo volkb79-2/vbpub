@@ -202,30 +202,20 @@ some calls report no cost. `family.issues` entries have `code`, `disposition`,
 `family.status` is `complete` when no coverage issue exists, `partial` when a
 partial issue exists, or `indeterminate` when any indeterminate issue exists.
 Claude assistant rows that share a safe `message.id` count as one API usage
-observation even when Claude writes one row per content block. Identical usage
-copies collapse. Conflicting copies for indexed IDs count as one call with
-unknown token and cost dimensions; conflicting copies of new IDs first seen
-during aggregation retain the first observed usage. Both conflicts make family
-coverage indeterminate and are disclosed in `family.issues`. Timestamp, model,
-effort, and context metadata are retained for unknown-usage rows only when the
-passes agree on those fields. This report-layer rule does not change the
-per-record `extract-report` ledger.
-Claude sources are read in two streaming passes: the first builds a compact,
-content-free usage index keyed by safe message IDs, and the second aggregates
-the rows. Memory for this index grows with the number of unique safe IDs. New
-IDs seen only during aggregation are retained once with the values read there;
-an unconflicted new ID is an ordinary append and does not make coverage
-indeterminate. Repeated rows for such IDs are compared by usage signature;
-identical copies collapse informationally, while conflicting copies make
-coverage indeterminate and retain the first observed values. Changed IDs and
-indexed IDs missing from the second pass are represented once with unknown
-usage and make coverage indeterminate. If indexing fails, IDs absent from its
-partial index are still retained once from the aggregation pass with observed
-usage, and the issue describes repeated/conflicting rows and changed/missing
-IDs as applicable. IO failures use an `unreadable_*` issue; a parse-only index
-failure uses `unsupported_*`; both make coverage indeterminate. Rows without a
-safe ID remain separate calls, but their token and cost values are unknown and
-the family is indeterminate because they cannot be reliably deduplicated.
+observation even when Claude writes one row per content block. The source is
+read once. The report buffers content-free usage records and ordered event
+references, then resolves duplicate IDs before aggregation so context and
+compaction order stay intact. Memory grows with the number of unique safe IDs
+and retained report events; transcript text is never retained. Identical usage
+copies collapse informationally. If copies have different usage signatures,
+the one reported call keeps the first row's metadata and has unknown token and
+cost dimensions; the conflict makes family coverage indeterminate. Timestamp,
+model, effort, and context metadata come from the first row for that ID. This
+report-layer rule does not change the per-record `extract-report` ledger.
+Rows without a safe ID remain separate calls, but their token and cost values
+are unknown and the family is indeterminate because they cannot be reliably
+deduplicated. A conflict or missing ID withholds its cost as unknown: it is
+excluded from the reported-cost subtotal, not counted as an observed zero.
 Informational codes include `duplicate_member`, `duplicate_run`,
 `duplicate_claude_usage` (repeated Claude usage rows collapsed by message ID
 after comparing signatures; conflicts have a separate issue),
@@ -247,23 +237,20 @@ Partial codes include `duplicate_file_alias`, `duplicate_sidecar_id`,
 `unreadable_pi_session`, `unreadable_pi_store`, `unreadable_primary`,
 `unreadable_run_log`, `unreadable_session`, `unreadable_sidecar`,
 `unreadable_subagent_directory`, and `unreadable_subagent_transcript`,
-`unidentified_claude_usage`, `claude_usage_index_mismatch`,
-`conflicting_claude_usage`, and `runs_dir_unavailable`.
+`unidentified_claude_usage`, `conflicting_claude_usage`, and
+`runs_dir_unavailable`.
 `unidentified_claude_usage` marks rows whose missing safe ID makes token and
 cost totals indeterminate. `conflicting_claude_usage` marks repeated IDs with
-different usage signatures; indexed IDs get unknown token/cost values, while
-new IDs seen only during aggregation retain the first observed values under an
-indeterminate family status.
-`unsupported_session_source` and `unsupported_run_log` are indeterminate when
-a Claude indexing pass fails, because the usage index may be incomplete;
-unsupported sources discovered during the aggregation pass remain partial.
+different usage signatures; their token and cost values are unknown under an
+indeterminate family status. `unsupported_session_source` and
+`unsupported_run_log` remain partial when a source reader raises a parse or
+format error; any records read before the error are preserved.
 `lineage_gap` is partial. The schema closes the issue-code, disposition,
 session-role, compaction-status, and context-point-kind enums for consumers.
 Missing codes identify absent family, member, or run metadata; duplicate and
-alias codes identify repeated references. Unsupported codes normally mean no
-usage adapter can parse that source; when emitted because Claude indexing
-failed, the aggregation pass did parse it but coverage remains indeterminate.
-Unreadable codes mean the source could not be inspected reliably.
+alias codes identify repeated references. Unsupported codes mean a source
+reader could not parse or recognize the source fully. Unreadable codes mean
+the source could not be inspected reliably.
 
 Transcripts are read line by line, and only usage metadata is retained. Message
 text, tool arguments, results, and compaction summaries are never included in
