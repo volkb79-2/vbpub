@@ -50,7 +50,7 @@ program path that is not absolute. The
 request is one JSON line in JSON mode:
 
 ```sh
-python3 -c 'import os,socket; s=socket.socket(socket.AF_UNIX); s.connect(os.environ["HOSTOBS_OBSERVER_SOCKET"]); s.sendall(b"{\"verb\":\"resource-limits\",\"args\":{\"unit\":\"dev.slice\"}}\n"); print(s.makefile("r").readline(), end="")'
+python3 -c 'import os,socket; s=socket.socket(socket.AF_UNIX); s.connect(os.environ["HOSTOBS_OBSERVER_SOCKET"]); s.sendall(b"{\"verb\":\"resource-limits\",\"corr\":1,\"args\":{\"unit\":\"dev.slice\"}}\n"); print(s.makefile("r").readline(), end="")'
 ```
 
 The request line sent by that example is:
