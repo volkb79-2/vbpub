@@ -2228,7 +2228,7 @@ assay: ERROR/BAD_LANE_CONFIG: judge.targets entry 'crates/act/src/command.rs' re
 `bins/probe/src/systemd.rs` and `crates/act/src/command.rs` to `judge.targets` and added no
 source root. Assay 12.4.1 resolves each declared target against the roots at judge time and
 refuses `ERROR`/`BAD_LANE_CONFIG` before the lane's argv runs
-(`assay/src/assay/evaluate.py:1093-1105`), so neither half of this lane's R0+R1 was rendered at
+(`assay/src/assay/evaluate.py:1101-1108`), so neither half of this lane's R0+R1 was rendered at
 those heads. The gate's R0 still came from the separate `selftest` lane; what was missing is
 this lane's own verdict.
 
@@ -2239,7 +2239,7 @@ correctly named the file. What never ran is the lane: M5's and HOB-100's packets
 `lint`, `selftest` and `conformance`, and none of those three reads an assay declaration. `assay
 lanes` validates the declaration's shape, not target containment, because containment is a fact
 about the commit being judged and is therefore resolved per run by design
-(`evaluate.py:1030-1042`), so a lane whose root list drifted stays "valid" until something runs
+(`evaluate.py:1035-1040`), so a lane whose root list drifted stays "valid" until something runs
 it. The two packets' four-lane claim was false for this lane, and R1 has not run for M5's or
 HOB-100's evidence.
 
@@ -2262,4 +2262,4 @@ entry belongs there instead of discovering the omission.
 (`FAIL/UNCOVERED_LINES`, a floor refusal, ...) — never `ERROR/BAD_LANE_CONFIG`. The controller
 gates it at the head that lands this fix.
 
-Source: the HOB-130 handoff; `23c7ffd19`; assay `evaluate.py:1093-1105`.
+Source: the HOB-130 handoff; `23c7ffd19`; assay `evaluate.py:1101-1108`.
