@@ -287,7 +287,8 @@ pub enum LimitsRefusal {
     CgroupPathNotAbsolute,
     /// The unit is loaded but has no control group: it is not running.
     UnitNotRunning,
-    /// The probe could not answer at all.
+    /// The probe could not answer at all, or the resolver's answer established nothing about
+    /// the unit (it never said `not-found` and this build could not ask systemd).
     Internal,
 }
 

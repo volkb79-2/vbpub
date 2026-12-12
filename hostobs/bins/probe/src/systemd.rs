@@ -5,7 +5,8 @@
 //! lets start a process), so this module stays pure: a test drives every refusal with a
 //! canned [`Resolution`] and never runs `systemctl`. The production resolver asks
 //! systemd's own client for three properties with a bounded wait and no fallback — when the
-//! child cannot answer, the request is refused `unit-unresolvable` rather than guessed
+//! child cannot answer, the request is refused `internal` rather than guessed, and
+//! `unit-unresolvable` is kept for the one condition systemd itself reports (`not-found`)
 //! (DESIGN-GUIDE.md §"Observer host facts", PROBE-PROCESS.md §(b)). The program it runs is
 //! not a compiled-in name: it is the deployment's `[resource_limits].systemctl_path`, so no
 //! `PATH` entry can substitute a different client.
@@ -54,19 +55,22 @@ pub trait UnitResolver {
     ///
     /// # Errors
     ///
-    /// [`LimitsRefusal::UnitUnresolvable`] when systemd cannot be asked, or cannot answer.
+    /// [`LimitsRefusal::Internal`] when systemd could not be asked (a spawn failure, the
+    /// deadline, an oversized answer) or answered with output that established nothing about
+    /// the unit.
     fn show(&self, unit: &str) -> Result<Resolution, LimitsRefusal>;
 }
 
 /// Parse a `systemctl show -p LoadState -p FragmentPath -p ControlGroup` answer.
 ///
 /// The answer is one `Key=Value` line per property. A property the answer does not carry
-/// stays empty, and an answer without a `LoadState` line is not an answer at all: the
-/// resolver could not establish anything, so the request is `unit-unresolvable`.
+/// stays empty, and an answer without a `LoadState` line is not an answer at all: it
+/// established nothing about the unit, so the request is `internal` — never
+/// `unit-unresolvable`, which is a statement about the unit rather than about this build.
 ///
 /// # Errors
 ///
-/// [`LimitsRefusal::UnitUnresolvable`] when no `LoadState` line was printed.
+/// [`LimitsRefusal::Internal`] when no `LoadState` line was printed.
 pub fn parse_show(text: &[u8]) -> Result<Resolution, LimitsRefusal> {
     let mut resolution = Resolution::default();
     let mut saw_load_state = false;
@@ -85,7 +89,7 @@ pub fn parse_show(text: &[u8]) -> Result<Resolution, LimitsRefusal> {
         }
     }
     if !saw_load_state {
-        return Err(LimitsRefusal::UnitUnresolvable);
+        return Err(LimitsRefusal::Internal);
     }
     Ok(resolution)
 }
@@ -186,14 +190,23 @@ impl UnitResolver for SystemctlResolver {
 
 /// Interpret one child's answer: [`None`] when the child never answered, else its stdout.
 ///
+/// `systemctl show` prints the three properties and exits non-zero for a name it does not
+/// know (`LoadState=not-found`), so a failed exit is not by itself a refusal: the stdout is
+/// parsed, and `not-found` is the one answer that makes the unit unresolvable. Everything
+/// else — no answer at all (a spawn failure, the deadline, an oversized answer, an unreadable
+/// pipe), an exit that printed no `LoadState` line, or any other state after a failed exit —
+/// established nothing about the named unit, so it is `internal`: this build could not ask
+/// systemd. `unit-unresolvable` must never stand for that (review F3).
+///
 /// The seam is a plain value so a canned [`Answer`] drives the mapping without starting a
 /// process (the child itself is only reachable through `hostobs_act::command::bounded`).
 fn interpret(answer: Option<Answer>) -> Result<Resolution, LimitsRefusal> {
-    let answer = answer.ok_or(LimitsRefusal::UnitUnresolvable)?;
-    if !answer.success {
-        return Err(LimitsRefusal::UnitUnresolvable);
+    let answer = answer.ok_or(LimitsRefusal::Internal)?;
+    let resolution = parse_show(&answer.stdout)?;
+    if !answer.success && resolution.load_state != NOT_FOUND {
+        return Err(LimitsRefusal::Internal);
     }
-    parse_show(&answer.stdout)
+    Ok(resolution)
 }
 
 #[cfg(test)]

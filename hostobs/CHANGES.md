@@ -46,13 +46,14 @@
   a 16 KiB output bound) started in `crates/act`, mapped fail-closed — `not-found` is
   `unit-unresolvable`; any other state than `loaded`, a relative `FragmentPath` or one under no
   configured root is `unit-not-loaded`; a relative `ControlGroup` is
-  `cgroup-path-not-absolute`. `systemctl show` running here is the configured
+  `cgroup-path-not-absolute`; a child that never answered, or exited non-zero without printing
+  `not-found`, established nothing about the unit and is `internal`. `systemctl show` running here is the configured
   `[resource_limits].systemctl_path`, never a name looked up in `PATH`.
 - **Added (M5 / HOB-124):** the `[resource_limits]` table is required with both keys: a nonempty
   `authored_fragment_roots` list and an absolute `systemctl_path`. A configuration without the
   table, an empty or `..`-bearing root list, or a bare program name is a start-up refusal. The
   probe never checks that the program exists: a host without a systemd client starts and refuses
-  each request `unit-unresolvable`.
+  each request `internal`.
 - **Changed (M5 / HOB-124):** `deploy/hostobsd.toml` ships the table (`/usr/lib/systemd/system`,
   `/etc/systemd/system`, `/usr/bin/systemctl`); `deploy/systemd/hostobs-probe.service` needed no
   change, because `ProtectSystem=strict` and `ProtectControlGroups=yes` leave every path the

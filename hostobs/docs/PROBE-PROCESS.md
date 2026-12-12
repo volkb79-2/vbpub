@@ -68,7 +68,9 @@ archive: `Arc` publish, the sampler's deadline schedule and the stall evidence (
    `resource-limits` resolves the unit with one bounded child (`hostobs_act::command::bounded`:
    a two-second deadline and a 16 KiB output bound, killed and reaped at the deadline) and then
    reads six files of each enclosing slice through `kernel::resource_limits`, every read bounded
-   by `Bounds::POLICY`. A resolver that cannot answer refuses `unit-unresolvable`; it never falls
+   by `Bounds::POLICY`. A resolver that never answered, or answered with output that
+   established nothing about the unit, refuses `internal`; only `LoadState=not-found` (which
+   systemd prints itself, even on a failed exit) is `unit-unresolvable`. It never falls
    back to a guess. Both exceptions still finish in the turn that parsed the request.
 3. The sampler publishes the newest `Arc<Tick>` under `Published`'s short mutex, and `begin_turn`
    clones that pointer before the turn's core calls. A seal stall blocks the server loop, including
@@ -347,7 +349,7 @@ systemctl_path = "/usr/bin/systemctl"
   entry substitute a client (under the installed unit `PATH` begins at `/usr/local/bin`).
   Only the shape is checked at start-up. Whether the program exists and can reach systemd is
   a host fact: it is never a start-up condition, and a resolver that cannot answer refuses
-  the request `unit-unresolvable` (DESIGN-GUIDE.md §"Observer host facts").
+  the request `internal` (DESIGN-GUIDE.md §"Observer host facts").
 - `store.dir` and `store.tmpfs_dir` are absolute, have no `..` component or control character,
   differ, and neither contains the other. Startup refuses an unknown or non-tmpfs
   `store.tmpfs_dir`; it never redirects tmpfs tiers below durable `store.dir`.
