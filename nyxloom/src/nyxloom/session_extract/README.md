@@ -206,10 +206,11 @@ not change the per-record `extract-report` ledger.
 Claude sources are read in two streaming passes: the first builds a compact,
 content-free usage index keyed by safe message IDs, and the second aggregates
 the rows. Memory for this index grows with the number of unique safe IDs. If
-the index pass stops early, repeated IDs missing from that partial index are
-retained once with unknown usage and the family is marked indeterminate. Rows
-without a safe ID remain separate observations and are disclosed because they
-cannot be reliably deduplicated.
+the passes disagree, newly seen or changed IDs are retained once with unknown
+usage, and indexed IDs missing from the second pass are represented once with
+unknown usage; the family is marked indeterminate. Rows without a safe ID
+remain separate observations and are disclosed because they cannot be reliably
+deduplicated.
 Informational codes include `duplicate_member`, `duplicate_run`,
 `duplicate_claude_usage` (repeated identical Claude usage rows collapsed by
 message ID), `unidentified_claude_usage` (assistant usage rows without a safe
@@ -232,7 +233,11 @@ Partial codes include `duplicate_file_alias`, `duplicate_sidecar_id`,
 `unreadable_pi_session`, `unreadable_pi_store`, `unreadable_primary`,
 `unreadable_run_log`, `unreadable_session`, `unreadable_sidecar`,
 `unreadable_subagent_directory`, and `unreadable_subagent_transcript`.
-`conflicting_claude_usage` and `runs_dir_unavailable` are indeterminate;
+`unsupported_session_source` and `unsupported_run_log` are indeterminate when
+a Claude indexing pass fails, because the usage index may be incomplete;
+unsupported sources discovered during the aggregation pass remain partial.
+`claude_usage_index_mismatch`, `conflicting_claude_usage`, and
+`runs_dir_unavailable` are indeterminate;
 `lineage_gap` is partial. The schema closes the issue-code, disposition,
 session-role, compaction-status, and context-point-kind enums for consumers.
 Missing codes identify absent family, member, or run metadata; duplicate and

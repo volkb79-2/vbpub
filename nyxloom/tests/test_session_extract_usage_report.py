@@ -769,6 +769,8 @@ def test_partial_claude_index_does_not_double_count_unindexed_duplicate_ids(
 def test_claude_usage_changed_between_passes_is_unknown_and_deduplicated(
     monkeypatch, tmp_path,
 ):
+    import jsonschema
+
     root_path = tmp_path / "root.jsonl"
     root = FamilyMember("claude", "root", root_path, "primary")
     family = SessionFamily(
@@ -813,6 +815,12 @@ def test_claude_usage_changed_between_passes_is_unknown_and_deduplicated(
 
     monkeypatch.setattr(usage_report, "iter_usage_records", records)
     report = build_usage_report(family)
+    schema_path = (
+        Path(__file__).resolve().parents[1] / "src" / "nyxloom" / "schemas"
+        / "session-family-usage-v1.schema.json"
+    )
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    jsonschema.Draft202012Validator(schema).validate(report)
 
     session = report["sessions"][0]
     assert calls == 2
@@ -827,8 +835,7 @@ def test_claude_usage_changed_between_passes_is_unknown_and_deduplicated(
         "detail": (
             "Claude usage indexing and aggregation passes disagreed: 1 new message IDs, "
             "1 changed message IDs, 0 indexed message IDs missing from aggregation; "
-            "new or changed usage was retained once with unknown dimensions, and "
-            "missing indexed usage was not counted"
+            "affected IDs were represented once with unknown usage"
         ),
     }]
 
@@ -862,8 +869,10 @@ def test_claude_usage_missing_from_aggregation_pass_is_disclosed(monkeypatch, tm
     report = build_usage_report(family)
 
     assert calls == 2
-    assert report["sessions"][0]["assistant_calls"] == 1
-    assert report["sessions"][0]["tokens"]["input_tokens"]["total"] == 2
+    assert report["sessions"][0]["assistant_calls"] == 2
+    assert report["sessions"][0]["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 2, "missing_records": 1,
+    }
     assert report["family"]["status"] == "indeterminate"
     assert report["family"]["issues"][0]["code"] == "claude_usage_index_mismatch"
     assert "1 indexed message IDs missing" in report["family"]["issues"][0]["detail"]

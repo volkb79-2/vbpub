@@ -290,10 +290,11 @@ only a compact usage signature per safe message ID, and a second pass aggregates
 usage. This avoids retaining transcript rows or text, while index memory grows
 with the number of unique safe IDs. Rows without a safe ID remain separate and
 produce an informational issue because deduplication is not reliable. If the
-index pass ends early, unseen repeated IDs are counted once with unknown usage
-and coverage is indeterminate. An unavailable `--runs-dir` is reported as an
-indeterminate issue without discarding readable family sessions. The CLI
-rejects nonpositive `--every` values during argument parsing.
+passes disagree, newly seen or changed IDs are retained once with unknown
+usage, and indexed IDs missing from the second pass are represented once with
+unknown usage; coverage is indeterminate. An unavailable `--runs-dir` is
+reported as an indeterminate issue without discarding readable family sessions.
+The CLI rejects nonpositive `--every` values during argument parsing.
 
 Each linked `codex exec --json` file remains a separate session row. Its token
 totals are the increment since the preceding linked snapshot for the same
