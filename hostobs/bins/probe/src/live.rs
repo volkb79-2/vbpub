@@ -266,7 +266,6 @@ hostobs_serve::unavailable_query_backend!(
     hostobs_serve::codes::Pool::Procs
 );
 
-
 /// The host-fact seams `resource-limits/1` reads through.
 ///
 /// Its production value is systemd's own client, the real cgroup tree and the configured

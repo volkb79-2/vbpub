@@ -45,7 +45,10 @@ fn a_unit_systemd_does_not_know_is_unresolvable() {
 
 #[test]
 fn a_masked_unit_is_not_loaded() {
-    let mut resolution = loaded("/usr/lib/systemd/system/foo.service", "/system.slice/foo.service");
+    let mut resolution = loaded(
+        "/usr/lib/systemd/system/foo.service",
+        "/system.slice/foo.service",
+    );
     resolution.load_state = String::from("masked");
     assert_eq!(
         resolve(&resolution, &authored_roots()),
@@ -74,7 +77,10 @@ fn a_fragment_below_an_unauthored_root_is_not_loaded() {
 
 #[test]
 fn a_fragment_that_is_not_absolute_is_not_loaded() {
-    let resolution = loaded("usr/lib/systemd/system/foo.service", "/system.slice/foo.service");
+    let resolution = loaded(
+        "usr/lib/systemd/system/foo.service",
+        "/system.slice/foo.service",
+    );
     assert_eq!(
         resolve(&resolution, &authored_roots()),
         Err(LimitsRefusal::UnitNotLoaded)

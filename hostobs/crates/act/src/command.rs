@@ -101,7 +101,10 @@ mod tests {
         );
         let failed = bounded("sh", &["-c", "exit 3"], LONG, POLL, 64)
             .expect("a child that fails still answers");
-        assert!(!failed.success, "a non-zero exit is an answer, not a refusal");
+        assert!(
+            !failed.success,
+            "a non-zero exit is an answer, not a refusal"
+        );
     }
 
     #[test]
@@ -114,7 +117,10 @@ mod tests {
 
     #[test]
     fn a_program_that_cannot_be_started_has_no_answer() {
-        assert_eq!(bounded("/hostobs-no-such-program", &[], LONG, POLL, 64), None);
+        assert_eq!(
+            bounded("/hostobs-no-such-program", &[], LONG, POLL, 64),
+            None
+        );
     }
 
     #[test]

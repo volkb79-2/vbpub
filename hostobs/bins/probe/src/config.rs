@@ -388,10 +388,7 @@ fn parse(text: &str) -> Result<Config, ConfigError> {
 /// An empty list is refused: it would accept no unit at all, so the probe could advertise
 /// the verb and never answer it. Every root must be an absolute path with no `..` component
 /// and no control character, the same path rules `probe.cgroup_root` has.
-fn parse_authored_roots(
-    source: &str,
-    table: &ResourceLimits,
-) -> Result<Vec<PathBuf>, ConfigError> {
+fn parse_authored_roots(source: &str, table: &ResourceLimits) -> Result<Vec<PathBuf>, ConfigError> {
     let roots = table.authored_fragment_roots.get_ref();
     if roots.is_empty() {
         return Err(ConfigError::semantic(
@@ -1076,8 +1073,7 @@ max_rows = 1
             let text = format!(
                 "{without}{TEST_STORE}[resource_limits]\nauthored_fragment_roots = {roots}\n"
             );
-            let error =
-                one_line(parse(&text).expect_err("a bad root list is refused"));
+            let error = one_line(parse(&text).expect_err("a bad root list is refused"));
             assert!(
                 error.contains(KEY_AUTHORED_ROOTS),
                 "the refusal names {KEY_AUTHORED_ROOTS}: {error}"
