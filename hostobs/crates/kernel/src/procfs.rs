@@ -827,11 +827,83 @@ pub fn read_host<F: Fs>(fs: &F, proc: &Proc, bounds: Bounds) -> HostSnapshot {
     }
 }
 
+// ---------------------------------------------------------------- the base page size
+
+/// The auxiliary-vector type of the base page size (`getauxval(AT_PAGESZ)`).
+const AT_PAGESZ: u64 = 6;
+/// The auxiliary vector's terminator type.
+const AT_NULL: u64 = 0;
+
+/// Parse `/proc/self/auxv` for `AT_PAGESZ`, the base page size in bytes.
+///
+/// The file is the ELF auxiliary vector: pairs of native-endian `usize` words
+/// `(a_type, a_value)`, terminated by `AT_NULL`. `AT_PAGESZ` is the same fact
+/// `getauxval(AT_PAGESZ)` returns, without a syscall, so the reader stays on [`Fs`].
+///
+/// # Errors
+///
+/// `ProcError::Parse` for a truncated vector, one terminated before `AT_PAGESZ`, a page
+/// size of zero, or one that is not a power of two. None of those describes a Linux host,
+/// and a wrong factor would turn `zswap.stored_pages` into a wrong byte count.
+pub fn parse_auxv_pagesz(bytes: &[u8]) -> Result<u64, ProcError> {
+    let word = core::mem::size_of::<usize>();
+    if !bytes.len().is_multiple_of(word * 2) {
+        return Err(ProcError::Parse {
+            file: "auxv",
+            line: None,
+        });
+    }
+    for pair in bytes.chunks_exact(word * 2) {
+        let kind = auxv_word(pair.get(..word).unwrap_or(&[]))?;
+        let value = auxv_word(pair.get(word..).unwrap_or(&[]))?;
+        if kind == AT_NULL {
+            break;
+        }
+        if kind == AT_PAGESZ {
+            if value == 0 || !value.is_power_of_two() {
+                return Err(ProcError::Parse {
+                    file: "auxv",
+                    line: None,
+                });
+            }
+            return Ok(value);
+        }
+    }
+    Err(ProcError::Parse {
+        file: "auxv",
+        line: None,
+    })
+}
+
+fn auxv_word(bytes: &[u8]) -> Result<u64, ProcError> {
+    if let Ok(word) = <[u8; 8]>::try_from(bytes) {
+        return Ok(u64::from_ne_bytes(word));
+    }
+    if let Ok(word) = <[u8; 4]>::try_from(bytes) {
+        return Ok(u64::from(u32::from_ne_bytes(word)));
+    }
+    Err(ProcError::Parse {
+        file: "auxv",
+        line: None,
+    })
+}
+
+/// Read the base page size from `/proc/self/auxv`.
+///
+/// # Errors
+///
+/// `ProcError::Gone` when the file is absent, `ProcError::Read` for a failed read and
+/// `ProcError::Parse` for a vector that does not carry a usable `AT_PAGESZ`.
+pub fn read_page_bytes<F: Fs>(fs: &F, proc: &Proc, bounds: Bounds) -> Result<u64, ProcError> {
+    let bytes = fs.read(&proc.dir("self").join("auxv"), bounds.max_file_bytes)?;
+    parse_auxv_pagesz(&bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        list_pids, parse_loadavg, parse_meminfo, parse_proc_stat, parse_statm, parse_status,
-        read_host, read_process, Proc, ProcError, STATUS_FIELDS,
+        list_pids, parse_auxv_pagesz, parse_loadavg, parse_meminfo, parse_proc_stat, parse_statm,
+        parse_status, read_host, read_page_bytes, read_process, Proc, ProcError, STATUS_FIELDS,
     };
     use crate::cmdline::CmdlineBound;
     use crate::fs::MemFs;
@@ -904,6 +976,68 @@ mod tests {
         assert!(parse_proc_stat(b"cpu 1 2\n", Bounds::POLICY).is_err());
         // No cpu row at all is not a `/proc/stat`.
         assert!(parse_proc_stat(b"ctxt 1\n", Bounds::POLICY).is_err());
+    }
+
+    #[test]
+    fn the_auxiliary_vector_carries_the_base_page_size_and_never_a_wrong_factor() {
+        fn push_word(out: &mut Vec<u8>, value: u64) {
+            if core::mem::size_of::<usize>() == 8 {
+                out.extend_from_slice(&value.to_ne_bytes());
+            } else {
+                let word = u32::try_from(value).expect("a 32-bit auxiliary-vector word");
+                out.extend_from_slice(&word.to_ne_bytes());
+            }
+        }
+        fn vector(entries: &[(u64, u64)]) -> Vec<u8> {
+            let mut out = Vec::new();
+            for &(kind, value) in entries {
+                push_word(&mut out, kind);
+                push_word(&mut out, value);
+            }
+            out
+        }
+
+        let pages = vector(&[(3u64, 0x1234), (6, 4096), (0, 0)]);
+        assert_eq!(parse_auxv_pagesz(&pages), Ok(4096));
+        assert_eq!(
+            parse_auxv_pagesz(&vector(&[(6u64, 0), (0, 0)])),
+            Err(ProcError::Parse {
+                file: "auxv",
+                line: None
+            }),
+            "a zero page size is not a page size"
+        );
+        assert_eq!(
+            parse_auxv_pagesz(&vector(&[(6u64, 3000), (0, 0)])),
+            Err(ProcError::Parse {
+                file: "auxv",
+                line: None
+            }),
+            "no Linux host has a page size that is not a power of two"
+        );
+        assert!(
+            parse_auxv_pagesz(&vector(&[(0u64, 0)])).is_err(),
+            "a vector terminated before AT_PAGESZ carries no page size"
+        );
+        let mut truncated = vector(&[(3u64, 1)]);
+        truncated.push(0);
+        assert!(
+            parse_auxv_pagesz(&truncated).is_err(),
+            "a vector whose last pair is cut in two is a parse refusal"
+        );
+
+        let mut fs = MemFs::new();
+        fs.directory("/proc/self", 1);
+        fs.file("/proc/self/auxv", pages, 2);
+        let proc = Proc::new("/proc");
+        assert_eq!(read_page_bytes(&fs, &proc, Bounds::POLICY), Ok(4096));
+        let empty = MemFs::new();
+        assert_eq!(
+            read_page_bytes(&empty, &proc, Bounds::POLICY)
+                .map_err(|error| error.quality()),
+            Err(QualityCode::Absent),
+            "a missing auxv is an absence, not a 4096-byte guess"
+        );
     }
 
     #[test]

@@ -529,6 +529,58 @@ fn a_whole_cgroup_directory_is_read_file_by_file_in_one_committed_order() {
 }
 
 #[test]
+fn memory_events_local_is_read_under_the_memevl_prefix_and_never_as_a_zero() {
+    let topology = FixedTopology::with_default(DeviceTopology::Bottom);
+
+    let mut fs = MemFs::new();
+    fs.directory("/cg", 1);
+    fs.file("/cg/memory.events.local", "oom_kill 0\noom_group_kill 0\n", 2);
+    let present = read_cgroup(&fs, Path::new("/cg"), Bounds::POLICY, &topology);
+    assert_eq!(
+        present
+            .readings_of("memory.events.local")
+            .and_then(|readings| readings.u64("memevl.oom_kill")),
+        Some(0),
+        "a measured zero oom_kill is a value"
+    );
+    assert_eq!(
+        present.readings_of("memory.events").map(|_| ()),
+        None,
+        "the hierarchical file is a separate reading, not the same one"
+    );
+
+    let mut bad = MemFs::new();
+    bad.directory("/cg", 1);
+    bad.file("/cg/memory.events.local", "oom_kill not-a-number\n", 2);
+    let unreadable = read_cgroup(&bad, Path::new("/cg"), Bounds::POLICY, &topology);
+    assert_eq!(
+        unreadable
+            .readings_of("memory.events.local")
+            .and_then(|readings| readings.quality("memevl.oom_kill")),
+        Some(QualityCode::Unreadable),
+        "an unparseable event is unreadable, never a measured zero"
+    );
+    assert_eq!(
+        unreadable
+            .readings_of("memory.events.local")
+            .and_then(|readings| readings.u64("memevl.oom_kill")),
+        None,
+        "the placeholder is not readable as a count"
+    );
+
+    let mut empty = MemFs::new();
+    empty.directory("/cg", 1);
+    let absent = read_cgroup(&empty, Path::new("/cg"), Bounds::POLICY, &topology);
+    assert_eq!(
+        absent
+            .failure_of("memory.events.local")
+            .map(|error| error.quality()),
+        Some(QualityCode::Absent),
+        "the local events file is a controller file: its absence is `absent`"
+    );
+}
+
+#[test]
 fn a_single_number_file_refuses_its_shape() {
     assert_eq!(
         parse_single_u64("memory.current", &read("memory.current"))
