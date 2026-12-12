@@ -459,11 +459,14 @@ def _list_run_dir(path: Path) -> list[Path]:
 
 
 def _append_issue(
-    issues: list[dict[str, str]], seen: set[tuple[str, str]], *,
+    issues: list[dict[str, str]], seen: set[tuple[str, ...]], *,
     code: str, disposition: str, path: Path, detail: str,
+    dedupe_key_extra: str | None = None,
 ) -> None:
     path_text = str(path)
     key = (code, path_text)
+    if dedupe_key_extra is not None:
+        key += (dedupe_key_extra,)
     if key in seen:
         return
     seen.add(key)
@@ -491,11 +494,18 @@ class _SourceReadStats:
     records_observed: int = 0
     malformed_line_count: int = 0
     first_malformed_line: int | None = None
+    malformed_opencode_row_count: int = 0
+    first_malformed_opencode_row: int | None = None
 
     def observe_malformed_line(self, line_index: int) -> None:
         self.malformed_line_count += 1
         if self.first_malformed_line is None:
             self.first_malformed_line = line_index + 1
+
+    def observe_malformed_opencode_row(self, row_index: int) -> None:
+        self.malformed_opencode_row_count += 1
+        if self.first_malformed_opencode_row is None:
+            self.first_malformed_opencode_row = row_index + 1
 
 
 def _count_source_records(
@@ -510,7 +520,7 @@ def _read_source(
     session: _Session, path: Path, source_format: str, *, is_parent: bool,
     by_model: dict[str, _Totals], by_day: dict[str, _Totals],
     compactions: list[dict[str, Any]], issues: list[dict[str, str]],
-    seen_issues: set[tuple[str, str]], kind: str,
+    seen_issues: set[tuple[str, ...]], kind: str,
     previous_snapshots_by_scope: dict[str, UsageRecord],
     thread_totals: dict[str, _ThreadTotals],
 ) -> None:
@@ -519,12 +529,20 @@ def _read_source(
     claude_stats = _ClaudeDedupeStats()
     read_error: OSError | sqlite3.Error | ValueError | None = None
     try:
-        records: Iterable[UsageRecord] = iter_usage_records(
-            path,
-            source_format,
-            session_id=session.session_id if kind == "member" else None,
-            on_malformed_line=source_stats.observe_malformed_line,
-        )
+        if source_format == "opencode":
+            records: Iterable[UsageRecord] = iter_usage_records(
+                path,
+                source_format,
+                session_id=session.session_id if kind == "member" else None,
+                on_malformed_row=source_stats.observe_malformed_opencode_row,
+            )
+        else:
+            records = iter_usage_records(
+                path,
+                source_format,
+                session_id=session.session_id if kind == "member" else None,
+                on_malformed_line=source_stats.observe_malformed_line,
+            )
         records = _count_source_records(records, source_stats)
         if source_format == "claude-code":
             records = _iter_unique_claude_messages(records, claude_stats)
@@ -568,10 +586,28 @@ def _read_source(
             disposition="partial", path=path,
             detail=(
                 f"{_count_phrase(count, 'nonblank JSONL line', 'nonblank JSONL lines')} "
-                f"{'was' if count == 1 else 'were'} skipped because each was invalid or non-object; "
+                f"{'was' if count == 1 else 'were'} skipped because "
+                f"{'it was' if count == 1 else 'they were'} invalid JSON or a non-object; "
                 f"first at physical line {first_line}. "
                 "Reported usage may be incomplete"
             ),
+        )
+    if source_stats.malformed_opencode_row_count:
+        count = source_stats.malformed_opencode_row_count
+        first_row = source_stats.first_malformed_opencode_row
+        assert first_row is not None
+        _append_issue(
+            issues, seen_issues, code="malformed_source_record",
+            disposition="partial", path=path,
+            detail=(
+                f"{_count_phrase(count, 'OpenCode message row', 'OpenCode message rows')} "
+                f"for session {session.session_id} "
+                f"{'was' if count == 1 else 'were'} skipped because "
+                f"{'its' if count == 1 else 'their'} data was invalid JSON or a non-object; "
+                f"first at one-based query row {first_row}. "
+                "Reported usage may be incomplete"
+            ),
+            dedupe_key_extra=session.session_id,
         )
     if claude_stats.unidentified_rows:
         _append_issue(
@@ -713,14 +749,16 @@ def build_usage_report(
     if every < 1:
         raise ValueError("--every must be at least 1")
 
-    resolved_runs_dir = Path(runs_dir).expanduser() if runs_dir is not None else None
+    requested_runs_dir = Path(runs_dir).expanduser() if runs_dir is not None else None
+    resolved_runs_dir = None
     runs_dir_issue: str | None = None
-    if resolved_runs_dir is None:
-        runs_dir_paths = []
-    else:
+    runs_dir_paths: list[Path] = []
+    if requested_runs_dir is not None:
+        resolved_runs_dir = requested_runs_dir.absolute()
         try:
+            resolved_runs_dir = requested_runs_dir.resolve(strict=False)
             runs_dir_paths = _list_run_dir(resolved_runs_dir)
-        except (OSError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             runs_dir_paths = []
             runs_dir_issue = f"{type(exc).__name__}: {exc}"
     runs_dir_by_name = {path.name: path for path in runs_dir_paths}
@@ -739,7 +777,7 @@ def build_usage_report(
     by_model: dict[str, _Totals] = {}
     by_day: dict[str, _Totals] = {}
     issues: list[dict[str, str]] = []
-    seen_issues: set[tuple[str, str]] = set()
+    seen_issues: set[tuple[str, ...]] = set()
     if runs_dir_issue is not None and resolved_runs_dir is not None:
         _append_issue(
             issues, seen_issues, code="runs_dir_unavailable", disposition="indeterminate",

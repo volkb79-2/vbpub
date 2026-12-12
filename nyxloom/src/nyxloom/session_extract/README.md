@@ -195,6 +195,9 @@ token dimension has `total`, `recorded_total`, and `missing_records`; `total`
 is `null` when no usage was observed or any record omitted that dimension.
 Rows withheld because their Claude ID is unidentified or conflicted also
 increment `missing_records`; `family.issues` gives the reason.
+Skipped malformed source rows do not increment `missing_records` or null
+numeric dimension totals. Check `family.status` and `family.issues` before
+treating a numeric total as a complete family total.
 `usage_observed` and `usage_records_observed` distinguish absent usage from
 explicit zeroes; they can be true while one or more dimensions remain unknown.
 `recorded_cost_usd.total` sums only costs reported by sources, and
@@ -251,8 +254,12 @@ indeterminate family status. `unsupported_session_source` and
 `unsupported_run_log` remain partial when a source reader raises a parse or
 format error; any normalized records read before the error are preserved and
 counted in the issue detail. `malformed_source_record` marks skipped nonblank
-JSONL lines that were invalid JSON or non-object JSON; its detail gives their
-count and first physical line.
+JSONL lines that were invalid JSON or non-object JSON, and OpenCode message rows
+whose `data` was invalid JSON or non-object JSON. Its issue detail gives their
+count and first one-based physical line or per-session query row, without row
+content. A live JSONL transcript can end while its final write is in progress,
+so `partial` during an active session is expected; the report still discloses
+the skipped line and does not count it as usage.
 `lineage_gap` is partial. The schema closes the issue-code, disposition,
 session-role, compaction-status, and context-point-kind enums for consumers.
 Missing codes identify absent family, member, or run metadata; duplicate and
