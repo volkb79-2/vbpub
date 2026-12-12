@@ -462,7 +462,9 @@ fn a_code_outside_the_known_list_is_carried_as_raw_text_and_keeps_the_connection
     tail.extend(rep_ok(3, "{}"));
     let (mut client, rig) = session(&tail);
 
-    let error = client.request("status", "{}").expect_err("a server error reply");
+    let error = client
+        .request("status", "{}")
+        .expect_err("a server error reply");
     assert_eq!(
         error,
         ClientError::Server {
