@@ -91,7 +91,7 @@ holds the full bodies.
 | HOB-97 | `watch`'s hello-derived interval default loses its reason and can refuse a legal hello | Minor | OPEN (P-hostobs-11(a) r2) |
 | HOB-98 | P-hostobs-11/P-12 residual doc, lane-comment and coverage-header nits | Minor | PARTLY FIXED, rest OPEN ((e) closed by the P-11(b) follow-ups; (a)-(d) open) |
 | HOB-99 | The probe's self-overhead was unmeasured on native hardware with a release build | Major | PARTLY MEASURED (native release figure in a container, 2026-12-10, 1 entity); host own-cgroup variant OPEN |
-| HOB-100 | The next VM run must check the tightened verdict rules, the full model table, a reboot, a non-root operator member and the cgroup controller files | Minor | PARTLY FIXED (2026-12-12 VM run: `assess()` judge, second boot, non-root operator, `/` controllers; criterion 2 resolves in tree since HOB-129 but is unmeasured on a host, and the per-cgroup controller capture stays OPEN) |
+| HOB-100 | The next VM run must check the tightened verdict rules, the full model table, a reboot, a non-root operator member and the cgroup controller files | Minor | CLOSED (2026-12-12, two runs): `assess()` judge, second boot, non-root operator, `/` controllers (second run), then criterion 2 (53 dense columns × 60 ticks) and criterion 5's per-cgroup capture in the third run (HOB-131) |
 | HOB-101 | `watch` prints the client's own loop count in its `closed` line, not the server's END `blocks`/`dropped` | Minor | OPEN (P-11(b) final review F6) |
 | HOB-102 | Freeze state is not a sampled metric | Major | FIXED in tree (M3 B8); live frozen-scope evidence open |
 | HOB-103 | Effective CPU time needs server-side M5 window verbs and event attribution | Major | OPEN (M5 window/1) |
@@ -103,10 +103,10 @@ holds the full bodies.
 | HOB-109 | `SpanTable` has no production caller after M3 B5 | Minor | CLOSED (S3 removal) |
 | HOB-126 | The `resource-limits` resolver blocks the single serve turn for up to 2 s with no meter, so one client's retry loop slips every other client's reply and subscription tick | Minor | OPEN (M5 fix round review F9; per-tick cache and/or a per-uid credit) |
 | HOB-127 | A reply carrying a code outside `ERROR_CODES` has no witness in either client: WIRE §9.1/§10's client MUST (raw text, never a protocol error) is stated and unexercised | Minor | OPEN (M5 fix round's delta review, item 2) |
-| HOB-129 | Nine registered model metrics are never served: the model table and the sampler's `METRIC_MAPPINGS` disagree | Minor | CLOSED in tree (2026-12-12): the drift test compares both directions, the eight names get columns and `probe.resets` is un-declared; no host was measured |
+| HOB-129 | Nine registered model metrics are never served: the model table and the sampler's `METRIC_MAPPINGS` disagree | Minor | CLOSED (2026-12-12): the drift test compares both directions, the eight names get columns and `probe.resets` is un-declared; a guest answered all eight (HOB-131), `cpu.busy_pct` `ok`, `ksm.*` `ok = 0`, `zswap.*` `unsupported`, `memevl.oom_kill` `absent` |
 | HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | OPEN (M5 fix round's delta review, design critique) |
 | HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | CLOSED (2026-12-12): `crates/act/src` is declared in both lanes, and `assay-r1` rendered a real R1 verdict at `08660e7d9` — PASS, 70 considered, 48320/49776 = 97.07 % (`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json`) |
-| HOB-131 | No host has answered the eight metric readers HOB-129 added; HOB-100's criterion 2 (45 columns measured against a table of 53) and criterion 5's per-cgroup half are still open | Major | OPEN (filed 2026-12-12 after the HOB-129/HOB-130 merges; the VM harness is proven, the payload needs the absent-cell detector fixed and the full-table selection re-run) |
+| HOB-131 | No host had answered the eight metric readers HOB-129 added; HOB-100's criterion 2 (45 columns against a table of 53) and criterion 5's per-cgroup half were open | Major | CLOSED (2026-12-12 third VM run): 60 ticks of 53 dense columns, all eight readers answered on a guest, 7 named + 36 enumerated cgroup captures, `resource-limits` unchanged, `ASSESS PASS` (`evidence/hob131-vm-20261212/REPORT.md`) |
 
 ---
 
@@ -1581,8 +1581,12 @@ Criterion 2's "every registered metric appears in every tick's columns" did **no
 `33d9cda78`. HOB-129 closes that gap in tree: the sampler now serves the 53 non-derived names,
 the drift test compares the two tables in both directions, and `derived.cpu_pct` is the one name
 without a column by WIRE §4.7's own rule. No run since then has measured a host, so criterion 2
-is **satisfied by construction and not yet witnessed**: a VM run's full-table request is what
-has to show it.
+was **satisfied by construction and not yet witnessed** at the time of that run; the third run
+(**HOB-131**, 2026-12-12, `evidence/hob131-vm-20261212/REPORT.md`) has since witnessed it: a
+53-name request produced **53 dense columns on every one of 60 ticks**, and the per-cgroup
+controller capture ran for seven named cgroups plus every cgroup the kernel exposes (36 rows),
+with 27 entities in the stream carrying an `absent` cell. Criterion 2 and criterion 5's
+per-cgroup half are therefore **closed**; what remains open below is only the harness notes.
 
 The run split the table rather than asking for every name on every entity. That is a harness
 decision — nothing in the run forced it (no refusal is recorded anywhere), it is not `max_rows`
@@ -2317,74 +2321,3 @@ entry belongs there instead of discovering the omission.
 gates it at the head that lands this fix.
 
 Source: the HOB-130 handoff; `23c7ffd19`; assay `evaluate.py:1101-1108`.
-
-## HOB-131 — No host has answered the eight readers HOB-129 added, and HOB-100's criterion 2 and per-cgroup half are still open
-
-**Where:** `bins/probe/src/sampler.rs` (`METRIC_MAPPINGS`, the eight new readers), `crates/kernel/src/procfs.rs`
-(`cpu.busy_pct`, `AT_PAGESZ`), `crates/kernel/src/sysfs.rs` (zswap, KSM, `memory.events.local`),
-`tools/live-demo.py` (`--assess-transcript`), and the VM harness the previous run already proved
-(`.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob100-vm-20261212/`:
-`host/00-archive.sh` … `host/50-teardown.sh`, `payload/phase1.sh`, `payload/phase2.sh`, `payload/hob100-verb.py`).
-
-**Status:** two packages are merged whose host behaviour has never been observed, and the run that
-would observe it failed for a reason that no longer exists.
-
-1. **HOB-100 criterion 2 was measured against a table that was still wrong.** The 2026-12-12 run
-   (`evidence/hob100-vm-20261212/evidence/transcript-run14.txt`, `ASSESS PASS`, sha256
-   `49e659a6…`) requested all **54** non-derived registered names and produced **45 columns** — the
-   nine with no `METRIC_MAPPINGS` row were the reason, which is HOB-129. HOB-129 then served
-   **53** (`derived.cpu_pct` has no column by WIRE §4.7, and `probe.resets` is un-declared), so
-   criterion 2 is satisfiable now and **unproven**: the run's own number (45) is the number of a
-   tree that no longer exists.
-2. **Criterion 5's per-cgroup half did not run.** `payload/phase2.sh:171-190` selects the cgroups
-   whose `entity` cell is `absent` with an `awk` program and then reads `cgroup.controllers` and
-   `cgroup.subtree_control` for each; the guest printed four `awk` syntax errors and
-   `ABSENT_CELL_CGROUPS=none`, so "none" is a harness failure, not a finding. The transcript itself
-   shows an `absent` cell on `/system.slice/systemd-udevd.service/udev`, so there is something to
-   capture.
-3. **None of the eight HOB-129 readers has met a kernel.** Every test uses `MemFs`, and two use
-   `RealFs` over committed fixture trees, so the code is proved only against the shapes its authors
-   imagined. On the Debian 13 cloud guest: `/sys/kernel/mm/ksm` may be absent (the cloud kernel
-   carries KSM, but nothing enables or guarantees it), `/sys/kernel/debug/zswap` needs a debugfs
-   mount the installer does not make, `memory.events.local` exists only under cgroup v2, and
-   `cpu.busy_pct` needs two ticks of one process. Those are exactly the cases where the design's
-   honesty rule (`absent`/`unsupported`/`unknown`, never a fabricated zero — D-HOB129-1) is either
-   demonstrated or refuted.
-4. **`AT_PAGESZ` is only ever exercised at 4096.** The reader was moved into `Sampler::new` (HOB-129
-   N6) and the oracle changed with it, but a guest on the same page size cannot distinguish the
-   `/proc/self/auxv` read from a hardcoded `4096`. This run states that limit honestly instead of
-   implying coverage; a non-4KiB guest is not available and is not proposed.
-5. **M5's answer must not regress.** `resource-limits/1` was answered on real systemd in this run
-   with binaries built at `33d9cda78`; the same four calls on binaries built at `9fd9d195a` are the
-   regression check for everything merged since.
-
-**Impact.** The tool's public claim is a served vocabulary; its evidence is a fixture vocabulary.
-A consumer that adopts `zswap.stored_bytes` or `cpu.busy_pct` today is relying on a column whose
-state on any real host has not been read once, and HOB-124 exit criterion 4 (cgpd retirement)
-rests on a host answer that exists for an older tree.
-
-**Exit criteria.** One run on v1001, binaries built at the head that carries this entry, hashes
-declared by the guest and matched by the host, judged by `tools/live-demo.py --assess-transcript`
-with every claim mapped to transcript lines:
-(1) a selection naming all **53** non-derived names produces **53 dense columns per tick** and closes
-cleanly — HOB-100 criterion 2, closed with this number instead of 45;
-(2) the absent-cell capture runs without a harness error and reports `cgroup.controllers`/`subtree_control`
-for `/` **and at least three cgroups**, at least one of which carries an `absent` cell — criterion 5's
-per-cgroup half;
-(3) each of the eight HOB-129 names has a **witnessed** cell on the guest — `ok` with the file that answered
-it, or a named non-`ok` state with the real reason — and the states are those the tree predicts where the
-guest's configuration is known (`zswap.*` without debugfs, `ksm.*` with KSM off, `memevl.oom_kill` from
-`memory.events.local`);
-(4) `cpu.busy_pct` is absent in the first tick and `ok` from the second, with the interval it divides by stated
-in the report;
-(5) the four `resource-limits/1` calls of the previous run answer unchanged on the new binaries, or the
-difference is recorded as a finding;
-(6) the two documents that say "no host was measured" (HOB-129's entry in this file and the corresponding
-`CHANGES.md` bullet) are corrected with the run's figures — or the run is recorded as failing, with the line
-that failed.
-
-**Not this run:** HOB-108 (probe stderr across one rotation) and HOB-99's own-cgroup figure need their own
-harness conditions and are the operator's calls, not this entry's.
-
-Source: the 2026-12-12 VM report (`evidence/hob100-vm-20261212/REPORT.md` rows 2 and 5);
-HOB-129 and HOB-130 merges (`9fd9d195a`, `be9c040c4`); D-HOB129-1.

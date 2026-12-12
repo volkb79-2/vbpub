@@ -15,10 +15,14 @@
   `the_registry_and_the_sampler_publish_one_set_of_names_in_both_directions`, compares the model
   table's names with `METRIC_MAPPINGS` in both directions, so the drift that hid these names is
   a test failure from now on. The table declares 54 names and the sampler serves 53, with
-  `derived.cpu_pct` the one designed exception (WIRE §4.7). **Nothing here measured a real
-  host:** the new readers are exercised through `MemFs` fixtures — a few tests drive `RealFs`
-  over the committed fixture trees, which are still not a host — and the drift test compares
-  tables, so a host's zswap, KSM and page-size answers are still unmeasured.
+  `derived.cpu_pct` the one designed exception (WIRE §4.7). **A guest host has now answered
+  them** (HOB-131, 2026-12-12, Debian 13 `6.12.121+deb13-cloud-amd64`): `cpu.busy_pct` `ok`
+  from the first published tick at 4.1–26.8 %, `ksm.run`/`ksm.pages_sharing` `ok = 0` on a
+  kernel with KSM present and switched off, four `zswap.*` `unsupported` because the module
+  parameters and the debugfs directory are both absent, and `memevl.oom_kill` `absent` because
+  `/sys/fs/cgroup/memory.events.local` does not exist there — each state the one `D-HOB129-1`
+  predicts. The page-size read is still exercised only at 4096, so a hardcoded literal would
+  pass an oracle on that guest; that limit is stated, not closed.
 
 - **Removed (HOB-129, D-HOB129-1):** `probe.resets` is un-declared from the model table. The
   daemon has no reset event to count: the sampler's own skip counters are

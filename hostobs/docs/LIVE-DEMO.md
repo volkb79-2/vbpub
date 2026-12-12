@@ -149,8 +149,11 @@ non-derived ones and `derived.cpu_pct`, inside §4.2's 64-name bound. Every non-
 resolves to a column on every tick; the host feature names (`zswap.*`, `ksm.*`, `cpu.busy_pct`)
 resolve too, and a host without the feature answers `unsupported`/`absent` in that cell rather
 than dropping the column. That resolution is true **by construction** (the table and the mapping
-are compared as sets in both directions), and no host was measured for it: which cell a real
-guest answers is unwitnessed until a VM run records it.
+are compared as sets in both directions), and a guest has since answered it (HOB-131,
+`evidence/hob131-vm-20261212/REPORT.md`): on Debian 13's cloud kernel `cpu.busy_pct` is `ok`
+from the first tick, `ksm.*` is `ok = 0` with KSM present but off, every `zswap.*` is
+`unsupported` because neither the module parameters nor the debugfs directory exist, and
+`memevl.oom_kill` is `absent` where `memory.events.local` does not.
 
 ```sh
 hostobs-watch --socket /run/hostobs/observe/hostobs.sock --level observe --ticks 60 \
