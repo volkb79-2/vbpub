@@ -484,6 +484,8 @@ def _read_source(
     read_completed = False
     duplicate_claude_records = 0
     conflicting_claude_records = 0
+    index_error: OSError | sqlite3.Error | ValueError | None = None
+    read_error: OSError | sqlite3.Error | ValueError | None = None
     try:
         records: Iterable[UsageRecord] = iter_usage_records(
             path,
@@ -491,7 +493,12 @@ def _read_source(
             session_id=session.session_id if kind == "member" else None,
         )
         if source_format == "claude-code":
-            message_index, duplicate_claude_records, conflicting_claude_records = (
+            (
+                message_index,
+                duplicate_claude_records,
+                conflicting_claude_records,
+                index_error,
+            ) = (
                 _index_claude_message_records(records)
             )
             records = _iter_unique_claude_messages(
@@ -513,19 +520,28 @@ def _read_source(
             thread_totals=thread_totals,
         )
         read_completed = True
-    except (OSError, sqlite3.Error) as exc:
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        read_error = exc
+    error = read_error or index_error
+    if isinstance(error, (OSError, sqlite3.Error)):
         code = "unreadable_session" if kind == "member" else "unreadable_run_log"
+        detail = f"{type(error).__name__}: {error}"
+        if read_error is not None and index_error is not None and read_error != index_error:
+            detail += (
+                f"; indexing pass also failed with "
+                f"{type(index_error).__name__}: {index_error}"
+            )
         _append_issue(
             issues, seen_issues, code=code, disposition="indeterminate", path=path,
-            detail=f"{type(exc).__name__}: {exc}",
+            detail=detail,
         )
-    except ValueError as exc:
+    elif isinstance(error, ValueError):
         code = "unsupported_session_source" if kind == "member" else "unsupported_run_log"
         _append_issue(
             issues, seen_issues, code=code, disposition="partial", path=path,
-            detail=str(exc),
+            detail=str(error),
         )
-    if read_completed and duplicate_claude_records:
+    if read_completed and index_error is None and duplicate_claude_records:
         _append_issue(
             issues, seen_issues, code="duplicate_claude_usage", disposition="informational",
             path=path,
@@ -534,7 +550,7 @@ def _read_source(
                 "collapsed by message ID"
             ),
         )
-    if read_completed and conflicting_claude_records:
+    if read_completed and index_error is None and conflicting_claude_records:
         _append_issue(
             issues, seen_issues, code="conflicting_claude_usage", disposition="indeterminate",
             path=path,
@@ -590,7 +606,9 @@ def _unknown_claude_message(record: UsageRecord) -> UsageRecord:
 
 def _index_claude_message_records(
     records: Iterable[UsageRecord],
-) -> tuple[dict[str, tuple[tuple[Any, ...], bool]], int, int]:
+) -> tuple[
+    dict[str, tuple[tuple[Any, ...], bool] | None], int, int, Exception | None,
+]:
     """Index compact metadata needed to deduplicate Claude rows by message ID.
 
     Claude Code may persist one assistant message once per content block while
@@ -598,23 +616,30 @@ def _index_claude_message_records(
     usage signatures, not transcript rows. Conflicting copies become one
     unknown record in the second streaming pass.
     """
-    signatures: dict[str, tuple[tuple[Any, ...], bool]] = {}
+    signatures: dict[str, tuple[tuple[Any, ...], bool] | None] = {}
     duplicates = 0
     conflicts = 0
-    for record in records:
-        message_id = _claude_message_id(record)
-        if message_id is None:
-            continue
-        signature = _claude_usage_signature(record)
-        previous = signatures.get(message_id)
-        if previous is None:
-            signatures[message_id] = (signature, False)
-            continue
-        duplicates += 1
-        if previous[0] != signature and not previous[1]:
-            signatures[message_id] = (previous[0], True)
-            conflicts += 1
-    return signatures, duplicates, conflicts
+    error: Exception | None = None
+    try:
+        for record in records:
+            message_id = _claude_message_id(record)
+            if message_id is None:
+                continue
+            signature = _claude_usage_signature(record)
+            previous = signatures.get(message_id)
+            if previous is None:
+                signatures[message_id] = (signature, False)
+                continue
+            duplicates += 1
+            if previous[0] != signature and not previous[1]:
+                signatures[message_id] = (previous[0], True)
+                conflicts += 1
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        # A failed indexing pass must not discard rows observed before the
+        # failure. The report pass below re-reads and aggregates that prefix,
+        # while _read_source retains an indeterminate/partial issue.
+        error = exc
+    return signatures, duplicates, conflicts, error
 
 
 def _claude_message_id(record: UsageRecord) -> str | None:
@@ -629,7 +654,7 @@ def _claude_message_id(record: UsageRecord) -> str | None:
 
 def _iter_unique_claude_messages(
     records: Iterable[UsageRecord],
-    message_index: dict[str, tuple[tuple[Any, ...], bool]],
+    message_index: dict[str, tuple[tuple[Any, ...], bool] | None],
 ) -> Iterable[UsageRecord]:
     """Stream one Claude usage row per message ID without retaining call rows."""
     for record in records:
@@ -637,9 +662,16 @@ def _iter_unique_claude_messages(
         if message_id is None:
             yield record
             continue
-        indexed = message_index.pop(message_id, None)
+        if message_id not in message_index:
+            # The index pass may have stopped on a read error. Keep later rows
+            # from a second pass instead of silently dropping them; the source
+            # issue marks the resulting coverage indeterminate.
+            yield record
+            continue
+        indexed = message_index[message_id]
         if indexed is None:
             continue
+        message_index[message_id] = None
         _signature, conflicted = indexed
         yield _unknown_claude_message(record) if conflicted else record
 

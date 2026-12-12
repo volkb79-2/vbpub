@@ -1473,7 +1473,7 @@
         "required_exclusive_groups": {},
         "required_options": []
       },
-      "signature": "sha256:8e56abf7a6cd91e2c3ec471e4e6c8cf6164672e7fb16e0f26766cbae13dfba15"
+      "signature": "sha256:eb27c8ff3046437f46a30c342944c515eff9a82ac30afa4a5a37c6b00c25f7dc"
     },
     {
       "id": "case:route:entrypoint:nyxloom-harness/extract-usage/option-choice/option:route:entrypoint:nyxloom-harness/extract-usage/--format/08f6b58559",
@@ -1551,7 +1551,7 @@
         "option_id": "option:route:entrypoint:nyxloom-harness/extract-usage/--every",
         "spelling": "--every"
       },
-      "signature": "sha256:ad9964e8a10218c982255f917cf9a44953b63429663e4e66da38fac31da8b0ee"
+      "signature": "sha256:c5947709ed7a3df02c7e0c36ace6791153c6f122296ba7d6c83d8d47d9ac7e12"
     },
     {
       "id": "case:route:entrypoint:nyxloom-harness/extract-usage/option-spelling/option:route:entrypoint:nyxloom-harness/extract-usage/--format/--format",
@@ -10292,7 +10292,7 @@
           "parser_kwargs": {
             "default": 25,
             "type": {
-              "callable": "builtins.int"
+              "callable": "nyxloom.cli_registry._positive_int"
             }
           },
           "parser_path": [
@@ -10306,7 +10306,7 @@
           "required": false,
           "scope": "verb-local",
           "type": {
-            "callable": "builtins.int"
+            "callable": "nyxloom.cli_registry._positive_int"
           }
         },
         {
@@ -10370,6 +10370,7 @@
       "kind": "invocation",
       "no_args_action": false,
       "opaque_fields": [
+        "option:route:entrypoint:nyxloom-harness/extract-usage/--every.type",
         "option:route:entrypoint:nyxloom-harness/extract-usage/--runs-dir.type"
       ],
       "parser_configured_by_callback": false,
