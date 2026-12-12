@@ -425,9 +425,13 @@ class TranscriptMode(unittest.TestCase):
         self.assertEqual(out, "ASSESS PASS\n")
 
     def test_a_malformed_closed_line_fails(self):
+        # The expected text is the message `assess()` prints, verbatim and contiguous: this
+        # mode prefixes `assess()`'s own reason with `ASSESS FAIL <label>: `, so an assertion on
+        # a fragment the reason containing it only embeds would pass here and fail in the lane
+        # (measured: the first version of this test asserted a phrase the reason never prints).
         for closed_observe, message in (
             (closed("6x0"), "closed line has no block count"),
-            (closed(2) + "\textra=1", "not the client's contract form"),
+            (closed(2) + "\textra=1", "closed line is not the client's contract form"),
         ):
             with self.subTest(closed=closed_observe):
                 status, out, err = judged(
