@@ -25,7 +25,43 @@
   parser/verdict refusals, the resolver's shapes and `main()`'s quiet-tree gate without starting
   a process.
 
-- **Declared (HOB-124):** `resource-limits/1` now has an observer-level consumer contract in WIRE; the verb remains reserved and unserved in this build.
+- **Declared (HOB-124):** `resource-limits/1` gained its observer-level consumer contract in WIRE
+  before it was served; the M5 entries below serve it.
+- **Added (M5 / HOB-124):** `resource-limits/1` is served at `observer`. One request names a
+  systemd unit and answers its absolute `ControlGroup` plus the facts of the slice that contains
+  it and of each slice ancestor, nearest first: memory `current`/`max`/`high`, `cpu.max` kept as
+  separate quota and period (a quota of `max` is no quota, never a large number), and both PSI
+  domains with their kernel-provided `avg10`/`avg60`/`avg300` windows. Each fact is `value` or
+  one of `unsupported` (the kernel does not provide it), `not-implemented` (this build does not
+  read it) or `unknown` (it could not be determined); `budget` never stands for any of them.
+  The refusals are `unit-unresolvable`, `unit-not-loaded` and `cgroup-path-not-absolute`, and a
+  request at `observe`, `operator` or `control` is `forbidden` (WIRE §4.13).
+- **Added (M5 / HOB-124):** the kernel reader (`crates/kernel/src/resource_limits.rs`) reads the
+  six slice files with the four fact states and the one quality→state mapping, and
+  `slice_ancestors` returns each enclosing `.slice` with its own `ControlGroup` (root `-.slice`
+  at `/` last, the requested unit itself when it is a slice).
+- **Added (M5 / HOB-124):** the systemd adapter resolves a unit through the only child the
+  workspace lint allows: one bounded `systemctl show` (three properties, a two-second deadline,
+  a 16 KiB output bound) started in `crates/act`, mapped fail-closed — `not-found` is
+  `unit-unresolvable`; any other state than `loaded`, a relative `FragmentPath` or one under no
+  configured root is `unit-not-loaded`; a relative `ControlGroup` is
+  `cgroup-path-not-absolute`. `systemctl show` running here is the configured
+  `[resource_limits].systemctl_path`, never a name looked up in `PATH`.
+- **Added (M5 / HOB-124):** the `[resource_limits]` table is required with both keys: a nonempty
+  `authored_fragment_roots` list and an absolute `systemctl_path`. A configuration without the
+  table, an empty or `..`-bearing root list, or a bare program name is a start-up refusal. The
+  probe never checks that the program exists: a host without a systemd client starts and refuses
+  each request `unit-unresolvable`.
+- **Changed (M5 / HOB-124):** `deploy/hostobsd.toml` ships the table (`/usr/lib/systemd/system`,
+  `/etc/systemd/system`, `/usr/bin/systemctl`); `deploy/systemd/hostobs-probe.service` needed no
+  change, because `ProtectSystem=strict` and `ProtectControlGroups=yes` leave every path the
+  adapter reads readable and `RestrictAddressFamilies=AF_UNIX` already covers the pathname socket
+  (a network namespace does not unshare it) — `python/tests/test_deploy_units.py` pins that
+  argument rather than leaving it prose. README, `docs/CONSUMERS.md`, `docs/DESIGN-GUIDE.md`,
+  `docs/WIRE.md` and `docs/PROBE-PROCESS.md` now say the verb is served and name the key.
+- **Note (M5 / HOB-124):** no gate runs a real systemd or reads a real cgroup tree. What the lanes
+  prove is the seams, the refusal mapping and the configuration contract; a host or VM acceptance
+  run is still the only proof of a real answer, and none was made.
 - **Changed (HOB-92):** `hostobs-probe` blocks `SIGTERM` before starting the sampler, watches it
   through a signalfd in the existing poll loop, and runs the same graceful close path as an
   internal stop. Every connection is finished and every open span gets its inferred `abandoned`
