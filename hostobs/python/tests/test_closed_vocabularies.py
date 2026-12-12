@@ -48,9 +48,9 @@ STATE_ARM = re.compile(r'FactState::(\w+)\s*=>\s*"(\w[\w-]*)"')
 #: The declared lengths of the two fact-state lists.
 KERNEL_COUNT = re.compile(r"pub const FACT_STATES: \[FactState; (\d+)\]")
 SERVE_COUNT = re.compile(r"pub const ALL: \[FactState; (\d+)\]")
-#: WIRE section 10's list, delimited by its own heading and by the phrase that opens the closing
-#: parenthetical naming the `resource-limits/1` refusals (`(the` ends the previous line, so the
-#: anchor is the contiguous phrase, not the wrapped sentence). Both anchors are asserted, so a
+#: WIRE section 10's list, delimited by its own heading and by the phrase inside the parenthetical
+#: that names the `resource-limits/1` refusals. The phrase is what stays contiguous across the
+#: document's line wrapping; the sentence around it is not. Both anchors are asserted, so a
 #: rewritten heading or a reworded closing sentence fails here loudly instead of comparing a
 #: shorter list.
 SECTION_10 = "## 10. Wire error codes"
