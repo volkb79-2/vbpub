@@ -1618,7 +1618,8 @@ Source: `reviews/p11b-final-opus.md` F2, F5, F7; `reviews/p11b-r1-evidence.md` N
 
 ## HOB-129 — Nine registered model metrics are never served, so the model table and the selection disagree
 
-**Where:** `crates/model/src/metric.rs` (55 `declare` calls, one of them `Source::Derived`) and
+**Where:** `crates/model/src/metric.rs` (55 `declare` calls at filing — 54 after
+`probe.resets` left, see the closing note — one of them `Source::Derived`) and
 `bins/probe/src/sampler.rs` (`METRIC_MAPPINGS`, the table `supported_metrics` reads).
 
 **Measured (2026-12-12, HOB-100 VM run):** a selection naming all 54 non-derived registered

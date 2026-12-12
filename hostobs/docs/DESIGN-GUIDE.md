@@ -301,7 +301,7 @@ own code instead of choosing a factor.
 `Y`/`N` and KSM's `run` writes `0`/`1`: one two-state fact in two spellings, and a State column
 carries `Switch`'s code (`0` off, `1` on). Rejected: passing the text through and letting each
 consumer map it, which turns one closed table into as many vocabularies as there are consumers,
-and makes a third spelling of the state unrepresentable rather than a refusal.
+and leaves an unmapped spelling to become a silent unknown or a per-consumer error.
 
 **`probe.resets` was un-declared, not stubbed.** `D-HOB129-1` forbids a counter with no producer:
 a stub zero cannot be told from a measured "nothing was reset". The daemon's own counters are
@@ -325,7 +325,7 @@ guest's time.
 `the_registry_and_the_sampler_publish_one_set_of_names_in_both_directions` compares the two
 tables as sets and fails naming `registry-only` and `sampler-only` separately (`derived.cpu_pct`
 is excepted by its `Source::Derived`, not by a hand-kept list). A registration with no mapping is
-the failure that made nine names invisible for a release; a mapping with no registration makes
+the failure that hid nine names for a release; a mapping with no registration makes
 `Sampler::new` refuse at startup. Either direction is now a test failure, not a silent column
 count.
 

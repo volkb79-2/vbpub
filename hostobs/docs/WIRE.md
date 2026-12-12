@@ -553,8 +553,9 @@ page count by. `/sys` carries the optional kernel features: `zswap.enabled` and
 `/sys/kernel/mm/ksm/{run,pages_sharing}`. The debugfs pair is **absent by reason** on a host whose
 debugfs is not mounted: `unsupported` is the designed answer for a feature the kernel does not expose
 here, not a defect, and the zswap parameter and KSM cells are `unsupported` the same way when the
-module or KSM is not there. A state fact (`zswap.enabled`, `ksm.run`) carries a closed state code,
-never the file's `Y`/`N` or `0`/`1` text; `zswap.max_pool_percent` is a percentage, not a byte count;
+module or KSM is not there. A state fact (`zswap.enabled`, `ksm.run`) carries a closed state code
+(`0` off, `1` on, as the other `MetricKind::State` columns do), never the file's `Y`/`N` or `0`/`1`
+text; `zswap.max_pool_percent` is a percentage, not a byte count;
 `zswap.stored_bytes` is `stored_pages × AT_PAGESZ`, and when the page size cannot be read the cell
 takes that read's own quality (`absent` when the file is gone, `unreadable` when it does not parse)
 rather than publishing a page count under a byte name. `memevl.oom_kill` is the `oom_kill` key of the
