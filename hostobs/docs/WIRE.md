@@ -766,7 +766,9 @@ when `value` is null. For `cpu.max`, quota and period remain separate: quota `"m
 never converted to a large number. A returned unit must resolve through systemd to `LoadState =
 loaded`, with a `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`; it
 must not be inferred from a name or cgroup directory alone. The allowed roots come from the required,
-nonempty `[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml`; there is no
+nonempty `[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml`, and the
+systemd client the probe executes comes from the required, absolute `[resource_limits].systemctl_path`
+beside it (there is no `PATH` lookup); there is no
 code fallback for an absent list, and a missing or empty list is a probe start-up refusal.
 
 The refusal vocabulary is closed: `unit-unresolvable` means systemd cannot resolve the named unit;

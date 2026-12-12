@@ -128,7 +128,7 @@ fn serve(config_path: &Path) -> Result<i32, ProcessError> {
     )
     .map_err(|error| ProcessError::Startup(StartupError::Sampler(error)))?;
     let host_facts = HostFacts {
-        resolver: Box::new(SystemctlResolver),
+        resolver: Box::new(SystemctlResolver::new(&config.systemctl_path)),
         fs: Box::new(RealFs::new()),
         cgroup_root: config.cgroup_root.clone(),
         authored_fragment_roots: config.authored_fragment_roots.clone(),

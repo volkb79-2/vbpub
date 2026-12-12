@@ -331,6 +331,9 @@ events_ring_bytes = 4194304        # 4096..=1 GiB
 authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
                                    # required and nonempty; absolute, no `..`; the roots a
                                    # unit's FragmentPath must be under for resource-limits
+systemctl_path = "/usr/bin/systemctl"
+                                   # required; absolute, no `..`; the systemd client the
+                                   # resolver executes
 ```
 
 - `levels` is a non-empty subset of `observe`, `operator` and `observer`, with no duplicates.
@@ -339,6 +342,12 @@ authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
 - `authored_fragment_roots` is nonempty and every root is absolute with no `..` component and
   no control character; an empty list is a start-up refusal, because it would accept no unit
   while the observer advertises `resource-limits`.
+- `systemctl_path` is an absolute path with no `..` component and no control character: it is
+  the program the resolver executes, so the deployment names it instead of letting a `PATH`
+  entry substitute a client (under the installed unit `PATH` begins at `/usr/local/bin`).
+  Only the shape is checked at start-up. Whether the program exists and can reach systemd is
+  a host fact: it is never a start-up condition, and a resolver that cannot answer refuses
+  the request `unit-unresolvable` (DESIGN-GUIDE.md §"Observer host facts").
 - `store.dir` and `store.tmpfs_dir` are absolute, have no `..` component or control character,
   differ, and neither contains the other. Startup refuses an unknown or non-tmpfs
   `store.tmpfs_dir`; it never redirects tmpfs tiers below durable `store.dir`.
