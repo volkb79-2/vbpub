@@ -341,8 +341,7 @@ fn the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts() 
     assert_eq!(
         calls.load(Ordering::SeqCst),
         1,
-        "the second request naming the same unit never reaches the resolver, so the serve \
-         turn can answer another client between them"
+        "the second request naming the same unit never reaches the resolver"
     );
 
     // The next published tick no longer owns the cache, so the same unit resolves again.
