@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `assay.toml`'s `judge.targets` list is kept in sorted order **on purpose**: assay
+  records `judgment.r1.targets` sorted, and its campaign closeout compares the
+  recorded policy against the declaration verbatim, so an unsorted declaration is
+  answered `evidence_error` (assay backlog B654). The `coverage` lane now measures
+  `__main__.py` instead of the zero-line `__init__.py`; re-measured 32.045%
+  combined line+branch, `fail_under` stays 31.6.
 - The LIVE lane's exec prerequisite is explicit: `tests/wpfixture/ensure-run-gate-root.sh`
   creates the machine-local `ciu.global.toml` symlink Run-Gate 25.10.0 reads.
 - `tests/runner/README.md` records the reproducible image build (local base,

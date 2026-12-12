@@ -17330,3 +17330,58 @@ the cap plus one, not a count of the work.
 
 **Close when.** `assay plan` reports the measured inventory, or marks the figure
 as a lower bound, with a test over the cap.
+
+## B654 — the campaign closeout calls a non-sorted `targets` declaration a policy difference
+
+**Status: OPEN (filed 2026-12-12, found running wordpress-salvage's `coverage`
+lane); severity: low (a false alarm, not a false pass).**
+
+`assay_analysis/campaign.py` (about line 487) builds the expected R1 policy as
+
+```python
+"targets": list(judge.targets or ()) if effective_mode == "whole_target" else None,
+```
+
+and compares it for equality against `judgment.r1.targets`. The verdict records
+that field **unique and sorted** — a schema invariant of `R1Policy`
+(`src/assay/verdict.py`, "required, non-empty, unique and SORTED iff
+`mode = "whole_target"`") — while the lane-file loader accepts any declaration
+order. So a `whole_target` lane whose `targets` list is written in any order
+other than sorted order is reported as
+
+```
+R1 verdict policy 'targets' differs from the named lane declaration
+```
+
+`status: evidence_error`, although the identical file set was measured and the
+R1 verdict itself is `PASS`.
+
+**Measured reproduction (2026-12-12).** `wordpress-salvage/assay.toml` declared
+`src/wpsalvage/__main__.py` out of sorted position (after `sitemap.py`). The
+lane `run-gate coverage` on head `05c488c97` ended **PASS** (`assay run` rc 0,
+R1 `583/1559` lines + `89/538` branches = 32.045%), while run-gate's own
+`assay analyze campaign` artifact (`.assay/campaign-coverage.json`) said
+`evidence_error` with the message above. Re-writing the declaration in sorted
+order changed nothing else and the closeout then resolved normally; run-gate's
+own recorded closeout (`history.json`) was `not_applicable` — "no R2 claim,
+so there is no campaign" — in both runs, so the only defect is the analysis
+refusing on order.
+
+Two separable faults, one entry:
+1. the comparison is order-sensitive while one side is canonically sorted;
+2. the analysis validates an R1 policy on a lane whose verdict declares **no R2
+   claim**, i.e. before it decides the campaign does not apply, so a lane with
+   no campaign can still be answered `evidence_error` instead of
+   `not_applicable`.
+
+Fix should normalise both sides (`sorted(...)`) and compare exactly otherwise
+(duplicates/missing entries must still differ), and move the "no R2 claim" check
+ahead of the R1 policy validation. A consumer-side workaround is documented in
+`wordpress-salvage/assay.toml` (keep the list sorted), so nothing is blocked
+today.
+
+**Close when.** A `whole_target` lane declaring its targets in non-sorted order
+produces `not_applicable` (or `PASS`) from `assay analyze campaign` while a
+declaration with a genuinely different file set still produces the policy
+difference, both covered by tests in
+`assay/analysis/tests/test_analysis_campaign_coverage_refusals.py`.
