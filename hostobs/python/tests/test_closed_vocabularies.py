@@ -181,9 +181,10 @@ def check_position(entry: dict, at: int, source: Path | str = REGISTRY) -> None:
 
 
 def validate_registry(spec: object, source: Path | str = REGISTRY) -> list[dict]:
-    """The registry's structure: the header (`version` 1, `presented_in` naming a real section), the
-    ``codes`` list, every entry's shape and position, and no repeated identifier or spelling. A
-    test may hand this a spec and the source its failures name."""
+    """The registry's structure: the header (`version` 1, `presented_in` naming a section the
+    document has, by number and title), the ``codes`` list, every entry's shape and position, and
+    no repeated identifier or spelling. A test may hand this a spec and the source its failures
+    name."""
     if not isinstance(spec, dict):
         raise AssertionError(f"{source}: not a JSON object")
     if set(spec) != HEADER_FIELDS:
@@ -194,18 +195,22 @@ def validate_registry(spec: object, source: Path | str = REGISTRY) -> list[dict]
     if isinstance(version, bool) or not isinstance(version, int) or version != 1:
         raise AssertionError(f"{source}: `version` is {version!r}, not 1")
     presented_in = spec["presented_in"]
-    if not isinstance(presented_in, str) or " section " not in presented_in:
-        raise AssertionError(f"{source}: `presented_in` is not `<path> section <n>`")
+    shape = "`presented_in` is not `<path> section <n>: <title>`"
+    if not isinstance(presented_in, str):
+        raise AssertionError(f"{source}: {shape}")
     path, _, section = presented_in.rpartition(" section ")
     if Path(path).is_absolute():
         raise AssertionError(
             f"{source}: `presented_in` names the absolute path {path}; its path is repo-relative"
         )
+    number, _, title = section.partition(": ")
+    if not number or not title:
+        raise AssertionError(f"{source}: {shape}")
     try:
         text = read(HOSTOBS / path)
     except OSError as error:
         raise AssertionError(f"{source}: `presented_in` names {path}: {error}") from None
-    heading = f"## {section}."
+    heading = f"## {number}. {title}"
     if not any(line.startswith(heading) for line in text.splitlines()):
         raise AssertionError(
             f"{source}: `presented_in` names section {section}, and {path} has no "
@@ -337,15 +342,24 @@ class RegistryShape(unittest.TestCase):
 
     def test_presented_in_must_name_a_section_the_document_has(self) -> None:
         spec = json.loads(read(REGISTRY))
-        spec["presented_in"] = "docs/WIRE.md section 99"
+        spec["presented_in"] = "docs/WIRE.md section 99: Wire error codes"
         with self.assertRaisesRegex(
             AssertionError, "the test's registry: `presented_in` names section 99"
         ):
             validate_registry(spec, "the test's registry")
 
+    def test_presented_in_must_name_the_sections_title(self) -> None:
+        spec = json.loads(read(REGISTRY))
+        spec["presented_in"] = "docs/WIRE.md section 10: Wire error code spellings"
+        with self.assertRaisesRegex(
+            AssertionError,
+            "the test's registry: `presented_in` names section 10: Wire error code spellings",
+        ):
+            validate_registry(spec, "the test's registry")
+
     def test_presented_in_must_be_repo_relative(self) -> None:
         spec = json.loads(read(REGISTRY))
-        spec["presented_in"] = "/tmp/WIRE.md section 10"
+        spec["presented_in"] = "/tmp/WIRE.md section 10: Wire error codes"
         with self.assertRaisesRegex(
             AssertionError,
             "the test's registry: `presented_in` names the absolute path /tmp/WIRE.md",

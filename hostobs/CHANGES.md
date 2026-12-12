@@ -29,7 +29,8 @@
   `Code::fatal()`). Each entry states its 1-based `position`, and both loaders assert the numbers
   are exactly `1..N` in the file's order, so a reorder that leaves them behind fails before a
   copy is compared. The file's `version`/`presented_in` header is read too (version 1, and the
-  named section a heading the document has), and an empty `detail` key fails both loaders.
+  named section's number and title a heading the document has), and an empty `detail` key fails
+  both loaders.
   The red pair `517881840`/`7f16c5025` put one code in the registry only and
   showed all four comparisons failing, then restored the list. Recipe:
   `docs/ADDING-AN-ERROR-CODE.md`; the rationale and the rejected alternatives are `D-HOB128-1`
