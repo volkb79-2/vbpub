@@ -672,6 +672,13 @@ fn payload_of(case: &Case) -> String {
 
 #[test]
 fn the_grid_of_valid_requests_matches_the_hand_derived_r11_table() {
+    // A capable backend: step 9 must let the P5b-3 query rows reach their schema, and the
+    // grid is a table of the steps before any source question. The source-less answer has
+    // its own witnesses (`classify::step_9_*` and the probe backend's hello test).
+    let facts = ConnFacts {
+        caps: Caps::ALL,
+        ..ConnFacts::default()
+    };
     let mut runs = 0;
     for mode in [Mode::Binary, Mode::Json] {
         for phase in [Phase::BeforeHello, Phase::Ready] {
@@ -700,7 +707,7 @@ fn the_grid_of_valid_requests_matches_the_hand_derived_r11_table() {
                         };
                         let (code, want_corr) = expected(&case);
                         let label = format!("{mode:?} {phase:?} {} {verb} {corr}", level.name());
-                        match (classify(&query), code) {
+                        match (classify_with(&query, &facts), code) {
                             (Ok(done), None) => {
                                 assert_eq!(done.corr, want_corr, "{label}");
                                 let is_hello = matches!(done.call, Call::Hello(_));
@@ -1142,7 +1149,13 @@ fn p5b3_query_refusals_keep_the_wire_precedence() {
         prefix: Prefix { major: 1, minor: 0 },
         payload: series.as_bytes(),
     };
-    let refusal = classify(&minor_zero).expect_err("minor zero");
+    // The source must be present for the request to reach its minor-0 refusal: step 9 would
+    // otherwise answer `unknown-verb` first, which is a different question.
+    let capable = ConnFacts {
+        caps: Caps::ALL,
+        ..ConnFacts::default()
+    };
+    let refusal = classify_with(&minor_zero, &capable).expect_err("minor zero");
     assert_eq!(refusal.code, Code::UnsupportedFeature);
     assert_eq!(refusal.detail, Detail::Feature("subject"));
 
