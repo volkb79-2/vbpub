@@ -330,18 +330,65 @@ class RepoPaths:
         ops: Ops | None = None,
     ) -> Resolved:
         """``cow`` mode only when the entry has ``cow``, ``MDT_COW_ROOT`` names a valid btrfs CoW area and
-        ``<area>/<repo>/<cow>`` (``repo`` from the config, the same for every worktree) is an existing directory;
-        otherwise the plain path inside this checkout or worktree. Performs no write at all (no ``detect()``): it
-        checks that ``MDT_COW_ROOT`` is an absolute, symlink-free, existing directory whose filesystem is btrfs. A
-        set ``MDT_COW_ROOT`` that fails that raises ``RootInvalid``; a PermissionError on the root, or any OS error
-        (such as EACCES for another uid) on the folder below it, is not an error, the answer is plain."""
+        ``<area>/<repo>/<cow>`` (``repo`` from the config, the same for every worktree) is a btrfs subvolume; a
+        missing target is the plain path inside this checkout or worktree. An existing directory that is not a
+        subvolume raises ``PathRefused`` because silently using it would claim CoW without CoW semantics. Performs no
+        write at all (no ``detect()``): it checks that ``MDT_COW_ROOT`` is an absolute, symlink-free, existing
+        directory whose filesystem is btrfs. A set ``MDT_COW_ROOT`` that fails that raises ``RootInvalid``; a
+        PermissionError on the root, or any OS error (such as EACCES for another uid) while checking the folder or
+        its subvolume inode is not an error, the answer is plain."""
         _entry, repo, cow = self._expand(name, project)
         area_root = _readonly_area_root(cow, environ, ops)
         if area_root is not None and cow is not None:
             target = Path(area_root) / self.repo / cow
             if _is_directory(target):
+                try:
+                    subvolume = _is_subvolume(target)
+                except OSError:
+                    return Resolved(self.root / repo, "plain", name, project)
+                if not subvolume:
+                    raise PathRefused(
+                        f"{name}: {str(target)!r} is an existing plain directory, not a btrfs subvolume; "
+                        f"run repo-path {name} --provision once the directory is empty or moved away"
+                    )
                 return Resolved(target, "cow", name, project)
         return Resolved(self.root / repo, "plain", name, project)
+
+    def survey_cow_paths(
+        self,
+        *,
+        project: str | None = None,
+        environ: Mapping[str, str] | None = None,
+        ops: Ops | None = None,
+    ) -> dict[str, object]:
+        """Report every declared CoW target without writes; a plain target is an explicit hazard.
+
+        This report requires an active CoW root. If checking that root is denied, its targets are still listed as
+        ``unreadable`` where their own read-only lookups fail. Per-project entries require the caller's project.
+        """
+        names = sorted(name for name, entry in self.entries.items() if entry.cow is not None)
+        if not names:
+            return {"entries": [], "plain_hazards": 0}
+
+        configured_root = _configured_root(self.entries[names[0]].cow, environ)
+        if configured_root is None:
+            raise UsageError("repo-path survey requires COWTREE_MODE=auto and a non-empty MDT_COW_ROOT")
+        area_root = _readonly_area_root(self.entries[names[0]].cow, environ, ops) or configured_root
+        rows: list[dict[str, str]] = []
+        for name in names:
+            _entry, _repo, cow = self._expand(name, project)
+            assert cow is not None
+            target = Path(area_root) / self.repo / cow
+            try:
+                info = os.lstat(target)
+            except FileNotFoundError:
+                status = "missing"
+            except OSError:
+                status = "unreadable"
+            else:
+                status = "cow" if stat.S_ISDIR(info.st_mode) and info.st_ino == _SUBVOLUME_INODE else "plain"
+            rows.append({"name": name, "path": str(target), "status": status})
+        return {"entries": rows, "plain_hazards": sum(row["status"] == "plain" for row in rows)}
 
     def provision(
         self,
@@ -366,10 +413,21 @@ class RepoPaths:
         wanted = entry.compression
         if os.path.lexists(target):
             if not tools.is_subvolume(str(target)):
-                raise PathRefused(
-                    f"{name}: {str(target)!r} is an existing plain directory, not a subvolume; "
-                    "moving existing content into a subvolume is not done here"
-                )
+                if os.path.isdir(target):
+                    try:
+                        with os.scandir(target) as children:
+                            has_children = next(children, None) is not None
+                    except OSError:
+                        remedy = "contents could not be inspected; inspect and move any data before provisioning"
+                    else:
+                        if has_children:
+                            remedy = f"contains files or directories; move them, then run repo-path {name} --provision"
+                        else:
+                            remedy = f"is empty; remove it with rmdir, then run repo-path {name} --provision"
+                    raise PathRefused(
+                        f"{name}: {str(target)!r} is an existing plain directory, not a subvolume; {remedy}"
+                    )
+                raise PathRefused(f"{name}: {str(target)!r} already exists and is not a subvolume; move it away first")
             current = _property_value(_checked(tools, ["btrfs", "property", "get", str(target), "compression"], target))
         else:
             try:

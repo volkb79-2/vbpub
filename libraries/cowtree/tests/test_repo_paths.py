@@ -27,6 +27,19 @@ def _cfg(body: str) -> str:
     return 'schema = 1\nrepo = "r"\n' + body
 
 
+def _mark_subvolume_roots(monkeypatch, *paths):
+    real_lstat = os.lstat
+    targets = {str(path) for path in paths}
+
+    def lstat_with_subvolume_inode(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        if os.fspath(path) in targets:
+            return SimpleNamespace(st_ino=256, st_mode=info.st_mode)
+        return info
+
+    monkeypatch.setattr(repo_paths.os, "lstat", lstat_with_subvolume_inode)
+
+
 # -- config validation -------------------------------------------------------------------------------------------
 
 REFUSALS = [
@@ -149,14 +162,7 @@ def test_a_worktree_resolves_to_the_same_cow_folders_but_keeps_its_own_plain_fal
     assert plain_worktree.path == worktree.root / "downloads/iso"
     target = area / "myrepo" / "downloads" / "iso"
     target.mkdir(parents=True)
-    real_lstat = os.lstat
-    monkeypatch.setattr(
-        repo_paths.os,
-        "lstat",
-        lambda path, *args, **kwargs: (
-            SimpleNamespace(st_ino=256) if os.fspath(path) == str(target) else real_lstat(path, *args, **kwargs)
-        ),
-    )
+    _mark_subvolume_roots(monkeypatch, target)
     got_main = main.resolve("iso", environ=environ, ops=ops)
     got_worktree = worktree.resolve("iso", environ=environ, ops=ops)
     assert got_main.mode == got_worktree.mode == "cow"
@@ -259,15 +265,18 @@ def test_a_bad_project_is_refused_even_when_the_entry_does_not_use_it(tmp_path, 
         loaded.resolve(name, project=project, environ={})
 
 
-def test_cow_mode_when_every_condition_holds(tmp_path):
+def test_cow_mode_when_every_condition_holds(tmp_path, monkeypatch):
     loaded = load_repo_paths(write_repo(tmp_path))
     area, environ, ops = btrfs_area(tmp_path)
-    (area / "myrepo" / "downloads" / "iso").mkdir(parents=True)
-    (area / "myrepo" / "p" / "q" / "vm-lab").mkdir(parents=True)
+    iso = area / "myrepo" / "downloads" / "iso"
+    vm_lab = area / "myrepo" / "p" / "q" / "vm-lab"
+    iso.mkdir(parents=True)
+    vm_lab.mkdir(parents=True)
+    _mark_subvolume_roots(monkeypatch, iso, vm_lab)
     got = loaded.resolve("iso", environ=environ, ops=ops)
-    assert got == Resolved(area / "myrepo" / "downloads" / "iso", "cow", "iso", None)
+    assert got == Resolved(iso, "cow", "iso", None)
     got = loaded.resolve("vm-lab", project="p/q", environ=environ, ops=ops)
-    assert got == Resolved(area / "myrepo" / "p" / "q" / "vm-lab", "cow", "vm-lab", "p/q")
+    assert got == Resolved(vm_lab, "cow", "vm-lab", "p/q")
     assert got.as_dict() == {
         "name": "vm-lab", "project": "p/q", "path": str(area / "myrepo/p/q/vm-lab"), "mode": "cow",
     }
@@ -395,14 +404,7 @@ def test_resolving_performs_no_write_and_never_calls_detect(tmp_path, monkeypatc
     area = tmp_path / "area"
     target = area / "myrepo" / "downloads" / "iso"
     target.mkdir(parents=True)
-    real_lstat = os.lstat
-    monkeypatch.setattr(
-        repo_paths.os,
-        "lstat",
-        lambda path, *args, **kwargs: (
-            SimpleNamespace(st_ino=256) if os.fspath(path) == str(target) else real_lstat(path, *args, **kwargs)
-        ),
-    )
+    _mark_subvolume_roots(monkeypatch, target)
     environ = {"MDT_COW_ROOT": str(area)}
     ops = WriteForbiddenOps(filesystem="btrfs")
     monkeypatch.setattr(repo_paths, "detect", lambda **_kwargs: pytest.fail("resolve must not call detect"))
@@ -437,6 +439,69 @@ def test_an_os_error_while_checking_the_subvolume_inode_gives_plain(tmp_path, mo
     monkeypatch.setattr(repo_paths.os, "lstat", lstat_with_denied_target)
     got = loaded.resolve("iso", environ=environ, ops=ops)
     assert got == Resolved(loaded.root / "downloads/iso", "plain", "iso", None)
+
+
+def test_survey_marks_a_denied_root_or_target_unreadable(tmp_path, monkeypatch):
+    loaded = load_repo_paths(
+        write_repo(tmp_path, text='schema = 1\nrepo = "myrepo"\n[paths.iso]\nrepo = "downloads/iso"\ncow = "downloads/iso"\n')
+    )
+    area, environ, _ops = btrfs_area(tmp_path)
+    target = area / "myrepo" / "downloads" / "iso"
+    target.mkdir(parents=True)
+    real_lstat = os.lstat
+
+    def lstat_denied_target(path, *args, **kwargs):
+        if os.fspath(path) == str(target):
+            raise PermissionError(13, "denied")
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(repo_paths.os, "lstat", lstat_denied_target)
+    report = loaded.survey_cow_paths(environ=environ, ops=DeniedOps(filesystem="btrfs"))
+    assert report["entries"] == [{"name": "iso", "path": str(target), "status": "unreadable"}]
+    assert report["plain_hazards"] == 0
+
+
+def test_survey_resolve_and_provision_round_trip_on_a_throwaway_area(tmp_path, monkeypatch):
+    loaded = load_repo_paths(
+        write_repo(
+            tmp_path,
+            text='''\
+schema = 1
+repo = "myrepo"
+
+[paths.subvolume]
+repo = "subvolume"
+cow = "subvolume"
+
+[paths.missing]
+repo = "missing"
+cow = "missing"
+
+[paths.plain]
+repo = "plain"
+cow = "plain"
+''',
+        )
+    )
+    area, environ, ops = btrfs_area(tmp_path)
+    subvolume = area / "myrepo" / "subvolume"
+    plain = area / "myrepo" / "plain"
+    plain.mkdir(parents=True)
+
+    before = loaded.survey_cow_paths(environ=environ, ops=ops)
+    states = {row["name"]: row["status"] for row in before["entries"]}
+    assert states == {"missing": "missing", "plain": "plain", "subvolume": "missing"}
+    assert loaded.resolve("missing", environ=environ, ops=ops).mode == "plain"
+    with pytest.raises(PathRefused, match="existing plain directory, not a btrfs subvolume"):
+        loaded.resolve("plain", environ=environ, ops=ops)
+
+    loaded.provision("subvolume", environ=environ, ops=ops, btrfs=FakeBtrfs().tools())
+    _mark_subvolume_roots(monkeypatch, subvolume)
+    assert loaded.resolve("subvolume", environ=environ, ops=ops).mode == "cow"
+    after = loaded.survey_cow_paths(environ=environ, ops=ops)
+    after_states = {row["name"]: row["status"] for row in after["entries"]}
+    assert after_states == {"missing": "missing", "plain": "plain", "subvolume": "cow"}
+    assert after["plain_hazards"] == 1
 
 
 def test_a_set_root_that_is_relative_a_file_or_missing_is_loud_and_a_bad_mode_too(tmp_path):
@@ -477,6 +542,7 @@ def test_an_os_error_on_the_folder_below_the_root_gives_plain_as_another_uid_wou
             raise PermissionError(13, "denied")
         return real_stat(path, *args, **kwargs)
 
+    _mark_subvolume_roots(monkeypatch, target)
     assert loaded.resolve("iso", environ=environ, ops=ops).mode == "cow"
     with monkeypatch.context() as patched:
         patched.setattr(repo_paths.os, "stat", stat_denied_below_the_root)
@@ -511,7 +577,7 @@ def test_resolving_creates_nothing_in_the_repo_or_below_the_cow_mirror(tmp_path)
 # -- provision ---------------------------------------------------------------------------------------------------
 
 
-def test_provision_creates_parents_then_the_subvolume_then_the_property(tmp_path):
+def test_provision_creates_parents_then_the_subvolume_then_the_property(tmp_path, monkeypatch):
     root = write_repo(tmp_path)
     loaded = load_repo_paths(root)
     area, environ, ops = btrfs_area(tmp_path)
@@ -525,6 +591,7 @@ def test_provision_creates_parents_then_the_subvolume_then_the_property(tmp_path
     ]
     assert target.parent.is_dir() and not os.path.islink(target.parent)
     assert not (root / "p").exists()
+    _mark_subvolume_roots(monkeypatch, target)
     assert loaded.resolve("vm-lab", project="p/q", environ=environ, ops=ops).mode == "cow"
 
 
@@ -580,7 +647,7 @@ def test_provision_without_a_declared_compression_sets_no_property(tmp_path):
     ("contents", "remedy"),
     [
         ((), "empty; remove it with rmdir, then run repo-path iso --provision"),
-        (("vm.img",), "contains files; move them, then run repo-path iso --provision"),
+        (("vm.img",), "contains files or directories; move them, then run repo-path iso --provision"),
     ],
 )
 def test_provision_refuses_an_existing_plain_directory_with_its_repair_step(tmp_path, contents, remedy):

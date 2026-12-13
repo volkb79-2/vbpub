@@ -81,16 +81,21 @@ iso_dir = paths.resolve("iso").path                      # Resolved(path, mode, 
 ```
 
 `resolve` answers with the CoW folder (mode `cow`) only when the entry has a `cow`
-location, `MDT_COW_ROOT` is an existing directory on btrfs and that folder exists; in every
-other case it answers with the plain repo path (mode `plain`). A missing
+location, `MDT_COW_ROOT` is an existing directory on btrfs and that folder is a btrfs
+subvolume (the read-only inode check is `lstat().st_ino == 256`). A missing
 or empty `MDT_COW_ROOT` is a normal plain host and falls back silently (so does a permission
 error while looking at the root or an OS error such as EACCES on the folder below it, which
-is what another uid sees); a set `MDT_COW_ROOT` that is relative, a symlink, not an existing
+is what another uid sees); a missing CoW target is also a plain fallback. An existing plain
+directory at a declared CoW location is an error (`PathRefused`, status 5), not a fallback:
+`resolve` names the path and directs the operator to provision after emptying or moving it.
+A set `MDT_COW_ROOT` that is relative, a symlink, not an existing
 directory or not on btrfs raises `RootInvalid` (status 3, naming the filesystem type found). `resolve` performs
 no write at all (no `detect()`, so no `.cowtree/` and no probe); `provision` (CLI
 `--provision`) uses `detect()`, which may create `.cowtree/`, then creates the missing
 parents, the subvolume and sets its compression property (`none` or `zstd`), is
-idempotent, and refuses an existing plain directory at the CoW location.
+idempotent, and refuses an existing plain directory at the CoW location with a repair step:
+use `rmdir` if it is empty, or move its contents elsewhere before provisioning. Cowtree
+never moves or deletes those contents.
 The command is `cowtree path NAME [--project DIR] [--repo-root DIR] [--provision] [--json]`
 (`libraries/cowtree/repo-path` runs it from the source tree). An invalid file is a
 `RepoPathsInvalid` (status 5); an unknown name, a missing project or no file found is a
@@ -100,6 +105,18 @@ repository's own file. Why one config, why this fallback rule: [design
 guide](DESIGN-GUIDE.md#one-config-for-the-shared-paths); the schema and oracle ids:
 [SPEC](SPEC.md#repo-paths); adopting it: [CONSUMERS](CONSUMERS.md#resolve-the-shared-paths-of-a-repository).
 It is separate from the COW-BL-01 declaration of gitignored paths for worktree snapshots.
+
+Run one read-only inventory after configuring a CoW host:
+
+```console
+python -m cowtree survey --repo-paths --repo-root "${REPO_ROOT}" --project scripts/debian-rollback --json
+```
+
+It lists every entry with a `cow` location as `cow`, `missing`, `plain` or `unreadable` and
+ends with the `plain_hazards` count. `plain` means an existing CoW target is not a btrfs
+subvolume. The JSON shape is stable for scripts: `{"entries":[{"name":"iso","path":"/srv/cow/mdt-cow/vbpub/downloads/iso","status":"cow"}],"plain_hazards":0}`.
+The root must be active (`COWTREE_MODE=auto` and non-empty `MDT_COW_ROOT`), and `--project`
+is required when the config has a `{project}` entry. See the [survey design](DESIGN-GUIDE.md#repo-path-survey).
 
 ## Shared keyed trees and provisioning levels
 
