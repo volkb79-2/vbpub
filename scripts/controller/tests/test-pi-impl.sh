@@ -2974,7 +2974,9 @@ check_rule_file_missing_refused() {
   contains "$rules" 'Never kill by pattern' 'the implementer rule refuses pattern kills'
   contains "$rules" 'no shell experiment' 'the implementer rule refuses shell experiments in the devcontainer'
   [[ -r $REVIEW_RULES ]] || fail 'the review rule paragraph file is missing'
-  contains "$REVIEW_RULES" 'execute nothing' 'the review rule refuses every execution'
+  contains "$REVIEW_RULES" 'Execute nothing that changes the tree' 'the review rule permits only read-only inspection'
+  contains "$REVIEW_RULES" 'Do not run tests or gates' 'the review rule refuses test and gate execution'
+  contains "$REVIEW_RULES" 'edit files or commit' 'the review rule refuses mutations and commits'
   local mode mutilated
   for mode in implementer review; do
     mutilated=$ROOT/rules-missing-$mode
