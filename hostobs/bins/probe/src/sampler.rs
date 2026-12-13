@@ -40,6 +40,8 @@ pub enum SamplerError {
     InvalidTickMs,
     /// A metric mapping names a cgroup file the kernel does not declare.
     UnmappedCgroupFile(&'static str),
+    /// A metric mapping names a host file with no source the sampler can read.
+    UnmappedHostSource(&'static str, &'static str),
     /// The sampler thread could not be created.
     Spawn(io::Error),
 }
@@ -51,6 +53,12 @@ impl std::fmt::Display for SamplerError {
             SamplerError::InvalidTickMs => f.write_str("sampler tick_ms must be non-zero"),
             SamplerError::UnmappedCgroupFile(file) => {
                 write!(f, "sampler: cgroup file {file} has no declared absence")
+            }
+            SamplerError::UnmappedHostSource(file, reader) => {
+                write!(
+                    f,
+                    "sampler: host source {file}/{reader} is not a declared fact"
+                )
             }
             SamplerError::Spawn(error) => write!(f, "cannot start sampler thread: {error}"),
         }
@@ -357,6 +365,7 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
     ) -> Result<Sampler<F, C>, SamplerError> {
         let registry = sampler_baseline().map_err(SamplerError::Metrics)?;
         let metrics = supported_metrics(&registry)?;
+        validate_host_sources(METRIC_MAPPINGS)?;
         let cgroup_files = cgroup_files_for(METRIC_MAPPINGS)?;
         let positions = metrics
             .iter()
@@ -847,6 +856,57 @@ fn is_host_file(file: &str) -> bool {
     )
 }
 
+/// Where one mapping row's host-wide fact comes from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HostSource {
+    /// The host-wide `/proc/stat`, read once per tick.
+    ProcStat,
+    /// The host-wide `/proc/loadavg`, read once per tick.
+    LoadAvg,
+    /// The sampler's own counter, with no file to read.
+    Counter,
+    /// One optional `/sys` fact.
+    Sys(sysfs::Fact),
+}
+
+/// The source of one mapping row's host-wide fact, or `None` when the row names one this
+/// sampler cannot read.
+///
+/// This is the mapping's only host-source table: [`fill_host`] dispatches on it and the
+/// read-set witness derives "what a tick must read" from it, so a row that names an
+/// unknown reader is a start-up refusal ([`SamplerError::UnmappedHostSource`]) and never a
+/// published column that is absent forever.
+fn host_source(file: &str, reader: &str) -> Option<HostSource> {
+    match (file, reader) {
+        ("proc.stat", _) => Some(HostSource::ProcStat),
+        ("loadavg", _) => Some(HostSource::LoadAvg),
+        ("daemon", _) => Some(HostSource::Counter),
+        ("sysfs.zswap", "enabled") => Some(HostSource::Sys(sysfs::Fact::ZswapEnabled)),
+        ("sysfs.zswap", "max_pool_percent") => {
+            Some(HostSource::Sys(sysfs::Fact::ZswapMaxPoolPercent))
+        }
+        ("sysfs.zswap.debugfs", "pool_total_size") => {
+            Some(HostSource::Sys(sysfs::Fact::ZswapPoolBytes))
+        }
+        ("sysfs.zswap.debugfs", "stored_pages") => {
+            Some(HostSource::Sys(sysfs::Fact::ZswapStoredBytes))
+        }
+        ("sysfs.ksm", "run") => Some(HostSource::Sys(sysfs::Fact::KsmRun)),
+        ("sysfs.ksm", "pages_sharing") => Some(HostSource::Sys(sysfs::Fact::KsmPagesSharing)),
+        _ => None,
+    }
+}
+
+/// Refuse a compiled mapping whose host row names no readable source.
+fn validate_host_sources(mappings: &[MetricMapping]) -> Result<(), SamplerError> {
+    for &(file, reader, _) in mappings {
+        if is_host_file(file) && host_source(file, reader).is_none() {
+            return Err(SamplerError::UnmappedHostSource(file, reader));
+        }
+    }
+    Ok(())
+}
+
 /// True when a mapping row names a file [`cgroup::read_cgroup_files`] opens for a cgroup.
 ///
 /// The pressure files are not in the snapshot: `fill_cgroup` reads and parses them itself
@@ -975,8 +1035,8 @@ fn fill_host<F: Fs>(
     page_bytes: Result<u64, Quality>,
 ) {
     for &(file, reader, published) in METRIC_MAPPINGS {
-        let sample = match file {
-            "proc.stat" => {
+        let sample = match host_source(file, reader) {
+            Some(HostSource::ProcStat) => {
                 if reader == "cpu.busy_pct" {
                     busy
                 } else {
@@ -989,7 +1049,7 @@ fn fill_host<F: Fs>(
                     }
                 }
             }
-            "loadavg" => match &host.loadavg {
+            Some(HostSource::LoadAvg) => match &host.loadavg {
                 Ok(load) => measured(Value::F64(match reader {
                     "one" => load.one,
                     "five" => load.five,
@@ -998,23 +1058,10 @@ fn fill_host<F: Fs>(
                 })),
                 Err(error) => missing(error.quality()),
             },
-            "sysfs.zswap" => sample_of(match reader {
-                "enabled" => sysfs::zswap_enabled(fs, sys, Bounds::POLICY),
-                "max_pool_percent" => sysfs::zswap_max_pool_percent(fs, sys, Bounds::POLICY),
-                _ => continue,
-            }),
-            "sysfs.zswap.debugfs" => sample_of(match reader {
-                "pool_total_size" => sysfs::zswap_pool_bytes(fs, sys, Bounds::POLICY),
-                "stored_pages" => sysfs::zswap_stored_bytes(fs, sys, page_bytes, Bounds::POLICY),
-                _ => continue,
-            }),
-            "sysfs.ksm" => sample_of(match reader {
-                "run" => sysfs::ksm_run(fs, sys, Bounds::POLICY),
-                "pages_sharing" => sysfs::ksm_pages_sharing(fs, sys, Bounds::POLICY),
-                _ => continue,
-            }),
-            "daemon" => continue,
-            _ => continue,
+            Some(HostSource::Sys(fact)) => {
+                sample_of(sysfs::read_fact(fs, sys, fact, page_bytes, Bounds::POLICY))
+            }
+            Some(HostSource::Counter) | None => continue,
         };
         set(positions, samples, published, sample);
     }
@@ -1217,13 +1264,14 @@ mod tests {
     use hostobs_model::quality::Quality;
 
     use super::{
-        advance_deadline, cgroup_files_for, is_snapshot_file, publish, signal, spawn,
-        supported_metrics, MetricMapping, Published, Sampler, SamplerConfig, SamplerError,
-        StopGuard, Tick, Timeline, METRIC_MAPPINGS,
+        advance_deadline, cgroup_files_for, host_source, is_host_file, is_snapshot_file,
+        pressure_resource, publish, signal, spawn, supported_metrics, validate_host_sources,
+        HostSource, MetricMapping, Published, Sampler, SamplerConfig, SamplerError, StopGuard,
+        Tick, Timeline, METRIC_MAPPINGS,
     };
     use hostobs_kernel::clock::{Clock, ManualClock};
-    use hostobs_kernel::procfs::Roots;
-    use hostobs_kernel::sysfs::Switch;
+    use hostobs_kernel::procfs::{self, Proc, Roots};
+    use hostobs_kernel::sysfs::{Fact, Switch};
     use hostobs_model::metric::{sampler_baseline, MetricKind, Source};
     use hostobs_proto::dict::Entry as DictEntry;
     use hostobs_serve::backend::TickData as Data;
@@ -2316,6 +2364,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_host_source_table_covers_every_mapped_host_row_and_refuses_an_unknown_reader() {
+        // The read-set witness derives its `/sys` and `/proc` expectation from this table,
+        // so a row that resolves to no source must fail here even if no tick is built.
+        for &(file, reader, published) in METRIC_MAPPINGS {
+            if is_host_file(file) {
+                assert!(
+                    host_source(file, reader).is_some(),
+                    "{file}/{reader} -> {published} is a published host column with a source"
+                );
+            }
+        }
+        let bogus: &[MetricMapping] = &[("sysfs.ksm", "invented", "invented.metric")];
+        let error =
+            validate_host_sources(bogus).expect_err("an undeclared host reader is a refusal");
+        assert_eq!(
+            error.to_string(),
+            "sampler: host source sysfs.ksm/invented is not a declared fact"
+        );
+    }
+
     /// A fixture tree that records every path a `read` or a `list` touches, so one test can
     /// assert the exact read set of a tick (HOB-76's witness).
     #[derive(Debug)]
@@ -2369,37 +2438,71 @@ mod tests {
         }
     }
 
+    /// The exact paths a tick must read for the published rows it has, derived from the
+    /// compiled mapping rather than from a hand list (HOB-76's witness).
+    ///
+    /// Every published cgroup row reads the files `cgroup_files_for` names plus the pressure
+    /// file of every mapping row that has one; the root row adds the host source of every
+    /// host mapping row — one `/sys` fact file per `sysfs.*` row, `/proc/stat` and
+    /// `/proc/loadavg` — and a `daemon` row adds nothing because its value is the sampler's
+    /// own counter. A host row that resolves to no source is an explicit failure, so a
+    /// published column whose source is not read cannot hide behind a smaller expectation.
+    fn expected_tick_reads(roots: &Roots, dirs: &[PathBuf]) -> BTreeSet<String> {
+        let mut expected = BTreeSet::new();
+        let snapshot = cgroup_files_for(METRIC_MAPPINGS)
+            .expect("the compiled mapping names only declared cgroup files");
+        for dir in dirs {
+            for (file, _) in &snapshot {
+                expected.insert(dir.join(file).display().to_string());
+            }
+            for &(file, _, _) in METRIC_MAPPINGS {
+                if pressure_resource(file).is_some() {
+                    expected.insert(dir.join(file).display().to_string());
+                }
+            }
+        }
+        let proc = Proc::new(roots.proc.clone());
+        for &(file, reader, published) in METRIC_MAPPINGS {
+            if !is_host_file(file) {
+                continue;
+            }
+            match host_source(file, reader) {
+                Some(HostSource::ProcStat) => {
+                    expected.insert(proc.file(procfs::STAT_FILE).display().to_string());
+                }
+                Some(HostSource::LoadAvg) => {
+                    expected.insert(proc.file(procfs::LOADAVG_FILE).display().to_string());
+                }
+                Some(HostSource::Sys(fact)) => {
+                    expected.insert(fact.path(&roots.sys).display().to_string());
+                }
+                Some(HostSource::Counter) => {}
+                None => panic!("mapping {file}/{reader} -> {published} names no host source"),
+            }
+        }
+        expected
+    }
+
     #[test]
     fn a_tick_reads_only_the_files_a_published_column_needs() {
-        // The fixture has four rows; every published cgroup file and the three pressure
-        // files are attempted for each row, and `/proc/stat` + `/proc/loadavg` once for the
-        // root row. Nothing else may be opened: `cpu.weight`, `memory.max`, `pids.max`,
+        // The fixture has four rows. Both directions are derived from `METRIC_MAPPINGS`:
+        // a read for a file no row names fails (the set is larger than the expectation), and
+        // a row whose source is not read fails too (the expectation is larger than the
+        // set, or the row resolves to no source at all). The nine paths below are a policy
+        // statement, not part of the derivation: `cpu.weight`, `memory.max`, `pids.max`,
         // `/proc/meminfo`, `/proc/vmstat`, the host-wide `/proc/pressure/*` files and the
-        // boot id feed no registered metric.
-        const SNAPSHOT_FILES: [&str; 11] = [
-            "cgroup.freeze",
-            "cgroup.events",
-            "cpu.max",
-            "cpu.stat",
-            "memory.current",
-            "memory.stat",
-            "memory.swap.current",
-            "pids.current",
-            "io.stat",
-            "memory.events",
-            "memory.events.local",
-        ];
-        const PRESSURE_FILES: [&str; 3] = ["cpu.pressure", "memory.pressure", "io.pressure"];
+        // boot id feed no registered metric (HOB-76).
         let cfg = config("/cg", 16);
+        let roots = Roots {
+            proc: "/proc".into(),
+            sys: "/sys".into(),
+            cgroup: cfg.cgroup_root.clone(),
+        };
         let mut sampler = Sampler::new(
             CountingFs::new(filled()),
-            Roots {
-                proc: "/proc".into(),
-                sys: "/sys".into(),
-                cgroup: cfg.cgroup_root.clone(),
-            },
+            roots.clone(),
             ManualClock::new(timeline(), 100, WALL),
-            cfg,
+            cfg.clone(),
             64,
         )
         .expect("the compiled metric baseline is valid");
@@ -2411,17 +2514,17 @@ mod tests {
             .iter()
             .map(|path| path.display().to_string())
             .collect();
-        let mut expected = BTreeSet::new();
-        for dir in ["/cg", "/cg/a.slice", "/cg/b.slice", "/cg/broken.slice"] {
-            for file in SNAPSHOT_FILES {
-                expected.insert(format!("{dir}/{file}"));
-            }
-            for file in PRESSURE_FILES {
-                expected.insert(format!("{dir}/{file}"));
-            }
-        }
-        expected.insert(String::from("/proc/stat"));
-        expected.insert(String::from("/proc/loadavg"));
+        // The directories are the published rows' labels, so the expectation tracks what the
+        // tick actually published rather than a second hand list of the fixture.
+        let dirs: Vec<PathBuf> = labels(&tick)
+            .iter()
+            .map(|label| match *label {
+                "/" => cfg.cgroup_root.clone(),
+                label => cfg.cgroup_root.join(label.trim_start_matches('/')),
+            })
+            .collect();
+        assert_eq!(dirs.len(), 4);
+        let expected = expected_tick_reads(&roots, &dirs);
         assert_eq!(
             per_tick, expected,
             "a tick reads exactly the files its published columns need"
@@ -2440,6 +2543,23 @@ mod tests {
             assert!(
                 !per_tick.contains(unread),
                 "{unread} feeds no registered metric and must not be read"
+            );
+        }
+        // The six `/sys` facts are the directions the old hand list missed: the expectation
+        // above derives them from the mapping rows, so neither deleting their read nor
+        // adding an unlisted one can pass.
+        for fact in [
+            Fact::ZswapEnabled,
+            Fact::ZswapMaxPoolPercent,
+            Fact::ZswapPoolBytes,
+            Fact::ZswapStoredBytes,
+            Fact::KsmRun,
+            Fact::KsmPagesSharing,
+        ] {
+            let path = fact.path(&roots.sys).display().to_string();
+            assert!(
+                per_tick.contains(&path),
+                "{path} is the source of a published column and must be read"
             );
         }
         assert_eq!(

@@ -13,8 +13,15 @@
   Witnesses: `a_full_tick_renders_byte_for_byte_the_tick_the_read_cut_back_left` compares a
   full tick's complete projection (header, entities, rows, every column's value bits and
   quality) against a golden captured from the tree **before** the cut; and
-  `a_tick_reads_only_the_files_a_published_column_needs` counts, through a recording `Fs`, the
-  exact path set one tick reads and names the nine paths that must stay unread.
+  `a_tick_reads_only_the_files_a_published_column_needs` derives, through a recording `Fs`
+  and the same `METRIC_MAPPINGS` the sampler reads from, the exact 64 paths one tick reads
+  (14 per row over 4 rows, the six root-row `/sys` facts and `/proc/stat` + `/proc/loadavg`),
+  so a read no published column needs **and** a published column whose source is not read both
+  fail; it also names the nine paths that must stay unread. The mapping's host sources have one
+  table (`host_source`; a row naming an unknown reader is `SamplerError::UnmappedHostSource`
+  at start-up, `the_host_source_table_covers_every_mapped_host_row_and_refuses_an_unknown_reader`),
+  and `sysfs::Fact::path` is the path both the readers and the witness use for the six `/sys`
+  files (`every_fact_reads_the_one_file_its_path_names`).
 
 - **Fixed (P-6a item 2, HOB-74):** the sampler walk listed and pushed every cgroup past the row
   cap, so a tick cost O(all cgroups) and the DFS stack could hold `depth × max_entries` pairs.

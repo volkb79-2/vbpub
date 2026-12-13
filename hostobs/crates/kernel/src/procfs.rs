@@ -756,6 +756,11 @@ pub fn list_pids<F: Fs>(fs: &F, proc: &Proc, bounds: Bounds) -> Result<Vec<u32>,
     Ok(pids)
 }
 
+/// The `/proc` file the `proc.*` and `cpu.busy_pct` cells read.
+pub const STAT_FILE: &str = "stat";
+/// The `/proc` file the `host.load*` cells read.
+pub const LOADAVG_FILE: &str = "loadavg";
+
 /// Read the host-wide files a tick publishes in one pass, each with its own refusal.
 ///
 /// Only the two files a registered metric reads are opened: `/proc/stat` (the `proc.*` and
@@ -790,10 +795,10 @@ pub fn read_host<F: Fs>(fs: &F, proc: &Proc, bounds: Bounds) -> HostSnapshot {
         fs.read(&proc.file(name), bounds.max_file_bytes)
     };
     HostSnapshot {
-        stat: read("stat")
+        stat: read(STAT_FILE)
             .map_err(ProcError::from)
             .and_then(|bytes| parse_proc_stat(&bytes, bounds)),
-        loadavg: read("loadavg")
+        loadavg: read(LOADAVG_FILE)
             .map_err(ProcError::from)
             .and_then(|bytes| parse_loadavg(&bytes)),
     }
