@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+- **Changed (P-6a item 4, HOB-82, D-P6A-2):** a cgroup directory whose name is not valid
+  UTF-8 has no path label — the wire carries one as a UTF-8 string — so it is now decidedly
+  unpublishable instead of accidentally so. `kernel::fs::Entry` keeps the listed name as the
+  bytes the filesystem reports (`OsString`) and answers `Entry::label()` with the UTF-8 label
+  or `None`; `RealFs`/`MemFs` no longer render an invalid name lossily into a string. The
+  sampler counts such a directory once at the frontier in `probe.cgroups_skipped` and never
+  lists it or its subtree, and no lossy, escaped or other invented spelling is published.
+  Witnesses: `a_cgroup_name_that_is_not_utf8_is_counted_once_and_never_invented` (a valid
+  sibling plus a `bad\xffname` directory: labels `/` and `/good`, skipped 1, and the listing
+  log is `/cg`, `/cg/good`, so no invented path is ever addressed) and
+  `a_name_that_is_not_utf8_keeps_its_bytes_and_has_no_label` (`fs.rs`: the listing keeps the
+  bytes and offers no label). WIRE §4.7 states the rule; the rejected alternatives are in
+  `P6A-REPORT.md` (D-P6A-2).
+
 - **Fixed (P-6a item 3, HOB-76):** `read_cgroup` opened 14 files per cgroup and `read_host`
   opened `/proc/meminfo`, `/proc/vmstat`, the host-wide `/proc/pressure/*` files and the boot id,
   although `cpu.weight`, `memory.max`, `pids.max` and every host-wide PSI/meminfo/vmstat fact fed
