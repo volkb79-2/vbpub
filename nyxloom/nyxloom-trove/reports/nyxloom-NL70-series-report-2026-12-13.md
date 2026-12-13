@@ -15,8 +15,9 @@ blocking issues; the OpenCode GitHub2 follow-up fixes are in `eac22bdf` and
 run-source precedence, and escaping all text-rendered source values were fixed
 in `8b83f92`. The first gate exposed an outdated assertion that counted the
 escaped family heading as a table row; `5477009` fixes that test assertion.
-Final Pi and Codex2 exact-series reviews, local merge to current `main`, and
-task-worktree cleanup remain pending.
+The final Pi attempt is recorded below as NOT SETTLED because the requested
+GitHub2 Open Design account had no balance. The Codex2 exact-series review,
+local merge to current `main`, and task-worktree cleanup remain pending.
 
 The report adds a content-free session-family usage view with parent, subagent,
 and Codex session rows; token, cost, context-growth, compaction, model, and day
@@ -33,7 +34,7 @@ tester-unified gate below.
 | Nyxloom backlog INDEX regeneration | PASS | `python3 exec-nyxloom.py backlog index`, then `git diff --exit-code -- nyxloom-trove/backlog/INDEX.md` returned 0 |
 | Nyxloom repo-wide lint | BASELINE RED | Candidate and primary main produce identical output: five existing BLG2 filename errors (NL-37/38/53/54/55) and two L14 warnings (P111/P112; host `routes.toml` unavailable). No BLG diagnostics name NL-70 or NL-95. |
 | Pi Open Design GitHub2 review | PASS WITH NOTES, no blockers | Bound `ab4053b3e7…` → `bb1de0c4…`; notes addressed in the code head above. Full report: `nyxloom-NL70-pi-legend-constants-followup-2026-12-13-github2.md`. |
-| Pi Open Design GitHub2 final series review | PENDING | The earlier review returned PASS WITH NOTES; the final review will re-check the full series after `8b83f92` and `5477009`. |
+| Pi Open Design GitHub2 final series review | NOT SETTLED | Run `nyxloom-NL70-pi-final-2026-12-13-github2` ended `USAGE-LIMIT` (`insufficient_balance`, blocked until 2026-12-14T07:17:33Z); no review report was written. No Volker fallback was used. |
 | Codex2 GPT-6-Sol medium series review | PENDING | The final review will re-check all prior findings against the exact series diff, in review mode. |
 
 The gate receipt above is bound to the current code head. The `8b83f92`
@@ -89,6 +90,14 @@ The final review-finding fixes used `nyxloom-nl70-codex2-review-fixes-20261213-g
 explicit OpenCode GitHub2 route. The test-only commit changed no production
 code. No route is inferred for older commits.
 
+The requested final Pi review was pinned to `github2` in run
+`nyxloom-NL70-pi-final-2026-12-13-github2`. Its recorded route is
+`deepseek-pi-github2`; the account returned `insufficient_balance` and is
+blocked until `2026-12-14T07:17:33Z`. The wrapper recorded `USAGE-LIMIT`,
+`REVIEW-NOT-SETTLED`, and saved no report. The user had directed future runs to
+GitHub2, so no Volker fallback was attempted. The earlier Pi review remains
+PASS WITH NOTES; this final exact-series review is not complete.
+
 The integration worktree includes local `main` through
 `b92002a6a842140495256a1941200d71117589b7`; current `main` is
 `8982d03e49d39c61398e8cc6d0fc35c2fd4eede3`. The intervening delta contains no
@@ -97,8 +106,10 @@ merge into current local `main` will follow the final series reviews.
 
 ## Remaining close-out
 
-- Complete and record the exact-series Pi Open Design GitHub2 review and
-  Codex2 GPT-6-Sol medium series review.
+- Complete and record the Codex2 GPT-6-Sol medium series review in review mode.
+- The final Pi review is NOT SETTLED on the requested GitHub2 account because
+  its balance is exhausted until `2026-12-14T07:17:33Z`; no Volker fallback was
+  used.
 - If clear, merge locally without pushing and remove only the two NL-70 task
   worktrees, retaining their branches and preserving unrelated worktrees.
 - After recording the review and merge, prove no judged code changed after

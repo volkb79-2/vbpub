@@ -246,3 +246,20 @@
   reviews complete. No push, release, or cockpit test was performed.
 - Final Pi Open Design GitHub2 and Codex2 GPT-6-Sol medium series reviews,
   local merge, and cleanup of only the two NL-70 task worktrees remain pending.
+
+## 2026-12-13 — final Pi review account unavailable
+
+- Started the exact-series Pi review on the explicitly pinned
+  `deepseek-pi-github2` route in run
+  `nyxloom-NL70-pi-final-2026-12-13-github2`, bound to
+  `7c5ffdfb5c55e2f7b824bfdd6c10dad59ba7fcc4` →
+  `26eae358ad3d710489653f0285beefb73a9779db`. The review wrapper enforced
+  review mode and verified that the worktree remained at the same clean head.
+- The provider returned `insufficient_balance`; account GitHub2 is blocked
+  until `2026-12-14T07:17:33Z`. The run marker is `EXIT=0
+  OUTCOME=USAGE-LIMIT`, followed by `REVIEW-NOT-SETTLED`; the wrapper wrote no
+  report. This is not a review verdict. No Volker fallback was used after the
+  user's route correction.
+- The earlier Pi review remains PASS WITH NOTES. The requested Codex2 Sol
+  medium exact-series review continues on the fixed candidate; local merge and
+  cleanup remain pending its result.
