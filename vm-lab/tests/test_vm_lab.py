@@ -822,13 +822,18 @@ def test_resume_accepts_omitting_the_config_disk_but_still_expects_it_afterwards
     """
     path = tmp_path / "runner.json"
     config_disk = tmp_path / "config.img"
-    config_disk.write_bytes(b"config")
+    base = tmp_path / "base.qcow2"
+    code = tmp_path / "OVMF_CODE_4M.fd"
+    variables = tmp_path / "OVMF_VARS_4M.fd"
+    for created, content in ((base, b"base"), (code, b"code"), (variables, b"vars"),
+                             (config_disk, b"config")):
+        created.write_bytes(content)
     with_config = vm_lab.runner_manifest(
         sized_profile(),
         name="deb1",
-        base_disk=tmp_path / "base.qcow2",
-        firmware_code=tmp_path / "OVMF_CODE_4M.fd",
-        firmware_vars=tmp_path / "OVMF_VARS_4M.fd",
+        base_disk=base,
+        firmware_code=code,
+        firmware_vars=variables,
         image_id="sha256:image",
         network="internal",
         cgroup_parent="dev-background.slice",

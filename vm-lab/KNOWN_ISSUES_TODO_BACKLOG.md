@@ -215,8 +215,19 @@ Offer the QEMU image through a ciu service instead of a local `docker build`, so
 
 ## VML-BL-35 — run-gate lanes and the acceptance drivers are undocumented for consumers
 
-**State:** open · **Severity:** low · **Owner:** vm-lab · **Links:** poc/dr-serial.py (`scripts/debian-rollback`), vm-lab/README.md, vm-lab/docs/CONSUMERS.md
+**State:** closed · **Severity:** low · **Owner:** vm-lab · **Links:** poc/dr-serial.py (`scripts/debian-rollback`), vm-lab/README.md, vm-lab/docs/CONSUMERS.md
 
 **Problem.** debian-rollback's acceptance runs depend on a driver and a lane that a consumer of vm-lab cannot learn from vm-lab's own docs. `scripts/debian-rollback/poc/dr-serial.py` exposes ~15 scenarios with non-obvious keys: the kernel-backports scenario's CLI key is `backports` (the function is `scenario_kernel_backports`), so `dr-serial.py SOCKET kernel-backports` prints `unknown scenario` and exits 2. `ROLLBACK-RECOVERY.md`'s code map names three of the scenarios and none of the ones the current acceptance matrix uses (`boot-check`, `s2-s3`, `backports`). The no-DHCP acceptance boot is proven by a fixture — a `tc qdisc add dev <if> clsact` + `egress dst_port 67 drop` + `ingress dst_port 68 drop` device-layer drop plus stale-lease deletion, because an `nft` OUTPUT drop does not stop ISC `dhclient`'s `AF_PACKET` raw sockets — and that fixture is documented in no repo file at all; it has to be re-derived each run. It is also interface-name sensitive: the ZFS target names its NIC `enp0s2` and the btrfs target `eth0`, so a fixture hard-coded to `eth0` silently fails to block on a ZFS guest.
 
 **Wanted.** A short "acceptance drivers and fixtures" section (in vm-lab or in debian-rollback `docs/`) that lists `dr-serial.py`'s scenario keys verbatim, states the `backports` key trap, and ships the device-layer DHCP-block fixture with its interface-selection rule and its self-proof line, so a no-DHCP proof cannot be claimed from a fixture that silently did nothing.
+
+**Closed 2026-12-13.** `vm-lab/docs/CONSUMERS.md` gained "Acceptance drivers and fixtures": the
+`dr-serial.py` scenario keys verbatim, with the `backports` trap named explicitly and the note that a
+wrong key lists every accepted one, so the fix is to read that list. The DHCP-block fixture now exists
+as a script instead of prose — `scripts/debian-rollback/poc/dr189-no-dhcp-fixture.sh` — it detects the
+interface rather than assuming `eth0`, drops both directions at the qdisc (`clsact` + `matchall action
+drop`, because an `nft` OUTPUT drop does not stop `dhclient`'s `AF_PACKET` sockets), deletes any on-disk
+lease, and **self-proves** with `NO-DHCP-FIXTURE-ARMED iface=<name> egress_filters=<n>
+ingress_filters=<n>`, which must appear in the serial log of any run claiming no-DHCP. Teardown
+(`poc/dr189-review-fixture-teardown.sh`) had the same hard-coded `eth0` defect in its own right and now
+reads the armed interface back out of the marker file.
