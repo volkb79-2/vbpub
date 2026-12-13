@@ -2048,9 +2048,14 @@ The destination layout is
 `$drain_root/<project>/logs/cmru-release/<immutable-id>/`,
 `$drain_root/<project>/artifacts/<immutable-id>/`, and
 `$drain_root/<project>/evidence/cmru-release/<immutable-id>/`. CMRU refuses a missing root,
-a root inside the caller worktree, a destination coordinate that crosses a symlink, or an
-already occupied immutable record before removing its internal transaction. Do not delete or
-rewrite those occupied records to force a retry; retain the internal candidate and inspect it.
+a root inside the caller worktree, a symlinked root or destination coordinate, or an already
+occupied immutable record. Root validation happens in preflight, before CMRU creates a
+transaction workspace or dispatch can tag, build, publish, or promote anything. `--dry-run`
+validates the same argument and prints the resolved destination without changing anything.
+A resumed release reuses that preflight resolution; if the root lies inside the recorded
+transaction worktree, CMRU refuses before dispatching the child and names the transaction path.
+Do not delete or rewrite occupied records to force a retry; retain the internal candidate and
+inspect it.
 
 Without `--drain-root`, successful evidence remains under the caller worktree and completion
 prints one warning naming every retained path and the supported future-release remedy. Preserve
