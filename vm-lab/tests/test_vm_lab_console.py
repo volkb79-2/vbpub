@@ -1329,6 +1329,7 @@ def test_console_recorder_and_display_choice_are_documented_for_users():
         for phrase in (
             "--publish fwd1:22022",
             "--golden --zstd",
+            "`.<name>.golden.partial`",
             "`qmp_state`",
             "`quit` sends QMP `quit`",
         )
