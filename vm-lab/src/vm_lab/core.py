@@ -2884,7 +2884,10 @@ def cmd_force_stop(profile: VmProfile, args: argparse.Namespace) -> int:
     status: object = "unavailable"
     try:
         status = qmp_command(state_dir / "qmp.sock", "query-status")
-    except (RunnerError, OSError) as exc:
+    except (RunnerError, OSError, ValueError) as exc:
+        # ValueError too: qmp_command parses the greeting and replies with json.loads, which raises
+        # JSONDecodeError on a half-crashed QEMU that accepts the socket but emits junk. That is precisely
+        # the wedged-guest case this verb exists for, so it must fall through to the kill, not abort before it.
         print(f"[force-stop] QMP did not answer ({exc}); terminating anyway", flush=True)
 
     docker_run(["docker", "kill", args.name])
