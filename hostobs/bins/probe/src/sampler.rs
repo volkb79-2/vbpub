@@ -42,6 +42,13 @@ pub enum SamplerError {
     UnmappedCgroupFile(&'static str),
     /// A metric mapping names a host file with no source the sampler can read.
     UnmappedHostSource(&'static str, &'static str),
+    /// The configured cgroup root is not a readable cgroup2 tree.
+    CgroupRoot {
+        /// The configured path, as the operator wrote it.
+        path: PathBuf,
+        /// Why the root cannot be watched.
+        reason: CgroupRootError,
+    },
     /// The sampler thread could not be created.
     Spawn(io::Error),
 }
@@ -60,12 +67,80 @@ impl std::fmt::Display for SamplerError {
                     "sampler: host source {file}/{reader} is not a declared fact"
                 )
             }
+            SamplerError::CgroupRoot { path, reason } => write!(
+                f,
+                "cgroup_root {}: {reason}; refusing to start",
+                path.display()
+            ),
             SamplerError::Spawn(error) => write!(f, "cannot start sampler thread: {error}"),
         }
     }
 }
 
 impl std::error::Error for SamplerError {}
+
+/// The one file every cgroup2 directory has, the mount root included.
+const CGROUP_CONTROLLERS: &str = "cgroup.controllers";
+
+/// The largest `cgroup.controllers` this build reads at start-up. The file lists a kernel's
+/// controller names, so a read past this bound is not a controller list.
+const CGROUP_CONTROLLERS_MAX_BYTES: usize = 4096;
+
+/// Why the configured `cgroup_root` cannot be watched (HOB-78, D-P5-1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CgroupRootError {
+    /// The path does not exist (or a parent component is not a directory).
+    Missing,
+    /// The path exists but is not a directory.
+    NotADirectory,
+    /// The path cannot be inspected: its metadata or its controllers file could not be read.
+    Unreadable,
+    /// A readable directory that is not a cgroup2 tree: it has no `cgroup.controllers`.
+    NotCgroup2,
+}
+
+impl std::fmt::Display for CgroupRootError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CgroupRootError::Missing => f.write_str("does not exist"),
+            CgroupRootError::NotADirectory => f.write_str("is not a directory"),
+            CgroupRootError::Unreadable => f.write_str("is not readable"),
+            CgroupRootError::NotCgroup2 => {
+                f.write_str("is not a cgroup2 tree (no cgroup.controllers file)")
+            }
+        }
+    }
+}
+
+/// Refuse a configured cgroup root that cannot be sampled (HOB-78, D-P5-1).
+///
+/// A root that is absent, unreadable or not a cgroup2 tree yields zero rows on every tick
+/// for ever, which is what an empty selection looks like; the `probe.*` metrics live on the
+/// root row, so no published fact would say the tree was never there. The check asks the
+/// question a plain "does it exist" check would not: every cgroup2 directory, the mount
+/// root included, carries `cgroup.controllers`, while a plain directory does not. The file's
+/// *contents* are not interpreted: an empty list is a legal cgroup2 root (a cgroup namespace)
+/// and the controller names belong to the kernel version, not to this build.
+fn check_cgroup_root(fs: &impl Fs, root: &Path) -> Result<(), CgroupRootError> {
+    match fs.meta(root) {
+        Ok(meta) if meta.is_directory => {}
+        Ok(_) => return Err(CgroupRootError::NotADirectory),
+        // A parent component that is not a directory answers the same as an absent path.
+        Err(FsError::NotFound | FsError::NotADirectory) => return Err(CgroupRootError::Missing),
+        Err(_) => return Err(CgroupRootError::Unreadable),
+    }
+    match fs.read(&root.join(CGROUP_CONTROLLERS), CGROUP_CONTROLLERS_MAX_BYTES) {
+        Ok(_) => Ok(()),
+        Err(FsError::NotFound | FsError::NotAFile | FsError::NotADirectory) => {
+            Err(CgroupRootError::NotCgroup2)
+        }
+        Err(FsError::PermissionDenied | FsError::Io(_)) => Err(CgroupRootError::Unreadable),
+        // A bound refusal is not a controller list either.
+        Err(FsError::TooLarge { .. } | FsError::TooManyEntries { .. }) => {
+            Err(CgroupRootError::NotCgroup2)
+        }
+    }
+}
 
 type MetricMapping = (&'static str, &'static str, &'static str);
 const METRIC_MAPPINGS: &[MetricMapping] = &[
@@ -363,6 +438,12 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
         cfg: SamplerConfig,
         registry_max: usize,
     ) -> Result<Sampler<F, C>, SamplerError> {
+        // HOB-78: a wrong root must not be served as an empty tree. Checked first, so the
+        // refusal is the first line a start-up failure prints and no other fact is read.
+        check_cgroup_root(&fs, &roots.cgroup).map_err(|reason| SamplerError::CgroupRoot {
+            path: roots.cgroup.clone(),
+            reason,
+        })?;
         let registry = sampler_baseline().map_err(SamplerError::Metrics)?;
         let metrics = supported_metrics(&registry)?;
         validate_host_sources(METRIC_MAPPINGS)?;
@@ -1293,16 +1374,16 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use hostobs_kernel::fs::{Entry, Fs, FsError, MemFs, Meta};
+    use hostobs_kernel::fs::{Entry, Fs, FsError, MemFs, Meta, RealFs};
     use hostobs_model::identity::Incarnation;
     use hostobs_model::metric::MetricRegistry;
     use hostobs_model::quality::Quality;
 
     use super::{
-        advance_deadline, cgroup_files_for, host_source, is_host_file, is_snapshot_file,
-        pressure_resource, publish, signal, spawn, supported_metrics, validate_host_sources,
-        HostSource, MetricMapping, Published, Sampler, SamplerConfig, SamplerError, StopGuard,
-        Tick, Timeline, METRIC_MAPPINGS,
+        advance_deadline, cgroup_files_for, check_cgroup_root, host_source, is_host_file,
+        is_snapshot_file, pressure_resource, publish, signal, spawn, supported_metrics,
+        validate_host_sources, CgroupRootError, HostSource, MetricMapping, Published, Sampler,
+        SamplerConfig, SamplerError, StopGuard, Tick, Timeline, METRIC_MAPPINGS,
     };
     use hostobs_kernel::clock::{Clock, ManualClock};
     use hostobs_kernel::procfs::{self, Proc, Roots};
@@ -1333,6 +1414,15 @@ mod tests {
         max_rows: u32,
         registry_max: usize,
     ) -> Sampler<MemFs, ManualClock> {
+        // Every tree these tests build is a cgroup2 fixture for the start-up check (HOB-78):
+        // a plain directory is refused, so the helper stamps the one file that makes the
+        // root a tree. The check's own cases construct `Sampler::new` directly.
+        let mut fs = fs;
+        fs.file(
+            format!("{root}/cgroup.controllers"),
+            "cpu memory pids\n",
+            99_000,
+        );
         let cfg = config(root, max_rows);
         Sampler::new(
             fs,
@@ -1351,6 +1441,7 @@ mod tests {
     fn filled() -> MemFs {
         let mut fs = MemFs::new();
         fs.directory("/cg", 1);
+        fs.file("/cg/cgroup.controllers", "cpu memory pids\n", 12);
         fs.file(
             "/cg/cpu.stat",
             "usage_usec 10\nuser_usec 7\nsystem_usec 3\n",
@@ -1947,6 +2038,86 @@ mod tests {
     }
 
     #[test]
+    fn a_cgroup_root_that_is_not_a_cgroup2_tree_is_a_startup_refusal() {
+        // HOB-78, D-P5-1: a wrong root must be refused, never served as an empty tree for
+        // ever. Kills the mutant that skips the check: a plain directory then starts a
+        // sampler whose every tick has zero rows, which is what an empty selection looks
+        // like and what no published fact distinguishes (`probe.*` lives on the root row).
+        let new = |fs: MemFs, root: &str| {
+            Sampler::new(
+                fs,
+                Roots {
+                    proc: "/proc".into(),
+                    sys: "/sys".into(),
+                    cgroup: PathBuf::from(root),
+                },
+                ManualClock::new(timeline(), 100, WALL),
+                config(root, 16),
+                64,
+            )
+        };
+
+        // An absent path, and a path that is not a directory.
+        assert!(matches!(
+            new(MemFs::new(), "/cg"),
+            Err(SamplerError::CgroupRoot { reason: CgroupRootError::Missing, .. })
+        ));
+        let mut file = MemFs::new();
+        file.file("/cg", "not a directory", 1);
+        assert!(matches!(
+            new(file, "/cg"),
+            Err(SamplerError::CgroupRoot { reason: CgroupRootError::NotADirectory, .. })
+        ));
+
+        // The witness: a readable directory that an exists-only check would accept, and
+        // which the sampler would walk to zero rows on every tick.
+        let mut plain = MemFs::new();
+        plain.directory("/cg", 1);
+        plain.file("/cg/cpu.stat", "usage_usec 1\n", 2);
+        assert!(matches!(
+            new(plain, "/cg"),
+            Err(SamplerError::CgroupRoot { reason: CgroupRootError::NotCgroup2, .. })
+        ));
+
+        // The accepted shape: a directory carrying the cgroup2 marker, which is what a
+        // real cgroup2 tree, a namespace root and a subtree all have.
+        let mut tree = MemFs::new();
+        tree.directory("/cg", 1);
+        tree.file("/cg/cgroup.controllers", "cpu memory pids\n", 2);
+        assert!(new(tree, "/cg").is_ok(), "a readable cgroup2 tree is accepted");
+
+        // One stderr line, naming the configured path (D-P5-1's exit-2 line).
+        let message = SamplerError::CgroupRoot {
+            path: PathBuf::from("/etc/not-cgroup"),
+            reason: CgroupRootError::NotCgroup2,
+        }
+        .to_string();
+        assert_eq!(
+            message,
+            "cgroup_root /etc/not-cgroup: is not a cgroup2 tree (no cgroup.controllers \
+             file); refusing to start"
+        );
+        assert!(!message.contains('\n'));
+    }
+
+    #[test]
+    fn the_committed_cgroup_fixture_tree_passes_the_check_through_real_fs() {
+        // The production `Fs` implementation, not just `MemFs`: the committed kernel
+        // fixture is a real directory tree with the cgroup2 marker, and the plain fixture
+        // directory beside it is refused by the same check.
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/kernel/tests/fixtures/cgroupfs");
+        check_cgroup_root(&RealFs::new(), &root).expect("a committed cgroup2 fixture tree");
+        let plain = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/kernel/tests/fixtures/proc");
+        assert_eq!(
+            check_cgroup_root(&RealFs::new(), &plain),
+            Err(CgroupRootError::NotCgroup2),
+            "a readable directory without cgroup.controllers is refused"
+        );
+    }
+
+    #[test]
     fn identity_survives_one_absent_round_and_retires_after_two_then_recycles() {
         let mut fs = MemFs::new();
         fs.directory("/cg", 1);
@@ -2117,6 +2288,7 @@ mod tests {
         // the directory but still descended into its invented path.
         let mut fs = MemFs::new();
         fs.directory("/cg", 1);
+        fs.file("/cg/cgroup.controllers", "cpu memory pids\n", 900);
         fs.directory("/cg/good", 2);
         let raw = OsString::from_vec(b"bad\xffname".to_vec());
         fs.directory(PathBuf::from("/cg").join(&raw), 3);

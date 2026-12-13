@@ -472,6 +472,31 @@ sampler-only direction is a startup refusal that the lane's fail-fast reports be
 itself can run (the demonstration record in `KNOWN_ISSUES_TODO_BACKLOG.md` shows both). Neither
 direction can now pass as a silent column count.
 
+## Start-up: a cgroup root that cannot be sampled is refused (D-P5-1, HOB-78)
+
+`Sampler::new` checks the configured `cgroup_root` before reading anything else: the path must
+exist, be a directory, and carry a readable `cgroup.controllers` file — the one entry every
+cgroup2 directory has, the mount root included, and which a plain directory does not. A failure
+is `SamplerError::CgroupRoot`, which `main` prints as one stderr line naming the configured path
+and exits 2 (the same start-up refusal path as a bad store or a missing metric).
+
+**Why refuse rather than publish a status bit.** A wrong root yields zero rows on every tick, and
+the `probe.*` metrics that would say so live on the root row, which is then absent: the tree
+cannot carry the fact about itself. An honest per-tick signal would need a fact outside the
+tree — a new `status` field or a new metric with a producer independent of the walk — plus a
+wire statement, a client-side check in every consumer, and it would still have to be told apart
+from a legitimately empty selection, which is a successful zero-row answer (WIRE §4.7). The
+refusal costs one probe restart and names the path; the status bit would cost an additive wire
+key and put the burden on every client to notice a fact the server knew before its first tick.
+
+**What the check does not claim.** It is a start-up check: a root that is unmounted while the
+probe runs is not covered, and a plain directory that *contains* a file named
+`cgroup.controllers` passes, because the file's contents are not interpreted (an empty list is a
+legal cgroup-namespace root, and controller names belong to the kernel version). Matching the
+mount's `cgroup2` type in `/proc/self/mountinfo` instead would have made a fixture tree and a
+bind-mounted subtree depend on mount-table spelling; the kernel's own per-directory file is the
+cheaper witness.
+
 ## Dictionary decoding: the wire list is the sender's numbering
 
 `Dictionary::intern` de-duplicates and re-labels, which is correct for a *live* table

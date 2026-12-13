@@ -117,7 +117,8 @@ pub trait Turn: Backend {
 - `sampler::spawn(cfg, Arc<Published>, wake: OwnedFd, stop: Arc<AtomicBool>) ->
   Result<JoinHandle<()>, SamplerError>`, where `cfg` carries `boot_id`, `epoch`, `tick_ms`,
   `cgroup_root` and `max_rows`. `Sampler::new` is also fallible: a missing compiled metric
-  baseline or required lookup is a typed start-up refusal, not an `expect`. `main` computes
+  baseline, a required lookup that is absent, or a cgroup root that is not a readable cgroup2
+  tree (§(g)) is a typed start-up refusal, not an `expect`. `main` computes
   `epoch` (`CLOCK_BOOTTIME` ns at start, P-10 rule 3), reads `boot_id`, and maps either
   start-up error to exit 2 with one stderr line.
 
@@ -398,6 +399,12 @@ facts_max_bytes = 524288           # required; 32768..=16777216; the map's store
 - Every other bound stays at its compiled default (WIRE §5.1 as amended by P-06) and is announced
   in `hello.limits`. A package that needs a key adds it, required from then on.
 - `cgroup_root` is configurable so the probe can watch a subtree, or a fixture tree in a test.
+  Start-up refuses a root that is absent, unreadable, not a directory, or not a cgroup2 tree (a
+  readable directory with no `cgroup.controllers` file) with exit 2 and one stderr line naming
+  the configured path (HOB-78, D-P5-1): such a root yields zero rows on every tick, and the
+  `probe.*` metrics that would say so live on the root row, which is then absent. A fixture
+  tree in a test carries `cgroup.controllers` too. The check is at start-up only: a root that
+  disappears while the probe runs is not a start-up condition.
   `/proc` is fixed. It is the sampler's root and nothing else: `resource-limits` reads systemd's
   absolute `ControlGroup` paths below `/sys/fs/cgroup` and never below this key (WIRE §4.13).
 
