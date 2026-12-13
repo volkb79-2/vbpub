@@ -72,11 +72,20 @@ load_controller_env() {
   # The seam only replaces hx; it must not suppress the AGENT_DEV_* defaults, which
   # are configuration and come from the committed set like every other default.
   [[ -f $lib ]] || return 0
-  set +e
+  local loader_status=0 loader_error=$stage/controller-load.err
   # shellcheck disable=SC1090
-  ( export CONTROLLER_INIT_READONLY=1; . "$lib"; controller_init; declare -p CONTROLLER_REMOTE_GATE_HOSTS AGENT_DEV_HOST AGENT_DEV_WAIT_S 2>/dev/null ) >"$ctl_env_file" 2>/dev/null
-  set -e
-  return 0
+  (
+    export CONTROLLER_INIT_READONLY=1
+    . "$lib"
+    controller_init || exit
+    declare -p AGENT_DEV_HOST AGENT_DEV_WAIT_S
+    [[ ! -v CONTROLLER_REMOTE_GATE_HOSTS ]] || declare -p CONTROLLER_REMOTE_GATE_HOSTS
+  ) >"$ctl_env_file" 2>"$loader_error" || loader_status=$?
+  if (( loader_status != 0 )); then
+    cat -- "$loader_error" >&2
+    own_exit=1
+    exit "$loader_status"
+  fi
 }
 
 load_controller_env
@@ -478,7 +487,7 @@ check_images() {   # $1 = the preflight output
     if [[ -z $lid ]]; then
       printf 'dev: the cockpit has no %s; checked its presence on %s only (host id %s)\n' "$t" "$host" "$hid" >&2
     elif [[ $lid != "$hid" ]]; then
-      die 2 "image $t differs: $host has $hid, the cockpit has $lid; after the rebuild merged, run scripts/controller/push-image.sh $host $t (needs the main controller's grant)"
+      die 2 "image $t differs: the host copy is stale against the cockpit source for this dev run (host $hid; cockpit $lid); push the cockpit image to $host with scripts/controller/push-image.sh $host $t (needs the main controller's grant), or rebuild/load the cockpit copy first if that side is the stale one"
     fi
     [[ $t != "$image" ]] || envid=$hid
     [[ $t != "$run_image" ]] || run_id=$hid

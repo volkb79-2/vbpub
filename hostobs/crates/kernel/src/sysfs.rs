@@ -21,7 +21,7 @@
 //! Every read goes through [`Fs`] with [`Bounds`]'s byte bound, so the same code runs
 //! against a committed fixture, a [`MemFs`](crate::fs::MemFs) tree and the live `/sys`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::cgroup::{read_file_error, Absence, KernelError};
 use crate::fs::Fs;
@@ -36,6 +36,44 @@ pub const ZSWAP_PARAMETERS: &str = "module/zswap/parameters";
 pub const ZSWAP_DEBUG: &str = "kernel/debug/zswap";
 /// KSM's directory below a `/sys` root.
 pub const KSM: &str = "kernel/mm/ksm";
+
+/// One optional kernel fact and the one file it is read from.
+///
+/// The file is named here once. Every reader below takes its path from [`Fact::path`], and
+/// a producer that has to *derive* the files a tick reads (the sampler's mapping-driven
+/// read-set witness, HOB-76) takes it from the same place, so a check cannot disagree with
+/// what a reader opens.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Fact {
+    /// zswap's `enabled` module parameter (`Y`/`N`).
+    ZswapEnabled,
+    /// zswap's `max_pool_percent` module parameter.
+    ZswapMaxPoolPercent,
+    /// zswap's debugfs `pool_total_size`.
+    ZswapPoolBytes,
+    /// zswap's debugfs `stored_pages`.
+    ZswapStoredBytes,
+    /// KSM's `run` switch (`0`/`1`).
+    KsmRun,
+    /// KSM's `pages_sharing`.
+    KsmPagesSharing,
+}
+
+impl Fact {
+    /// The file this fact is read from, below a `/sys` root.
+    #[must_use]
+    pub fn path(self, sys: &Path) -> PathBuf {
+        let (directory, file) = match self {
+            Fact::ZswapEnabled => (ZSWAP_PARAMETERS, "enabled"),
+            Fact::ZswapMaxPoolPercent => (ZSWAP_PARAMETERS, "max_pool_percent"),
+            Fact::ZswapPoolBytes => (ZSWAP_DEBUG, "pool_total_size"),
+            Fact::ZswapStoredBytes => (ZSWAP_DEBUG, "stored_pages"),
+            Fact::KsmRun => (KSM, "run"),
+            Fact::KsmPagesSharing => (KSM, "pages_sharing"),
+        };
+        sys.join(directory).join(file)
+    }
+}
 
 /// The two values of a kernel on/off switch, as the code a `MetricKind::State` column stores.
 ///
@@ -117,7 +155,7 @@ pub fn zswap_enabled<F: Fs + ?Sized>(
     sys: &Path,
     bounds: Bounds,
 ) -> Result<Reading, KernelError> {
-    let path = sys.join(ZSWAP_PARAMETERS).join("enabled");
+    let path = Fact::ZswapEnabled.path(sys);
     let bytes = read_bytes(fs, &path, bounds)?;
     let switch = Switch::from_text(&bytes, "zswap.enabled")?;
     Ok(Reading::measured(Value::U64(u64::from(switch.code()))))
@@ -137,7 +175,7 @@ pub fn zswap_max_pool_percent<F: Fs + ?Sized>(
     sys: &Path,
     bounds: Bounds,
 ) -> Result<Reading, KernelError> {
-    let path = sys.join(ZSWAP_PARAMETERS).join("max_pool_percent");
+    let path = Fact::ZswapMaxPoolPercent.path(sys);
     let reading = number(fs, &path, "zswap.max_pool_percent", bounds)?;
     match reading.u64() {
         Some(percent) if percent <= 100 => Ok(reading),
@@ -163,7 +201,7 @@ pub fn zswap_pool_bytes<F: Fs + ?Sized>(
     sys: &Path,
     bounds: Bounds,
 ) -> Result<Reading, KernelError> {
-    let path = sys.join(ZSWAP_DEBUG).join("pool_total_size");
+    let path = Fact::ZswapPoolBytes.path(sys);
     number(fs, &path, "zswap.pool_bytes", bounds)
 }
 
@@ -188,7 +226,7 @@ pub fn zswap_stored_bytes<F: Fs + ?Sized>(
     page_bytes: Result<u64, QualityCode>,
     bounds: Bounds,
 ) -> Result<Reading, KernelError> {
-    let path = sys.join(ZSWAP_DEBUG).join("stored_pages");
+    let path = Fact::ZswapStoredBytes.path(sys);
     let pages = number(fs, &path, "zswap.stored_bytes", bounds)?;
     let page_bytes = page_bytes.map_err(KernelError::Absent)?;
     let bytes = pages
@@ -211,7 +249,7 @@ pub fn zswap_stored_bytes<F: Fs + ?Sized>(
 /// [`KernelError::Absent`]`(unsupported)` for a missing file, [`KernelError::Parse`] for a
 /// text outside the switch vocabulary, [`KernelError::Read`] for a failed read.
 pub fn ksm_run<F: Fs + ?Sized>(fs: &F, sys: &Path, bounds: Bounds) -> Result<Reading, KernelError> {
-    let path = sys.join(KSM).join("run");
+    let path = Fact::KsmRun.path(sys);
     let bytes = read_bytes(fs, &path, bounds)?;
     let switch = Switch::from_text(&bytes, "ksm.run")?;
     Ok(Reading::measured(Value::U64(u64::from(switch.code()))))
@@ -231,15 +269,39 @@ pub fn ksm_pages_sharing<F: Fs + ?Sized>(
     sys: &Path,
     bounds: Bounds,
 ) -> Result<Reading, KernelError> {
-    let path = sys.join(KSM).join("pages_sharing");
+    let path = Fact::KsmPagesSharing.path(sys);
     number(fs, &path, "ksm.pages_sharing", bounds)
+}
+
+/// Read one fact, dispatching on the fact rather than on a caller's match arm.
+///
+/// # Errors
+///
+/// The reader's own refusals: [`KernelError::Absent`]`(unsupported)` for a missing file,
+/// [`KernelError::Parse`] for text outside the fact's shape, [`KernelError::Read`] for a
+/// failed read. [`Fact::ZswapStoredBytes`] also carries the page size's failure.
+pub fn read_fact<F: Fs + ?Sized>(
+    fs: &F,
+    sys: &Path,
+    fact: Fact,
+    page_bytes: Result<u64, QualityCode>,
+    bounds: Bounds,
+) -> Result<Reading, KernelError> {
+    match fact {
+        Fact::ZswapEnabled => zswap_enabled(fs, sys, bounds),
+        Fact::ZswapMaxPoolPercent => zswap_max_pool_percent(fs, sys, bounds),
+        Fact::ZswapPoolBytes => zswap_pool_bytes(fs, sys, bounds),
+        Fact::ZswapStoredBytes => zswap_stored_bytes(fs, sys, page_bytes, bounds),
+        Fact::KsmRun => ksm_run(fs, sys, bounds),
+        Fact::KsmPagesSharing => ksm_pages_sharing(fs, sys, bounds),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ksm_pages_sharing, ksm_run, zswap_enabled, zswap_max_pool_percent, zswap_pool_bytes,
-        zswap_stored_bytes, Switch,
+        ksm_pages_sharing, ksm_run, read_fact, zswap_enabled, zswap_max_pool_percent,
+        zswap_pool_bytes, zswap_stored_bytes, Fact, Switch,
     };
     use crate::cgroup::KernelError;
     use crate::fs::MemFs;
@@ -261,6 +323,35 @@ mod tests {
         match reading {
             Ok(reading) => (reading.u64(), reading.quality()),
             Err(error) => (None, error.quality()),
+        }
+    }
+
+    #[test]
+    fn every_fact_reads_the_one_file_its_path_names() {
+        // One file per case, at the path `Fact::path` names: a reader that opened any other
+        // path would report `unsupported`, so this binds the fact table to the readers.
+        for (fact, text, expected) in [
+            (Fact::ZswapEnabled, "Y\n", Some(1)),
+            (Fact::ZswapMaxPoolPercent, "20\n", Some(20)),
+            (Fact::ZswapPoolBytes, "8192\n", Some(8192)),
+            (Fact::ZswapStoredBytes, "3\n", Some(12288)),
+            (Fact::KsmRun, "1\n", Some(1)),
+            (Fact::KsmPagesSharing, "42\n", Some(42)),
+        ] {
+            let path = fact.path(std::path::Path::new(SYS));
+            let fs = tree(&[(path.to_str().expect("a fixture path is UTF-8"), text)]);
+            assert_eq!(
+                outcome(read_fact(
+                    &fs,
+                    std::path::Path::new(SYS),
+                    fact,
+                    Ok(4096),
+                    Bounds::POLICY
+                )),
+                (expected, QualityCode::Ok),
+                "{fact:?} is read from {}",
+                path.display()
+            );
         }
     }
 

@@ -4,7 +4,7 @@ schema_version = 1
 kind = "command"
 environment = "tester-unified-rust"
 network = "none"
-description = "Run Rust formatting, Clippy, rustdoc, cargo-deny, and workspace boundary lints offline."
+description = "Run Rust formatting, Clippy, rustdoc, cargo-deny, workspace boundary lints, and the assay lane-root equality offline."
 argv = [
   "bash", "-c",
   '''set -eu
@@ -14,7 +14,12 @@ tools/cargo-offline.sh clippy --workspace --all-targets --locked --offline -- -D
 RUSTDOCFLAGS="-D warnings" tools/cargo-offline.sh doc --workspace --no-deps --locked --offline
 tools/cargo-offline.sh deny --locked --offline check licenses bans sources
 tools/check-lints.sh
-python3 -I tools/check-lints-mutation.py .''',
+python3 -I tools/check-lints-mutation.py .
+# The two assay coverage lanes must declare the same source roots; `--self-test`
+# re-proves in every `lint` run that the check refuses a removed root, so it
+# cannot become a check that cannot fail.
+python3 -I tools/check-assay-roots.py
+python3 -I tools/check-assay-roots.py --self-test''',
 ]
 clean_tree = true
 budget = "20m"

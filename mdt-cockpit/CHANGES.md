@@ -165,6 +165,15 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   from `/etc/nanorc`. The Dockerfile now appends the defaults to `/etc/nanorc` itself (the `/usr/local/share/mdt-cockpit/nanorc` copy stays for reference);
   `~/.nanorc` still overrides per setting. Runtime test `test_system_defaults.py` updated.
 
+- The estate-doctor CLI-host test inherited the provider API check switch instead of stating it.
+  The check is opt-in and OFF by default (operator 2026-12-10), so with the shipped environment the
+  fixture's first fake result went to the component probe and the case failed `exit_code == 0` —
+  blocking every `cmru release mdt-cockpit` through its `smoke` lane (reported by `vbpub-assay` at
+  `origin/main` `210dddad3`). The identity case now patches the switch on, and a second case pins the
+  default-off path (no provider call, exactly one ssh probe). Filed as MDT-119; `estate-doctor` lane
+  PASS `rgw-estate-doctor-20261213T023509-r1002` and `smoke` lane PASS
+  `rgw-smoke-20261213T023544-r1002`, both at `dba1f7b91`.
+
 ### Added
 - Codex's npm layout is documented where an adopter looks: `README.md` (the `codex` bullet), `docs/CONSUMERS.md`
   ("The Codex layout inside `/opt/mdt/npm`: launcher, platform package, vendor `bin`, do not copy the binary or

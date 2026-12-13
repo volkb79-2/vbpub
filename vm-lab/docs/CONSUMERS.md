@@ -602,6 +602,55 @@ own default state directory. `scripts/truenas/tcg_vm.py` is the worked example.
 A profile front must not duplicate launcher logic. If something is missing,
 change `vm_lab.core` and its tests.
 
+## Acceptance drivers and fixtures (a guest that must prove something)
+
+Some runs are not "does it boot" but "does it boot when a specific thing is absent or blocked". Those
+depend on a driver and on fixtures that a reader cannot infer from this file, so they are written down
+here. The worked example is debian-rollback's acceptance matrix.
+
+### The serial driver and its scenario keys
+
+`scripts/debian-rollback/poc/dr-serial.py SOCKET SCENARIO` drives a guest over its serial socket and
+runs one named scenario. The keys are **not** the function names in the driver, and that trap has cost
+time: the kernel-backports scenario's key is `backports`, so the obvious `kernel-backports` prints
+`unknown scenario` and exits 2. The accepted keys are, verbatim:
+
+```
+boot-check  s2-s3  sdboot-esp  sdboot-oneshot-consumed
+recovery-kernel  recovery-library  recovery-dependency
+kernel-upgrade  backports
+s5  s6  s7  s8  s9  s9b  window-negative  live-inspect
+```
+
+When a key is wrong the driver lists all of them and exits 2, so the fix is to read the list rather than
+to guess a spelling.
+
+### The no-DHCP fixture, and why it must prove itself
+
+A "boots with no DHCP answer" claim needs the DHCP answer to be genuinely absent. Two things are easy to
+get wrong:
+
+- **Netfilter does not do it.** ISC `dhclient` opens `AF_PACKET` raw sockets and bypasses the OUTPUT
+  chain, so an `nft`/`iptables` drop on `udp/67` does **not** stop it. The drop has to be at the device
+  layer, which means a `tc` qdisc.
+- **The interface name is not fixed.** The ZFS target names its NIC `enp0s2` and the btrfs target
+  `eth0`. A fixture hard-coded to `eth0` attaches nothing on a ZFS guest and blocks nothing, and the
+  resulting boot looks exactly like a clean proof.
+
+`scripts/debian-rollback/poc/dr189-no-dhcp-fixture.sh` is the fixture: it detects the interface, adds
+`clsact` with `matchall action drop` on both egress and ingress, deletes any lease already on disk, and
+then **self-proves**:
+
+```
+NO-DHCP-FIXTURE-ARMED iface=<name> egress_filters=<n> ingress_filters=<n>
+NO-DHCP-FIXTURE-OK
+```
+
+That line must appear in the serial log of every run that claims no-DHCP. Without it the claim is
+unfounded: "no address" is also what an interface with no fixture at all produces. Teardown is
+`poc/dr189-review-fixture-teardown.sh`, which reads the armed interface back out of the marker file
+instead of assuming `eth0`.
+
 ## TrueNAS
 
 TrueNAS guests are started with `scripts/truenas/tcg_vm.py`. See the

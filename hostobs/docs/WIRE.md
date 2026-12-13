@@ -216,7 +216,9 @@ subject names an entity when the block carries no dictionary, so only the decode
 
 3.9 **Quality** (`quality.rs`, `fixtures/wire/quality.json`): 0 ok, 1 absent, 2 unreadable, 3 stale,
 4 reset, 5 not-sampled, 6 unsupported, 7 unknown-topology; any other byte is `unknown-quality`. Only 0
-is a measurement. Codes are append-only and announced in `hello.quality_codes`.
+is a measurement. `reset` is always about one raw counter: a counter lower than its previous reading is
+not a measurement, even when a sum it contributes to grew. Codes are append-only and announced in
+`hello.quality_codes`.
 
 3.10 **Decoder error kinds** are the `ProtoError::kind()` names (`ProtoError::kind`), e.g.
 `truncated`, `oversized-frame`, `section-order`, `stale-dictionary-generation`,
@@ -539,15 +541,30 @@ facts; host readings from `/proc` and `/sys` and daemon `probe.*` metrics appear
 `absent` on every other row, while cgroup columns are dense and carry a quality code on every row
 (a missing or failed reading has a non-measured placeholder, never a measured zero).
 `probe.cgroups_skipped` counts cgroups and directory listings the walk left out in that tick
-(a refused listing counts once).
+(a refused listing counts once). The walk is bounded by the row cap, `max_rows + 1`: it visits
+at most that many cgroups, holds at most that many candidates on its stack, and never descends
+past the cap or past a label longer than the model's label bound. The count therefore covers the
+cgroups the walk **saw** and did not publish — at the row cap, at the stack bound, or with an
+unusable identity or label — and it is a lower bound ("at least N"): a subtree below a cgroup
+the walk never listed is not counted at all. A directory whose name is not valid UTF-8 has no
+label at all: labels are UTF-8 strings, no escaped spelling exists, and the cgroup is counted
+once while neither it nor its subtree is published (`D-P6A-2`).
 
 **Where the host facts come from.** `/proc/stat` gives `cpu.busy_pct`, from the sampler's own two
 readings of the aggregate `cpu` row; its interval is the sampler's tick period widened by any skipped
 deadline. The first tick publishes `absent` (there is no previous reading to subtract), as does a
 `/proc/stat` with no aggregate `cpu` row at all (only per-CPU rows, so the aggregate keys the
-percentage needs are not there). An interval in which no tick advanced publishes `not-sampled`, a
-tick counter that went backwards publishes `reset`, and a known tick column the file does not list
-(an older kernel writes fewer than ten) publishes `unsupported`, never an invented zero.
+percentage needs are not there). An interval in which no tick advanced publishes `not-sampled`; an interval in which any of
+the eight tick fields (`user`, `nice`, `system`, `irq`, `softirq`, `steal`, `idle`, `iowait`)
+decreased publishes `reset`, even when the busy or the total sum grew — the comparison is per
+component, because `iowait` is not monotonic and `nice` moves when a task is reniced. A known tick
+column the file does not list (an older kernel writes fewer than ten) publishes `unsupported`,
+never an invented zero. `guest` and `guest_nice` are left out of both sums: the kernel counts
+them inside `user`/`nice`, so adding them would double-count a guest's time. When every field is
+monotonic the cell is `Δbusy / Δtotal × 100` over the interval, and because `Δbusy` then cannot
+exceed `Δtotal` it is never above 100. A `u64` sum that saturated is the one exception — the
+monotonic fields can leave `Δbusy` above `Δtotal` — and that interval publishes `reset` rather
+than a ratio the sums cannot support.
 `/proc/self/auxv` carries `AT_PAGESZ`, the base page size the zswap byte fact multiplies a
 page count by. `/sys` carries the optional kernel features: `zswap.enabled` and
 `zswap.max_pool_percent` from `/sys/module/zswap/parameters/{enabled,max_pool_percent}`,
@@ -563,7 +580,11 @@ text; `zswap.max_pool_percent` is a percentage, not a byte count;
 takes that read's own quality (`absent` when the file is gone, `unreadable` when it does not parse)
 rather than publishing a page count under a byte name. `memevl.oom_kill` is the `oom_kill` key of the
 cgroup's own `memory.events.local`; the hierarchical `memory.events` is the `memev.` fact and a
-different semantic.
+different semantic. Only a file a published column reads is opened: `/proc/meminfo`,
+`/proc/vmstat`, the host-wide `/proc/pressure/*` files (`cpu.weight`, `memory.max`, `pids.max` and
+`memory.events`'s siblings included) are not read, because no registered metric publishes them —
+the PSI columns come from each cgroup's own `cpu.pressure`, `memory.pressure` and `io.pressure`
+files — and `AT_PAGESZ` is read once at start-up, not per tick.
 
 Derived metrics are not produced. A selection resolving to no rows is successful with zero rows; only the seq-0
 "no tick yet" state is `unavailable`, and an unregistered requested metric yields no column.

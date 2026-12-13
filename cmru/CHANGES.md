@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+- KI-239 FIXED: when cleanup finds the caller on `main`, it now fast-forwards with `git merge --ff-only origin/main` only when local main is strictly behind. Ahead or diverged local main is refused before any Git mutation, with exact ahead/behind counts and the `git push origin main` / `git rebase origin/main` remedies; cmru no longer rewrites the caller's history or runs rebase cleanup.
+
 - KI-202 badge half CLOSED AS WON'T-FIX by operator decision (2026-12-10): the repository-wide "Latest" badge names the newest non-draft, non-prerelease release of any product and can only be moved, never cleared, so cmru documents it as meaningless in the README instead of fighting it. Publishing as prerelease/draft was considered and rejected — the installer's own resolver skips prereleases.
 
 - KI-238 FIXED: `cmru release` used to refuse whenever the repository's shared `refs/heads/main` was ahead of `origin/main` (`Local main is N commit(s) ahead of origin/main`). In a checkout shared by many sessions that ref is advanced by unrelated work, and the release never reads it — its worktree is reset to a fetched `origin/main`. Ahead is now an advisory warning that names the ahead commits' files when they touch a released project (the case where the caller probably meant to include them) and says so explicitly when they touch none; the check is fail-open and can no longer block a release. `--ahead-check-ref` is unchanged. `cmru build --from-origin-main` reports the same way.

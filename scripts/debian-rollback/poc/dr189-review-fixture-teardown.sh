@@ -10,8 +10,17 @@ seed_marker=/var/lib/dr189-seed-runcmd
 seed_outcome=/var/lib/dr189-seed-network.outcome
 filter_marker=/run/dr189-dhcp-filter-installed
 
-if tc qdisc show dev eth0 | grep -Fq 'qdisc clsact'; then
-  tc qdisc del dev eth0 clsact
+if [ -e "$filter_marker" ]; then
+  # The fixture records the interface it armed, because the ZFS target's NIC is enp0s2 and the btrfs
+  # target's is eth0 — a teardown hard-coded to eth0 leaves the qdisc on a ZFS guest.
+  iface=$(sed -n 's/^NO-DHCP-FIXTURE-ARMED iface=\([^ ]*\).*/\1/p' "$filter_marker" 2>/dev/null | head -n1)
+  if [ -z "$iface" ]; then
+    iface=$(ip -o link show up 2>/dev/null | awk -F': ' '{print $2}' | grep -v '^lo$' | head -n1 | sed 's/@.*//')
+  fi
+  if [ -n "${iface:-}" ] && tc qdisc show dev "$iface" 2>/dev/null | grep -Fq 'qdisc clsact'; then
+    tc qdisc del dev "$iface" clsact
+    echo "REVIEW_FIXTURE_QDISC_REMOVED=$iface"
+  fi
 fi
 rm -f -- "$no_dhcp_dropin" "$hard_timeout_dropin" "$no_dhcp_script" "$seed_network_script" \
   "$seed_marker" "$seed_outcome" "$filter_marker"

@@ -10,7 +10,7 @@ set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
-controller_init
+controller_init || exit 2
 [[ $# -ge 4 ]] || { echo "usage: $0 <worktree> <log-name-or-absolute-path> [--venv <path>] [--no-archive|--archive-evidence] -- <cmru release args...>" >&2; exit 2; }
 worktree=$(realpath -e -- "$1") || exit 2
 git -C "$worktree" rev-parse --show-toplevel >/dev/null 2>&1 || { echo "not a Git worktree: $worktree" >&2; exit 2; }
