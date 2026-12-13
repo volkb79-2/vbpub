@@ -45,7 +45,9 @@ use hostobs_serve::resource_limits::{
     WORST_FACT_VALUE_BYTES,
 };
 
-use crate::systemd::{Resolution, ResolvedUnit, UnitResolver};
+use crate::systemd::{ResolvedUnit, UnitResolver};
+#[cfg(test)]
+use crate::systemd::Resolution;
 
 /// The cgroup mount systemd's absolute `ControlGroup` paths are relative to (WIRE §4.13).
 ///
@@ -78,24 +80,10 @@ pub struct HostFacts {
     pub authored_fragment_roots: Vec<std::path::PathBuf>,
 }
 
-impl HostFacts {
-    /// A worker with no host-fact reader: every request is refused `internal`, the same answer
-    /// the serve crate's inherited body gives.
-    ///
-    /// This exists for a test or a build that has no resolver; it states the refusal
-    /// explicitly instead of answering an invented fact set.
-    #[must_use]
-    pub fn refusing() -> HostFacts {
-        HostFacts {
-            resolver: Box::new(RefusingResolver),
-            fs: Box::new(hostobs_kernel::fs::RealFs::new()),
-            authored_fragment_roots: Vec::new(),
-        }
-    }
-}
-
+#[cfg(test)]
 struct RefusingResolver;
 
+#[cfg(test)]
 impl UnitResolver for RefusingResolver {
     fn show(&self, _unit: &str) -> Result<Resolution, LimitsRefusal> {
         Err(LimitsRefusal::Internal)
@@ -289,16 +277,6 @@ impl HostFactsHandle {
             let _ = idle
                 .wait_timeout(map, left)
                 .unwrap_or_else(|error| error.into_inner());
-        }
-    }
-}
-
-impl Clone for HostFactsHandle {
-    fn clone(&self) -> HostFactsHandle {
-        HostFactsHandle {
-            shared: Arc::clone(&self.shared),
-            queue: self.queue.clone(),
-            alive: Arc::clone(&self.alive),
         }
     }
 }
