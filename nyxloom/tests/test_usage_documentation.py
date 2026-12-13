@@ -15,6 +15,18 @@ DOCS = {
     PROJECT / "docs" / "DESIGN-GUIDE.md",
     PROJECT / "docs" / "CONSUMERS.md",
 }
+SESSION_USAGE_DOCS = (
+    PROJECT / "src" / "nyxloom" / "session_extract" / "README.md",
+    PROJECT / "docs" / "CONSUMERS.md",
+    PROJECT / "docs" / "DESIGN-GUIDE.md",
+)
+SESSION_USAGE_SCHEMA = (
+    PROJECT
+    / "src"
+    / "nyxloom"
+    / "schemas"
+    / "session-family-usage-v1.schema.json"
+)
 BACKLOG_TYPE_DOCS = (
     PROJECT / "docs" / "backlog-entries-spec.md",
     PROJECT / "docs" / "spine-documents-spec.md",
@@ -33,6 +45,18 @@ def _heading_ids(path: Path) -> set[str]:
     text = path.read_text(encoding="utf-8")
     headings = re.findall(r"^#{1,6}\s+(.+?)\s*#*\s*$", text, flags=re.MULTILINE)
     return {_slug(heading) for heading in headings}
+
+
+def _schema_enum_strings(node):
+    if isinstance(node, dict):
+        enum_values = node.get("enum")
+        if isinstance(enum_values, list):
+            yield from (value for value in enum_values if isinstance(value, str))
+        for child in node.values():
+            yield from _schema_enum_strings(child)
+    elif isinstance(node, list):
+        for child in node:
+            yield from _schema_enum_strings(child)
 
 
 def test_usage_docs_resolve_every_cross_document_anchor():
@@ -67,6 +91,27 @@ def test_every_backlog_type_choice_is_documented():
     human_docs = "\n".join(path.read_text(encoding="utf-8") for path in BACKLOG_TYPE_DOCS)
     for choice in schema["properties"]["type"]["enum"]:
         assert choice in human_docs
+
+
+def test_every_session_family_usage_enum_value_is_documented():
+    schema = json.loads(SESSION_USAGE_SCHEMA.read_text(encoding="utf-8"))
+    human_docs = "\n".join(
+        path.read_text(encoding="utf-8") for path in SESSION_USAGE_DOCS
+    )
+    undocumented = sorted({
+        value
+        for value in _schema_enum_strings(schema)
+        if re.search(
+            rf"`{re.escape(value)}`|"
+            rf"{re.escape(json.dumps(value, ensure_ascii=False))}",
+            human_docs,
+        ) is None
+    })
+
+    assert undocumented == [], (
+        "session-family-usage-v1 enum values need a standalone inline-code "
+        f"token or quoted JSON value in a human doc: {undocumented}"
+    )
 
 
 def test_usage_anchor_docs_distinguish_missing_default_and_explicit_stores():
