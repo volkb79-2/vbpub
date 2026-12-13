@@ -55,6 +55,10 @@ All notable changes to `agctl` are recorded here.
   briefed as an implementer and carried the E-021 yield block.
 - `test-wrappers.sh` now drives the review **wrapper** with `CODEX_RUN_MODE=implementer` set by the
   caller, so the suite fails if the wrapper stops selecting the mode itself.
+- Lanes: branch head PASS (`rgw-20261213T114517-p2564978-suite-v1001`), merge product PASS
+  (`rgw-20261213T123008-p2658913-suite-v1001`, bound to `run-gate.commit=0d5763a575fa`, exit 0).
+  Scope: both are the `suite` lane against fake-`codex` fixtures, so they prove the merge broke
+  nothing — not that the wrapper selects its role against a live harness.
 - Merge `0d5763a57` resolved three conflicts by keeping both sides' orthogonal additions
   (`${project_doc_args[@]}` from main, `${codex_exec_flags[@]}` from the branch) at all three
   `codex exec` invocations. The separate ephemeral-report rewrite that shared that worktree is
