@@ -185,11 +185,15 @@ message while tool-call rows are disabled) are also absent from
 content-free row per parent/session, subagent, and linked controller run
 (including Codex runs). Launch records identify controller run names, but the
 controller run directory is host-configured; pass `--runs-dir "$CONTROLLER_RUNS_DIR"`
-to supply that configured directory. A matching filename there resolves a
-missing sibling-path reference from a launch record, so the same run is
-counted once; the report marks that filename-only relocation partial because
-the source identity is unverified. Only run names linked from family
-metadata are read; unrelated files in a shared run directory are ignored.
+to supply that configured directory. For every family-linked run reference, an
+explicitly supplied directory is the configured source for a matching resolved
+basename: the configured file is read even when the originally derived sibling
+path still exists, so the same run is counted once. A candidate that resolves to
+the same physical path adds no issue; a different candidate is a filename-only
+relocation, so the source identity is unverified and coverage is partial. With no
+matching candidate the original reference keeps its missing or unreadable
+behavior. Only run names linked from family metadata are read; unrelated files
+in a shared run directory are ignored.
 Linked files may be Claude transcripts, Pi run streams, Codex rollouts, or
 `codex exec --json` logs. OpenCode's
 `opencode run --format json` stream has no usage adapter yet; it appears as an
@@ -226,9 +230,15 @@ source value that was not reported or cannot be derived from it, which can be a
 token count (for example a context-curve, peak-context, or compaction token count)
 or a non-token value such as cost, model, or duration; a measured duration ends in
 `s`. JSON keeps the three-field `total`/`recorded_total`/`missing_records` shape. A
-configured `--runs-dir` relocation is shown separately from duplicate-source notes. The
-parent curve includes each sampling interval, each compaction boundary and the
-final observed call; child rows retain their peak and last context values.
+configured `--runs-dir` relocation is shown separately from duplicate-source notes. Every
+source-derived text value in the text report (root and session IDs, model, effort,
+thread, and compaction labels, source paths and timestamps, and issue paths and
+details) is escaped at the rendering boundary: `|`, CR, and LF become `\|`,
+`\r`, and `\n`, so one source value cannot forge a row, table cell, section,
+or line. Ordinary values are unchanged, and the JSON report keeps the source
+values unescaped. The parent curve includes each sampling interval, each
+compaction boundary and the final observed call; child rows retain their peak
+and last context values.
 In JSON, the known common compaction `trigger` values are `auto` and `manual`;
 Pi's `reason: "threshold"` and `reason: "manual"` normalize to those values.
 Claude's other valid source trigger strings are preserved. Pi maps only
@@ -258,18 +268,22 @@ mid-thread, those group totals may include earlier usage. Cross-file snapshot
 deduplication requires a thread ID; unscoped snapshots are compared only within
 their file and can overcount if the same thread resumes in another file.
 
-When `--runs-dir` resolves a missing run reference, matching is by filename
-only; the report records the relocation as partial coverage because the
-source identity is unverified. A configured file may
-belong to another run with the same basename. If two distinct missing family
-references share a basename, both resolve to that one file and duplicate
-detection may count it only once. Duplicate identities are compared by
-resolved source path: repeated references to the same physical file are
+A configured `--runs-dir` match is by resolved basename only. The configured
+file is read even when the derived sibling path still exists, so the same run
+is counted once; because that identity is unverified, the relocation is
+partial coverage. A configured file may belong to another run with the same
+basename. If two distinct missing family references share a basename, both
+resolve to that one file and duplicate detection may count it only once. A
+family-supplied issue keeps its declared disposition: duplicate identity is
+informational only when it names the same physical file, while an incoming
+`duplicate_member` or `duplicate_run` marked partial stays partial and makes
+family coverage partial. Duplicate identities found by the report are compared
+by resolved source path: repeated references to the same physical file are
 informational and counted once, while the same family member or run ID at a
 distinct file path (including a linked run that collides with a family member)
 is deduplicated from displayed rows and adds a partial `duplicate_member` or
-`duplicate_run` issue naming the conflict. Omit `--runs-dir` when no alternate directory
-is configured; an explicitly empty path is rejected.
+`duplicate_run` issue naming the conflict. Omit `--runs-dir` when no alternate
+directory is configured; an explicitly empty path is rejected.
 
 With `--json`, the frozen `session-family-usage-v1` object is defined by
 [`schemas/session-family-usage-v1.schema.json`](../schemas/session-family-usage-v1.schema.json)
