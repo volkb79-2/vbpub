@@ -2207,11 +2207,26 @@ def test_single_cumulative_snapshot_omitting_a_dimension_renders_unknown_not_zer
         line for line in rendered.splitlines() if line.startswith("  thread-one (")
     )
     assert thread_line == (
-        f"  thread-one (?, 1 observed turns): input=7, cache-create={glyph} "
+        f"  thread-one (?, 1 observed turn): input=7, cache-create={glyph} "
         "(latest snapshot omitted; 1 snapshot observed), "
         f"cache-read={glyph} (latest snapshot omitted; 1 snapshot observed), "
         f"output=3, thinking={glyph} (latest snapshot omitted; 1 snapshot observed)"
     )
+
+
+def test_cumulative_token_text_keeps_the_no_records_guard_and_plain_counts():
+    """NIT-1/NIT-2: the cumulative arm shares the guard and count formatting."""
+    glyph = stats._display_count(None)
+    assert usage_report._token_text(
+        {"total": None, "recorded_total": 0, "missing_records": 0},
+        0,
+        cumulative=True,
+    ) == glyph
+    assert usage_report._token_text(
+        {"total": None, "recorded_total": 0, "missing_records": 1},
+        1000,
+        cumulative=True,
+    ) == f"{glyph} (latest snapshot omitted; 1000 snapshots observed)"
 
 
 def test_question_mark_legend_covers_nullable_compaction_token_counts(tmp_path):

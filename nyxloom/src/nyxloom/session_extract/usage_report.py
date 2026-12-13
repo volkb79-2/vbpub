@@ -1101,31 +1101,31 @@ def _number(value: float | None) -> str:
     return "?" if value is None else f"{value:,}"
 
 
-def _token_text(dimension: dict[str, Any], observed: int) -> str:
-    """Render one token dimension, keeping its recorded subtotal and its gap."""
-    recorded = dimension["recorded_total"]
-    missing = dimension["missing_records"]
+def _token_text(
+    dimension: dict[str, Any], observed: int, *, cumulative: bool = False,
+) -> str:
+    """Render one token dimension, keeping its recorded subtotal and its gap.
+
+    A cumulative dimension comes from `_Totals.set_cumulative_snapshot`, which
+    assigns each dimension from the latest snapshot: a non-zero
+    `missing_records` count then means the latest snapshot omitted the
+    dimension, not that some older record did, and the accumulator's
+    placeholder zero must not be shown as a recorded subtotal.
+    """
     if observed == 0:
         return UNKNOWN
+    recorded = dimension["recorded_total"]
+    missing = dimension["missing_records"]
+    if cumulative:
+        if missing:
+            snapshots = _count_phrase(observed, "snapshot", "snapshots")
+            return f"{UNKNOWN} (latest snapshot omitted; {snapshots} observed)"
+        return f"{recorded:,}"
     if missing >= observed:
         return f"{UNKNOWN} ({missing} unknown)"
     if missing:
         return f"{recorded:,} ({missing}/{observed} unknown)"
     return f"{recorded:,}"
-
-
-def _thread_token_text(dimension: dict[str, Any], observed: int) -> str:
-    """Render one cumulative thread dimension, whose latest snapshot is authoritative.
-
-    `set_cumulative_snapshot` assigns each dimension from the latest snapshot, so
-    a non-zero `missing_records` count means the latest snapshot omitted the
-    dimension, not that some older record did. The accumulator's placeholder
-    zero must not be shown as a recorded subtotal.
-    """
-    if dimension["missing_records"]:
-        snapshots = "snapshot" if observed == 1 else "snapshots"
-        return f"{UNKNOWN} (latest snapshot omitted; {observed:,} {snapshots} observed)"
-    return f"{dimension['recorded_total']:,}"
 
 
 def _duration(value: float | None) -> str:
@@ -1212,12 +1212,12 @@ def render_usage_report(report: dict[str, Any]) -> str:
             observed = thread["usage_records_observed"]
             lines.append(
                 f"  {thread['scope_id']} ({thread['model'] or '?'}, "
-                f"{thread['turns']} observed turns): "
-                f"input={_thread_token_text(tokens['input_tokens'], observed)}, "
-                f"cache-create={_thread_token_text(tokens['cache_creation_tokens'], observed)}, "
-                f"cache-read={_thread_token_text(tokens['cache_read_tokens'], observed)}, "
-                f"output={_thread_token_text(tokens['output_tokens'], observed)}, "
-                f"thinking={_thread_token_text(tokens['thinking_tokens'], observed)}"
+                f"{_count_phrase(thread['turns'], 'observed turn', 'observed turns')}): "
+                f"input={_token_text(tokens['input_tokens'], observed, cumulative=True)}, "
+                f"cache-create={_token_text(tokens['cache_creation_tokens'], observed, cumulative=True)}, "
+                f"cache-read={_token_text(tokens['cache_read_tokens'], observed, cumulative=True)}, "
+                f"output={_token_text(tokens['output_tokens'], observed, cumulative=True)}, "
+                f"thinking={_token_text(tokens['thinking_tokens'], observed, cumulative=True)}"
             )
 
     lines.extend(("", "Last compaction:"))

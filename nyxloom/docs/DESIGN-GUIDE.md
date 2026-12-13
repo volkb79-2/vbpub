@@ -267,10 +267,11 @@ source rows) in the worst case, independent of transcript text size.
 Token dimensions stay unknown when their source values are absent or withheld
 for an unidentified/conflicted Claude row; the issue reports the cause.
 Context is derived from input plus cache creation and cache read, while `codex exec
---json` supplies cumulative thread snapshots: the latest cumulative snapshot
-supplies the run totals and earlier snapshots are superseded, turn-level group
-totals use successive deltas, and there is no per-call context observation for
-those runs. A dimension the latest snapshot omits is unknown, not zero. Pi
+--json` supplies cumulative thread snapshots: `thread_totals` uses the latest
+cumulative snapshot and earlier snapshots are superseded, each linked run-file
+session row contains the increment since the prior linked snapshot, and model/day
+totals use successive deltas. There is no per-call context observation for those
+runs. A dimension the latest snapshot omits is unknown, not zero. Pi
 compaction events use the source `reason`, `tokensBefore`, and
 `estimatedTokensAfter` fields; failed or aborted attempts are not presented as
 completed compactions. A latest family
