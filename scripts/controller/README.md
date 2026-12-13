@@ -1494,15 +1494,27 @@ is a `CONTROLLER_REMOTE_*` variable in
 is required. The weights sample is `remote-gate-weights.tsv.example`.
 Run names have the form `rgw-<UTC-second>-p<PID>-<lane>-<host>`, truncated to
 60 characters after the PID so same-second launches remain distinct. The
-runner writes into a private per-invocation directory; the wrapper publishes
-and reads a result only when that directory contains its `meta.json`. A
-refusal without its own record says `run record: NOT CREATED` and does not
-report or copy another run's log, verdict, or artifacts. A wrapper that dies
-between its launch and that publication leaves its record staged under
-`.rgw-<name>.stage.*/`; the next invocation of that name publishes it (the
-staging directory carries the name, so ownership is proven, not guessed), so a
-later `remote-gate status|logs|collect <name>` can still read the interrupted
-run, and then refuses to take the name itself.
+runner writes directly into the public reader directory,
+`$CONTROLLER_REMOTE_OUT/<run>` (default
+`$CONTROLLER_HOME/remote-gates/<run>`). The wrapper refuses a name whose run
+record, final log, or verdict copies already exist, then reads that public
+record only after the runner returns and `meta.json` exists. The timestamp and
+wrapper PID make concurrent names distinct, and the runner repeats the
+directory-exists refusal before launch. There is no later staging or
+publication phase and therefore no `CREATED BUT NOT PUBLISHED` record state.
+While the run is live, and after a wrapper is interrupted, readers pointed at
+the same output directory can follow or stop it:
+
+```bash
+remote-gate --out-dir "$CONTROLLER_HOME/remote-gates" status <run>
+remote-gate --out-dir "$CONTROLLER_HOME/remote-gates" logs -f <run>
+remote-gate --out-dir "$CONTROLLER_HOME/remote-gates" collect <run>
+remote-gate --out-dir "$CONTROLLER_HOME/remote-gates" cancel <run>
+```
+
+A refusal or interruption before the runner wrote its own `meta.json` says
+`run record: NOT CREATED` and does not report or copy another run's log,
+verdict, or artifacts.
 `-- --base <ref>` (or `--base=<ref>`) after the commit is accepted as a spelling
 of `--base <ref>`: either way the base commit travels to the host with the
 bundle and `--base` is forwarded to the host's `run-gate` once.
