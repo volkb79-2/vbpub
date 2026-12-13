@@ -3194,8 +3194,9 @@ def compress_zstd(source: Path, destination: Path) -> None:
 
 def copy_private_sidecar(source: Path, destination: Path) -> None:
     """Copy validated private bytes without opening or parsing them in vm-lab."""
+    validate_private_sidecar(source)
     result = docker_run(
-        ["cp", "--", str(source), str(destination)],
+        ["cp", "--no-dereference", "--", str(source), str(destination)],
         check=False,
         timeout=COPY_TIMEOUT_SECONDS,
     )
