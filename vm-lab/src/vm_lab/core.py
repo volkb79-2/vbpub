@@ -1889,12 +1889,17 @@ def check_runner_manifest(
     *,
     allow_readonly_media_addition: bool = False,
     allow_readonly_media_omission: bool = False,
+    allow_config_disk_omission: bool = False,
 ) -> None:
     """Refuse a resume whose identity differs from the recorded guest.
 
     ``allow_readonly_media_addition`` accepts a start that attaches media to a guest recorded without
     any; ``allow_readonly_media_omission`` accepts a start that attaches none to a guest whose record
     has one (the recorded entry is kept, and the recorded file need not exist).
+    ``allow_config_disk_omission`` is the same allowance for a config disk: the documented workflow is
+    to install from `--iso` plus `--config-disk` and then boot the installed disk media-free, and that
+    second stage has no config disk to attach. ``config_disk`` is an input like any other, so the
+    recorded entry is kept rather than dropped.
     """
     try:
         actual = json.loads(path.read_text())
@@ -1938,6 +1943,12 @@ def check_runner_manifest(
         and "readonly_media" not in comparable_expected
     ):
         comparable_actual.pop("readonly_media")
+    if (
+        allow_config_disk_omission
+        and "config_disk" in comparable_actual
+        and "config_disk" not in comparable_expected
+    ):
+        comparable_actual.pop("config_disk")
 
     firmware_device_changed = False
     for field in ("firmware_code", "firmware_vars_template"):
@@ -2577,6 +2588,7 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
             expected_manifest,
             allow_readonly_media_addition=readonly_media is not None,
             allow_readonly_media_omission=readonly_media is None,
+            allow_config_disk_omission=config_disk is None,
         )
     elif any(state_dir.iterdir()):
         raise RunnerError(f"state directory is not empty; use a fresh directory or --resume: {state_dir}")

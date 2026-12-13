@@ -243,14 +243,18 @@ vm-lab/vm-lab start \
 ```
 
 That is the install command without the media options and without
-`--boot-order dc`, and with `--resume`; repeat `--config-disk` and every
-`--data-disk-size` value of the install start, because those are still compared.
-`--resume` accepts the omission of the media, attaches no CD-ROM, keeps the
-recorded `readonly_media` entry in `runner.json`, and does not need the recorded
-ISO file to still exist. The recorded boot order is replaced by this start's
-(`c`, so the key is absent as on any disk boot). A resume that gives
+`--boot-order dc`, and with `--resume`. `--config-disk` is **omitted here too**, which
+is the point of this stage: resuming with no config disk is accepted and the
+recorded `config_disk` entry stays in `runner.json`, so a later resume still
+expects it. Repeat every `--data-disk-size` value of the install start, because
+those are still compared. `--resume` accepts the omission of the media, attaches
+no CD-ROM, keeps the recorded `readonly_media` entry in `runner.json`, and does not
+need the recorded ISO file to still exist. The recorded boot order is replaced by
+this start's (`c`, so the key is absent as on any disk boot). A resume that gives
 `--readonly-media`/`--iso`/`--seed-iso` must name the recorded ISO exactly; a
-different ISO is refused, also after any number of media-less resumes.
+different ISO is refused, also after any number of media-less resumes. A resume
+that gives a *different* `--config-disk` is refused the same way: omitting one is
+this stage, substituting one is an identity change.
 
 **Keep the installer ISO if the guest may ever boot it again.** Deleting or
 replacing it is irreversible for that guest: `rebind-media` can move the record
@@ -259,6 +263,15 @@ resume that names a re-downloaded copy is refused (its inode and mtime differ),
 and a media-less resume keeps the entry in `runner.json`, so once the recorded
 file is gone no later start can attach media again. (The reason is in the
 [design guide](docs/DESIGN-GUIDE.md#boot-inputs-are-a-record-not-identity).)
+
+**If you would rather start a fresh state directory than resume**, the directory
+must be genuinely EMPTY when you start: a non-empty one is refused
+(`state directory is not empty; use a fresh directory or --resume`) before the
+container is created. Concretely, do *not* pre-copy the installed `disk.raw` into
+the new directory to save the install — that is exactly what makes it non-empty
+and what cost a run on 2026-12-12. Point `--base-disk` at the installed disk
+instead: the create path reflink-clones it into the new directory and attaches no
+media, so the install result is preserved without a copy.
 
 The selected slice must be active and loaded. An inactive slice has an empty
 `ControlGroup`, so vm-lab refuses it; the host lease must select one that is active
