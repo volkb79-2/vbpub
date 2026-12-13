@@ -1650,6 +1650,11 @@ def test_codex_contradictory_cache_subsets_report_unknown_fresh_input(tmp_path):
              "input_tokens": 20, "cached_input_tokens": 30,
              "cache_write_input_tokens": 20, "output_tokens": 3,
          }}}},
+        {"type": "event_msg", "timestamp": "2026-12-10T00:01:00Z",
+         "payload": {"type": "token_count", "info": {"last_token_usage": {
+             "input_tokens": 20, "cached_input_tokens": 30,
+             "cache_write_input_tokens": 20, "output_tokens": 3,
+         }}}},
     ])
     root_path = _write_jsonl(tmp_path / "root.jsonl", [
         _claude_call("2026-12-10T00:00:00Z", "model-root", _usage(1, 0, 0, 1)),
@@ -1665,23 +1670,26 @@ def test_codex_contradictory_cache_subsets_report_unknown_fresh_input(tmp_path):
     run = next(
         row for row in report["sessions"] if row["id"] == "codex-contradiction"
     )
-    assert run["usage_records_observed"] == 1
+    assert run["usage_records_observed"] == 2
     assert run["tokens"]["input_tokens"] == {
-        "total": None, "recorded_total": 0, "missing_records": 1,
+        "total": None, "recorded_total": 0, "missing_records": 2,
     }
     assert run["peak_context_tokens"] == 20
     assert run["last_context_tokens"] == 20
-    assert run["tokens"]["cache_read_tokens"]["total"] == 30
-    assert run["tokens"]["cache_creation_tokens"]["total"] == 20
-    assert run["tokens"]["output_tokens"]["total"] == 3
+    assert run["tokens"]["cache_read_tokens"]["total"] == 60
+    assert run["tokens"]["cache_creation_tokens"]["total"] == 40
+    assert run["tokens"]["output_tokens"]["total"] == 6
     assert report["family"]["status"] == "partial"
-    issue = next(
+    malformed_issues = [
         item for item in report["family"]["issues"]
         if item["code"] == "malformed_source_record"
-    )
+    ]
+    assert len(malformed_issues) == 1
+    issue = malformed_issues[0]
     assert issue["disposition"] == "partial"
     assert issue["path"] == str(run_path.resolve())
-    assert "raw input smaller than" in issue["detail"]
+    assert "2 Codex token snapshots reported raw input smaller than" in issue["detail"]
+    assert "first at record marker 0" in issue["detail"]
 
 
 def test_opencode_family_reads_calls_without_inventing_missing_token_dimensions(tmp_path):

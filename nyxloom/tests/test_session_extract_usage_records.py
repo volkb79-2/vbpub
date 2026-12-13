@@ -305,6 +305,23 @@ def test_pi_usage_observation_distinguishes_absent_from_explicit_zero():
                              "output": 0, "reasoning": 0, "totalTokens": 0}
 
 
+def test_pi_usage_map_observes_total_tokens_without_ordinary_dimensions():
+    only_total = records.pi_usage_record(0, {
+        "type": "message", "message": {
+            "role": "assistant", "model": "model-pi",
+            "usage": {"totalTokens": 25},
+        },
+    })
+    assert only_total is not None and only_total.assistant_call
+    assert only_total.input_tokens is None
+    assert only_total.cache_creation_tokens is None
+    assert only_total.cache_read_tokens is None
+    assert only_total.output_tokens is None
+    assert only_total.context_tokens is None
+    assert only_total.pi_usage == {"totalTokens": 25}
+    assert only_total.has_token_usage_observation is True
+
+
 def test_codex_usage_handles_both_cache_generations_and_compaction_events(tmp_path):
     assert records.codex_usage_record({"type": "other"}, marker="m", model=None) is None
     assert records.codex_usage_record({"type": "event_msg", "payload": []}, marker="m", model=None) is None
