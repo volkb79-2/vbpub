@@ -25,7 +25,7 @@ pub struct Answer {
 ///
 /// `deadline` bounds **the whole exchange**, not only the wait for the exit: the loop that
 /// polls the child, the stdout read and the reap all run inside the same [`Instant`]. A child
-/// that outlives the deadline is killed and reaped ([`abandon`]), and a child that exited but
+/// that outlives the deadline is killed and reaped (`abandon`), and a child that exited but
 /// left a descendant holding its stdout open is abandoned at the same deadline instead of
 /// blocking the caller on a read that never reaches end-of-file: every stdout read is issued
 /// only after a readiness poll inside the deadline. `None` is every way the answer
