@@ -528,7 +528,7 @@ impl Label {
 /// rule (it calls `validate_text`) and the sampler walk's publishability test, which uses
 /// this function directly. A name the model would refuse is therefore never published,
 /// listed or descended into for nothing — the walk's `publishable` test would otherwise
-/// accept a control-byte name that the label the walk later mints would refuse.
+/// accept a control-byte name that `observe` then refuses, after the listing it did not need.
 #[must_use]
 pub fn label_is_usable(value: &str) -> bool {
     validate_text(value).is_ok()
