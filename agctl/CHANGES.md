@@ -15,6 +15,18 @@ All notable changes to `agctl` are recorded here.
   guidelines and policies.
 - **Harness parity is a precondition**: every capability is specified against claude, codex AND
   pi. A mechanism justified only for Codex does not exist.
+- **A role is a PROMPT, never a sandbox** (operator). A reviewer may run validation and make small
+  correctness fixes because its brief says so; no harness's tools are narrowed to enforce a role.
+  Every harness carries every role; *impossible* is a last resort, not a design position.
+- **A series is a review scope at the merge point**, not a role tier: the whole diff of a completed
+  group (e.g. 2 backlog items x 3 packages, all 6) reviewed once before that group merges to main.
+  The controller declares it; nothing infers it.
+- **Rate-limit snapshots are a lower bound, not an allowance**: they cannot attribute consumption
+  across a shared account and are stale by construction. Allowance is **live** (the provider's own
+  channel — Codex's app-server RPC, no inference cost), **stale snapshot** (tie-break only), or
+  **unknown**. Pi/Claude/OpenDesign allowance is per-provider work, not written off.
+- **Prompt text is shared data; skills are pointers**, so the scripts and agctl read one tracked
+  role-template set instead of restating it (restating is what made `controller-handover` stale).
 - **Feature-first, then freeze**: fix the scripts until they are consistent and surprise-free,
   get core features working, and *then* declare CTL-40 in force for new development. A bash script
   may call agctl in the interim where that is cheaper than porting.

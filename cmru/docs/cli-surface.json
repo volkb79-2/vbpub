@@ -10410,7 +10410,7 @@
           "const": null,
           "default": null,
           "default_present": true,
-          "description": "wheel glob (default: <prefix>-*.whl)",
+          "description": "wheel glob (default: <scm_dist>-*.whl)",
           "dest": "glob",
           "effective_default": null,
           "exclusive_group": null,

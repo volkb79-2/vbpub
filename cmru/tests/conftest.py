@@ -394,12 +394,12 @@ def _neutral_dind_release_preflight(request):
         return
     from cmru import cli
 
-    saved = cli._release_dind_image_preconditions
-    cli._release_dind_image_preconditions = lambda *_args, **_kwargs: None
+    saved = cli._release_handler_preconditions
+    cli._release_handler_preconditions = lambda *_args, **_kwargs: None
     try:
         yield
     finally:
-        cli._release_dind_image_preconditions = saved
+        cli._release_handler_preconditions = saved
 
 
 @pytest.fixture(autouse=True)

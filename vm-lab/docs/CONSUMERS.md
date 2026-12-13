@@ -637,9 +637,9 @@ get wrong:
   `eth0`. A fixture hard-coded to `eth0` attaches nothing on a ZFS guest and blocks nothing, and the
   resulting boot looks exactly like a clean proof.
 
-`scripts/debian-rollback/poc/dr189-no-dhcp-fixture.sh` is the fixture: it detects the interface, adds
-`clsact` with `matchall action drop` on both egress and ingress, deletes any lease already on disk, and
-then **self-proves**:
+`scripts/debian-rollback/poc/dr189-no-dhcp-fixture.sh` is the fixture: it detects the interface, raises
+it, adds `clsact` with `matchall action drop` on both egress and ingress, deletes any lease already on
+disk, and then **self-proves**:
 
 ```
 NO-DHCP-FIXTURE-ARMED iface=<name> egress_filters=<n> ingress_filters=<n>
@@ -651,7 +651,80 @@ unfounded: "no address" is also what an interface with no fixture at all produce
 `poc/dr189-review-fixture-teardown.sh`, which reads the armed interface back out of the marker file
 instead of assuming `eth0`.
 
+**Run it as the unit, not by hand, and make the proof reach the console.** The fixture's real context is
+`ExecStartPre` on `networking.service` (`poc/dr189-nodhcp-dropin.conf`). A hand-run is a different test,
+not a quicker one, and both of these were measured failures (2026-12-13) that a hand-run could not see:
+
+| Hand-run | Under `ExecStartPre` |
+|---|---|
+| The link is already up (a failed `ifup` raised it), so interface detection by `ip -o link show up` finds it | The fixture runs *before* `ifup`, so the NIC is still `state DOWN`, detection by `show up` matches only `lo`, and the script exits 1 without attaching anything |
+| stdout **is** the console, so `echo`-ing the proof works | stdout is captured into the journal, so an `echo`-only proof never reaches the serial log |
+
+The script therefore selects the interface from `ip -o link show` (no `up` filter), raises the link with
+`ip link set … up` before attaching the qdisc, and writes every diagnostic through a `prove()` helper
+that emits to stdout **and** `/dev/console` **and** `/dev/kmsg`.
+
+**The failure paths are the ones that matter, and they have their own trap.** `set -euo pipefail` and
+`prove()` fight each other: an *unguarded* command that fails aborts the script **before** the diagnostic
+on the next line can print, so the failure is silent — which is indistinguishable from "the fixture never
+ran", the very ambiguity the self-proof exists to remove. Two consequences a reviewer found by testing
+rather than reading:
+
+- An assignment like `iface=$(… | grep -v '^lo$' | …)` aborts when the `grep` matches nothing, which is
+  exactly the lo-only host under `ExecStartPre`. The guard on the following line was therefore
+  **unreachable**. Every such assignment needs `|| true`.
+- `tc qdisc add` / `tc filter add` must not be left bare either: a refusal (no `CAP_NET_ADMIN`, an
+  unsupported `matchall`) exited silently. Each `rc` is captured and quoted in the failure line, so a
+  refused attach is a **proved** failure (`qdisc_rc=2, egress_rc=2, ingress_rc=2`) rather than a silent
+  exit.
+
+A test of this fixture, or a review of it, must run it **under a systemd unit with stdout redirected to
+a file**, with a stand-in `ip` and `tc` on `PATH`, and assert each of these paths:
+
+| Case | Required result |
+|---|---|
+| non-loopback NIC present, **`ip -o link show up` lists only `lo`** | finds the NIC, ARMED printed |
+| `ip -o link show` lists only `lo` | exit 1 **and** `NO-DHCP-FIXTURE: no usable interface found` on stdout |
+| `tc qdisc add` fails | exit 1 **and** a failure line naming the `rc`s |
+| `tc filter add` for one direction fails | exit 1 **and** `filters missing (egress=… ingress=…)`, never ARMED |
+| all succeed | `ARMED` then `OK`, and the marker file holds the ARMED line |
+
+Running it interactively — or with a stand-in `tc` whose `show` reports filters it never successfully
+added — proves nothing about the case the fixture exists for. When reading a boot's serial log, wait for
+that boot's own last marker (e.g. the getty line) before concluding a line is absent; counting mid-boot
+reads a truncated log.
+
 ## TrueNAS
 
 TrueNAS guests are started with `scripts/truenas/tcg_vm.py`. See the
 [TrueNAS guide](../../scripts/truenas/docs/CONSUMERS.md#run-a-local-truenas-tcg-guest).
+
+## Where vm-lab sits in the host stack (and what it must not grow)
+
+vm-lab drives guests **inside one host that it was already told about**. It opens a Docker socket, a
+serial socket and an SSH connection, all to a guest or to the local daemon. It has **no dial-out of its
+own**: no host table, no ssh to a bare host, no netcup/API client, no fleetd transport. Every guest is
+named by `--name`, and the state directory is an absolute path the caller supplies.
+
+That is deliberate, not unfinished. Several layers already own remote-host reach, and each owns a
+different question:
+
+| Question | Owner | Not vm-lab |
+|---|---|---|
+| Provision or reinstall a bare host, own its API credentials | `ciu` (netcup) | vm-lab has no provider client |
+| Where hosts are, which keys are pinned, admission/PSI/queue for a gate | `scripts/controller/remote-gate.sh` + the private host table | vm-lab has no host table |
+| Run a distributed gate over several hosts | `fleetd` | vm-lab is single-host by construction |
+| Deploy infrastructure or stacks onto a host | `ciu` | vm-lab is not a deployer |
+| Start/stop/console **one guest inside one host** | **vm-lab** | — |
+
+**vm-lab should not gain a host-reach verb** (`status --hosts`, a fleet `list`, an ssh-to-host mode,
+netcup calls). Adding one would duplicate the host table in a second place, give this tool two
+credential stores, and make its single-host invariants (`--name` uniqueness, per-state-dir leases,
+one-container-per-guest attribution) conditional on a network. A console that wants to report guests
+across several hosts belongs **above** vm-lab, in the layer that already knows the host table: it calls
+`vm-lab status` once per host and combines the answers.
+
+If a real need appears to reach other hosts from inside vm-lab, that is a signal the caller is the
+wrong layer, not that vm-lab is missing an option. The same rule applies to the acceptance helpers on
+`scripts/debian-rollback/poc/`: they drive an already-launched guest over its own serial socket and
+inherit vm-lab's single-host scope.

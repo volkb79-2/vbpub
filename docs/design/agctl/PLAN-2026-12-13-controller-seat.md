@@ -34,6 +34,21 @@ beside this file.
    self-compaction path is the one the `ctx-hooks.py` PreToolUse message enforces: write the
    handover, write the guidance and prompt files under the state dir, then launch
    `scripts/controller/compact-resume.sh` (now `h-claude-compact.sh`) DETACHED.
+7a. **A role is a PROMPT, not a sandbox (record §12.1).** Reviewers may run validation and make
+   small correctness fixes because the brief says so; nothing narrows the harness's tools to
+   enforce a role. Every harness carries every role; *impossible* is a last resort, not a design
+   position.
+7b. **Rate-limit snapshots are a lower bound, not an allowance (record §12.2).** A recorded turn's
+   window cannot attribute consumption across shared accounts, and is stale anyway. Allowance is
+   **live** (the provider's own channel — Codex's app-server RPC, which costs no inference),
+   **stale snapshot** (tie-break only, labelled), or **unknown**. Pi/Claude/OpenDesign are
+   per-provider work, not written off.
+7c. **Prompt text is shared data; skills are pointers (record §12.3).** One tracked role-template
+   set read by both the scripts and agctl; a skill points at the live source instead of restating
+   it (restating is how `controller-handover` went stale).
+7d. **A series is a whole-diff review at the merge point (record §12.4).** Six packages of two
+   backlog items merge to main together, and *that* is the review scope. The controller declares
+   the series at the merge point; it is never inferred.
 7. **Trust before rigor (operator 2026-12-13, record §11.1).** The framework states the rule and
    the controller decides placement; it does not hash a reviewer's tree to prove it behaved.
    The 474-line ephemeral/atomic-report rewrite was deleted unmerged and is **not** to be
