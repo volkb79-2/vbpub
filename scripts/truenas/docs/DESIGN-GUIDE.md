@@ -369,7 +369,8 @@ and [v27 job uploads](https://api.truenas.com/v27.0/jobs.html).
 The former `truenas_api_client.py`, `truenas-api.py`, and `install-vm.py`
 duplicated transport, credentials, jobs, upload, and VM policy while lacking a
 reviewed `cli-extended` surface. TN-02 retired them after TNT-60 and TNT-61
-provided tested VM device and disk-import workflows.
+provided offline-tested VM device and disk-import workflows; the TNT-61 live
+virtual-size/convert probe remains tracked in that project's backlog.
 
 `tnt` owns the pinned official client, guarded WebSocket transport, multi-host
 profile and secret pairing, typed job tracking, verified upload, core read

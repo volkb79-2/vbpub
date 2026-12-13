@@ -55,8 +55,9 @@ measured details are also in `TODO.md`.
 
 ### TN-02 fold the shared API and VM CLIs into tnt
 
-FIXED 2026-12-13. `truenas/tnt` already owned the tested TNT-60 VM device verbs and
-TNT-61 disk-image import/upload workflows, plus VM lifecycle, read views, jobs,
+FIXED 2026-12-13. `truenas/tnt` already owned the offline-tested TNT-60 VM device verbs and
+TNT-61 disk-image import/upload workflows (the TNT-61 live
+virtual-size/convert probe remains tracked in the `tnt` backlog), plus VM lifecycle, read views, jobs,
 transport, profiles, secrets, and guarded plan/apply. The remaining generic frontend
 had no reviewed `cli-extended` surface and allowed caller-classified arbitrary writes
 and event subscriptions that tnt's reviewed method policy intentionally does not
