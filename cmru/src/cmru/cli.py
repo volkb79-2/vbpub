@@ -4004,11 +4004,30 @@ def _release_projects_sequentially(
                 "main promotion is deferred until the PR is merged"
             )
             return
-        transaction.promote_workspace(
-            workspace, git_auth=git_auth,
-            project_paths=_project_release_paths(project, name),
-            release_label=label,
-        )
+        try:
+            transaction.promote_workspace(
+                workspace, git_auth=git_auth,
+                project_paths=_project_release_paths(project, name),
+                release_label=label,
+            )
+        except Exception as exc:
+            tagged_commit = transaction.read_release_progress(repo_root, workspace)
+            if tagged_commit is None:
+                tagged_commit = _git(workspace.path, "rev-parse", "HEAD")
+            transaction.write_release_promotion_failure(
+                repo_root, workspace,
+                candidate_commit=tagged_commit,
+                error=str(exc),
+            )
+            log_error(
+                f"{name}: release artifacts are published, but origin/main was NOT advanced. "
+                f"The release branch origin/{workspace.branch} carries tagged commit "
+                f"{tagged_commit}. Local main was left untouched. Recovery: merge "
+                f"origin/{workspace.branch} into main (fast-forward or --no-ff, preserving "
+                f"the tagged SHA), then run `cmru abandon {workspace.branch}`."
+            )
+            raise
+        transaction.clear_release_promotion_failure(repo_root, workspace)
         log_info(f"{name}: promoted release candidate to origin/main")
 
     # Seed the checkpoint at this run's own starting point. Without this, a
@@ -8089,15 +8108,22 @@ def _release_launcher(
                         # transaction's exact HEAD, so no overwrite occurs.
                         transaction.mark_backup_pushed(transaction_root, workspace)
                         candidate_pushed = True
-                if feature_source and release_results and not candidate_pushed:
+                if release_results and not candidate_pushed:
                     raise UnsafeRecord(
-                        "the feature-source transaction has published results but no durable "
+                        "the release transaction has published results but no durable "
                         f"candidate-branch ownership record; candidate {workspace.path} was retained"
                     )
                 if vargs.dry_run and vargs.resume:
                     log_info(
                         f"[DRY RUN] Existing release candidate {workspace.path} on branch "
                         f"{workspace.branch} was retained unchanged."
+                    )
+                elif vargs.dry_run:
+                    transaction.remove_workspace(workspace)
+                    transaction.forget_release_scope(transaction_root, workspace)
+                    log_info(
+                        "[DRY RUN] Release preview complete; no release branch was pushed and "
+                        "the isolated worktree was removed."
                     )
                 elif feature_source and candidate_pushed and not vargs.dry_run:
                     candidate_sha = _git(workspace.path, "rev-parse", "HEAD")
@@ -8131,14 +8157,35 @@ def _release_launcher(
                             "CMRU did not update origin/main or local main."
                         )
                 else:
-                    transaction.remove_backup_branch(workspace, git_auth=git_auth)
+                    candidate_sha = _git(workspace.path, "rev-parse", "HEAD")
+                    if candidate_pushed:
+                        remote_candidate_sha = transaction.fetch_origin_branch(
+                            transaction_root, workspace.branch, git_auth=git_auth,
+                        )
+                        if remote_candidate_sha != candidate_sha:
+                            raise UnsafeRecord(
+                                "the completed release candidate and its release branch do not "
+                                "name the same final commit; candidate "
+                                f"{workspace.path} on branch {workspace.branch} was retained"
+                            )
+                        log_info(
+                            f"Release branch retained at origin/{workspace.branch} at "
+                            f"{candidate_sha[:12]}; it carries the tagged release commit. "
+                            f"Retire it with `cmru abandon {workspace.branch}`."
+                        )
+                    else:
+                        log_info("No release branch was pushed; there was no release to retain.")
                     transaction.remove_workspace(workspace)
                     transaction.forget_release_scope(transaction_root, workspace)
-                    if not feature_source and _sync_local_main_and_report(
-                        transaction_root, git_auth=git_auth,
-                    ):
+                    if _sync_local_main_and_report(transaction_root, git_auth=git_auth):
                         log_info("Local main synced with origin/main.")
-                    log_info("Release transaction complete; isolated worktree removed.")
+                    log_info(
+                        "Release transaction complete; isolated worktree removed."
+                        + (
+                            " The origin release branch was retained."
+                            if candidate_pushed else ""
+                        )
+                    )
             elif transaction.plan_was_refused(transaction_root, workspace):
                 if vargs.resume:
                     log_error(
@@ -8190,11 +8237,28 @@ def _release_launcher(
                 feature_source = feature_source_expected or transaction.read_release_source(
                     transaction_root, workspace,
                 ) is not None
+                promotion_failure = (
+                    None
+                    if feature_source
+                    else transaction.read_release_promotion_failure(
+                        transaction_root, workspace,
+                    )
+                )
                 if feature_source:
                     log_error(
                         "Feature-source release did not complete; origin/main and local main "
                         f"were not updated. Candidate branch origin/{workspace.branch} was "
                         "retained for inspection."
+                    )
+                elif promotion_failure is not None:
+                    log_error(
+                        "The release artifacts are published and the release branch "
+                        f"origin/{workspace.branch} carries tagged commit "
+                        f"{promotion_failure['candidate_commit']}; origin/main was NOT "
+                        "advanced. Local main was left untouched. Recovery: merge "
+                        f"origin/{workspace.branch} into main (fast-forward or --no-ff, "
+                        "preserving the tagged SHA), then run "
+                        f"`cmru abandon {workspace.branch}`."
                     )
                 else:
                     log_error(
@@ -8202,17 +8266,24 @@ def _release_launcher(
                         "at the last fully completed project. The durable candidate "
                         f"branch {workspace.branch} was retained for inspection."
                     )
-                # REL-06: say where the candidate is BEFORE the best-effort caller
+                # REL-06: say where the candidate is BEFORE any best-effort caller
                 # sync, so the path is never lost behind a sync problem.
-                log_error(
-                    f"Release transaction failed; retained {workspace.path} "
-                    f"on branch {workspace.branch} for inspection. Follow the recovery "
-                    "steps printed above: `cmru release --resume` works only when no "
-                    "release tag was left behind (a failed build rolls its tag back "
-                    "automatically); once publishing has started the tag is kept and "
-                    "the candidate must be abandoned and re-released."
-                )
-                if not feature_source:
+                if promotion_failure is not None:
+                    log_error(
+                        f"The published release was retained at {workspace.path} on branch "
+                        f"{workspace.branch}; do not repeat the release. Follow the merge "
+                        "recovery above, then retire the branch with `cmru abandon`."
+                    )
+                else:
+                    log_error(
+                        f"Release transaction failed; retained {workspace.path} "
+                        f"on branch {workspace.branch} for inspection. Follow the recovery "
+                        "steps printed above: `cmru release --resume` works only when no "
+                        "release tag was left behind (a failed build rolls its tag back "
+                        "automatically); once publishing has started the tag is kept and "
+                        "the candidate must be abandoned and re-released."
+                    )
+                if not feature_source and promotion_failure is None:
                     _sync_local_main_and_report(transaction_root, git_auth=git_auth)
             sys.exit(rc)
     except CmruError as exc:
@@ -9922,16 +9993,17 @@ def _build_cli():
         OptionSpec(("--allow-dev-versions",), "allow internal targets recorded with resolved_regime=dev-build and print each exception", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--no-build",), "tag and push only; skip build and publish", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--from-worktree",), "release the clean checked-out feature branch when origin/<branch> has the exact same commit; retain the generated origin candidate branch for a PR", parser_kwargs={"action": "store_true", "default": False}),
+        OptionSpec(("--from-origin-main",), "release the fetched origin/main snapshot instead of the checked-out commit (the default is HEAD; the tag names a real commit)", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--secret-file",), "explicit root cmru.secret.toml path for this release; another worktree's file is never read automatically", metavar="PATH", parser_kwargs={"default": None}),
         config_opt,
         OptionSpec(("--resume",), "resume a retained failed release worktree", metavar="WORKTREE", parser_kwargs={"default": None}),
-        OptionSpec(("--allow-uncommitted",), "allow default origin/main release to omit project edits (not valid for feature-source release or resume)", parser_kwargs={"action": "store_true", "default": False}),
+        OptionSpec(("--allow-uncommitted",), "with --from-origin-main, omit project edits from the fetched snapshot (refused for HEAD or a feature-source release/resume)", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--allow-tag-ahead-of-head",), "allow a tag strictly ahead of the snapshot", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--allow-stale-tool-deps",), "allow declared tool dependencies behind their latest release", parser_kwargs={"action": "store_true", "default": False}),
         OptionSpec(("--skip-gates",), "release WITHOUT running the run-tests gate; the reason is recorded and published in each Release body (not valid with --resume)", metavar="REASON", parser_kwargs={"default": None, "type": _gates_reason}),
         *detail_opts,
         OptionSpec(("--discard",), "do not retain this kind of output after a successful release; repeat for several", metavar="{logs,artifacts,evidence}", parser_kwargs={"action": "append", "choices": ("logs", "artifacts", "evidence"), "default": None}),
-        OptionSpec(("--ahead-check-ref",), "git ref the advisory ahead-of-origin report compares against (never blocks; snapshot is origin/main)", metavar="REF", parser_kwargs={"default": None}),
+        OptionSpec(("--ahead-check-ref",), "git ref the advisory comparison with origin/main uses (never blocks)", metavar="REF", parser_kwargs={"default": None}),
         OptionSpec(("--ref",), "DEPRECATED alias of --ahead-check-ref; removed in the next release", metavar="REF", parser_kwargs={"default": None}),
     )
     status_options = (
@@ -9941,7 +10013,10 @@ def _build_cli():
         config_opt,
         OptionSpec(("--ref",), "git ref used for status comparison", metavar="REF", parser_kwargs={"default": None}),
     )
-    registry.register(VerbSpec("release", description="Release selected projects from an isolated origin/main snapshot, or with --from-worktree from a clean feature branch already pushed to its same-named origin branch.", group=VerbGroup.MIXED.value, arguments=common_target, options=release_options, mutating=True, dry_run=True, include_confirmation=False, include_json=False, include_progress=False, handler=direct(), constraints=(Conflicts(("--resolve-versions", "--resume"), "a resumed release cannot change its committed version inputs"),)))
+    registry.register(VerbSpec("release", description="Release selected projects from the checked-out commit by default (or --from-origin-main), or with --from-worktree from a clean feature branch already pushed to its same-named origin branch.", group=VerbGroup.MIXED.value, arguments=common_target, options=release_options, mutating=True, dry_run=True, include_confirmation=False, include_json=False, include_progress=False, handler=direct(), constraints=(
+        Conflicts(("--resolve-versions", "--resume"), "a resumed release cannot change its committed version inputs"),
+        Conflicts(("--from-origin-main", "--from-worktree"), "--from-origin-main and --from-worktree select different release sources"),
+    )))
     registry.register(VerbSpec("status", description="Preview changed projects and their next versions (read-only).", group=VerbGroup.EXPLORATION.value, arguments=common_target, options=status_options, include_json=True, include_progress=False, handler=direct()))
     cleanup_options = (
         OptionSpec(("--policy",), "apply the configured [cleanup] policy per selected project: delete EVERY <prefix>-v* Release and Git tag except <prefix>-latest, keep_release_tags and (only when max_age_days is set) Releases published within that window; delete the packages in ghcr_delete_packages; run steps.clean and commit", parser_kwargs={"action": "store_true", "default": False}, mutually_exclusive_group="cleanup-mode", mutually_exclusive_required=True),

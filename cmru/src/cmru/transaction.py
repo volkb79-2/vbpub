@@ -1899,6 +1899,9 @@ def forget_release_scope(repo_root: Path, workspace: ReleaseWorkspace) -> None:
     (_scope_dir(repo_root) / f"{_release_token(workspace)}.tag-absent.json").unlink(missing_ok=True)
     _forget_release_progress(repo_root, workspace)
     (_scope_dir(repo_root) / f"{_release_token(workspace)}.results.json").unlink(missing_ok=True)
+    (_scope_dir(repo_root) / f"{_release_token(workspace)}.promotion-failure.json").unlink(
+        missing_ok=True,
+    )
     _untagged_publication_path(repo_root, workspace).unlink(missing_ok=True)
     _forget_plan_refused(repo_root, workspace)
     _forget_backup_pushed(repo_root, workspace)
@@ -2005,6 +2008,78 @@ def read_release_results(repo_root: Path, workspace: ReleaseWorkspace) -> dict[s
     if not isinstance(raw, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in raw.items()):
         raise RuntimeError(f"invalid release result record {path}")
     return raw
+
+
+def write_release_promotion_failure(
+    repo_root: Path,
+    workspace: ReleaseWorkspace,
+    *,
+    candidate_commit: str,
+    error: str,
+) -> None:
+    """Record that publication completed but promoting ``origin/main`` did not."""
+    if not COMMIT_ID_RE.fullmatch(candidate_commit):
+        raise RuntimeError("promotion failure record has an invalid candidate commit")
+    path = _ensure_scope_dir(repo_root) / f"{_release_token(workspace)}.promotion-failure.json"
+    payload = {
+        "schema_version": 1,
+        "transaction": workspace.branch,
+        "base": workspace.base,
+        "candidate_commit": candidate_commit,
+        "error": error,
+    }
+    _atomic_write_durable(
+        path, json.dumps(payload, indent=2, sort_keys=True) + "\n",
+    )
+
+
+def read_release_promotion_failure(
+    repo_root: Path, workspace: ReleaseWorkspace,
+) -> dict[str, str] | None:
+    """Return the validated post-publication promotion failure, if one was recorded."""
+    path = _scope_dir(repo_root) / f"{_release_token(workspace)}.promotion-failure.json"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise RuntimeError(f"cannot inspect promotion failure record {path}: {exc}") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise RuntimeError(f"promotion failure record is not a regular file: {path}")
+    try:
+        raw = json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=_unique_json_object,
+        )
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise RuntimeError(f"cannot read promotion failure record {path}: {exc}") from exc
+    if (
+        not isinstance(raw, dict)
+        or set(raw) != {
+            "schema_version", "transaction", "base", "candidate_commit", "error",
+        }
+        or type(raw.get("schema_version")) is not int
+        or raw["schema_version"] != 1
+        or raw.get("transaction") != workspace.branch
+        or raw.get("base") != workspace.base
+        or not isinstance(raw.get("candidate_commit"), str)
+        or not COMMIT_ID_RE.fullmatch(raw["candidate_commit"])
+        or not isinstance(raw.get("error"), str)
+    ):
+        raise RuntimeError(
+            f"promotion failure record is malformed or does not match {workspace.branch}"
+        )
+    return {
+        key: str(raw[key]) for key in ("candidate_commit", "error")
+    }
+
+
+def clear_release_promotion_failure(
+    repo_root: Path, workspace: ReleaseWorkspace,
+) -> None:
+    """Remove a stale promotion-failure record after a later resume promotes."""
+    (_scope_dir(repo_root) / f"{_release_token(workspace)}.promotion-failure.json").unlink(
+        missing_ok=True,
+    )
 
 
 def _digest_tree(path: Path) -> list[dict[str, str]]:
