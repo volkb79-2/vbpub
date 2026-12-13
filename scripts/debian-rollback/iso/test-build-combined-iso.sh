@@ -163,6 +163,17 @@ else
 fi
 (cd "$WORK" && sha256sum --check combined.iso.sha256) >/dev/null \
   || { echo 'FAIL synthetic-build: output checksum does not match the built ISO' >&2; exit 1; }
+xorriso -osirrox on -indev "$WORK/combined.iso" -extract /boot/grub/grub.cfg "$WORK/grub.cfg" >/dev/null 2>&1
+# Every live entry must raise the RAM-backed overlay ceiling. The combined image can install as ZFS, whose DKMS
+# zfs.ko link cannot fit the default 50%-of-RAM tmpfs at 2048 MiB; see build-combined-iso.sh and decision D46.
+# Anchor the assertion on the `linux` LINE, not a bare contains-grep for the parameter: the bare form would also
+# match the explanatory comment the builder writes above the entries, and a comment is not a boot argument.
+linuxlines=$(grep -Fc -- $'\tlinux\t' "$WORK/grub.cfg")
+overlaylines=$(grep -F -- $'\tlinux\t' "$WORK/grub.cfg" | grep -Fc -- 'overlay-size=75%' || true)
+[ "$linuxlines" = 2 ] \
+  || { echo "FAIL synthetic-build: expected 2 live linux entries, found $linuxlines" >&2; exit 1; }
+[ "$overlaylines" = "$linuxlines" ] \
+  || { echo "FAIL synthetic-build: $linuxlines linux lines but only $overlaylines carry overlay-size=75%" >&2; exit 1; }
 xorriso -indev "$WORK/combined.iso" -find /dr -type f >"$WORK/dr-tree" 2>/dev/null \
   || { echo 'FAIL synthetic-build: could not read staged /dr tree' >&2; exit 1; }
 for member in \

@@ -151,6 +151,16 @@ grep -Fq 'dr.mode=auto' "$WORK/grub.cfg" \
   || { echo "FAIL synthetic-build: unattended ZFS menu entry lacks dr.mode=auto" >&2; exit 1; }
 grep -Fq '20-dr-zfs-autoinstall.sh' "$WORK/grub.cfg" \
   || { echo "FAIL synthetic-build: GRUB hook path does not match the staged .sh hook" >&2; exit 1; }
+# Every live entry must raise the RAM-backed overlay ceiling, or a 2048 MiB ZFS install cannot link zfs.ko from the
+# DKMS build (the default size=50% tmpfs is 983 MiB there and the link ran out). Assert it on the `linux` LINES: a
+# bare contains-grep for the parameter is wrong in two ways, it would match a comment, and the kernel path sits
+# between `linux` and the boot arguments so only a per-line filter counts real boot arguments.
+linuxlines=$(grep -Fc -- $'\tlinux\t' "$WORK/grub.cfg")
+overlaylines=$(grep -F -- $'\tlinux\t' "$WORK/grub.cfg" | grep -Fc -- 'overlay-size=75%' || true)
+[ "$linuxlines" = 2 ] \
+  || { echo "FAIL synthetic-build: expected 2 live linux entries, found $linuxlines" >&2; exit 1; }
+[ "$overlaylines" = "$linuxlines" ] \
+  || { echo "FAIL synthetic-build: $linuxlines linux lines but only $overlaylines carry overlay-size=75%" >&2; exit 1; }
 echo 'test-build-zfs-iso: staged /dr tree:'
 cat "$WORK/dr-tree"
 echo "test-build-zfs-iso: refusal cases and synthetic ISO staging OK"
