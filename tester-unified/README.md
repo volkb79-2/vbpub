@@ -56,9 +56,11 @@ docker buildx build --load -t tester-base:local tester-base/
 # a local-only base needs the docker-driver builder (a remote builder cannot see the local store)
 ```
 
-Then build the image with `build-image.sh` as shown below. When no vbpub image has been released yet and a different base is wanted, `--base-image`
-selects it explicitly (for example the upstream Python devcontainer, which has no vbpub
-dependency at all); the chosen reference is recorded in the
+`build-image.sh` is the developer-build entry point: its default base is the newest local
+resource, `tester-base:local`. Pass `--builder default` when that image exists only in the local
+Docker daemon; a remote BuildKit builder cannot see local images. `--base-image` selects another
+base explicitly (for example the upstream Python devcontainer, which has no vbpub dependency at
+all); the chosen reference is recorded in the
 `org.vbpub.tester-unified.base-image` label and compared by the builder. A registry reference that is not
 local is pulled first (explicitly, then identified: the id lands in `org.vbpub.tester-unified.base-image-id`);
 a registry-less tag such as `tester-base:local` that is absent is refused with how to build it:
@@ -121,19 +123,27 @@ or invoked with `io_sync = "relaxed"`; the image itself does not set
 `/etc/ld.so.preload`. See the Run-Gate
 [resource settings consumer guide](../run-gate-project/CONSUMERS.md#combined-resource-settings).
 
-When called inside a CMRU release step, CMRU injects the tester resource
-settings. For a direct shell invocation, export the required
+For a direct shell invocation, export the required
 `CMRU_TESTER_MEMORY`, `CMRU_TESTER_MEMORY_SWAP`, `CMRU_TESTER_CPUS`,
 `CMRU_TESTER_PIDS_LIMIT`, and `CMRU_TESTER_CGROUP_PROBE_IMAGE` values from
 `cmru.orchestration.toml`; the probe image must already be present locally.
 A direct run additionally needs `CMRU_TESTER_UNIFIED_IMAGE`, `CMRU_TESTER_CGROUP_PARENT` and
-`CMRU_TESTER_CGROUP_FORWARD_GATES_VAR` (same file), and, from the MDT cockpit, `BUILDX_BUILDER=default`: the
-cockpit's `mdt-managed` builder is remote and cannot see a local `tester-base:local`. Verified 2026-10-27 by
-rebuilding the image this way (about 2 minutes); the previous image is kept as `tester-unified:prev-<date>` for rollback.
+`CMRU_TESTER_CGROUP_FORWARD_GATES_VAR` (same file), or the matching command-line options. The
+builder refuses every missing input together before downloading or building:
 
 ```bash
-tester-unified/build-image.sh --wheel-dir run-gate-project/dist --tag tester-unified:local
+tester-unified/build-image.sh --builder default --wheel-dir run-gate-project/dist --tag tester-unified:local
 ```
+
+### Release regime: released base, recorded digest
+
+`tester-unified` is registered in `cmru.orchestration.toml` as an OCI-image project with the
+artifact edge `tester-unified <- tester-base`. `cmru release` does not call `build-image.sh` directly:
+`tester-unified/scripts/release_image.py` builds once from the committed
+`[versions.targets."oci.tester-base"]` tag+digest record under a private per-release tag, gates that
+recorded tag with the `suite` lane, then gives the same image `:latest` and `:<VERSION>` names.
+`:latest` is pushed first and `:<VERSION>` last; `promote-image.sh` remains a developer-regime
+rollback tool only.
 
 ### The image that gates a release: published inputs, aged third parties
 
@@ -313,7 +323,7 @@ tool's release gate refuse, so every Run-Gate release is followed by these steps
    inside a CMRU release step"; do not copy the values):
 
    ```bash
-   BUILDX_BUILDER=default tester-unified/build-image.sh --run-gate-published latest --no-cache --tag tester-unified:wave-<date>
+   tester-unified/build-image.sh --builder default --run-gate-published latest --no-cache --tag tester-unified:wave-<date>
    ```
 
 2. Verify the new tag before anything points at it:
