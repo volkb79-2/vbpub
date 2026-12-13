@@ -3,7 +3,7 @@
 Date: 2026-12-13
 
 Code head: `5477009d38e5dd0934c420d423493e2cd5ffac3f`
-Prepared from the integration worktree, last synchronized with `main` at `b92002a6`; `main` has since advanced to `8982d03e`. Its intervening changes contain no Nyxloom source, test, or tool paths. Final reviews will bind to the committed series report candidate while R0/R1 remains bound to this code head.
+Prepared from the integration worktree, last synchronized with `main` at `b92002a6`; `main` has since advanced to `361d692a`. Its intervening changes contain no Nyxloom source, test, or tool paths. Final reviews will bind to the committed series report candidate while R0/R1 remains bound to this code head.
 
 ## Result
 
@@ -102,7 +102,7 @@ PASS WITH NOTES; this final exact-series review is not complete.
 
 The integration worktree includes local `main` through
 `b92002a6a842140495256a1941200d71117589b7`; current `main` is
-`8982d03e49d39c61398e8cc6d0fc35c2fd4eede3`. The intervening delta contains no
+`361d692a06e466b909d05f72f63c13b5faa479c4`. The intervening delta contains no
 Nyxloom source, test, or tool paths. No push has been performed. The feature
 merge into current local `main` will follow the final series reviews.
 
@@ -128,5 +128,8 @@ merge into current local `main` will follow the final series reviews.
   Record its empty output.
 - The latest passing code gate remains `5477009`; the newly found blockers
   require implementation and a fresh gate before integration.
+- The current integration head has no Nyxloom source, test, or tool changes
+  after `5477009`; `git diff --name-only 5477009..HEAD -- nyxloom/src
+  nyxloom/tests nyxloom/tools` returned empty.
 - Bind both final reviews to the exact full-series delta from
   `7c5ffdfb5c55e2f7b824bfdd6c10dad59ba7fcc4`.
