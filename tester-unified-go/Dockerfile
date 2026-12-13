@@ -25,40 +25,58 @@
 # the one that ships. `tools/go` (a wrapper around this image) is how a
 # cockpit gets Go ergonomics without a cockpit Go.
 #
-# Build (its own directory is the whole context -- no project sources needed):
-#   docker build -f tester-unified-go/Dockerfile -t tester-unified-go:local \
-#       /workspaces/vbpub/tester-unified-go
+# Build through `build-image.sh`: it applies host cgroup placement and verifies
+# both the released tester-base identity and the pinned Go toolchain identity.
 #
 # Run placement is NOT this file's business: every container must be placed on
 # the host tier by its caller (srdm's tools/cgroup-parent.sh verifies the slice
 # is real rather than trusting the name -- a typo'd slice fails OPEN).
 #
-# THIS IMAGE ALREADY CARRIES A PYTHON INTERPRETER, INHERITED, AND NOTHING BELOW
-# INSTALLS IT (assay decision A-402, 2026-09-01). `golang:1.25`'s Debian trixie
-# base provides /usr/bin/python3 3.13.5, with no pip and no ensurepip. That is
-# recorded here because it is load-bearing for a second consumer and is
-# invisible from this file's own contents: assay is stdlib-only by design, its
-# floor is `requires-python = ">=3.11"`, and its shipped ZIPAPP therefore runs
-# in this image as-is -- which is the only install path there is, pip being
-# absent. A Go project can judge its own coverage beside its own toolchain
-# without this image growing a Python closure.
+# THIS IMAGE INHERITS ITS PYTHON INTERPRETER FROM tester-base AND NOTHING BELOW
+# INSTALLS ONE (assay decision A-402, 2026-09-01). tester-base provides Python
+# 3.14, with pip available but no project-specific Python closure. Assay is
+# stdlib-only by design, its floor is `requires-python = ">=3.11"`, and its
+# shipped ZIPAPP therefore runs in this image as-is. A Go project can judge its
+# own coverage beside its own toolchain without this image growing a Python
+# closure.
 #
 #   $ docker run --rm --network=none tester-unified-go:local python3 --version
-#   Python 3.13.5
+#   Python 3.14.x
 #
-# Deliberately NOT an `apt-get install python3` layer: adding one for a package
-# already present would be ceremony that reads as a safety property, and it
-# would also make the image's Python a DIFFERENT interpreter from the one a
-# consumer inherits. The check that keeps this honest lives where it can fail:
+# Deliberately NOT an `apt-get install python3` layer: the interpreter comes
+# from the first-party base, exactly as every Python consumer inherits it. The
+# check that keeps this honest lives where it can fail:
 # assay's `tests/qualification/test_go_r1_real.py` asserts `python3 --version`
 # is at or above 3.11 INSIDE this image, so a base-image change that drops or
 # downgrades the interpreter goes red instead of silently disarming every Go
 # qualification (the outcome asserted, not the mechanism -- assay A-396).
 
-# The Go version is the version that ships. Pin it here and nowhere else, so a
-# regenerated coverage profile or a rebuilt binary is reproducible; GOTOOLCHAIN
-# below stops the toolchain silently upgrading itself out from under the pin.
-FROM golang:1.25
+# The upstream Go image is a released third-party artifact, not a vbpub base.
+# Keep it in its own stage and copy only the toolchain into the released
+# first-party tester-base below. `cmru.toml` records the same tag and digest.
+ARG GO_TOOLCHAIN_IMAGE=golang:1.25@sha256:699337d620559a59b4a2bb298ad59611e535d2ee755a34cf2d2a98f37578dc80
+# The final base must also be global: an ARG declared after the first FROM
+# belongs to that stage and is not visible to a later FROM expression.
+ARG TESTER_BASE_IMAGE=tester-base:local
+FROM ${GO_TOOLCHAIN_IMAGE} AS go-toolchain
+
+# Developer builds default to the local tester-base; `release_image.py build`
+# passes the committed, released tag+digest record. There is no silent fallback.
+FROM ${TESTER_BASE_IMAGE}
+
+ARG GO_TOOLCHAIN_IMAGE
+ARG TESTER_BASE_IMAGE
+
+# OCI labels are inherited from tester-base. Reset its identity and record the
+# two inputs that define this image's actual toolchain.
+LABEL org.vbpub.tester-base.kind="" \
+      org.vbpub.tester-base.source-hash="" \
+      org.vbpub.tester-unified-go.base-image="${TESTER_BASE_IMAGE}" \
+      org.vbpub.tester-unified-go.toolchain-image="${GO_TOOLCHAIN_IMAGE}" \
+      org.opencontainers.image.title="tester-unified-go" \
+      org.opencontainers.image.description="Go gate image on the released vbpub tester-base"
+
+COPY --from=go-toolchain /usr/local/go /usr/local/go
 
 # The gate runs as the uid that owns the host-side bind mount, so build
 # artifacts and coverage files it writes are readable outside the container.
@@ -89,6 +107,8 @@ ENV HOME=/home/gate \
     XDG_CONFIG_HOME=/home/gate/.config \
     XDG_CACHE_HOME=/home/gate/.cache \
     XDG_STATE_HOME=/home/gate/.local/state \
+    PATH=/usr/local/go/bin:/go/bin:/usr/local/bin:/usr/bin:/bin \
+    GOPATH=/go \
     GOCACHE=/gocache \
     GOMODCACHE=/gomodcache \
     GOFLAGS=-mod=mod \
