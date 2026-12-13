@@ -2027,6 +2027,36 @@ published candidate is deliberately withheld from abandonment.
 See the [design rationale](DESIGN-GUIDE.md#release-from-an-origin-backed-feature-worktree-ki-82)
 for why publication before PR merge is accepted and why squash/rebase integration is unsupported.
 
+### Drain release evidence from a `rel-*` worktree
+
+An outer release worktree is removable. `cmru release --drain-root PATH` moves successful-release
+logs, declared artifacts, and declared gate evidence directly to a durable directory while
+preserving CMRU's immutable IDs and `release.json` / `evidence.json` manifests. Create the root
+once outside every checkout, then use its resolved physical path:
+
+```sh
+drain_root=/srv/release-evidence/vbpub
+mkdir -p -- "$drain_root"
+
+# Run from the removable release worktree.
+cmru release ciu \
+  --drain-root "$drain_root" \
+  --secret-file /absolute/path/to/main/cmru.secret.toml
+```
+
+The destination layout is
+`$drain_root/<project>/logs/cmru-release/<immutable-id>/`,
+`$drain_root/<project>/artifacts/<immutable-id>/`, and
+`$drain_root/<project>/evidence/cmru-release/<immutable-id>/`. CMRU refuses a missing root,
+a root inside the caller worktree, a destination coordinate that crosses a symlink, or an
+already occupied immutable record before removing its internal transaction. Do not delete or
+rewrite those occupied records to force a retry; retain the internal candidate and inspect it.
+
+Without `--drain-root`, successful evidence remains under the caller worktree and completion
+prints one warning naming every retained path and the supported future-release remedy. Preserve
+those paths before removing the outer worktree. The controller wrapper patch supplied for KI-158
+automates both the option and its post-release verification.
+
 For a tagged project, the exact release tag must be on origin before CMRU invokes its build or
 publisher. If a step fails after CMRU creates the local tag but before it pushes it (the candidate
 backup push, the re-gate of a `file:` version commit, or a candidate check), CMRU deletes that

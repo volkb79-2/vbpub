@@ -765,6 +765,18 @@ If another writer advanced remote main, it is merged into the candidate when the
 paths are untouched; otherwise the final promotion fails closed after the artifact step. A failure keeps the branch/worktree for diagnosis; success removes both (after
 optional evidence retention).
 
+Successful-release logs, declared `artifact_dirs`, and declared gate `evidence_paths` are
+retained by default. Pass `--drain-root PATH` to move those validated coordinates directly to
+an existing durable directory outside the caller worktree, preserving their immutable IDs and
+`release.json` / `evidence.json` inventories. This is required in practice for releases driven
+from a removable `rel-*` worktree. CMRU refuses an absent drain root, one inside the caller
+worktree, a destination that crosses a symlink, or an already occupied immutable coordinate
+before removing its internal transaction. Without `--drain-root`, a successful release keeps
+the existing local retention and prints one warning naming every retained path plus this exact
+future-release remedy before reporting success. See the
+[consumer recipe](docs/CONSUMERS.md#drain-release-evidence-from-a-rel-worktree) and the
+[transaction contract](docs/RELEASE-TRANSACTIONS.md#successful-output-retention).
+
 When selected products live in independent Git repositories, CMRU runs one isolated transaction
 per Git family. Each repository gets its own lock, branch, workspace identity, and promotion
 result; the coordinated release is ordered but cannot be one atomic cross-repository commit.
