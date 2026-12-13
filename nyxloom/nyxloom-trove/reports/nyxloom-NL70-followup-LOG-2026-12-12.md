@@ -1062,3 +1062,33 @@
   six files scoped for this follow-up, and the product test file has no
   repository series-report reference.
 - No pytest, other tests, or gate were run, as instructed.
+
+## 2026-12-13 — final integrated-review tester-unified gate
+
+- Successful registered run `rgw-20261213T222848-p987385-tester-unified-v1001`
+  ran on host `v1001`, lane `tester-unified`, at exact code head
+  `35dfbeeb61618848ad10ba7fc95d01fcd5918f61` against base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`. Overall PASS, exit 0; R0 PASS
+  and R1 PASS. The changed-line judgment recorded 2,846/2,846 covered and
+  executable lines, 594/594 branches, 13 considered changed source files,
+  100.0%, scope `S1`; `slice_oom_kill_delta=0`. Assay version:
+  `12.4.2.dev3041+g35dfbeeb6`.
+- Wrapper log:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T222848-p987385-tester-unified-v1001.log`.
+  Verdict:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T222848-p987385-tester-unified-v1001.verdict-1.json`.
+- This gate includes the integrated-review code, test, and documentation fixes.
+  The product test suite no longer reads the series report. The actual report
+  and receipt row were checked separately with
+  `python tools/nl70_receipt_row.py --check` (exit 0) before the gate. The
+  report's contents are a dated snapshot and were not changed after this gate.
+- After appending this entry and before committing, ran the whole-tree proof:
+  `git diff --name-only 35dfbeeb61618848ad10ba7fc95d01fcd5918f61`
+  Output:
+
+  ```text
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+  ```
+
+  Exit code: `0`. `git diff --check` passed. No tests or gates were run for
+  this log-only append; no push or release occurred.
