@@ -580,11 +580,17 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
         self.registry.begin_round();
         let cap = row_cap(self.cfg.max_rows);
         let mut stack = vec![(self.cgroup_root.clone(), "/".to_string())];
-        let mut report = WalkReport::default();
+        let mut report = WalkReport {
+            // The seeded root is one candidate, so the high water is one even for a tree
+            // that is just that directory. Counting after the pop instead would report an
+            // empty stack for a walk that never held fewer than one candidate, and the
+            // bound would be dead code for the root (F6-1).
+            stack_high_water: 1,
+            ..WalkReport::default()
+        };
         let mut seen = BTreeSet::new();
 
         while let Some((path, label)) = stack.pop() {
-            report.stack_high_water = report.stack_high_water.max(stack.len());
             if report.visits >= cap {
                 // Past the visit bound: counted, never expanded. Its own children are not
                 // listed, so the counter only promises a lower bound.
@@ -2064,13 +2070,13 @@ mod tests {
             ["/", "/l0n0", "/l0n1", "/l0n2"],
             "exactly the cap is published"
         );
-        assert!(
-            report.visits <= 4,
-            "the walk visits no more cgroups than it can publish"
+        assert_eq!(
+            report.visits, 4,
+            "the walk visits exactly the cap: the figures the changelog states"
         );
-        assert!(
-            report.stack_high_water <= 4,
-            "the stack holds no more candidates than the cap"
+        assert_eq!(
+            report.stack_high_water, 3,
+            "the stack's widest point is the root's three pushed candidates"
         );
         assert!(
             report.skipped >= 2,
@@ -2096,9 +2102,27 @@ mod tests {
         assert_eq!(report.rows.len(), 4, "the cap, not the chain's length");
         assert_eq!(report.visits, 4, "the visit bound is the cap");
         assert_eq!(report.skipped, 1, "the cgroup past the cap is counted once");
-        assert!(
-            report.stack_high_water <= 4,
-            "the chain never grows the stack past the cap"
+        assert_eq!(
+            report.stack_high_water, 1,
+            "a chain holds one candidate at a time, never more than the cap"
+        );
+    }
+
+    #[test]
+    fn the_high_water_counts_the_cgroup_the_walk_starts_with() {
+        // F6-1: a tree of one cgroup is the case a post-pop measurement cannot see, because
+        // the seed is popped before anything is pushed. The walk must count what it starts
+        // with, so the stack bound is not dead code for the root.
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        let mut sampler = sampler(fs, "/cg", 3, 64);
+        let report = sampler.walk();
+        assert_eq!(report.visits, 1, "only the root is visited");
+        assert_eq!(report.rows.len(), 1, "only the root is published");
+        assert_eq!(report.skipped, 0, "nothing is left out");
+        assert_eq!(
+            report.stack_high_water, 1,
+            "the walk holds one candidate from its seed push to its only pop"
         );
     }
 
