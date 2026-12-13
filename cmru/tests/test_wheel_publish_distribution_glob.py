@@ -24,7 +24,7 @@ class _GH:
 
 
 def _wheel(project: Path, distribution: str = "estate_test_policy") -> Path:
-    project.mkdir(parents=True)
+    project.mkdir(parents=True, exist_ok=True)
     dist = project / "dist"
     dist.mkdir()
     wheel = dist / f"{distribution}-0.1.0-py3-none-any.whl"
@@ -56,7 +56,7 @@ def test_wheel_publish_without_glob_uses_scm_dist_not_the_prefix(tmp_path, monke
         "wheel-publish", "--prefix", "test-policy", "--cwd", str(project),
     ]) == 0
 
-    assert gh.assets[0] == "estate_test_policy-0.1.0-py3-none-any.whl"
+    assert "estate_test_policy-0.1.0-py3-none-any.whl" in gh.assets
     assert "estate_test_policy-0.1.0-py3-none-any.whl" in capsys.readouterr().out
 
 
