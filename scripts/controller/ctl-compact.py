@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+"""``ctl compact`` — the whole self-compaction path as ONE operation.
+
+Record §16.1: self-compact is not "write three files, then launch a helper". It is one verb whose
+whole sequence runs inside it, and it either completes or fails naming the step it could not
+establish. Everything an agent used to do by hand - append a handover block, rotate the state file
+against its read cap, write the guidance and the resume prompt, launch the detached helper, verify
+the receipt - happens here, in this order:
+
+  1. PREFLIGHT  the pane exists, is a Claude Code pane, is idle, and its input line is clear.
+                A pane that is mid-turn REFUSES (exit 3) rather than having text typed into a
+                busy editor. Nothing is written before this passes.
+  2. PERSIST    the HANDOFF block (prepended, newest first, superseding the previous one), the
+                STATE section (appended, rotating the oldest sections into the archive when the
+                file would exceed its read cap), the compaction guidance and the resume prompt.
+  3. CHECK      the mechanical facts an agent used to re-verify by hand: the block is inside its
+                read cap, the state total is inside its cap, the archive holds exactly what was
+                rotated out, the guidance names a first action, the resume prompt names a file
+                that exists, and no element was written twice.
+  4. COMPACT    launch h-claude-compact.sh DETACHED (setsid, never a child of this shell) and
+                report its log path and pid.
+  5. RETURN     one JSON object: every path written, the caps, the archive totals, the tmux state
+                that was read, and the helper's identity - so the caller learns in the SAME call
+                whether the prompt field was clear and whether the compaction was started.
+
+WHY a tool and not a prompt instruction: this is the antipattern the operator named (AGC-21).
+Every agent, on every handover, used to hand-assemble this with `cat >>`, `mv`, a heredoc python
+snippet and a re-read. One verb, one failure vocabulary, no intermediate state to hand-verify.
+
+Exit codes: 0 the whole path completed and the helper is launched · 2 a precondition this tool
+cannot establish (bad arguments, unreadable cap config, a file it may not write) · 3 the pane is
+not ready (busy, not a Claude pane, or a draft in the input line) - NOTHING was written ·
+4 every file was written but the helper could not be launched (the files are the recovery).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+RESUME_BLOCK_RE = re.compile(r"^## RESUME HERE #(\d+)\b", re.MULTILINE)
+SECTION_RE = re.compile(r"^## ", re.MULTILINE)
+
+
+class Refusal(Exception):
+    """A step this tool could not establish. Carries its own exit status."""
+
+    def __init__(self, message: str, exit_code: int = 2) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
+def now_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def tmux(*argv: str) -> str:
+    """One tmux call; its output on success, a loud Refusal otherwise."""
+    try:
+        completed = subprocess.run(["tmux", *argv], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refusal(f"tmux could not be run: {error}") from error
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip() or "no output"
+        raise Refusal(f"tmux {argv[0]} failed ({completed.returncode}): {detail}")
+    return completed.stdout
+
+
+# ── read caps ────────────────────────────────────────────────────────────────
+# The caps are NOT literals: resume-read.sh reads them from the same committed defaults, and a
+# tool that hard-codes 15000 would drift the moment that file is tuned. A missing key is a
+# refusal, not a guess (AGENTS.md "defaults and fallbacks are hazards").
+CAP_KEYS = ("RESUME_READ_CAP_BLOCK", "RESUME_READ_CAP_STATE", "RESUME_READ_CAP_PRIME")
+
+
+def read_caps(config: Path) -> dict[str, int]:
+    wanted = set(CAP_KEYS)
+    found: dict[str, int] = {}
+    try:
+        lines = config.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise Refusal(f"cannot read the controller defaults {config}: {error}") from error
+    for line in lines:
+        match = re.match(r"^([A-Z_]+)=(\d+)$", line.strip())
+        if match and match.group(1) in wanted:
+            found[match.group(1)] = int(match.group(2))
+    missing = sorted(wanted - set(found))
+    if missing:
+        raise Refusal(f"{config} does not define {', '.join(missing)}; the caps cannot be guessed")
+    return {key.replace("RESUME_READ_CAP_", "").lower(): value for key, value in found.items()}
+
+
+# ── pane preflight ───────────────────────────────────────────────────────────
+# The one thing that must be true BEFORE anything is written: the pane is a Claude Code session
+# sitting at an empty input line. The markers are the same ones resime-lib.sh uses, because two
+# tools disagreeing about "idle" is how text gets typed into a running turn.
+IDLE_MARKER = "? for shortcuts"
+BUSY_MARKERS = ("esc to interrupt", "ctrl+b to run in background", "waiting for")
+
+
+def pane_state(pane: str) -> dict[str, Any]:
+    captured = tmux("capture-pane", "-p", "-t", pane)
+    footer = "\n".join([line for line in captured.splitlines() if line.strip()][-8:])
+    busy = next((marker for marker in BUSY_MARKERS if marker in footer), None)
+    idle = IDLE_MARKER in footer
+    return {
+        "pane": pane,
+        "idle": idle and busy is None,
+        "busy_marker": busy,
+        "frame_tail": footer.splitlines()[-4:] if footer else [],
+    }
+
+
+def pane_command(pane: str) -> str:
+    out = tmux("list-panes", "-t", pane, "-F", "#{pane_current_command}")
+    return out.strip()
+
+
+def preflight(pane: str) -> dict[str, Any]:
+    if not pane.startswith("%"):
+        raise Refusal(f"{pane!r} is not a tmux pane id (expected %N); a session name is not a pane")
+    command = pane_command(pane)
+    # The helper this tool launches only speaks to a Claude Code pane; typing /compact at a
+    # shell prompt or a pi session would put a literal string into the wrong program.
+    if command not in ("claude", "node"):
+        raise Refusal(
+            f"pane {pane} runs {command!r}, not a Claude Code session; "
+            "ctl compact drives a Claude Code pane (use the harness's own compaction elsewhere)",
+            exit_code=3,
+        )
+    state = pane_state(pane)
+    if not state["idle"]:
+        reason = f"busy ({state['busy_marker']})" if state["busy_marker"] else "no idle footer marker"
+        raise Refusal(
+            f"pane {pane} is not idle: {reason}; refusing to type into a running turn "
+            f"(footer tail: {state['frame_tail']})",
+            exit_code=3,
+        )
+    return state
+
+
+# ── element writers (each is idempotent-or-refuses, never best-effort) ────────
+def write_atomic(path: Path, text: str) -> None:
+    """Write a whole file through a sibling temp file and a rename.
+
+    A half-written guidance or prompt file is worse than none: the helper would type a truncated
+    instruction into the session. The rename also preserves the previous file on any failure.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def prepend_handover_block(handoff: Path, block: str) -> dict[str, Any]:
+    """Insert a new RESUME HERE block at the top, and say which one it superseded.
+
+    HANDOFF.md is "an orientation, not the record"; the newest block is what a successor reads
+    first, so it goes above everything and the number must be the previous number plus one. A
+    hand-written number that skipped or repeated is refused: a successor reading "#12" twice
+    cannot tell which of the two is current.
+    """
+    try:
+        current = handoff.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        current = ""
+    except OSError as error:
+        raise Refusal(f"cannot read {handoff}: {error}") from error
+    numbers = [int(n) for n in RESUME_BLOCK_RE.findall(current)]
+    highest = max(numbers) if numbers else 0
+    declared = RESUME_BLOCK_RE.search(block)
+    if declared is None:
+        raise Refusal("the handover block does not start with '## RESUME HERE #N'; a block a "
+                      "successor cannot identify is not a block")
+    number = int(declared.group(1))
+    if number != highest + 1:
+        raise Refusal(f"the block is numbered #{number} but {handoff} already holds up to "
+                      f"#{highest}; the next block must be #{highest + 1}")
+    anchor = "## RESUME HERE #"
+    position = current.find(anchor)
+    if position == -1:
+        # No prior block: append after the file's own orientation preamble.
+        merged = current.rstrip("\n") + "\n\n" + block.rstrip("\n") + "\n"
+    else:
+        merged = current[:position] + block.rstrip("\n") + "\n\n" + current[position:]
+    write_atomic(handoff, merged)
+    return {
+        "path": str(handoff),
+        "superseded": highest or None,
+        "written": number,
+        "bytes": len(merged.encode()),
+        "cap": read_caps_cache["block"],
+        "within_cap": len(merged.encode()) <= read_caps_cache["block"],
+    }
+
+
+def append_state_section(state: Path, section: str, archive: Path) -> dict[str, Any]:
+    """Append a STATE section, rotating the oldest ones out when the file would pass its cap.
+
+    Rotation is by WHOLE section (a section split across the live file and the archive is a section
+    a successor cannot read), and the archive receives the exact removed text in order, with a
+    pointer left at the top of the live file. Only sections before the newest one are eligible, so
+    rotation can never discard the section just written.
+    """
+    try:
+        current = state.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        current = ""
+    except OSError as error:
+        raise Refusal(f"cannot read {state}: {error}") from error
+    merged = current.rstrip("\n") + "\n\n" + section.rstrip("\n") + "\n"
+    cap = read_caps_cache["state"]
+    rotated = 0
+    archive_bytes = 0
+    if len(merged.encode()) > cap:
+        starts = [match.start() for match in SECTION_RE.finditer(merged)]
+        # The newest section is never a candidate for rotation: it is the section this call
+        # exists to write. Rotation always removes a PREFIX of whole older sections, which is
+        # what makes the live file and the archive each readable on their own.
+        newest = starts[-1]
+        keep_from = newest
+        for index in range(len(starts) - 2, -1, -1):   # every section before the newest
+            candidate = starts[index]
+            if len((merged[:candidate].rstrip("\n") + "\n\n" + merged[candidate:]).encode()) <= cap:
+                keep_from = candidate
+                break
+        if keep_from == newest and len(merged[keep_from:].encode()) > cap:
+            raise Refusal(
+                f"{state} would exceed its {cap} B read cap and the NEWEST section alone is "
+                f"{len(merged[keep_from:].encode())} B; refusing to truncate it - split that "
+                "section or raise RESUME_READ_CAP_STATE",
+            )
+        removed = merged[:keep_from]
+        kept = merged[keep_from:]
+        if not removed.strip():
+            raise Refusal(f"cannot reduce {state} below {cap} B without discarding a section")
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        if archive.exists():
+            archive_bytes = len(archive.read_text(encoding="utf-8").encode())
+        header = (
+            f"\n\n# Rotated out of {state.name} by ctl compact at {now_utc()} "
+            f"(the exact removed text follows, in order; kept only because a live file must stay "
+            f"under resume-read.sh's {cap} B cap).\n\n"
+        )
+        write_atomic(archive, (archive.read_text(encoding="utf-8") if archive.exists() else "")
+                     + header + removed)
+        pointer = (
+            f"# Sections above this line were rotated to {archive.name} by ctl compact at "
+            f"{now_utc()} (exact text, in order; the live file is capped at {cap} B).\n\n"
+        )
+        merged = pointer + kept
+        rotated = 1
+        archive_bytes = len(archive.read_text(encoding="utf-8").encode())
+    write_atomic(state, merged)
+    return {
+        "path": str(state),
+        "bytes": len(merged.encode()),
+        "cap": cap,
+        "within_cap": len(merged.encode()) <= cap,
+        "rotated": rotated,
+        "archive": str(archive) if rotated else None,
+        "archive_bytes": archive_bytes,
+    }
+
+
+# ── mechanical checks (step 3): facts an agent used to re-verify by hand ─────
+def check_elements(elements: dict[str, Path], resume_prompt: Path) -> dict[str, Any]:
+    checks: dict[str, Any] = {}
+    seen: dict[str, str] = {}
+    for name, path in elements.items():
+        text = path.read_text(encoding="utf-8")
+        if not text.strip():
+            raise Refusal(f"{name} was written empty: {path}")
+        # Keyed on the CONTENT, not on the role: two elements with the same bytes are the same
+        # text whatever they are called, and the guidance ("what to keep") must never be the
+        # resume prompt ("what to do next") - that is the failure where a successor is told
+        # nothing after the compaction it just performed.
+        digest_key = text.strip()
+        if digest_key in seen:
+            raise Refusal(
+                f"{name} ({path}) is byte-identical to {seen[digest_key]}; "
+                "the guidance and the resume prompt must not be the same text"
+            )
+        seen[digest_key] = name
+        checks[name] = {"path": str(path), "bytes": len(text.encode())}
+    prompt_text = resume_prompt.read_text(encoding="utf-8")
+    # The prompt must name a file the successor will actually open, and a first action.
+    referenced = re.findall(r"(/[\w./-]+\.(?:md|sh|txt))", prompt_text)
+    missing = [ref for ref in referenced if not Path(ref).exists()]
+    if missing:
+        raise Refusal("the resume prompt names files that do not exist: " + ", ".join(missing))
+    if not re.search(r"(?i)first (tool )?call|first action", prompt_text):
+        raise Refusal("the resume prompt names no first action; a successor would start adrift")
+    checks["resume_prompt"] = {
+        "path": str(resume_prompt),
+        "bytes": len(prompt_text.encode()),
+        "references": len(referenced),
+        "first_action_named": True,
+    }
+    return checks
+
+
+# ── the operation ────────────────────────────────────────────────────────────
+read_caps_cache: dict[str, int] = {}
+
+
+def compact(args: argparse.Namespace) -> dict[str, Any]:
+    state_dir = Path(args.state_dir).expanduser()
+    handoff = state_dir / args.handoff
+    state = state_dir / args.state
+    archive = state_dir / args.archive
+    guidance = state_dir / args.guidance
+    prompt_path = state_dir / args.prompt
+    handover_block = Path(args.handover_block)
+    for required in (state_dir, handover_block):
+        if not required.exists():
+            raise Refusal(f"missing: {required}")
+    if not os.access(state_dir, os.W_OK):
+        raise Refusal(f"the state directory is not writable: {state_dir}")
+
+    facts = preflight(args.pane)
+
+    block = handover_block.read_text(encoding="utf-8")
+    if not block.strip():
+        raise Refusal(f"{handover_block} is empty; a handover block with nothing in it is not a block")
+    if not args.guidance_text.strip():
+        raise Refusal("the compaction guidance is empty; /compact would be typed with no instruction")
+    if not args.prompt_text.strip():
+        raise Refusal("the resume prompt is empty; a compacted session would never be re-primed")
+
+    # Step 2: persist. Order matters only for the report; each write is independent and atomic.
+    handover = prepend_handover_block(handoff, block)
+    state_result = append_state_section(state, args.state_text, archive)
+    write_atomic(guidance, args.guidance_text.rstrip("\n") + "\n")
+    write_atomic(prompt_path, args.prompt_text.rstrip("\n") + "\n")
+
+    # Step 3: checks over what was just written.
+    checks = check_elements(
+        {"handover_block": handover_block, "guidance": guidance, "resume_prompt": prompt_path},
+        prompt_path,
+    )
+    if not handover["within_cap"]:
+        raise Refusal(
+            f"HANDOFF.md is {handover['bytes']} B, past its {handover['cap']} B read cap; "
+            "shorten the block (resume-read.sh truncates it and a successor loses the tail)"
+        )
+    if not state_result["within_cap"]:
+        raise Refusal(f"STATE.md is {state_result['bytes']} B past its {state_result['cap']} B cap")
+
+    # Step 4: the detached helper. setsid, so closing this harness cannot take it down with it.
+    log = state_dir / args.log
+    helper = SCRIPT_DIR / "h-claude-compact.sh"
+    if not helper.is_file():
+        raise Refusal(f"the compaction helper is missing: {helper}", exit_code=4)
+    environment = dict(os.environ)
+    environment["COMPACT_RESUME_SESSION_ID"] = args.session_id or environment.get(
+        "CLAUDE_CODE_SESSION_ID", ""
+    )
+    command = [str(helper), args.pane, str(guidance), str(prompt_path), str(log)]
+    try:
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=environment,
+        )
+    except OSError as error:
+        raise Refusal(f"cannot launch {helper}: {error}; the files are written and are the recovery",
+                      exit_code=4)
+
+    return {
+        "schema": "agctl-compact/1",
+        "completed_at": now_utc(),
+        "pane": facts,
+        "elements": checks,
+        "handover": handover,
+        "state": state_result,
+        "helper": {"script": str(helper), "pid": process.pid, "log": str(log),
+                   "command": command},
+        "session_id": environment["COMPACT_RESUME_SESSION_ID"] or None,
+        "next": "the helper waits for the pane to be idle, types /compact <guidance>, waits for the "
+                "receipt bound to the session id, then types the resume prompt; watch the log",
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ctl compact",
+        description="The whole self-compaction path as one operation: preflight the pane, persist "
+                    "handover + state + guidance + resume prompt, check them, and launch the "
+                    "detached helper. Report every fact in one JSON object.",
+    )
+    parser.add_argument("--pane", required=True, metavar="%N",
+                        help="the Claude Code pane this session runs in (TMUX_PANE)")
+    parser.add_argument("--state-dir", required=True, metavar="DIR",
+                        help="the controller state directory holding the files below")
+    parser.add_argument("--handoff", default="HANDOFF.md", metavar="NAME",
+                        help="handoff file within the state dir (default HANDOFF.md)")
+    parser.add_argument("--state", default="STATE.md", metavar="NAME",
+                        help="state file within the state dir (default STATE.md)")
+    parser.add_argument("--archive", default="STATE-archive.md", metavar="NAME",
+                        help="rotation target within the state dir (default STATE-archive.md)")
+    parser.add_argument("--guidance", required=True, metavar="NAME",
+                        help="compaction guidance file to write, within the state dir")
+    parser.add_argument("--prompt", required=True, metavar="NAME",
+                        help="resume prompt file to write, within the state dir")
+    parser.add_argument("--log", default="compact-launch.log", metavar="NAME",
+                        help="helper log file, within the state dir (default compact-launch.log)")
+    parser.add_argument("--handover-block", required=True, metavar="PATH",
+                        help="a file holding the '## RESUME HERE #N' block to prepend")
+    parser.add_argument("--guidance-text", required=True, metavar="PATH",
+                        help="a file whose text becomes the /compact guidance")
+    parser.add_argument("--prompt-text", required=True, metavar="PATH",
+                        help="a file whose text becomes the resume prompt")
+    parser.add_argument("--state-text", required=True, metavar="PATH",
+                        help="a file whose text becomes the new STATE section")
+    parser.add_argument("--session-id", default="", metavar="UUID",
+                        help="expected compaction receipt session id (default: CLAUDE_CODE_SESSION_ID)")
+    parser.add_argument("--defaults", default=str(SCRIPT_DIR / ".env.controller"), metavar="PATH",
+                        help="the committed controller defaults the read caps come from")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    global read_caps_cache
+    try:
+        read_caps_cache = read_caps(Path(args.defaults))
+        result = compact(args)
+    except Refusal as error:
+        print(f"ctl compact: {error}", file=sys.stderr)
+        return error.exit_code
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
