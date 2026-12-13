@@ -30,8 +30,10 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   The trailing token sums `sum_input_tokens`, `sum_cache_creation_tokens`,
   `sum_cache_read_tokens`, and `sum_output_tokens` are `null` when no counted
   trailing rows exist or any counted trailing row has an unknown dimension.
-  `sum_cost_usd` covers cost-bearing rows across the whole block, including its
-  trigger and first response; it is `null` when eligible costs are absent or
+  `sum_cost_usd` covers only counted rows whose kind is `api_call`,
+  `checkpoint`, `assistant_minor`, `thinking_only`, or `qa` across the whole
+  block, including a trigger row of one of those kinds; operator and lifecycle
+  rows are excluded. It is `null` when those eligible costs are absent or
   unknown and for Pi, whose cost currency is unverified. JSON consumers must
   distinguish `null` from a measured zero. Per-call JSON rows
   expose both `usage_duplicate` and `usage_unowned`; detailed event rows expose

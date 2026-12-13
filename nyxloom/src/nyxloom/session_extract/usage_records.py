@@ -662,16 +662,23 @@ def iter_usage_records(
     if source_format == "claude-code":
         from .adapters import claude_code
 
+        # Extraction drops sidechain rows when the file has a primary thread,
+        # but keeps an all-sidechain file as a dedicated subagent transcript.
+        # Apply the same whole-file selection here or mixed files double-count
+        # noise while subagent transcripts lose their real calls.
+        has_primary = claude_code.has_primary_thread(path)
         filtered_position = 0
         for _line_index, record in jsonl_records():
             if not claude_code.is_conversation_record(record):
                 continue
             # This is the same filtered index as enumerate(_load_records(path)):
-            # both readers count only Claude conversation records before the
-            # adapter assigns abs_i/source_seq.
+            # both readers count every Claude conversation record, including
+            # dropped sidechain rows, before the adapter assigns abs_i/source_seq.
             source_seq = filtered_position
             marker = str(record.get("uuid") or f"line{filtered_position}")
             filtered_position += 1
+            if record.get("isSidechain") and has_primary:
+                continue
             observation = claude_usage_record(
                 record, marker=marker, source_seq=source_seq,
             )
