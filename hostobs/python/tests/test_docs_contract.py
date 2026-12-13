@@ -4,6 +4,7 @@ into the lane that runs them: both halves can go red."""
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 import unittest
@@ -16,6 +17,8 @@ CONSUMERS = DOCS / "CONSUMERS.md"
 DESIGN = DOCS / "DESIGN-GUIDE.md"
 CONFIG = HOSTOBS / "deploy" / "hostobsd.toml"
 RUN_GATE = HOSTOBS / "run-gate.toml"
+PROBE_PROCESS = DOCS / "PROBE-PROCESS.md"
+REGISTRY = HOSTOBS / "fixtures" / "registry" / "error-codes.json"
 #: The one command `lint` runs to prove the two assay lanes judge the same files, and the form
 #: that re-proves the check itself refuses (`tools/check-assay-roots.py --self-test`).
 ASSAY_ROOTS_CHECK = "python3 -I tools/check-assay-roots.py"
@@ -36,6 +39,10 @@ RULE_2_SENTENCE = "they write that line themselves"
 
 #: Every value a consumer must type, in the documents' own spelling. Presence is the assertion;
 #: a token that disappears from all three documents fails here.
+#:
+#: The `resource-limits/1` refusals are the ten WIRE §10 lists after `internal`; they are named as
+#: data here (`RESOURCE_LIMITS_CODES`) because this tuple is also compared to the registry, so a
+#: code added to the wire without this contract fails instead of shipping undocumented.
 VOCABULARY = {
     "annotate kinds": ("begin", "end", "point"),
     "outcomes": ("ok", "fail", "error", "skipped", "cancelled", "timeout", "abandoned"),
@@ -48,16 +55,55 @@ VOCABULARY = {
         "unit-not-loaded",
         "unit-not-running",
         "cgroup-path-not-absolute",
+        "cgroup-path-not-normalised",
+        "facts-cold",
+        "facts-stale",
+        "facts-overloaded",
+        "facts-source-lost",
+        "facts-too-large",
     ),
     # The wire-visible bound and the grammar the reader enforces (WIRE §4.13), which is
     # systemd's own charset rather than §4.2's `name` grammar.
     "resource-limits unit-name grammar": (r"[A-Za-z0-9:_.@\-]",),
     "resource-limits fact states": ("value", "unsupported", "not-implemented", "unknown"),
+    # The five keys the shipped `[resource_limits]` table carries. The two path keys are named
+    # with their table in the adopter documents; the three map bounds by their own name.
     "required resource-limits config": (
         "[resource_limits].authored_fragment_roots",
         "[resource_limits].systemctl_path",
+        "facts_max_age_ms",
+        "facts_max_entries",
+        "facts_max_bytes",
     ),
 }
+
+#: The `resource-limits/1` refusal codes, in WIRE §10's order (the codes it lists after
+#: `internal`). Ten, not the four the contract listed before P-2: `cgroup-path-not-normalised`
+#: and the five `facts-*` states are served answers too. `internal` itself is not in this tuple:
+#: it is the shared build/transport refusal, documented in §10 and named by the documents anyway.
+RESOURCE_LIMITS_CODES = (
+    "unit-unresolvable",
+    "unit-not-loaded",
+    "cgroup-path-not-absolute",
+    "unit-not-running",
+    "cgroup-path-not-normalised",
+    "facts-cold",
+    "facts-stale",
+    "facts-overloaded",
+    "facts-source-lost",
+    "facts-too-large",
+)
+
+#: The five keys the shipped `[resource_limits]` table carries: the resolver's two path inputs and
+#: the acquisition worker's three publication-map bounds. Every one is required configuration with
+#: no compiled fallback, so a deployment missing one is a start-up refusal rather than a default.
+RESOURCE_LIMITS_KEYS = (
+    "authored_fragment_roots",
+    "systemctl_path",
+    "facts_max_age_ms",
+    "facts_max_entries",
+    "facts_max_bytes",
+)
 
 #: A markdown link target: `[text](target)` and `![alt](target)`.
 LINK = re.compile(r"!?\[[^\]]*\]\(([^)\s]*)\)")
@@ -123,6 +169,56 @@ class ConsumerVocabulary(unittest.TestCase):
             if name not in corpus
         ]
         self.assertEqual(missing, [], f"vocabulary a consumer must type is not documented in a code span: {missing}")
+
+
+class ResourceLimitsContract(unittest.TestCase):
+    """The ten refusals and the five keys are a named contract, and each side of it can go red."""
+
+    def test_the_refusal_list_is_the_registrys(self):
+        """The registry's codes after `internal` ARE this tuple. A code that reaches the wire
+        without entering the contract fails here; that is the estate's three-document rule turned
+        into a comparison rather than a lexical scan."""
+        codes = [entry["name"] for entry in json.loads(read(REGISTRY))["codes"]]
+        self.assertIn("internal", codes, f"{REGISTRY.name} lost the shared `internal` code")
+        self.assertEqual(
+            codes[codes.index("internal") + 1 :],
+            list(RESOURCE_LIMITS_CODES),
+            f"{REGISTRY.name}: the resource-limits codes after `internal` are not the contract's ten",
+        )
+
+    def test_each_refusal_is_in_each_adopter_document(self):
+        """Every one of the ten is an inline code span in README, CONSUMERS and DESIGN-GUIDE. A
+        code that disappears from one of the three documents fails here, not only from all three
+        (the union check above cannot see that)."""
+        problems = []
+        for path in (README, CONSUMERS, DESIGN):
+            spans = code_spans(read(path))
+            for code in RESOURCE_LIMITS_CODES:
+                if code not in spans:
+                    problems.append(f"{path.name}: no code span names {code}")
+        self.assertEqual(problems, [], f"a resource-limits refusal is missing from a document: {problems}")
+
+    def test_the_key_list_is_the_shipped_tables(self):
+        """The five keys the contract names are the five `deploy/hostobsd.toml` carries. A new key
+        in the shipped file fails here before it can ship undocumented; `test_deploy_units.py`
+        holds the other half (the parser's own required set)."""
+        deployed = tomllib.loads(read(CONFIG))["resource_limits"]
+        self.assertEqual(sorted(deployed), sorted(RESOURCE_LIMITS_KEYS), f"{CONFIG}: keys")
+
+    def test_every_key_is_in_the_configuration_reference_and_the_design_guide(self):
+        """Each of the five appears as inline code in the configuration reference an operator
+        edits from (`PROBE-PROCESS.md`) and in the design guide that explains what the bound
+        means. README states the feature and CONSUMERS states the window; neither claims to be
+        the key reference, so neither is required to list all five."""
+        reference = code_spans(read(PROBE_PROCESS))
+        design = code_spans(read(DESIGN))
+        problems = [
+            f"{name}: no code span names {key}"
+            for name, spans in ((PROBE_PROCESS.name, reference), (DESIGN.name, design))
+            for key in RESOURCE_LIMITS_KEYS
+            if not any(key in span for span in spans)
+        ]
+        self.assertEqual(problems, [], f"a [resource_limits] key is undocumented: {problems}")
 
 
 class BoundariesRule(unittest.TestCase):
