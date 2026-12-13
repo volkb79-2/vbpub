@@ -242,13 +242,17 @@ impl HostFactsHandle {
                 Record::Retry(state) => FactsAnswer::Retry(*state),
             };
         }
-        // A mark left by a worker that is gone is not a promise of a refresh: with the thread
-        // ended, `admit` below answers `internal` (the queue is disconnected), and that is the
-        // honest answer for a name nobody is acquiring. Checking `alive` here rather than
-        // trusting the mark keeps the "facts-cold is a refresh in progress" sentence true for
-        // every way a worker can stop, not only for the guarded ones.
-        if map.in_flight.contains(unit) && self.alive.load(Ordering::SeqCst) {
-            return FactsAnswer::Retry(FactsState::Cold);
+        // A mark left by a worker that is gone is not a promise of a refresh: nothing can publish
+        // it, so the answer is `internal` here rather than borrowed from the queue's state.
+        // Returning through `admit` would not do: `admit` short-circuits on the same in-flight
+        // mark and answers `Ok(())`, which is a `facts-cold` about a refresh that will never
+        // happen — the one thing the in-flight guard's own doc condemns.
+        if map.in_flight.contains(unit) {
+            return if self.alive.load(Ordering::SeqCst) {
+                FactsAnswer::Retry(FactsState::Cold)
+            } else {
+                FactsAnswer::Refused(LimitsRefusal::Internal)
+            };
         }
         match map.admit(unit, queue) {
             Ok(()) => FactsAnswer::Retry(FactsState::Cold),
