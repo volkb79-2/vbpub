@@ -1484,7 +1484,7 @@ _CIU_TOML = (
 )
 _PLAIN_TOML = (
     '[steps.run-tests]\n'
-    'commands = [{ label = "t", cwd = ".", argv = ["cmru", "tester-gate", "--", "pytest"] }]\n'
+    'commands = [{ label = "t", cwd = ".", argv = ["true"] }]\n'
 )
 
 
@@ -1738,13 +1738,13 @@ def test_dind_preflight_suffixes_labels_only_when_rows_could_be_confused(
         assert "(cmru)" not in error
 
 
-def test_dind_preflight_has_no_rows_and_no_docker_call_without_the_flag(
+def test_dind_preflight_has_no_rows_or_docker_call_without_a_handler_verb(
     tmp_path, monkeypatch, capsys,
 ):
     configs, _ = _mock_dind_scope(monkeypatch, tmp_path, {"other": _PLAIN_TOML})
     monkeypatch.setattr(
         release_preconditions.subprocess, "run",
-        lambda *_a, **_k: pytest.fail("no docker call without an --enable-docker step"),
+        lambda *_a, **_k: pytest.fail("no docker call without a handler image verb"),
     )
 
     result = cli._release_handler_preconditions(
@@ -2302,11 +2302,15 @@ def test_actual_release_stops_before_dispatch_when_probe_image_is_missing(
     probe = "debian@sha256:" + "a" * 64
     builder = "wheel-builder:test"
     docker_calls = []
+    config_text = (
+        '[env]\n'
+        f'CMRU_WHEEL_BUILDER_IMAGE = "{builder}"\n'
+        f'CMRU_TESTER_CGROUP_PROBE_IMAGE = "{probe}"\n'
+        '[steps.build]\n'
+        'commands = [{ argv = ["cmru", "handler", "wheel-build", "--cwd", "."] }]\n'
+    )
     project = SimpleNamespace(
-        name="cmru", prefix="cmru-v", env={
-            "CMRU_WHEEL_BUILDER_IMAGE": builder,
-            "CMRU_TESTER_CGROUP_PROBE_IMAGE": probe,
-        },
+        name="cmru", prefix="cmru-v",
     )
     configs = {"cmru": project}
     monkeypatch.setattr(
@@ -2318,15 +2322,16 @@ def test_actual_release_stops_before_dispatch_when_probe_image_is_missing(
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(cli.transaction, "fetch_origin_main", lambda *_args, **_kwargs: "b" * 40)
-    monkeypatch.setattr(cli, "_project_config_for_release_snapshot", lambda *_args: project)
+    monkeypatch.setattr(
+        cli, "_release_gate_preconditions_before_dispatch",
+        lambda *_args, **_kwargs: "b" * 40,
+    )
+    monkeypatch.setattr(
+        cli, "_project_snapshot_config_text",
+        lambda *_args: (Path("cmru/cmru.toml"), config_text),
+    )
     monkeypatch.setattr(
         cli, "_orchestration_env_for_release_snapshot", lambda *_args: {},
-    )
-    monkeypatch.setattr(cli, "_configs_for_git_family", lambda *_args: configs)
-    monkeypatch.setattr(cli, "_known_project_scope_names", lambda _configs: frozenset({"cmru"}))
-    monkeypatch.setattr(
-        "cmru.version.status_records",
-        lambda *_args, **_kwargs: [{"changed": True, "next_version": "cmru-v7.1.4"}],
     )
     monkeypatch.setattr(
         release_preconditions.shutil, "which", lambda _command: "/usr/bin/docker",
