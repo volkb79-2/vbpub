@@ -14,23 +14,25 @@
 # that relied on the pre-3.14 multiprocessing "fork" default is now explicitly
 # fork-scoped, so 3.14 is green.
 #
-# Build from the repo root using `tester-unified/build-image.sh`; it supplies
+# Developer builds use `tester-unified/build-image.sh` (default base
+# tester-base:local); cmru releases use `tester-unified/scripts/release_image.py`,
+# which supplies the committed digest below. Both use this Dockerfile.
 # the exact Run-Gate wheel as a named build context and verifies its version
 # and digest during the image build. The repo-root .dockerignore whitelists the
 # project sources in this context.
 #
 # BASE (MDTC-02, T3/T5): tester-base, the minimal gate base (python:3.14-trixie +
 # docker client + minisign + shellcheck), NOT the 8 GB MDT cockpit image, whose floating
-# `latest` changed the gate environment without a commit. Until the first CMRU release of
-# tester-base exists the default is the locally built `tester-base:local`
-# (`docker build -t tester-base:local tester-base/`); the controller switches the default
-# to the published `ghcr.io/volkb79-2/tester-base@sha256:...` after release. There is no
-# other fallback: a missing base is a build failure. The build argument keeps the name
-# TESTER_UNIFIED_BASE_IMAGE: build-image.sh and Run-Gate's release preparation (published in
-# run-gate 24.0.1) parse this ARG's default and compare the recorded label with the requested
+# `latest` changed the gate environment without a commit. Releases use the committed
+# `oci.tester-base` tag+digest below; developer builds explicitly select the newest local
+# resource, `tester-base:local`. A missing base is a build failure. The build argument keeps the name
+# TESTER_UNIFIED_BASE_IMAGE: the release default is the committed `oci.tester-base` record
+# (tag + digest), so a release is reproducible even when the registry is offline. Developer
+# builds explicitly pass tester-base:local through build-image.sh. build-image.sh and Run-Gate's
+# release preparation parse this ARG's default and compare the recorded label with the requested
 # base, so the name is a published interface. The image's PATH is its own venv first, then
 # the base's PATH - nothing of the MDT cockpit PATH is relied on.
-ARG TESTER_UNIFIED_BASE_IMAGE=tester-base:local
+ARG TESTER_UNIFIED_BASE_IMAGE=ghcr.io/volkb79-2/tester-base:0.2.0@sha256:940c7f7ab4a4860c7a27453db4aa2a1c5ad98175ef5c95e7247ab3fc84b4b7f1
 ARG WINGS_GO_TOOLCHAIN_IMAGE
 
 # Node.js for the suites that execute it (pwmcp's runtime gateway). The official node image,

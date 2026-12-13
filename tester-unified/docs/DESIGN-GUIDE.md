@@ -57,13 +57,13 @@ from the estate configuration. Direct shell builds must provide those same
 declared settings explicitly, and the pinned host probe must already be
 present locally.
 
-The default base is `tester-base:local` (MDTC-02): the minimal, digest-pinned gate base, not the
-floating 8 GB MDT cockpit image, so a cockpit release can no longer change the gate environment
-without a commit. After tester-base's first release the controller switches the default to its
-published digest (the one pin site is the Dockerfile's `ARG TESTER_UNIFIED_BASE_IMAGE=`, an ARG name
-that build-image.sh and Run-Gate's release preparation parse). The explicit `--base-image` override
-supports first-release bootstrapping: it lets the tester image start from the upstream Python
-devcontainer while vbpub has no released images. The Dockerfile installs its
+Developer builds default to `tester-base:local` (MDTC-02), the newest local resource: the minimal,
+digest-pinned gate base, not the floating 8 GB MDT cockpit image. A local-only tag requires the
+`default` Buildx builder (`--builder default`); the managed remote builder cannot see the local
+daemon's images. Releases are registered in `tester-unified/cmru.toml` and read the committed
+`oci.tester-base` tag+digest record, so `ARG TESTER_UNIFIED_BASE_IMAGE=` carries the released reference.
+The explicit `--base-image` override supports first-release bootstrapping: it lets the tester image
+start from the upstream Python devcontainer while vbpub has no released images. The Dockerfile installs its
 small host-tool set itself. A missing base never triggers an implicit
 fallback; the base choice is visible in the build command. The image also
 records that choice as the `org.vbpub.tester-unified.base-image` label, and the
