@@ -22,8 +22,9 @@
 # toolkit.
 #
 # The main CLI lane measures and enforces whole-source line and branch
-# coverage. The exact-file `tools/jsonl-metrics.py` root brings this script
-# into the same R1 judgment without broadening the tools source tree.
+# coverage. The exact-file `tools/jsonl-metrics.py` and
+# `tools/nl70_receipt_row.py` roots bring these scripts into the same R1
+# judgment without broadening the tools source tree.
 #
 # snapshot_selection = "repository-minus-unsafe-symlinks": this assay.toml
 # lives in the same vbpub monorepo as ciu/assay.toml, whose repository-wide
@@ -64,7 +65,7 @@ unsafe_symlink_omissions = [
 # to a fork point or remote-tracking ref.
 [lanes.tester-unified.judge]
 language = "python"
-source_roots = ["src", "tools/jsonl-metrics.py"]
+source_roots = ["src", "tools/jsonl-metrics.py", "tools/nl70_receipt_row.py"]
 fail_under = 100.0
 allow_excluded = false
 require_branch = true
