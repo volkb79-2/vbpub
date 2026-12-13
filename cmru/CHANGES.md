@@ -4,6 +4,19 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+- KI-201 FIXED: `cmru handler wheel-publish` now derives its default selector from the built
+  distribution (the retained build record first, then `[project] scm_dist`, then the one wheel
+  in `dist`), never from the tag prefix. Release preflight also checks an explicit
+  `wheel-publish --glob` against the project's distribution and planned version, so a mismatch
+  refuses before dispatch or tag creation. `libraries/test-policy/cmru.toml` keeps its explicit
+  `estate_test_policy-*.whl` selector and its contract test now requires it.
+
+- KI-183 PARTIAL: the wheel-builder and cgroup-probe image rows now run per project in the
+  release scope and are keyed on `cmru handler wheel-build` and `cmru tester-gate`, matching
+  `docs/DESIGN-DECLARED-PREFLIGHT.md` D3/D13. A non-cmru wheel-build release with an absent
+  probe image refuses before dispatch. The broader declared-preflight system and the remaining
+  cmru-only Run-Gate/bootstrap rows stay with KI-190.
+
 - `tester-unified` is now a registered `oci-image` project released on `tester-base`. The release regime builds from the committed `oci.tester-base` tag and digest record with no minimum age because the source is an internal target (`internal = true`); the developer regime keeps `tester-base:local` through `build-image.sh`. The existing `resolved_regime` machinery separates the two inputs.
 
 - KI-204 CLOSED/FIXED: `tester-unified/build-image.sh` now names its tester-gate inputs in `--help`, reports every remaining missing input together before downloading or building, exposes `--builder NAME` with the local-versus-remote BuildKit constraint, and is covered at the fake docker/CMRU boundary (`c36bc5a6e`).
