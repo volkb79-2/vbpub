@@ -318,7 +318,7 @@ rm -f -- "$ROOT/ready.fifo" "$ROOT/done.fifo" "$ROOT/release-file" "$ROOT/reader
 mkfifo "$ROOT/ready.fifo" "$ROOT/done.fifo"
 export READER_SSH_LOG=$ROOT/reader-ssh.log READER_FIXTURES=$ROOT/reader-fixtures
 export RG_READY_FIFO=$ROOT/ready.fifo RG_RELEASE_FILE=$ROOT/release-file RG_DONE_FIFO=$ROOT/done.fifo
-rg gate-a proj small "$SHA" > "$ROOT/interrupted.out" 2>&1 &
+"$RG_SCRIPT" gate-a proj small "$SHA" > "$ROOT/interrupted.out" 2>&1 &
 wrapper_pid=$!
 ( IFS= read -r runner_pid < "$ROOT/ready.fifo"; printf '%s\n' "$runner_pid" > "$ROOT/runner.pid" ) &
 ready_waiter=$!
