@@ -14,6 +14,7 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
+| KI-239 | OPEN (filed 2026-12-13 from a measured failed-release attempt: post-cleanup ran `git rebase origin/main` on a SHARED checkout whose local `main` was 168 commits ahead with OTHER sessions' unpushed work, replaying 29 before a concurrent `.git/index.lock` stopped it; the current-main arm at `cmru/src/cmru/transaction.py:4137` lacks the ahead guard at `:4272`, while `cmru/tests/test_release_transaction.py:2582` deliberately pins that clean current-main rebase rewrite, so resolution requires an operator decision) | — |
 | KI-238 | FIXED IN THIS BRANCH (filed and fixed 2026-12-10 after the 8.1.0 release refused for a SHARED-checkout reason: `assert_local_main_not_ahead` refused whenever `refs/heads/main` was ahead of `origin/main`, but that ref is one object-store-wide ref any concurrent session advances, and the release never reads it — its worktree is reset to a fetched `origin/main` and `--ahead-check-ref` was the only escape. Ahead is now an advisory `MainDivergence` report that names the ahead files when they touch a released project's paths, and the check is fail-open; `--ahead-check-ref` is kept unchanged) | — |
 | KI-229 | FIXED IN THIS BRANCH (filed 2026-12-04, operator decision: the age window is per target, `0` = record the digest with no minimum age; own published images opt out explicitly; commit `4ac345491`, tests `7b0111124`/`80708bc27`/`4c77247b3`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `4ac345491` |
 | KI-230 | FIXED IN THIS BRANCH (filed 2026-12-04, an age-window refusal names no way out; the rolling form also refuses the override escape hatch; commit `8ff5ad8fb`, tests `0f95b96e1`; cmru lane `r0-r1` PASS bound to `8ff5ad8fb`, docs `98e3ad839`) | `8ff5ad8fb` |
@@ -5077,3 +5078,94 @@ released projects' own paths.
 `tests/test_config_transaction_contracts_final.py::test_transaction_fetch_and_divergence_fail_closed`
 (now asserting the report's fail-open error), and the release/build launcher tests that exercise
 the warning text.
+
+
+## KI-239 - the failed-release cleanup rebases an ahead shared checkout
+
+**Status:** OPEN, filed 2026-12-13 from a measured attempt, not from inspection
+alone.
+
+**Incident:** A `cmru release` for a non-cmru project failed in `run-tests`.
+After the failure, caller-main cleanup reached the current-main rebase at
+`cmru/src/cmru/transaction.py:4162`. The measured transcript was:
+
+```
+Rebasing (1/168)… (29/168)
+fatal: Unable to create '<repo>/.git/index.lock': File exists.
+[WARN] Could not sync local main automatically: the rebase failed without an established content
+       conflict, and its in-progress state was aborted successfully. …
+```
+
+The checkout was the SHARED developer checkout: local `main` was 168 commits
+ahead of `origin/main`,
+carrying OTHER topics' unpushed merges, with another agent committing
+concurrently. The rebase replayed 29 of 168 commits before a concurrent
+`git add`'s `index.lock` stopped it. Had no agent been committing at that
+second, 168 commits owned by other sessions would have been replayed onto
+`origin/main`.
+
+**Root cause:** `_sync_local_main_result` in
+`cmru/src/cmru/transaction.py` has two arms that disagree:
+
+| arm | lines | ahead guard? | action |
+|---|---|---|---|
+| current `main` | `cmru/src/cmru/transaction.py:4137` (dirty/ignored checks), `:4162` rebase | **NO** | `git rebase origin/main` |
+| `main` not checked out | `cmru/src/cmru/transaction.py:4272` (refuse when `merge_base != local_main`), `:4279` fast-forward | **YES** | `git branch -f main origin/main` only when it would be a fast-forward |
+
+The guard therefore exists in the non-current arm and is MISSING in the
+current arm. The rebase itself is the current arm's action at
+`cmru/src/cmru/transaction.py:4162`; the non-current arm refuses non-fast-forward
+updates at `:4272` before its fast-forward at `:4279`.
+
+**Why it was not fixed on sight:** The pinned test
+`test_sync_local_main_rebases_local_only_commits_instead_of_failing` begins at
+`cmru/tests/test_release_transaction.py:2582` and deliberately requires a clean
+current-main sync to rewrite a local commit. It asserts that the old hash is
+gone (`:2604`), the surviving content remains (`:2599-2600`), and history stays
+linear with `len(parents) == 1` (`:2607`). Its docstring rationale is that a
+release commits only declared, mechanical generated paths, so local commits
+made while it built should replay cleanly rather than refuse (`:2583-2585`).
+KI-28 also records "Clean current-main rebases … retain their prior behavior"
+(`cmru/KNOWN_ISSUES_TODO_BACKLOG.md:1403-1405`). The rationale is right for one
+developer's own WIP and wrong for a shared checkout, and `sync_local_main`
+cannot distinguish them; it sees only "clean, on main, ahead". Choosing what
+"ahead" means is therefore a product decision for the operator, not a flaw to
+fix on sight.
+
+**Candidate resolutions - operator decision required:** The filing
+controller recommends (b).
+
+- **(a) refuse whenever ahead** (the peer's request 1). Safest. Requires
+  INVERTING test 2582 (assert refusal + ref preservation) and updating SPEC
+  S-CLI.5/5a + `docs/RELEASE-TRANSACTIONS.md` "Caller-main cleanup" in the same
+  change.
+- **(b) fast-forward when behind; refuse when ahead/diverged; leave the ref;
+  print the exact remedy.** This is the filing controller's recommendation —
+  it is the honest shape and keeps the useful clean case.
+- **(c) rebase only when the ahead commits are provably this session's.** No
+  reliable ownership signal exists; more machinery than the problem warrants.
+- **(d) never touch the ref on the failure path at all.** Narrowest blast
+  radius; loses the safe FF.
+
+**Sub-findings - message/log quality, OUT of the safety fix's scope:**
+
+1. The `[WARN]` says "the cause is undetermined" when the cause was
+   determinable: a held `.git/index.lock`. cmru never creates that lock, so the
+   one in the measured attempt was another session's `git add`; the rebase
+   stopped by luck. The abort branch should test for the lock and say so.
+2. `--show-run-details` interleaves Dockerfile `RUN` bodies into the release log,
+   so a failure tail contains `pip` resolver noise from inside the build. A
+   per-step verdict line
+   (`prepare PASS, run-tests FAIL (1 failed of 1788), build NOT RUN, push NOT RUN`)
+   is the proposed message-quality fix.
+
+**Estate-wide relevance:** Every release from the shared checkout runs the
+current-main sync path, and a shared checkout with an ahead object-store-wide
+`refs/heads/main` is the normal mode in this estate. KI-238 already made
+preflight tolerant of an
+ahead shared `main`: one `.git` is shared by dozens of worktrees, and
+`refs/heads/main` can be advanced by any concurrent session
+(`cmru/KNOWN_ISSUES_TODO_BACKLOG.md:5051-5053`), so ahead is now an advisory
+rather than a refusal (`:5060-5064`). KI-239 is the same shared-checkout hazard
+one step later, with a WRITE instead of a refusal; the two should be reasoned
+about together.
