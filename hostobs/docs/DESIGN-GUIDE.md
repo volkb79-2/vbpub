@@ -37,6 +37,25 @@ estate's documented typo'd-slice hazard is why the reader requires `LoadState = 
 `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`. It refuses the
 request if any part of that chain cannot be established.
 
+**Verified membership, not a prefix.** The authored-root test is a component-wise descendant
+test on a normalised path, not a string prefix and not a comparison of whatever bytes systemd
+printed. `..`, `.`, a duplicate separator and a trailing separator are refused before the
+comparison, so a `FragmentPath` cannot escape a root lexically: as text,
+`/usr/lib/systemd/system/../lib/evil.service` starts with the root, but as components it is not
+below it. The root list is normalised at start-up for the same reason, so two spellings of one
+root cannot disagree about what is authored. Equality with the root is refused too, because the
+root is the directory, not the unit file systemd loaded. The comparison is lexical on purpose:
+the only question here is whether the string systemd named is authored, and the files that are
+read afterwards come from a separately normalised absolute `ControlGroup`. Resolving a
+fragment symlink to its target would need a filesystem read whose answer differs by host, and an
+answer that cannot be established must stay `internal` rather than become a trust claim; whether
+a host's fragment directory is a symlink farm is a host fact, like the systemd client's reach,
+and the reader never opens the fragment at all. A property the answer did not carry, or carried
+twice, is `internal` for the same reason: the chain cannot be established from an omission, and
+last-wins would silently choose whichever duplicate systemd printed last. An explicitly empty
+`ControlGroup` remains `unit-not-running` — that is systemd saying it has no cgroup, not the
+reader missing a line.
+
 **One acquisition worker, and the serve turn never acquires a fact.** The systemd read is one
 bounded `systemctl show` child (three properties, a two-second deadline and a 16 KiB output
 bound) started in `crates/act`, the one package `tools/check-lints.py` lets start a process.
