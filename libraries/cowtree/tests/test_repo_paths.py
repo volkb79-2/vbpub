@@ -365,6 +365,21 @@ def test_resolve_refuses_empty_and_nonempty_plain_directories(tmp_path, contents
     assert list(target.iterdir()) == [target / name for name in contents]
 
 
+def test_plain_per_project_directory_hints_include_the_project_for_provisioning(tmp_path):
+    loaded = load_repo_paths(write_repo(tmp_path))
+    area, environ, ops = btrfs_area(tmp_path)
+    target = area / "myrepo" / "scripts" / "x" / "vm-lab"
+    target.mkdir(parents=True)
+
+    with pytest.raises(PathRefused) as resolved:
+        loaded.resolve("vm-lab", project="scripts/x", environ=environ, ops=ops)
+    assert "repo-path vm-lab --project scripts/x --provision" in str(resolved.value)
+
+    with pytest.raises(PathRefused) as provisioned:
+        loaded.provision("vm-lab", project="scripts/x", environ=environ, ops=ops, btrfs=FakeBtrfs().tools())
+    assert "repo-path vm-lab --project scripts/x --provision" in str(provisioned.value)
+
+
 def test_plain_mode_for_an_entry_without_cow_never_consults_the_area(tmp_path, monkeypatch):
     loaded = load_repo_paths(write_repo(tmp_path))
     area, environ, ops = btrfs_area(tmp_path)
