@@ -106,6 +106,7 @@ together.
 | CTL-112 | `controller-policy.toml` is a second config system: the parked `plat-27-policy` branch (`28542e26c`, 7 commits, suite FAIL at its head) adds `controller-policy.toml` + `policy.py` and wires every knob through it, competing with `.env.controller`, the estate's one committed source (and with the config sweep in flight). Decision: do not merge as a second source; salvage the bounded run-stream scans and the ctx-hooks session-naming fixes only | Medium | OPEN 2026-12-09 (decision recorded) |
 | CTL-111 | the codex REVIEW path is blind, dead or mis-scaffolded by four separate defects: `review-prompt-rules.md` asserts a tool surface codex lacks (so an obedient review cannot read the files it must cite), `codex-review.sh:12` defaults `CODEX_HOME_REVIEW` to the dead `~/.codex` while overriding an exported `CODEX_HOME`, the same script never sets `CODEX_RUN_MODE=review` so the brief is scaffolded with implementer rules, and `AGENTS.md` (84,823 B) exceeds codex's 32,768 B prompt budget so every agent silently reads the first 38 % | High | OPEN 2026-12-09 (the budget defect, item 4, is FIXED by P-plat-34a 2026-12-10: every exec, manual resume and automatic continuation passes `-c project_doc_max_bytes=131072`, and the wrapper refuses to launch when the installed CLI does not name that key. Items 1-3 stay open) |
 | CTL-120 | the route/account/model surface is not one decision: `start_job`'s enums cannot start the `openai-codex-*` routes that `pi-impl.sh`/`pi-review.sh` implement, `model-defaults.json` knows neither pi subscription account, and `codex:github2` records `gpt-6.2-sol` as unentitled although it answered (2026-12-13) | Medium | OPEN 2026-12-13 |
+| CTL-121 | `cancel_wakeup` reports success and the wake-up still arrives: it deletes the persisted record even when the prompt was already injected into pi's queue, so "Wake-up … cancelled" is a promise the code cannot keep (measured three times in one hostobs session) | Minor | OPEN 2026-12-13 |
 
 ---
 
@@ -3288,6 +3289,11 @@ place a launcher's default comes from.
 
 ## CTL-120 — nothing applies the Docker credential generation to a non-interactive agent shell
 
+> **ID collision (2026-12-13):** a second entry above also carries `CTL-120` (the route/account/model
+> surface). Two sections, one id, so a reference to `CTL-120` does not resolve to one defect. This file's
+> rule is that ids are allocated sequentially with no other allocator; whichever session owns the later
+> section must renumber it, and the table row above names only one of the two.
+
 Measured 2026-12-13, releasing `mdt-cockpit`: two `cmru release` attempts and one
 `tester-unified/build-image.sh` attempt each died at *"Failed to pull base image"* with
 `error getting credentials - err: exit status 255`. The cause is documented and the fix exists —
@@ -3321,3 +3327,47 @@ The gap is therefore not the tool but its **injection point**:
 Close when a test plants a config with a non-resolving `credsStore` and proves `ctl-doctor` reports it
 with the fix line, and one live probe shows a codex/pi shell launching a `docker pull` successfully
 after the launcher applied the generation without a human typing the `eval`.
+
+## CTL-121 — `cancel_wakeup` reports success, and the wake-up still arrives
+
+**Filed 2026-12-13 from the hostobs sub-controller, which cancelled three wake-ups and had two of them fire
+anyway.** The tool's reply is `Wake-up <id> cancelled.` (`pi-ctl/core.mjs:2115`), and a controller plans on
+it — the whole point of cancelling is "I have decided this prompt should not arrive".
+
+`cancelWakeup` (`core.mjs:1116-1128`) removes the entry from the persisted list and clears the in-process
+timer. It does **not** distinguish the two states a wake-up can be in:
+
+- **pending** — no injection has happened; removing the record really does cancel it;
+- **claimed/queued** — `fireWakeup` (`core.mjs:1043-1047`) already ran `inject("pi-ctl-wakeup", …)` and
+  marked `entry.queued = true`. The prompt is now a custom message inside pi's queue. The record can be
+  deleted, the timer can be cleared, and the message **still arrives** when the session next takes a turn.
+
+Measured in one session (2026-12-13): `wake-017583a4-c6e3-4111-bbbc-9fbb057790c6` was cancelled and fired at
+06:51 with a 05:52 due time; `wake-e035e409-f4b1-40f1-b721-cb348f12e417` was cancelled at 08:53 and fired at
+09:18 (it asked me to re-gate two jobs that had finished hours earlier and whose branches were merged — it
+was replayed work, not work). The tool returning `true` is correct about what it did; the *message* it
+prints is wider than that (the estate's "a check's message states a conclusion the code's comparison is
+narrower than"): "cancelled" reads as "will not arrive", and the comparison is only "removed from the
+pending list".
+
+**Why it matters more than a stray prompt:** a controller keeps one wake-up armed as its monitoring
+heartbeat, and it cancels and re-arms as jobs finish. If a cancel can silently fail to cancel, the
+heartbeat duplicates, and a stale prompt re-runs a merge or a gate against a head that has moved — the
+expensive version of this defect is a duplicated `--no-ff` merge or a lane run bound to the wrong sha.
+
+**Fix (small, no retraction claim).**
+1. `cancelWakeup` returns the entry's state: `cancelled`, `already-delivered` (claimed/queued and not yet
+   confirmed), or `unknown-id`. The tool's text states the truth for the middle case — "the prompt was
+   already accepted by the session and will still arrive once; nothing can retract it" — instead of
+   "cancelled".
+2. `list_wakeups` shows each entry's state (`pending` / `claimed`), so a controller can see which armed
+   wake-ups are past the point of no return before it decides to cancel.
+3. Tests: (a) cancel a pending wake-up ⇒ it never fires (exists today, keep it); (b) cancel a wake-up whose
+   injection was accepted and left unconfirmed ⇒ the tool says `already-delivered` and the entry is
+   removed, and a mutant that reports `cancelled` there is killed; (c) the reported state appears in
+   `list_wakeups`.
+
+**Close when:** the tool's own text distinguishes the three states, `list_wakeups` shows the claimed state,
+and a test kills the mutant that reports success for a queued wake-up. The controller-side hygiene rule
+("schedule one wake-up; treat a cancelled id as possibly still armed") is a workaround for this entry and
+should be retired with it, not documented as policy.
