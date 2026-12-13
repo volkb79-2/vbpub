@@ -82,8 +82,9 @@ every WARN and FAIL. It checks: `$CONTROLLER_HOME` and the host override file
 (the new name, the legacy name while it is still accepted, or the explicit
 `CONTROLLER_CONFIG_HOST_FILE`)
 (the env file is PARSED as NAME=value assignments by `lib.sh` like for every
-controller tool: the doctor flags any other line, which the loader skips rather
-than executes, but a value's `A=$(cmd)` substitution still runs); every
+controller tool: the doctor flags any other line, and the loader now refuses it
+with the file and line instead of skipping it; a value whose expansion fails is
+refused too, while a valid `A=$(cmd)` substitution still runs); every
 host-table alias (`ssh`, `api_check`, `guard`, `queue_lanes`, the SSH key file with
 mode 600, the pinned `known_hosts` file, `StrictHostKeyChecking=yes`, and -- when the
 `api_check` column is filled in, which the table validator requires -- that the identity
@@ -1195,9 +1196,10 @@ stops its review when either limit is exceeded. Watch for the `pi-ctl-job` end n
 after a restart or when you need the recorded result. `start_job` prints this
 complete shell-quoted command; the route is the launcher's effective route, and
 the optional report argument is included when supplied.
-`.env.controller.local` is parsed by `controller_load_config`, but route precedence is
-launcher-specific. `codex-impl.sh` sources it after launch setup, so its
-`CODEX_ROUTE` overrides an inherited or `start_job` route. `pi-impl.sh` restores
+`.env.controller.local` is parsed by `controller_load_config`, never sourced, but
+route precedence is launcher-specific. `codex-impl.sh` loads it before route
+selection, so its `CODEX_ROUTE` overrides an inherited or `start_job` route.
+`pi-impl.sh` restores
 nonempty caller values for `PI_ROUTE`, `PI_MODEL`, `PI_THINKING`, and
 `PI_SESSION_DIR`; for `PI_EXTRA_ARGS` and `PI_RUN_MODE`, any caller-set value,
 including empty, wins. Otherwise those pi fields can come from the local file.
@@ -1413,8 +1415,6 @@ directory under the estate gate lock:
 
 ```bash
 cd scripts/controller
-CONTROLLER_HOME=${CONTROLLER_HOME:-"$HOME/controller"}
-. "$CONTROLLER_HOME/controller.local.env"
 ./gate-run.sh suite
 ```
 
@@ -1820,8 +1820,10 @@ the running Bash loop can still be reading the script file.
    `mv` to replace the target atomically. For example:
 
    ```bash
-   . "$CONTROLLER_HOME/controller.local.env"
-   target=${CONTROLLER_QUEUE:-$CONTROLLER_HOME/bin/host-sat-queue.sh}
+   controller_home=${CONTROLLER_HOME:-"$HOME/controller"}
+   controller_checkout=/path/to/vbpub
+   target=$(CONTROLLER_HOME="$controller_home" bash -c '. "$1/scripts/controller/lib.sh"; controller_init || exit 2; printf %s "$CONTROLLER_QUEUE"' _ "$controller_checkout")
+   target=${target:?CONTROLLER_QUEUE is not set in $controller_home/.env.controller.local}
    lib_target="$(dirname -- "$target")/lib.sh"
    candidate=/path/to/vbpub/scripts/netcup/runner/host-sat-queue.sh
    lib_candidate=/path/to/vbpub/scripts/controller/lib.sh

@@ -85,15 +85,19 @@ Offer the QEMU image through a ciu service instead of a local `docker build`, so
 
 ## VML-BL-12 — Terminate an unresponsive guest
 
-**State:** open · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/README.md, vm-lab/src/vm_lab/core.py
+**State:** closed · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/README.md, vm-lab/src/vm_lab/core.py
 
 **Problem.** `stop` only requests graceful ACPI shutdown and never force-kills, while `destroy` only removes an already stopped container. A panicked or otherwise unresponsive guest needs the operator to run `docker kill` before `vm-lab destroy`. **Wanted.** Add an explicit vm-lab verb that verifies the managed exact-name container, terminates it without deleting disk or firmware state, follows the backlog-compatible CLI conventions, and is documented in the one-host start recipe.
 
+**Closed 2026-12-13.** `vm-lab force-stop` ships: it validates the name, requires this profile's managed label and a state directory that matches the container, deliberately does **not** require QMP to answer (that is the case it exists for), kills the exact container, and never removes it — `destroy` still owns removal, so the disk and firmware state survive. A QMP reply that is unparseable (a half-crashed QEMU emitting junk) is caught as `ValueError` and falls through to the kill rather than aborting before it. Five boundary tests cover terminate-and-keep-state, a silent QMP, junk QMP, another profile's guest, a mismatched state dir, and an already-stopped guest. Measured live the same day: a guest 123 s into a DKMS build ignored `system_powerdown` entirely and `stop` declined to force it, which is the exact scenario this verb handles.
+
 ## VML-BL-13 — Force-stop after failed placement or network verification
 
-**State:** open · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py
+**State:** closed · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py
 
 **Problem.** `cleanup_failed_start` never force-stops after a startup verification failure, including a placement or network identity failure that requires the container to stop immediately. **Wanted.** After a bounded graceful attempt, force-stop the exact managed container while preserving state; tests should cover placement and network-verification failures at the Docker boundary.
+
+**Closed 2026-12-13.** The graceful attempt stays preferred and bounded; anything still running afterwards is force-stopped with `docker kill` on the exact container and then removed, with the disk and firmware state preserved in every branch. When no QMP socket exists the wait is skipped rather than spent, because no shutdown was requested — that is the placement/network-identity failure this item names. Three boundary tests: no socket → kill + rm; ACPI ignored through the whole timeout → kill + rm; the guest answers in time → still graceful, and the test asserts no kill was issued. The first version of those tests froze the fake clock and was itself OOM-killed by the gate lane; the fix advances the fake clock on every sleep and bounds the call list, because a runaway poll fails no assertion — it only eats the container.
 
 ## VML-BL-16 — Validate and verify CPU shares
 
@@ -201,16 +205,29 @@ Offer the QEMU image through a ciu service instead of a local `docker build`, so
 
 ## VML-BL-34 — `--resume` cannot continue a media-free boot of a guest recorded with a config media
 
-**State:** open · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/README.md, vm-lab/docs/CONSUMERS.md, vm-lab/src/vm_lab/core.py (`check_runner_manifest`, `resume_runner_manifest`)
+**State:** closed · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/README.md, vm-lab/docs/CONSUMERS.md, vm-lab/src/vm_lab/core.py (`check_runner_manifest`, `resume_runner_manifest`)
 
 **Problem.** The documented workflow "install with `--iso` + `--config-disk`, then boot the installed disk media-free" cannot use `--resume` to continue the second stage. `check_runner_manifest` grants an allowance for an omitted `readonly_media` but none for an omitted `config_disk`, so a resume that names neither media is refused with `differing: config_disk`. The supported route is a fresh `create` into a **new, EMPTY** state dir with `--base-disk` pointing at the installed `disk.raw`; the create path reflink-clones the disk into that dir and attaches no media. Because the create path requires the state dir to be empty, the obvious next step — copying `disk.raw` into the new state dir first, to keep the install result — makes the dir non-empty and the start is refused with `state directory is not empty`. This cost a run on 2026-12-12: every boot launcher that pre-copied the disk was refused until the copy was removed and `--base-disk` was passed instead.
 
 **Wanted.** One of: (a) extend `check_runner_manifest` with the same kind of allowance it already grants `readonly_media`, so `--resume` can drop `config_disk` and boot the installed disk in place; or (b) document the empty-dir/`--base-disk` route explicitly in README's "Boot the installed disk after an install" section, including that a pre-copied disk makes the dir non-empty and is refused. (a) is the better fix; (b) removes the trap in the meantime. Add a boundary test for the resume-with-no-config-disk refusal message so the behaviour is pinned either way.
 
+**Closed 2026-12-13 — (a) and (b) both.** (a) `check_runner_manifest` gained `allow_config_disk_omission`, wired to `config_disk is None` on the resume path, exactly mirroring the `readonly_media` allowance beside it; and because `config_disk` is an *input* rather than one of the start-owned keys, `resume_runner_manifest` keeps the recorded entry, so a later resume still expects it. Omitting a config disk is accepted; substituting a *different* one is still refused with `differing: config_disk`, and the new test pins both halves plus the record-keeping. (b) README's second-stage recipe previously told the reader to "repeat `--config-disk` ... because those are still compared" — that instruction was the defect, since following it is what made the media-free stage impossible; it now says the opposite and explains why. README also gained the empty-dir trap: do not pre-copy `disk.raw`, point `--base-disk` at it instead.
+
 ## VML-BL-35 — run-gate lanes and the acceptance drivers are undocumented for consumers
 
-**State:** open · **Severity:** low · **Owner:** vm-lab · **Links:** poc/dr-serial.py (`scripts/debian-rollback`), vm-lab/README.md, vm-lab/docs/CONSUMERS.md
+**State:** closed · **Severity:** low · **Owner:** vm-lab · **Links:** poc/dr-serial.py (`scripts/debian-rollback`), vm-lab/README.md, vm-lab/docs/CONSUMERS.md
 
 **Problem.** debian-rollback's acceptance runs depend on a driver and a lane that a consumer of vm-lab cannot learn from vm-lab's own docs. `scripts/debian-rollback/poc/dr-serial.py` exposes ~15 scenarios with non-obvious keys: the kernel-backports scenario's CLI key is `backports` (the function is `scenario_kernel_backports`), so `dr-serial.py SOCKET kernel-backports` prints `unknown scenario` and exits 2. `ROLLBACK-RECOVERY.md`'s code map names three of the scenarios and none of the ones the current acceptance matrix uses (`boot-check`, `s2-s3`, `backports`). The no-DHCP acceptance boot is proven by a fixture — a `tc qdisc add dev <if> clsact` + `egress dst_port 67 drop` + `ingress dst_port 68 drop` device-layer drop plus stale-lease deletion, because an `nft` OUTPUT drop does not stop ISC `dhclient`'s `AF_PACKET` raw sockets — and that fixture is documented in no repo file at all; it has to be re-derived each run. It is also interface-name sensitive: the ZFS target names its NIC `enp0s2` and the btrfs target `eth0`, so a fixture hard-coded to `eth0` silently fails to block on a ZFS guest.
 
 **Wanted.** A short "acceptance drivers and fixtures" section (in vm-lab or in debian-rollback `docs/`) that lists `dr-serial.py`'s scenario keys verbatim, states the `backports` key trap, and ships the device-layer DHCP-block fixture with its interface-selection rule and its self-proof line, so a no-DHCP proof cannot be claimed from a fixture that silently did nothing.
+
+**Closed 2026-12-13.** `vm-lab/docs/CONSUMERS.md` gained "Acceptance drivers and fixtures": the
+`dr-serial.py` scenario keys verbatim, with the `backports` trap named explicitly and the note that a
+wrong key lists every accepted one, so the fix is to read that list. The DHCP-block fixture now exists
+as a script instead of prose — `scripts/debian-rollback/poc/dr189-no-dhcp-fixture.sh` — it detects the
+interface rather than assuming `eth0`, drops both directions at the qdisc (`clsact` + `matchall action
+drop`, because an `nft` OUTPUT drop does not stop `dhclient`'s `AF_PACKET` sockets), deletes any on-disk
+lease, and **self-proves** with `NO-DHCP-FIXTURE-ARMED iface=<name> egress_filters=<n>
+ingress_filters=<n>`, which must appear in the serial log of any run claiming no-DHCP. Teardown
+(`poc/dr189-review-fixture-teardown.sh`) had the same hard-coded `eth0` defect in its own right and now
+reads the armed interface back out of the marker file.

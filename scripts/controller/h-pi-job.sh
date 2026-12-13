@@ -254,7 +254,7 @@ caller_pi_transport=${PI_TRANSPORT-}
 # shellcheck source=lib.sh
 # shellcheck disable=SC1091 # lib.sh is linted separately; the source path is resolved at runtime.
 . "$SCRIPT_DIR/lib.sh"
-controller_init
+controller_init || exit 2
 
 # One switch decides every model-facing shell (CTL-109). `off` (the shipped
 # default) leaves pi's own bash tool in place and loads no wrapper extension;

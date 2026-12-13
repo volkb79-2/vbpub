@@ -35,7 +35,7 @@ set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
-controller_init
+controller_init || exit 2
 
 die() { echo "remote-gate.sh: $*" >&2; exit "${2:-2}"; }
 

@@ -6,6 +6,32 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### A controller config file must be interpretable or the load refuses (B658)
+- `controller_load_config` no longer skips a non-blank, non-comment line its
+  assignment parser does not implement. It also refuses a `NAME=value` line
+  when the shell rejects the value expansion. The diagnostic names the file,
+  line, and either the unsupported leading token or the key whose value failed;
+  the loader returns 2 and every entry point exits 2, so no command can continue
+  with committed defaults after a host file it only partly understood. `dev`
+  and `ctl-doctor.sh` capture that status and render the loader's diagnostic
+  through their own reporting surfaces. ANSI-C quoting (`$'...'`) remains
+  supported, including newline-valued paths.
+- Precedence is unchanged: a non-empty caller value beats the host file, the
+  host file beats the committed defaults, and an explicitly empty caller value
+  falls back to the file.
+- The old skip was an accident of the parser introduced by `ca44beab7`, not a
+  recorded decision: that commit required the parser to reproduce sourcing's
+  behavior, while the later documentation of skipping merely stated what the
+  implementation did. Tests pin statement refusal, malformed and failed values,
+  ANSI-C newlines, precedence, and propagation; four hand mutants cover the new
+  branches.
+- Docs: `README.md`, `docs/CONFIGURATION.md`, `docs/CONSUMERS.md`,
+  `docs/DESIGN-GUIDE.md`, `.env.controller.local.example`, `AGENTS.md`, and the
+  netcup runner README describe the parsed file and the refusal. Live gate and
+  queue recipes ask `controller_init` for configured values instead of
+  sourcing either file. Assay's release-gate tests bind the no-defaults-run
+  property through `tooling-tests`.
+
 ### Resume text is flattened before it reaches pi's editor; compaction give-up is recorded
 - `pi-resume-lib.sh` gains `pi_send_text`: MEASURED against pi 1.8.0, a literal LF typed into the
   editor is dropped (neither submits nor inserts a newline), so multi-line resume prompts fused into

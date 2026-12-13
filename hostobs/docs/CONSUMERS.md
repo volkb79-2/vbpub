@@ -108,7 +108,7 @@ checkout):
 
 ```sh
 cd <linked-worktree>/hostobs
-. "$HOME/controller/.env.controller.local"        # CONTROLLER_HOME's .env.controller.local
+# no sourcing: the controller config is parsed by controller_init, never executed
 scripts_dir=<repo>/scripts/controller
 "$scripts_dir/gate-run.sh" lint
 "$scripts_dir/gate-run.sh" selftest

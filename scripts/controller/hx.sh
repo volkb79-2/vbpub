@@ -10,7 +10,7 @@ set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
-controller_init
+controller_init || exit 2
 [[ $# == 2 ]] || { echo "usage: $0 <host-alias> <remote-shell-command>" >&2; exit 2; }
 host=$1 remote_command=$2
 declare -a ssh_argv=()
