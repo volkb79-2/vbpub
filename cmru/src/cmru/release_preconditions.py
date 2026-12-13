@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 import tomllib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Mapping
@@ -64,6 +65,14 @@ class GatePrecondition:
     status: str
     detail: str
     remedy: str = ""
+
+
+@dataclass(frozen=True)
+class ReleaseHandlerUsage:
+    wheel_build: bool
+    tester_gate: bool
+    dind: bool
+    wheel_publish_globs: tuple[str | None, ...]
 
 
 def _git_blob_text(source_git_root: Path, revision: str, path: str) -> str:
@@ -257,7 +266,7 @@ def check_run_gate_image_precondition(
 
 def check_release_build_images_precondition(
     configured_env: Mapping[str, object], *, process_env: Mapping[str, object] | None = None,
-    require_docker: bool = False,
+    require_docker: bool = False, project: str = "cmru",
 ) -> list[GatePrecondition]:
     """Check the image refs the selected release config will pass to build handlers."""
     builder = resolve_environment_value(
@@ -275,13 +284,55 @@ def check_release_build_images_precondition(
     return [
         _check_local_image_precondition(
             WHEEL_BUILDER_IMAGE_ENV, builder, "Wheel-builder image",
-            require_docker=require_docker, pull_if_missing=True,
+            require_docker=require_docker, pull_if_missing=True, project=project,
         ),
         _check_local_image_precondition(
             CGROUP_PROBE_IMAGE_ENV, probe, "Cgroup probe image",
-            require_docker=require_docker, pull_if_missing=False,
+            require_docker=require_docker, pull_if_missing=False, project=project,
         ),
     ]
+
+
+def check_release_handler_images_precondition(
+    usage: ReleaseHandlerUsage,
+    configured_env: Mapping[str, object], *, project: str,
+    process_env: Mapping[str, object] | None = None,
+    require_docker: bool = False, distinguish: bool = False,
+) -> list[GatePrecondition]:
+    """Check only the images used by this project's cmru handler/gate argv."""
+    suffix = f" ({project})" if distinguish else ""
+    rows: list[GatePrecondition] = []
+    if usage.wheel_build:
+        builder = resolve_environment_value(
+            WHEEL_BUILDER_IMAGE_ENV,
+            context=EnvironmentResolutionContext.RELEASE,
+            configured_env=configured_env,
+            process_env=process_env,
+        )
+        rows.append(_check_local_image_precondition(
+            WHEEL_BUILDER_IMAGE_ENV, builder, f"Wheel-builder image{suffix}",
+            require_docker=require_docker, pull_if_missing=True, project=project,
+        ))
+    if usage.wheel_build or usage.tester_gate:
+        probe = resolve_environment_value(
+            CGROUP_PROBE_IMAGE_ENV,
+            context=EnvironmentResolutionContext.RELEASE,
+            configured_env=configured_env,
+            process_env=process_env,
+        )
+        rows.append(_check_local_image_precondition(
+            CGROUP_PROBE_IMAGE_ENV, probe, f"Cgroup probe image{suffix}",
+            require_docker=require_docker, pull_if_missing=False, project=project,
+        ))
+    if usage.dind:
+        rows.append(check_dind_image_precondition(
+            configured_env,
+            process_env=process_env,
+            require_docker=require_docker,
+            project=project,
+            label=f"DinD sidecar image{suffix}",
+        ))
+    return rows
 
 
 def check_dind_image_precondition(
@@ -295,11 +346,52 @@ def check_dind_image_precondition(
         configured_env=configured_env,
         process_env=process_env,
     )
-    return replace(
-        _check_local_image_precondition(
-            DIND_IMAGE_ENV, dind, label, require_docker=require_docker, pull_if_missing=False,
-        ),
+    return _check_local_image_precondition(
+        DIND_IMAGE_ENV, dind, label, require_docker=require_docker, pull_if_missing=False,
         project=project,
+    )
+
+
+def _step_argvs(config_text: str) -> list[list[str]]:
+    """Return well-formed argv lists from ``[steps.*]``; ignore malformed shapes."""
+    steps = tomllib.loads(config_text).get("steps")
+    if not isinstance(steps, dict):
+        return []
+    argvs: list[list[str]] = []
+    for step in steps.values():
+        commands = step.get("commands") if isinstance(step, dict) else None
+        if not isinstance(commands, list):
+            continue
+        for command in commands:
+            argv = command.get("argv") if isinstance(command, dict) else None
+            if isinstance(argv, list) and all(
+                isinstance(argument, str) for argument in argv
+            ):
+                argvs.append(argv)
+    return argvs
+
+
+def release_config_handler_usage(config_text: str) -> ReleaseHandlerUsage:
+    """Classify cmru-owned commands whose images the release preflight must inspect."""
+    wheel_publish_globs: list[str | None] = []
+    wheel_build = tester_gate = dind = False
+    for argv in _step_argvs(config_text):
+        if argv[:3] == ["cmru", "handler", "wheel-build"]:
+            wheel_build = True
+        if argv[:2] == ["cmru", "tester-gate"]:
+            tester_gate = True
+        if argv[:3] == ["cmru", "handler", "wheel-publish"]:
+            wheel_publish_globs.append(
+                argv[argv.index("--glob") + 1]
+                if "--glob" in argv and argv.index("--glob") + 1 < len(argv)
+                else None
+            )
+        dind = dind or _ENABLE_DOCKER_FLAG in argv
+    return ReleaseHandlerUsage(
+        wheel_build=wheel_build,
+        tester_gate=tester_gate,
+        dind=dind,
+        wheel_publish_globs=tuple(wheel_publish_globs),
     )
 
 
@@ -309,38 +401,79 @@ def release_config_enables_docker(config_text: str) -> bool:
     Reads the TOML structure; any other shape (a string where a table or list is
     expected, a non-string argv element) is ignored rather than raised.
     """
-    steps = tomllib.loads(config_text).get("steps")
-    if not isinstance(steps, dict):
-        return False
-    for step in steps.values():
-        commands = step.get("commands") if isinstance(step, dict) else None
-        if not isinstance(commands, list):
+    return release_config_handler_usage(config_text).dind
+
+
+def project_scm_dist(config_text: str) -> str | None:
+    """Read ``[project] scm_dist`` without inventing a tag-prefix default."""
+    project = tomllib.loads(config_text).get("project")
+    value = project.get("scm_dist") if isinstance(project, dict) else None
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def wheel_publish_selector_precondition(
+    usage: ReleaseHandlerUsage, *, project: str, distribution: str | None,
+    version: str | None,
+) -> GatePrecondition | None:
+    """Refuse an explicit ``--glob`` that cannot match this release's wheel."""
+    if not usage.wheel_publish_globs:
+        return None
+    if distribution is None:
+        return GatePrecondition(
+            project, "Wheel-publish selector", "SKIPPED",
+            "the release-source config declares no [project] scm_dist; "
+            "the publish handler will derive its default from the built wheel.",
+            "Declare [project] scm_dist to make the selector checkable before the release.",
+        )
+    if version is None:
+        return GatePrecondition(
+            project, "Wheel-publish selector", "SKIPPED",
+            "CMRU did not derive a release version for this project, so the wheel filename "
+            "cannot be checked before the build.",
+        )
+    escaped = re.sub(r"[-_.]+", "_", distribution).lower()
+    plausible = (
+        f"{escaped}-{version}-py3-none-any.whl",
+        f"{escaped}-{version}-cp311-cp311-manylinux_2_17_x86_64.whl",
+        f"{escaped}-{version}-1-py3-none-any.whl",
+    )
+    bad: list[str] = []
+    explicit: list[str] = []
+    for selector in usage.wheel_publish_globs:
+        if selector is None:
             continue
-        for command in commands:
-            argv = command.get("argv") if isinstance(command, dict) else None
-            if (
-                isinstance(argv, list)
-                and all(isinstance(argument, str) for argument in argv)
-                and _ENABLE_DOCKER_FLAG in argv
-            ):
-                return True
-    return False
+        explicit.append(selector)
+        if not any(fnmatch.fnmatchcase(name, selector) for name in plausible):
+            bad.append(selector)
+    if bad:
+        return GatePrecondition(
+            project, "Wheel-publish selector", "FAIL",
+            f"wheel-publish --glob value(s) {', '.join(repr(item) for item in bad)} "
+            f"cannot match a wheel for distribution {escaped!r} at version {version!r}.",
+            f"Use --glob {escaped}-*.whl (or another selector matching the built wheel), "
+            "then rerun the release.",
+        )
+    return GatePrecondition(
+        project, "Wheel-publish selector", "PASS",
+        f"wheel-publish selector(s) {', '.join(repr(item) for item in explicit)} "
+        f"can match {escaped!r} {version}.",
+    )
 
 
 def _check_local_image_precondition(
     variable: str, image_value: object, label: str, *, require_docker: bool,
-    pull_if_missing: bool = False,
+    pull_if_missing: bool = False, project: str = "cmru",
 ) -> GatePrecondition:
     image = image_value.strip() if isinstance(image_value, str) else ""
     if not image:
         return GatePrecondition(
-            "cmru", label, "FAIL",
+            project, label, "FAIL",
             f"{variable} has no non-empty value in the process environment or selected source config.",
             f"Set a non-empty {variable} in the process environment or selected source config, then retry.",
         )
     if shutil.which("docker") is None:
         return GatePrecondition(
-            "cmru", label, "FAIL" if require_docker else "SKIPPED",
+            project, label, "FAIL" if require_docker else "SKIPPED",
             f"Docker CLI is unavailable; {variable} image {image!r} was not inspected.",
             "Run the release where the Docker CLI and daemon are available, then retry."
             if require_docker else "",
@@ -354,28 +487,28 @@ def _check_local_image_precondition(
         detail = str(exc).strip() or type(exc).__name__
         if not require_docker and _is_docker_unavailable(detail):
             return GatePrecondition(
-                "cmru", label, "SKIPPED",
+                project, label, "SKIPPED",
                 f"Docker is unavailable; {variable} image {image!r} was not inspected ({detail}).",
             )
         return GatePrecondition(
-            "cmru", label, "FAIL",
+            project, label, "FAIL",
             f"Could not inspect {variable} image {image!r}: {detail}.",
             "Restore Docker daemon access on this host, then retry the release.",
         )
     if result.returncode == 0:
         return GatePrecondition(
-            "cmru", label, "PASS", f"{variable} image {image!r} is present locally.",
+            project, label, "PASS", f"{variable} image {image!r} is present locally.",
         )
     detail = (result.stderr or result.stdout or f"docker exited {result.returncode}").strip()
     if not require_docker and _is_docker_unavailable(detail):
         return GatePrecondition(
-            "cmru", label, "SKIPPED",
+            project, label, "SKIPPED",
             f"Docker is unavailable; {variable} image {image!r} was not inspected ({detail}).",
         )
     image_missing = "no such image" in detail.lower() or "no such object" in detail.lower()
     if image_missing and pull_if_missing and not require_docker:
         return GatePrecondition(
-            "cmru", label, "SKIPPED",
+            project, label, "SKIPPED",
             f"{variable} image {image!r} is not local. The wheel-build Docker run pulls a missing builder image by default; this dry-run did not verify registry availability.",
             f"Run `docker pull {image}` on this host to verify availability before release.",
         )
@@ -388,7 +521,7 @@ def _check_local_image_precondition(
             )
         except subprocess.TimeoutExpired:
             return GatePrecondition(
-                "cmru", label, "FAIL",
+                project, label, "FAIL",
                 f"{variable} image {image!r} was not local and `docker pull` timed out after "
                 f"{_BUILDER_IMAGE_PULL_TIMEOUT_SECONDS} seconds.",
                 f"Run `docker pull {image}` on this host, then retry the release.",
@@ -396,32 +529,32 @@ def _check_local_image_precondition(
         except (OSError, subprocess.SubprocessError) as exc:
             pull_detail = str(exc).strip() or type(exc).__name__
             return GatePrecondition(
-                "cmru", label, "FAIL",
+                project, label, "FAIL",
                 f"{variable} image {image!r} is not local and Docker could not pull it: {pull_detail}.",
                 f"Run `docker pull {image}` on this host, then retry the release.",
             )
         if pulled.returncode == 0:
             return GatePrecondition(
-                "cmru", label, "PASS",
+                project, label, "PASS",
                 f"{variable} image {image!r} was not local; `docker pull` succeeded. The wheel-build Docker run also pulls a missing builder image by default.",
             )
         pull_detail = (
             pulled.stderr or pulled.stdout or f"docker exited {pulled.returncode}"
         ).strip()
         return GatePrecondition(
-            "cmru", label, "FAIL",
+            project, label, "FAIL",
             f"{variable} image {image!r} is not local and its pull failed: {pull_detail}.",
             f"Run `docker pull {image}` on this host, then retry the release.",
         )
     if image_missing:
         pull_note = _PULL_NEVER_NOTES.get(variable, "")
         return GatePrecondition(
-            "cmru", label, "FAIL",
+            project, label, "FAIL",
             f"{variable} image {image!r} is not present on this Docker host.{pull_note}",
             f"Run `docker pull {image}` on this host, then retry the release.",
         )
     return GatePrecondition(
-        "cmru", label, "FAIL",
+        project, label, "FAIL",
         f"Could not inspect {variable} image {image!r}: {detail}.",
         "Restore Docker daemon access on this host, then retry the release.",
     )

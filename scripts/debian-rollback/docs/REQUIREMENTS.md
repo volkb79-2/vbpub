@@ -125,5 +125,5 @@ directory holds the reports for the 2026-12-12 runs because the central
 |---|---|
 | [../README.md](../README.md) | The product, what an install gives you, and the credential rules |
 | [INSTALLATION-ARCHITECTURE.md](INSTALLATION-ARCHITECTURE.md) | The three builders side by side, install flows, boot chains, SSH and password rules |
-| [DESIGN-GUIDE.md](DESIGN-GUIDE.md) | Why the decisions are what they are (D1–D45) |
+| [DESIGN-GUIDE.md](DESIGN-GUIDE.md) | Why the decisions are what they are (D1–D46) |
 | [ROLLBACK-RECOVERY.md](ROLLBACK-RECOVERY.md) | The recovery contract and acceptance scenarios |
