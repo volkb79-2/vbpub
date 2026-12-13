@@ -258,3 +258,54 @@ def test_acceptance_index_reports_each_gate_and_keeps_latest_failure(tmp_path: P
 
     assert "| path-a | 27.0.0-RC.1 | 28.0.0-MASTER+20261029-175210 | reapply | PASS | PASS | PASS | FAIL |" in index
     assert "tn-v27rc1-20g-path-b-patched-clean-20261031` | Retained but excluded" in index
+
+
+def _main_args(monkeypatch, argv: list[str]) -> dict[str, object]:
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(accept, "_run", lambda args: seen.update(vars(args)) or 0)
+    assert accept.main(argv) == 0
+    return seen
+
+
+def test_acceptance_lock_path_can_be_selected_by_cli(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    selected = tmp_path / "alternate-program" / "v1001.lock"
+    monkeypatch.setattr(accept, "LOCK_PATH", accept.LOCK_PATH)
+    monkeypatch.delenv("TRUENAS_ACCEPT_LOCK_PATH", raising=False)
+
+    args = _main_args(
+        monkeypatch,
+        [
+            "--from", "27.0.0-RC.1", "--start-state", "path-a",
+            "--to", "28.0.0-MASTER+20261029-175210",
+            "--lock-path", str(selected),
+        ],
+    )
+
+    assert args["lock_path"] == selected
+    assert accept.LOCK_PATH == selected
+    selected.parent.mkdir(parents=True)
+    with accept._host_lock():
+        assert selected.is_file()
+
+
+def test_acceptance_lock_path_environment_preserves_program_default(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    default = accept.LOCK_PATH
+    selected = tmp_path / "controller-home" / "v1001.lock"
+    monkeypatch.setattr(accept, "LOCK_PATH", default)
+    monkeypatch.setenv("TRUENAS_ACCEPT_LOCK_PATH", str(selected))
+
+    args = _main_args(
+        monkeypatch,
+        [
+            "--from", "27.0.0-RC.1", "--start-state", "path-a",
+            "--to", "28.0.0-MASTER+20261029-175210",
+        ],
+    )
+
+    assert args["lock_path"] == selected
+    assert accept.LOCK_PATH == selected
+    assert default == Path("/home/vscode/vbpub-release-program-20261027/v1001.lock")
