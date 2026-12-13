@@ -398,12 +398,12 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
         self.seq = self.seq.saturating_add(1);
         let mono_start_ns = now_ns;
 
-        let (rows, cgroups_skipped) = self.walk();
+        let walk = self.walk();
         let host = procfs::read_host(&self.fs, &self.proc_root, Bounds::POLICY);
         let busy = self.cpu_busy(&host);
         let topology = FixedTopology::with_default(DeviceTopology::Unknown);
-        let mut all_samples = Vec::with_capacity(rows.len());
-        for row in &rows {
+        let mut all_samples = Vec::with_capacity(walk.rows.len());
+        for row in &walk.rows {
             let snapshot = cgroup::read_cgroup(&self.fs, &row.path, Bounds::POLICY, &topology);
             let mut samples = self.absent_samples();
             fill_cgroup(
@@ -427,7 +427,7 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                     &self.positions,
                     &mut samples,
                     "probe.cgroups_skipped",
-                    measured(Value::U64(cgroups_skipped)),
+                    measured(Value::U64(walk.skipped)),
                 );
                 set(
                     &self.positions,
@@ -438,6 +438,10 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             }
             all_samples.push(samples);
         }
+        // The walk's own bounds (HOB-74): a tick that visited or stacked more than the row
+        // cap is a defect, never a partly published tick.
+        debug_assert!(walk.visits <= row_cap(self.cfg.max_rows));
+        debug_assert!(walk.stack_high_water <= row_cap(self.cfg.max_rows));
 
         let mono_end_ns = self.clock.mono_ns();
         let scan_ms = u32::try_from(mono_end_ns.saturating_sub(mono_start_ns) / 1_000_000)
@@ -454,11 +458,11 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             &self.cfg,
             self.seq,
             times,
-            &rows,
+            &walk.rows,
             &self.metrics,
             &all_samples,
         );
-        let entity_key = cgroup_key_index(&rows);
+        let entity_key = cgroup_key_index(&walk.rows);
         Tick::with_metric_columns(data, scan_ms, Arc::clone(&self.metric_columns), entity_key)
     }
 
@@ -517,18 +521,44 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             .collect()
     }
 
-    fn walk(&mut self) -> (Vec<WalkedRow>, u64) {
+    /// Walk the cgroup tree, bounded by the row cap (HOB-74).
+    ///
+    /// The row cap is `max_rows + 1`: one more than the largest number of rows a query
+    /// may ask for, because the dictionary-bearing refusal path asks the walk for exactly
+    /// that many rows. The walk's own bound is the same number:
+    ///
+    /// - it visits at most `cap` cgroups (`visits <= cap`);
+    /// - it keeps at most `cap` cgroup candidates on the stack
+    ///   (`rows.len() + stack.len() <= cap`, because a slot is only spent when the
+    ///   cgroup in it can become one row);
+    /// - it therefore lists at most `cap` directories of at most
+    ///   `Bounds::POLICY.max_entries` entries each, so a hostile tree cannot make the
+    ///   walk allocate or read beyond `cap × max_entries` names. That is arithmetic, not
+    ///   a timing claim: no test here asserts wall time.
+    ///
+    /// A cgroup past the cap is never expanded. Every directory the walk saw but did not
+    /// push (`skipped`) is counted once, and so is every cgroup popped after the visit
+    /// bound was spent; a subtree below a cgroup the walk never listed is not counted,
+    /// which is why `probe.cgroups_skipped` is a lower bound ("at least N"), as WIRE §4.7
+    /// says. A label past `MAX_LABEL_LEN` is not expanded either: every descendant's label
+    /// is only longer, so the subtree cannot be published.
+    fn walk(&mut self) -> WalkReport {
         self.registry.begin_round();
-        let cap = usize::try_from(self.cfg.max_rows)
-            .unwrap_or(usize::MAX)
-            .saturating_add(1);
+        let cap = row_cap(self.cfg.max_rows);
         let mut stack = vec![(self.cgroup_root.clone(), "/".to_string())];
-        let mut rows = Vec::new();
-        let mut skipped = 0u64;
+        let mut report = WalkReport::default();
         let mut seen = BTreeSet::new();
 
         while let Some((path, label)) = stack.pop() {
-            let publishable = rows.len() < cap && label.len() <= MAX_LABEL_LEN;
+            report.stack_high_water = report.stack_high_water.max(stack.len());
+            if report.visits >= cap {
+                // Past the visit bound: counted, never expanded. Its own children are not
+                // listed, so the counter only promises a lower bound.
+                report.skipped = report.skipped.saturating_add(1);
+                continue;
+            }
+            report.visits = report.visits.saturating_add(1);
+            let publishable = report.rows.len() < cap && label.len() <= MAX_LABEL_LEN;
             let identity = if publishable {
                 cgroup_identity(&self.fs, &path).ok().and_then(|identity| {
                     CgroupKey::new(identity.device(), identity.inode())
@@ -543,7 +573,7 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 match identity {
                     Some((_, key)) => match self.registry.observe(key, Some(&label)) {
                         Ok(inc) if seen.insert(inc) => {
-                            rows.push(WalkedRow {
+                            report.rows.push(WalkedRow {
                                 path: path.clone(),
                                 label: label.clone(),
                                 inc: inc.raw(),
@@ -551,23 +581,28 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                             });
                             published = true;
                         }
-                        Ok(_) => skipped = skipped.saturating_add(1),
+                        Ok(_) => report.skipped = report.skipped.saturating_add(1),
                         Err(ModelIdentityError::RegistryFull { .. }) => {
-                            skipped = skipped.saturating_add(1);
+                            report.skipped = report.skipped.saturating_add(1);
                         }
-                        Err(_) => skipped = skipped.saturating_add(1),
+                        Err(_) => report.skipped = report.skipped.saturating_add(1),
                     },
-                    None => skipped = skipped.saturating_add(1),
+                    None => report.skipped = report.skipped.saturating_add(1),
                 }
             } else {
-                skipped = skipped.saturating_add(1);
+                report.skipped = report.skipped.saturating_add(1);
+            }
+            if !publishable {
+                // A row at the cap and a label past its bound both stop the descent here:
+                // nothing below either one can be published this tick.
+                continue;
             }
 
             let children = match self.fs.list(&path, Bounds::POLICY.max_entries) {
                 Ok(children) => children,
                 Err(FsError::NotFound) if published => continue,
                 Err(_) => {
-                    skipped = skipped.saturating_add(1);
+                    report.skipped = report.skipped.saturating_add(1);
                     continue;
                 }
             };
@@ -576,6 +611,16 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 .filter(|entry| entry.is_dir())
                 .collect();
             directories.sort_by(|left, right| left.name.as_bytes().cmp(right.name.as_bytes()));
+            let room = cap.saturating_sub(report.rows.len() + stack.len());
+            if directories.len() > room {
+                // Every cgroup not pushed is left out of this tick. Its subtree is not
+                // listed, so this counts the frontier only: the counter is a lower bound.
+                let left_out = directories.len() - room;
+                report.skipped = report
+                    .skipped
+                    .saturating_add(u64::try_from(left_out).unwrap_or(u64::MAX));
+                directories.truncate(room);
+            }
             for entry in directories.into_iter().rev() {
                 let mut child_label = String::from(&label);
                 if child_label != "/" {
@@ -584,9 +629,10 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 child_label.push_str(&entry.name);
                 stack.push((path.join(entry.name), child_label));
             }
+            report.stack_high_water = report.stack_high_water.max(stack.len());
         }
         self.registry.end_round();
-        (rows, skipped)
+        report
     }
 
     fn sleep_until_deadline(&self, stop: &AtomicBool) {
@@ -599,6 +645,25 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             thread::sleep(Duration::from_nanos(wait));
         }
     }
+}
+
+#[derive(Debug, Default)]
+struct WalkReport {
+    rows: Vec<WalkedRow>,
+    skipped: u64,
+    visits: usize,
+    stack_high_water: usize,
+}
+
+/// The row cap a tick publishes: `max_rows + 1` rows.
+///
+/// One more than the largest number of rows a query may ask for, because the
+/// dictionary-bearing refusal path asks the walk for exactly that many (`current`'s
+/// `max_rows + 1` rule, WIRE §4.6). The walk's visit and stack bounds both come from it.
+fn row_cap(max_rows: u32) -> usize {
+    usize::try_from(max_rows)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1)
 }
 
 #[derive(Debug)]
@@ -1096,6 +1161,7 @@ pub fn spawn(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -1820,6 +1886,76 @@ mod tests {
         full.directory("/cg", 1);
         full.directory("/cg/a.slice", 2);
         assert_eq!(skipped(&mut sampler(full, "/cg", 16, 1)), 1);
+    }
+
+    #[test]
+    fn the_walk_visits_at_most_the_row_cap_of_a_tree_far_larger_than_it() {
+        // Three levels of five children: 156 cgroups, far past the cap of 4 (`max_rows`
+        // 3). The walk may visit, stack and publish at most 4, and the labels it keeps
+        // are the first four in preorder.
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        let mut inode = 2u64;
+        let mut frontier = vec![PathBuf::from("/cg")];
+        let mut total = 1u64;
+        for level in 0..3 {
+            let mut next = Vec::new();
+            for parent in &frontier {
+                for child in 0..5 {
+                    let path = parent.join(format!("l{level}n{child}"));
+                    fs.directory(path.clone(), inode);
+                    inode += 1;
+                    total += 1;
+                    next.push(path);
+                }
+            }
+            frontier = next;
+        }
+        let mut sampler = sampler(fs, "/cg", 3, 64);
+        let report = sampler.walk();
+        let labels: Vec<&str> = report.rows.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(total, 156, "the fixture tree is far larger than the cap");
+        assert_eq!(
+            labels,
+            ["/", "/l0n0", "/l0n1", "/l0n2"],
+            "exactly the cap is published"
+        );
+        assert!(
+            report.visits <= 4,
+            "the walk visits no more cgroups than it can publish"
+        );
+        assert!(
+            report.stack_high_water <= 4,
+            "the stack holds no more candidates than the cap"
+        );
+        assert!(
+            report.skipped >= 2,
+            "the two siblings the cap left out are counted"
+        );
+    }
+
+    #[test]
+    fn a_tree_deeper_than_the_walk_bound_is_truncated_and_counted_not_overflowed() {
+        // A 60-deep chain of publishable cgroups whose labels stay under MAX_LABEL_LEN
+        // (60 names of `nNN`), so the label bound cannot stop it: the visit bound must.
+        // The walk publishes the cap, counts the one cgroup it saw past it, and does not
+        // list anything below that (the counter is a lower bound, WIRE §4.7).
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        let mut path = PathBuf::from("/cg");
+        for (inode, level) in (2u64..).zip(0..60) {
+            path = path.join(format!("n{level:02}"));
+            fs.directory(path.clone(), inode);
+        }
+        let mut sampler = sampler(fs, "/cg", 3, 64);
+        let report = sampler.walk();
+        assert_eq!(report.rows.len(), 4, "the cap, not the chain's length");
+        assert_eq!(report.visits, 4, "the visit bound is the cap");
+        assert_eq!(report.skipped, 1, "the cgroup past the cap is counted once");
+        assert!(
+            report.stack_high_water <= 4,
+            "the chain never grows the stack past the cap"
+        );
     }
 
     #[test]
