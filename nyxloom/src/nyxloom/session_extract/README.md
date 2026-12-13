@@ -236,6 +236,7 @@ thread, and compaction labels, source paths and timestamps, and issue paths and
 details) is escaped at the rendering boundary: `|`, CR, and LF become `\|`,
 `\r`, and `\n`; TAB becomes `\t`; every other Unicode `Cc` control becomes
 lowercase `\xNN`; and Unicode `Zl`/`Zp` separators become lowercase `\uNNNN`.
+Unicode `Cs` surrogate characters also become lowercase `\uNNNN`.
 This prevents source values from forging rows, table cells, sections, or lines.
 Ordinary printable values are unchanged, and JSON keeps the original source
 values. The parent curve includes each sampling interval, each

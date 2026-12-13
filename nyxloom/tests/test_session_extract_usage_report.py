@@ -47,7 +47,7 @@ def _escaped_table_value(value: object) -> str:
             escaped.append("\\t")
         elif category == "Cc":
             escaped.append(f"\\x{ord(character):02x}")
-        elif category in {"Zl", "Zp"}:
+        elif category in {"Zl", "Zp", "Cs"}:
             escaped.append(f"\\u{ord(character):04x}")
         else:
             escaped.append(character)
@@ -1003,7 +1003,7 @@ def test_text_report_escapes_source_values_in_every_section(tmp_path):
     terminal_value = "\x1b[2K\x07\t\x9b31m\x85\u2028\u2029"
     root_id = "root|id\rnext\nID | Role | Model\nDeduplicated sources:"
     root_id += terminal_value
-    root_model = "model|root\rnext\nTotals by model:"
+    root_model = "model|root\rnext\nTotals by model:\ud800"
     root_effort = "effort|root\rnext\nTotals by day (UTC when the source has a timezone):"
     root_timestamp = "ts|root\rnext\nParent context growth:"
     thread_id = "thread|id\rnext\nCodex exec thread totals:"
@@ -1100,6 +1100,8 @@ def test_text_report_escapes_source_values_in_every_section(tmp_path):
         assert value not in rendered
     assert "\\nID \\| Role \\| Model\\nDeduplicated sources:" in rendered
     assert "\\x1b[2K\\x07\\t\\x9b31m\\x85\\u2028\\u2029" in rendered
+    assert "\\ud800" in rendered
+    assert not any(unicodedata.category(character) == "Cs" for character in rendered)
     assert not any(
         unicodedata.category(character) in {"Zl", "Zp"}
         or (
@@ -1108,6 +1110,7 @@ def test_text_report_escapes_source_values_in_every_section(tmp_path):
         )
         for character in rendered
     )
+    assert rendered.encode("utf-8")
     headings = (
         "Session family ",
         "ID | Role |",
@@ -1578,7 +1581,7 @@ def test_claude_usage_is_deduplicated_in_one_ordered_source_pass(monkeypatch, tm
     )
     first = UsageRecord(
         marker="first", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="message-1",
+        assistant_call=True, usage_payload_observed=True, message_id="message-1",
         timestamp="2026-12-10T00:00:00Z", model="model-a",
         effort="high", input_tokens=10, cache_creation_tokens=0, cache_read_tokens=0,
         output_tokens=2, context_tokens_override=10,
@@ -1655,7 +1658,8 @@ def test_conflicts_for_all_claude_ids_make_usage_unknown_and_pluralize(monkeypat
     )
     first = UsageRecord(
         marker="first-1", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="message-1", input_tokens=5,
+        assistant_call=True, usage_payload_observed=True,
+        message_id="message-1", input_tokens=5,
         cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
         cost_usd=0.25, cost_dimensions={"usd": 0.25}, cost_unit="USD",
     )
@@ -1721,7 +1725,8 @@ def test_claude_read_error_flushes_records_from_the_single_pass(monkeypatch, tmp
     )
     first = UsageRecord(
         marker="first", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="message-1", input_tokens=2,
+        assistant_call=True, usage_payload_observed=True,
+        message_id="message-1", input_tokens=2,
         cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
     )
     second = replace(first, marker="second", message_id="message-2", input_tokens=4)
@@ -1858,7 +1863,8 @@ def test_malformed_jsonl_and_source_read_error_are_both_disclosed(monkeypatch, t
     )
     observed = UsageRecord(
         marker="observed", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="message-1", input_tokens=3,
+        assistant_call=True, usage_payload_observed=True,
+        message_id="message-1", input_tokens=3,
         cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
     )
 
@@ -1917,7 +1923,8 @@ def test_claude_parse_error_keeps_read_rows_and_marks_partial(monkeypatch, tmp_p
     )
     observed = UsageRecord(
         marker="observed", source_format="claude-code", kind="call",
-        assistant_call=True, message_id="message-1", input_tokens=3,
+        assistant_call=True, usage_payload_observed=True,
+        message_id="message-1", input_tokens=3,
         cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
     )
 
@@ -3436,7 +3443,8 @@ def test_bad_member_stream_keeps_prior_rows_and_reports_indeterminate_source(mon
     def records(path, source_format, *, session_id=None, on_malformed_line=None):
         yield UsageRecord(
             marker="first", source_format=source_format, kind="call",
-            assistant_call=True, message_id="first-message", model="model-a", input_tokens=1,
+            assistant_call=True, usage_payload_observed=source_format == "claude-code",
+            message_id="first-message", model="model-a", input_tokens=1,
             cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
         )
         if path == root_path:
@@ -3961,12 +3969,14 @@ def test_parent_compaction_without_source_count_carries_estimated_context(monkey
     )
     call = UsageRecord(
         marker="call", source_format="claude-code", kind="call", assistant_call=True,
+        usage_payload_observed=True,
         message_id="call-message",
         timestamp="2026-12-10T00:00:00Z", model="model-a", effort="high", input_tokens=8,
         cache_creation_tokens=1, cache_read_tokens=2, output_tokens=3,
     )
     other_call = UsageRecord(
         marker="call-2", source_format="claude-code", kind="call", assistant_call=True,
+        usage_payload_observed=True,
         message_id="other-call-message",
         timestamp="2026-12-10T00:00:01Z", model="model-b", effort="medium", input_tokens=5,
         cache_creation_tokens=0, cache_read_tokens=0, output_tokens=1,
@@ -4136,6 +4146,22 @@ def test_totals_do_not_treat_identity_metadata_as_token_usage():
 
     assert totals.to_dict()["usage_observed"] is False
     assert totals.to_dict()["usage_records_observed"] == 0
+
+
+def test_claude_assistant_call_without_usage_flag_is_not_observed():
+    call = UsageRecord(
+        marker="call", source_format="claude-code", kind="call",
+        assistant_call=True,
+    )
+
+    assert call.usage_payload_observed is None
+    assert call.has_token_usage_observation is False
+    totals = usage_report._Totals()
+    totals.add(call)
+    result = totals.to_dict()
+    assert result["assistant_calls"] == 1
+    assert result["usage_records_observed"] == 0
+    assert result["usage_observed"] is False
 
 
 def test_run_directory_must_exist_as_a_directory(tmp_path):

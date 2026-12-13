@@ -1218,7 +1218,7 @@ def _table_cell(value: object) -> str:
             escaped.append("\\t")
         elif category == "Cc":
             escaped.append(f"\\x{ord(character):02x}")
-        elif category in {"Zl", "Zp"}:
+        elif category in {"Zl", "Zp", "Cs"}:
             escaped.append(f"\\u{ord(character):04x}")
         else:
             escaped.append(character)
