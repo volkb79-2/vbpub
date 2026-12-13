@@ -2027,7 +2027,7 @@ published candidate is deliberately withheld from abandonment.
 See the [design rationale](DESIGN-GUIDE.md#release-from-an-origin-backed-feature-worktree-ki-82)
 for why publication before PR merge is accepted and why squash/rebase integration is unsupported.
 
-### Drain release evidence from a `rel-*` worktree
+### Drain release evidence from a rel worktree
 
 An outer release worktree is removable. `cmru release --drain-root PATH` moves successful-release
 logs, declared artifacts, and declared gate evidence directly to a durable directory while
