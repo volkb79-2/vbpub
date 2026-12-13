@@ -263,3 +263,35 @@
 - The earlier Pi review remains PASS WITH NOTES. The requested Codex2 Sol
   medium exact-series review continues on the fixed candidate; local merge and
   cleanup remain pending its result.
+
+## 2026-12-13 — Sol medium series review findings
+
+- The final Codex2 review ran on the exact candidate
+  `9ebcedf4947cfb14317dafb4057b34bd084c8d73`, with the complete series range
+  `7c5ffdfb5c55e2f7b824bfdd6c10dad59ba7fcc4` → candidate. The review material
+  contained 43 Nyxloom files and 679,728 bytes, excluding the 12 older Pi R15–R26
+  reports. The wrapper recorded route `sol`, effort `medium`,
+  `EXIT=0 OUTCOME=CODE-EXIT`, `danger-full-access`, and `--ephemeral`; the worktree
+  remained clean at the same head before and after.
+- Verdict: FAIL, with two blockers and one documentation note. First, Claude
+  assistant records without usage set `assistant_call=False`, so a missing
+  message is omitted from call counts and its token dimensions. Second, the
+  text renderer leaves C0/C1 terminal controls and Unicode line/paragraph
+  separators unescaped. The non-blocking note is that `nyxloom/docs/DESIGN-GUIDE.md`
+  still says an existing derived run sibling outranks the configured
+  `--runs-dir`, contrary to the implementation and test. Full review:
+  `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-codex2-series-rereview-20261213-sol-medium.last.txt`.
+- The review confirms prior findings 1–10 closed. Finding 11 is only partly
+  closed: existing pipe/CR/LF cases pass, but terminal controls remain exposed.
+  It also confirms the `5477009` table-test selector correction is sound and
+  that no basename-relocation path found can publish complete coverage.
+- Attempted to dispatch the fixes using the selected OpenCode GitHub2 route in
+  run `nyxloom-nl70-sol-review-fixes-20261213-github2`. The provider returned
+  HTTP 402 `insufficient_balance`, blocked until `2026-12-14T07:17:33Z`; the
+  wrapper exited `EXIT=1` before creating a route marker or making code
+  changes. The worktree remains at `9ebcedf` and clean. The operator was asked
+  whether to wait for the account reset or switch implementation routes.
+- The `5477009` tester-unified PASS remains the latest gate. The two blockers
+  must be implemented, gated on a new exact code head, and re-checked by the
+  same Sol reviewer before local merge. Pi GitHub2 is also NOT SETTLED at this
+  time for the account-balance reason above; no Volker fallback was used.
