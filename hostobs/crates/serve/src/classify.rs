@@ -150,6 +150,8 @@ pub enum Call {
     Series(crate::query::SeriesArgs),
     /// `procs` with its checked page arguments.
     Procs(crate::query::ProcsArgs),
+    /// `resource-limits` with its checked unit name.
+    ResourceLimits(crate::resource_limits::LimitsArgs),
 }
 
 /// A request that passed every check.
@@ -367,6 +369,10 @@ fn call_of(
                 detail: Detail::Feature("subject"),
             }),
             Ok(series) => Ok(Call::Series(series)),
+            Err(error) => Err(bad_args(corr, &error)),
+        },
+        "resource-limits" => match crate::resource_limits::args(text) {
+            Ok(args) => Ok(Call::ResourceLimits(args)),
             Err(error) => Err(bad_args(corr, &error)),
         },
         "procs" => match crate::query::parse_procs(text, facts.operator) {

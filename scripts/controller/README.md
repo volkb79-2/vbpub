@@ -527,6 +527,7 @@ expiry only, never a token. `pi-impl.sh` points at this tool when a subscription
 The existing `luna` route remains available for side-by-side implementation
 runs while the favored Pi route gathers operating experience.
 
+
 The `deepseek` route uses the two locally configured Codex homes:
 `$HOME/.codex-opendesign-volker` and `$HOME/.codex-opendesign-github2`. Set
 `CODEX_HOME_DEEPSEEK_VOLKER` or `CODEX_HOME_DEEPSEEK_GITHUB2` to override either
@@ -800,6 +801,47 @@ the path taken by another writer after the checks, or a `cp` that fails — exit
 with `REVIEW-NO-REPORT` in the marker, because line 1 there is still pi-impl's
 `EXIT=0 OUTCOME=SUCCESS`. Two concurrent reviews of one worktree
 are not serialised; each sees the other's writes and both flag.
+
+## Every route in one table (what a controller can start, and with what)
+
+A controller needs one answer to "which launcher, which harness, which account, which model, how
+much effort, and can `start_job` start it?" The routes grew one at a time, so the answer was
+spread across four sections and the `start_job` tool's own enum. This table is the single view;
+when a route is added, **this table and `model-defaults.json` change in the same commit**. Read
+it as a decision key, not a catalogue: the last column is what limits a controller, and a `no`
+there is a real gap, not a preference.
+
+| job | route | launcher | provider / account | model (default) | effort | `start_job` |
+|---|---|---|---|---|---|---|
+| implementation, large | `luna` | `codex-impl.sh` | Codex / `codex:github2` (`~/.codex2`, plus plan) | `gpt-6-luna` | `xhigh` | `luna` |
+| review, independent | `sol` | `codex-review.sh` | Codex / `CODEX_HOME_REVIEW` (committed default `~/.codex` = `codex:volker`, free plan) | `gpt-6-sol` | `xhigh` | `sol` |
+| implementation, cheap | `deepseek-volker`, `deepseek-github2` | `codex-impl.sh` | Open Design gateway / pinned key | `deepseek-v4.1-flash-eco` | `high` | same names |
+| implementation, pi | `deepseek-pi`, `deepseek-pi-<account>` | `pi-impl.sh` | pi / Open Design (`opendesign_volker`, `opendesign_github2`) | `deepseek-v4.1-flash-eco` | `high` (committed default) | `deepseek-pi`, `deepseek-pi-volker`, `deepseek-pi-github2` |
+| review, pi | `deepseek-pi-<the other account>` | `pi-review.sh` | pi / Open Design | `deepseek-v4.1-flash-eco` | inherited | not exposed (`start_job` has no `pi-review` account enum for it) |
+| implementation / review on a **ChatGPT subscription** | `openai-codex-volker`, `openai-codex-github2` | `pi-impl.sh`, `pi-review.sh --account openai-<account>` | pi's built-in `openai-codex` provider / the same OAuth the codex CLI keeps in `~/.codex` and `~/.codex2` | from the agent dir's `settings.json` (`gpt-6-luna`), overridable with `PI_COROUTE_MODEL` | `PI_COROUTE_THINKING` (committed `xhigh`) | **no — the tool's route enum stops at the three `deepseek-pi-*` values** (`pi-ctl/core.mjs`'s `start_job` schema and its `pi-impl` route list), although `pi-impl.sh` implements both subscription routes and `pi-review.sh` accepts `openai-volker`/`openai-github2`. Filed as CTL-120. |
+
+How to check a row before using it:
+
+- **Codex:** `scripts/controller/ctl-limits.sh --route <luna|sol|deepseek-...>` (read-only, offline).
+- **pi, Open Design:** `scripts/controller/opendesign-accounts.py` reports the account states; a
+  blocked account is a fact the selection honors.
+- **pi, ChatGPT subscription:** `PI_CODING_AGENT_DIR=~/.pi-codex-<account> pi auth check
+  --provider openai-codex` (measured 2026-12-13: `github2` ready; `volker` invalid).
+
+Measured 2026-12-13 on the github2 subscription, so no one has to re-discover it:
+
+```bash
+PI_CODING_AGENT_DIR=~/.pi-codex-github2 \
+  pi -p --provider openai-codex --model 'gpt-6.2-sol' --thinking max '<prompt>'
+```
+
+`gpt-6.2-sol` answers through that provider at `max` (a 24-token smoke said `OK`), and the same
+model answers through `codex exec -m gpt-6.2-sol` under `CODEX_HOME=~/.codex2` — the `catalog_only`
+entry in `model-defaults.json` (`codex:github2`) predates that measurement and is no longer the
+whole truth. `model-defaults.json` still carries **no** entry for either pi subscription account,
+which is the second half of CTL-120: the registry that is documented as "the ONE place model effort
+defaults and account entitlement live" does not know the provider that a controller can now start
+by hand.
 
 ### Pi on Open Design
 

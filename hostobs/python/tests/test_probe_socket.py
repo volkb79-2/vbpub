@@ -29,6 +29,15 @@ FIXTURE_CGROUP = HOSTOBS_ROOT / "crates/kernel/tests/fixtures/cgroupfs"
 SELECTION = {"entities": [{"all": True}], "metrics": ["cpu.usage_usec"]}
 CHILD_WAIT_S = 30
 
+#: The `[resource_limits]` table this real-probe test configures. The table and both keys are
+#: required by the shipped parser. The resolver program is deliberately one that cannot exist:
+#: the tester image has no systemd, so this also pins that the probe STARTS on a host without a
+#: systemd client, and refuses the `resource-limits` request rather than the start-up. The
+#: fragment roots are never read here and only have to be absolute.
+RESOLVER_PROGRAM = "/nonexistent/systemctl"
+AUTHORED_ROOTS = ("/usr/lib/systemd/system", "/etc/systemd/system")
+AUTHORED_ROOTS_TOML = "[" + ", ".join(f'"{root}"' for root in AUTHORED_ROOTS) + "]"
+
 
 def import_reference():
     """The `python/reference/` decoders, with that directory on `sys.path`.
@@ -108,7 +117,11 @@ class RealProbeSocket(unittest.TestCase):
             f'dir = "{store_dir}"\n'
             f'tmpfs_dir = "{tmpfs_dir}"\n'
             "events_cap_bytes = 67108864\n"
-            "events_ring_bytes = 4194304\n",
+            "events_ring_bytes = 4194304\n"
+            "\n"
+            "[resource_limits]\n"
+            f"authored_fragment_roots = {AUTHORED_ROOTS_TOML}\n"
+            f'systemctl_path = "{RESOLVER_PROGRAM}"\n',
             encoding="utf-8",
         )
 
@@ -300,7 +313,7 @@ class RealProbeSocket(unittest.TestCase):
             connection = Connection.open(
                 self.address, "observer", client="m3-b5-annotate", timeout_s=CHILD_WAIT_S
             )
-            self.assertEqual(connection.verbs, ["hello", "annotate"])
+            self.assertEqual(connection.verbs, ["hello", "annotate", "resource-limits"])
             # WIRE 4.4: a level that serves no block verb reports the block keys as 0.
             self.assertEqual(connection.limits["max_rows"], 0)
 
@@ -435,7 +448,7 @@ class RealProbeSocket(unittest.TestCase):
             )
             self.assertIn("events", observe.verbs)
             self.assertIn("spans", observe.verbs)
-            self.assertEqual(observer.verbs, ["hello", "annotate"])
+            self.assertEqual(observer.verbs, ["hello", "annotate", "resource-limits"])
             status = observe.request("status", {})
             started = status["started_real_ns"]
             key = f"b6-{os.getpid()}-{time.monotonic_ns()}"

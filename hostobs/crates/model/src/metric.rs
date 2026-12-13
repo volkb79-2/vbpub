@@ -976,13 +976,10 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Scope::Daemon,
         Source::Probe,
     )?;
-    registry.declare(
-        "probe.resets",
-        MetricKind::Counter,
-        Unit::Count,
-        Scope::Daemon,
-        Source::Probe,
-    )?;
+    // `probe.resets` is deliberately not declared: the daemon has no reset event to count.
+    // The events ring counts what it displaces (`EventsStats::displaced`), which is event
+    // loss, not a reset, and it has no path into the sampler; declaring a counter with no
+    // producer would publish a zero that means nothing (HOB-129, D-HOB129-1).
     // derivations the model crate produces (rate of a counter over a real interval).
     registry.declare(
         "derived.cpu_pct",
@@ -1450,10 +1447,19 @@ mod tests {
             );
         }
         assert_eq!(
-            registry.get("probe.resets").map(|m| m.source()),
-            Ok(Source::Probe),
-            "the sampler's own counters are the probe's, not host facts"
+            registry.get("probe.resets"),
+            Err(MetricError::UnknownMetric {
+                name: "probe.resets".to_string()
+            }),
+            "probe.resets is un-declared: the daemon has no reset event to count (HOB-129)"
         );
+        for name in ["probe.cgroups_skipped", "probe.ticks_skipped"] {
+            assert_eq!(
+                registry.get(name).map(|m| m.source()),
+                Ok(Source::Probe),
+                "{name}: the sampler's own counters are the probe's, not host facts"
+            );
+        }
         assert_eq!(
             registry.get("probe.cgroups_skipped").map(|m| (
                 m.kind(),

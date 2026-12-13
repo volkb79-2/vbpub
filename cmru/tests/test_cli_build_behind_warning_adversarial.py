@@ -32,7 +32,10 @@ def test_build_warns_when_local_main_is_behind_but_uses_fetched_origin(monkeypat
             name: Path(name) / "cmru.toml" for name in names
         },
     )
-    monkeypatch.setattr(cli.transaction, "assert_local_main_not_ahead", lambda *_, **__: 2)
+    monkeypatch.setattr(
+        cli.transaction, "local_main_divergence_report",
+        lambda *_, **__: transaction.MainDivergence(behind=2),
+    )
     workspace_args = {}
     monkeypatch.setattr(cli.transaction, "create_workspace", lambda *args, **kwargs: workspace_args.update(kwargs) or workspace)
     child = []

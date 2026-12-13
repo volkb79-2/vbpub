@@ -170,7 +170,7 @@ for env_name in PI_CTL_POLL_MS PI_CTL_MAX_MESSAGE_BYTES PI_CTL_MAX_SEND_BYTES \
 done
 # Zero-overlap: every launched pi session gets its own storage directory and the
 # pane environment names it, so prompts/compact files/briefs never share a path.
-ctl_session_dir=$MAIN_ROOT/.controller-state/sessions/$session_id
+ctl_session_dir=$REPO_ROOT/.controller-state/sessions/$session_id
 mkdir -p -- "$ctl_session_dir"/{compact,briefs,reviews,runs}
 controller_env+=("CTL_SESSION_DIR=$ctl_session_dir" "CTL_SESSION_ID=$session_id")
 ready_token=$session_id-$$

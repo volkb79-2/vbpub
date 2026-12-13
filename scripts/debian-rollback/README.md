@@ -25,10 +25,15 @@ stages both the btrfs and ZFS installer payloads. Its resolved
 `FILESYSTEM=zfs`; when the key is absent, including when there is no config,
 the image selects btrfs. Every other value is refused. The ZFS branch uses
 ZFSBootMenu and refuses root SSH keys and the btrfs signed-shim marker, which
-the existing ZFS installer does not consume. The combined builder has only a
-synthetic-base offline build test: no real Debian Live ISO has been built from
-this candidate and no guest boot or install of the combined image has run. See
-[the installation architecture](docs/INSTALLATION-ARCHITECTURE.md#combined-filesystem-selection).
+the existing ZFS installer does not consume. The combined image has been built
+from the official Debian Live ISO and both of its branches have installed a
+disk and booted media-free in a guest: the btrfs branch with and without a DHCP
+answer (2026-12-10), and the ZFS branch with and without one (2026-12-12). The
+separate ZFS-only image is proven the same way. See
+[the installation architecture](docs/INSTALLATION-ARCHITECTURE.md), which has
+the three builders side by side in one table, and
+[REQUIREMENTS.md](docs/REQUIREMENTS.md) for what each image has been proven to
+do and what it needs to build, install and run.
 
 **For the btrfs ISO, the operator chooses at build time what the image ships**,
 and the build writes a document beside the image saying what it chose:
@@ -67,7 +72,9 @@ whether **the ISO itself is a credential**.
 The combined image's target bootloader, baked root SSH keys and signed-shim
 Secure Boot marker apply to its btrfs branch. The ZFS branch uses ZFSBootMenu;
 its existing installer refuses image-baked or config-provided root SSH keys
-and refuses the signed-shim marker.
+and refuses the signed-shim marker. That refusal belongs to the **combined**
+dispatcher: the separate ZFS-only image accepts a config-provided key and
+silently drops it (DR-196).
 
 **An ISO that embeds a secret is a credential, and it is created as one.** The
 image carries the crypt(3) hash of a `fixed` root password and/or the whole
@@ -196,7 +203,7 @@ and delete them.
 There is no "no password" image: every image ends up with a working console
 login — in `first-boot` mode the first boot makes and shows the password, and
 until then only a baked SSH key gets in. See
-[INSTALLATION-ARCHITECTURE.md](INSTALLATION-ARCHITECTURE.md), sections
+[INSTALLATION-ARCHITECTURE.md](docs/INSTALLATION-ARCHITECTURE.md), sections
 "SSH on the installed target" and "Root password and the credentials
 document", for the rules and the reasons.
 
@@ -213,6 +220,7 @@ they are not current status.
 |---|---|
 | [TODO.md](TODO.md) | Single current status page and work order |
 | [KNOWN_ISSUES_TODO_BACKLOG.md](KNOWN_ISSUES_TODO_BACKLOG.md) | Open items (DR-NN); closed items are in [archive/](archive/) |
+| [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) | What the product needs to build, install and run: builder host, guest host, RAM/disk per filesystem, install inputs, and what each image has been proven to do |
 | [docs/INSTALLATION-ARCHITECTURE.md](docs/INSTALLATION-ARCHITECTURE.md) | Canonical architecture, ISO variants, Debian changes, and install flows |
 | [docs/ROLLBACK-RECOVERY.md](docs/ROLLBACK-RECOVERY.md) | Recovery contract, boot-menu operator flow, state management, and acceptance scenarios |
 | [docs/DESIGN-GUIDE.md](docs/DESIGN-GUIDE.md) | Product goals, decisions, and design rationale |

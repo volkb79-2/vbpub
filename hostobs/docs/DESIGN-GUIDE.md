@@ -20,8 +20,11 @@ paths are not retained together. HOB-124 records the evidence and delivery crite
 
 The observer-level request uses `HOSTOBS_OBSERVER_SOCKET`. Trusted systemd fragment roots come
 from the required, nonempty `[resource_limits].authored_fragment_roots` list in
-`/etc/hostobs/hostobsd.toml` when this verb ships; the reader will have no inline fallback.
-Do not add this table before M5: the shipped parser refuses unknown tables (exit 2). It is an annotation-grade host fact: a
+`/etc/hostobs/hostobsd.toml`, and the systemd client the reader executes comes from the required,
+absolute `[resource_limits].systemctl_path` key beside it; the reader has no inline fallback for
+either, and since M5 the table is
+required: the parser refuses a configuration without it and a start-up refuses an empty list
+(an empty list would accept no unit while the observer advertises the verb). It is an annotation-grade host fact: a
 caller reads a current answer and writes its own annotation. The result carries facts directly, not
 as a metric column, a sample or a time window. Sampling would attach an age and tick boundary to
 host policy that the caller needs at the time it acts; a window would attribute facts over an
@@ -34,6 +37,118 @@ estate's documented typo'd-slice hazard is why the reader requires `LoadState = 
 `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`. It refuses the
 request if any part of that chain cannot be established.
 
+The systemd read is one bounded `systemctl show` child (three properties, a two-second deadline
+and a 16 KiB output bound) started in `crates/act`, the one package `tools/check-lints.py` lets
+start a process. It runs on the server thread, so `resource-limits` is the second backend call
+allowed to block after `annotate` (PROBE-PROCESS.md §(b)); what bounds it is the deadline itself
+plus six byte-bounded file reads per slice. The resolution is kept for the rest of the published
+tick (`D-HOB126-1`), so the first request naming a unit in a tick starts the child while every
+request still pays its six byte-bounded slice reads. The map is capped at `MAX_CACHED_UNITS`
+(128 distinct names, the observer level's `max_connections`, each at most `MAX_UNIT_BYTES` 256 B,
+so about 40 KiB): when it is full a resolution is paid for and not kept, never evicted, so a name
+the tick already answered from the cache keeps that answer. The program is the configured
+`[resource_limits].systemctl_path`, never a compiled-in name looked up in `PATH`. Two alternatives stay rejected: a system-bus client
+of our own (no such crate is in the lock file, and a hand-rolled bus is a second protocol to
+keep correct) and a worker pool with completion events (PROBE-PROCESS.md §(b), lost with D5).
+
+**`D-HOB126-1`: the resolution is keyed by the published sequence, never by a clock.** A tick is
+this protocol's unit of published state: every turn answers from exactly one published tick, so
+a resolution — a `control_group` or a refusal — carries that tick's attribution and nothing
+else. A wall-clock TTL was the alternative: it expires inside a tick, so
+two requests served under one tick could answer from two different resolutions with no published
+event between them to explain the difference, and a retry inside the tick could not be told
+whether it repeats the tick's answer. A `now_ns` key is the same mistake in a smaller shape: the
+driver sets the turn's clock at the top of every serve loop iteration (`begin_turn`), so every
+turn would look new and the cache would never be hit. The key is therefore `tick.seq()`, a new
+sequence clears the map (`store`), and
+`the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts` moves
+`begin_turn(3)` with the published sequence still 2 and asserts the resolver is not asked again.
+
+**The slice facts stay per request.** They are the live facts a caller acts on: `memory.current`,
+`cpu.max` and both PSI windows move between requests inside a tick, and WIRE §4.13's premise is an
+annotation-grade reading of the host as it is when the caller asks. Caching the whole answer (facts
+and resolution together) stays rejected for that reason; caching the resolution is what removes
+the child without making the fact set stale.
+
+**The cache is process-wide, and refusals are shared like successes.** It sits on
+`ProbeBackend`, one per probe, so one observer's resolution — a refusal included — is every other
+observer's answer for the rest of that tick while the cache keeps it (the cap above). That is accepted because the resolution is a host
+fact about a name, not about the caller: the verb is served at `observer` only, where every
+allowed client may read the same fact, and a refusal is exactly as shareable as a `control_group`.
+A per-connection cache was rejected: it would multiply the children by observers and let two
+observers in one tick attribute different resolutions to the same published tick. The cost is
+that one client's churn also answers for everyone else for the rest of the tick, which is the
+exposure window HOB-133's per-uid credit is owed to meter.
+
+**Why resolution does not move off the serve thread.** PROBE-PROCESS.md §(b)'s no-worker rule is
+what decides "answers in the turn": a worker pool with completion events was lost with D5, and a
+resolution whose result arrives over a later turn would hold a reply across turns, which WIRE §5's
+"no request waits" forbids. Serving the bounded child on the serve thread is admissible because
+the deadline bounds it; the cache is what stops a repeated name from paying that bound repeatedly.
+
+**Single flight is a property of the turn, not of the cache.** `get` → resolve → `store` is
+single-flight today only because the serve turn is single-threaded: `resource_limits` is
+dispatched inline and the cache's mutex is never held across the child. If serving ever becomes
+concurrent, two misses on one name resolve twice and the later `store` wins; nothing serialises
+them. Within the cap that makes "at most one resolution per name per tick" a guarantee per tick
+*and* per single-threaded turn, and a concurrent server has to revisit it.
+
+The unit's quality vocabulary is translated to the four wire states in exactly one place,
+`crates/kernel/src/resource_limits.rs`; the probe copies the four states variant for variant and
+adds no second interpretation.
+
+**The deployment grants the reader reads and nothing else.** The installed unit
+(`deploy/systemd/hostobs-probe.service`) needed no change for this adapter, and that is a
+result rather than an omission. `ProtectSystem=strict` mounts the whole hierarchy except
+`/dev`, `/proc` and `/sys` read-only, so the configured program, both fragment roots and
+`/etc/hostobs/hostobsd.toml` stay readable, and `ProtectControlGroups=yes` does the same for
+`/sys/fs/cgroup`; read-only is enough for a reader. `RestrictAddressFamilies=AF_UNIX` already
+covers the pathname unix socket `systemctl` connects to and the three listening sockets, and
+`PrivateNetwork=yes` costs the resolver nothing because a network namespace does not unshare a
+filesystem socket, and `SystemCallFilter=@system-service` already includes `@process`, so starting
+the child needs no change either. No `ReadOnlyPaths=`, `BindPaths=`, `BindReadOnlyPaths=`, `TemporaryFileSystem=`
+or `InaccessiblePaths=` entry is added: a path exception would be a second place to keep the
+deployment's paths in sync with the configuration, and it would buy nothing that a read-only
+mount does not already give. `python/tests/test_deploy_units.py` pins the argument (ProtectSystem
+is `strict`, none of those five keys is set, `AF_UNIX` is the only address family,
+`PrivateNetwork` is present and the configured program and roots live under `/usr` and `/etc`).
+The slice reads are anchored at the cgroup mount, not at the sampler's root. systemd's
+`ControlGroup` is by definition the path below the cgroup mount, so the six files are read at
+`/sys/fs/cgroup<ControlGroup>`. Reusing `probe.cgroup_root` for them was the alternative, and it is
+rejected: PROBE-PROCESS.md §(g) licenses that key to be a subtree or a fixture tree, so re-rooting
+systemd's absolute paths under it makes a healthy slice answer `unsupported` for six files that
+exist — a complete, plausible reply that says the wrong thing. The read root is therefore a fixed
+host fact and not a configuration key. The slice chain is read out of that same path —
+`slice_ancestors` walks the `.slice` components of the resolved absolute `ControlGroup` — so a
+`loaded` unit whose `ControlGroup` is empty has no chain to walk, and it answers `unit-not-running`
+(WIRE §4.13) rather than with a partial fact set.
+
+Reading systemd's `Slice` property is the recorded alternative to that refusal: a fourth `-p` on the
+same `systemctl show` child, not a guess, would let a loaded-but-not-running `.service` still answer
+its ancestor slices, with the reply's `control_group` absent. Its cost is exactly that —
+`control_group` becomes nullable, so every consumer must tell "this build did not ask" apart from
+"the unit has no cgroup". It is not taken now: a nullable field outlives the round that adds it, and
+the queue that wants it (HOB-124's vm-lab retarget, slice limits for a unit that is not running)
+can pay for it in its own contract change. When that request arrives, this paragraph is the answer to
+"why not now".
+
+Two facts stay host facts, and no gate here proves them: whether the configured program exists
+and can reach a running systemd, and whether a real cgroup tree answers the six reads. A third
+assumption is the cgroup namespace: the probe must read the same cgroup tree systemd answers from.
+A probe whose cgroup namespace differs (the containerised deployment HOB-124 exists for) answers
+`unknown` for a slice it cannot see — "could not be determined" — and never `unsupported`, which
+would claim the kernel lacks the files.
+
+**The child's program is a deployment fact.** `systemctl_path` is required, absolute and
+without `..`; the probe validates its shape at start-up and never its existence, so a host with
+no systemd client still starts and refuses each `resource-limits` request with `internal` — this
+build could not ask systemd, which is a different fact from `unit-unresolvable` (systemd reports
+that one itself, as `LoadState=not-found`). A bare `systemctl` resolved from `PATH` was rejected:
+the installed unit's
+`PATH` begins at `/usr/local/bin`, where a stray program would silently replace systemd's own
+client, and an inline name in code is a deployment fact hidden from the review that owns the
+configuration.
+
 `cpu.max` stays as quota and period. Dividing them into one derived number would lose the kernel's
 inputs, make `max` look numeric, and hide how callers should compare a child with its ancestors. A
 quota of `max` is no quota, not a very large quota; period remains its own value. PSI `avg10`,
@@ -41,10 +156,21 @@ quota of `max` is no quota, not a very large quota; period remains its own value
 
 The public refusal vocabulary is closed: `unit-unresolvable` (systemd cannot resolve the unit),
 `unit-not-loaded` (not loaded from an authored fragment root, including transient or typo-created
-slices), `cgroup-path-not-absolute` (resolved `ControlGroup` is not absolute), `unsupported` (the
+slices), `unit-not-running` (loaded, and its `ControlGroup` is empty because it is not running),
+`cgroup-path-not-absolute` (the `ControlGroup` it did resolve is not absolute), `unsupported` (the
 kernel does not provide a fact), `not-implemented` (this build does not read a fact), and `unknown`
 (the fact could not be determined). The last three are fact states; they are not interchangeable,
-and `budget` is never used for them. The current build still reserves and does not serve the verb.
+and `budget` is never used for them. The verb is served at `observer`: the probe resolves one
+unit through systemd and reads each enclosing slice. No gate proves a real host's systemd or
+cgroup answer; only a host run does (the adapter's seams are what the gate tests).
+
+**The unit name is shaped before any resolver sees it.** `unit` is 1..256 bytes of systemd's own
+charset: the class `[A-Za-z0-9:_.@\-]` plus the backslash `\` systemd uses to escape a
+character. It is deliberately not §4.2's 64-byte lower-case `name` grammar — unit names are
+case-sensitive and carry `@`, `:` and `\` — and it may not start with `-`: the name is handed to
+the configured client as one argv element, so a leading dash is refused before it can look like an
+option. A name outside that shape is `bad-request` with `detail.key` `unit`, and systemd is never
+asked; the shape decides only that the name is spellable, never that the unit exists.
 
 **One vocabulary for fact states.** A leaf `state` is not a second quality language: it maps the
 `model` quality vocabulary to the four `resource-limits/1` states once, here. `value` is the
@@ -136,6 +262,97 @@ and because a varint `u64` above 2^53 invites an `f64` round trip.
 - **Oversize is refused before allocation.** A frame declaring more than 16 MiB is
   rejected without using that number as an allocation size, and exactly 16 MiB is legal.
 
+## Wire: one registry for the closed code list (D-HOB128-1)
+
+WIRE §10's closed list existed as four copies — `Code::ALL`'s order and `Code::name`'s spellings,
+`client::ERROR_CODES`, the Python fixture `python/tests/fake_probe.py`'s list and §10's prose —
+held together by pairwise text pins (`ERROR_CODES` against `Code::ALL`, the fixture against
+`Code::name`'s arms, `Code::ALL` against `name()`). §10 was pinned only to the enum, pairwise — a
+WIRE-side edit and an enum-side edit could agree while the published contract changed with no
+third, independent copy to disagree — and the fixture was pinned to `Code::name`'s arms,
+never to §10. The drift survived in the pairs
+nobody spanned: the fixture was missing `data-gap` and `unit-not-running` while a test asserted
+it held every code, and `unit-not-running` reached the server with no client counterpart. A
+pairwise pin covers the pair somebody wrote, and the pair nobody wrote is where the list drifts.
+
+**`D-HOB128-1`: the list is one data file, and every copy is compared to it.**
+`fixtures/registry/error-codes.json` holds the Rust identifier, the wire spelling, the fixed
+`message`, the `detail` keys and the 1-based `position`, in §10's published order. Each copy has
+one comparison to that file, one test per copy, and a failure names the copy and the code — the
+counts, the first position whose order or spelling disagrees with both sides' text, and every
+name one side has and the other lacks. Nothing is generated from the file: the enum, the Rust
+lists and §10 are written by hand, and the comparisons are what keep them one list. Add a code
+to the registry first;
+[the recipe](ADDING-AN-ERROR-CODE.md) is the five-file change.
+
+**The order has a witness of its own.** Every entry states its 1-based `position`, and both
+loaders (`test-support/error-codes.rs`, `python/tests/test_closed_vocabularies.py`) assert the
+positions are exactly `1..N` in the file's order: a reorder that leaves the numbers behind
+fails, and so does a renumbering that contradicts the order, naming the entry and both numbers.
+Without it a reorder applied to the registry *and* every copy would be green, because every
+comparison reads the registry. `position` does not catch that coordinated edit: moving every
+entry, renumbering `1..N` and reordering every copy changes the published contract itself, and
+nothing outside the registry records the list's order. The obvious external anchor is not one:
+§5.4's connection-fatal sentence and §4.13's refusal vocabulary are set presentations with
+orders of their own that differ from this list's (§10 says the fatal codes "are a set, so that
+sentence does not define a second ordering"), and the fatal ten are not the first ten positions
+— `bad-request`, `unknown-verb` and `forbidden` sit between `shutting-down` and
+`binary-required`. `Code::fatal()`'s order is the enum's copy, not a third fact. That anchor
+would have encoded a false statement; what `position` does not cover is named here instead of
+implied, and the coordinated reorder is a change to the published contract that only review
+can catch.
+
+**The header is read, so neither field can go stale silently.** The file also states
+`version: 1` and `presented_in: "docs/WIRE.md section 10: Wire error codes"`. Both loaders read
+both: the version must be 1, and the named section's number and title must be a heading the
+document has, so moving or retitling §10 fails the registry's load instead of leaving the file
+pointing at a section that no longer exists.
+`presented_in`'s path is repo-relative: each loader resolves it beside the repository root, so
+an absolute path is not accepted. The fields of the file and of every entry are closed sets: an
+unread field fails the load rather than standing as a claim without a witness.
+
+**Alternatives, and why they lost.**
+
+- **Do nothing: the pins "cover" it.** They do not, and this round's drift is the measurement:
+  §10 was pinned only to the enum, pairwise — a WIRE-side edit and an enum-side edit could agree
+  while the published contract changed with no third, independent copy to disagree — and the
+  fixture was pinned to `Code::name`'s arms, never to §10. A different test asserted the
+  fixture held every code. A pin is only as wide as
+  the pair in it.
+- **A `build.rs`-generated `.rs`, or a generated copy of the list.** The enum's variants must
+  exist as source anyway, so generation puts the list back in a second place — a build step
+  writing a copy from the registry, which then needs its own comparison or becomes the drift it
+  was meant to prevent. It also reads a repo-relative path at build time: a packaged crate and a
+  `cargo build --offline` from a clean checkout have no such path, and these crates are
+  `publish = false` today only by accident of being internal. The cost buys no failure the
+  comparisons do not already have.
+- **A doc-rendered table only.** §10 would become a generated copy of the enum, so the writer is
+  a pairwise pin with a formatter, and the three code copies stay unjoined.
+- **A `const fn`-derived list.** A `const fn` can derive an index sequence; it cannot carry this
+  record. The registry holds per-code prose (`message`), a `detail` key list and the Rust
+  identifier, the enum's variants are declared by hand whatever happens, and ordering by
+  derivation would put order and meaning outside the one file — the defect again.
+
+**Where the file lives, and what is deliberately not in it.** It sits under `fixtures/registry/`,
+not `fixtures/wire/`: that directory's enumeration already skips two non-case files
+(`quality.json`, `event-names.json`) in five hand-maintained allowlists, and a third vocabulary
+there would grow five copies of that list — the same defect one directory over. No build step
+reads the registry: the tests read it by path beside `CARGO_MANIFEST_DIR`. A fatality is not in
+it: §10 defers "the connection-fatal ones" to `Code::fatal()` and §5.4's own order, so §5.4 owns
+that fact and its copies (`FATAL_CODES` and `serving_hostile`'s `FATAL`) stay pinned by §5.4's
+own tests.
+
+**The public surface: the vocabulary is the same, the container changed.** `Code::ALL` and
+`ERROR_CODES` became slices (`&[Code]`, `&[&str]`; a `const`'s reference is `'static` implicitly,
+and clippy's `redundant_static_lifetimes`, denied by the lint lane, rejects the spelled form) so
+that neither `[Code; 28]` nor `[&str; 28]` remains: a reorder of the same length was silent under
+those counts, and the lists' lengths are now compared to the registry's. Indexing, `.len()`,
+`.contains()` and `.iter()` read the same; `for code in ERROR_CODES` and `for code in Code::ALL`
+now yield `&&str` and `&Code`. `Code`'s variants are unchanged, so an adopter's exhaustive
+`match` on `Code` is unaffected; and no document or example spelled the old array types. The
+compatibility fact is where an adopter meets the list: the README's registry paragraph states
+both slice types and the `&&str` an iteration yields.
+
 ## Data model: why identities are incarnations
 
 Plan v4 §C.1: a cgroup's identity is an incarnation id minted for `(mount id, cgroup
@@ -180,6 +397,85 @@ The no-rate outcome maps onto the closed quality vocabulary as: no baseline or z
 interval → `not-sampled`; reversed interval → `stale`; reset → `reset`; a missing sample
 propagates its own code; a value of the wrong type → `unsupported` (a caller defect
 visible in the quality column instead of a panic).
+
+## Data model: the sampler serves the table, and absence carries a reason
+
+`HOB-129` found nine names the model table declared and the sampler never published: a consumer
+that built a selection from the table (which [`LIVE-DEMO.md`](LIVE-DEMO.md) tells it to do) got a
+silently shorter column set. `D-HOB129-1` decided that the sampler grows to serve the table, not
+that the table shrinks to what the sampler happened to read. Three reasons.
+
+**A column is not a promise of a value.** A fact the kernel does not expose on this host still
+gets a column, with an `unsupported` or `absent` quality; a name with no column is
+indistinguishable from a name the server has never heard of, so the consumer cannot tell "this
+host has no zswap" from "this build has no zswap column". The table is the vocabulary and the
+quality byte is the answer; folding the two together loses one of them.
+
+**The vocabulary is what the estate acts on.** zswap and KSM state, the OOM-kill count and the
+host's busy share are facts a host decision is written against, so their names belong in the
+model whatever one kernel version answers.
+
+**A declared name needs a producer.** The table is a promise that a column exists, and a stored
+selection, a recorded transcript or a consumer's own config may name any declared metric; a
+declared name that no sampler can ever fill is a lie the vocabulary tells. Removing one is
+therefore a producer decision, not a compatibility one: an unregistered requested metric yields
+**no column**, not a refusal (WIRE §4.7), so a stored selection that still names it simply loses
+that column. The one name that did leave (`probe.resets`) left because it could never have a
+correct producer, not because it was inconvenient to serve.
+
+**Three reasons a cell can be missing, and they stay distinct.** `unsupported` is a feature the
+kernel does not provide here (zswap not loaded, debugfs unmounted, KSM not compiled in);
+`unreadable` is a file that is present but does not parse; `absent`/`not-sampled` is a fact the
+sampler took no reading for in that tick. A measured zero is a fourth thing, and only a read that
+produced `0` may say it. The sysfs readers map a missing feature file through the same
+`Absence::Feature` the cgroup readers use, and a parse failure keeps its own `unreadable` code, so
+the reasons do not collapse into one another.
+
+**The base page size is read, not assumed.** `/sys/kernel/debug/zswap/stored_pages` counts pages
+and the model declares `zswap.stored_bytes` in bytes, so the conversion is
+`stored_pages × AT_PAGESZ`, with the page size read once from `/proc/self/auxv` in
+`Sampler::new` and carried for the process's life (a constant of the process, not of a tick; a
+failed read is the same honest state on every tick rather than flickering). A
+literal `4096` is correct only on a 4 KiB-page kernel and under-reports on the 16 KiB and 64 KiB
+page targets by a factor of 4 or 16; publishing the page count under a byte name is the same
+error without the multiplication. When the page size cannot be read, the cell takes that read's
+own code instead of choosing a factor.
+
+**A switch is a closed code, not the file's text.** `/sys/module/zswap/parameters/enabled` writes
+`Y`/`N` and KSM's `run` writes `0`/`1`: one two-state fact in two spellings, and a State column
+carries `Switch`'s code (`0` off, `1` on). Rejected: passing the text through and letting each
+consumer map it, which turns one closed table into as many vocabularies as there are consumers,
+and leaves an unmapped spelling to become a silent unknown or a per-consumer error.
+
+**`probe.resets` was un-declared, not stubbed.** `D-HOB129-1` forbids a counter with no producer:
+a stub zero cannot be told from a measured "nothing was reset". The daemon's own counters are
+`probe.cgroups_skipped` and `probe.ticks_skipped`; the events ring's `EventsStats::displaced` is
+event loss and has no path into the sampler. Rejected: declaring the name with an always-`absent`
+column (a column that can never carry a value answers no question), and reporting `displaced`
+under a reset name (a different fact with a different meaning).
+
+**`cpu.busy_pct` measures its own interval.** The fact is computed from the sampler's own two
+`/proc/stat` aggregate readings, so the interval is the tick period widened by any skipped
+deadline. The first tick is `absent` (no previous reading, no interval), and so is a `/proc/stat`
+with only per-CPU rows (the aggregate keys are not there); a known tick column the file does not
+list (an older kernel writes fewer than ten) is `unsupported`, not `absent`; an interval in which
+no tick advanced is `not-sampled` (`0/0` has no rate); a tick counter that went backwards is
+`reset`. Rejected: carrying the previous value
+through a skipped tick (an interval that was not measured would publish a measurement),
+clamping a backwards counter, and dividing by the nominal period instead of the actual one — the
+rule §C.3 already states for every rate. `guest`/`guest_nice` are excluded from the sum because
+the kernel counts them inside `user`/`nice` already (proc(5)); adding them would double-count a
+guest's time.
+
+**The drift cannot recur.**
+`the_registry_and_the_sampler_publish_one_set_of_names_in_both_directions` compares the two
+tables as sets and fails naming `registry-only` and `sampler-only` separately (`derived.cpu_pct`
+is excepted by its `Source::Derived`, not by a hand-kept list). A registration with no mapping is
+the failure that hid nine names for a release; a mapping with no registration makes
+`Sampler::new` refuse at startup. The registry-only direction fails the guard by name; the
+sampler-only direction is a startup refusal that the lane's fail-fast reports before the guard
+itself can run (the demonstration record in `KNOWN_ISSUES_TODO_BACKLOG.md` shows both). Neither
+direction can now pass as a silent column count.
 
 ## Dictionary decoding: the wire list is the sender's numbering
 
@@ -561,7 +857,8 @@ readers have to dedupe again.
 `lint` runs formatting, Clippy with `-D warnings`, rustdoc with `-D warnings`, cargo-deny
 and the source lints; `selftest` runs nextest, doctests, llvm-cov and the per-crate
 line/region floors from `coverage-floors.toml`; `assay-r1` runs the same workspace command
-and lets assay's Rust R1 judge render the coverage verdict over 61 declared `src` files
+and lets assay's Rust R1 judge render the coverage verdict over 70 declared `src` files
+(its eight `source_roots`: the seven crates and `bins/probe`)
 at a 95.0% line floor. `conformance` runs the standard-library-only Python tests (no cargo).
 All four run in the `tester-unified-rust` image with Docker networking disabled, and the three
 that call cargo are offline and locked.
@@ -624,6 +921,17 @@ Scaffold identity tests are not a product-coverage claim. Floors are never lower
 is never excluded from coverage.
 The line-only Assay claim sits ON TOP of these per-crate line/region floors: the floors fire
 in the lane's argv (R0), assay judges the same artifact (R1), and neither replaces the other.
+
+`assay-r2` is that lane's changed-lines twin: it restricts the requested-base diff to the same
+`source_roots` and hands it to `cargo-mutants`, while `assay-r1` judges every executable line of
+its declared targets. The two root lists are equal on purpose — equality is what makes a file
+judged for coverage reachable by mutation — and `tools/check-assay-roots.py`, run by `lint`,
+refuses a root missing from either lane in either direction, checks that every whole-target
+`judge.targets` entry lies under a root (assay resolves that containment per run rather than at
+declaration time, HOB-130), and re-proves every refusal in `--self-test` (one root removed from
+each lane, one target placed outside every root). A difference would make the two halves of a
+release verdict describe different trees — coverage over source no mutation campaign can reach,
+or mutants in source no coverage target judges — so it is refused before either lane runs.
 
 Rust R2 (`cargo-mutants` judged by assay) is not adopted yet (R-3b in
 [`assay/docs/RUST-METHODOLOGY.md`](../../assay/docs/RUST-METHODOLOGY.md)), so the test-quality
