@@ -293,6 +293,23 @@ def test_host_wide_publish_prints_a_warning_and_reaches_docker_argv(rig, host, c
     assert values == ["0.0.0.0:22022:2222"]
 
 
+def test_publish_refuses_a_host_port_used_by_a_running_managed_guest(rig, host, capsys):
+    other = rig.root / "other-state"
+    other.mkdir()
+    running_guest_on(host, other)
+    [item] = host.running.values()
+    item["HostConfig"] = {
+        "PortBindings": {
+            "2222/tcp": [{"HostIp": "127.0.0.1", "HostPort": "22022"}],
+        },
+    }
+    base = rig.base("base.raw", RAW_BYTES)
+    assert rig.start(base, "--publish", "fwd1:22022") == 1
+    err = capsys.readouterr().err
+    assert "published host port 22022 for the vm-lab profile conflicts with running guest deb1" in err
+    assert host.cp_calls() == [] and host.docker_run_calls() == []
+
+
 # --- clone failure -----------------------------------------------------------------------
 
 
