@@ -1388,6 +1388,47 @@ def test_claude_no_usage_calls_do_not_conflict_with_measured_message_ids(
     assert "PRIVATE TRANSCRIPT CONTENT" not in rendered
 
 
+def test_claude_no_usage_message_ids_do_not_make_reused_uuid_ambiguous(tmp_path):
+    measured = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", _usage(10, 2, 3, 4),
+        message_id="message-a",
+    )
+    missing_b = _claude_call(
+        "2026-12-10T00:01:00Z", "model-a", {}, message_id="message-b",
+    )
+    missing_b["message"].pop("usage")
+    missing_c = _claude_call(
+        "2026-12-10T00:02:00Z", "model-a", {}, message_id="message-c",
+    )
+    missing_c["message"].pop("usage")
+    for row in (measured, missing_b, missing_c):
+        row["uuid"] = "reused-row-uuid"
+
+    source = _write_jsonl(
+        tmp_path / "claude-no-usage-ids.jsonl", [measured, missing_b, missing_c],
+    )
+    member = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=member, members=(member,),
+    )
+
+    report = build_usage_report(family)
+    session = report["sessions"][0]
+
+    assert session["assistant_calls"] == 3
+    assert session["usage_records_observed"] == 1
+    assert session["usage_observed"] is True
+    assert session["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 10, "missing_records": 2,
+    }
+    assert report["family"]["status"] == "complete"
+    assert not any(
+        issue["code"] == "ambiguous_claude_usage"
+        for issue in report["family"]["issues"]
+    )
+
+
 def test_claude_duplicate_usage_ignores_model_and_effort_metadata_differences(tmp_path):
     first = _claude_call(
         "2026-12-10T00:00:00Z", "model-a", _usage(10, 2, 3, 4), effort="high",
