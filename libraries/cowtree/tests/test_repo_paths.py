@@ -139,7 +139,7 @@ def test_load_reads_the_file_and_takes_the_repo_name_from_the_config_not_the_dir
     assert loaded.entries["iso"].cow == "downloads/iso"
 
 
-def test_a_worktree_resolves_to_the_same_cow_folders_but_keeps_its_own_plain_fallback(tmp_path):
+def test_a_worktree_resolves_to_the_same_cow_folders_but_keeps_its_own_plain_fallback(tmp_path, monkeypatch):
     main = load_repo_paths(write_repo(tmp_path, name="vbpub"))
     worktree = load_repo_paths(write_repo(tmp_path, name="rp-01-worktree"))
     area, environ, ops = btrfs_area(tmp_path)
@@ -147,7 +147,16 @@ def test_a_worktree_resolves_to_the_same_cow_folders_but_keeps_its_own_plain_fal
     plain_worktree = worktree.resolve("iso", environ={}, ops=ops)
     assert plain_main.path == main.root / "downloads/iso"
     assert plain_worktree.path == worktree.root / "downloads/iso"
-    (area / "myrepo" / "downloads" / "iso").mkdir(parents=True)
+    target = area / "myrepo" / "downloads" / "iso"
+    target.mkdir(parents=True)
+    real_lstat = os.lstat
+    monkeypatch.setattr(
+        repo_paths.os,
+        "lstat",
+        lambda path, *args, **kwargs: (
+            SimpleNamespace(st_ino=256) if os.fspath(path) == str(target) else real_lstat(path, *args, **kwargs)
+        ),
+    )
     got_main = main.resolve("iso", environ=environ, ops=ops)
     got_worktree = worktree.resolve("iso", environ=environ, ops=ops)
     assert got_main.mode == got_worktree.mode == "cow"
@@ -318,13 +327,33 @@ def test_a_broken_area_is_loud_not_a_silent_fallback(tmp_path):
         loaded.provision("iso", environ=environ, ops=FakeOps(filesystem="btrfs"))
 
 
-def test_plain_mode_when_the_cow_directory_is_missing_or_not_a_directory(tmp_path):
+def test_missing_or_non_directory_cow_target_is_plain_but_a_plain_directory_is_refused(tmp_path):
     loaded = load_repo_paths(write_repo(tmp_path))
     area, environ, ops = btrfs_area(tmp_path)
     assert loaded.resolve("iso", environ=environ, ops=ops).mode == "plain"
     (area / "myrepo" / "downloads").mkdir(parents=True)
     (area / "myrepo" / "downloads" / "iso").write_text("a file", encoding="utf-8")
     assert loaded.resolve("iso", environ=environ, ops=ops).mode == "plain"
+    (area / "myrepo" / "downloads" / "iso").unlink()
+    plain_dir = area / "myrepo" / "downloads" / "iso"
+    plain_dir.mkdir()
+    # Deliberately changed: an existing plain directory is a broken CoW state, not a missing-folder fallback.
+    with pytest.raises(PathRefused, match="iso: .*plain directory.*repo-path iso --provision"):
+        loaded.resolve("iso", environ=environ, ops=ops)
+
+
+@pytest.mark.parametrize("contents", [(), ("existing.img",)])
+def test_resolve_refuses_empty_and_nonempty_plain_directories(tmp_path, contents):
+    loaded = load_repo_paths(write_repo(tmp_path))
+    area, environ, ops = btrfs_area(tmp_path)
+    target = area / "myrepo" / "downloads" / "iso"
+    target.mkdir(parents=True)
+    for name in contents:
+        (target / name).write_text("keep", encoding="utf-8")
+    with pytest.raises(PathRefused, match="iso: .*existing plain directory, not a subvolume") as caught:
+        loaded.resolve("iso", environ=environ, ops=ops)
+    assert str(target) in str(caught.value)
+    assert list(target.iterdir()) == [target / name for name in contents]
 
 
 def test_plain_mode_for_an_entry_without_cow_never_consults_the_area(tmp_path, monkeypatch):
@@ -364,7 +393,16 @@ def test_resolving_performs_no_write_and_never_calls_detect(tmp_path, monkeypatc
     root = write_repo(tmp_path)
     loaded = load_repo_paths(root)
     area = tmp_path / "area"
-    (area / "myrepo" / "downloads" / "iso").mkdir(parents=True)
+    target = area / "myrepo" / "downloads" / "iso"
+    target.mkdir(parents=True)
+    real_lstat = os.lstat
+    monkeypatch.setattr(
+        repo_paths.os,
+        "lstat",
+        lambda path, *args, **kwargs: (
+            SimpleNamespace(st_ino=256) if os.fspath(path) == str(target) else real_lstat(path, *args, **kwargs)
+        ),
+    )
     environ = {"MDT_COW_ROOT": str(area)}
     ops = WriteForbiddenOps(filesystem="btrfs")
     monkeypatch.setattr(repo_paths, "detect", lambda **_kwargs: pytest.fail("resolve must not call detect"))
@@ -381,6 +419,23 @@ def test_a_permission_error_while_looking_gives_the_plain_path_not_an_error(tmp_
     area = tmp_path / "area"
     (area / "myrepo" / "downloads" / "iso").mkdir(parents=True)
     got = loaded.resolve("iso", environ={"MDT_COW_ROOT": str(area)}, ops=DeniedOps(filesystem="btrfs"))
+    assert got == Resolved(loaded.root / "downloads/iso", "plain", "iso", None)
+
+
+def test_an_os_error_while_checking_the_subvolume_inode_gives_plain(tmp_path, monkeypatch):
+    loaded = load_repo_paths(write_repo(tmp_path))
+    area, environ, ops = btrfs_area(tmp_path)
+    target = area / "myrepo" / "downloads" / "iso"
+    target.mkdir(parents=True)
+    real_lstat = os.lstat
+
+    def lstat_with_denied_target(path, *args, **kwargs):
+        if os.fspath(path) == str(target):
+            raise PermissionError(13, "denied")
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(repo_paths.os, "lstat", lstat_with_denied_target)
+    got = loaded.resolve("iso", environ=environ, ops=ops)
     assert got == Resolved(loaded.root / "downloads/iso", "plain", "iso", None)
 
 
@@ -521,15 +576,25 @@ def test_provision_without_a_declared_compression_sets_no_property(tmp_path):
     ]
 
 
-def test_provision_refuses_an_existing_plain_directory_and_runs_no_command(tmp_path):
+@pytest.mark.parametrize(
+    ("contents", "remedy"),
+    [
+        ((), "empty; remove it with rmdir, then run repo-path iso --provision"),
+        (("vm.img",), "contains files; move them, then run repo-path iso --provision"),
+    ],
+)
+def test_provision_refuses_an_existing_plain_directory_with_its_repair_step(tmp_path, contents, remedy):
     loaded = load_repo_paths(write_repo(tmp_path))
     area, environ, ops = btrfs_area(tmp_path)
     target = area / "myrepo" / "downloads" / "iso"
     target.mkdir(parents=True)
+    for name in contents:
+        (target / name).write_text("keep", encoding="utf-8")
     fake = FakeBtrfs()
     with pytest.raises(PathRefused, match="iso: .*existing plain directory, not a subvolume") as caught:
         loaded.provision("iso", environ=environ, ops=ops, btrfs=fake.tools())
-    assert str(target) in str(caught.value) and fake.calls == []
+    assert str(target) in str(caught.value) and remedy in str(caught.value) and fake.calls == []
+    assert list(target.iterdir()) == [target / name for name in contents]
 
 
 def test_provision_creates_nothing_without_a_usable_area(tmp_path):
