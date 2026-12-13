@@ -4,11 +4,21 @@ from __future__ import annotations
 
 import json
 import re
+import runpy
+import sys
 import urllib.parse
-from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
+
 from nyxloom.session_extract.usage.anchors import COVERAGE_ASSUMPTIONS, KINDS, SOURCES
+from nyxloom.session_extract.usage import enum_docs
+from nyxloom.session_extract.usage.enum_docs import (
+    ENUM_BLOCK_END,
+    ENUM_BLOCK_START,
+    render_enum_block,
+    replace_enum_block,
+)
 
 PROJECT = Path(__file__).resolve().parents[1]
 DOCS = {
@@ -29,8 +39,20 @@ BACKLOG_TYPE_DOCS = (
     PROJECT / "docs" / "spine-documents-spec.md",
     PROJECT / "docs" / "CLI-REFERENCE.md",
 )
-SESSION_USAGE_ENUM_START = "<!-- BEGIN GENERATED SESSION-FAMILY-USAGE-V1 ENUMS -->"
-SESSION_USAGE_ENUM_END = "<!-- END GENERATED SESSION-FAMILY-USAGE-V1 ENUMS -->"
+NL70_REPORT = (
+    PROJECT
+    / "nyxloom-trove"
+    / "reports"
+    / "nyxloom-NL70-series-report-2026-12-13.md"
+)
+NL70_RECEIPT = (
+    PROJECT
+    / "nyxloom-trove"
+    / "reports"
+    / "nyxloom-NL70-tester-unified-receipt-2026-12-13.json"
+)
+RECEIPT_ROW_START = "<!-- BEGIN NL-70 TESTER-UNIFIED RECEIPT ROW -->"
+RECEIPT_ROW_END = "<!-- END NL-70 TESTER-UNIFIED RECEIPT ROW -->"
 
 
 def _slug(heading: str) -> str:
@@ -53,35 +75,35 @@ def _read_lf_text(path: Path) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _json_pointer_escape(segment: str | int) -> str:
-    return str(segment).replace("~", "~0").replace("/", "~1")
+def _invoke_enum_docs(args: list[str], monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["enum_docs", *args])
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(str(Path(enum_docs.__file__)), run_name="__main__")
+    return result.value.code, capsys.readouterr()
 
 
-def _schema_string_enums(
-    node: object, pointer: str = ""
-) -> Iterator[tuple[str, tuple[str, ...]]]:
-    if isinstance(node, dict):
-        enum_values = node.get("enum")
-        if isinstance(enum_values, list) and all(
-            isinstance(value, str) for value in enum_values
-        ):
-            yield pointer + "/enum", tuple(enum_values)
-        for key, child in node.items():
-            yield from _schema_string_enums(
-                child, pointer + "/" + _json_pointer_escape(key)
-            )
-    elif isinstance(node, list):
-        for index, child in enumerate(node):
-            yield from _schema_string_enums(child, pointer + "/" + str(index))
-
-
-def _render_session_usage_enum_block(schema: object) -> str:
-    lines = [SESSION_USAGE_ENUM_START]
-    for location, values in sorted(_schema_string_enums(schema)):
-        lines.append(f"- `{location}`")
-        lines.extend(f"  - `{value}`" for value in values)
-    lines.append(SESSION_USAGE_ENUM_END)
-    return "\n".join(lines)
+def _render_nl70_receipt_row(receipt: dict[str, object]) -> str:
+    claims = receipt["claims"]
+    r0 = claims[0]
+    r1 = claims[1]
+    assert r0["rigor"] == "R0"
+    assert r1["rigor"] == "R1"
+    coverage = r1["coverage"]
+    artifacts = receipt["artifact_paths"]
+    return (
+        f"| `{receipt['run_id']}` at commit `{receipt['commit']}` on "
+        f"`{receipt['host']}` | `{receipt['outcome']}`, exit "
+        f"`{receipt['exit_code']}`; base `{receipt['judgment']['resolved']['base']}`; "
+        f"R0 `{r0['status']}` / R1 `{r1['status']}`; "
+        f"R1 `{receipt['judgment']['r1']['mode']}`: "
+        f"{coverage['covered']:,}/{coverage['executable']:,} changed executable lines, "
+        f"{coverage['branches_covered']:,}/{coverage['branches_total']:,} branches "
+        f"in that judgment, {coverage['pct']:.1f}% of changed executable lines, "
+        f"{coverage['considered']} changed source files; scope `{receipt['scope']}`; "
+        f"slice OOM-kill event delta `{receipt['slice_oom_kill_delta']}` | "
+        f"`{artifacts['committed_receipt']}`; `{artifacts['wrapper_log']}`; "
+        f"`{artifacts['verdict_json']}`; `{artifacts['controller_artifacts_dir']}` |"
+    )
 
 
 def test_usage_docs_resolve_every_cross_document_anchor():
@@ -119,32 +141,200 @@ def test_every_backlog_type_choice_is_documented():
 
 
 def test_session_family_usage_enum_block_matches_schema_exactly():
+    assert enum_docs.DEFAULT_README == SESSION_USAGE_README
+    assert enum_docs.DEFAULT_SCHEMA == SESSION_USAGE_SCHEMA
     schema = json.loads(SESSION_USAGE_SCHEMA.read_text(encoding="utf-8"))
     readme = _read_lf_text(SESSION_USAGE_README)
-    assert readme.count(SESSION_USAGE_ENUM_START) == 1, (
+    assert readme.count(ENUM_BLOCK_START) == 1, (
         "session-family-usage README must contain exactly one enum block start marker"
     )
-    assert readme.count(SESSION_USAGE_ENUM_END) == 1, (
+    assert readme.count(ENUM_BLOCK_END) == 1, (
         "session-family-usage README must contain exactly one enum block end marker"
     )
 
-    start = readme.index(SESSION_USAGE_ENUM_START)
-    end = readme.index(SESSION_USAGE_ENUM_END)
+    start = readme.index(ENUM_BLOCK_START)
+    end = readme.index(ENUM_BLOCK_END)
     assert start < end, "session-family-usage enum block markers are out of order"
     assert start == 0 or readme[start - 1] == "\n", (
         "session-family-usage enum start marker must occupy its own line"
     )
-    end_after_marker = end + len(SESSION_USAGE_ENUM_END)
+    end_after_marker = end + len(ENUM_BLOCK_END)
     assert end_after_marker == len(readme) or readme[end_after_marker] == "\n", (
         "session-family-usage enum end marker must occupy its own line"
     )
 
     actual = readme[start:end_after_marker]
-    expected = _render_session_usage_enum_block(schema)
+    expected = render_enum_block(schema)
     assert actual == expected, (
         "session-family-usage README enum block must exactly match the "
         "schema-derived JSON Pointer locations and values"
     )
+
+
+def test_enum_docs_cli_render_mode_is_read_only_and_tracks_schema(
+    tmp_path, monkeypatch, capsys
+):
+    schema_path = tmp_path / "schema.json"
+    readme_path = tmp_path / "README.md"
+    schema = {"properties": {"state": {"enum": ["new", "done"]}}}
+    readme = (
+        f"before\n{ENUM_BLOCK_START}\nold block\n{ENUM_BLOCK_END}\nafter"
+    )
+    schema_path.write_text(json.dumps(schema), encoding="utf-8")
+    readme_path.write_text(readme, encoding="utf-8")
+    original = readme_path.read_bytes()
+
+    code, output = _invoke_enum_docs(
+        ["--schema", str(schema_path), "--readme", str(readme_path)],
+        monkeypatch,
+        capsys,
+    )
+
+    assert code == 0
+    expected = f"before\n{render_enum_block(schema)}\nafter"
+    assert output.out == expected
+    assert output.err == ""
+    assert readme_path.read_bytes() == original
+
+    changed_schema = {"properties": {"state": {"enum": ["new", "paused"]}}}
+    schema_path.write_text(json.dumps(changed_schema), encoding="utf-8")
+    changed_code, changed_output = _invoke_enum_docs(
+        ["--schema", str(schema_path), "--readme", str(readme_path)],
+        monkeypatch,
+        capsys,
+    )
+    assert changed_code == 0
+    assert changed_output.out != output.out
+    assert "  - `paused`" in changed_output.out
+    assert "  - `done`" not in changed_output.out
+    assert readme_path.read_bytes() == original
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_enum_docs_cli_write_mode_preserves_newline_convention(
+    tmp_path, monkeypatch, capsys, newline
+):
+    schema = {"properties": {"state": {"enum": ["ready", "blocked"]}}}
+    schema_path = tmp_path / "schema.json"
+    readme_path = tmp_path / "README.md"
+    schema_path.write_text(json.dumps(schema), encoding="utf-8")
+    original = (
+        f"before{newline}{ENUM_BLOCK_START}{newline}old block{newline}"
+        f"{ENUM_BLOCK_END}{newline}after{newline}"
+    )
+    readme_path.write_bytes(original.encode("utf-8"))
+
+    code, output = _invoke_enum_docs(
+        [
+            "--write",
+            "--schema",
+            str(schema_path),
+            "--readme",
+            str(readme_path),
+        ],
+        monkeypatch,
+        capsys,
+    )
+
+    assert code == 0
+    assert output.out == ""
+    assert output.err == ""
+    expected_block = render_enum_block(schema).replace("\n", newline)
+    assert readme_path.read_bytes() == (
+        f"before{newline}{expected_block}{newline}after{newline}".encode("utf-8")
+    )
+
+
+def test_enum_docs_cli_refuses_mixed_enum_without_writing(
+    tmp_path, monkeypatch, capsys
+):
+    schema_path = tmp_path / "schema.json"
+    readme_path = tmp_path / "README.md"
+    schema_path.write_text(
+        json.dumps({"properties": {"state": {"enum": ["ready", None]}}}),
+        encoding="utf-8",
+    )
+    readme_path.write_text(
+        f"{ENUM_BLOCK_START}\nold block\n{ENUM_BLOCK_END}\n", encoding="utf-8"
+    )
+    original = readme_path.read_bytes()
+
+    code, output = _invoke_enum_docs(
+        [
+            "--write",
+            "--schema",
+            str(schema_path),
+            "--readme",
+            str(readme_path),
+        ],
+        monkeypatch,
+        capsys,
+    )
+
+    assert code == 2
+    assert "enum at /properties/state/enum contains a non-string value at index 1" in output.err
+    assert output.out == ""
+    assert readme_path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("readme", "message"),
+    [
+        ("", "exactly one enum start marker"),
+        (f"{ENUM_BLOCK_START}\n", "exactly one enum end marker"),
+        (
+            f"{ENUM_BLOCK_START}\n{ENUM_BLOCK_END}\n{ENUM_BLOCK_END}",
+            "exactly one enum end marker",
+        ),
+        (
+            f"{ENUM_BLOCK_START}\n{ENUM_BLOCK_START}\n{ENUM_BLOCK_END}",
+            "exactly one enum start marker",
+        ),
+        (
+            f"{ENUM_BLOCK_END}\n{ENUM_BLOCK_START}",
+            "start marker must precede its end marker",
+        ),
+        (
+            f"prefix {ENUM_BLOCK_START}\n{ENUM_BLOCK_END}",
+            "start marker must occupy its own line",
+        ),
+        (
+            f"{ENUM_BLOCK_START}\n{ENUM_BLOCK_END} suffix",
+            "end marker must occupy its own line",
+        ),
+    ],
+)
+def test_enum_docs_refuses_damaged_marker_blocks(readme, message):
+    with pytest.raises(ValueError, match=message):
+        replace_enum_block(readme, render_enum_block({}))
+
+
+def test_enum_docs_escapes_json_pointer_segments_and_rejects_non_array_enum():
+    block = render_enum_block({"properties": {"a/b~c": {"enum": ["value"]}}})
+    assert "`/properties/a~1b~0c/enum`" in block
+    with pytest.raises(ValueError, match="enum at /properties/state must be an array"):
+        render_enum_block({"properties": {"state": {"enum": "ready"}}})
+
+
+def test_enum_docs_accepts_end_marker_at_eof_without_adding_a_final_newline():
+    readme = f"{ENUM_BLOCK_START}\nold block\n{ENUM_BLOCK_END}"
+    updated = replace_enum_block(readme, render_enum_block({}))
+    assert updated == render_enum_block({})
+    assert not updated.endswith("\n")
+
+
+def test_nl70_tester_unified_receipt_row_matches_json_excerpt_exactly():
+    receipt = json.loads(NL70_RECEIPT.read_text(encoding="utf-8"))
+    report = NL70_REPORT.read_text(encoding="utf-8")
+    assert report.count(RECEIPT_ROW_START) == 1
+    assert report.count(RECEIPT_ROW_END) == 1
+    start = report.index(RECEIPT_ROW_START)
+    end = report.index(RECEIPT_ROW_END)
+    assert start < end
+    assert report.rfind("\n", 0, start) == report.rfind("\n", 0, end)
+    actual = report[start + len(RECEIPT_ROW_START) : end]
+    expected = _render_nl70_receipt_row(receipt)
+    assert f"|{actual}|" == expected
 
 
 def test_usage_anchor_docs_distinguish_missing_default_and_explicit_stores():
