@@ -5,6 +5,7 @@
 # session; this script is the same write for a caller that is not inside pi
 # (main's shell, a controller script, an operator). Both produce one envelope
 # file, so the receiving extension cannot tell them apart.
+# Exit: 0 = queued; 2 = usage/refusal or a controller configuration-load refusal.
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
@@ -15,7 +16,7 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # caller's own environment always wins) -- the same layered source the pi
 # controller and the extension read, so a sender name or a size limit cannot
 # differ between the shell path and the extension path.
-controller_load_config
+controller_load_config || exit 2
 
 usage() {
   cat >&2 <<'EOF'

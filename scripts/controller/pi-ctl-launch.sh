@@ -74,7 +74,7 @@ MAIN_ROOT=$(dirname -- "$COMMON_GIT_DIR")
 # `thinking` came to default to `max` in one launcher and `high` in the other.
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
-controller_load_config
+controller_load_config || exit 2
 
 provider=${PI_CTL_PROVIDER:?PI_CTL_PROVIDER is not configured (see .env.controller)}
 case $provider in

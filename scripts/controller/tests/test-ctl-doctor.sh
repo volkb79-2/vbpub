@@ -247,6 +247,22 @@ run_doctor --
 ! grep -qE 'refused, never executed|runs nothing' "$SCRIPT_DIR/../README.md" "$SCRIPT_DIR/../docs/CONFIGURATION.md" "$DOCTOR" || fail 'the docs claim the env file is never executed'
 grep -qF 'PARSED as NAME=value assignments by lib.sh' "$DOCTOR" || fail 'the doctor header must say that the host file is parsed, not sourced'
 grep -qF 'PARSED (not sourced as a script) by' "$SCRIPT_DIR/../docs/CONFIGURATION.md" || fail 'CONFIGURATION must say that the host file is parsed, not sourced'
+fixture env-expansion; printf 'BROKEN=${CONTROLLER_CONFIG_TEST_MISSING:?still unset}\n' >> "$H/.env.controller.local"
+run_doctor -- --json
+expect_rc 1 'a failed value expansion is a doctor finding, not an empty exit-2 report'
+python3 - "$ROOT/out" <<'PY' || fail 'a failed expansion did not produce the normal JSON failure report'
+import json
+import sys
+
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc["ok"] is False
+assert any(
+    check["check"] == "env-file"
+    and "cannot interpret the value of BROKEN" in check["message"]
+    and check["fix"]
+    for check in doc["checks"]
+)
+PY
 
 # --- host table
 fixture hosts-missing; rm "$H/hosts.local.json"

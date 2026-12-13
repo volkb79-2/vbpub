@@ -13,7 +13,7 @@ set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
-controller_init
+controller_init || exit 2
 # Operator decision 2026-11-17: local gates run WITHOUT profiling data, so they behave the same before and after the
 # host's resource-observer cutover (the observer needs the rebuilt container). The caller can still set RUN_GATE_PROFILE=on.
 # A lane that declares resource_observer = "cgprofile" cannot run here at all: it goes to a remote gate worker (remote-gate.sh).

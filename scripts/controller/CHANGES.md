@@ -11,8 +11,10 @@ no separate version number, so entries are grouped by the work that landed.
   assignment parser does not implement. It also refuses a `NAME=value` line
   when the shell rejects the value expansion. The diagnostic names the file,
   line, and either the unsupported leading token or the key whose value failed;
-  the load exits 2, so no entry point can continue with committed defaults after
-  a host file it only partly understood. ANSI-C quoting (`$'...'`) remains
+  the loader returns 2 and every entry point exits 2, so no command can continue
+  with committed defaults after a host file it only partly understood. `dev`
+  and `ctl-doctor.sh` capture that status and render the loader's diagnostic
+  through their own reporting surfaces. ANSI-C quoting (`$'...'`) remains
   supported, including newline-valued paths.
 - Precedence is unchanged: a non-empty caller value beats the host file, the
   host file beats the committed defaults, and an explicitly empty caller value
