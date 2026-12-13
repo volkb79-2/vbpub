@@ -6,10 +6,21 @@ Use the local runner when API or patch acceptance needs a TrueNAS host. The
 runner starts a separate Docker container in the configured background slice,
 not a QEMU process inside the interactive devcontainer. It requires the
 environment values `CGROUP_PARENT_DEV_BACKGROUND` and
-`DOCKER_NETWORK_INTERNAL`, a running host cgroup inspector with system D-Bus
-access, an existing image containing QEMU, and local OVMF code and variable
-template files. The caller selects these explicitly so an absent or stale
-image or firmware file cannot silently choose a different build.
+`DOCKER_NETWORK_INTERNAL`, an existing image containing QEMU, and local OVMF
+code and variable template files. The caller selects these explicitly so an
+absent or stale image or firmware file cannot silently choose a different build.
+
+In cockpit mode, `tcg_vm.py` also needs exactly one running host cgroup
+inspector labelled `io.vbpub.hostctx=1`. The inspector must expose the host
+cgroup v2 filesystem at `/sys/fs/cgroup` and the system D-Bus socket at
+`/run/dbus/system_bus_socket`; every mount at or below those paths must be
+read-only. The runner refuses a missing, writable, or duplicate inspector.
+It resolves the launched Docker container's systemd scope through that D-Bus
+socket and reads the host cgroup filesystem, so `start` needs neither a host PID
+namespace nor `/hostproc`. The exported `host_pid_cgroup` helper still reads
+`/hostproc/<pid>/cgroup` when another caller invokes it, but no current TrueNAS
+start path does. Use `--plain-host` to check the local systemd manager,
+`/sys/fs/cgroup`, and `/proc/<pid>/cgroup` directly instead.
 
 Storage layout (estate convention, see the repository `AGENTS.md`): each guest's
 state directory defaults to `<vm-lab folder>/<name>/`, where the `vm-lab` folder of

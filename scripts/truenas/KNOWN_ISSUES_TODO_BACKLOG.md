@@ -27,7 +27,7 @@ detail lives. A FIXED entry means code, tests and docs landed together.
 | TN-15 | `unit` and `unit-boot-pool-patch` lanes are red on main: the live-UI Playwright pin (1.64.0) no longer matches the pwmcp contract (1.64.1) | Major | FIXED (truenas-red-20261118) |
 | TN-16 | `unit` and `unit-boot-pool-patch` lanes are red on main: the registered v27 RC.1 install bundle digest differs from the digest recomputed from the archive | Major | FIXED (truenas-red-20261118) |
 | TN-17 | Acceptance uses a fixed release-program lock path with no alternate-home override | Minor | FIXED 2026-12-13 |
-| TN-18 | TrueNAS docs miss the read-only cgroup and D-Bus mount requirement inherited from vm-lab (tracked as `vm-lab` VML-BL-11) | Minor | OPEN 2026-11-24 |
+| TN-18 | TrueNAS docs miss the read-only cgroup and D-Bus mount requirement inherited from vm-lab (tracked as `vm-lab` VML-BL-11) | Minor | FIXED 2026-12-13 |
 
 ## Entries
 
@@ -130,7 +130,10 @@ the precedence and the requirement that concurrent runs use the same lock.
 
 ### TN-18 TrueNAS docs miss the vm-lab mount requirement (cross-entry)
 
-Owned and tracked in `vm-lab/KNOWN_ISSUES_TODO_BACKLOG.md` VML-BL-11: `tcg_vm.py` inherits vm-lab's read-only
-cgroup and D-Bus mount requirement, which `docs/CONSUMERS.md` and `docs/DESIGN-GUIDE.md` do not mention; no
-TrueNAS test covers the new scope path, and `host_pid_cgroup` still needs `/hostproc`. This entry closes when
-VML-BL-11 does.
+FIXED 2026-12-13 with `vm-lab` VML-BL-11. The TrueNAS README, consumer
+guide and design guide now name the single `io.vbpub.hostctx=1` inspector and
+its read-only `/sys/fs/cgroup` and `/run/dbus/system_bus_socket` mounts.
+`tests/test_tcg_vm.py` witnesses the current scope path through the host
+systemd/D-Bus inspector and proves TrueNAS start does not call
+`host_pid_cgroup` or depend on `/hostproc`. The exported helper retains its
+explicit `/hostproc/<pid>/cgroup` contract for standalone callers.

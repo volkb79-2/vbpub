@@ -17,9 +17,21 @@ profile of that general launcher: it holds the TrueNAS labels, names, fixed
 sizing and ports and nothing else, so TrueNAS behavior stays as described here.
 A TrueNAS guest and a guest of another profile share one host-wide guest cap.
 
-The launcher derives host bind paths from Docker's live mount table and checks
-the systemd slice through the host D-Bus and cgroupfs exposed by the host
-inspector. It refuses an unloaded slice, a selected background slice without
+The launcher derives host bind paths from Docker's live mount table. In
+cockpit mode, it discovers exactly one running inspector labelled
+`io.vbpub.hostctx=1`. That inspector must bind the host cgroup v2 filesystem at
+`/sys/fs/cgroup` and the system D-Bus socket at
+`/run/dbus/system_bus_socket` read-only; a missing, writable, or duplicate
+inspector is refused. The launcher resolves the Docker container's systemd
+scope through that system D-Bus socket and reads limits and PSI through the
+read-only cgroup mount. This keeps the cockpit boundary without a host PID
+namespace or `/hostproc`. The exported `host_pid_cgroup` helper keeps its own
+`/hostproc/<pid>/cgroup` contract for callers that need a PID mapping, but the
+current TrueNAS start and post-start verification do not invoke it.
+`--plain-host` instead reads `/sys/fs/cgroup` and `/proc/<pid>/cgroup`
+directly and checks the local systemd manager.
+
+The launcher refuses an unloaded slice, a selected background slice without
 a finite `memory.max`, memory pressure above policy, an unverified Docker
 network/image, or more than three running managed guests. The default limit is
 three; the operator may lower it with `--max-concurrent-guests`. Starts share
