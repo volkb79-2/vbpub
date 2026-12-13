@@ -1092,3 +1092,20 @@
 
   Exit code: `0`. `git diff --check` passed. No tests or gates were run for
   this log-only append; no push or release occurred.
+
+## 2026-12-13 — final NL-70 gate and post-gate proof
+
+- The final close-out review at `458f8c1b8a6312a823d2eac9d1313d914ed49069` returned **PASS, no blockers**, with two LOW findings and four nits. Its adjacent route receipt records model `deepseek-v4.1-flash-eco`, thinking `high`, account `volker`; review report: `/workspaces/vbpub/artifacts/release-program-20261027/pi/reports/nyxloom-NL70-final-closeout-2026-12-13-volker.md`.
+- Luna `xhigh` implemented those findings in `f90d39c797d246ab602adba78f5eadd083702d15`. The exact added R1 source root is `tools/nl70_receipt_row.py`, alongside the existing `src` and `tools/jsonl-metrics.py` roots; the tools tree was not broadened. The implementation added a no-override, default-path `--check` test that pins the project, receipt, and report defaults to their canonical files. It also corrected the report dispositions to preserve the intentional renderer percentage assertion, record removal of the argparse wording assertion, and point LOW-E to the Verification section below. The implementation report is `/tmp/nyxloom-nl70-review-fixes-20261213-luna.md`.
+- First registered gate `rgw-20261213T231034-p1107407-tester-unified-v1001` ran on `v1001` at `f90d39c797d246ab602adba78f5eadd083702d15`, base `846faa9a158d8355639ce1f4f9a5951cd918e441`. R0 was PASS; R1 was FAIL with `UNCOVERED_LINES`; overall exit was 1. The changed-line judgment was 2,958/2,970 lines and 619/628 branches, 14 considered, 99.41634241245136%. All missing lines and branches were in `nyxloom/tools/nl70_receipt_row.py`. `slice_oom_kill_delta=0`; assay version `12.4.2.dev3043+gf90d39c79`. Wrapper log: `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T231034-p1107407-tester-unified-v1001.log`; verdict: `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T231034-p1107407-tester-unified-v1001.verdict-1.json`.
+- Luna `xhigh` made the test-only correction in `3f408fe3e6b61cfcd655f5fcb5d7806d9f9be942`, changing only `nyxloom/tests/test_usage_documentation.py`. The added cases cover malformed receipt shapes, invalid UTF-8 and multiline rows, valid non-object JSON, and idempotent write behavior. The implementation report maps each case to the uncovered branch: `/tmp/nyxloom-nl70-tool-coverage-fix-20261213-luna.md`.
+- Final registered gate `rgw-20261213T232957-p1157650-tester-unified-v1001` ran on host `v1001`, bound to exact code head `3f408fe3e6b61cfcd655f5fcb5d7806d9f9be942`, against base `846faa9a158d8355639ce1f4f9a5951cd918e441`. Assay version was `12.4.2.dev3044+g3f408fe3e`; R0 and R1 PASS, overall PASS, exit 0. The R1 changed-line judgment was 2,970/2,970 lines and 628/628 branches, 14 considered, 100.0%, scope `S1`; `slice_oom_kill_delta=0`. Wrapper log: `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T232957-p1157650-tester-unified-v1001.log`; verdict: `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T232957-p1157650-tester-unified-v1001.verdict-1.json`.
+- The read-only default-path check `python tools/nl70_receipt_row.py --check` returned `nl70_receipt_row: report row is current`, exit `0`.
+- The series report's `40dc54e` snapshot sentences that call the gate or post-gate proof pending remain historical statements as of that snapshot; this gate and proof entry supersede them for final close-out. The report itself was not changed.
+- After appending, ran `git diff --name-only 3f408fe3e6b61cfcd655f5fcb5d7806d9f9be942`. Exact output:
+
+  ```text
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+  ```
+
+  Exit code: `0`. The judged-file comparison from that head over `nyxloom/src`, `nyxloom/tests`, `nyxloom/tools`, `nyxloom/assay.toml`, the series report, and the tester-unified receipt was empty. `git diff --check` passed.
