@@ -23,6 +23,8 @@ import pytest
 from cmru import version_registry as registry
 from cmru import versions
 from cmru import config as config_module
+from cmru import cli
+from cmru import transaction
 from cmru.version_config import deep_merge_versions, parse_versions_section
 
 
@@ -6875,3 +6877,29 @@ age_source = "fixture"
     assert versions.main(["preview", "all", "--config", str(root_config)]) == 4
     captured = capsys.readouterr()
     assert "STALE" in captured.out and expected in captured.out
+
+
+def test_main_divergence_report_prioritizes_the_comparison_error(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(cli, "log_warn", warnings.append)
+    base = "a" * 40
+
+    cli._report_main_divergence(
+        transaction.MainDivergence(ahead=0, touched=(), error="boom"),
+        label="Local main", verb="release", base=base,
+    )
+    error = warnings[-1]
+    assert "Could not compare Local main with origin/main (boom)" in error
+    assert "release uses fetched origin/main aaaaaaaaaaaa regardless" in error
+    assert "is 0 commit(s) ahead of origin/main" not in error
+    assert len(warnings) == 1
+
+    cli._report_main_divergence(
+        transaction.MainDivergence(
+            ahead=1, touched=("cmru/changed.py",), error="boom",
+        ),
+        label="Local main", verb="release", base=base,
+    )
+    assert "Could not compare Local main with origin/main (boom)" in warnings[-1]
+    assert "is 1 commit(s) ahead of origin/main" not in warnings[-1]
+    assert len(warnings) == 2
