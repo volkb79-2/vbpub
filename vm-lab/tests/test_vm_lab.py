@@ -915,6 +915,31 @@ def test_force_stop_still_terminates_when_qmp_does_not_answer(monkeypatch, tmp_p
     assert "'unavailable'" in out
 
 
+def test_force_stop_still_terminates_when_qmp_answers_with_junk(monkeypatch, tmp_path, capsys):
+    """A half-crashed QEMU accepts the socket but emits unparseable JSON.
+
+    qmp_command parses every reply with json.loads, so junk raises JSONDecodeError (a ValueError). That is the
+    worst wedged-guest case, and the catch must include ValueError or the exception escapes before `docker kill`
+    and the guest is LEFT RUNNING — the inverse of this verb's contract.
+    """
+    import json as _json
+
+    def junk_qmp(_path, _command, *_a, **_k):
+        raise _json.JSONDecodeError("Expecting value", "", 0)
+
+    guests = iter([labelled_guest(GENERIC_PROFILE, tmp_path),
+                   labelled_guest(GENERIC_PROFILE, tmp_path, running=False)])
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: next(guests))
+    monkeypatch.setattr(vm_lab, "qmp_command", junk_qmp)
+    docker_calls: list[list[str]] = []
+    monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))
+    args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
+    assert vm_lab.cmd_force_stop(GENERIC_PROFILE, args) == 0
+    assert docker_calls == [["docker", "kill", "deb1"]]
+    out = capsys.readouterr().out
+    assert "QMP did not answer" in out
+
+
 def test_force_stop_refuses_an_other_profiles_guest(monkeypatch, tmp_path):
     docker_calls: list[list[str]] = []
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: labelled_guest(TRUENAS, tmp_path))
@@ -977,6 +1002,10 @@ def _fake_clock(step: float | None = None):
     `step` says otherwise.
     """
     clock = {"now": 0.0}
+    if step is not None and step <= 0:
+        # A zero (or negative) step would make the clock stand still again, which is the exact defect this
+        # helper exists to prevent: a poll loop under it never reaches its deadline. Refuse it loudly.
+        raise ValueError("_fake_clock step must be > 0; a frozen clock re-creates the OOM-per-masquerade")
 
     def monotonic() -> float:
         return clock["now"]

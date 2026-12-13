@@ -27,8 +27,14 @@ make_base() { # make_base ROOT ISO
 source /boot/grub/config.cfg
 # Live boot
 menuentry "live" {
-  linux /live/vmlinuz-test
-  initrd /live/initrd-test
+	linux	/live/vmlinuz-test boot=live components quiet splash findiso=${iso_path}
+	initrd	/live/initrd-test
+}
+menuentry "live (fail-safe mode)" {
+	linux	/live/vmlinuz-test boot=live components memtest noapic noapm nodma nosplash vga=788
+}
+menuentry "Verify integrity" {
+	linux	/live/vmlinuz-test boot=live components verify-checksums
 }
 GRUB
   printf 'kernel\n' >"$root/live/vmlinuz-test"
@@ -164,16 +170,26 @@ fi
 (cd "$WORK" && sha256sum --check combined.iso.sha256) >/dev/null \
   || { echo 'FAIL synthetic-build: output checksum does not match the built ISO' >&2; exit 1; }
 xorriso -osirrox on -indev "$WORK/combined.iso" -extract /boot/grub/grub.cfg "$WORK/grub.cfg" >/dev/null 2>&1
-# Every live entry must raise the RAM-backed overlay ceiling. The combined image can install as ZFS, whose DKMS
-# zfs.ko link cannot fit the default 50%-of-RAM tmpfs at 2048 MiB; see build-combined-iso.sh and decision D46.
-# Anchor the assertion on the `linux` LINE, not a bare contains-grep for the parameter: the bare form would also
-# match the explanatory comment the builder writes above the entries, and a comment is not a boot argument.
-linuxlines=$(grep -Fc -- $'\tlinux\t' "$WORK/grub.cfg")
-overlaylines=$(grep -F -- $'\tlinux\t' "$WORK/grub.cfg" | grep -Fc -- 'overlay-size=75%' || true)
+# Every entry THIS builder writes must raise the RAM-backed overlay ceiling. The combined image can install as
+# ZFS, whose DKMS zfs.ko link cannot fit the default 50%-of-RAM tmpfs at 2048 MiB; see build-combined-iso.sh and
+# decision D46.
+#
+# Earlier versions counted ALL tab-indented `linux` lines and demanded every one carry the parameter. That
+# invariant holds only for this test's own fixture: the real Debian Live base ships five tab-indented `linux`
+# lines and none of them can carry `overlay-size`, so the old assertion would have failed against a real base
+# while the image it produced was correct (an independent review reproduced `linux lines: 5, overlay lines: 2`
+# on a real build). Anchor on the entries this builder emits by their hook path, match the parameter as a
+# whitespace-delimited ARGUMENT (not a substring a comment could satisfy), and keep `|| true` on every grep:
+# under `set -euo pipefail` a zero-match grep aborts with no FAIL line.
+DRHOOK='live/config-hooks/10-dr-autoinstall'
+[ "$(grep -Fc -- "$DRHOOK" "$WORK/grub.cfg" || true)" = 2 ] \
+  || { echo "FAIL synthetic-build: expected 2 entries for the dr hook, found $(grep -Fc -- "$DRHOOK" "$WORK/grub.cfg" || true)" >&2; exit 1; }
+linuxlines=$(grep -F -- "$DRHOOK" "$WORK/grub.cfg" | grep -Fc -- $'\tlinux\t' || true)
+overlaylines=$(grep -F -- "$DRHOOK" "$WORK/grub.cfg" | grep -Fc -- 'overlay-size=75% ' || true)
 [ "$linuxlines" = 2 ] \
-  || { echo "FAIL synthetic-build: expected 2 live linux entries, found $linuxlines" >&2; exit 1; }
+  || { echo "FAIL synthetic-build: expected 2 live linux lines carrying the dr hook, found $linuxlines" >&2; exit 1; }
 [ "$overlaylines" = "$linuxlines" ] \
-  || { echo "FAIL synthetic-build: $linuxlines linux lines but only $overlaylines carry overlay-size=75%" >&2; exit 1; }
+  || { echo "FAIL synthetic-build: $linuxlines live linux lines carry the hook but only $overlaylines pass overlay-size=75%" >&2; exit 1; }
 xorriso -indev "$WORK/combined.iso" -find /dr -type f >"$WORK/dr-tree" 2>/dev/null \
   || { echo 'FAIL synthetic-build: could not read staged /dr tree' >&2; exit 1; }
 for member in \

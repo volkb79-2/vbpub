@@ -68,8 +68,9 @@ cleanly. Measured record:
 overlay from `overlay-size=`, so both ZFS-capable builders now pass
 `overlay-size=75%` on every live entry: at 2048 MiB the ceiling becomes about
 1536 MiB instead of 983 MiB, which clears the ~113 MiB shortfall. An image
-built from those builders therefore no longer needs 4096 MiB; an image built
-before them still does. Swap does **not** substitute: a tmpfs `size=` is an
+built from those builders is therefore **expected** to no longer need 4096 MiB
+(pending the proving run below); an image built before them still does. Swap
+does **not** substitute: a tmpfs `size=` is an
 account limit that a later `swapon` cannot raise (`man 5 tmpfs`), and the
 installer zaps the target and writes only ESP plus pool (D24), so there is no
 target swap partition anyway (D46 states the full reasoning).
