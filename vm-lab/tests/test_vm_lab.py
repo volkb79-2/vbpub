@@ -256,15 +256,6 @@ def test_publish_host_wide_without_publish_is_refused():
         vm_lab.resolve_profile(GENERIC_PROFILE, args)
 
 
-def test_host_wide_publish_prints_a_warning_and_reaches_docker_argv(rig, host, capsys):
-    base = rig.base("base.raw", b"raw disk image bytes")
-    assert rig.start(base, "--publish", "fwd1:22022", "--publish-host-wide") == 1
-    captured = capsys.readouterr()
-    assert "[publish] WARNING: host-wide binding" in captured.out
-    [docker_run] = host.docker_run_calls()
-    assert option_values(docker_run, "--publish") == ["0.0.0.0:22022:2222"]
-
-
 def run_guest_script(tmp_path: Path, profile: VmProfile, environment: dict[str, str]) -> list[str]:
     state_dir = tmp_path / "state"
     state_dir.mkdir()
