@@ -103,9 +103,12 @@ means the device-layer DHCP drop fixture (no DHCP answer at all).
 | ZFS-only | PASS 2026-12-12 | PASS 2026-12-12 | `.controller-state/sessions/bd4e7b45-184e-48a6-9f3b-506bfdd0b2c6/reports/TIER18-zfs-only-20261212.md` |
 | combined / btrfs, DR-97 release matrix | 47 PASS, 0 FAIL | — | `.controller-state/rollback/reports/TIER15-dr97-20261210.md` |
 
-All install guests were 4096 MiB except the btrfs ones at 2048 MiB (see §3).
-The controller's own session directory holds the reports for the 2026-12-12
-runs because the central `rollback/reports/` tree is frozen.
+Install guests were 4096 MiB for the ZFS runs and 2048 MiB for the btrfs ones,
+where 2048 MiB is also the RAM the corresponding installed disks **booted** at
+(§3). TIER 1.2's no-DHCP run boots the TIER 1.1 installed disk, so its RAM is
+that disk's boot setting, not a separate install. The controller's own session
+directory holds the reports for the 2026-12-12 runs because the central
+`rollback/reports/` tree is frozen.
 
 ## 6. Documents this page depends on
 
