@@ -128,10 +128,10 @@ trailer; its only provenance trailer is `Co-Authored-By`.
 
 The inspected commit bodies for `256ef7b6ca1a4b96523829d667b93cbc951cf3ad`,
 `dc50f1c28a393ca3e28ed95b9db01d49a024062a`,
-`d70cd6103e0c35d5ae1bab35f91f59c67dbe1ca0`, and
+`d70cd6103e0c35d5ae1bab35f91f59c67dbe1ca0`,
 `9da7b03509d8bc9f1571a0c4c44b65fb9ea472b6`, and
-`0905c49104ec72cbae11ce4fa6e7cf979fbd9eca` contain no `Implementation-Route`
-trailer. No route is assigned here to older history.
+`0905c49104ec72cbae11ce4fa6e7cf979fbd9eca` contain no
+`Implementation-Route` trailer. No route is assigned here to older history.
 
 Main sync, local feature merge, a Volker recheck after this report update, and
 cleanup of the two NL-70 worktrees remain pending. No push or release has
