@@ -260,6 +260,21 @@ state = json.load(open(sys.argv[1], encoding="utf-8"))
 assert state["ok"] is False and "extract exited 2" in state["reason"], state
 PY
 
+# 4b. An error followed by the extract's own help text must still report the
+#     CAUSE: the help names options, so the last line is not the reason.
+export FAKE_EXTRACT_RC=2
+export FAKE_EXTRACT_STDERR=$'[ERROR] fake extractor failure\nusage: fake-extract extract SESSION [options]'
+run "$ROOT/pc-help-after-error.out" pre-compact \
+  '{"session_id":"sess-1","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"auto"}' \
+  --state-dir "$STATE" --extract "$BIN/fake-extract"
+unset FAKE_EXTRACT_STDERR FAKE_EXTRACT_RC
+python3 - "$STATE/hooks/readback-state-sess-1.json" <<'PY' || fail 'a help-after-error build dropped the extractor diagnostic'
+import json, sys
+state = json.load(open(sys.argv[1], encoding="utf-8"))
+assert "[ERROR] fake extractor failure" in state["reason"], state
+assert "usage: fake-extract" not in state["reason"], state
+PY
+
 # 5. timeout: the 20 s hard cap keeps the hook responsive. --timeout 3 is above
 #    the 3 s the rest of this case needs, so no answer has to arrive inside a
 #    share shorter than a process start; the bound is 7 s above the budget.

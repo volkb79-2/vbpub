@@ -175,6 +175,13 @@ Use this order for each implementation task.
      scripts/controller/codex-impl.sh /path/to/worktree /absolute/path/brief.md task-run
    ```
 
+   Every Codex new launch, manual resume, and automatic continuation sets
+   `project_doc_max_bytes=131072`, so repository instructions such as this
+   checkout's `AGENTS.md` fit within Codex's project-document budget. The
+   installed CLI silently ignores a `-c` key it does not know, so the wrapper
+   probes the key before it claims the run and refuses to launch when the CLI
+   does not name it: a bound the tool ignores is worse than no bound.
+
    Pi is the favored Open Design DeepSeek route. Start the wrapper detached so
    the controller can return immediately; it writes run evidence under
    `$CONTROLLER_RUNS_DIR`:
@@ -1520,11 +1527,52 @@ lane and writes `$CONTROLLER_LOGS_DIR/<run>.log` with a binding line
 lane's own, 2 refusal, 3 identity or transport failure, 75 slots or PSI busy,
 76 `INCONCLUSIVE-OOM` (an OOM kill in the host's gate slice during the run,
 measured by the slice oom_kill delta; not a lane FAIL; a run-gate
-`BUDGET_EXCEEDED` verdict, read only from run-gate's own verdict line for the
-lane, is never 76 and keeps run-gate's exit 4; words in the lane's own output
-never decide either). Every setting is a `CONTROLLER_REMOTE_*` variable in
+`BUDGET_EXCEEDED` verdict, read only from a line in this run's `lane.log` that
+starts with the requested lane's verdict prefix (or its exact `.shard<K>of<N>`
+form), is never 76 and keeps run-gate's exit 4; similar lane names, quoted
+output, and words in the lane's own output never decide either. A shard PASS is
+reported as `SHARD PASS (not a full-run PASS; ...)`, never as the run's full-run
+verdict. A PASS is read only when `job.log` contains the runner's whole timestamped line
+`^<UTC timestamp> checkout <path> at <sha>$`; the job's echoed run-gate argv
+is not a binding. Every setting
+is a `CONTROLLER_REMOTE_*` variable in
 [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md); `CONTROLLER_REMOTE_GATE_HOSTS`
 is required. The weights sample is `remote-gate-weights.tsv.example`.
+Run names have the form `rgw-<UTC-second>-p<PID>-<lane>-<host>`, truncated to
+60 characters after the PID so same-second launches remain distinct. The
+runner writes directly into the public reader directory,
+`$CONTROLLER_REMOTE_OUT/<run>` (default
+`$CONTROLLER_HOME/remote-gates/<run>`). The wrapper refuses a name whose run
+record, final log, or verdict copies already exist, then reads that public
+record only after the runner returns and `meta.json` exists. The timestamp and
+wrapper PID make concurrent names distinct, and the runner repeats the
+directory-exists refusal before launch. There is no later staging or
+publication phase and therefore no `CREATED BUT NOT PUBLISHED` record state.
+While the run is live, and after a wrapper is interrupted, readers pointed at
+that same output directory can follow or stop it. **`--hosts-file` is required
+for every reader**: the host table is how a reader finds the host that owns the
+run, and the default (`~/.config/remote-gate/hosts.json`) does not exist in this
+estate — the controller's setting is `CONTROLLER_REMOTE_HOSTS_FILE`
+(`CONTROLLER_HOME/.env.controller.local` here points at
+`$CONTROLLER_PROGRAM_DIR/logs/host-sat-hosts.json`, and a shell gets it from
+`controller_init`).
+
+```bash
+hosts=${CONTROLLER_REMOTE_HOSTS_FILE:?set it from controller_init or the wrapper's log}
+out=${CONTROLLER_REMOTE_OUT:-$CONTROLLER_HOME/remote-gates}
+remote-gate --hosts-file "$hosts" --out-dir "$out" status  <run>
+remote-gate --hosts-file "$hosts" --out-dir "$out" logs -f <run>
+remote-gate --hosts-file "$hosts" --out-dir "$out" collect <run>
+remote-gate --hosts-file "$hosts" --out-dir "$out" cancel <run>
+```
+
+The wrapper's own run log names both paths it used (the launch hint prints the
+actual `--out-dir` and `--hosts-file` it passed, so recovering a wrapper-launched
+run needs no other source).
+
+A refusal or interruption before the runner wrote its own `meta.json` says
+`run record: NOT CREATED` and does not report or copy another run's log,
+verdict, or artifacts.
 `-- --base <ref>` (or `--base=<ref>`) after the commit is accepted as a spelling
 of `--base <ref>`: either way the base commit travels to the host with the
 bundle and `--base` is forwarded to the host's `run-gate` once.

@@ -966,10 +966,24 @@ def build_readback(
         if redacted:
             result["reason"] = f"extract exited {completed.returncode} ({WITHHELD})"
         else:
-            detail = (completed.stderr or completed.stdout or "").strip().splitlines()
+            # Both streams, because a tool that prints its help after an error
+            # leaves the cause on one and the usage text on the other; the last
+            # line is then help, not the reason. Prefer the line that is marked
+            # as an error, then any line that is not help text.
+            output = "\n".join(part for part in (completed.stderr, completed.stdout) if part)
+            detail = [line.strip() for line in output.splitlines() if line.strip()]
+            diagnostic = next((
+                line for line in detail
+                if re.match(r"(?i)^(?:\[error\](?:\s|:|$)|error:)", line)
+            ), None)
+            if diagnostic is None:
+                diagnostic = next((
+                    line for line in detail
+                    if not line.lower().startswith(("usage:", "options:")) and not line.startswith("--")
+                ), None)
             result["reason"] = (
                 f"extract exited {completed.returncode}: "
-                f"{detail[-1][:300] if detail else 'no output'}"
+                f"{diagnostic[:300] if diagnostic else 'no diagnostic output'}"
             )
         return _failed(state, log_path, result, completed.returncode, session)
     text = completed.stdout or ""
