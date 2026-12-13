@@ -837,3 +837,35 @@
   Exit code: `0`. The judged-path comparison is empty; the full post-gate
   delta contains only the report, receipt, and append-only log.
 - No tests or gates were run for this post-gate documentation proof.
+
+## 2026-12-13 — NL-70 final review residue implementation
+
+- Starting from clean candidate `28a56508f0e25967aa90e07e0fed64e7056ced8d`,
+  addressed the final Volker review's LOW-3, LOW-E, NIT-B/C/D/F/G/H/I/J and
+  design critique. The review returned PASS with no blockers at that candidate.
+- The receipt renderer and marked row now label `coverage.pct` as combined
+  line+branch coverage while retaining separate exact line and branch counts.
+  The committed receipt excerpt includes assay version
+  `12.4.2.dev3027+g7aa1d2838`; its oracle checks the exact value and that its
+  git suffix matches the first ten characters of the excerpt's commit.
+- The enum-block writer now refuses text fused after the start marker before
+  any write. The CLI adds a non-writing `--check` mode (0 current, 1 stale),
+  with `--check` and `--write` mutually exclusive. Tests cover current/stale
+  checks, unchanged README bytes, conflicting flags, and fused-start refusal.
+- The session-extract README now describes the complete schema inventory,
+  adopter-guide disposition summary, and fail-closed string-enum policy; its
+  no-write check command appears before the inventory heading, which directly
+  introduces the generated block.
+- The series report now separates the latest completed gate head from the
+  implementation candidate described, uses one current-status paragraph and
+  one route/integration summary, corrects the evidence-retention heading, and
+  maps prior review findings and recommendations to files and commits. Its
+  current gate remains `rgw-20261213T194342-p542614-tester-unified-v1001` at
+  `7aa1d28384864382711bf48469802c8467a8d789`; the changes in this pass await a
+  controller gate and a subsequent Volker recheck. Neither is claimed here.
+- The final post-receipt proof must compare `nyxloom/src`, `nyxloom/tests`,
+  `nyxloom/tools`, the NL-70 series report, and the committed receipt JSON.
+  An empty code-only comparison is not sufficient because the receipt-row
+  test reads both report files as fixtures. The controller will record the
+  exact post-gate comparison separately.
+- No tests or gates were run. No push or release occurred.

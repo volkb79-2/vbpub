@@ -395,13 +395,17 @@ count and first one-based physical line or per-session query row, without row
 content. A live JSONL transcript can end while its final write is in progress,
 so `partial` during an active session is expected; the report still discloses
 the skipped line and does not count it as usage.
+This package README is the complete inventory of the schema's string-valued
+enums. Adopter docs point here for completeness; `docs/CONSUMERS.md` also
+summarizes common codes by disposition. The generator accepts string-valued
+enums only and fails closed if an enum is mixed or contains a non-string value,
+so it never silently omits a schema choice. From the nyxloom project root, run
+`PYTHONPATH=src python -m nyxloom.session_extract.usage.enum_docs --check` to
+verify the block without writing (exit 0 when current, exit 1 when stale), or
+append `--write` to regenerate it after schema changes.
+
 String-enum inventory from `../schemas/session-family-usage-v1.schema.json`
 (JSON Pointer locations, values in schema order):
-
-This package README is the canonical complete enum inventory; adopter docs
-point readers here instead of duplicating the vocabulary. From the nyxloom
-project root, regenerate the block after schema changes with
-`PYTHONPATH=src python -m nyxloom.session_extract.usage.enum_docs --write`.
 
 <!-- BEGIN GENERATED SESSION-FAMILY-USAGE-V1 ENUMS -->
 - `/$defs/compaction/properties/role/enum`

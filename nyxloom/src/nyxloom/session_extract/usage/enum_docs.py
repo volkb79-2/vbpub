@@ -72,6 +72,12 @@ def replace_enum_block(readme: str, block: str) -> str:
         raise ValueError("README enum start marker must precede its end marker")
     if start and readme[start - 1] not in "\r\n":
         raise ValueError("README enum start marker must occupy its own line")
+    start_after_marker = start + len(ENUM_BLOCK_START)
+    if (
+        start_after_marker < len(readme)
+        and readme[start_after_marker] not in "\r\n"
+    ):
+        raise ValueError("README enum start marker must occupy its own line")
     if end and readme[end - 1] not in "\r\n":
         raise ValueError("README enum end marker must start on its own line")
 
@@ -95,7 +101,13 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Render or update the session-family usage README enum block."
     )
-    parser.add_argument("--write", action="store_true", help="write the README")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--write", action="store_true", help="write the README")
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="check whether the README enum block is current without writing",
+    )
     parser.add_argument("--schema", type=Path, default=DEFAULT_SCHEMA)
     parser.add_argument("--readme", type=Path, default=DEFAULT_README)
     return parser
@@ -107,6 +119,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         schema = json.loads(args.schema.read_text(encoding="utf-8"))
         readme = args.readme.read_bytes().decode("utf-8")
         updated = update_readme(readme, schema)
+        if args.check:
+            if updated == readme:
+                print("enum_docs: README enum block is current", file=sys.stderr)
+                return 0
+            print(
+                "enum_docs: README enum block is stale; run with --write to update it",
+                file=sys.stderr,
+            )
+            return 1
         if args.write:
             args.readme.write_bytes(updated.encode("utf-8"))
         else:

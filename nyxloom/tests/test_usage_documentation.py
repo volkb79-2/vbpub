@@ -99,7 +99,7 @@ def _render_nl70_receipt_row(receipt: dict[str, object]) -> str:
         f"R1 `{receipt['judgment']['r1']['mode']}`: "
         f"{coverage['covered']:,}/{coverage['executable']:,} changed executable lines, "
         f"{coverage['branches_covered']:,}/{coverage['branches_total']:,} branches "
-        f"in that judgment, {coverage['pct']:.1f}% of changed executable lines, "
+        f"in that judgment, {coverage['pct']:.1f}% combined line+branch coverage, "
         f"{coverage['considered']} changed source files; scope `{receipt['scope']}`; "
         f"slice OOM-kill event delta `{receipt['slice_oom_kill_delta']}` | "
         f"`{artifacts['committed_receipt']}`; `{artifacts['wrapper_log']}`; "
@@ -211,6 +211,55 @@ def test_enum_docs_cli_render_mode_is_read_only_and_tracks_schema(
     assert readme_path.read_bytes() == original
 
 
+def test_enum_docs_cli_check_mode_reports_current_and_stale_without_writing(
+    tmp_path, monkeypatch, capsys
+):
+    schema_path = tmp_path / "schema.json"
+    readme_path = tmp_path / "README.md"
+    schema = {"properties": {"state": {"enum": ["new", "done"]}}}
+    schema_path.write_text(json.dumps(schema), encoding="utf-8")
+    readme_path.write_text(
+        f"before\n{render_enum_block(schema)}\nafter\n", encoding="utf-8"
+    )
+    original = readme_path.read_bytes()
+
+    current_code, current_output = _invoke_enum_docs(
+        ["--check", "--schema", str(schema_path), "--readme", str(readme_path)],
+        monkeypatch,
+        capsys,
+    )
+
+    assert current_code == 0
+    assert current_output.out == ""
+    assert "README enum block is current" in current_output.err
+    assert readme_path.read_bytes() == original
+
+    schema_path.write_text(
+        json.dumps({"properties": {"state": {"enum": ["new", "paused"]}}}),
+        encoding="utf-8",
+    )
+    stale_code, stale_output = _invoke_enum_docs(
+        ["--check", "--schema", str(schema_path), "--readme", str(readme_path)],
+        monkeypatch,
+        capsys,
+    )
+
+    assert stale_code == 1
+    assert stale_output.out == ""
+    assert "README enum block is stale" in stale_output.err
+    assert "--write" in stale_output.err
+    assert readme_path.read_bytes() == original
+
+
+def test_enum_docs_cli_rejects_mutually_exclusive_write_and_check(
+    monkeypatch, capsys
+):
+    code, output = _invoke_enum_docs(["--write", "--check"], monkeypatch, capsys)
+
+    assert code == 2
+    assert "not allowed with argument" in output.err
+
+
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
 def test_enum_docs_cli_write_mode_preserves_newline_convention(
     tmp_path, monkeypatch, capsys, newline
@@ -311,6 +360,39 @@ def test_enum_docs_cli_refuses_prefixed_end_marker_without_writing(
     assert readme_path.read_bytes() == original
 
 
+def test_enum_docs_cli_refuses_fused_start_marker_without_writing(
+    tmp_path, monkeypatch, capsys
+):
+    schema_path = tmp_path / "schema.json"
+    readme_path = tmp_path / "README.md"
+    schema_path.write_text(
+        json.dumps({"properties": {"state": {"enum": ["ready"]}}}),
+        encoding="utf-8",
+    )
+    original = (
+        f"{ENUM_BLOCK_START}<!-- fused text\nold block\n"
+        f"{ENUM_BLOCK_END}\n"
+    ).encode("utf-8")
+    readme_path.write_bytes(original)
+
+    code, output = _invoke_enum_docs(
+        [
+            "--write",
+            "--schema",
+            str(schema_path),
+            "--readme",
+            str(readme_path),
+        ],
+        monkeypatch,
+        capsys,
+    )
+
+    assert code == 2
+    assert "README enum start marker must occupy its own line" in output.err
+    assert output.out == ""
+    assert readme_path.read_bytes() == original
+
+
 @pytest.mark.parametrize(
     ("readme", "message"),
     [
@@ -330,6 +412,10 @@ def test_enum_docs_cli_refuses_prefixed_end_marker_without_writing(
         ),
         (
             f"prefix {ENUM_BLOCK_START}\n{ENUM_BLOCK_END}",
+            "start marker must occupy its own line",
+        ),
+        (
+            f"{ENUM_BLOCK_START}fused text\n{ENUM_BLOCK_END}",
             "start marker must occupy its own line",
         ),
         (
@@ -364,6 +450,9 @@ def test_enum_docs_accepts_end_marker_at_eof_without_adding_a_final_newline():
 def test_nl70_tester_unified_receipt_row_matches_json_excerpt_exactly():
     receipt = json.loads(NL70_RECEIPT.read_text(encoding="utf-8"))
     report = NL70_REPORT.read_text(encoding="utf-8")
+    assert "assay_version" in receipt
+    assert receipt["assay_version"] == "12.4.2.dev3027+g7aa1d2838"
+    assert receipt["assay_version"].endswith(f"+g{receipt['commit'][:10]}")
     assert report.count(RECEIPT_ROW_START) == 1
     assert report.count(RECEIPT_ROW_END) == 1
     start = report.index(RECEIPT_ROW_START)
@@ -374,6 +463,10 @@ def test_nl70_tester_unified_receipt_row_matches_json_excerpt_exactly():
     expected = _render_nl70_receipt_row(receipt)
     assert f"|{actual}|" == expected
     assert f"lane `{receipt['lane']}`" in f"|{actual}|"
+    coverage = receipt["claims"][1]["coverage"]
+    assert (
+        f"{coverage['pct']:.1f}% combined line+branch coverage" in expected
+    )
 
 
 def test_usage_anchor_docs_distinguish_missing_default_and_explicit_stores():

@@ -2,25 +2,19 @@
 
 Date: 2026-12-13
 
-Latest completed tester-unified gate code head:
+Implementation candidate described (latest gated code head):
 `7aa1d28384864382711bf48469802c8467a8d789`
 
-That receipt is the latest completed registered `nyxloom:tester-unified` gate
-and records R0/R1 PASS. Estate R3 means canary rejection; **R3 canary rejection
-was not run** for this series. A separate post-gate judged-path comparison is
-not R3 evidence. The prior focused Volker recheck of candidate
-`096e46616b09fa89e744b79759da32a37629b356` against delta base
-`eef666dcecdd3c228071e6c8c1c9147b007caf9e` returned PASS with no blockers.
-The subsequent final-close-out review of candidate
-`66168c3e66ddd1ce13d99578d0a0bccf95718b7e` also returned PASS with no blockers
-and identified LOW-2, NIT-3/NIT-4/NIT-5, and three design recommendations. This
-implementation commit follows `66168c3e` and addresses those items. The
-controller's final tester-unified gate passed at
-`7aa1d28384864382711bf48469802c8467a8d789` with R0/R1 PASS. A Volker review of
-this final implementation candidate remains pending; no later review is
-claimed. Main sync, local feature merge, and
-cleanup of the two NL-70 worktrees remain pending. No push or release has
-occurred.
+Latest completed tester-unified receipt:
+`rgw-20261213T194342-p542614-tester-unified-v1001` at code head
+`7aa1d28384864382711bf48469802c8467a8d789` (R0/R1 PASS).
+
+Status as of this report: the final Volker review returned PASS with no
+blockers at candidate
+`28a56508f0e25967aa90e07e0fed64e7056ced8d`. This implementation candidate is
+awaiting a controller gate and a subsequent Volker recheck; neither is claimed
+here. Estate R3 means canary rejection; R3 canary rejection was not run. This
+pass did not run tests or a gate.
 
 ## Result
 
@@ -28,10 +22,7 @@ NL-70 adds a content-free session-family usage view for parent, subagent, and
 Codex session rows, with token, cost, context-growth, compaction, model, and day
 summaries. It shares JSONL reading with the existing extract and metrics paths,
 handles incremental transcripts, and provides text, JSON, CSV, and Markdown
-output. The latest completed gate passed R0 and R1 at code head
-`7aa1d28384864382711bf48469802c8467a8d789`. The canary-rejection R3 level was
-not run and is not claimed. A Volker review of this final implementation
-candidate remains pending.
+output.
 
 ## Review and follow-up disposition
 
@@ -72,28 +63,21 @@ LOW-1/2/3 closure rounds remain in the append-only follow-up log under
 “2026-12-13 — Volker low-follow-up fixes and refreshed receipt” and
 “2026-12-13 — final gate and Volker recheck preparation.”
 
-## Final-close-out review and implementation follow-up
+## Final-close-out review and traceability
 
 The final-close-out Volker review at candidate
 `66168c3e66ddd1ce13d99578d0a0bccf95718b7e` returned **PASS with no blockers**.
-It identified LOW-2, NIT-3/NIT-4/NIT-5, and three design recommendations; its
+It identified LOW-2, NIT-3/NIT-4/NIT-5, and three design recommendations. Its
 complete review is
 `/workspaces/vbpub/artifacts/release-program-20261027/pi/reports/nyxloom-NL70-final-closeout-review-2026-12-13-volker.md`.
-This implementation update follows that reviewed candidate and addresses each
-item. The controller's tester-unified gate passed at candidate
-`7aa1d28384864382711bf48469802c8467a8d789` with R0/R1 PASS. A Volker review of
-this final implementation candidate remains pending; no later review is
-claimed.
 
-The package README is the canonical complete inventory of the schema's string
-enums. `docs/CONSUMERS.md` points readers to that README for usage issue-code
-meanings; the schema oracle intentionally checks this single inventory and
-does not search for duplicate vocabulary in adopter guides.
-
-The fixes add an enum-block regeneration CLI, fail closed on mixed enum values,
-and bind the report's latest completed gate row to a committed JSON excerpt.
-They also replace moving log line references with dated section headings. This
-task did not run tests or a gate.
+| Review item | Resolution | Exact files and implementation commits |
+|---|---|---|
+| LOW-2 | Appended a correction naming the historical coverage wording that refers to changed-line and changed-branch totals. | `nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md`; `dba0a52d8`. |
+| NIT-3, NIT-4, NIT-5 | Replaced moving log references with dated headings; made mixed/non-string enums fail closed; named the receipt coverage object as `claims[1].coverage.*`. | `nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md`, `src/nyxloom/session_extract/usage/enum_docs.py`, `tests/test_usage_documentation.py`; `dba0a52d8`. |
+| Recommendation 1 | Committed the gate excerpt and generated its marked report row from the JSON; `7aa1d2838` refined the receipt row and its oracle. | `nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json`, `nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md`, `tests/test_usage_documentation.py`; `dba0a52d8`, `7aa1d2838`. |
+| Recommendation 2 | Added the schema-derived enum block generator and README regeneration command; `7aa1d2838` added the end-marker boundary guard and refusal oracle. | `src/nyxloom/session_extract/usage/enum_docs.py`, `src/nyxloom/session_extract/README.md`, `tests/test_usage_documentation.py`; `dba0a52d8`, `7aa1d2838`. |
+| Recommendation 3 | Declared the package README as the complete schema inventory and bounded the adopter-doc scope. | `src/nyxloom/session_extract/README.md`, `nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md`, `tests/test_usage_documentation.py`; `dba0a52d8`. |
 
 Earlier Volker review rounds remain historical: the high follow-up review at
 `9609837742562c5a1aa9bc945dee6c3f1b2ef528` returned PASS with no blockers and
@@ -106,28 +90,34 @@ NL-93 and NL-95; these are follow-on backlog items, not NL-70 blockers.
 
 ## Verification
 
-| Receipt | Result and scope | Durable evidence |
+| Receipt | Result and scope | Evidence (current excerpt committed; historical raw logs/verdicts remain run-scoped under artifacts) |
 |---|---|---|
-|<!-- BEGIN NL-70 TESTER-UNIFIED RECEIPT ROW --> `rgw-20261213T194342-p542614-tester-unified-v1001` at commit `7aa1d28384864382711bf48469802c8467a8d789` on `v1001`, lane `tester-unified` | `PASS`, exit `0`; base `846faa9a158d8355639ce1f4f9a5951cd918e441`; R0 `PASS` / R1 `PASS`; R1 `changed_lines`: 2,820/2,820 changed executable lines, 584/584 branches in that judgment, 100.0% of changed executable lines, 13 changed source files; scope `S1`; slice OOM-kill event delta `0` | `nyxloom/nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json`; `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T194342-p542614-tester-unified-v1001.log`; `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T194342-p542614-tester-unified-v1001.verdict-1.json`; `/home/vscode/controller/remote-gates/rgw-20261213T194342-p542614-tester-unified-v1001/artifacts/` <!-- END NL-70 TESTER-UNIFIED RECEIPT ROW -->|
+|<!-- BEGIN NL-70 TESTER-UNIFIED RECEIPT ROW --> `rgw-20261213T194342-p542614-tester-unified-v1001` at commit `7aa1d28384864382711bf48469802c8467a8d789` on `v1001`, lane `tester-unified` | `PASS`, exit `0`; base `846faa9a158d8355639ce1f4f9a5951cd918e441`; R0 `PASS` / R1 `PASS`; R1 `changed_lines`: 2,820/2,820 changed executable lines, 584/584 branches in that judgment, 100.0% combined line+branch coverage, 13 changed source files; scope `S1`; slice OOM-kill event delta `0` | `nyxloom/nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json`; `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T194342-p542614-tester-unified-v1001.log`; `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T194342-p542614-tester-unified-v1001.verdict-1.json`; `/home/vscode/controller/remote-gates/rgw-20261213T194342-p542614-tester-unified-v1001/artifacts/` <!-- END NL-70 TESTER-UNIFIED RECEIPT ROW -->|
 | Historical gated code head `cde084cd1fa3290d9dbb25a18dda6adcd6ee6920` | Earlier registered lane `tester-unified` run `rgw-20261213T174523-p230284-tester-unified-v1001` on host `v1001`; verdict `commit=cde084cd1fa3290d9dbb25a18dda6adcd6ee6920`, base `846faa9a158d8355639ce1f4f9a5951cd918e441`, R0/R1 PASS and exit 0. Its `judgment.r1.mode=changed_lines`, `coverage.considered=12`, `coverage.covered=2727`, `coverage.executable=2727`, `coverage.branches_covered=550`, `coverage.branches_total=550`, and `coverage.pct=100.0` are changed-line and changed-branch totals, not whole-project or whole-measured coverage. | Wrapper log: `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T174523-p230284-tester-unified-v1001.log` (field `slice_oom_kill_delta=0`); structured verdict: `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T174523-p230284-tester-unified-v1001.verdict-1.json`. |
 | Historical code head `fdd2c6983afdfc862bc316ea68209497e9aba4f2` | Earlier registered run `rgw-20261213T163407-p37454-tester-unified-v1001`, same requested base; R0/R1 PASS and exit 0. Its `mode=changed_lines` judgment reported `coverage.covered=2727`, `coverage.executable=2727`, `coverage.branches_covered=550`, and `coverage.branches_total=550`: changed-line and changed-branch totals at this historical head. | `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T163407-p37454-tester-unified-v1001.log` and `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T163407-p37454-tester-unified-v1001.verdict-1.json`. |
 | Historical code head `5c11ea50e5084ed465f40c204c87a6d66be96000` | Earlier run `rgw-20261213T144019-p3343750-tester-unified-v1001`, same requested base; R0/R1 PASS and exit 0. Its `mode=changed_lines` judgment reported `coverage.covered=2727`, `coverage.executable=2727`, `coverage.branches_covered=550`, and `coverage.branches_total=550`: changed-line and changed-branch totals at this historical head. | `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T144019-p3343750-tester-unified-v1001.log` and `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T144019-p3343750-tester-unified-v1001.verdict-1.json`. |
 | Historical code head `5fa920e99071a0c043eb2c0ec2f9af55fd79bc03` | Earlier run `rgw-20261213T141213-p2967459-tester-unified-v1001`, same requested base; R0/R1 PASS and exit 0. Its `mode=changed_lines` judgment reported `coverage.covered=2729`, `coverage.executable=2729`, `coverage.branches_covered=552`, and `coverage.branches_total=552`: changed-line and changed-branch totals at this historical head. | `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T141213-p2967459-tester-unified-v1001.log` and `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T141213-p2967459-tester-unified-v1001.verdict-1.json`. |
 
-The receipt-row counts describe changed lines and branches, not whole-project
-coverage. Here `coverage.*` is shorthand for the R1 claim object's JSON path
-`claims[1].coverage.*` in the committed excerpt and original verdict. These are
-changed-line and changed-branch totals, not whole-project coverage. The
-registered gate declares and reports R0/R1 only. Canary-rejection R3 was not
-run. The receipt above is the latest completed gate at code head
-`7aa1d28384864382711bf48469802c8467a8d789`. No tests or gates were run in
-this report update.
+Here `coverage.*` is shorthand for the R1 claim object's JSON path
+`claims[1].coverage.*` in the committed excerpt and original verdict.
+`covered`/`executable` and branch counts describe the changed-line judgment;
+`pct` is combined line+branch coverage, not whole-project coverage. The
+registered gate declares and reports R0/R1 only.
 
-### Post-gate judged-path proof at the gated code head
+### Required post-gate path proof for this lane
 
-The post-gate judged-path proof for final implementation code head
-`7aa1d28384864382711bf48469802c8467a8d789` is recorded in the follow-up log
-under “2026-12-13 — post-gate judged-path proof at final implementation head.”
+The existing post-gate proof at `7aa1d28384864382711bf48469802c8467a8d789`
+compares only `nyxloom/src`, `nyxloom/tests`, and `nyxloom/tools`. That
+code-only comparison is insufficient now because
+`test_nl70_tester_unified_receipt_row_matches_json_excerpt_exactly` reads the
+series report and receipt excerpt as fixtures. After the controller runs the
+final post-receipt `tester-unified` gate, its proof must compare those judged
+paths plus both fixture paths:
+`nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md` and
+`nyxloom/nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json`.
+The controller will append the exact command outputs to the follow-up log and
+confirm all five paths remain unchanged afterward. No post-receipt proof for
+this implementation candidate is claimed here.
 
 ## Route and integration status
 
@@ -150,18 +140,6 @@ this report use saved invocation records, never `Co-Authored-By` trailers.
 The prior focused Volker recheck returned PASS with no blockers at candidate
 `096e46616b09fa89e744b79759da32a37629b356`. The final-close-out review then
 returned PASS with no blockers at candidate
-`66168c3e66ddd1ce13d99578d0a0bccf95718b7e`. The final implementation candidate
-follows `66168c3e`; its tester-unified gate passed at
-`7aa1d28384864382711bf48469802c8467a8d789`, and a Volker review remains
-pending. No later review is claimed. Main sync, local feature merge, and
-cleanup of the two NL-70 worktrees remain pending. No push or release has
+`66168c3e66ddd1ce13d99578d0a0bccf95718b7e`. Main sync, local feature merge,
+and cleanup of the two NL-70 worktrees remain pending. No push or release has
 occurred.
-
-## Refresh self-review
-
-This implementation update addresses the findings and recommendations from
-the PASS/no-blocker review at `66168c3e66ddd1ce13d99578d0a0bccf95718b7e`.
-The durable receipt is bound to final implementation code head
-`7aa1d28384864382711bf48469802c8467a8d789`. The controller gate passed at
-that head; a Volker review remains pending. No tests or gates were run for this
-report update.
