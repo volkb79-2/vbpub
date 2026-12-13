@@ -24,7 +24,7 @@ name=${1:-}; workdir=${2:-}; brief=${3:-}
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
-controller_load_config
+controller_load_config || exit 2
 model=${4:-${CTL_MODEL_WINDOW_OPENAI:?CTL_MODEL_WINDOW_OPENAI is not configured (see .env.controller)}}
 # NEVER inherit the ambient CODEX_HOME: the default-homed codex here is a different, rate-limited
 # ChatGPT account (measured 2026-12-11: "gpt-6.2-sol is not supported when using Codex with a

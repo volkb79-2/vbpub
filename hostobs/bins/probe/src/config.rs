@@ -39,6 +39,9 @@ const KEY_EVENTS_CAP_BYTES: &str = "store.events_cap_bytes";
 const KEY_EVENTS_RING_BYTES: &str = "store.events_ring_bytes";
 const KEY_AUTHORED_ROOTS: &str = "resource_limits.authored_fragment_roots";
 const KEY_SYSTEMCTL_PATH: &str = "resource_limits.systemctl_path";
+const KEY_FACTS_MAX_AGE: &str = "resource_limits.facts_max_age_ms";
+const KEY_FACTS_MAX_ENTRIES: &str = "resource_limits.facts_max_entries";
+const KEY_FACTS_MAX_BYTES: &str = "resource_limits.facts_max_bytes";
 const EVENT_MAX_PAYLOAD: u32 = 16 * 1024;
 
 /// A parsed probe configuration.
@@ -54,6 +57,12 @@ pub(crate) struct Config {
     pub(crate) authored_fragment_roots: Vec<PathBuf>,
     /// The systemd client program `resource-limits` runs, named by the deployment.
     pub(crate) systemctl_path: PathBuf,
+    /// How long one published host-fact record stays fresh.
+    pub(crate) facts_max_age_ms: u32,
+    /// The publication map's entry bound (also the refresh queue's capacity).
+    pub(crate) facts_max_entries: usize,
+    /// The publication map's stored-byte bound.
+    pub(crate) facts_max_bytes: usize,
     /// The largest row count a selection may resolve to.
     pub(crate) max_rows: u32,
     /// Sustained annotation rate per uid.
@@ -84,6 +93,20 @@ impl Config {
         limits.probe.tick_ms = self.tick_ms;
         limits.probe.max_rows = self.max_rows;
         limits
+    }
+
+    /// The acquisition worker's bounds, with the observer reply bound derived from the
+    /// serving core rather than restated here.
+    pub(crate) fn facts_config(
+        &self,
+        reply_max_bytes: usize,
+    ) -> hostobs_probe::hostfacts::FactsConfig {
+        hostobs_probe::hostfacts::FactsConfig {
+            max_age_ns: u64::from(self.facts_max_age_ms).saturating_mul(1_000_000),
+            max_entries: self.facts_max_entries,
+            max_bytes: self.facts_max_bytes,
+            reply_max_bytes,
+        }
     }
 
     /// Build the named plan-v4 store for this process epoch and explicit configured paths.
@@ -298,6 +321,9 @@ struct Limits {
 struct ResourceLimits {
     authored_fragment_roots: Spanned<Vec<String>>,
     systemctl_path: Spanned<String>,
+    facts_max_age_ms: Spanned<u32>,
+    facts_max_entries: Spanned<u32>,
+    facts_max_bytes: Spanned<u64>,
 }
 
 #[derive(Deserialize)]
@@ -374,6 +400,33 @@ fn parse(text: &str) -> Result<Config, ConfigError> {
     let store = parse_store(text, document.store)?;
     let authored_fragment_roots = parse_authored_roots(text, &document.resource_limits)?;
     let systemctl_path = parse_systemctl_path(text, &document.resource_limits)?;
+    let facts_max_age_ms = *document.resource_limits.facts_max_age_ms.get_ref();
+    if !(100..=60_000).contains(&facts_max_age_ms) {
+        return Err(ConfigError::semantic(
+            text,
+            &document.resource_limits.facts_max_age_ms.span(),
+            KEY_FACTS_MAX_AGE,
+            "must be in 100..=60000",
+        ));
+    }
+    let facts_max_entries = *document.resource_limits.facts_max_entries.get_ref();
+    if !(1..=4_096).contains(&facts_max_entries) {
+        return Err(ConfigError::semantic(
+            text,
+            &document.resource_limits.facts_max_entries.span(),
+            KEY_FACTS_MAX_ENTRIES,
+            "must be in 1..=4096",
+        ));
+    }
+    let facts_max_bytes = *document.resource_limits.facts_max_bytes.get_ref();
+    if !(32_768..=16_777_216).contains(&facts_max_bytes) {
+        return Err(ConfigError::semantic(
+            text,
+            &document.resource_limits.facts_max_bytes.span(),
+            KEY_FACTS_MAX_BYTES,
+            "must be in 32768..=16777216",
+        ));
+    }
 
     Ok(Config {
         levels,
@@ -381,6 +434,9 @@ fn parse(text: &str) -> Result<Config, ConfigError> {
         cgroup_root: PathBuf::from(cgroup_root),
         authored_fragment_roots,
         systemctl_path,
+        facts_max_age_ms,
+        facts_max_entries: usize::try_from(facts_max_entries).unwrap_or(usize::MAX),
+        facts_max_bytes: usize::try_from(facts_max_bytes).unwrap_or(usize::MAX),
         max_rows,
         annotate_rate_per_s,
         annotate_burst,
@@ -427,8 +483,11 @@ fn parse_systemctl_path(source: &str, table: &ResourceLimits) -> Result<PathBuf,
 /// `FragmentPath` must be under for `resource-limits` to answer for it.
 ///
 /// An empty list is refused: it would accept no unit at all, so the probe could advertise
-/// the verb and never answer it. Every root must be an absolute path with no `..` component
-/// and no control character, the same path rules `probe.cgroup_root` has.
+/// the verb and never answer it. Every root must be normalised as well as absolute: one
+/// separator, no `..` or `.` component, no duplicate separator, no trailing separator and no
+/// control character. The normal form matters because the resolver compares a unit's
+/// `FragmentPath` against these roots; a root it had to normalise itself (`/usr//lib`,
+/// `/usr/lib/.`) would make two spellings of one root disagree about what is authored.
 fn parse_authored_roots(source: &str, table: &ResourceLimits) -> Result<Vec<PathBuf>, ConfigError> {
     let roots = table.authored_fragment_roots.get_ref();
     if roots.is_empty() {
@@ -441,21 +500,16 @@ fn parse_authored_roots(source: &str, table: &ResourceLimits) -> Result<Vec<Path
     }
     let mut paths = Vec::with_capacity(roots.len());
     for root in roots {
-        let path = Path::new(root);
-        if !path.is_absolute()
-            || path
-                .components()
-                .any(|component| component == Component::ParentDir)
-            || root.chars().any(char::is_control)
-        {
+        if !hostobs_probe::systemd::normalised_absolute(root) {
             return Err(ConfigError::semantic(
                 source,
                 &table.authored_fragment_roots.span(),
                 KEY_AUTHORED_ROOTS,
-                "every root must be absolute and contain no .. component",
+                "every root must be absolute and normalised (no .. or . component, duplicate \
+                 or trailing separator, or control character)",
             ));
         }
-        paths.push(path.to_path_buf());
+        paths.push(Path::new(root).to_path_buf());
     }
     Ok(paths)
 }
@@ -753,12 +807,18 @@ events_ring_bytes = 4194304
 [resource_limits]
 authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
 systemctl_path = "/usr/bin/systemctl"
+facts_max_age_ms = 5000
+facts_max_entries = 256
+facts_max_bytes = 524288
 "#;
 
     const TEST_RESOURCE_LIMITS: &str = r#"
 [resource_limits]
 authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
 systemctl_path = "/usr/bin/systemctl"
+facts_max_age_ms = 5000
+facts_max_entries = 256
+facts_max_bytes = 524288
 "#;
 
     const TEST_STORE: &str = r#"
@@ -796,6 +856,15 @@ events_ring_bytes = 4194304
         let complete = with_store(text);
         let error = one_line(parse(&complete).expect_err("configuration must be refused"));
         assert!(error.contains(key), "missing key {key:?}: {error}");
+    }
+
+    /// One `[resource_limits]` table from `TEST_RESOURCE_LIMITS` with exactly `omit` removed.
+    fn resource_limits_without(omit: &str) -> String {
+        TEST_RESOURCE_LIMITS
+            .lines()
+            .filter(|line| !line.starts_with(&format!("{omit} =")))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn with_store(text: &str) -> String {
@@ -841,6 +910,9 @@ events_ring_bytes = 4194304
                     "/etc/systemd/system".into(),
                 ],
                 systemctl_path: "/usr/bin/systemctl".into(),
+                facts_max_age_ms: 5_000,
+                facts_max_entries: 256,
+                facts_max_bytes: 524_288,
                 max_rows: 1_024,
                 annotate_rate_per_s: 50,
                 annotate_burst: 64,
@@ -1113,11 +1185,19 @@ max_rows = 1
             "[]",
             "[\"relative/systemd\"]",
             "[\"/usr/../lib/systemd/system\"]",
+            // Kills comparing a unit fragment against a root the resolver had to normalise
+            // itself: each spelling names the same directory as the accepted root.
+            "[\"/usr/lib\u{2f}\u{2f}systemd/system\"]",
+            "[\"/usr/lib/systemd/./system\"]",
+            "[\"/usr/lib/systemd/system/\"]",
         ] {
             let text = format!(
                 "{without}{TEST_STORE}[resource_limits]\n\
                  systemctl_path = \"/usr/bin/systemctl\"\n\
-                 authored_fragment_roots = {roots}\n"
+                 authored_fragment_roots = {roots}\n\
+                 facts_max_age_ms = 5000\n\
+                 facts_max_entries = 256\n\
+                 facts_max_bytes = 524288\n"
             );
             let error = one_line(parse(&text).expect_err("a bad root list is refused"));
             assert!(
@@ -1133,7 +1213,10 @@ max_rows = 1
                        [limits]\nmax_rows=1\nannotate_rate_per_s=50\nannotate_burst=64\n";
         let base = format!(
             "{without}{TEST_STORE}[resource_limits]\n\
-             authored_fragment_roots = [\"/usr/lib/systemd/system\"]\n"
+             authored_fragment_roots = [\"/usr/lib/systemd/system\"]\n\
+             facts_max_age_ms = 5000\n\
+             facts_max_entries = 256\n\
+             facts_max_bytes = 524288\n"
         );
         let error = one_line(parse(&base).expect_err("a roots-only table is incomplete"));
         assert!(
@@ -1153,6 +1236,73 @@ max_rows = 1
                 "the refusal names the key: {error}"
             );
         }
+    }
+
+    #[test]
+    fn every_facts_key_is_required_and_each_refusal_names_its_key() {
+        let without = "[probe]\nlevels=[\"observe\"]\ntick_ms=100\ncgroup_root=\"/\"\n\
+                       [limits]\nmax_rows=1\nannotate_rate_per_s=50\nannotate_burst=64\n";
+        for field in ["facts_max_age_ms", "facts_max_entries", "facts_max_bytes"] {
+            let table = resource_limits_without(field);
+            let error = one_line(
+                parse(&format!("{without}{TEST_STORE}{table}"))
+                    .expect_err("an absent facts key is a start-up refusal"),
+            );
+            assert!(error.contains(field), "the refusal names {field}: {error}");
+        }
+        for (field, original, above) in [
+            ("facts_max_age_ms", "5000", "60001"),
+            ("facts_max_entries", "256", "4097"),
+            ("facts_max_bytes", "524288", "16777217"),
+        ] {
+            for value in ["0", "-1", "\"5000\"", above] {
+                let text = EXAMPLE.replace(
+                    &format!("{field} = {original}"),
+                    &format!("{field} = {value}"),
+                );
+                let error = one_line(parse(&text).expect_err("an invalid facts bound"));
+                assert!(
+                    error.contains(field),
+                    "the refusal of {field}={value} names the key: {error}"
+                );
+            }
+            // A value outside the range is a semantic refusal at the line that carries it,
+            // not only a message that happens to contain the key.
+            let text = EXAMPLE.replace(
+                &format!("{field} = {original}"),
+                &format!("{field} = {above}"),
+            );
+            let line = text
+                .lines()
+                .position(|text| text == format!("{field} = {above}"))
+                .expect("the above-ceiling line is present")
+                + 1;
+            let error = one_line(parse(&text).expect_err("an above-ceiling facts bound"));
+            assert!(
+                error.contains(&format!("line {line}")),
+                "the refusal of {field}={above} names its line {line}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_legal_facts_triple_reaches_the_acquisition_worker_config() {
+        // A non-default triple: every value below differs from the shipped one, so a literal
+        // compiled into `facts_config` or into the worker would answer the shipped value here.
+        let text = EXAMPLE
+            .replace("facts_max_age_ms = 5000", "facts_max_age_ms = 250")
+            .replace("facts_max_entries = 256", "facts_max_entries = 3")
+            .replace("facts_max_bytes = 524288", "facts_max_bytes = 32768");
+        let config = parse(&text).expect("a legal facts triple is accepted");
+        let facts = config.facts_config(16_384);
+        assert_eq!(facts.max_age_ns, 250_000_000);
+        assert_eq!(facts.max_entries, 3);
+        assert_eq!(facts.max_bytes, 32_768);
+        assert_eq!(facts.reply_max_bytes, 16_384);
+        assert_ne!(
+            facts.max_age_ns, 5_000_000_000,
+            "the shipped 5 s is not what a configured 250 ms produces"
+        );
     }
 
     #[test]

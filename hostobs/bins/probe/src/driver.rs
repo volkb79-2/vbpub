@@ -718,12 +718,17 @@ mod tests {
     use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-    use std::sync::mpsc::{Receiver, Sender};
+    use std::sync::mpsc::{sync_channel, Receiver, Sender, SyncSender};
     use std::sync::Arc;
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
-    use hostobs_probe::live::{HostFacts, ProbeBackend};
+    use hostobs_kernel::fs::MemFs;
+    use hostobs_probe::hostfacts::{
+        FactsAnswer, FactsConfig, HostFacts, HostFactsHandle, HostFactsWorker,
+    };
+    use hostobs_probe::live::ProbeBackend;
+    use hostobs_probe::systemd::{Resolution, UnitResolver};
     use hostobs_proto::envelope::{check_end, check_evt, check_rep};
     use hostobs_proto::event::decode_event_frame;
     use hostobs_proto::frame::{decode_block, FrameHeader, FrameType};
@@ -777,6 +782,7 @@ mod tests {
         closed: Arc<AtomicU64>,
         stopped: Arc<AtomicU64>,
         block: Option<(Sender<()>, Receiver<()>)>,
+        host_facts: Option<HostFactsHandle>,
     }
 
     impl TestBackend {
@@ -797,7 +803,13 @@ mod tests {
                 closed,
                 stopped,
                 block: None,
+                host_facts: None,
             }
+        }
+
+        fn with_host_facts(mut self, host_facts: HostFactsHandle) -> TestBackend {
+            self.host_facts = Some(host_facts);
+            self
         }
 
         fn blocking_once(mut self, entered: Sender<()>, release: Receiver<()>) -> TestBackend {
@@ -865,6 +877,23 @@ mod tests {
         ) -> Result<hostobs_serve::backend::SpanWindow, hostobs_serve::backend::PageRefusal>
         {
             self.fixed.spans(args)
+        }
+
+        fn resource_limits(
+            &self,
+            args: &hostobs_serve::resource_limits::LimitsArgs,
+        ) -> Result<
+            hostobs_serve::resource_limits::LimitsFacts,
+            hostobs_serve::resource_limits::LimitsRefusal,
+        > {
+            let Some(host_facts) = &self.host_facts else {
+                return Err(hostobs_serve::resource_limits::LimitsRefusal::Internal);
+            };
+            match host_facts.answer(&args.unit, self.fixed.seen) {
+                FactsAnswer::Facts(facts) => Ok(facts.as_ref().clone()),
+                FactsAnswer::Refused(refusal) => Err(refusal),
+                FactsAnswer::Retry(state) => Err(state.refusal()),
+            }
         }
 
         fn connection_closed(&mut self, conn: hostobs_serve::hub::ConnId) {
@@ -1392,6 +1421,92 @@ mod tests {
         assert_eq!(subscriber.block_seq(2), 2);
     }
 
+    struct BlockingResolver {
+        entered: std::sync::Mutex<SyncSender<()>>,
+        release: std::sync::Mutex<Receiver<()>>,
+    }
+
+    impl UnitResolver for BlockingResolver {
+        fn show(
+            &self,
+            _unit: &str,
+        ) -> Result<Resolution, hostobs_serve::resource_limits::LimitsRefusal> {
+            self.entered
+                .lock()
+                .expect("entered")
+                .send(())
+                .expect("test observes acquisition");
+            self.release
+                .lock()
+                .expect("release")
+                .recv_timeout(CLIENT_WAIT)
+                .expect("test releases acquisition");
+            Ok(Resolution {
+                load_state: Some(String::from("loaded")),
+                fragment_path: Some(String::from("/usr/lib/systemd/system/foo.service")),
+                control_group: Some(String::from("/system.slice/foo.service")),
+            })
+        }
+    }
+
+    #[test]
+    fn a_blocked_acquisition_leaves_a_second_socket_and_telemetry_served() {
+        let mut limits = ServerLimits::new();
+        limits.probe.tick_ms = 1_000;
+        let (entered_tx, entered_rx) = sync_channel(1);
+        let (release_tx, release_rx) = sync_channel(1);
+        let sources = HostFacts {
+            resolver: Box::new(BlockingResolver {
+                entered: std::sync::Mutex::new(entered_tx),
+                release: std::sync::Mutex::new(release_rx),
+            }),
+            fs: Box::new(MemFs::new()),
+            authored_fragment_roots: vec![PathBuf::from("/usr/lib/systemd/system")],
+        };
+        let facts_config = FactsConfig {
+            max_age_ns: 5_000_000_000,
+            max_entries: 4,
+            max_bytes: 65_536,
+            reply_max_bytes: 16_384,
+        };
+        let (host_facts, worker) =
+            HostFactsWorker::spawn(sources, facts_config, Arc::new(|| 1_u64))
+                .expect("acquisition worker");
+        let mut rig = Rig::with_backend(
+            limits,
+            &[Level::Observer, Level::Observe],
+            move |annotate_wake, seq, closed, stopped| {
+                TestBackend::new(seq, small_data(), annotate_wake, closed, stopped)
+                    .with_host_facts(host_facts)
+            },
+        );
+
+        // The first request is answered in its own turn with the typed cold state; the
+        // worker then blocks inside `systemctl show` until this test releases it.
+        let mut observer = rig.connect_json(Level::Observer);
+        let hello = format!("{{\"corr\":1,\"verb\":\"hello\",\"args\":{HELLO_ARGS}}}");
+        assert!(observer.request(&hello).contains(r#""ok":true"#));
+        let reply = observer
+            .request(r#"{"corr":2,"verb":"resource-limits","args":{"unit":"foo.service"}}"#);
+        assert!(reply.contains(r#""code":"facts-cold""#), "{reply}");
+        entered_rx
+            .recv_timeout(CLIENT_WAIT)
+            .expect("the worker is inside acquisition");
+
+        // A second socket still gets a normal reply and a telemetry tick while the child is
+        // held: no sleep, the handshake above is the whole synchronisation.
+        let mut observe = rig.connect(Level::Observe);
+        observe.hello();
+        observe.current(2);
+        observe.subscribe(3, &selection_args(&[String::from("m")]));
+        rig.tick();
+        assert_eq!(observe.block_seq(3), 1);
+
+        release_tx.send(()).expect("release the held acquisition");
+        worker.shutdown();
+        rig.stop_and_join().expect("driver stops cleanly");
+    }
+
     #[test]
     fn observer_eof_after_idle_window_stores_the_inferred_end_at_close_time() {
         let temp = TempDir::new("driver-span-close");
@@ -1408,7 +1523,7 @@ mod tests {
             Arc::new(Published::new(started_mono_ns, started_real_ns)),
             store,
             Annotator::new(50, 64).expect("annotator"),
-            HostFacts::refusing(),
+            HostFactsHandle::refusing(),
             || 0,
         );
         let close_signal = eventfd(0, EventfdFlags::CLOEXEC).expect("close eventfd");

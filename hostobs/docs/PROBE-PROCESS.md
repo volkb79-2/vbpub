@@ -58,25 +58,28 @@ archive: `Arc` publish, the sampler's deadline schedule and the stall evidence (
 1. Read verbs use **only the turn's published immutable state**: the `Arc<Tick>` and the turn's
    `now_ns`, which the driver sets before the turn's first core call (`Turn::begin_turn`, §(b)
    seam). `current` stops at `max_rows + 1` rows (`TooManyRows`), as it does now.
-2. `annotate` and `resource-limits` are the two backend exceptions. `resource-limits` is
-   bounded by its child's deadline; `annotate` carries no bound — an append can block the turn
-   on an fsync when it seals a segment or evicts, and the clock measures that stall without
-   capping it (rule 3 below, WIRE §4.12).
+2. `annotate` is the one backend exception that still blocks. `resource-limits` no longer
+   blocks: the serve turn reads the acquisition worker's published map, admits one refresh with
+   a non-blocking `try_send`, and answers `facts-cold`, `facts-stale` or `facts-overloaded` when
+   the map has no usable record. One named worker thread resolves the unit with one bounded
+   child (`hostobs_act::command::bounded`: a two-second deadline and a 16 KiB output bound, read
+   only after a readiness poll while it runs — the deadline covers the exit wait, the stdout
+   read and the reap, so a descendant that keeps the pipe open cannot hang the worker past it —
+   and killed and reaped at the deadline) and then reads six files of each enclosing slice through
+   `kernel::resource_limits`, every read bounded by `Bounds::POLICY`. It projects the widest reply from the resolved strings before reading a slice file and refuses
+   an oversized one as `facts-too-large` (WIRE §4.13's arithmetic). It publishes one complete
+   record or a typed failure: a resolver that never answered (or answered with output that
+   established nothing about the unit) is `internal`, only `LoadState=not-found` is
+   `unit-unresolvable`, and a missing enclosing-slice directory is `facts-source-lost` before
+   any file is read. The queue is bounded and entered with `try_send` only, one refresh per name
+   is in flight, and no request retains a connection, a correlation id or a pending reply.
    `annotate` synchronously calls `Store::record_event` on the
    server thread and may perform filesystem I/O. It does not fsync for an ordinary append; sealing
    a segment and any eviction done by that append can fsync. The injected monotonic clock measures
    around each append; a seal emits `hostobs-probe: events segment <name> sealed, the append
    stalled the server turn <ms> ms`. Append errors produce one line when failures begin and one
    when appends succeed again; requests do not log client strings.
-   `resource-limits` resolves the unit with one bounded child (`hostobs_act::command::bounded`:
-   a two-second deadline and a 16 KiB output bound, killed and reaped at the deadline) and then
-   reads six files of each enclosing slice through `kernel::resource_limits`, every read bounded
-   by `Bounds::POLICY`. A resolver that never answered, or answered with output that
-   established nothing about the unit, refuses `internal`; only `LoadState=not-found` (which
-   systemd prints itself, even on a failed exit) is `unit-unresolvable`. It never falls
-   back to a guess. The resolution is kept for the rest of the published tick while the tick
-   cache holds the name (it holds 128 distinct names at most), so a burst naming one unit pays
-   one bounded resolution while every request still reads its slice facts. Both exceptions still finish in the turn that parsed the request.
+   Both calls still finish in the turn that parsed the request.
 3. The sampler publishes the newest `Arc<Tick>` under `Published`'s short mutex, and `begin_turn`
    clones that pointer before the turn's core calls. A seal stall blocks the server loop, including
    every client's reply and subscription tick. A stall shorter than a tick interval delays that
@@ -341,6 +344,10 @@ authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
 systemctl_path = "/usr/bin/systemctl"
                                    # required; absolute, no `..`; the systemd client the
                                    # resolver executes
+facts_max_age_ms = 5000            # required; 100..=60000; a record older than this is stale;
+                                   # derived from probe.tick_ms: five publication windows
+facts_max_entries = 256            # required; 1..=4096; the map's entry bound and queue capacity
+facts_max_bytes = 524288           # required; 32768..=16777216; the map's stored-byte bound
 ```
 
 - `levels` is a non-empty subset of `observe`, `operator` and `observer`, with no duplicates.
@@ -355,6 +362,18 @@ systemctl_path = "/usr/bin/systemctl"
   Only the shape is checked at start-up. Whether the program exists and can reach systemd is
   a host fact: it is never a start-up condition, and a resolver that cannot answer refuses
   the request `internal` (DESIGN-GUIDE.md §"Observer host facts").
+- `facts_max_age_ms` is how long one published host-fact record stays fresh; the serve side
+  compares it with the worker's acquisition timestamp, never with the sampler tick. A record
+  older than this answers `facts-stale` even when the refresh queue is full; a cold name with
+  no record and a full queue answers `facts-overloaded`. It is required, like the two map bounds:
+  `facts_max_entries` (also the refresh queue's capacity) and `facts_max_bytes` (the map's
+  conservative stored-byte charge). At either bound the worker evicts the oldest entry first.
+  A missing value is a start-up refusal (`serde`'s missing-field error names the key); a value
+  outside its range is a semantic refusal naming the key at its line. The shipped 5 s is
+  **derived** from `probe.tick_ms`: it is five publication windows at the shipped 1000 ms, and
+  the deployment changes both together when it changes either. The window answers the
+  consumer's decision question (how old a limit fact may be when a reader acts on it), not the
+  sampler's publication cadence.
 - `store.dir` and `store.tmpfs_dir` are absolute, have no `..` component or control character,
   differ, and neither contains the other. Startup refuses an unknown or non-tmpfs
   `store.tmpfs_dir`; it never redirects tmpfs tiers below durable `store.dir`.

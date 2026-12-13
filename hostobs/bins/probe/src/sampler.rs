@@ -38,6 +38,10 @@ pub enum SamplerError {
     Metrics(MetricError),
     /// The configured period cannot drive a sampler.
     InvalidTickMs,
+    /// A metric mapping names a cgroup file the kernel does not declare.
+    UnmappedCgroupFile(&'static str),
+    /// A metric mapping names a host file with no source the sampler can read.
+    UnmappedHostSource(&'static str, &'static str),
     /// The sampler thread could not be created.
     Spawn(io::Error),
 }
@@ -47,6 +51,15 @@ impl std::fmt::Display for SamplerError {
         match self {
             SamplerError::Metrics(error) => write!(f, "sampler metrics: {error}"),
             SamplerError::InvalidTickMs => f.write_str("sampler tick_ms must be non-zero"),
+            SamplerError::UnmappedCgroupFile(file) => {
+                write!(f, "sampler: cgroup file {file} has no declared absence")
+            }
+            SamplerError::UnmappedHostSource(file, reader) => {
+                write!(
+                    f,
+                    "sampler: host source {file}/{reader} is not a declared fact"
+                )
+            }
             SamplerError::Spawn(error) => write!(f, "cannot start sampler thread: {error}"),
         }
     }
@@ -324,11 +337,12 @@ pub struct Sampler<F, C> {
     cfg: SamplerConfig,
     registry: IncarnationRegistry,
     metrics: Vec<MetricSpec>,
+    cgroup_files: Vec<(&'static str, Absence)>,
     positions: BTreeMap<&'static str, usize>,
     metric_columns: Arc<MetricColumnIndex>,
     seq: u64,
     ticks_skipped: u64,
-    prev_cpu: Option<(u64, u64)>,
+    prev_cpu: Option<CpuTicks>,
     page_bytes: Result<u64, Quality>,
     next_deadline_ns: u64,
 }
@@ -351,6 +365,8 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
     ) -> Result<Sampler<F, C>, SamplerError> {
         let registry = sampler_baseline().map_err(SamplerError::Metrics)?;
         let metrics = supported_metrics(&registry)?;
+        validate_host_sources(METRIC_MAPPINGS)?;
+        let cgroup_files = cgroup_files_for(METRIC_MAPPINGS)?;
         let positions = metrics
             .iter()
             .enumerate()
@@ -379,6 +395,7 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             cfg,
             registry: IncarnationRegistry::with_max(registry_max),
             metrics,
+            cgroup_files,
             positions,
             metric_columns,
             seq: 0,
@@ -398,13 +415,19 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
         self.seq = self.seq.saturating_add(1);
         let mono_start_ns = now_ns;
 
-        let (rows, cgroups_skipped) = self.walk();
+        let walk = self.walk();
         let host = procfs::read_host(&self.fs, &self.proc_root, Bounds::POLICY);
         let busy = self.cpu_busy(&host);
         let topology = FixedTopology::with_default(DeviceTopology::Unknown);
-        let mut all_samples = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let snapshot = cgroup::read_cgroup(&self.fs, &row.path, Bounds::POLICY, &topology);
+        let mut all_samples = Vec::with_capacity(walk.rows.len());
+        for row in &walk.rows {
+            let snapshot = cgroup::read_cgroup_files(
+                &self.fs,
+                &row.path,
+                &self.cgroup_files,
+                Bounds::POLICY,
+                &topology,
+            );
             let mut samples = self.absent_samples();
             fill_cgroup(
                 &self.fs,
@@ -427,7 +450,7 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                     &self.positions,
                     &mut samples,
                     "probe.cgroups_skipped",
-                    measured(Value::U64(cgroups_skipped)),
+                    measured(Value::U64(walk.skipped)),
                 );
                 set(
                     &self.positions,
@@ -438,6 +461,10 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             }
             all_samples.push(samples);
         }
+        // The walk's own bounds (HOB-74): a tick that visited or stacked more than the row
+        // cap is a defect, never a partly published tick.
+        debug_assert!(walk.visits <= row_cap(self.cfg.max_rows));
+        debug_assert!(walk.stack_high_water <= row_cap(self.cfg.max_rows));
 
         let mono_end_ns = self.clock.mono_ns();
         let scan_ms = u32::try_from(mono_end_ns.saturating_sub(mono_start_ns) / 1_000_000)
@@ -454,11 +481,11 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             &self.cfg,
             self.seq,
             times,
-            &rows,
+            &walk.rows,
             &self.metrics,
             &all_samples,
         );
-        let entity_key = cgroup_key_index(&rows);
+        let entity_key = cgroup_key_index(&walk.rows);
         Tick::with_metric_columns(data, scan_ms, Arc::clone(&self.metric_columns), entity_key)
     }
 
@@ -476,9 +503,18 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
     /// - `unsupported`: a known tick column the file does not list (an older kernel writes
     ///   fewer than ten columns, and the parser records the missing ones as unsupported);
     /// - `unreadable`: `/proc/stat` or one of the CPU tick fields did not parse;
-    /// - `reset`: a tick counter went backwards between the two readings, so there is no
-    ///   non-negative delta to divide;
+    /// - `reset`: **any** of the eight tick fields decreased between the two readings, so the
+    ///   interval is not a measurement and there is no non-negative delta to divide. This is
+    ///   per component, not on the sums: `iowait` is documented as non-monotonic and `nice`
+    ///   moves when a task is reniced, so one field can fall while the sums grow, and a sum
+    ///   comparison would publish a percentage the interval never had;
     /// - `not-sampled`: no tick advanced between the two readings, so `0/0` has no rate.
+    ///
+    /// Because every field is monotonic when the cell is `ok`, `delta_busy <= delta_total`
+    /// holds and a published percentage is never above 100 (WIRE §4.7). The one exception is
+    /// a `u64` sum that saturated: the monotonic fields can then leave `delta_busy` above
+    /// `delta_total`, and that interval publishes `reset` instead of a ratio the sums cannot
+    /// support (no host produces such a value, but the wire contract is unconditional).
     fn cpu_busy(&mut self, host: &HostSnapshot) -> Sample {
         let current = match &host.stat {
             Ok(readings) => match cpu_ticks(readings) {
@@ -488,19 +524,25 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             Err(error) => return missing(error.quality()),
         };
         let previous = self.prev_cpu.replace(current);
-        let Some((previous_busy, previous_total)) = previous else {
+        let Some(previous) = previous else {
             // The first tick is a baseline, not a measurement: there is no interval to divide
             // by, and a zero here would be an invented reading.
             return missing(Quality::Absent);
         };
-        if current.0 < previous_busy || current.1 < previous_total {
+        if !previous.is_monotonic_to(current) {
             return missing(Quality::Reset);
         }
-        let total = current.1 - previous_total;
+        let total = current.total() - previous.total();
         if total == 0 {
             return missing(Quality::NotSampled);
         }
-        let busy = current.0 - previous_busy;
+        let busy = current.busy() - previous.busy();
+        if busy > total {
+            // Only a saturated sum reaches this: with monotonic fields `busy <= total`,
+            // because `total` contains `busy`. Publishing the ratio would break the
+            // never-above-100 contract (WIRE §4.7).
+            return missing(Quality::Reset);
+        }
         Sample::measured(Value::F64(100.0 * busy as f64 / total as f64))
     }
 
@@ -511,18 +553,46 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             .collect()
     }
 
-    fn walk(&mut self) -> (Vec<WalkedRow>, u64) {
+    /// Walk the cgroup tree, bounded by the row cap (HOB-74).
+    ///
+    /// The row cap is `max_rows + 1`: one more than the largest number of rows a query
+    /// may ask for, because the dictionary-bearing refusal path asks the walk for exactly
+    /// that many rows. The walk's own bound is the same number:
+    ///
+    /// - it visits at most `cap` cgroups (`visits <= cap`);
+    /// - it keeps at most `cap` cgroup candidates on the stack
+    ///   (`rows.len() + stack.len() <= cap`, because a slot is only spent when the
+    ///   cgroup in it can become one row);
+    /// - it therefore lists at most `cap` directories of at most
+    ///   `Bounds::POLICY.max_entries` entries each, so a hostile tree cannot make the
+    ///   walk allocate or read beyond `cap × max_entries` names. That is arithmetic, not
+    ///   a timing claim: no test here asserts wall time.
+    ///
+    /// A cgroup past the cap is never expanded. Every directory the walk saw but did not
+    /// push (`skipped`) is counted once, and so is every cgroup popped after the visit
+    /// bound was spent; a subtree below a cgroup the walk never listed is not counted,
+    /// which is why `probe.cgroups_skipped` is a lower bound ("at least N"), as WIRE §4.7
+    /// says. A label past `MAX_LABEL_LEN` is not expanded either: every descendant's label
+    /// is only longer, so the subtree cannot be published. A directory whose name is not
+    /// valid UTF-8 has no label at all (D-P6A-2): it is counted once and its subtree is not
+    /// listed, because no descendant's label could carry the name.
+    fn walk(&mut self) -> WalkReport {
         self.registry.begin_round();
-        let cap = usize::try_from(self.cfg.max_rows)
-            .unwrap_or(usize::MAX)
-            .saturating_add(1);
+        let cap = row_cap(self.cfg.max_rows);
         let mut stack = vec![(self.cgroup_root.clone(), "/".to_string())];
-        let mut rows = Vec::new();
-        let mut skipped = 0u64;
+        let mut report = WalkReport::default();
         let mut seen = BTreeSet::new();
 
         while let Some((path, label)) = stack.pop() {
-            let publishable = rows.len() < cap && label.len() <= MAX_LABEL_LEN;
+            report.stack_high_water = report.stack_high_water.max(stack.len());
+            if report.visits >= cap {
+                // Past the visit bound: counted, never expanded. Its own children are not
+                // listed, so the counter only promises a lower bound.
+                report.skipped = report.skipped.saturating_add(1);
+                continue;
+            }
+            report.visits = report.visits.saturating_add(1);
+            let publishable = report.rows.len() < cap && label.len() <= MAX_LABEL_LEN;
             let identity = if publishable {
                 cgroup_identity(&self.fs, &path).ok().and_then(|identity| {
                     CgroupKey::new(identity.device(), identity.inode())
@@ -537,7 +607,7 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 match identity {
                     Some((_, key)) => match self.registry.observe(key, Some(&label)) {
                         Ok(inc) if seen.insert(inc) => {
-                            rows.push(WalkedRow {
+                            report.rows.push(WalkedRow {
                                 path: path.clone(),
                                 label: label.clone(),
                                 inc: inc.raw(),
@@ -545,23 +615,28 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                             });
                             published = true;
                         }
-                        Ok(_) => skipped = skipped.saturating_add(1),
+                        Ok(_) => report.skipped = report.skipped.saturating_add(1),
                         Err(ModelIdentityError::RegistryFull { .. }) => {
-                            skipped = skipped.saturating_add(1);
+                            report.skipped = report.skipped.saturating_add(1);
                         }
-                        Err(_) => skipped = skipped.saturating_add(1),
+                        Err(_) => report.skipped = report.skipped.saturating_add(1),
                     },
-                    None => skipped = skipped.saturating_add(1),
+                    None => report.skipped = report.skipped.saturating_add(1),
                 }
             } else {
-                skipped = skipped.saturating_add(1);
+                report.skipped = report.skipped.saturating_add(1);
+            }
+            if !publishable {
+                // A row at the cap and a label past its bound both stop the descent here:
+                // nothing below either one can be published this tick.
+                continue;
             }
 
             let children = match self.fs.list(&path, Bounds::POLICY.max_entries) {
                 Ok(children) => children,
                 Err(FsError::NotFound) if published => continue,
                 Err(_) => {
-                    skipped = skipped.saturating_add(1);
+                    report.skipped = report.skipped.saturating_add(1);
                     continue;
                 }
             };
@@ -569,18 +644,53 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 .into_iter()
                 .filter(|entry| entry.is_dir())
                 .collect();
-            directories.sort_by(|left, right| left.name.as_bytes().cmp(right.name.as_bytes()));
+            // A directory whose name is not UTF-8 has no path label: the wire carries a label
+            // as a UTF-8 string and this build publishes no escaped spelling (D-P6A-2). It is
+            // counted at the frontier, like a directory the row cap leaves out, and its
+            // subtree is not listed: every descendant's label would have to carry the name
+            // (HOB-82).
+            let mut unlabelled = 0u64;
+            directories.retain(|entry| {
+                let labelled = entry.label().is_some();
+                if !labelled {
+                    unlabelled = unlabelled.saturating_add(1);
+                }
+                labelled
+            });
+            report.skipped = report.skipped.saturating_add(unlabelled);
+            directories.sort_by(|left, right| {
+                left.name
+                    .as_encoded_bytes()
+                    .cmp(right.name.as_encoded_bytes())
+            });
+            let room = cap.saturating_sub(report.rows.len() + stack.len());
+            if directories.len() > room {
+                // Every cgroup not pushed is left out of this tick. Its subtree is not
+                // listed, so this counts the frontier only: the counter is a lower bound.
+                let left_out = directories.len() - room;
+                report.skipped = report
+                    .skipped
+                    .saturating_add(u64::try_from(left_out).unwrap_or(u64::MAX));
+                directories.truncate(room);
+            }
             for entry in directories.into_iter().rev() {
+                let Some(name) = entry.label() else {
+                    // `retain` above removed every unlabelled name; count rather than invent
+                    // a label if one reaches here anyway.
+                    report.skipped = report.skipped.saturating_add(1);
+                    continue;
+                };
                 let mut child_label = String::from(&label);
                 if child_label != "/" {
                     child_label.push('/');
                 }
-                child_label.push_str(&entry.name);
-                stack.push((path.join(entry.name), child_label));
+                child_label.push_str(name);
+                stack.push((path.join(&entry.name), child_label));
             }
+            report.stack_high_water = report.stack_high_water.max(stack.len());
         }
         self.registry.end_round();
-        (rows, skipped)
+        report
     }
 
     fn sleep_until_deadline(&self, stop: &AtomicBool) {
@@ -593,6 +703,25 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             thread::sleep(Duration::from_nanos(wait));
         }
     }
+}
+
+#[derive(Debug, Default)]
+struct WalkReport {
+    rows: Vec<WalkedRow>,
+    skipped: u64,
+    visits: usize,
+    stack_high_water: usize,
+}
+
+/// The row cap a tick publishes: `max_rows + 1` rows.
+///
+/// One more than the largest number of rows a query may ask for, because the
+/// dictionary-bearing refusal path asks the walk for exactly that many (`current`'s
+/// `max_rows + 1` rule, WIRE §4.6). The walk's visit and stack bounds both come from it.
+fn row_cap(max_rows: u32) -> usize {
+    usize::try_from(max_rows)
+        .unwrap_or(usize::MAX)
+        .saturating_add(1)
 }
 
 #[derive(Debug)]
@@ -698,15 +827,7 @@ fn fill_cgroup<F: Fs>(
     let mut failure_quality = Quality::Absent;
     let mut pressure = None;
     for &(file, reader, published) in METRIC_MAPPINGS {
-        if matches!(
-            file,
-            "proc.stat"
-                | "loadavg"
-                | "daemon"
-                | "sysfs.zswap"
-                | "sysfs.zswap.debugfs"
-                | "sysfs.ksm"
-        ) {
+        if is_host_file(file) {
             continue;
         }
         if current_file != Some(file) {
@@ -762,14 +883,157 @@ fn pressure_resource(file: &str) -> Option<cgroup::PressureResource> {
     }
 }
 
-/// The aggregate CPU tick totals from `/proc/stat`: `(busy, total)`.
+/// True when a mapping row names a host-wide fact rather than a file under the cgroup root.
+fn is_host_file(file: &str) -> bool {
+    matches!(
+        file,
+        "proc.stat" | "loadavg" | "daemon" | "sysfs.zswap" | "sysfs.zswap.debugfs" | "sysfs.ksm"
+    )
+}
+
+/// Where one mapping row's host-wide fact comes from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HostSource {
+    /// The host-wide `/proc/stat`, read once per tick.
+    ProcStat,
+    /// The host-wide `/proc/loadavg`, read once per tick.
+    LoadAvg,
+    /// The sampler's own counter, with no file to read.
+    Counter,
+    /// One optional `/sys` fact.
+    Sys(sysfs::Fact),
+}
+
+/// The source of one mapping row's host-wide fact, or `None` when the row names one this
+/// sampler cannot read.
 ///
-/// `total` is `busy + idle + iowait`. `guest` and `guest_nice` are left out on purpose:
-/// the kernel already counts them inside `user`/`nice` (proc(5)), so adding them would
-/// double-count a guest's time. A field that is not a measurement keeps its own quality;
-/// a known column the file does not list is `unsupported` (the parser records it so), and
-/// a field whose text does not parse keeps `unreadable`.
-fn cpu_ticks(readings: &cgroup::Readings) -> Result<(u64, u64), Quality> {
+/// This is the mapping's only host-source table: [`fill_host`] dispatches on it and the
+/// read-set witness derives "what a tick must read" from it, so a row that names an
+/// unknown reader is a start-up refusal ([`SamplerError::UnmappedHostSource`]) and never a
+/// published column that is absent forever.
+fn host_source(file: &str, reader: &str) -> Option<HostSource> {
+    match (file, reader) {
+        ("proc.stat", _) => Some(HostSource::ProcStat),
+        ("loadavg", _) => Some(HostSource::LoadAvg),
+        ("daemon", _) => Some(HostSource::Counter),
+        ("sysfs.zswap", "enabled") => Some(HostSource::Sys(sysfs::Fact::ZswapEnabled)),
+        ("sysfs.zswap", "max_pool_percent") => {
+            Some(HostSource::Sys(sysfs::Fact::ZswapMaxPoolPercent))
+        }
+        ("sysfs.zswap.debugfs", "pool_total_size") => {
+            Some(HostSource::Sys(sysfs::Fact::ZswapPoolBytes))
+        }
+        ("sysfs.zswap.debugfs", "stored_pages") => {
+            Some(HostSource::Sys(sysfs::Fact::ZswapStoredBytes))
+        }
+        ("sysfs.ksm", "run") => Some(HostSource::Sys(sysfs::Fact::KsmRun)),
+        ("sysfs.ksm", "pages_sharing") => Some(HostSource::Sys(sysfs::Fact::KsmPagesSharing)),
+        _ => None,
+    }
+}
+
+/// Refuse a compiled mapping whose host row names no readable source.
+fn validate_host_sources(mappings: &[MetricMapping]) -> Result<(), SamplerError> {
+    for &(file, reader, _) in mappings {
+        if is_host_file(file) && host_source(file, reader).is_none() {
+            return Err(SamplerError::UnmappedHostSource(file, reader));
+        }
+    }
+    Ok(())
+}
+
+/// True when a mapping row names a file [`cgroup::read_cgroup_files`] opens for a cgroup.
+///
+/// The pressure files are not in the snapshot: `fill_cgroup` reads and parses them itself
+/// because they become a different reading shape.
+fn is_snapshot_file(file: &str) -> bool {
+    !is_host_file(file) && pressure_resource(file).is_none()
+}
+
+/// The cgroup files one tick reads, derived from the compiled metric mapping (HOB-76).
+///
+/// Only a file a mapping row consumes is listed, so a file no registered metric reads is
+/// never opened. Each name takes the absence semantics the kernel declares for it; a mapped
+/// file the kernel does not declare is a typed start-up refusal, never a silently absent
+/// column.
+fn cgroup_files_for(
+    mappings: &[MetricMapping],
+) -> Result<Vec<(&'static str, Absence)>, SamplerError> {
+    let mut files: Vec<(&'static str, Absence)> = Vec::new();
+    for &(file, _, _) in mappings {
+        if !is_snapshot_file(file) || files.iter().any(|(known, _)| *known == file) {
+            continue;
+        }
+        let Some((_, absence)) = cgroup::CGROUP_FILES.iter().find(|(name, _)| *name == file) else {
+            return Err(SamplerError::UnmappedCgroupFile(file));
+        };
+        files.push((file, *absence));
+    }
+    Ok(files)
+}
+
+/// The aggregate `cpu` row's eight tick fields, kept apart.
+///
+/// The fields are not pre-summed: `cpu.busy_pct`'s policy is per component (see
+/// [`Sampler::cpu_busy`]), and a sum would hide a field that went backwards while another
+/// grew. `guest` and `guest_nice` are left out on purpose: the kernel already counts them
+/// inside `user`/`nice` (proc(5)), so adding them would double-count a guest's time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CpuTicks {
+    user: u64,
+    nice: u64,
+    system: u64,
+    irq: u64,
+    softirq: u64,
+    steal: u64,
+    idle: u64,
+    iowait: u64,
+}
+
+impl CpuTicks {
+    /// `user + nice + system + irq + softirq + steal`, in that order.
+    ///
+    /// The order is fixed and the additions saturate, so the value is the one the cell
+    /// published before the per-component policy existed (a clean interval is bit-identical).
+    fn busy(self) -> u64 {
+        [
+            self.user,
+            self.nice,
+            self.system,
+            self.irq,
+            self.softirq,
+            self.steal,
+        ]
+        .into_iter()
+        .fold(0u64, u64::saturating_add)
+    }
+
+    /// The whole interval: `busy() + idle + iowait`.
+    fn total(self) -> u64 {
+        self.busy()
+            .saturating_add(self.idle)
+            .saturating_add(self.iowait)
+    }
+
+    /// True when no field decreased from `self` (the earlier reading) to `next`.
+    fn is_monotonic_to(self, next: CpuTicks) -> bool {
+        self.user <= next.user
+            && self.nice <= next.nice
+            && self.system <= next.system
+            && self.irq <= next.irq
+            && self.softirq <= next.softirq
+            && self.steal <= next.steal
+            && self.idle <= next.idle
+            && self.iowait <= next.iowait
+    }
+}
+
+/// The aggregate CPU tick fields from `/proc/stat`.
+///
+/// A field that is not a measurement keeps its own quality; a known column the file does
+/// not list is `unsupported` (the parser records it so), and a field whose text does not
+/// parse keeps `unreadable`.
+fn cpu_ticks(readings: &cgroup::Readings) -> Result<CpuTicks, Quality> {
     let field = |name: &str| -> Result<u64, Quality> {
         let metric = format!("proc.cpu.{name}");
         match readings.get(&metric) {
@@ -777,14 +1041,16 @@ fn cpu_ticks(readings: &cgroup::Readings) -> Result<(u64, u64), Quality> {
             None => Err(Quality::Absent),
         }
     };
-    let busy = ["user", "nice", "system", "irq", "softirq", "steal"]
-        .into_iter()
-        .try_fold(0u64, |sum, name| {
-            field(name).map(|ticks| sum.saturating_add(ticks))
-        })?;
-    let idle = field("idle")?;
-    let iowait = field("iowait")?;
-    Ok((busy, busy.saturating_add(idle).saturating_add(iowait)))
+    Ok(CpuTicks {
+        user: field("user")?,
+        nice: field("nice")?,
+        system: field("system")?,
+        irq: field("irq")?,
+        softirq: field("softirq")?,
+        steal: field("steal")?,
+        idle: field("idle")?,
+        iowait: field("iowait")?,
+    })
 }
 
 fn sample_of(reading: Result<Sample, KernelError>) -> Sample {
@@ -804,8 +1070,8 @@ fn fill_host<F: Fs>(
     page_bytes: Result<u64, Quality>,
 ) {
     for &(file, reader, published) in METRIC_MAPPINGS {
-        let sample = match file {
-            "proc.stat" => {
+        let sample = match host_source(file, reader) {
+            Some(HostSource::ProcStat) => {
                 if reader == "cpu.busy_pct" {
                     busy
                 } else {
@@ -818,7 +1084,7 @@ fn fill_host<F: Fs>(
                     }
                 }
             }
-            "loadavg" => match &host.loadavg {
+            Some(HostSource::LoadAvg) => match &host.loadavg {
                 Ok(load) => measured(Value::F64(match reader {
                     "one" => load.one,
                     "five" => load.five,
@@ -827,23 +1093,10 @@ fn fill_host<F: Fs>(
                 })),
                 Err(error) => missing(error.quality()),
             },
-            "sysfs.zswap" => sample_of(match reader {
-                "enabled" => sysfs::zswap_enabled(fs, sys, Bounds::POLICY),
-                "max_pool_percent" => sysfs::zswap_max_pool_percent(fs, sys, Bounds::POLICY),
-                _ => continue,
-            }),
-            "sysfs.zswap.debugfs" => sample_of(match reader {
-                "pool_total_size" => sysfs::zswap_pool_bytes(fs, sys, Bounds::POLICY),
-                "stored_pages" => sysfs::zswap_stored_bytes(fs, sys, page_bytes, Bounds::POLICY),
-                _ => continue,
-            }),
-            "sysfs.ksm" => sample_of(match reader {
-                "run" => sysfs::ksm_run(fs, sys, Bounds::POLICY),
-                "pages_sharing" => sysfs::ksm_pages_sharing(fs, sys, Bounds::POLICY),
-                _ => continue,
-            }),
-            "daemon" => continue,
-            _ => continue,
+            Some(HostSource::Sys(fact)) => {
+                sample_of(sysfs::read_fact(fs, sys, fact, page_bytes, Bounds::POLICY))
+            }
+            Some(HostSource::Counter) | None => continue,
         };
         set(positions, samples, published, sample);
     }
@@ -1034,23 +1287,28 @@ pub fn spawn(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use hostobs_kernel::fs::MemFs;
+    use hostobs_kernel::fs::{Entry, Fs, FsError, MemFs, Meta};
     use hostobs_model::identity::Incarnation;
     use hostobs_model::metric::MetricRegistry;
     use hostobs_model::quality::Quality;
 
     use super::{
-        advance_deadline, publish, signal, spawn, supported_metrics, Published, Sampler,
-        SamplerConfig, SamplerError, StopGuard, Tick, Timeline, METRIC_MAPPINGS,
+        advance_deadline, cgroup_files_for, host_source, is_host_file, is_snapshot_file,
+        pressure_resource, publish, signal, spawn, supported_metrics, validate_host_sources,
+        HostSource, MetricMapping, Published, Sampler, SamplerConfig, SamplerError, StopGuard,
+        Tick, Timeline, METRIC_MAPPINGS,
     };
     use hostobs_kernel::clock::{Clock, ManualClock};
-    use hostobs_kernel::procfs::Roots;
-    use hostobs_kernel::sysfs::Switch;
+    use hostobs_kernel::procfs::{self, Proc, Roots};
+    use hostobs_kernel::sysfs::{Fact, Switch};
     use hostobs_model::metric::{sampler_baseline, MetricKind, Source};
+    use hostobs_proto::dict::Entry as DictEntry;
     use hostobs_serve::backend::TickData as Data;
 
     const WALL: i64 = 1_700_000_000_000_000_000;
@@ -1391,6 +1649,101 @@ mod tests {
     }
 
     #[test]
+    fn cpu_busy_pct_is_reset_when_one_component_falls_even_though_the_sums_grow() {
+        // `nice` falls by 10 while `user`, `system`, `idle` and `iowait` grow: busy rises
+        // 300 -> 320 and total rises 500 -> 550, so the old sum comparison
+        // (`current.0 < previous_busy || current.1 < previous_total`) does not fire and
+        // publishes 20/50 = 40 %. The interval is not a measurement: `nice` moved because
+        // a task was reniced, and the cell must say so.
+        let mut sampler = sampler(
+            proc_stat_tree("cpu 100 100 100 100 100 0 0 0 0 0\nctxt 1\n"),
+            "/cg",
+            16,
+            64,
+        );
+        sampler.tick();
+        sampler.fs = proc_stat_tree("cpu 120 90 110 120 110 0 0 0 0 0\nctxt 2\n");
+        let tick = sampler.tick();
+        assert_eq!(
+            value(&tick, "cpu.busy_pct", 0),
+            (0, Quality::Reset.code()),
+            "a component that went backwards is a reset, not the 40 % the sums imply"
+        );
+    }
+
+    #[test]
+    fn cpu_busy_pct_never_publishes_a_percentage_above_one_hundred() {
+        // `idle` and `iowait` both fall by 40 while `user` grows by 100: busy rises
+        // 100 -> 200 and total rises only 300 -> 320. A sum comparison published
+        // 100/20 = 500 %, a value the column's contract cannot mean.
+        let mut falling = sampler(
+            proc_stat_tree("cpu 100 0 0 100 100 0 0 0 0 0\nctxt 1\n"),
+            "/cg",
+            16,
+            64,
+        );
+        falling.tick();
+        falling.fs = proc_stat_tree("cpu 200 0 0 60 60 0 0 0 0 0\nctxt 2\n");
+        let tick = falling.tick();
+        let (bits, quality) = value(&tick, "cpu.busy_pct", 0);
+        assert_eq!(
+            quality,
+            Quality::Reset.code(),
+            "the interval is not a measurement"
+        );
+        assert!(
+            quality != Quality::Ok.code() || f64::from_bits(bits) <= 100.0,
+            "no published percentage exceeds 100 %"
+        );
+
+        // A second way the percentage could exceed 100: `u64::MAX` in one field makes
+        // `busy` and `total` both saturate, so the monotonic fields leave delta_busy above
+        // delta_total. No host produces the value, but the contract is unconditional and
+        // the sums are the only arithmetic that can break it.
+        let mut saturated = sampler(
+            proc_stat_tree("cpu 10 0 0 100 100 0 0 0 0 0\nctxt 1\n"),
+            "/cg",
+            16,
+            64,
+        );
+        saturated.tick();
+        saturated.fs = proc_stat_tree("cpu 18446744073709551615 0 0 100 100 0 0 0 0 0\nctxt 2\n");
+        let tick = saturated.tick();
+        let (bits, quality) = value(&tick, "cpu.busy_pct", 0);
+        assert_eq!(
+            quality,
+            Quality::Reset.code(),
+            "a saturated sum is not an interval"
+        );
+        assert!(
+            quality != Quality::Ok.code() || f64::from_bits(bits) <= 100.0,
+            "a saturated sum never publishes a percentage above 100 % either"
+        );
+    }
+
+    #[test]
+    fn cpu_busy_pct_of_a_clean_interval_is_the_exact_ratio() {
+        // busy 30 -> 60 and total 100 -> 190, every field monotonic: 30/90, computed with
+        // the same expression the sampler uses, so the assertion is on the value's bits.
+        let mut sampler = sampler(
+            proc_stat_tree("cpu 20 0 10 60 10 0 0 0 0 0\nctxt 1\n"),
+            "/cg",
+            16,
+            64,
+        );
+        sampler.tick();
+        sampler.fs = proc_stat_tree("cpu 40 0 20 120 10 0 0 0 0 0\nctxt 2\n");
+        let tick = sampler.tick();
+        let (bits, quality) = value(&tick, "cpu.busy_pct", 0);
+        assert_eq!(quality, Quality::Ok.code());
+        assert_eq!(
+            bits,
+            (100.0f64 * 30.0 / 90.0).to_bits(),
+            "a clean interval keeps its exact percentage"
+        );
+    }
+
+    #[test]
     fn cpu_busy_pct_keeps_the_quality_of_a_refused_proc_stat() {
         let mut unreadable = sampler(proc_stat_tree("not a status file\n"), "/cg", 16, 64);
         let tick = unreadable.tick();
@@ -1677,6 +2030,657 @@ mod tests {
         full.directory("/cg", 1);
         full.directory("/cg/a.slice", 2);
         assert_eq!(skipped(&mut sampler(full, "/cg", 16, 1)), 1);
+    }
+
+    #[test]
+    fn the_walk_visits_at_most_the_row_cap_of_a_tree_far_larger_than_it() {
+        // Three levels of five children: 156 cgroups, far past the cap of 4 (`max_rows`
+        // 3). The walk may visit, stack and publish at most 4, and the labels it keeps
+        // are the first four in preorder.
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        let mut inode = 2u64;
+        let mut frontier = vec![PathBuf::from("/cg")];
+        let mut total = 1u64;
+        for level in 0..3 {
+            let mut next = Vec::new();
+            for parent in &frontier {
+                for child in 0..5 {
+                    let path = parent.join(format!("l{level}n{child}"));
+                    fs.directory(path.clone(), inode);
+                    inode += 1;
+                    total += 1;
+                    next.push(path);
+                }
+            }
+            frontier = next;
+        }
+        let mut sampler = sampler(fs, "/cg", 3, 64);
+        let report = sampler.walk();
+        let labels: Vec<&str> = report.rows.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(total, 156, "the fixture tree is far larger than the cap");
+        assert_eq!(
+            labels,
+            ["/", "/l0n0", "/l0n1", "/l0n2"],
+            "exactly the cap is published"
+        );
+        assert!(
+            report.visits <= 4,
+            "the walk visits no more cgroups than it can publish"
+        );
+        assert!(
+            report.stack_high_water <= 4,
+            "the stack holds no more candidates than the cap"
+        );
+        assert!(
+            report.skipped >= 2,
+            "the two siblings the cap left out are counted"
+        );
+    }
+
+    #[test]
+    fn a_tree_deeper_than_the_walk_bound_is_truncated_and_counted_not_overflowed() {
+        // A 60-deep chain of publishable cgroups whose labels stay under MAX_LABEL_LEN
+        // (60 names of `nNN`), so the label bound cannot stop it: the visit bound must.
+        // The walk publishes the cap, counts the one cgroup it saw past it, and does not
+        // list anything below that (the counter is a lower bound, WIRE §4.7).
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        let mut path = PathBuf::from("/cg");
+        for (inode, level) in (2u64..).zip(0..60) {
+            path = path.join(format!("n{level:02}"));
+            fs.directory(path.clone(), inode);
+        }
+        let mut sampler = sampler(fs, "/cg", 3, 64);
+        let report = sampler.walk();
+        assert_eq!(report.rows.len(), 4, "the cap, not the chain's length");
+        assert_eq!(report.visits, 4, "the visit bound is the cap");
+        assert_eq!(report.skipped, 1, "the cgroup past the cap is counted once");
+        assert!(
+            report.stack_high_water <= 4,
+            "the chain never grows the stack past the cap"
+        );
+    }
+
+    #[test]
+    fn a_cgroup_name_that_is_not_utf8_is_counted_once_and_never_invented() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        // D-P6A-2: a path label is a UTF-8 wire string, so a directory whose name is not
+        // valid UTF-8 has no label. The walk counts it once and does not descend; neither a
+        // lossy (`bad\u{FFFD}name`) nor an escaped spelling is published or addressed.
+        //
+        // Kills two mutants: the old `to_string_lossy` name, which pushed a spelling the
+        // tree does not hold (the listing then names a path no filesystem has, and the
+        // count is two: the failed identity and the failed listing), and a fix that counted
+        // the directory but still descended into its invented path.
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        fs.directory("/cg/good", 2);
+        let raw = OsString::from_vec(b"bad\xffname".to_vec());
+        fs.directory(PathBuf::from("/cg").join(&raw), 3);
+        let mut sampler = Sampler::new(
+            CountingFs::new(fs),
+            Roots {
+                proc: "/proc".into(),
+                sys: "/sys".into(),
+                cgroup: "/cg".into(),
+            },
+            ManualClock::new(timeline(), 100, WALL),
+            config("/cg", 16),
+            64,
+        )
+        .expect("the compiled metric baseline is valid");
+        let tick = sampler.tick();
+        assert_eq!(
+            labels(&tick),
+            ["/", "/good"],
+            "only the cgroup whose name is a UTF-8 label is published"
+        );
+        assert_eq!(
+            value(&tick, "probe.cgroups_skipped", 0).0,
+            1,
+            "the nameless cgroup is counted once, at the frontier"
+        );
+        assert!(
+            labels(&tick)
+                .iter()
+                .all(|label| !label.contains('\u{FFFD}') && !label.contains("bad")),
+            "no lossy and no escaped spelling of the name is published"
+        );
+        let lists: Vec<String> = sampler
+            .fs
+            .lists()
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        assert_eq!(
+            lists,
+            ["/cg", "/cg/good"],
+            "the walk never lists a path it cannot label, so it never descends into one"
+        );
+    }
+
+    /// The fixture the rendered-tick golden pins: every file a published column reads has a
+    /// valid content, and the tree has two rows (the root and one child) so a row-scoped fact
+    /// and a root-row fact are both visible.
+    fn golden_tree() -> MemFs {
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        fs.file("/cg/cgroup.freeze", "1\n", 2);
+        fs.file("/cg/cgroup.events", "populated 1\nfrozen 1\n", 3);
+        fs.file("/cg/cpu.max", "50000 100000\n", 4);
+        fs.file(
+            "/cg/cpu.stat",
+            "usage_usec 5000\nuser_usec 3000\nsystem_usec 2000\n",
+            5,
+        );
+        fs.file("/cg/memory.current", "4096\n", 6);
+        fs.file("/cg/memory.stat", "anon 1000\nfile 2000\n", 7);
+        fs.file("/cg/memory.events", "oom 0\noom_kill 1\n", 8);
+        fs.file("/cg/memory.events.local", "oom 0\noom_kill 2\n", 9);
+        fs.file("/cg/memory.swap.current", "8192\n", 10);
+        fs.file("/cg/pids.current", "3\n", 11);
+        fs.file("/cg/io.stat", "8:0 rbytes=5 wbytes=6 rios=7 wios=8\n", 12);
+        fs.file(
+            "/cg/cpu.pressure",
+            "some avg10=1.00 avg60=0.50 avg300=0.20 total=5000\n\
+             full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+            13,
+        );
+        fs.file(
+            "/cg/memory.pressure",
+            "some avg10=2.00 avg60=1.00 avg300=0.50 total=6000\n\
+             full avg10=0.10 avg60=0.05 avg300=0.01 total=100\n",
+            14,
+        );
+        fs.file(
+            "/cg/io.pressure",
+            "some avg10=3.00 avg60=1.50 avg300=0.75 total=7000\n\
+             full avg10=0.20 avg60=0.10 avg300=0.02 total=200\n",
+            15,
+        );
+        fs.directory("/cg/a.slice", 16);
+        fs.file(
+            "/cg/a.slice/cpu.stat",
+            "usage_usec 200\nuser_usec 100\nsystem_usec 100\n",
+            17,
+        );
+        fs.file("/cg/a.slice/memory.current", "512\n", 18);
+        fs.directory("/proc/self", 19);
+        fs.file("/proc/self/auxv", auxv(4096), 20);
+        fs.file("/proc/stat", GOLDEN_STAT, 21);
+        fs.file("/proc/loadavg", "0.50 0.40 0.30 1/10 20\n", 22);
+        fs.file("/sys/module/zswap/parameters/enabled", "Y\n", 23);
+        fs.file("/sys/module/zswap/parameters/max_pool_percent", "20\n", 24);
+        fs.file("/sys/kernel/debug/zswap/pool_total_size", "8192\n", 25);
+        fs.file("/sys/kernel/debug/zswap/stored_pages", "3\n", 26);
+        fs.file("/sys/kernel/mm/ksm/run", "1\n", 27);
+        fs.file("/sys/kernel/mm/ksm/pages_sharing", "42\n", 28);
+        fs
+    }
+
+    /// The first `/proc/stat` reading (`busy` 20 of `total` 100).
+    const GOLDEN_STAT: &str =
+        "cpu 10 0 10 80 0 0 0 0 0 0\nctxt 11\nprocesses 12\nprocs_running 13\nprocs_blocked 14\nbtime 1000\n";
+
+    /// The second reading (`busy` 40 of `total` 200), so the rendered tick has a measured
+    /// `cpu.busy_pct` and its exact bits are pinned.
+    const SECOND_STAT: &str =
+        "cpu 20 0 20 160 0 0 0 0 0 0\nctxt 21\nprocesses 22\nprocs_running 23\nprocs_blocked 24\nbtime 1000\n";
+
+    /// A stable text projection of what a tick publishes: the header facts, the dictionary
+    /// entities, the rows, and every column's metric name, declared kind and type, and the
+    /// raw value bits and quality code of every row.
+    ///
+    /// Values are their `u64` bits (`f64` cells included) because a percentage's bits, not
+    /// its formatting, are the contract: a clean interval must stay bit-identical. The
+    /// projection is the HOB-76 witness — it is compared byte for byte with the rendering
+    /// captured from the tree before `read_cgroup`/`read_host` were cut back to the files a
+    /// tick publishes.
+    fn render(tick: &Tick) -> String {
+        let data = tick.data();
+        let header = &data.header;
+        let mut out = format!(
+            "header seq={} epoch={} mono_start_ns={} mono_end_ns={} boot_ns={} real_ns={} n_rows={} dict_gen={}\n",
+            header.seq,
+            header.epoch,
+            header.mono_start_ns,
+            header.mono_end_ns,
+            header.boot_ns,
+            header.real_ns,
+            header.n_rows,
+            header.dict_gen,
+        );
+        for (index, entry) in data.entries.iter().enumerate() {
+            match entry {
+                DictEntry::Entity { inc, label } => {
+                    out.push_str(&format!("entry {index} entity inc={inc} label={label}\n"));
+                }
+                DictEntry::Metric { name, .. } => {
+                    out.push_str(&format!("entry {index} metric {name}\n"));
+                }
+                DictEntry::Label { kind, source, text } => {
+                    out.push_str(&format!("entry {index} label {kind}/{source} {text}\n"));
+                }
+                DictEntry::Free { text } => {
+                    out.push_str(&format!("entry {index} free {text}\n"));
+                }
+            }
+        }
+        for (index, row) in data.rows.iter().enumerate() {
+            out.push_str(&format!(
+                "row {index} ent={} t_off_us={}\n",
+                row.ent, row.t_off_us
+            ));
+        }
+        for column in &data.columns {
+            let Some(DictEntry::Metric { name, .. }) = data.entries.get(column.metric as usize)
+            else {
+                continue;
+            };
+            out.push_str(&format!(
+                "column {name} kind={} type={} values={:?} quality={:?}\n",
+                column.kind.code(),
+                column.value_type.name(),
+                column.values,
+                column.quality,
+            ));
+        }
+        out
+    }
+
+    /// Every published column's value and quality for a full tick, captured before
+    /// `read_cgroup` stopped reading `cpu.weight`, `memory.max` and `pids.max` and
+    /// `read_host` stopped reading `/proc/meminfo`, `/proc/vmstat` and the host-wide
+    /// `/proc/pressure/*` files (HOB-76).
+    const RENDERED_TICK_GOLDEN: &str = "\
+        header seq=2 epoch=11 mono_start_ns=100 mono_end_ns=100 boot_ns=100 real_ns=1700000000000000000 n_rows=2 dict_gen=0\n\
+        entry 0 entity inc=1 label=/\n\
+        entry 1 entity inc=2 label=/a.slice\n\
+        entry 2 metric cgroup.freeze\n\
+        entry 3 metric cgevents.frozen\n\
+        entry 4 metric cgevents.populated\n\
+        entry 5 metric limit.cpu.max.quota\n\
+        entry 6 metric limit.cpu.max.period\n\
+        entry 7 metric cpu.usage_usec\n\
+        entry 8 metric cpu.user_usec\n\
+        entry 9 metric cpu.system_usec\n\
+        entry 10 metric mem.current\n\
+        entry 11 metric mem.anon\n\
+        entry 12 metric mem.file\n\
+        entry 13 metric mem.swap_current\n\
+        entry 14 metric pids.current\n\
+        entry 15 metric io.rbytes\n\
+        entry 16 metric io.wbytes\n\
+        entry 17 metric io.rios\n\
+        entry 18 metric io.wios\n\
+        entry 19 metric io.dbytes\n\
+        entry 20 metric io.dios\n\
+        entry 21 metric io.cost.usage\n\
+        entry 22 metric io.cost.wait\n\
+        entry 23 metric io.cost.indelay\n\
+        entry 24 metric io.cost.vrate\n\
+        entry 25 metric memev.oom_kill\n\
+        entry 26 metric memevl.oom_kill\n\
+        entry 27 metric psi.cpu.some.avg10\n\
+        entry 28 metric psi.cpu.full.avg10\n\
+        entry 29 metric psi.cpu.some.total\n\
+        entry 30 metric psi.cpu.full.total\n\
+        entry 31 metric psi.memory.some.avg10\n\
+        entry 32 metric psi.memory.full.avg10\n\
+        entry 33 metric psi.memory.some.total\n\
+        entry 34 metric psi.memory.full.total\n\
+        entry 35 metric psi.io.some.avg10\n\
+        entry 36 metric psi.io.full.avg10\n\
+        entry 37 metric psi.io.some.total\n\
+        entry 38 metric psi.io.full.total\n\
+        entry 39 metric host.ctxt\n\
+        entry 40 metric host.forks\n\
+        entry 41 metric host.procs_running\n\
+        entry 42 metric host.procs_blocked\n\
+        entry 43 metric cpu.busy_pct\n\
+        entry 44 metric host.load1\n\
+        entry 45 metric host.load5\n\
+        entry 46 metric host.load15\n\
+        entry 47 metric zswap.enabled\n\
+        entry 48 metric zswap.max_pool_percent\n\
+        entry 49 metric zswap.pool_bytes\n\
+        entry 50 metric zswap.stored_bytes\n\
+        entry 51 metric ksm.run\n\
+        entry 52 metric ksm.pages_sharing\n\
+        entry 53 metric probe.cgroups_skipped\n\
+        entry 54 metric probe.ticks_skipped\n\
+        row 0 ent=0 t_off_us=0\n\
+        row 1 ent=1 t_off_us=0\n\
+        column cgroup.freeze kind=2 type=u64 values=[1, 0] quality=[0, 6]\n\
+        column cgevents.frozen kind=2 type=u64 values=[1, 0] quality=[0, 6]\n\
+        column cgevents.populated kind=2 type=u64 values=[1, 0] quality=[0, 6]\n\
+        column limit.cpu.max.quota kind=0 type=u64 values=[50000, 0] quality=[0, 6]\n\
+        column limit.cpu.max.period kind=0 type=u64 values=[100000, 0] quality=[0, 1]\n\
+        column cpu.usage_usec kind=1 type=u64 values=[5000, 200] quality=[0, 0]\n\
+        column cpu.user_usec kind=1 type=u64 values=[3000, 100] quality=[0, 0]\n\
+        column cpu.system_usec kind=1 type=u64 values=[2000, 100] quality=[0, 0]\n\
+        column mem.current kind=0 type=u64 values=[4096, 512] quality=[0, 0]\n\
+        column mem.anon kind=0 type=u64 values=[1000, 0] quality=[0, 1]\n\
+        column mem.file kind=0 type=u64 values=[2000, 0] quality=[0, 1]\n\
+        column mem.swap_current kind=0 type=u64 values=[8192, 0] quality=[0, 1]\n\
+        column pids.current kind=0 type=u64 values=[3, 0] quality=[0, 1]\n\
+        column io.rbytes kind=1 type=u64 values=[0, 0] quality=[7, 1]\n\
+        column io.wbytes kind=1 type=u64 values=[0, 0] quality=[7, 1]\n\
+        column io.rios kind=1 type=u64 values=[0, 0] quality=[7, 1]\n\
+        column io.wios kind=1 type=u64 values=[0, 0] quality=[7, 1]\n\
+        column io.dbytes kind=1 type=u64 values=[0, 0] quality=[7, 1]\n\
+        column io.dios kind=1 type=u64 values=[0, 0] quality=[7, 1]\n\
+        column io.cost.usage kind=1 type=u64 values=[0, 0] quality=[7, 1]\n\
+        column io.cost.wait kind=1 type=u64 values=[0, 0] quality=[7, 1]\n\
+        column io.cost.indelay kind=1 type=u64 values=[0, 0] quality=[7, 1]\n\
+        column io.cost.vrate kind=0 type=f64 values=[0, 0] quality=[7, 1]\n\
+        column memev.oom_kill kind=1 type=u64 values=[1, 0] quality=[0, 1]\n\
+        column memevl.oom_kill kind=1 type=u64 values=[2, 0] quality=[0, 1]\n\
+        column psi.cpu.some.avg10 kind=0 type=f64 values=[4607182418800017408, 0] quality=[0, 6]\n\
+        column psi.cpu.full.avg10 kind=0 type=f64 values=[0, 0] quality=[0, 6]\n\
+        column psi.cpu.some.total kind=1 type=u64 values=[5000, 0] quality=[0, 6]\n\
+        column psi.cpu.full.total kind=1 type=u64 values=[0, 0] quality=[0, 6]\n\
+        column psi.memory.some.avg10 kind=0 type=f64 values=[4611686018427387904, 0] quality=[0, 6]\n\
+        column psi.memory.full.avg10 kind=0 type=f64 values=[4591870180066957722, 0] quality=[0, 6]\n\
+        column psi.memory.some.total kind=1 type=u64 values=[6000, 0] quality=[0, 6]\n\
+        column psi.memory.full.total kind=1 type=u64 values=[100, 0] quality=[0, 6]\n\
+        column psi.io.some.avg10 kind=0 type=f64 values=[4613937818241073152, 0] quality=[0, 6]\n\
+        column psi.io.full.avg10 kind=0 type=f64 values=[4596373779694328218, 0] quality=[0, 6]\n\
+        column psi.io.some.total kind=1 type=u64 values=[7000, 0] quality=[0, 6]\n\
+        column psi.io.full.total kind=1 type=u64 values=[200, 0] quality=[0, 6]\n\
+        column host.ctxt kind=1 type=u64 values=[21, 0] quality=[0, 1]\n\
+        column host.forks kind=1 type=u64 values=[22, 0] quality=[0, 1]\n\
+        column host.procs_running kind=0 type=u64 values=[23, 0] quality=[0, 1]\n\
+        column host.procs_blocked kind=0 type=u64 values=[24, 0] quality=[0, 1]\n\
+        column cpu.busy_pct kind=0 type=f64 values=[4626322717216342016, 0] quality=[0, 1]\n\
+        column host.load1 kind=0 type=f64 values=[4602678819172646912, 0] quality=[0, 1]\n\
+        column host.load5 kind=0 type=f64 values=[4600877379321698714, 0] quality=[0, 1]\n\
+        column host.load15 kind=0 type=f64 values=[4599075939470750515, 0] quality=[0, 1]\n\
+        column zswap.enabled kind=2 type=u64 values=[1, 0] quality=[0, 1]\n\
+        column zswap.max_pool_percent kind=0 type=u64 values=[20, 0] quality=[0, 1]\n\
+        column zswap.pool_bytes kind=0 type=u64 values=[8192, 0] quality=[0, 1]\n\
+        column zswap.stored_bytes kind=0 type=u64 values=[12288, 0] quality=[0, 1]\n\
+        column ksm.run kind=2 type=u64 values=[1, 0] quality=[0, 1]\n\
+        column ksm.pages_sharing kind=0 type=u64 values=[42, 0] quality=[0, 1]\n\
+        column probe.cgroups_skipped kind=0 type=u64 values=[0, 0] quality=[0, 1]\n\
+        column probe.ticks_skipped kind=1 type=u64 values=[0, 0] quality=[0, 1]\n\
+        ";
+
+    #[test]
+    fn a_full_tick_renders_byte_for_byte_the_tick_the_read_cut_back_left() {
+        let mut sampler = sampler(golden_tree(), "/cg", 16, 64);
+        let baseline = sampler.tick();
+        assert_eq!(
+            render(&baseline),
+            render(&baseline),
+            "the projection is stable"
+        );
+        let mut second = golden_tree();
+        second.file("/proc/stat", SECOND_STAT, 21);
+        sampler.fs = second;
+        let tick = sampler.tick();
+        assert_eq!(
+            render(&tick),
+            RENDERED_TICK_GOLDEN,
+            "no published column lost its value when the unread files were cut"
+        );
+    }
+
+    #[test]
+    fn the_cgroup_file_list_is_derived_from_the_metric_mapping_and_refuses_an_unknown_name() {
+        let files: Vec<&str> = cgroup_files_for(METRIC_MAPPINGS)
+            .expect("the compiled mapping names only declared files")
+            .into_iter()
+            .map(|(file, _)| file)
+            .collect();
+        assert_eq!(
+            files,
+            [
+                "cgroup.freeze",
+                "cgroup.events",
+                "cpu.max",
+                "cpu.stat",
+                "memory.current",
+                "memory.stat",
+                "memory.swap.current",
+                "pids.current",
+                "io.stat",
+                "memory.events",
+                "memory.events.local",
+            ],
+            "the list is the mapping's cgroup files, in the mapping's order"
+        );
+        assert!(
+            is_snapshot_file("cpu.stat"),
+            "a cgroup file is read as a snapshot"
+        );
+        assert!(
+            !is_snapshot_file("cpu.pressure"),
+            "a pressure file has its own reader"
+        );
+        assert!(
+            !is_snapshot_file("proc.stat"),
+            "a host file is not a cgroup file"
+        );
+        let bogus: &[MetricMapping] = &[("bogus.file", "bogus.reader", "bogus.metric")];
+        let error = cgroup_files_for(bogus).expect_err("an undeclared file is a refusal");
+        assert_eq!(
+            error.to_string(),
+            "sampler: cgroup file bogus.file has no declared absence"
+        );
+    }
+
+    #[test]
+    fn the_host_source_table_covers_every_mapped_host_row_and_refuses_an_unknown_reader() {
+        // The read-set witness derives its `/sys` and `/proc` expectation from this table,
+        // so a row that resolves to no source must fail here even if no tick is built.
+        for &(file, reader, published) in METRIC_MAPPINGS {
+            if is_host_file(file) {
+                assert!(
+                    host_source(file, reader).is_some(),
+                    "{file}/{reader} -> {published} is a published host column with a source"
+                );
+            }
+        }
+        let bogus: &[MetricMapping] = &[("sysfs.ksm", "invented", "invented.metric")];
+        let error =
+            validate_host_sources(bogus).expect_err("an undeclared host reader is a refusal");
+        assert_eq!(
+            error.to_string(),
+            "sampler: host source sysfs.ksm/invented is not a declared fact"
+        );
+    }
+
+    /// A fixture tree that records every path a `read` or a `list` touches, so one test can
+    /// assert the exact read set of a tick (HOB-76's witness).
+    #[derive(Debug)]
+    struct CountingFs {
+        inner: MemFs,
+        reads: Mutex<Vec<PathBuf>>,
+        lists: Mutex<Vec<PathBuf>>,
+    }
+
+    impl CountingFs {
+        fn new(inner: MemFs) -> CountingFs {
+            CountingFs {
+                inner,
+                reads: Mutex::new(Vec::new()),
+                lists: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn reads(&self) -> Vec<PathBuf> {
+            self.reads.lock().expect("read log").clone()
+        }
+
+        fn lists(&self) -> Vec<PathBuf> {
+            self.lists.lock().expect("list log").clone()
+        }
+    }
+
+    impl Fs for CountingFs {
+        fn read(&self, path: &Path, max_bytes: usize) -> Result<Vec<u8>, FsError> {
+            self.reads
+                .lock()
+                .expect("read log")
+                .push(path.to_path_buf());
+            self.inner.read(path, max_bytes)
+        }
+
+        fn read_prefix(&self, path: &Path, max_bytes: usize) -> Result<Vec<u8>, FsError> {
+            self.inner.read_prefix(path, max_bytes)
+        }
+
+        fn list(&self, path: &Path, max_entries: usize) -> Result<Vec<Entry>, FsError> {
+            self.lists
+                .lock()
+                .expect("list log")
+                .push(path.to_path_buf());
+            self.inner.list(path, max_entries)
+        }
+
+        fn meta(&self, path: &Path) -> Result<Meta, FsError> {
+            self.inner.meta(path)
+        }
+    }
+
+    /// The exact paths a tick must read for the published rows it has, derived from the
+    /// compiled mapping rather than from a hand list (HOB-76's witness).
+    ///
+    /// Every published cgroup row reads the files `cgroup_files_for` names plus the pressure
+    /// file of every mapping row that has one; the root row adds the host source of every
+    /// host mapping row — one `/sys` fact file per `sysfs.*` row, `/proc/stat` and
+    /// `/proc/loadavg` — and a `daemon` row adds nothing because its value is the sampler's
+    /// own counter. A host row that resolves to no source is an explicit failure, so a
+    /// published column whose source is not read cannot hide behind a smaller expectation.
+    fn expected_tick_reads(roots: &Roots, dirs: &[PathBuf]) -> BTreeSet<String> {
+        let mut expected = BTreeSet::new();
+        let snapshot = cgroup_files_for(METRIC_MAPPINGS)
+            .expect("the compiled mapping names only declared cgroup files");
+        for dir in dirs {
+            for (file, _) in &snapshot {
+                expected.insert(dir.join(file).display().to_string());
+            }
+            for &(file, _, _) in METRIC_MAPPINGS {
+                if pressure_resource(file).is_some() {
+                    expected.insert(dir.join(file).display().to_string());
+                }
+            }
+        }
+        let proc = Proc::new(roots.proc.clone());
+        for &(file, reader, published) in METRIC_MAPPINGS {
+            if !is_host_file(file) {
+                continue;
+            }
+            match host_source(file, reader) {
+                Some(HostSource::ProcStat) => {
+                    expected.insert(proc.file(procfs::STAT_FILE).display().to_string());
+                }
+                Some(HostSource::LoadAvg) => {
+                    expected.insert(proc.file(procfs::LOADAVG_FILE).display().to_string());
+                }
+                Some(HostSource::Sys(fact)) => {
+                    expected.insert(fact.path(&roots.sys).display().to_string());
+                }
+                Some(HostSource::Counter) => {}
+                None => panic!("mapping {file}/{reader} -> {published} names no host source"),
+            }
+        }
+        expected
+    }
+
+    #[test]
+    fn a_tick_reads_only_the_files_a_published_column_needs() {
+        // The fixture has four rows. Both directions are derived from `METRIC_MAPPINGS`:
+        // a read for a file no row names fails (the set is larger than the expectation), and
+        // a row whose source is not read fails too (the expectation is larger than the
+        // set, or the row resolves to no source at all). The nine paths below are a policy
+        // statement, not part of the derivation: `cpu.weight`, `memory.max`, `pids.max`,
+        // `/proc/meminfo`, `/proc/vmstat`, the host-wide `/proc/pressure/*` files and the
+        // boot id feed no registered metric (HOB-76).
+        let cfg = config("/cg", 16);
+        let roots = Roots {
+            proc: "/proc".into(),
+            sys: "/sys".into(),
+            cgroup: cfg.cgroup_root.clone(),
+        };
+        let mut sampler = Sampler::new(
+            CountingFs::new(filled()),
+            roots.clone(),
+            ManualClock::new(timeline(), 100, WALL),
+            cfg.clone(),
+            64,
+        )
+        .expect("the compiled metric baseline is valid");
+        let start = sampler.fs.reads().len();
+        let tick = sampler.tick();
+        assert_eq!(tick.data().rows.len(), 4, "the fixture's four rows");
+        let reads = sampler.fs.reads();
+        let per_tick: BTreeSet<String> = reads[start..]
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        // The directories are the published rows' labels, so the expectation tracks what the
+        // tick actually published rather than a second hand list of the fixture.
+        let dirs: Vec<PathBuf> = labels(&tick)
+            .iter()
+            .map(|label| match *label {
+                "/" => cfg.cgroup_root.clone(),
+                label => cfg.cgroup_root.join(label.trim_start_matches('/')),
+            })
+            .collect();
+        assert_eq!(dirs.len(), 4);
+        let expected = expected_tick_reads(&roots, &dirs);
+        assert_eq!(
+            per_tick, expected,
+            "a tick reads exactly the files its published columns need"
+        );
+        for unread in [
+            "/cg/cpu.weight",
+            "/cg/memory.max",
+            "/cg/pids.max",
+            "/proc/meminfo",
+            "/proc/vmstat",
+            "/proc/pressure/cpu",
+            "/proc/pressure/memory",
+            "/proc/pressure/io",
+            "/proc/sys/kernel/random/boot_id",
+        ] {
+            assert!(
+                !per_tick.contains(unread),
+                "{unread} feeds no registered metric and must not be read"
+            );
+        }
+        // The six `/sys` facts are the directions the old hand list missed: the expectation
+        // above derives them from the mapping rows, so neither deleting their read nor
+        // adding an unlisted one can pass.
+        for fact in [
+            Fact::ZswapEnabled,
+            Fact::ZswapMaxPoolPercent,
+            Fact::ZswapPoolBytes,
+            Fact::ZswapStoredBytes,
+            Fact::KsmRun,
+            Fact::KsmPagesSharing,
+        ] {
+            let path = fact.path(&roots.sys).display().to_string();
+            assert!(
+                per_tick.contains(&path),
+                "{path} is the source of a published column and must be read"
+            );
+        }
+        assert_eq!(
+            sampler.fs.lists(),
+            [
+                PathBuf::from("/cg"),
+                PathBuf::from("/cg/a.slice"),
+                PathBuf::from("/cg/b.slice"),
+                PathBuf::from("/cg/broken.slice"),
+            ],
+            "the walk lists one directory per published row"
+        );
     }
 
     #[test]

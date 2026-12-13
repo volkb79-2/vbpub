@@ -2,6 +2,70 @@
 
 ## [Unreleased]
 
+- **Changed (P-6a item 4, HOB-82, D-P6A-2):** a cgroup directory whose name is not valid
+  UTF-8 has no path label — the wire carries one as a UTF-8 string — so it is now decidedly
+  unpublishable instead of accidentally so. `kernel::fs::Entry` keeps the listed name as the
+  bytes the filesystem reports (`OsString`) and answers `Entry::label()` with the UTF-8 label
+  or `None`; `RealFs`/`MemFs` no longer render an invalid name lossily into a string. The
+  sampler counts such a directory once at the frontier in `probe.cgroups_skipped` and never
+  lists it or its subtree, and no lossy, escaped or other invented spelling is published.
+  Witnesses: `a_cgroup_name_that_is_not_utf8_is_counted_once_and_never_invented` (a valid
+  sibling plus a `bad\xffname` directory: labels `/` and `/good`, skipped 1, and the listing
+  log is `/cg`, `/cg/good`, so no invented path is ever addressed) and
+  `a_name_that_is_not_utf8_keeps_its_bytes_and_has_no_label` (`fs.rs`: the listing keeps the
+  bytes and offers no label). WIRE §4.7 states the rule; the rejected alternatives are in
+  `P6A-REPORT.md` (D-P6A-2).
+
+- **Fixed (P-6a item 3, HOB-76):** `read_cgroup` opened 14 files per cgroup and `read_host`
+  opened `/proc/meminfo`, `/proc/vmstat`, the host-wide `/proc/pressure/*` files and the boot id,
+  although `cpu.weight`, `memory.max`, `pids.max` and every host-wide PSI/meminfo/vmstat fact fed
+  no registered metric — about a third of the per-tick reads. `kernel::cgroup::read_cgroup_files`
+  now reads only the files a caller names (`read_cgroup` delegates with the full
+  `CGROUP_FILES` list), and `sampler.rs` derives that list from `METRIC_MAPPINGS` (eleven cgroup
+  files; a mapped file with no declared absence is a typed start-up refusal). `procfs::HostSnapshot`
+  is narrowed to the two files the tick publishes, `/proc/stat` and `/proc/loadavg`.
+  Witnesses: `a_full_tick_renders_byte_for_byte_the_tick_the_read_cut_back_left` compares a
+  full tick's complete projection (header, entities, rows, every column's value bits and
+  quality) against a golden captured from the tree **before** the cut; and
+  `a_tick_reads_only_the_files_a_published_column_needs` derives, through a recording `Fs`
+  and the same `METRIC_MAPPINGS` the sampler reads from, the exact 64 paths one tick reads
+  (14 per row over 4 rows, the six root-row `/sys` facts and `/proc/stat` + `/proc/loadavg`),
+  so a read no published column needs **and** a published column whose source is not read both
+  fail; it also names the nine paths that must stay unread. The mapping's host sources have one
+  table (`host_source`; a row naming an unknown reader is `SamplerError::UnmappedHostSource`
+  at start-up, `the_host_source_table_covers_every_mapped_host_row_and_refuses_an_unknown_reader`),
+  and `sysfs::Fact::path` is the path both the readers and the witness use for the six `/sys`
+  files (`every_fact_reads_the_one_file_its_path_names`).
+
+- **Fixed (P-6a item 2, HOB-74):** the sampler walk listed and pushed every cgroup past the row
+  cap, so a tick cost O(all cgroups) and the DFS stack could hold `depth × max_entries` pairs.
+  `sampler.rs`'s `walk` is now bounded by the same `max_rows + 1` the query layer uses: at most
+  that many visits, at most that many candidates on the stack (`rows + stack <= cap`), and no
+  descent past the cap or past a label longer than `MAX_LABEL_LEN` (whose descendants could not
+  be published either). Directories the walk saw but did not push, and cgroups popped after the
+  visit bound was spent, are counted once in `probe.cgroups_skipped`; a subtree below an
+  unvisited cgroup is not listed, so the counter stays the documented lower bound (WIRE §4.7).
+  Witnesses `the_walk_visits_at_most_the_row_cap_of_a_tree_far_larger_than_it` (156 cgroups,
+  cap 4: 4 rows, 4 visits, stack high water 3) and
+  `a_tree_deeper_than_the_walk_bound_is_truncated_and_counted_not_overflowed` (60-deep chain,
+  cap 4: 4 rows, 4 visits, one counted cgroup, no overflow).
+
+- **Fixed (P-6a item 1):** `cpu.busy_pct` divided the `busy`/`total` sums and guarded only
+  `current_busy < previous_busy || current_total < previous_total`, so a tick field that
+  decreased (`iowait` is not monotonic; `nice` moves when a task is reniced) was masked by growth
+  elsewhere and an interval whose `idle + iowait` shrank published a ratio above 100 %. The guard
+  is now per component (`sampler.rs` `CpuTicks::is_monotonic_to` over the eight fields,
+  `guest`/`guest_nice` still excluded) and any decrease publishes `reset`; WIRE §3.9 and §4.7 state
+  the per-counter meaning, and the clean-interval arithmetic (and its exact value) is unchanged.
+  A sum that saturated at `u64::MAX` publishes `reset` rather than a ratio above 100 % (the
+  arithmetic cannot support one; no host produces the value, but the wire contract is
+  unconditional) — the fix round that corrected the clean-interval witness's fixture and added
+  this case to `cpu_busy_pct_never_publishes_a_percentage_above_one_hundred`.
+  Witnesses `cpu_busy_pct_is_reset_when_one_component_falls_even_though_the_sums_grow`
+  (busy 300→320, total 500→550; 40 % before) and
+  `cpu_busy_pct_never_publishes_a_percentage_above_one_hundred` (busy 100→200, total 300→320;
+  500 % before).
+
 - **Fixed (P-4):** `[lanes.assay-r2.judge].source_roots` declared seven roots where
   `[lanes.assay-r1.judge]` declares eight, so a changed-lines mutation campaign could not
   reach `bins/probe/src`; the root is now declared in both lanes, and
