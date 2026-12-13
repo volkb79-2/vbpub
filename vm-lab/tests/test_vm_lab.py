@@ -967,43 +967,66 @@ def _state_json(running: bool) -> str:
     return json.dumps({"Running": running})
 
 
+def _fake_clock(step: float | None = None):
+    """An increasing stand-in for vm_lab.time.
+
+    cleanup_failed_start polls in `while time.monotonic() < deadline` loops and sleeps inside them. A fake
+    whose monotonic() always returns the same value can never reach the deadline, so each pass appends to
+    docker_calls until the 1 GiB gate lane is OOM-killed (measured 2026-12-13: exit 137 with
+    slice_oom_kill_delta=3). The fake sleep therefore advances the clock, by the real sleep duration unless
+    `step` says otherwise.
+    """
+    clock = {"now": 0.0}
+
+    def monotonic() -> float:
+        return clock["now"]
+
+    def sleep(seconds: float) -> None:
+        clock["now"] += step if step is not None else seconds
+
+    return type("T", (), {"monotonic": staticmethod(monotonic), "sleep": staticmethod(sleep)})
+
+
 def test_cleanup_failed_start_removes_a_container_that_never_came_up(monkeypatch, tmp_path):
     """No QMP socket (a placement or network-identity failure): force-stop instead of leaving it running."""
     docker_calls: list[list[str]] = []
     guest = json.dumps({"State": {"Running": True}})
-    running = iter([True])
+    state = {"running": True}
 
     def fake_docker(argv, **_kwargs):
         docker_calls.append(argv)
         if argv[:2] == ["docker", "kill"]:
-            running[0] = False
+            state["running"] = False
             return _FakeInspect(0, "")
         if argv[:2] == ["docker", "inspect"]:
             if argv[-1] == "{{json .}}":
                 return _FakeInspect(0, guest)
-            return _FakeInspect(0, _state_json(running[0]))
+            return _FakeInspect(0, _state_json(state["running"]))
         return _FakeInspect(0, "")
 
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
-    monkeypatch.setattr(vm_lab, "time", type("T", (), {"monotonic": staticmethod(lambda: 0.0), "sleep": staticmethod(lambda _s: None)}))
+    monkeypatch.setattr(vm_lab, "time", _fake_clock())
     result = vm_lab.cleanup_failed_start("deb1", tmp_path)
     assert ["docker", "kill", "deb1"] in docker_calls
     assert ["docker", "rm", "deb1"] in docker_calls
     assert "force-stopped" in result
     assert "no QMP socket" in result
+    # a runaway poll would not fail any assertion above, it would just eat the lane container
+    assert len(docker_calls) <= 10
 
 
 def test_cleanup_failed_start_force_stops_after_a_graceful_timeout(monkeypatch, tmp_path):
     """ACPI was requested but ignored: the bounded wait ends in a force-stop, not a left-behind guest."""
+    # The graceful branch is only reachable when the socket exists, so create it: without it this test would
+    # take the no-socket path and "pass" while never sending the powerdown its comment claims.
+    (tmp_path / "qmp.sock").touch()
     docker_calls: list[list[str]] = []
     state = {"running": True}
-    clock = {"now": 0.0}
+    qmp_commands: list[str] = []
 
-    def fake_monotonic():
-        return clock["now"]
-
-    def fake_sleep(_seconds):
-        clock["now"] += 10.0
+    def fake_qmp(_path, command, *_a, **_k):
+        qmp_commands.append(command)
+        return {"running": True}
 
     def fake_docker(argv, **_kwargs):
         docker_calls.append(argv)
@@ -1015,20 +1038,21 @@ def test_cleanup_failed_start_force_stops_after_a_graceful_timeout(monkeypatch, 
         return _FakeInspect(0, _state_json(state["running"]))
 
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
-    monkeypatch.setattr(vm_lab, "qmp_command", lambda *_a, **_k: {"running": True})
-    monkeypatch.setattr(
-        vm_lab, "time",
-        type("T", (), {"monotonic": staticmethod(fake_monotonic), "sleep": staticmethod(fake_sleep)}),
-    )
+    monkeypatch.setattr(vm_lab, "qmp_command", fake_qmp)
+    monkeypatch.setattr(vm_lab, "time", _fake_clock())
     result = vm_lab.cleanup_failed_start("deb1", tmp_path, timeout=5)
-    # the graceful system_powerdown was sent, the wait expired, and only then the kill
+    # the graceful system_powerdown was sent, the bounded wait expired, and only then the kill
+    assert qmp_commands == ["system_powerdown"]
     assert any(argv[:2] == ["docker", "kill"] for argv in docker_calls)
     assert ["docker", "rm", "deb1"] in docker_calls
     assert "force-stopped" in result
+    assert "no QMP socket" not in result
+    assert len(docker_calls) <= 20
 
 
 def test_cleanup_failed_start_is_still_graceful_when_the_guest_answers(monkeypatch, tmp_path):
     """The happy path must stay graceful: no kill when the guest shuts down within the timeout."""
+    (tmp_path / "qmp.sock").touch()
     docker_calls: list[list[str]] = []
     state = {"running": True}
 
@@ -1044,8 +1068,9 @@ def test_cleanup_failed_start_is_still_graceful_when_the_guest_answers(monkeypat
 
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
     monkeypatch.setattr(vm_lab, "qmp_command", fake_qmp)
-    monkeypatch.setattr(vm_lab, "time", type("T", (), {"monotonic": staticmethod(lambda: 0.0), "sleep": staticmethod(lambda _s: None)}))
+    monkeypatch.setattr(vm_lab, "time", _fake_clock())
     result = vm_lab.cleanup_failed_start("deb1", tmp_path, timeout=1)
     assert not any(argv[:2] == ["docker", "kill"] for argv in docker_calls)
     assert ["docker", "rm", "deb1"] in docker_calls
     assert "shut down gracefully" in result
+    assert len(docker_calls) <= 10
