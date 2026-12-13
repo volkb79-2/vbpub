@@ -114,7 +114,7 @@ class ReleaseConfigTests(unittest.TestCase):
         self.assertIn("ARG TESTER_BASE_IMAGE=tester-base:local", dockerfile)
         self.assertIn("FROM ${TESTER_BASE_IMAGE}", dockerfile)
         base_arg = dockerfile.index("ARG TESTER_BASE_IMAGE=tester-base:local")
-        self.assertLess(base_arg, dockerfile.index("FROM "))
+        self.assertLess(base_arg, dockerfile.index("\nFROM "))
         self.assertLess(base_arg, dockerfile.index("FROM ${TESTER_BASE_IMAGE}"))
         self.assertIn("COPY --from=go-toolchain /usr/local/go /usr/local/go", dockerfile)
         self.assertIn('org.vbpub.tester-unified-go.base-image="${TESTER_BASE_IMAGE}"', dockerfile)
@@ -134,7 +134,7 @@ class ReleaseConfigTests(unittest.TestCase):
         design = (ROOT / "docs" / "DESIGN-GUIDE.md").read_text(encoding="utf-8")
         self.assertIn("cmru release tester-unified-go", consumers)
         self.assertIn("RUN_GATE_TESTER_UNIFIED_GO_IMAGE", consumers)
-        self.assertIn("released tester-base", readme)
+        self.assertIn("released first-party `tester-base`", readme)
         self.assertIn("Go toolchain stage", design)
 
 
