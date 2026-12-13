@@ -160,3 +160,36 @@
   retaining their branches. Preserve unrelated worktrees.
 - After records are committed, prove no judged code changed after the gated
   code head with `git diff --name-only fff0c4d26288f7279a45e7f9126ea20fe4b147f8..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools` and record its empty output.
+
+## 2026-12-13 — Sol review fixes and final R0/R1 gate
+
+- The Codex2 GPT-6-Sol medium review of `7499ed67574bc172b13ab4b0e1930d37723530f8`
+  returned PASS WITH NOTES and four findings: absent usage counted as observed,
+  contradictory Codex input/cache counts clamped to zero, distinct paths with
+  one member identity treated as informational duplicates, and unescaped table
+  cells. The review also found no new blocker in the previously documented
+  relocated-log identity limitation.
+- Implemented all four findings through OpenCode with the caller-selected
+  GitHub2 route. Run `nyxloom-nl70-codex-findings-fix-20261213-github2`
+  committed `76182d3b105e3901fe9d8a23692a4f92941fb604` with the four code and
+  behavior-test changes. A first registered gate run exposed one missed line
+  and two missed branch outcomes in the new paths; R0 passed, R1 correctly
+  refused the uncovered changes. No tests were run in the cockpit.
+- Added test-only coverage witnesses through OpenCode GitHub2 run
+  `nyxloom-nl70-r1-coverage-witnesses-20261213-github2`, commit
+  `d92578e121ab34f340d6cbb7aa925ecdafc341fa`. The witnesses cover the Pi
+  `totalTokens`-only usage-map branch and repeated contradictory Codex records.
+- The final remote `tester-unified` gate on v1001 passed at exact code head
+  `d92578e121ab34f340d6cbb7aa925ecdafc341fa`, with request base
+  `d63912244c3fcf2faacf555c40285c1ab1e1ed95`: R0 PASS, R1 PASS, 2671/2671
+  executable lines, 528/528 branches, 100.0%, exit 0, OOM delta 0. Run ID:
+  `rgw-20261213T102917-p2435361-tester-unified-v1001`; log and verdict are
+  under `/workspaces/vbpub/artifacts/release-program-20261027/logs/`.
+- Fresh `origin/main` remained `9f4aa2203e71c72a37074bbdec97a328e875070f`;
+  local `main` is `b92002a6a842140495256a1941200d71117589b7`. Merged local main
+  into the integration branch at `b7c6e71269ea86ffc1844b8f8ec82d8355ba47d4`.
+  Main's intervening delta touched hostobs only. The verification
+  `git diff --name-only d92578e121ab34f340d6cbb7aa925ecdafc341fa..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools`
+  is empty.
+- The final Codex2 Sol medium re-review, local feature merge, and cleanup of
+  only the two NL-70 worktrees remain pending. No push or release was made.
