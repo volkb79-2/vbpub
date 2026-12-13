@@ -38,7 +38,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 import credentials
-from truenas_api_client import TrueNASAPIClient, TrueNASAPIError, TrueNASSettings
 
 
 # Estate layout (AGENTS.md "Directory conventions"): the source VM's state lives in
@@ -502,16 +501,32 @@ def parse_created_api_key(value: Any) -> dict[str, Any]:
 
 
 def validate_api_key(api_key: str, uri: str) -> dict[str, Any]:
+    from tnt.profile import Profile, Secret
+    from tnt.transport import connect
+
+    profile = Profile(
+        name="golden-source",
+        url=uri,
+        username="truenas_admin",
+        tls="insecure",
+        auth="api_key",
+    )
+    client = None
     try:
-        with TrueNASAPIClient(
-            TrueNASSettings(uri=uri, username="truenas_admin", verify_ssl=False),
-            api_key,
-        ) as client:
-            info = client.call("system.info")
-    except Exception as exc:
+        client = connect(profile, Secret(api_key), insecure_ack=True)
+        info = client.call("system.info")
+    except Exception as exc:  # noqa: BLE001 - the transport owns many exception types
         # Never propagate the upstream exception text: some versions include
         # request details in it, and this path handles a newly issued secret.
-        raise StepError(f"new API key failed shared-client authentication ({type(exc).__name__})") from None
+        raise StepError(f"new API key failed tnt transport authentication ({type(exc).__name__})") from None
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001, S110 - closing must not mask the validation result
+                # A failed close must not mask successful key validation or the
+                # scrubbed authentication error above.
+                pass
     if not isinstance(info, dict):
         raise StepError("authenticated system.info returned an unexpected response")
     version = str(info.get("version", ""))
@@ -965,7 +980,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = make_parser().parse_args(argv)
         args.func(args)
-    except (StepError, OSError, TrueNASAPIError) as exc:
+    except (StepError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
