@@ -485,10 +485,10 @@ def local_main_divergence(
     own checkout has") to evaluate against something other than the literal
     local ``main`` branch.
 
-    ``against`` defaults to ``origin/main``. KI-238: a release passes the
-    ``base`` its fetched-then-validated snapshot resolved to, so the advisory
-    describes the commit the release actually builds from even if the
-    ``origin/main`` tracking ref moved in between the two reads.
+    ``against`` defaults to ``origin/main``. KI-238 keeps these counts
+    advisory: a release may select the checked-out commit or the fetched
+    ``origin/main`` snapshot, but the caller still uses this comparison to
+    describe local-main divergence rather than to gate the selected source.
     """
     try:
         counts = _git(repo_root, "rev-list", "--left-right", "--count", f"{ref}...{against}")
@@ -562,10 +562,10 @@ def ahead_paths(
     KI-238: the release guard used to REFUSE whenever ``refs/heads/main`` was
     ahead of ``origin/main``. In a shared checkout ``refs/heads/main`` is one
     object-store-wide ref that any concurrent session may advance with work for
-    another project, so the refusal fired on commits that were provably not
-    release input. The release never reads local ``main`` at all -- its worktree
-    is reset to a freshly fetched ``origin/main`` -- so the only question worth
-    answering is whether the ahead commits touch the projects being released.
+    another project, so an ahead state can be ordinary even when the selected
+    source is not local ``main``. The release reports the ahead paths as
+    advisory information, including when the checked-out HEAD is the default
+    source, rather than turning that state into a refusal.
 
     ``paths`` are repo-root relative project roots. ``None`` means the question
     could NOT be answered -- no scope was known, or the query failed -- and the
@@ -612,10 +612,11 @@ def local_main_divergence_report(
 ) -> MainDivergence:
     """Advisory ``MainDivergence`` for ``ref`` versus origin/main; never refuses.
 
-    A behind ``ref`` is harmless because ``origin/main`` is deliberately
-    authoritative. An ahead ``ref`` is no longer an error (KI-238): the
-    release snapshots origin/main regardless, and the caller reports it --
-    naming the ahead files when they touch a released project's paths.
+    The comparison remains against ``origin/main``. A behind ``ref`` can mean
+    the selected checked-out commit does not contain newer origin commits; an
+    ahead ``ref`` can include the default HEAD release input. Neither is an
+    error (KI-238): the caller reports both by source mode, naming the ahead
+    files when they touch a released project's paths.
 
     The report is fail-open in every dimension, because nothing about it can
     make a release unsafe now that it does not gate one: an uncomparable ref

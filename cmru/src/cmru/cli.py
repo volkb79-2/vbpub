@@ -6553,7 +6553,8 @@ def _dispatch(args, runtime):
                         )
                     if from_origin_main:
                         base = transaction.fetch_origin_main(transaction_root, git_auth=git_auth)
-                        # KI-238: advisory only; the build snapshots origin/main regardless.
+                        # KI-238: advisory only; this branch builds the fetched
+                        # origin/main snapshot, while the comparison remains advisory.
                         _report_main_divergence(
                             transaction.local_main_divergence_report(
                                 transaction_root, against=base,
