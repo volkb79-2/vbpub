@@ -372,6 +372,14 @@ if "snapshot_at" not in connection.verbs:
 will not grow the source while it runs). A wrong level is `forbidden`, which is a third answer
 again: the level does not know the verb at all.
 
+`resource-limits` is the one verb whose absence is not a capability answer: a probe that serves
+`observer` always lists it, because what it needs is a deployment fact (a `systemctl` program that
+can reach systemd, and the cgroup tree), not a backend source. When that deployment fact is
+missing the request answers `internal`, not `unknown-verb`; the acquisition states `facts-cold`,
+`facts-stale`, `facts-overloaded`, `facts-source-lost` and `facts-too-large` say the same thing
+with more detail. Read those as "this host has not given me the facts", never as "this probe does
+not serve the verb".
+
 ### The first connection after a start
 
 `deploy/systemd/*.socket` sets `Accept=no`, so on a host where the probe is not already running

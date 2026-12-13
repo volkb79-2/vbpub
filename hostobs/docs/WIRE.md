@@ -463,8 +463,17 @@ that source answers and nothing else.
 | window-open, window-close | | | reserved for M5 | | JSON | — | M5 reserved |
 | version, host, session.start/stop/status/watch/list/spans, gc, reload | | | | reserved for M6 | JSON (`watch`: REP + EVT* + END) | — | M6 reserved |
 
-`Needs` names the backend source a verb's answer reads: `history` for `snapshot_at` and
-`series_batch`, a process reader for `procs`, `—` for the verbs every build answers.
+`Needs` names the backend source a verb's answer reads, and hence what `hello.verbs` gates on:
+`history` for `snapshot_at` and `series_batch`, a process reader for `procs`, and `—` for the
+verbs `Caps` does not gate. `—` is not a promise that every build answers the verb:
+`resource-limits` reads host facts through the deployment's resolver program and cgroup tree,
+which is a deployment fact rather than a backend source, and it cannot be sampled at connect
+time (the shipped probe starts on a host with no `systemctl` client at all and refuses the
+request instead, `python/tests/test_probe_socket.py:29-35`). A probe that serves `observer`
+therefore always lists `resource-limits` in `hello.verbs`, and its request answers the §4.13
+result, a unit refusal, or `internal`/`facts-*` when the deployment cannot provide the facts —
+never `unknown-verb`. It is the one verb whose availability is not decided by the hello-time
+capability set; `unknown-verb` remains the permanent-absence answer for a missing `Caps` source.
 
 A known verb at the wrong level is `forbidden`; an unknown verb is `unknown-verb`. Observe and
 operator serve `events` and `spans` unconditionally, and `snapshot_at`, `series_batch` and `procs`
