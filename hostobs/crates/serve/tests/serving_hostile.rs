@@ -1131,6 +1131,11 @@ fn p5b3_query_refusals_keep_the_wire_precedence() {
         prefix: Prefix { major: 1, minor: 1 },
         payload: b"{\"verb\":\"snapshot_at\",\"args\":{}}",
     };
+    // `snapshot_at` at `observer` is decided by the level gate (`verb_gate`, step 6 of the
+    // module doc and WIRE §4.2): the level does not know the verb, so `forbidden` comes
+    // before step 9. That is why the bare `classify` — whose default facts declare no source
+    // at all — measures the same step a capable backend would: `verb.at(level)` reads the
+    // verb table, not the backend's `Caps`.
     assert_eq!(
         classify(&wrong_level).expect_err("wrong level").code,
         Code::Forbidden
@@ -1169,8 +1174,17 @@ fn p5b3_query_refusals_keep_the_wire_precedence() {
         payload: b"{\"verb\":\"procs\",\"args\":{\"subject\":{\"inc\":7},\
             \"descendants\":true,\"fields\":[\"cmdline\"],\"limit\":1,\"cursor\":null}}",
     };
+    // Not a level-gate question, unlike the neighbour above: `procs` is *served* at `observe`
+    // (its row needs `Caps::PROCS`), so step 9 lets it through and the field gate answers
+    // further on, in the argument schema. Declaring the source is therefore what the request
+    // depends on: `caps: Caps::ALL` is what a source-holding backend says, while `operator`
+    // stays false (the default, and this connection's level), so `parse_procs` reaches its
+    // `cmdline` refusal. On the bare `classify` (no source declared) this assertion measured
+    // step 9's `unknown-verb` instead: a step 9 that stopped refusing a sourced verb made it
+    // pass vacuously, and a `parse_procs` that dropped `facts.operator` made it pass too, so
+    // it killed neither mutation. With the source declared it kills both.
     assert_eq!(
-        classify(&observe_cmdline)
+        classify_with(&observe_cmdline, &capable)
             .expect_err("observe cannot request cmdline")
             .code,
         Code::Forbidden
