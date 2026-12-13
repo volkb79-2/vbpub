@@ -77,7 +77,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 
-use crate::backend::{Backend, BackendError, Identity, StatusInfo, TickData};
+use crate::backend::{Backend, BackendError, Caps, Identity, StatusInfo, TickData};
 use crate::codes::{Code, Detail, Pool};
 use crate::conn::{Conn, Peer, QueryPending};
 use crate::hub::{ConnId, QueryOutcome, QueueLimits, SendHub};
@@ -304,6 +304,10 @@ impl<B> StatusView<'_, B> {
 impl<B: Backend> Backend for StatusView<'_, B> {
     fn identity(&self) -> Identity {
         self.backend.identity()
+    }
+
+    fn caps(&self) -> Caps {
+        self.backend.caps()
     }
 
     fn status(&self) -> StatusInfo {
@@ -1514,7 +1518,7 @@ mod tests {
 
     use super::{Accept, Server, ServerLimits, SERVED};
     use crate::backend::{
-        AnnotateArgs, AnnotateKind, AnnotateRefusal, AnnotateReply, Backend, BackendError,
+        AnnotateArgs, AnnotateKind, AnnotateRefusal, AnnotateReply, Backend, BackendError, Caps,
         FixedBackend, Identity, StatusInfo, TickData, TickInfo, TierInfo,
     };
     use crate::codes::{Code, Detail, Pool};
@@ -1737,6 +1741,13 @@ mod tests {
     impl Backend for CloseRecordingBackend {
         fn identity(&self) -> Identity {
             self.fixed.identity()
+        }
+
+        fn caps(&self) -> Caps {
+            // This backend installs the explicit "no source yet" query seam below, so it
+            // declares no optional source: the hello of a connection it serves lists only
+            // the verbs it can answer.
+            Caps::NONE
         }
 
         fn status(&self) -> StatusInfo {

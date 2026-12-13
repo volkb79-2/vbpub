@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 
 use hostobs_serve::backend::{
-    AnnotateArgs, AnnotateRefusal, Backend, BackendError, FixedBackend, Identity, StatusInfo,
+    AnnotateArgs, AnnotateRefusal, Backend, BackendError, Caps, FixedBackend, Identity, StatusInfo,
     TickData,
 };
 use hostobs_serve::classify::{classify_with, Call, ConnFacts, Mode, Phase, Prefix, Query};
@@ -55,6 +55,12 @@ hostobs_serve::unavailable_query_backend!(LimitsBackend, Pool::Rows, Pool::Procs
 impl Backend for LimitsBackend {
     fn identity(&self) -> Identity {
         self.fixed.identity()
+    }
+
+    fn caps(&self) -> Caps {
+        // This fixture installs the explicit no-source query seam over its fixed answers,
+        // so it declares no optional source; only `resource-limits` is asked here.
+        Caps::NONE
     }
 
     fn status(&self) -> StatusInfo {

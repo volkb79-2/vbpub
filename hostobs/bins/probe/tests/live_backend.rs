@@ -20,7 +20,7 @@ use hostobs_proto::event::{decode_event_frame, EventPayload};
 use hostobs_proto::frame::{decode_block, Block, FrameType};
 use hostobs_serve::backend::{
     AnnotateArgs, AnnotateCtxKey, AnnotateKind, AnnotateOutcome, AnnotateRefusal, Backend,
-    BackendError, EventsArgs, Identity, SpansArgs,
+    BackendError, Caps, EventsArgs, Identity, SpansArgs,
 };
 use hostobs_serve::conn::{CgroupKey as PeerCgroupKey, Peer};
 use hostobs_serve::hub::ConnId;
@@ -122,6 +122,7 @@ fn server(
             fixture_store(temp),
             fixture_annotator(),
             host_facts(),
+            Caps::NONE,
             || 0,
         ),
     );
@@ -158,6 +159,7 @@ fn server_with_ring(
             fixture_store_with_ring(temp, ring_bytes),
             fixture_annotator(),
             host_facts(),
+            Caps::NONE,
             || 0,
         ),
     );
@@ -278,6 +280,16 @@ fn hello_frame(server: &mut Server<ProbeBackend>, id: ConnId, now: u64) -> Frame
 
 fn body(frame: &Frame) -> String {
     String::from_utf8_lossy(&frame.bytes[12..]).into_owned()
+}
+
+fn verbs(payload: &str) -> Vec<String> {
+    let marker = "\"verbs\":[";
+    let start = payload.find(marker).expect("verbs") + marker.len();
+    let end = payload[start..].find(']').expect("verbs end") + start;
+    payload[start..end]
+        .split(',')
+        .map(|name| name.trim_matches('"').to_string())
+        .collect()
 }
 
 fn event_names(body: &str) -> Vec<String> {
@@ -466,6 +478,72 @@ fn hello_and_status_carry_identity_and_survive_the_first_tick() {
         text.contains(r#""uptime_ms":1003,"tick":{"seq":1,"last_mono_ns":1000000,"scan_ms":0}"#),
         "{text}"
     );
+}
+
+#[test]
+fn the_live_backend_advertises_and_answers_no_query_verb_it_has_no_source_for() {
+    // HOB-135's witness on the production backend: the store's plan has history tiers and
+    // the probe has no reader over them, so `hello.verbs` lists neither history verb and no
+    // process verb, and a lawful request for one answers `unknown-verb` (permanently absent),
+    // never the temporary `budget` refusal a client would retry with backoff.
+    let published = Arc::new(Published::new(1_000_000, WALL));
+    let temp = TempDir::new("live-backend");
+    let (mut server, id) = server(Arc::clone(&published), 16, &temp);
+    assert_eq!(server.backend().caps(), Caps::NONE);
+    let hello = hello_frame(&mut server, id, 1_003_000_000);
+    let text = body(&hello);
+    assert_eq!(
+        verbs(&text),
+        [
+            "hello",
+            "status",
+            "current",
+            "subscribe",
+            "unsubscribe",
+            "events",
+            "spans",
+        ]
+    );
+    assert!(!text.contains("\"snapshot_at\""), "{text}");
+    assert!(!text.contains("\"series_batch\""), "{text}");
+    assert!(!text.contains("\"procs\""), "{text}");
+
+    let snapshot = format!(
+        r#"{{"selection":{},"real_ns":0,"tier":"auto","provenance":false}}"#,
+        selection_value(vec![Sel::All], &["cpu.usage_usec"])
+    );
+    let series = format!(
+        concat!(
+            r#"{{"selection":{},"from_real_ns":0,"to_real_ns":1,"step_ms":0,"#,
+            r#""aggs":["last"],"cursor":null,"max_blocks":1}}"#
+        ),
+        selection_value(vec![Sel::All], &["cpu.usage_usec"])
+    );
+    let procs = String::from(
+        r#"{"subject":{"inc":1},"descendants":false,"fields":["comm"],"limit":1,"cursor":null}"#,
+    );
+    let lawful = [
+        ("snapshot_at", snapshot),
+        ("series_batch", series),
+        ("procs", procs),
+    ];
+    for (corr, (verb, args)) in (2_u32..).zip(lawful) {
+        let frames = send(&mut server, id, 1_003_000_000, &request(corr, verb, &args));
+        assert_eq!(frames.len(), 1, "{verb}: one reply");
+        let text = body(&frames[0]);
+        assert!(
+            text.contains("\"code\":\"unknown-verb\""),
+            "{verb} must be unavailable, not answered: {text}"
+        );
+        assert!(
+            !text.contains("\"code\":\"budget\""),
+            "{verb} must not report a temporary pool budget: {text}"
+        );
+        assert!(
+            text.starts_with("{\"ok\":false"),
+            "{verb} must be a refusal, not an answer: {text}"
+        );
+    }
 }
 
 #[test]
@@ -787,6 +865,7 @@ fn direct_backend_unavailable_is_distinct_from_a_nonexistent_path() {
         fixture_store(&temp),
         fixture_annotator(),
         host_facts(),
+        Caps::NONE,
         || 0,
     );
     let selection =
@@ -1510,6 +1589,7 @@ fn backend_with_host_facts(
         fixture_store(temp),
         annotator,
         host_facts,
+        Caps::NONE,
         || 0,
     )
 }

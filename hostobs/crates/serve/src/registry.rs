@@ -462,7 +462,7 @@ mod tests {
     use super::{
         Admit, Delivery, Refused, SelId, SelectionCaps, SelectionStreams, StreamLimits, SubKey,
     };
-    use crate::backend::{Backend, BackendError, Identity, StatusInfo, TickData};
+    use crate::backend::{Backend, BackendError, Caps, Identity, StatusInfo, TickData};
     use crate::codes::{Code, Detail, Pool};
     use crate::limits::ProbeLimits;
     use crate::selection::{Sel, Selection};
@@ -525,6 +525,11 @@ mod tests {
             self.fixed.identity()
         }
 
+        fn caps(&self) -> Caps {
+            // A hub fixture: it creates no query source, so it declares none.
+            Caps::NONE
+        }
+
         fn status(&self) -> StatusInfo {
             self.fixed.status()
         }
@@ -583,6 +588,10 @@ mod tests {
     impl Backend for OverfullBackend {
         fn identity(&self) -> Identity {
             self.fixed.identity()
+        }
+
+        fn caps(&self) -> Caps {
+            Caps::NONE
         }
 
         fn status(&self) -> StatusInfo {

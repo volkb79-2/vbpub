@@ -9,7 +9,7 @@ use hostobs_proto::frame::{Column, Row};
 
 use hostobs_serve::backend::{
     AnnotateArgs, AnnotateCtxKey, AnnotateKind, AnnotateOutcome, AnnotateRefusal, AnnotateReply,
-    Backend, BackendError, EventCtxKeyView, EventItem, EventKindView, EventOutcomeView,
+    Backend, BackendError, Caps, EventCtxKeyView, EventItem, EventKindView, EventOutcomeView,
     EventPeerView, EventWindow, EventsArgs, Identity, PageRefusal, SpanEnd, SpanItem, SpanWindow,
     SpansArgs, StatusInfo, TickData, TickInfo,
 };
@@ -40,6 +40,7 @@ pub struct ProbeBackend {
     append_failed: bool,
     eviction_failed: bool,
     host_facts: HostFactsHandle,
+    caps: Caps,
 }
 
 impl ProbeBackend {
@@ -51,6 +52,7 @@ impl ProbeBackend {
         store: Store,
         annotator: Annotator,
         host_facts: HostFactsHandle,
+        caps: Caps,
         append_clock: impl Fn() -> u64 + Send + Sync + 'static,
     ) -> ProbeBackend {
         let tick = published.load();
@@ -62,6 +64,7 @@ impl ProbeBackend {
             store,
             annotator,
             host_facts,
+            caps,
             append_clock: Box::new(append_clock),
             append_failed: false,
             eviction_failed: false,
@@ -260,6 +263,10 @@ hostobs_serve::unavailable_query_backend!(
 );
 
 impl Backend for ProbeBackend {
+    fn caps(&self) -> Caps {
+        self.caps
+    }
+
     fn resource_limits(&self, args: &LimitsArgs) -> Result<LimitsFacts, LimitsRefusal> {
         // The serve-side answer reads the published map only. A cold or stale miss has
         // already had its refresh admitted (or refused) without blocking this turn; the three

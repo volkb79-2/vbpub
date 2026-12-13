@@ -65,9 +65,52 @@ fn a_masked_unit_is_not_loaded() {
 }
 
 #[test]
-fn a_transient_unit_without_a_fragment_path_is_not_loaded() {
-    // `systemd-run --slice`: loaded, live, and outside every authored fragment root.
-    let resolution = loaded("", "/foo.slice");
+fn an_empty_fragment_is_unresolvable_whatever_load_state_says() {
+    // The HOB-134 mutant: reading `LoadState` first. systemd reports a synthesised
+    // `.slice` as `loaded` with an empty `FragmentPath`, so the old order answered
+    // `unit-not-loaded` ("there is such a unit, but not mine") for a name that exists
+    // nowhere. Both states must answer the same, and the cgroup must not rescue either.
+    for load_state in ["loaded", "not-found"] {
+        for control_group in ["/foo.slice", "/system.slice/foo.slice"] {
+            let mut resolution = loaded("", control_group);
+            resolution.load_state = Some(String::from(load_state));
+            assert_eq!(
+                resolve(&resolution, &authored_roots()),
+                Err(LimitsRefusal::UnitUnresolvable),
+                "{load_state} {control_group}"
+            );
+        }
+    }
+    // The same answer with the state masked: the fragment, not the state, decides.
+    let mut resolution = loaded("", "");
+    resolution.load_state = Some(String::from("masked"));
+    assert_eq!(
+        resolve(&resolution, &authored_roots()),
+        Err(LimitsRefusal::UnitUnresolvable)
+    );
+}
+
+#[test]
+fn a_synthesised_inactive_slice_is_unresolvable_not_not_loaded() {
+    // The measured shape (HOB-134, byte-identical on v1001 and r1002): asking systemd about
+    // a `.slice` name that exists in no fragment makes it `loaded` with an empty
+    // `FragmentPath`, and an inactive synthesised slice also has an empty `ControlGroup`.
+    // The fragment rule is applied first, so both-empty answers `unit-unresolvable` ("no
+    // such unit"), never `unit-not-loaded` ("there is such a unit outside your roots") and
+    // never `unit-not-running`. The old fixture gave an empty fragment to a *transient*
+    // unit, which has a non-empty fragment and so described a shape that does not exist.
+    let resolution = loaded("", "");
+    assert_eq!(
+        resolve(&resolution, &authored_roots()),
+        Err(LimitsRefusal::UnitUnresolvable)
+    );
+}
+
+#[test]
+fn a_transient_unit_with_a_fragment_outside_the_root_is_not_loaded() {
+    // `systemd-run` writes a transient fragment: non-empty, and outside every authored
+    // root, so "there is such a unit, but not mine" is the right sentence.
+    let resolution = loaded("/run/systemd/transient/foo.slice", "/foo.slice");
     assert_eq!(
         resolve(&resolution, &authored_roots()),
         Err(LimitsRefusal::UnitNotLoaded)
