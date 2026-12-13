@@ -1468,7 +1468,15 @@ def cmd_console_serial(profile: VmProfile, args: argparse.Namespace) -> int:
 
 
 def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT_SECONDS) -> str:
-    """Request graceful shutdown after a failed post-start check; never force-kill."""
+    """Stop the container of a failed start: graceful first, then a bounded force-stop.
+
+    A start that fails a post-start check must not leave a guest running, but the
+    graceful path is not always available: a placement or network-identity failure
+    can be detected before QMP is usable, and a guest with no working logind
+    ignores ACPI entirely. So the graceful attempt is bounded, and anything still
+    running afterwards is force-stopped. The container is removed either way, and
+    the disk and firmware state are always preserved.
+    """
     inspected = docker_run(["docker", "inspect", name, "--format", "{{json .}}"], check=False)
     if inspected.returncode:
         return "container is already absent"
@@ -1480,13 +1488,19 @@ def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT
         docker_run(["docker", "rm", name], check=False)
         return "stopped container removed; state files preserved"
     socket_path = state_dir / "qmp.sock"
+    graceful_note = ""
     if not socket_path.exists():
-        return f"container {name} remains running because no QMP socket is available"
-    try:
-        qmp_command(socket_path, "system_powerdown")
-    except (OSError, RunnerError, ValueError) as exc:
-        return f"container {name} remains running; graceful QMP shutdown failed: {exc}"
-    deadline = time.monotonic() + timeout
+        graceful_note = "no QMP socket was available"
+    else:
+        try:
+            qmp_command(socket_path, "system_powerdown")
+        except (OSError, RunnerError, ValueError) as exc:
+            graceful_note = f"graceful QMP shutdown failed: {exc}"
+    if graceful_note:
+        # No point waiting out the timeout for a shutdown that was never requested.
+        deadline = time.monotonic()
+    else:
+        deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         inspected = docker_run(["docker", "inspect", name, "--format", "{{json .State}}"], check=False)
         if inspected.returncode == 0:
@@ -1497,7 +1511,23 @@ def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT
             except json.JSONDecodeError:
                 pass
         time.sleep(1)
-    return f"container {name} remains running after {timeout}s; it was not force-stopped"
+    # Bounded graceful attempt is over and the guest is still up: force-stop the
+    # exact managed container, then remove it. State files are never touched.
+    docker_run(["docker", "kill", name], check=False)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        inspected = docker_run(["docker", "inspect", name, "--format", "{{json .State}}"], check=False)
+        if inspected.returncode:
+            return "container is already absent"
+        try:
+            if not json.loads(inspected.stdout).get("Running"):
+                docker_run(["docker", "rm", name], check=False)
+                reason = f" ({graceful_note})" if graceful_note else " after the graceful timeout"
+                return f"guest force-stopped{reason}; stopped container removed; state files preserved"
+        except json.JSONDecodeError:
+            pass
+        time.sleep(1)
+    return f"container {name} remains running after a force-stop request; it must be removed by hand"
 
 
 def validate_name(value: str) -> None:

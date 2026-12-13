@@ -949,3 +949,102 @@ def test_force_stop_reports_an_already_stopped_guest_and_does_nothing(monkeypatc
     assert vm_lab.cmd_force_stop(GENERIC_PROFILE, args) == 0
     assert docker_calls == [] and calls == []
     assert "[aborted] deb1 is already exited" in capsys.readouterr().out
+
+
+# --- cleanup_failed_start: a failed start must never leave a guest running (VML-BL-13) ---
+
+
+class _FakeInspect:
+    """A docker inspect result object with the two fields cleanup_failed_start reads."""
+
+    def __init__(self, returncode: int, stdout: str) -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+
+
+def _state_json(running: bool) -> str:
+    return json.dumps({"Running": running})
+
+
+def test_cleanup_failed_start_removes_a_container_that_never_came_up(monkeypatch, tmp_path):
+    """No QMP socket (a placement or network-identity failure): force-stop instead of leaving it running."""
+    docker_calls: list[list[str]] = []
+    guest = json.dumps({"State": {"Running": True}})
+    running = iter([True])
+
+    def fake_docker(argv, **_kwargs):
+        docker_calls.append(argv)
+        if argv[:2] == ["docker", "kill"]:
+            running[0] = False
+            return _FakeInspect(0, "")
+        if argv[:2] == ["docker", "inspect"]:
+            if argv[-1] == "{{json .}}":
+                return _FakeInspect(0, guest)
+            return _FakeInspect(0, _state_json(running[0]))
+        return _FakeInspect(0, "")
+
+    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
+    monkeypatch.setattr(vm_lab, "time", type("T", (), {"monotonic": staticmethod(lambda: 0.0), "sleep": staticmethod(lambda _s: None)}))
+    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
+    assert ["docker", "kill", "deb1"] in docker_calls
+    assert ["docker", "rm", "deb1"] in docker_calls
+    assert "force-stopped" in result
+    assert "no QMP socket" in result
+
+
+def test_cleanup_failed_start_force_stops_after_a_graceful_timeout(monkeypatch, tmp_path):
+    """ACPI was requested but ignored: the bounded wait ends in a force-stop, not a left-behind guest."""
+    docker_calls: list[list[str]] = []
+    state = {"running": True}
+    clock = {"now": 0.0}
+
+    def fake_monotonic():
+        return clock["now"]
+
+    def fake_sleep(_seconds):
+        clock["now"] += 10.0
+
+    def fake_docker(argv, **_kwargs):
+        docker_calls.append(argv)
+        if argv[:2] == ["docker", "kill"]:
+            state["running"] = False
+            return _FakeInspect(0, "")
+        if argv[-1] == "{{json .}}":
+            return _FakeInspect(0, json.dumps({"State": {"Running": True}}))
+        return _FakeInspect(0, _state_json(state["running"]))
+
+    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
+    monkeypatch.setattr(vm_lab, "qmp_command", lambda *_a, **_k: {"running": True})
+    monkeypatch.setattr(
+        vm_lab, "time",
+        type("T", (), {"monotonic": staticmethod(fake_monotonic), "sleep": staticmethod(fake_sleep)}),
+    )
+    result = vm_lab.cleanup_failed_start("deb1", tmp_path, timeout=5)
+    # the graceful system_powerdown was sent, the wait expired, and only then the kill
+    assert any(argv[:2] == ["docker", "kill"] for argv in docker_calls)
+    assert ["docker", "rm", "deb1"] in docker_calls
+    assert "force-stopped" in result
+
+
+def test_cleanup_failed_start_is_still_graceful_when_the_guest_answers(monkeypatch, tmp_path):
+    """The happy path must stay graceful: no kill when the guest shuts down within the timeout."""
+    docker_calls: list[list[str]] = []
+    state = {"running": True}
+
+    def fake_docker(argv, **_kwargs):
+        docker_calls.append(argv)
+        if argv[-1] == "{{json .}}":
+            return _FakeInspect(0, json.dumps({"State": {"Running": True}}))
+        return _FakeInspect(0, _state_json(state["running"]))
+
+    def fake_qmp(_path, command, *_a, **_k):
+        state["running"] = False
+        return {"running": True}
+
+    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
+    monkeypatch.setattr(vm_lab, "qmp_command", fake_qmp)
+    monkeypatch.setattr(vm_lab, "time", type("T", (), {"monotonic": staticmethod(lambda: 0.0), "sleep": staticmethod(lambda _s: None)}))
+    result = vm_lab.cleanup_failed_start("deb1", tmp_path, timeout=1)
+    assert not any(argv[:2] == ["docker", "kill"] for argv in docker_calls)
+    assert ["docker", "rm", "deb1"] in docker_calls
+    assert "shut down gracefully" in result
