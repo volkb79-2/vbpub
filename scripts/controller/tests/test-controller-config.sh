@@ -307,14 +307,22 @@ done
 grep -qF 'PARSED by' "$DEFAULTS" \
   || fail '.env.controller does not state that it is parsed rather than sourced'
 env_source_re='^[[:space:]]*(source|\.)[[:space:]]+[^#]*(\.env\.controller(\.local)?|controller\.local\.env)'
+#     The check is the property, not a remembered list: a document nobody listed
+#     (another project's runbook) would otherwise teach the shape forever while
+#     every listed file passes. `git grep` over the tracked markdown is the whole
+#     tree, so a new recipe can go red without being remembered first.
+repo_root=$(cd "$CONTROLLER_DIR/../.." && pwd)
+offender=$(git -C "$repo_root" grep -nE "$env_source_re" -- '*.md' 2>/dev/null | head -n 1 || true)
+[[ -z $offender ]] || fail "'$offender' still shows a live controller-config source recipe"
+#     And the five files this rule was first written against must still exist: a
+#     tree-wide grep cannot notice that one of them was renamed away.
 for doc in \
   "$CONTROLLER_DIR/README.md" \
   "$CONTROLLER_DIR/docs/CONSUMERS.md" \
   "$CONTROLLER_DIR/docs/DESIGN-GUIDE.md" \
   "$CONTROLLER_DIR/../netcup/runner/README.md" \
   "$CONTROLLER_DIR/../../AGENTS.md"; do
-  offender=$(grep -nE "$env_source_re" "$doc" | head -n 1 || true)
-  [[ -z $offender ]] || fail "$doc still shows a live controller-config source recipe: $offender"
+  [[ -f $doc ]] || fail "controller-config doc vanished: $doc"
 done
 
 # 6. The rule itself, read from the entrypoints: an inline `:-literal` default for

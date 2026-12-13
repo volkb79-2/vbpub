@@ -1116,8 +1116,9 @@ complete shell-quoted command; the route is the launcher's effective route, and
 the optional report argument is included when supplied.
 `.env.controller.local` is parsed by `controller_init`/`controller_load_config`,
 never sourced, but route precedence is launcher-specific. `codex-impl.sh` loads
-it before route selection, so its `CODEX_ROUTE` overrides an inherited or
-`start_job` route. `pi-impl.sh` restores
+it before route selection, but the loader never overwrites a caller value: a host file's
+`CODEX_ROUTE` supplies the route only when the caller set none, so an inherited or `start_job`
+route (set by the caller) wins. `pi-impl.sh` restores
 nonempty caller values for `PI_ROUTE`, `PI_MODEL`, `PI_THINKING`, and
 `PI_SESSION_DIR`; for `PI_EXTRA_ARGS` and `PI_RUN_MODE`, any caller-set value,
 including empty, wins. Otherwise those pi fields can come from the local file.
