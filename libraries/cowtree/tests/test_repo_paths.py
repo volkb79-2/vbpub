@@ -699,7 +699,7 @@ def test_provision_reports_when_a_plain_directory_cannot_be_inspected(tmp_path, 
     real_scandir = os.scandir
 
     def scandir_denied_target(path, *args, **kwargs):
-        if os.fspath(path) == str(target):
+        if isinstance(path, (str, bytes, os.PathLike)) and os.fspath(path) == str(target):
             raise PermissionError(13, "denied")
         return real_scandir(path, *args, **kwargs)
 
