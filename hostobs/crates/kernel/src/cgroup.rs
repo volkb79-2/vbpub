@@ -897,7 +897,13 @@ pub fn read_file_error(error: FsError, absent: Absence) -> KernelError {
     }
 }
 
-/// The cgroup files one pass reads, with their absence semantics.
+/// The cgroup files a cgroup directory can offer, with the absence each missing file means.
+///
+/// The production sampler reads only the files its compiled metric mapping names and resolves
+/// each name here (`sampler::cgroup_files_for`): a mapped file this table does not declare is
+/// a typed start-up refusal, never a silently absent column. The kernel fixture tests read
+/// this list whole, so it is the one statement of what a cgroup directory holds and what a
+/// missing file means.
 pub const CGROUP_FILES: [(&str, Absence); 14] = [
     ("cgroup.events", Absence::Feature),
     ("cgroup.freeze", Absence::Feature),
@@ -947,26 +953,13 @@ impl CgroupSnapshot {
     }
 }
 
-/// Read and parse one cgroup directory, file by file.
-///
-/// The order of the files is [`CGROUP_FILES`]'s, so two runs over the same tree produce the
-/// same `CgroupSnapshot` (a test asserts it).
-pub fn read_cgroup<F: Fs>(
-    fs: &F,
-    dir: &Path,
-    bounds: Bounds,
-    topology: &dyn TopologySource,
-) -> CgroupSnapshot {
-    read_cgroup_files(fs, dir, &CGROUP_FILES, bounds, topology)
-}
-
 /// Read and parse the named cgroup files of one directory.
 ///
 /// The caller names the files a tick publishes, so a file that no registered metric reads is
 /// never opened (HOB-76). Each name carries its own absence semantics, and a name the parsers
 /// do not know is a [`KernelError::NotAValue`] failure in the snapshot, never an invented
 /// reading. The snapshot keeps the caller's order, so two runs over the same tree with the
-/// same list are equal.
+/// same list are equal (a test asserts it).
 pub fn read_cgroup_files<F: Fs>(
     fs: &F,
     dir: &Path,

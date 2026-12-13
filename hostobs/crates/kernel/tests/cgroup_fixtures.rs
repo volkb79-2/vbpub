@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use hostobs_kernel::cgroup::{
     cgroup_dir, parse_cgroup_events, parse_cpu_max, parse_cpu_stat, parse_io_stat, parse_limit,
-    parse_memory_events, parse_memory_stat, parse_pressure, parse_single_u64, read_cgroup,
+    parse_memory_events, parse_memory_stat, parse_pressure, parse_single_u64, read_cgroup_files,
     DeviceTopology, FixedTopology, KernelError, PressureResource, UnknownTopology, CGROUP_FILES,
 };
 use hostobs_kernel::fs::{Fs, MemFs, RealFs};
@@ -117,7 +117,13 @@ fn a_max_limit_is_a_state_and_never_a_number() {
 #[test]
 fn cpu_max_fixture_quota_period_absence_and_parse_failure_are_distinct() {
     let topology = FixedTopology::with_default(DeviceTopology::Bottom);
-    let unlimited = read_cgroup(&RealFs::new(), &fixtures(), Bounds::POLICY, &topology);
+    let unlimited = read_cgroup_files(
+        &RealFs::new(),
+        &fixtures(),
+        &CGROUP_FILES,
+        Bounds::POLICY,
+        &topology,
+    );
     let max = unlimited.readings_of("cpu.max").expect("cpu.max fixture");
     assert_eq!(
         max.quality("limit.cpu.max.quota"),
@@ -140,7 +146,13 @@ fn cpu_max_fixture_quota_period_absence_and_parse_failure_are_distinct() {
 
     let mut fs = MemFs::new();
     fs.directory("/cg", 1);
-    let missing = read_cgroup(&fs, Path::new("/cg"), Bounds::POLICY, &topology);
+    let missing = read_cgroup_files(
+        &fs,
+        Path::new("/cg"),
+        &CGROUP_FILES,
+        Bounds::POLICY,
+        &topology,
+    );
     assert_eq!(
         missing.failure_of("cpu.max"),
         Some(&KernelError::Absent(QualityCode::Absent))
@@ -279,7 +291,13 @@ fn a_missing_freezer_file_is_unsupported_and_not_a_measured_zero() {
     let mut fs = MemFs::new();
     fs.directory("/cg", 1);
     let topology = FixedTopology::with_default(DeviceTopology::Bottom);
-    let snapshot = read_cgroup(&fs, Path::new("/cg"), Bounds::POLICY, &topology);
+    let snapshot = read_cgroup_files(
+        &fs,
+        Path::new("/cg"),
+        &CGROUP_FILES,
+        Bounds::POLICY,
+        &topology,
+    );
 
     let failure = snapshot
         .failure_of("cgroup.freeze")
@@ -305,7 +323,13 @@ fn cgroup_freeze_rejects_values_outside_zero_and_one() {
     fs.directory("/cg", 1);
     fs.file("/cg/cgroup.freeze", "2\n", 2);
     let topology = FixedTopology::with_default(DeviceTopology::Bottom);
-    let snapshot = read_cgroup(&fs, Path::new("/cg"), Bounds::POLICY, &topology);
+    let snapshot = read_cgroup_files(
+        &fs,
+        Path::new("/cg"),
+        &CGROUP_FILES,
+        Bounds::POLICY,
+        &topology,
+    );
 
     assert_eq!(
         snapshot
@@ -480,8 +504,8 @@ fn pressure_files_carry_gauges_and_counters_and_a_missing_full_row() {
 fn a_whole_cgroup_directory_is_read_file_by_file_in_one_committed_order() {
     let fs = RealFs::new();
     let topology = FixedTopology::with_default(DeviceTopology::Bottom);
-    let first = read_cgroup(&fs, &fixtures(), Bounds::POLICY, &topology);
-    let second = read_cgroup(&fs, &fixtures(), Bounds::POLICY, &topology);
+    let first = read_cgroup_files(&fs, &fixtures(), &CGROUP_FILES, Bounds::POLICY, &topology);
+    let second = read_cgroup_files(&fs, &fixtures(), &CGROUP_FILES, Bounds::POLICY, &topology);
     assert_eq!(first, second, "two passes over one tree agree exactly");
 
     // The order is `CGROUP_FILES`'s, not the directory listing's.
@@ -512,7 +536,13 @@ fn a_whole_cgroup_directory_is_read_file_by_file_in_one_committed_order() {
     let mut fs = MemFs::new();
     fs.directory("/cg", 7);
     fs.file("/cg/cpu.stat", "usage_usec 5\n", 8);
-    let partial = read_cgroup(&fs, Path::new("/cg"), Bounds::POLICY, &topology);
+    let partial = read_cgroup_files(
+        &fs,
+        Path::new("/cg"),
+        &CGROUP_FILES,
+        Bounds::POLICY,
+        &topology,
+    );
     assert_eq!(
         partial
             .readings_of("cpu.stat")
@@ -539,7 +569,13 @@ fn memory_events_local_is_read_under_the_memevl_prefix_and_never_as_a_zero() {
         "oom_kill 0\noom_group_kill 0\n",
         2,
     );
-    let present = read_cgroup(&fs, Path::new("/cg"), Bounds::POLICY, &topology);
+    let present = read_cgroup_files(
+        &fs,
+        Path::new("/cg"),
+        &CGROUP_FILES,
+        Bounds::POLICY,
+        &topology,
+    );
     assert_eq!(
         present
             .readings_of("memory.events.local")
@@ -556,7 +592,13 @@ fn memory_events_local_is_read_under_the_memevl_prefix_and_never_as_a_zero() {
     let mut bad = MemFs::new();
     bad.directory("/cg", 1);
     bad.file("/cg/memory.events.local", "oom_kill not-a-number\n", 2);
-    let unreadable = read_cgroup(&bad, Path::new("/cg"), Bounds::POLICY, &topology);
+    let unreadable = read_cgroup_files(
+        &bad,
+        Path::new("/cg"),
+        &CGROUP_FILES,
+        Bounds::POLICY,
+        &topology,
+    );
     assert_eq!(
         unreadable
             .readings_of("memory.events.local")
@@ -574,7 +616,13 @@ fn memory_events_local_is_read_under_the_memevl_prefix_and_never_as_a_zero() {
 
     let mut empty = MemFs::new();
     empty.directory("/cg", 1);
-    let absent = read_cgroup(&empty, Path::new("/cg"), Bounds::POLICY, &topology);
+    let absent = read_cgroup_files(
+        &empty,
+        Path::new("/cg"),
+        &CGROUP_FILES,
+        Bounds::POLICY,
+        &topology,
+    );
     assert_eq!(
         absent
             .failure_of("memory.events.local")
