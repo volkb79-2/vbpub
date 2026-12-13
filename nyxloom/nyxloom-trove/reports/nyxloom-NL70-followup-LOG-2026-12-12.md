@@ -305,3 +305,47 @@
   nyxloom/src nyxloom/tests nyxloom/tools` is empty: no judged code changed
   after the latest passing gate. The worktree remains clean at the report/log
   commit until the operator chooses an available implementation route.
+
+## 2026-12-13 — current continuation: final report refresh
+
+- The integration code head is `5c11ea50e5084ed465f40c204c87a6d66be96000`.
+  The registered exact-head `tester-unified` receipt is
+  `rgw-20261213T144019-p3343750-tester-unified-v1001`, requested against base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`. It reports R0 PASS, R1 PASS,
+  100.0%, exit 0, and OOM delta 0. Evidence: log
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T144019-p3343750-tester-unified-v1001.log`;
+  copied verdict
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T144019-p3343750-tester-unified-v1001.verdict-1.json`.
+- The earlier manually transcribed 2,729/2,729 and 552/552 figures are
+  unsupported by the original gate artifacts. The report now uses the copied
+  structured verdict totals: 2,727/2,727 executable lines, 550/550 branches,
+  and 100.0%.
+- The first final Pi Open Design Volker review returned code PASS on
+  `846faa9a158d8355639ce1f4f9a5951cd918e441` →
+  `5fa920e99071a0c043eb2c0ec2f9af55fd79bc03`. Full report:
+  `/workspaces/vbpub/artifacts/release-program-20261027/pi/reports/nyxloom-NL70-pi-final-2026-12-13-volker.md`.
+  Its F1 gate-evidence gap is now closed by the exact-head receipt above;
+  low findings F2/F3/F5 were fixed at `5c11ea50`. The F4 cell-state design
+  concern remains tracked as NL-95, outside this series.
+- The final code fixes at `5c11ea50` came from controller run
+  `nyxloom-nl70-pi-findings-fix-luna-2026-12-13`: `.route=luna`, and `.done`
+  records `EFFORT=xhigh`. The final Pi review run's `.route` is
+  `deepseek-pi-volker`; its `.done` is `EXIT=0 OUTCOME=SUCCESS`. The Volker
+  high follow-up review is still pending; no result is claimed for it. No
+  route is inferred for older commits.
+- Local `/workspaces/vbpub` main is
+  `cf917aadbd585239abbfc27e5ab9152ba1077600`; this integration branch contains
+  it only through `846faa9a158d8355639ce1f4f9a5951cd918e441`. The intervening
+  main delta is one AGC commit (AGC-22/AGC-23), and the Nyxloom name-status diff
+  is empty. Main sync, local feature merge, and cleanup of the two NL-70
+  worktrees remain pending. No push or release has occurred.
+- NL-93 (project extract-report tool facts from rendered events in one pass)
+  and NL-95 (one closed cell-state model for usage-report token cells) remain
+  follow-on backlog items outside NL-70. The previously recorded design
+  critique remains: a unified cell-state model could structurally couple cell
+  states and the legend, but it is a wider cross-cell refactor; the exact-header
+  oracle guards the current CSV shape, while changing public booleans would
+  alter that contract.
+- This appended continuation supersedes the earlier `Pending` and `Remaining`
+  entries as descriptions of current state. Those dated entries remain intact
+  as historical records, per the append-only log contract.
