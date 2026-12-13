@@ -25,3 +25,8 @@ authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
 # *path* grant for it; whether the configured program can reach a running systemd is a host
 # fact, not a grant, and no gate proves it (design guide, "Two facts stay host facts").
 systemctl_path = "/usr/bin/systemctl"
+# The acquisition worker's publication map. A record stays fresh for this long; the map
+# keeps at most this many entries and this many stored bytes, evicting the oldest first.
+facts_max_age_ms = 5000
+facts_max_entries = 256
+facts_max_bytes = 524288

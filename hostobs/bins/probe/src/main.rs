@@ -12,10 +12,12 @@ use hostobs_kernel::activation;
 use hostobs_kernel::clock::{Clock, SystemClock, Timeline};
 use hostobs_kernel::fs::RealFs;
 use hostobs_kernel::identity::{read_boot_id, BootId, IdentityError};
-use hostobs_probe::live::{HostFacts, ProbeBackend};
+use hostobs_probe::hostfacts::{HostFacts, HostFactsWorker};
+use hostobs_probe::live::ProbeBackend;
 use hostobs_probe::sampler::{self, Published, SamplerConfig, SamplerError};
 use hostobs_probe::systemd::SystemctlResolver;
 use hostobs_serve::backend::Identity;
+use hostobs_serve::limits::{Level, LevelLimits};
 use hostobs_serve::server::Server;
 use hostobs_store::annotate::{Annotator, AnnotatorConfigError};
 use hostobs_store::error::StoreError;
@@ -132,6 +134,13 @@ fn serve(config_path: &Path) -> Result<i32, ProcessError> {
         fs: Box::new(RealFs::new()),
         authored_fragment_roots: config.authored_fragment_roots.clone(),
     };
+    let reply_max_bytes = usize::try_from(LevelLimits::for_level(Level::Observer).max_reply_bytes)
+        .unwrap_or(usize::MAX);
+    let facts_clock = SystemClock::new(Timeline::new(boot_bytes, epoch));
+    let facts_clock: Arc<dyn Fn() -> u64 + Send + Sync> = Arc::new(move || facts_clock.mono_ns());
+    let (host_facts, host_facts_worker) =
+        HostFactsWorker::spawn(host_facts, config.facts_config(reply_max_bytes), facts_clock)
+            .map_err(|error| ProcessError::Startup(StartupError::FactsWorker(error)))?;
     let backend_clock = clock;
     let backend = ProbeBackend::new(
         identity,
@@ -153,6 +162,7 @@ fn serve(config_path: &Path) -> Result<i32, ProcessError> {
         &config.cgroup_root,
         &mut now_ns,
     );
+    host_facts_worker.shutdown();
     result
         .map(driver::StopCause::exit_status)
         .map_err(ProcessError::Run)
@@ -219,6 +229,7 @@ enum StartupError {
     AnnotatorConfig(AnnotatorConfigError),
     Store(StoreError),
     StoreTmpfsDir,
+    FactsWorker(io::Error),
 }
 
 impl fmt::Display for StartupError {
@@ -245,6 +256,9 @@ impl fmt::Display for StartupError {
             StartupError::Store(error) => write!(f, "store: {error}"),
             StartupError::StoreTmpfsDir => {
                 f.write_str("store.tmpfs_dir must be on tmpfs; store.dir is durable storage")
+            }
+            StartupError::FactsWorker(error) => {
+                write!(f, "cannot start the host-fact acquisition worker: {error}")
             }
         }
     }

@@ -326,6 +326,19 @@ pub enum LimitsRefusal {
     /// The probe could not answer at all, or the resolver's answer established nothing about
     /// the unit (it never said `not-found` and this build could not ask systemd).
     Internal,
+    /// The resolved `ControlGroup` is absolute but not normalised (`..`, `.`, duplicate
+    /// separators or a trailing slash).
+    CgroupPathNotNormalised,
+    /// No acquisition has completed for the named unit yet; a refresh was admitted.
+    FactsCold,
+    /// The published record is older than the configured maximum age; a refresh was admitted.
+    FactsStale,
+    /// The acquisition queue is full, so no refresh was admitted.
+    FactsOverloaded,
+    /// An enclosing slice directory vanished before the record could be read.
+    FactsSourceLost,
+    /// The complete record would not fit the reply bound.
+    FactsTooLarge,
 }
 
 impl LimitsRefusal {
@@ -338,6 +351,12 @@ impl LimitsRefusal {
             LimitsRefusal::CgroupPathNotAbsolute => Code::CgroupPathNotAbsolute,
             LimitsRefusal::UnitNotRunning => Code::UnitNotRunning,
             LimitsRefusal::Internal => Code::Internal,
+            LimitsRefusal::CgroupPathNotNormalised => Code::CgroupPathNotNormalised,
+            LimitsRefusal::FactsCold => Code::FactsCold,
+            LimitsRefusal::FactsStale => Code::FactsStale,
+            LimitsRefusal::FactsOverloaded => Code::FactsOverloaded,
+            LimitsRefusal::FactsSourceLost => Code::FactsSourceLost,
+            LimitsRefusal::FactsTooLarge => Code::FactsTooLarge,
         }
     }
 }
@@ -584,6 +603,15 @@ mod tests {
         );
         assert_eq!(LimitsRefusal::UnitNotRunning.code(), Code::UnitNotRunning);
         assert_eq!(LimitsRefusal::Internal.code(), Code::Internal);
+        assert_eq!(
+            LimitsRefusal::CgroupPathNotNormalised.code(),
+            Code::CgroupPathNotNormalised
+        );
+        assert_eq!(LimitsRefusal::FactsCold.code(), Code::FactsCold);
+        assert_eq!(LimitsRefusal::FactsStale.code(), Code::FactsStale);
+        assert_eq!(LimitsRefusal::FactsOverloaded.code(), Code::FactsOverloaded);
+        assert_eq!(LimitsRefusal::FactsSourceLost.code(), Code::FactsSourceLost);
+        assert_eq!(LimitsRefusal::FactsTooLarge.code(), Code::FactsTooLarge);
     }
 
     #[test]

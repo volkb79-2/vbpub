@@ -39,6 +39,9 @@ const KEY_EVENTS_CAP_BYTES: &str = "store.events_cap_bytes";
 const KEY_EVENTS_RING_BYTES: &str = "store.events_ring_bytes";
 const KEY_AUTHORED_ROOTS: &str = "resource_limits.authored_fragment_roots";
 const KEY_SYSTEMCTL_PATH: &str = "resource_limits.systemctl_path";
+const KEY_FACTS_MAX_AGE: &str = "resource_limits.facts_max_age_ms";
+const KEY_FACTS_MAX_ENTRIES: &str = "resource_limits.facts_max_entries";
+const KEY_FACTS_MAX_BYTES: &str = "resource_limits.facts_max_bytes";
 const EVENT_MAX_PAYLOAD: u32 = 16 * 1024;
 
 /// A parsed probe configuration.
@@ -54,6 +57,12 @@ pub(crate) struct Config {
     pub(crate) authored_fragment_roots: Vec<PathBuf>,
     /// The systemd client program `resource-limits` runs, named by the deployment.
     pub(crate) systemctl_path: PathBuf,
+    /// How long one published host-fact record stays fresh.
+    pub(crate) facts_max_age_ms: u32,
+    /// The publication map's entry bound (also the refresh queue's capacity).
+    pub(crate) facts_max_entries: usize,
+    /// The publication map's stored-byte bound.
+    pub(crate) facts_max_bytes: usize,
     /// The largest row count a selection may resolve to.
     pub(crate) max_rows: u32,
     /// Sustained annotation rate per uid.
@@ -84,6 +93,17 @@ impl Config {
         limits.probe.tick_ms = self.tick_ms;
         limits.probe.max_rows = self.max_rows;
         limits
+    }
+
+    /// The acquisition worker's bounds, with the observer reply bound derived from the
+    /// serving core rather than restated here.
+    pub(crate) fn facts_config(&self, reply_max_bytes: usize) -> hostobs_probe::hostfacts::FactsConfig {
+        hostobs_probe::hostfacts::FactsConfig {
+            max_age_ns: u64::from(self.facts_max_age_ms).saturating_mul(1_000_000),
+            max_entries: self.facts_max_entries,
+            max_bytes: self.facts_max_bytes,
+            reply_max_bytes,
+        }
     }
 
     /// Build the named plan-v4 store for this process epoch and explicit configured paths.
@@ -298,6 +318,9 @@ struct Limits {
 struct ResourceLimits {
     authored_fragment_roots: Spanned<Vec<String>>,
     systemctl_path: Spanned<String>,
+    facts_max_age_ms: Spanned<u32>,
+    facts_max_entries: Spanned<u32>,
+    facts_max_bytes: Spanned<u64>,
 }
 
 #[derive(Deserialize)]
@@ -374,6 +397,33 @@ fn parse(text: &str) -> Result<Config, ConfigError> {
     let store = parse_store(text, document.store)?;
     let authored_fragment_roots = parse_authored_roots(text, &document.resource_limits)?;
     let systemctl_path = parse_systemctl_path(text, &document.resource_limits)?;
+    let facts_max_age_ms = *document.resource_limits.facts_max_age_ms.get_ref();
+    if !(100..=60_000).contains(&facts_max_age_ms) {
+        return Err(ConfigError::semantic(
+            text,
+            &document.resource_limits.facts_max_age_ms.span(),
+            KEY_FACTS_MAX_AGE,
+            "must be in 100..=60000",
+        ));
+    }
+    let facts_max_entries = *document.resource_limits.facts_max_entries.get_ref();
+    if !(1..=4_096).contains(&facts_max_entries) {
+        return Err(ConfigError::semantic(
+            text,
+            &document.resource_limits.facts_max_entries.span(),
+            KEY_FACTS_MAX_ENTRIES,
+            "must be in 1..=4096",
+        ));
+    }
+    let facts_max_bytes = *document.resource_limits.facts_max_bytes.get_ref();
+    if !(32_768..=16_777_216).contains(&facts_max_bytes) {
+        return Err(ConfigError::semantic(
+            text,
+            &document.resource_limits.facts_max_bytes.span(),
+            KEY_FACTS_MAX_BYTES,
+            "must be in 32768..=16777216",
+        ));
+    }
 
     Ok(Config {
         levels,
@@ -381,6 +431,9 @@ fn parse(text: &str) -> Result<Config, ConfigError> {
         cgroup_root: PathBuf::from(cgroup_root),
         authored_fragment_roots,
         systemctl_path,
+        facts_max_age_ms,
+        facts_max_entries: usize::try_from(facts_max_entries).unwrap_or(usize::MAX),
+        facts_max_bytes: usize::try_from(facts_max_bytes).unwrap_or(usize::MAX),
         max_rows,
         annotate_rate_per_s,
         annotate_burst,
@@ -753,12 +806,18 @@ events_ring_bytes = 4194304
 [resource_limits]
 authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
 systemctl_path = "/usr/bin/systemctl"
+facts_max_age_ms = 5000
+facts_max_entries = 256
+facts_max_bytes = 524288
 "#;
 
     const TEST_RESOURCE_LIMITS: &str = r#"
 [resource_limits]
 authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
 systemctl_path = "/usr/bin/systemctl"
+facts_max_age_ms = 5000
+facts_max_entries = 256
+facts_max_bytes = 524288
 "#;
 
     const TEST_STORE: &str = r#"
@@ -841,6 +900,9 @@ events_ring_bytes = 4194304
                     "/etc/systemd/system".into(),
                 ],
                 systemctl_path: "/usr/bin/systemctl".into(),
+                facts_max_age_ms: 5_000,
+                facts_max_entries: 256,
+                facts_max_bytes: 524_288,
                 max_rows: 1_024,
                 annotate_rate_per_s: 50,
                 annotate_burst: 64,

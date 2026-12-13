@@ -1,12 +1,8 @@
 //! The production backend: answers from the turn's immutable published tick only.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
-use hostobs_kernel::fs::{Fs, RealFs};
-use hostobs_kernel::resource_limits as slice;
-use hostobs_kernel::Bounds;
 use hostobs_model::identity::CgroupKey;
 use hostobs_proto::dict::Entry;
 use hostobs_proto::frame::{Column, Row};
@@ -19,10 +15,7 @@ use hostobs_serve::backend::{
 };
 use hostobs_serve::conn::{CgroupKey as PeerCgroupKey, Peer};
 use hostobs_serve::hub::ConnId;
-use hostobs_serve::resource_limits::{
-    CpuFacts, CpuMaxFacts, Fact, LimitsArgs, LimitsFacts, LimitsRefusal, MemoryFacts, PsiDomain,
-    PsiFacts, PsiWindow, SliceRow,
-};
+use hostobs_serve::resource_limits::{LimitsArgs, LimitsFacts, LimitsRefusal};
 use hostobs_serve::selection::{Sel, Selection};
 use hostobs_store::annotate::{AnnotateError, Annotator, Caller, EventRequest, EventSink};
 use hostobs_store::error::StoreError;
@@ -33,7 +26,7 @@ use hostobs_store::store::Store;
 use hostobs_store::tier::{AppendOutcome, Evicted, TierNote};
 
 use crate::sampler::{Published, Tick};
-use crate::systemd::{Resolution, ResolvedUnit, UnitResolver};
+use crate::hostfacts::{FactsAnswer, HostFactsHandle};
 
 /// The production backend over one immutable sampler publication.
 pub struct ProbeBackend {
@@ -46,8 +39,7 @@ pub struct ProbeBackend {
     append_clock: Box<dyn Fn() -> u64 + Send + Sync>,
     append_failed: bool,
     eviction_failed: bool,
-    host_facts: HostFacts,
-    limits_resolutions: Mutex<LimitsResolutions>,
+    host_facts: HostFactsHandle,
 }
 
 impl ProbeBackend {
@@ -58,7 +50,7 @@ impl ProbeBackend {
         published: Arc<Published>,
         store: Store,
         annotator: Annotator,
-        host_facts: HostFacts,
+        host_facts: HostFactsHandle,
         append_clock: impl Fn() -> u64 + Send + Sync + 'static,
     ) -> ProbeBackend {
         let tick = published.load();
@@ -70,7 +62,6 @@ impl ProbeBackend {
             store,
             annotator,
             host_facts,
-            limits_resolutions: Mutex::new(LimitsResolutions::default()),
             append_clock: Box::new(append_clock),
             append_failed: false,
             eviction_failed: false,
@@ -268,228 +259,15 @@ hostobs_serve::unavailable_query_backend!(
     hostobs_serve::codes::Pool::Procs
 );
 
-/// The cgroup mount systemd's absolute `ControlGroup` paths are relative to (WIRE §4.13).
-///
-/// `ControlGroup` is by definition the path below the cgroup mount, so the slice facts are
-/// read at `CGROUP_MOUNT<ControlGroup>` and nowhere else: `probe.cgroup_root` is the *sampler's*
-/// subtree root (PROBE-PROCESS.md §(g) lets it be a subtree or a fixture tree), and re-rooting
-/// systemd's absolute paths under it makes a healthy slice answer `unsupported` for six files
-/// that exist.
-pub const CGROUP_MOUNT: &str = "/sys/fs/cgroup";
-
-/// The host-fact seams `resource-limits/1` reads through.
-///
-/// Its production value is systemd's own client, the real cgroup tree and the configured
-/// fragment roots; an integration test substitutes a canned [`UnitResolver`] and an in-memory
-/// [`Fs`], so no test needs the host's systemd or its cgroup tree.
-pub struct HostFacts {
-    /// The unit resolver (systemd's own client in production).
-    pub resolver: Box<dyn UnitResolver + Send>,
-    /// The filesystem the slice files are read through (the real tree, or a fixture).
-    pub fs: Box<dyn Fs + Send>,
-    /// The authored systemd fragment roots from the required configuration list.
-    pub authored_fragment_roots: Vec<PathBuf>,
-}
-
-impl HostFacts {
-    /// A backend with no host-fact reader: every `resource-limits` request is refused
-    /// `internal`, the same answer the serve crate's inherited body gives.
-    ///
-    /// This exists for a test or a build that has no resolver; it states the refusal
-    /// explicitly instead of answering an invented fact set.
-    #[must_use]
-    pub fn refusing() -> HostFacts {
-        HostFacts {
-            resolver: Box::new(RefusingResolver),
-            fs: Box::new(RealFs::new()),
-            authored_fragment_roots: Vec::new(),
-        }
-    }
-}
-
-struct RefusingResolver;
-
-impl UnitResolver for RefusingResolver {
-    fn show(&self, _unit: &str) -> Result<Resolution, LimitsRefusal> {
-        Err(LimitsRefusal::Internal)
-    }
-}
-
-/// The resolutions one published tick has already paid for (`D-HOB126-1`, HOB-126).
-///
-/// The owning tick is compared by sequence, never by wall-clock time: a lookup under the
-/// same sequence reuses the answer the bounded resolver gave, and a lookup under a new
-/// sequence starts an empty cache. Refusals are kept like successes, so a retry loop naming
-/// one unit cannot multiply the `systemctl show` children either. The map is capped at
-/// [`MAX_CACHED_UNITS`]: past it an answer is paid for and returned, but not kept.
-#[derive(Default)]
-struct LimitsResolutions {
-    tick: u64,
-    units: BTreeMap<String, Result<ResolvedUnit, LimitsRefusal>>,
-}
-
-/// The most distinct unit names one published tick's cache keeps (`D-HOB126-1`).
-///
-/// WIRE §4.13 bounds one name at `MAX_UNIT_BYTES` (256 B, `crates/serve/src/resource_limits.rs`)
-/// and the observer level admits `max_connections` 128 (`crates/serve/src/limits.rs`); one hot
-/// name per live observer is the distinct-name set this cache exists for, so 128 × 256 B plus
-/// the entry overhead stays near 40 KiB — a fraction of the observer level's 320 KiB control
-/// queue. A walk past this cap is churn, and churn is HOB-133's meter, not something this map
-/// should grow for.
-pub const MAX_CACHED_UNITS: usize = 128;
-
-impl LimitsResolutions {
-    /// The answer kept for `unit` while `tick` still owns this cache.
-    fn get(&self, tick: u64, unit: &str) -> Option<Result<ResolvedUnit, LimitsRefusal>> {
-        if self.tick != tick {
-            return None;
-        }
-        self.units.get(unit).cloned()
-    }
-
-    /// Keep `resolution` for the rest of `tick`; a newer tick starts an empty cache.
-    ///
-    /// A full cache stops caching: the answer still goes to the caller, it is just not kept,
-    /// so the map cannot grow with the number of distinct names in a tick. Nothing is evicted
-    /// to make room, so a name this tick already answered from the cache keeps that answer.
-    fn store(&mut self, tick: u64, unit: &str, resolution: Result<ResolvedUnit, LimitsRefusal>) {
-        if self.tick != tick {
-            self.units.clear();
-            self.tick = tick;
-        }
-        if !self.units.contains_key(unit) && self.units.len() >= MAX_CACHED_UNITS {
-            return;
-        }
-        self.units.insert(unit.to_owned(), resolution);
-    }
-}
-
-fn lock_limits(cache: &Mutex<LimitsResolutions>) -> MutexGuard<'_, LimitsResolutions> {
-    // The guarded value is a map of plain values, never half-written; a poisoned lock is
-    // recovered the same way `Published` recovers its one pointer.
-    cache.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Resolve one unit for this published tick, asking the bounded resolver once.
-fn resolution_for(
-    host_facts: &HostFacts,
-    cache: &Mutex<LimitsResolutions>,
-    tick: u64,
-    unit: &str,
-) -> Result<ResolvedUnit, LimitsRefusal> {
-    if let Some(resolution) = lock_limits(cache).get(tick, unit) {
-        return resolution;
-    }
-    let resolved = host_facts.resolver.show(unit).and_then(|resolution| {
-        crate::systemd::resolve(&resolution, &host_facts.authored_fragment_roots)
-    });
-    lock_limits(cache).store(tick, unit, resolved.clone());
-    resolved
-}
-
-/// One request's fact set: the slice reads happen for every request, cached or not.
-fn answer_with(host_facts: &HostFacts, unit: &str, resolved: &ResolvedUnit) -> LimitsFacts {
-    LimitsFacts {
-        unit: unit.to_owned(),
-        control_group: resolved.control_group.clone(),
-        slices: slice_rows(host_facts, &resolved.control_group),
-    }
-}
-
-/// The answer to one `resource-limits/1` request: resolve `unit` for this tick's cache, then
-/// read the facts of the slices that enclose it (WIRE §4.13).
-///
-/// The unit is resolved before any cgroup file is read, and a chain that cannot be
-/// established is the resolver's own [`LimitsRefusal`] — never a guessed fact set.
-///
-/// # Errors
-///
-/// [`LimitsRefusal::UnitUnresolvable`], [`LimitsRefusal::UnitNotLoaded`],
-/// [`LimitsRefusal::UnitNotRunning`], [`LimitsRefusal::CgroupPathNotAbsolute`] or
-/// [`LimitsRefusal::Internal`].
-fn limits_facts_cached(
-    host_facts: &HostFacts,
-    cache: &Mutex<LimitsResolutions>,
-    tick: u64,
-    unit: &str,
-) -> Result<LimitsFacts, LimitsRefusal> {
-    let resolved = resolution_for(host_facts, cache, tick, unit)?;
-    Ok(answer_with(host_facts, unit, &resolved))
-}
-
-fn slice_rows(host_facts: &HostFacts, control_group: &str) -> Vec<SliceRow> {
-    slice::slice_ancestors(control_group)
-        .into_iter()
-        .map(|ancestor| {
-            let facts = slice::read_slice(
-                host_facts.fs.as_ref(),
-                Path::new(CGROUP_MOUNT),
-                &ancestor.control_group,
-                Bounds::POLICY,
-            );
-            SliceRow {
-                unit: ancestor.unit,
-                control_group: ancestor.control_group,
-                memory: MemoryFacts {
-                    current: limits_fact(facts.memory.current),
-                    max: limits_fact(facts.memory.max),
-                    high: limits_fact(facts.memory.high),
-                },
-                cpu: CpuFacts {
-                    max: CpuMaxFacts {
-                        quota: limits_fact(facts.cpu_max.quota),
-                        period: limits_fact(facts.cpu_max.period),
-                    },
-                },
-                psi: PsiFacts {
-                    cpu: limits_domain(facts.psi.cpu),
-                    memory: limits_domain(facts.psi.memory),
-                },
-            }
-        })
-        .collect()
-}
-
-/// One kernel leaf as the wire's leaf: the state vocabulary is the kernel's, so this
-/// copies variant for variant and invents nothing.
-fn limits_fact(leaf: slice::Fact) -> Fact {
-    match leaf.state {
-        slice::FactState::Value => match leaf.value {
-            slice::FactValue::U64(value) => Fact::u64(value),
-            slice::FactValue::F64(value) => Fact::f64(value),
-            slice::FactValue::Max => Fact::max(),
-            // A `value` state without a value cannot arise; `unknown` keeps it a state.
-            slice::FactValue::Null => Fact::unknown(),
-        },
-        slice::FactState::Unsupported => Fact::unsupported(),
-        slice::FactState::NotImplemented => Fact::not_implemented(),
-        slice::FactState::Unknown => Fact::unknown(),
-    }
-}
-
-fn limits_domain(domain: slice::PsiDomain) -> PsiDomain {
-    PsiDomain {
-        some: limits_window(domain.some),
-        full: limits_window(domain.full),
-    }
-}
-
-fn limits_window(window: slice::PsiWindow) -> PsiWindow {
-    PsiWindow {
-        avg10: limits_fact(window.avg10),
-        avg60: limits_fact(window.avg60),
-        avg300: limits_fact(window.avg300),
-    }
-}
-
 impl Backend for ProbeBackend {
     fn resource_limits(&self, args: &LimitsArgs) -> Result<LimitsFacts, LimitsRefusal> {
-        limits_facts_cached(
-            &self.host_facts,
-            &self.limits_resolutions,
-            self.tick.seq(),
-            &args.unit,
-        )
+        // The serve-side answer reads the published map only. A cold or stale miss has
+        // already had its refresh admitted (or refused) without blocking this turn.
+        match self.host_facts.answer(&args.unit, self.now_ns) {
+            FactsAnswer::Facts(facts) => Ok(facts.as_ref().clone()),
+            FactsAnswer::Refused(refusal) => Err(refusal),
+            FactsAnswer::Retry(state) => Err(state.refusal()),
+        }
     }
 
     fn identity(&self) -> Identity {
