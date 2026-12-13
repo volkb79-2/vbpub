@@ -860,6 +860,23 @@ def test_golden_refuses_an_existing_destination_directory(promote_rig, host, cap
     assert (promote_rig.dest / "golden" / "keep").read_text() == "precious"
 
 
+def test_golden_copies_secrets_without_opening_them_in_vm_lab(promote_rig, host, monkeypatch):
+    secret = promote_rig.tmp / "secrets.toml"
+    secret.write_text("password = 'opaque'\n")
+    secret.chmod(0o600)
+    real_open = Path.open
+
+    def guarded_open(path, *args, **kwargs):
+        if path.name == "secrets.toml":
+            pytest.fail("vm-lab opened the secrets file instead of copying it externally")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guarded_open)
+    assert promote(promote_rig, "golden", "--golden", "--secrets", str(secret)) == 0
+    copied = promote_rig.dest / "golden" / "secrets.toml"
+    assert copied.is_file() and copied.stat().st_mode & 0o777 == 0o600
+
+
 def test_golden_failure_removes_its_directory_and_partials(promote_rig, host, capsys):
     host.cp_plan = [(CROSS_DEVICE, True)]
     assert promote(promote_rig, "golden", "--golden") == 1
