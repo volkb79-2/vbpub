@@ -124,13 +124,19 @@ vm-lab/vm-lab status $S
 vm-lab/vm-lab stop $S
 ```
 
-`console screendump` refuses to overwrite an existing file. The picture is a
-PPM file in `$VM`.
+`console screendump` refuses to overwrite an existing file. `--filename NAME`
+must be one simple filename (letters, digits, `.`, `_`, `-`), and the picture is
+written inside `$VM`; absolute and nested paths are refused. The output is an
+uncompressed P6 PPM, suitable for a consumer that decodes pixels itself.
+The `console text --engine vmscreen` path requires the `vmscreen` module to be
+installed for the Python that runs vm-lab on that host (or its console script on
+`PATH`); it works when installed and fails clearly when the module is absent.
 
 After the install, `stop` the guest, then resume it with the **same** command
-without the media options and without `--boot-order dc`, plus `--resume`. Repeat
-`--config-disk` and every `--data-disk-size` value of the install start, because
-those are still compared:
+without the media options and without `--boot-order dc`, plus `--resume`.
+Repeat every `--data-disk-size` value of the install start. A config disk may be
+omitted for this media-free boot; the recorded entry stays in `runner.json` for
+a later start, and a different config disk is still refused:
 
 ```
 vm-lab/vm-lab stop --name deb1 --state-dir "$VM"
@@ -152,8 +158,10 @@ the recorded boot order follows the resume (`c`, so the key is absent). A resume
 that does give media must name the recorded ISO exactly; a different ISO is
 refused, also after any number of media-less resumes. Everything else is still
 compared: the base disk, firmware, image, network, slice, guest sizing, CPU
-shares, forwards, config disk and data-disk sizes must match, a resume accepts
-any boot order, and a first start without an ISO may still add one on resume.
+shares, forwards and data-disk sizes must match, while an omitted config disk is
+the documented VML-BL-34 allowance (a supplied different one is refused). A
+resume accepts any boot order, and a first start without an ISO may still add
+one on resume.
 `destroy` removes the stopped container and keeps the disk state.
 
 **Keep the installer ISO if the guest may ever boot it again.** Deleting or
@@ -164,7 +172,39 @@ mtime differ), and a media-less resume keeps the entry, so once the recorded
 file is gone no later start of this guest can attach media again.
 
 Reach the guest from another container on the same Docker network at
-`<container address>:2222`. Nothing is published on the host.
+`<container address>:2222`. Nothing is published on the host by default.
+
+## Publish one forward on the host
+
+Host publication is an explicit, default-off mapping. `NAME` is the forward
+name: generic `--forward HOST:GUEST` options are named `fwd1`, `fwd2`, ... in
+command-line order, while a fixed profile uses its own names such as `ssh`.
+
+```
+VM=scripts/<project>/vm-lab/deb1
+vm-lab/vm-lab start \
+  --name deb1 --state-dir "$VM" \
+  --base-disk "$BASE" \
+  --ovmf-code /usr/share/OVMF/OVMF_CODE_4M.fd \
+  --ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.fd \
+  --memory-mib 2048 --cpus 2 --display-device std \
+  --forward 2222:22 \
+  --publish fwd1:22022
+
+ssh -p 22022 <guest-address-on-loopback>
+vm-lab/vm-lab status --name deb1 --state-dir "$VM"
+```
+
+The binding is `127.0.0.1:22022 -> container:2222`. `status` reports Docker's
+actual binding under `published_ports`. Host ports are range-checked, a name
+must select an existing forward, and duplicate published host ports are refused
+before Docker starts.
+
+`--publish-host-wide` changes the bind address to `0.0.0.0`; it is a second
+explicit decision because it exposes the guest beyond loopback, and vm-lab
+prints a warning. It is refused when no `--publish` is present. For a profile
+front, fixed mappings live in `VmProfile.publish` as
+`PublishedPort(name, host_port)` values.
 
 ## Start from a raw base
 
@@ -230,6 +270,37 @@ admission lock for the whole copy and for hashing the copied file (a read of the
 whole image), so a `start` on any guest is refused as "in progress" until it
 finishes.
 
+### Golden directories
+
+Use `--golden` when the promoted disk is secret-bearing and must stay together
+with its checksum and optional credentials instead of entering the public
+`vm-images/` collection. The destination is a directory, not a file:
+
+```
+vm-lab/vm-lab disk promote \
+  --state-dir "$VM" \
+  --dest-dir "$PRIVATE_GOLDENS" \
+  --name truenas-golden \
+  --golden --zstd \
+  --secrets "$PRIVATE_SECRETS"
+```
+
+The result is `<dest-dir>/truenas-golden/` mode 0700 containing:
+
+- `source.raw.zst` (or `source.raw` without `--zstd`), mode 0600;
+- `source.raw.zst.sha256` (or `source.raw.sha256`), the digest of the stored
+  file, mode 0600;
+- `secrets.toml`, mode 0600, only when `--secrets` was supplied.
+
+`--secrets` must name a caller-owned regular file with exact mode 0600, not a
+symlink. vm-lab validates metadata, copies it byte-for-byte without parsing,
+reading for any other purpose, or printing its contents, and does not interpret
+or validate the TOML. The golden directory is assembled under a hidden partial
+and renamed only when complete; existing targets are refused and failures
+remove the partial. `--zstd` requires the host `zstd` executable, and
+`--golden`, `--zstd` and `--secrets` do not change the default flat promote
+layout.
+
 A `disk promote` interrupted by Ctrl-C, SIGTERM or SIGHUP removes everything it
 made (`<name>.raw`, `<name>.raw.sha256`, the hidden partial copy and the partial
 digest) and exits 1 with `interrupted by SIGTERM; ...`; a second signal during
@@ -243,6 +314,24 @@ hand: `<name>.raw`, `<name>.raw.sha256`, `.<name>.raw.partial` and
 leftover (`refusing to reuse existing ...; remove the leftover of an earlier
 copy`): remove that hidden `.<name>.partial` file by hand and run the command
 again. Ctrl-C during a `start` removes its partial copy itself.
+
+## Read machine state and quit
+
+`status` remains the JSON status verb and keeps its existing fields. It adds:
+
+- `qmp_state`: the scalar `status` value returned by QMP `query-status` while
+  the guest is running, or `null` while the container is stopped;
+- `qmp_status`: the full QMP `query-status` object, as before;
+- `published_ports`: Docker's actual host bindings as
+  `container_port`, `host_address`, `host_port` objects.
+
+These additions are shape-compatible: consumers can keep reading the existing
+keys. A wait loop can use `qmp_state` without reparsing the nested object.
+
+`stop` requests ACPI powerdown; `quit` sends QMP `quit` and waits for QEMU to
+exit itself; `force-stop` is the separate `docker kill` path for an unresponsive
+QEMU. All three keep disk and firmware state, and `destroy` separately removes
+the stopped container.
 
 ## Record a console session
 
@@ -544,7 +633,7 @@ own default state directory. `scripts/truenas/tcg_vm.py` is the worked example.
    import sys
    from pathlib import Path
    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "vm-lab" / "src"))  # scripts/<project>/vm.py
-   from vm_lab import PortForward, VmProfile
+   from vm_lab import PortForward, PublishedPort, VmProfile
    from vm_lab import core as vm_lab
    ```
 
@@ -570,11 +659,15 @@ own default state directory. `scripts/truenas/tcg_vm.py` is the worked example.
        guest_memory_mib=2048,
        cpus=2,
        forwards=(PortForward(name="ssh", host_port=2222, guest_port=22),),
+       publish=(PublishedPort(name="ssh", host_port=22022),),
    )
    ```
 
    For command-line sizing instead, leave `guest_memory_mib`, `cpus` and
    `forwards` out and pass `sizing_from_cli=True`.
+
+   `publish` is optional and defaults to no host publication. A start
+   command's `--publish` entries override the profile tuple.
 
 4. Add your `(vm_label, label_value)` pair to `KNOWN_VM_LABELS` in
    `vm-lab/src/vm_lab/core.py`. This registry is the one list of labels that
@@ -651,7 +744,10 @@ unfounded: "no address" is also what an interface with no fixture at all produce
 `poc/dr189-review-fixture-teardown.sh`, which reads the armed interface back out of the marker file
 instead of assuming `eth0`.
 
-## TrueNAS
+## Used by TrueNAS consumers
 
-TrueNAS guests are started with `scripts/truenas/tcg_vm.py`. See the
-[TrueNAS guide](../../scripts/truenas/docs/CONSUMERS.md#run-a-local-truenas-tcg-guest).
+TrueNAS guests are started with `scripts/truenas/tcg_vm.py`. The consolidation
+consumer side is `truenas/unchained`; it uses the fixed profile, explicit
+publication, golden-directory mode and the status/console verbs described
+here. vm-lab itself stays local to the selected host and gains no remote-host
+control.

@@ -5,6 +5,24 @@ All notable changes to vm-lab are recorded here.
 ## [Unreleased]
 
 ### Added
+- **Explicit host publication for named forwards.** `start --publish
+  NAME:HOSTPORT` binds a named forwarded container port on the host. The
+  default binding is `127.0.0.1`; `--publish-host-wide` is the separate,
+  warning-printing opt-in for `0.0.0.0`. `VmProfile.publish` carries fixed
+  mappings for profile fronts. Published host ports are range-checked and
+  duplicate bindings are refused under the start admission boundary, while a
+  start without the option still publishes nothing. `status` reports Docker's
+  actual `published_ports` mapping.
+- **Golden directory mode for `disk promote`.** `--golden` writes
+  `<dest-dir>/<name>/` atomically with `source.raw`, its `.sha256`, and an
+  optional caller-supplied `secrets.toml`; `--zstd` stores
+  `source.raw.zst` instead. The directory is 0700 and its files are 0600.
+  The secrets input must be a caller-owned regular mode-0600 file and is never
+  read or printed by vm-lab. The default flat promote layout is unchanged.
+- **QMP console parity.** `quit` sends QMP `quit` and waits for QEMU to exit;
+  it never issues `docker kill`, unlike the separate `force-stop`. `status`
+  retains `qmp_status` and adds the scalar `qmp_state` field for consumer wait
+  loops. `console screendump` remains a state-directory-only PPM writer.
 - **Explicit Secure Boot intent on `start` (VML-BL-33).** `--secure-boot`
   requires `--ovmf-code` to resolve to `OVMF_CODE_4M.secboot.fd` and `--ovmf-vars`
   to contain Microsoft's enrolled PK/KEK/db marker. A mismatch refuses before
@@ -74,6 +92,10 @@ All notable changes to vm-lab are recorded here.
 - The unit lane is now `r0-r1` (`vm-lab/run-gate.toml`: coverage floor 72 %, measured 74.0 %), next to the new `r2` (assay mutation lane), `wheel` and `gate` lanes. A test builds a wheel from a copy of the project, so the lane first installs the pinned build tools (`setuptools==82.0.1`, `wheel==0.47.0`, `setuptools_scm==10.0.5`).
 
 ### Fixed
+- **VML-BL-34 regression retained.** `check_runner_manifest` still accepts
+  `allow_config_disk_omission=True`, and the regression test covers a resumed
+  guest whose recorded config disk is omitted while the record is kept for a
+  later start.
 - **Guest session review fixes (P-31a).** Serial patterns now search each
   rendered line unchanged, so realistic panic lines and inline regex flags
   work; implicit failure watches start at their own mark; and success/failure
