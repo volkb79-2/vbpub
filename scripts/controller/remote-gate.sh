@@ -347,7 +347,7 @@ if [[ -n $rg_line ]]; then rg_verdict=${rg_line#* verdict }; rg_verdict=${rg_ver
 vline=$rg_line
 rg_is_shard=0
 case $rg_line in
-  "run-gate: lane '$lane.shard"*) rg_is_shard=1 ;;
+  "run-gate: lane '$lane.shard"*) [[ $rg_verdict != PASS ]] || rg_is_shard=1 ;;
 esac
 pass_unbound=0
 if (( run_created )) && [[ $rg_verdict == PASS && ${checked:-0} -lt 1 ]]; then
