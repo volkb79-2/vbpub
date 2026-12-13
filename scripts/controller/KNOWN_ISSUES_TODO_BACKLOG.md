@@ -3107,3 +3107,63 @@ as an NDJSON stream plus a notification hook), because it already owns cross-ses
 the merged Python surface; the bash launchers would only *emit* lifecycle events. Until it exists,
 `/new` MUST be refused when the session has live background jobs (the helper can detect the pane's
 running job count via pi-ctl's core module) or the operator must confirm the loss explicitly.
+
+## CTL-116 — an agent cannot enumerate the other running agent sessions, and cannot send one text
+
+Operator request 2026-12-12: *"add functionality so an agent can enumerate other running sessions and
+directly send text via tmux (all our sessions should run in tmux) — should go to `scripts/controller`."*
+
+The gap, measured in this session's own work: this controller dispatched three implementer runs, then
+needed to know what other topics were doing on the shared hosts and could not ask them. `pi-ctl` owns
+peer messaging (`send_message`/`pi-ctl-send.sh`) but **only for pi roles it launched**, through an inbox
+directory; a Claude Code session, a hand-started Codex session, or a `pi-review` run has no address at
+all. Everything else is inference: `ps` to guess a job's age, `cat` on a `.done` file to guess its class,
+and the operator's own words carried across by hand. When a controller must be told "update main", and
+there is no `main`, the message goes nowhere — that is the failure this item exists to remove.
+
+Proposal (design sketch; the shape is the offer, not a commitment):
+1. **A registry, not a scan.** One JSON record per agent session under `$CONTROLLER_HOME/agent-sessions/`,
+   written by each launcher at start and refreshed on exit: session id, role, launching tool
+   (`pi`/`claude`/`codex`, with its own run name), tmux socket + pane id, cwd/worktree, started epoch,
+   last-seen epoch, and the run record or `.done` path it owns. A launcher that already writes a run
+   record (`codex-impl.sh`, `pi-impl.sh`, `pi-review.sh`, `pi-ctl-launch.sh`) gains one more line; no
+   new daemon is needed.
+2. **`agent-sessions list`** prints one line per live session (role, tool, pane, age, worktree, last
+   activity) and, with `--json`, the records. Alive means "the tmux pane exists and the process in it
+   still matches the recorded tool", not "the record file exists" — a stale record is reported as
+   STALE, never as live.
+3. **`agent-say <session|role> <text>`** types the text into that pane's real tmux socket and submits it
+   (send-keys then the tool's own submit key). It must resolve the pane from the registry, refuse an
+   ambiguous role, refuse a non-tmux session with a sentence naming why, and never type into a pane
+   whose foreground process is not the recorded tool. Reuse `pi_send_text`'s flattening rule from
+   `pi-resume-lib.sh`: pi drops literal LF, so multi-line text becomes one line; that lesson is already
+   paid for.
+4. **`agent-sessions watch`** prints changes only, so a controller can arm one monitor instead of a
+   `ps` loop (the `pgrep -f` trap and the "wait on a `.done`" trap both die with it).
+
+Open questions for the implementer: the tmux **socket** must be recorded, not assumed (a session on the
+default socket from another uid is unreachable); a Claude Code pane's submit key differs from pi's
+(Enter vs `Insert newline`); and typing into a busy pane is the failure the two resume helpers already
+guard against — reuse their idle+empty-input check rather than inventing a second one.
+`KNOWN_ISSUES_TODO_BACKLOG` house rule applies: this ships with its tests or not at all.
+
+## CTL-117 — `dev -p assay` cannot preflight: the cockpit and v1001 disagree on the tester image
+
+Measured 2026-12-12 by the V5 implementer and confirmed in its report: `scripts/controller/dev -p assay
+lint` exits 2 and says a **push-image grant** is required, because `v1001` advertises
+`tester-unified:local` as `sha256:65ccb40a…` while this cockpit has `sha256:12982666…`. The consequence
+is worse than the refusal: every codex brief in this programme mandates the `dev` check *before every
+commit*, and that check silently cannot run for assay, so the shake-down that precedent says catches
+mistakes early is simply absent, and a run can only discover it at a full lane (25 minutes, on a shared
+host).
+
+Two candidate resolutions, to be decided by the owner of `tester-unified` (not by an implementer):
+1. make the two images the same build (rebuild and redeploy the host image, so the advertised digest is
+   the cockpit's), or
+2. teach `dev` to say precisely which side is stale and whether the check is being *skipped* rather than
+   *refused* — a refusal a caller cannot act on reads like a broken tool, and one already did (the V5
+   report records the pre-commit check as unrun for this reason).
+
+Whatever is chosen, the canonical fact belongs in `docs/AGENT-INFRA-FACTS.md` beside the existing gate
+instructions, because that is the document an agent opens before its first gate call. Filed here rather
+than in `mdt-cockpit` because the verb that fails is the controller kit's `dev`.
