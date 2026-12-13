@@ -108,3 +108,55 @@
 - Run the final read-only Codex2 GPT-6-Sol medium series review, bound to the
   exact integrated head.
 - Record gate receipts, review follow-ups, and final commit identifiers here.
+
+## 2026-12-13 — resumed integration close-out
+
+- The operator selected the DeepSeek/OpenCode route for this resumed NL-70
+  work, with the GitHub2 Open Design account. This route selection applies to
+  the resumed work; it does not retroactively attribute the earlier 55-commit
+  history whose per-invocation route records are incomplete. No missing route
+  trailers were backfilled by inference.
+- Merged current `main` through `9ce471cb9` into the integration worktree at
+  `9d95595`. The intervening main change contains only hostobs backlog and
+  receipt files; it adds no Nyxloom paths.
+- The final code head for this continuation is `fff0c4d26288f7279a45e7f9126ea20fe4b147f8`.
+  The registered `tester-unified` lane passed on v1001 as
+  `rgw-20261213T093039-p2305376-tester-unified-v1001`, with explicit
+  comparison base `d63912244c3fcf2faacf555c40285c1ab1e1ed95` because this lane
+  declares `base_source = "request"`. The receipt binds `run-gate.commit` to
+  the exact code head; R0 PASS, R1 PASS, 2597/2597 covered executable lines,
+  510/510 branches, 100.0%, exit 0, OOM delta 0. Evidence:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T093039-p2305376-tester-unified-v1001.log` and
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T093039-p2305376-tester-unified-v1001.verdict-1.json`.
+- The first dispatch of the same code head omitted the required request base and
+  correctly returned `NOT_RUN: no-base` (not a test failure or pass), with OOM
+  delta 0. It was retried using the prior integration boundary above. Evidence:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T092655-p2292814-tester-unified-v1001.log`.
+- Ran `python3 exec-nyxloom.py lint` at the candidate and at primary main. Both
+  returned exit 1 with identical output: five pre-existing BLG2 filename errors
+  in NL-37, NL-38, NL-53, NL-54, and NL-55, plus two L14 route-validation
+  warnings for P111 and P112 because the host `routes.toml` is unavailable.
+  The changed NL-70 and NL-95 entries produced no BLG diagnostics. Regenerated
+  the backlog index with `python3 exec-nyxloom.py backlog index`; the follow-up
+  `git diff --exit-code -- nyxloom-trove/backlog/INDEX.md` returned 0, proving
+  the committed index is byte-equal to generator output. The repo-wide lint
+  baseline is recorded, not represented as green.
+- The latest Pi Open Design GitHub2 report is saved at
+  `reports/nyxloom-NL70-pi-legend-constants-followup-2026-12-13-github2.md`
+  and externally at
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/nyxloom-NL70-pi-legend-constants-followup-2026-12-13-github2.md`.
+  It is bound to `ab4053b3e7…` → `bb1de0c4…` and verdicts PASS WITH NOTES,
+  no blockers. Its implementation notes were applied through `fff0c4d`; its
+  original binding remains the earlier reviewed head. The follow-up log is
+  append-only so the earlier review state remains visible.
+- This is integration verification, not a release: only `tester-unified`
+  R0/R1 was run; R2/R3 and release approval are not claimed.
+
+## Remaining
+
+- Run the requested read-only Codex2 series review at the exact prepared head.
+- If it has no blockers, merge locally to the still-current primary `main`
+  without pushing, then remove only the two completed task worktrees while
+  retaining their branches. Preserve unrelated worktrees.
+- After records are committed, prove no judged code changed after the gated
+  code head with `git diff --name-only fff0c4d26288f7279a45e7f9126ea20fe4b147f8..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools` and record its empty output.
