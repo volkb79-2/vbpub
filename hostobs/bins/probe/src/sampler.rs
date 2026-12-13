@@ -143,10 +143,14 @@ fn check_cgroup_root(fs: &impl Fs, root: &Path) -> Result<(), CgroupRootError> {
             Err(CgroupRootError::NotCgroup2)
         }
         Err(FsError::PermissionDenied | FsError::Io(_)) => Err(CgroupRootError::Unreadable),
-        // A bound refusal is not a controller list either.
-        Err(FsError::TooLarge { .. } | FsError::TooManyEntries { .. }) => {
-            Err(CgroupRootError::NotCgroup2)
-        }
+        // A read bound is not a controller list either.
+        Err(FsError::TooLarge { .. }) => Err(CgroupRootError::NotCgroup2),
+        // Defence, not a claim: `Fs::read` cannot return this (`fs.rs`'s trait contract lists
+        // `TooLarge` and not `TooManyEntries`, and both implementations honour it). It is named
+        // here rather than folded into `Unreadable` so a future `read` that grows a listing
+        // refusal is classified where a reader would look for it, instead of silently
+        // becoming "the root is unreadable".
+        Err(FsError::TooManyEntries { .. }) => Err(CgroupRootError::NotCgroup2),
     }
 }
 
