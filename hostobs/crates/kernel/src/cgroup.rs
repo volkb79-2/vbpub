@@ -869,7 +869,7 @@ pub fn parse_pressure(
 /// # Errors
 ///
 /// [`KernelError::Absent`] for a missing file, [`KernelError::Read`] for a failure.
-pub fn read_file<F: Fs>(
+pub fn read_file<F: Fs + ?Sized>(
     fs: &F,
     dir: &Path,
     file: &str,
@@ -898,7 +898,7 @@ pub fn read_file_error(error: FsError, absent: Absence) -> KernelError {
 }
 
 /// The cgroup files one pass reads, with their absence semantics.
-pub const CGROUP_FILES: [(&str, Absence); 13] = [
+pub const CGROUP_FILES: [(&str, Absence); 14] = [
     ("cgroup.events", Absence::Feature),
     ("cgroup.freeze", Absence::Feature),
     ("cpu.stat", Absence::Controller),
@@ -907,6 +907,7 @@ pub const CGROUP_FILES: [(&str, Absence); 13] = [
     ("memory.current", Absence::Controller),
     ("memory.stat", Absence::Controller),
     ("memory.events", Absence::Controller),
+    ("memory.events.local", Absence::Controller),
     ("memory.max", Absence::Controller),
     ("pids.current", Absence::Controller),
     ("pids.max", Absence::Controller),
@@ -1020,6 +1021,9 @@ fn parse_cgroup_file(
         }
         "memory.stat" => parse_memory_stat(bytes, bounds),
         "memory.events" => parse_memory_events("memev.", "memory.events", bytes, bounds),
+        "memory.events.local" => {
+            parse_memory_events("memevl.", "memory.events.local", bytes, bounds)
+        }
         "memory.max" => limit_reading("memory.max", "limit.memory.max", bytes),
         "pids.current" => {
             let mut readings = Readings::new();

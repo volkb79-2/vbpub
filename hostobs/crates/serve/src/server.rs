@@ -343,6 +343,13 @@ impl<B: Backend> Backend for StatusView<'_, B> {
         self.backend.spans(args)
     }
 
+    fn resource_limits(
+        &self,
+        args: &crate::resource_limits::LimitsArgs,
+    ) -> Result<crate::resource_limits::LimitsFacts, crate::resource_limits::LimitsRefusal> {
+        self.backend.resource_limits(args)
+    }
+
     fn connection_closed(&mut self, conn: ConnId) {
         self.backend.connection_closed(conn);
     }
@@ -3424,7 +3431,7 @@ mod tests {
             let expected = if level.serves_blocks() {
                 "\"verbs\":[\"hello\",\"status\",\"current\",\"subscribe\",\"unsubscribe\",\"snapshot_at\",\"series_batch\",\"events\",\"spans\",\"procs\"]"
             } else {
-                "\"verbs\":[\"hello\",\"annotate\"]"
+                "\"verbs\":[\"hello\",\"annotate\",\"resource-limits\"]"
             };
             assert!(out.contains(expected), "{level:?}: {out}");
         }

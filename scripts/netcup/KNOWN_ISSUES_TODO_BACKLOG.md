@@ -2,11 +2,6 @@
 <!-- Evidence scrub 2026-11-10: environment-specific home, checkout, worktree, and per-run temporary paths were normalized to neutral placeholders; command output and verdict text are otherwise unchanged. -->
 # netcup — known issues, TODO, and backlog
 
-<!-- 2026-12-12 merge of origin/main: main allocated NC-72 to the v1001 reboot-cockpit entry
-(filed 2026-12-10) while this branch had allocated NC-72..NC-77 on 2026-12-09, so the branch's
-six entries were renumbered NC-73..NC-78 on merge. Allocation in this file is thus only
-single-branch; the merge commit records the renumbering. -->
-
 Created 2026-10-21 from the INT-03 review
 (INT-03 review, N-01). IDs are
 `NC-N`, allocated sequentially in this file (no other allocator exists).
@@ -83,12 +78,6 @@ docs landed together.
 | NC-70 | `--base main~1` / `main^` (and a declared `judge.base = "main~1"`) still resolve against the stale local `main`; carries the plat-24 nits N2-N4 | Minor | OPEN 2026-11-24 |
 | NC-71 | `remote-gate.py` status/logs/collect/cancel read the host table only from the default hosts file, so a gate launched through `scripts/controller/remote-gate.sh` cannot be cancelled without `--hosts-file` | Should-fix | OPEN 2026-11-24 |
 | NC-72 | A host reboot leaves the runner cockpit down until someone notices: its preflight refusal names no remedy, and nothing verifies the container's restart policy | Must-fix | OPEN 2026-12-10 (measured on v1001) |
-| NC-73 | the cancel handler's cockpit-side lane stop is not bounded by the 120 s cancel window | Minor | OPEN 2026-12-09 |
-| NC-74 | `runner/README.md`'s store section does not document the cancel behaviour or the two new `STORE-*` lines | Minor | OPEN 2026-12-09 |
-| NC-75 | the `scripts/netcup` `suite` lane is red on `origin/main`: two `debian-install-v2` plan-layout tests disagree with the shipped `debian_install_v2` source | Should-fix | OPEN 2026-12-09 |
-| NC-76 | a cancelled run cannot be cancelled again while its own `--collect-store` collection runs (`trap '' TERM INT` is permanent) | Minor | OPEN 2026-12-10 |
-| NC-77 | `cancel_lane` can TERM a reused pid inside the cockpit container: the pid file outlives the lane (**pre-existing**) | Should-fix | OPEN 2026-12-10 |
-| NC-78 | `store_cut` reports a genuine tree error that lands in the same wall second as window expiry as `CUT-SHORT` | Minor | OPEN 2026-12-10 |
 
 ---
 
@@ -2108,6 +2097,39 @@ id `f7de4592…`, `RestartPolicy=unless-stopped`, `StartedAt 04:47:18Z`) with th
 recovered by someone (the operator or another agent) between 03:57Z and 04:47Z, not by a mechanism in this repo.
 `lint` on `3aecf9833` then **PASS**ed on v1001 at 05:52Z, so the host is usable again. The manual step is exactly
 the gap this entry describes.
+
+### 2026-12-13 r1002: the policy was RIGHT and the cockpit was still down 46 hours
+
+The second case is not the v1001 case. r1002's `mdt-cockpit-runner` carried `RestartPolicy=unless-stopped` — the
+policy `start-cockpit-runner.sh` installs — and was nonetheless `Exited (127)` for **46 hours**, with this recorded
+state error:
+
+```text
+failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed:
+unable to start container process: error during container init: failed to fulfil mount request:
+open /run/mdt-buildkitd: no such file or directory
+```
+
+`/run` is tmpfs. The cockpit binds `/run/mdt-buildkitd`, `/run/docker-api`, `/run/cgprofile/control`,
+`/run/cgprofile/observer` and `/run/topos/observe`; at the first boot-time restart attempt those directories did not
+exist yet (they appear about a minute after boot, with mdt-buildkitd's own start), the task could not be created, and
+Docker retried with backoff and then **gave up permanently**. `docker start mdt-cockpit-runner` succeeded immediately
+afterwards and the host was green at once (`run-gate 25.10.0` in the cockpit, `tester-unified:local` present,
+`/workspaces/vbpub` bind-mounted, both PSI tens of zero).
+
+This widens NC-72's fix, because "policy is `unless-stopped`" is not the assertion that matters:
+
+1. The host check must require the cockpit to be **`Up`**. A policy check alone certifies a host that has been down
+   for two days — exactly the false certification this estate treats as worse than no check.
+2. The structural cause is ordering, not policy: either create the tmpfs sources (a `tmpfiles.d` entry matched to what
+   buildkitd itself creates) before any container start, or run the cockpit under a boot unit ordered
+   `After=` the provider of `/run/mdt-buildkitd`, so the first attempt cannot race the directory.
+3. The refusal still prescribes nothing (finding 2 above), and here it cost a whole host: the 2026-12-12 waves queued
+   eight callers on v1001 while r1002 was idle and refused every lane for a want of one `docker start`. The remedy line
+   must name that command.
+
+The measured recovery is recorded in `runner/README.md` "Cockpit restart policy" so the next agent does not have to
+rediscover that `unless-stopped` can be true while the host is dead.
 
 ## NC-73 — the cancel handler's cockpit-side lane stop is not bounded by the 120 s cancel window
 

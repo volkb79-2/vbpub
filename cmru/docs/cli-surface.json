@@ -13373,7 +13373,7 @@
           "const": null,
           "default": null,
           "default_present": true,
-          "description": "git ref the default-mode local-ahead guard compares against (snapshot is origin/main)",
+          "description": "git ref the advisory ahead-of-origin report compares against (never blocks; snapshot is origin/main)",
           "dest": "ahead_check_ref",
           "effective_default": null,
           "exclusive_group": null,

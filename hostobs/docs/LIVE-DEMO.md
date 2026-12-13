@@ -108,6 +108,99 @@ scope is (the container cgroup holds the probe **and** the clients and this harn
 honest figure is the probe's process CPU), the two measured facts that make the container's own
 cgroup root the only quiet target, and the recorded first native figure. It inherits the PASS rules above unchanged.
 
+## Re-judging a recorded transcript
+
+A recording is a text file, so the rules are only worth anything if they can be applied to it
+again. `tools/live-demo.py` has a second mode that reads one and judges it with the same
+`assess()` the run uses:
+
+```sh
+python3 -I tools/live-demo.py --assess-transcript /tmp/hostobs-live-demo.txt --ticks 10
+```
+
+It prints one line on stdout, `ASSESS PASS` or `ASSESS FAIL <reason>`, where `<reason>` is
+`assess()`'s own text, and exits **0** on PASS, **1** on FAIL and **2** on a usage refusal: a
+missing or unreadable `--assess-transcript` path (the message names the path as typed, and adds
+`(resolved: …)` when the resolved path differs, as behind a symlink), a missing, non-integer
+or non-positive `--ticks`, or any run option (`--probe`, `--watch`, `--cgroup-root`, `--out`)
+given beside the mode. The mode reads the file and does nothing else — no probe process, no
+socket, no temporary directory — so it needs no dev/lane container marker.
+
+**What the recording must be.** `assess()` finds its streams by section marker, so the file must
+carry the demo's own headings: `=== watch observe ===`, `=== watch operator ===` and a
+`=== probe exit ===` section with `probe exit: 0 (graceful SIGTERM)`; `=== probe stderr ===` is
+read for a panic. A recording without an `observe` section is refused as `watch observe did not exit 0`, and one
+without an `operator` section as `watch operator did not exit 0` — neither names the missing
+section nor the shape it expects, which is a limitation of `assess()`, not of this mode. `--ticks N` must equal the recording's observe block count: a 60-block recording
+judged with `--ticks 10` fails `expected 10 ticks, got 60`.
+
+**Why it exists.** The P-11(b) guest checker matched substrings in bash: `blocks=60` anywhere on
+a line, `closed<TAB>blocks=1` for the operator stream, distinct sequence numbers without a row
+count. In that run a transcript that duplicated a tick, lost ten rows of one tick or replayed a
+sequence replayed PASS. Judging the recording here gives a recording — a guest's transcript, or
+an old run — the verdict its rows imply, with `assess()` as the only rule set. (The 2026-12-12
+Debian 13 run shows the cloud image does ship `python3` — 3.13.5 first boot — so "the guest
+could not run this" is not the reason; the reason is that a rule set written twice drifts.)
+
+**A full-table selection.** The demo's default selection asks three metrics. A run that should
+exercise the model table passes `--selection` explicitly, naming every metric
+`sampler_baseline()` declares (`crates/model/src/metric.rs:665-992`): 54 names, the 53
+non-derived ones and `derived.cpu_pct`, inside §4.2's 64-name bound. Every non-derived name
+resolves to a column on every tick; the host feature names (`zswap.*`, `ksm.*`, `cpu.busy_pct`)
+resolve too, and a host without the feature answers `unsupported`/`absent` in that cell rather
+than dropping the column. That resolution is true **by construction** (the table and the mapping
+are compared as sets in both directions), and a guest has since answered it (HOB-131,
+`REPORT.md` in `.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/
+hob131-vm-20261212/`): on Debian 13's cloud kernel, **on the root row** where §4.7 puts the host
+facts, `cpu.busy_pct` is `ok` from the first tick, `ksm.*` is `ok = 0` with KSM present but off,
+every `zswap.*` is `unsupported` because neither the module parameters nor the debugfs directory
+exist, and `memevl.oom_kill` is `absent` where `memory.events.local` does not (a memory-enabled
+cgroup answers `0`, as §4.7 requires).
+
+```sh
+hostobs-watch --socket /run/hostobs/observe/hostobs.sock --level observe --ticks 60 \
+  --selection '{
+  "entities":[{"all":true}],"metrics":[
+  "cgevents.frozen", "cgevents.populated", "cgroup.freeze", "cpu.busy_pct",
+  "cpu.system_usec", "cpu.usage_usec", "cpu.user_usec", "derived.cpu_pct",
+  "host.ctxt", "host.forks", "host.load1", "host.load15",
+  "host.load5", "host.procs_blocked", "host.procs_running", "io.cost.indelay",
+  "io.cost.usage", "io.cost.vrate", "io.cost.wait", "io.dbytes",
+  "io.dios", "io.rbytes", "io.rios", "io.wbytes",
+  "io.wios", "ksm.pages_sharing", "ksm.run", "limit.cpu.max.period",
+  "limit.cpu.max.quota", "mem.anon", "mem.current", "mem.file",
+  "mem.swap_current", "memev.oom_kill", "memevl.oom_kill", "pids.current",
+  "probe.cgroups_skipped", "probe.ticks_skipped", "psi.cpu.full.avg10",
+  "psi.cpu.full.total", "psi.cpu.some.avg10", "psi.cpu.some.total", "psi.io.full.avg10",
+  "psi.io.full.total", "psi.io.some.avg10", "psi.io.some.total", "psi.memory.full.avg10",
+  "psi.memory.full.total", "psi.memory.some.avg10", "psi.memory.some.total", "zswap.enabled",
+  "zswap.max_pool_percent", "zswap.pool_bytes", "zswap.stored_bytes"
+]}'
+```
+
+Each tick line is one `(entity, metric)` cell, so a block printed with a **non-empty** column
+set and fewer metric columns has fewer rows, and the equal-row-count rule fails it. The
+empty-column form is the exception: `watch` prints one compact `tick<TAB>seq=N<TAB>rows=<n>
+<TAB>columns=0` line carrying no value and no quality, which the row-count rule counts as one
+row; the full-row rule is what refuses it, because a line without a value and a quality is not a
+measurement.
+
+A full-table selection is a superset request, not a promise of one column per declared name.
+Every tick publishes all of its metric columns, so a selection naming `host.*` or the daemon's
+own `probe.*` on a subtree still gets those columns — their cells are simply `absent` on every
+row but the root (`docs/WIRE.md` §4.7: "absent on every other row"). The table declares **54**
+names and the sampler serves **53** of them, one column each; `derived.cpu_pct` is the one that
+yields no column at all (WIRE §4.7's "derived metrics are not produced" — the 2026-12-12 VM run
+requested it alone and got `rows=36 columns=0`). A selection is not refused for naming it: a
+metric the turn has no column for simply yields no column.
+
+The `absent` cells a recording does carry are legitimate rows: the quality rule accepts any
+non-`ok` code whose value is `<not-measured>`, so `absent` is not a `FAIL` by itself, and a
+recording that carries them passes when the rest of the rules hold. A host whose zswap debugfs
+is not mounted, whose kernel has no KSM or whose `/proc/self/auxv` cannot be read answers
+`unsupported`/`absent` with its reason on the root row — that is the designed answer, not a
+missing column.
+
 ## Part (b): Debian VM/systemd outline
 
 Follow these steps in order, for a fresh install and for an upgrade.

@@ -1932,9 +1932,12 @@ symlink target cannot override the committed target. A selected `--config` link
 may use another basename when its tracked target is named `cmru.toml` or
 `cmru.orchestration.toml`; the target name determines the config kind.
 
-`cmru release` never publishes from your working tree (`S-CLI.5`). It fetches `origin/main`,
-refuses local-only `main` commits the snapshot would omit, and creates a temporary worktree at
-that exact remote commit, named (`S-CLI.5b`, KI-16, ciu-aligned):
+`cmru release` never publishes from your working tree (`S-CLI.5`). It fetches `origin/main`
+and creates a temporary worktree at that exact remote commit, named (`S-CLI.5b`, KI-16,
+ciu-aligned). A local `main` that is ahead of `origin/main` is reported as a warning — naming the
+files when the ahead commits touch a released project — but never refuses the release (KI-238:
+`refs/heads/main` is one object-store-wide ref that concurrent sessions share, and the release
+snapshot is `origin/main` regardless):
 
 ```
 .worktrees/cmru-release-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id>

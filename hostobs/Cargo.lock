@@ -68,6 +68,7 @@ version = "0.1.0"
 name = "hostobs-probe"
 version = "0.1.0"
 dependencies = [
+ "hostobs-act",
  "hostobs-kernel",
  "hostobs-model",
  "hostobs-proto",

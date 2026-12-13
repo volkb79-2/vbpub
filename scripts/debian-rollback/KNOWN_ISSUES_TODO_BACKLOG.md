@@ -80,9 +80,13 @@ Closed items are one line each in [archive/](archive/). The format is [docs/BACK
 
 ## DR-97 — Release matrix on an ISO-built disk
 
-**State:** open · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-40, L5
+**State:** closed (verified on an ISO-built disk 2026-12-10 — see §Resolution) · **Severity:** low · **Owner:** rollback · **Links:** P-rollback-40, L5
 
 **Problem.** The current-source matrix ran on the NoCloud builder disk and the M2 ISO evidence is older. **Wanted.** "Matrix on an ISO-built disk" is the release criterion.
+
+### Resolution, verified on an ISO-built disk 2026-12-10 (vbpub-rollback)
+
+The release matrix ran against a disk installed by the **combined ISO** built from `f6c231b32` (GRUB target; `target-filesystem=combined`, chosen `btrfs` by the seed → subvol `@os-000001-20261210-054920Z-install`), driven by `poc/dr-serial.py` on the guest host with the PoC `root`/`root` login: `boot-check` (9), `s2-s3` (21), and `backports` (17) — **47 PASS, 0 FAIL**. It covers state subvolume booted from `/proc/cmdline`, apt pre-change snapshot + metadata capture, exactly-one-snapshot hook, boot-once to an earlier state, `/home` and service-data survival, `/etc` rollback, one-shot auto-return to default, `set-default`, and a trixie-backports kernel upgrade (`6.12.117`→`7.3.4+deb13-amd64`, both kernels bootable with module-matching, ESP untouched by the upgrade, no grub-install side effect). The systemd-boot-only scenarios (`sdboot-esp`, `sdboot-oneshot-consumed`, recovery) are N/A for a GRUB-target image and are covered by the dated M2 systemd-boot reports. Record: `.controller-state/rollback/reports/TIER15-dr97-20261210.md`.
 
 ## DR-98 — kernel-install plugin instead of dpkg-divert
 
@@ -653,7 +657,7 @@ On the SB guest run 2026-12-05, `python3-cryptography` failed to configure (rc=1
 
 ## DR-189 — An installed system hangs at `networking.service` when the NIC gets no DHCP answer
 
-**State:** open · **Severity:** high · **Owner:** rollback · **Links:** poc/install-btrfs.sh (`/etc/network/interfaces.d/eth0`), DR-186
+**State:** closed (merged `f6c231b32` for the btrfs image and `3d7129111` for the ZFS image; verified on real installed btrfs AND ZFS disks, 2026-12-09 / 2026-12-12 — see §Resolution and §Scope correction) · **Severity:** high · **Owner:** rollback · **Links:** poc/install-btrfs.sh (`install_network_boot_policy`, `install_cloud_init_identity`), poc/zfs-network-config.sh, poc/install-zfs.sh (`install_zfs_network_boot_policy`), DR-186, DR-195
 
 **Problem (measured 2026-12-05 on the SB guest run 3).** The installed system boots to
 `Starting networking.service - Raise network interfaces...` and does not proceed: no
@@ -694,6 +698,71 @@ installed system does not need — its `datasource_list` is `[ NoCloud, None ]`,
 `cloud-config.service.d` drop-in with an empty `Wants=` is the candidate fix (do not disable cloud-init:
 `debian-install-v2`'s first-boot seed is NoCloud). Filed alongside DR-195, whose ordering cycle is independent
 and only suppresses the report unit.
+
+### Resolution, merged `f6c231b32` and verified on a real installed disk 2026-12-09 (vbpub-rollback)
+
+The fix has
+BOTH halves, in `poc/install-btrfs.sh`, and the earlier "candidate" (`cloud-config.service.d` with empty `Wants=`)
+was NOT what shipped — do not look for that drop-in:
+- **Bounded DHCP wait** (`install_network_boot_policy`): `dhclient` `timeout 15`/`retry 15` in
+  `/etc/dhcp/dhclient.conf` (preserving the package's other directives), `WAIT_ONLINE_TIMEOUT=5` in
+  `/etc/default/networking`, `TimeoutStartSec=20s`/`TimeoutStopSec=2s` in
+  `networking.service.d/10-dr-dhcp-timeout.conf`, and an `ifupdown-wait-online.service` drop-in `After=networking.service`.
+- **cloud-init bounded** (`install_cloud_init_identity`): `TimeoutStartSec=12s`/`TimeoutStopSec=2s` in
+  `cloud-init-network.service.d/10-dr-network-timeout.conf`, and `datasource_list: [ NoCloud, None ]` / `network: {config: disabled}`.
+  Nominal foreground boot budget ≈ `20 + max(5,12) = 32 s`.
+
+**Measured on a REAL installed btrfs disk (not a fixture):** WITH a DHCP answer the disk booted media-free to `rbm2 login:`
+and got a real lease `10.0.2.15/24` on eth0 (`ci-info`: `eth0 | True | 10.0.2.15 | 255.255.255.0 | global`, default
+route via `10.0.2.2`); WITH no DHCP answer (a `tc` device-layer egress/ingress drop, self-proof
+`TIER12_TC_BLOCK_APPLIED=OK EGRESS_DROP=1 INGRESS_DROP=1 LEASES_LEFT=0`) `networking.service` **`Finished`** within its
+bound (no hang, no failure), eth0 had **no IPv4** (`grep -c 10.0.2.15`=0), `No DHCPOFFERS received`, and the **console
+reached `rbm2 login:`** anyway. So the original ~7-minute block is GONE in both cases on a real install, which is DR-189's
+acceptance. Records: `.controller-state/rollback/reports/TIER11-btrfs-with-dhcp-20261209.md`, `.controller-state/rollback/reports/TIER12-btrfs-no-dhcp-20261209.md`, and
+`.controller-state/rollback/reports/VERIFIED-N1-installed-target-20261209.md` (loop-mounted proof of `/etc/default/networking` 34 lines, exactly one
+active line `WAIT_ONLINE_TIMEOUT=5` inside its sentinel, package file preserved). This closes the DR-189 row for the
+btrfs image; the remaining wire-level case (SLIRP always answers DHCP, a truly silent L2 segment) is DR-193 and the
+offline INSTALL is DR-194, both separate rows.
+
+### Scope correction (ZFS gap)
+
+The `f6c231b32` fix landed ONLY in
+`poc/install-btrfs.sh`. The **ZFS** installer was never given it: `poc/zfs-network-config.sh` renders the installed
+`/etc/network/interfaces` as bare `allow-hotplug <if>` + `iface <if> inet dhcp`, and `poc/install-zfs.sh` (writing it
+directly) never applied `install_network_boot_policy` — there is no `dhclient timeout`, no `networking.service`
+`TimeoutStartSec`, no `WAIT_ONLINE_TIMEOUT`, and the ZFS debootstrap carries no cloud-init. The ZFS image (and the
+combined image installed as ZFS) therefore lacked the bounded wait entirely. That conclusion was **derived from the
+installer source, not observed in a boot**: the pre-fix ZFS no-DHCP boot was never run, so no measurement of the
+hang exists. It was closed by the later fix, whose proof on both ZFS images is recorded in §ZFS parity resolution
+immediately below.
+
+### ZFS parity resolution, merged `3d7129111` and verified on real installed ZFS disks 2026-12-12 (vbpub-rollback)
+
+This gap has no backlog id of its own: `docs/BACKLOG-FORMAT.md` allows a trailing letter but forbids creating a
+new suffixed id ("no new ones are created"), and `iso/test-dr-ssh-docs.sh`'s duplicate check truncates a suffix so
+`DR-189b` would read as `DR-189`. It is recorded here, inside DR-189, rather than under a new id.
+The gap above is closed. The fix is a port of `install_network_boot_policy` into the ZFS installer, as
+`install_zfs_network_boot_policy "$T" "$NETWORK_INTERFACE"` (sentinelled `# BEGIN/END network boot policy`, matching
+the btrfs reference so the existing extraction convention works), plus `zfs-network-config.sh` emitting `auto <if>`
+instead of `allow-hotplug <if>` so `networking.service` owns interface startup and its `TimeoutStartSec` bound applies.
+It writes `dhclient timeout 15`/`retry 15`, `WAIT_ONLINE_TIMEOUT=5`, `networking.service
+TimeoutStartSec=20s`/`TimeoutStopSec=2s`, the `ifupdown-wait-online.service` `After=networking.service` drop-in, and
+enables `ifupdown-wait-online.service` (visible on the target as `Created symlink
+'/etc/systemd/system/network-online.target.wants/ifupdown-wait-online.service'`).
+
+**Measured on REAL installed ZFS disks, both ZFS images, both boot faces:**
+
+| Image | WITH DHCP | WITHOUT DHCP |
+|---|---|---|
+| combined image installed as ZFS (`contract=combined selected=zfs`) | `ADDR=10.0.2.15/24` on `enp0s2`, `networking.service Result=success` | `ADDR`/`ANYIPV4` empty, `Result=success`, 0.117 s |
+| ZFS-only image (`target-filesystem=zfs`) | `ADDR=10.0.2.15/24` on `enp0s2`, `Result=success` | `ADDR`/`ANYIPV4` empty, `Result=success`, 0.133 s |
+
+No-DHCP was genuine: a `tc` device-layer drop (`qdisc add dev <if> clsact`, egress `dst_port 67` drop, ingress
+`dst_port 68` drop) plus stale-lease deletion, injected in-guest (the host has no ZFS), self-proving on the serial as
+`TIER17_TC_BLOCK_APPLIED=OK IFACE=enp0s2 EGRESS_DROP=1 INGRESS_DROP=1 LEASES_LEFT=0`. Each run was a reboot to a new
+boot id, and the only IPv4 lease in the log belongs to the with-DHCP boot. The long hang at `networking.service` is
+GONE on ZFS in both cases. Records: `.controller-state/sessions/bd4e7b45-184e-48a6-9f3b-506bfdd0b2c6/reports/TIER17-combined-zfs-20261212.md`
+and `…/TIER18-zfs-only-20261212.md` (session `bd4e7b45` reports dir — session state, not the frozen rollback dir).
 
 ## DR-190 — Under the signed chain `load_env`/`save_env` read and write `/EFI/debian/grubenv`, but dr-state only ever creates `/EFI/dr/grubenv`
 
@@ -738,7 +807,7 @@ include a post-fix Secure Boot VM boot.
 
 **State:** open · **Severity:** medium · **Owner:** rollback · **Links:** DR-84, P-rollback-42, P-rollback-43, P-rollback-44, scripts/debian-rollback/docs/ZFS-POC-PLAN.md, DR-96
 
-**Problem.** The artifact tooling includes the separate ZFS builder (`iso/build-zfs-iso.sh`) and the combined builder (`iso/build-combined-iso.sh`), which carries both installer payloads and selects btrfs or ZFS from `FILESYSTEM` in the resolved config; an absent key selects btrfs. The registered `offline` lane PASS is bound to code head `e01f4da76c31bb1076dd807d7945c01d4f9feadd`: 20 shell test scripts (the 19 existing scripts plus the combined-builder test), 240 unittest cases, and `test-dr-serial: OK`. Its synthetic-base test extracts the combined `/dr` tree and checks both installers, the shared `files/` runtime, ZBM assets, and the `combined` marker. No ISO has been built from a real Debian Live base, and no guest boot or install of the combined image has run. The older separate ZFS PoC guest run does not establish combined-image acceptance.
+**Problem.** The artifact tooling includes the separate ZFS builder (`iso/build-zfs-iso.sh`) and the combined builder (`iso/build-combined-iso.sh`), which carries both installer payloads and selects btrfs or ZFS from `FILESYSTEM` in the resolved config; an absent key selects btrfs. The registered `offline` lane PASS is bound to code head `e01f4da76c31bb1076dd807d7945c01d4f9feadd`: 20 shell test scripts (the 19 existing scripts plus the combined-builder test), 240 unittest cases, and `test-dr-serial: OK`. Its synthetic-base test extracts the combined `/dr` tree and checks both installers, the shared `files/` runtime, ZBM assets, and the `combined` marker. **That sentence is superseded by the Progress lines below**: the combined ISO has since been built from a checksum-verified Debian Live base and both of its branches have installed a disk and booted it media-free, so the acceptance this entry asks for is met (see `docs/REQUIREMENTS.md` §5 and the TIER 1.4/1.7/1.8 reports it names). The older separate ZFS PoC guest run does not establish combined-image acceptance.
 **Wanted.** Build the combined ISO from a checksum-verified Debian Live base, install it on the target box with `FILESYSTEM=zfs`, then run P-44 and record the boot, rollback, and no-swap observations. Verify its absent-key btrfs default on a guest as part of that acceptance. This remains the ISO and guest acceptance half of DR-96, so it stays in this row rather than creating a separate row for the combined artifact.
 
 **Progress 2026-12-05 (vbpub-rollback).** All three ISOs are now built from the real, checksum-verified Debian Live base at merged head `7a0101cfe`, and the btrfs one completed an unattended guest install (`DR-AUTOINSTALL-DONE rc=0`, 3 host keys, `FILESYSTEM selected=btrfs`, self-poweroff, exit 0, 0 refusals). The ZBM assets that blocked the ZFS and combined builders now exist and verify (`9910458d…a2198`), and the combined image's absent-key default is proven only as far as `dr-plan`'s own tests — not on a guest. **The acceptance is nevertheless BLOCKED at the booted-system stage by DR-193**, so the install is proven and the post-install checks are not.
@@ -814,3 +883,33 @@ console when cloud-init cannot find a seed. That is precisely the situation DR-1
 in — a boot that says nothing on the console about why it stopped — and the reporting unit is silently skipped
 by a cycle of our own making.
 
+## DR-196 — The ZFS-only image silently drops a config-provided root SSH key
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** iso/dr-zfs-autoinstall.sh (`:192-193`), iso/dr-plan (`:216`), iso/dr-autoinstall (`:407-410`), DR-189, D45
+
+**Problem (found 2026-12-13 by an independent docs review, verified against the code).** A `dr-install.conf` that
+sets `ROOT_SSH_AUTHORIZED_KEY` is **validated and then discarded** on the ZFS-only image. The chain is:
+`iso/build-zfs-iso.sh:113` runs `dr-plan --check-config`, which accepts a well-formed key (`iso/dr-plan:82-88`),
+and `emit_settings` then emits it in the plan (`iso/dr-plan:216`). But `iso/dr-zfs-autoinstall.sh:192-193`
+copies out only `HOSTNAME|SUITE|MIRROR|SECURITY_MIRROR|ROOT_PASSWORD|ROOT_PASSWORD_HASH|REINSTALL`, so the key
+never reaches the install. `grep -in ssh iso/dr-zfs-autoinstall.sh` returns **nothing at all** — there is no
+refusal, no warning and no console line. The installed ZFS system simply has no root key, and the operator's
+only clue is that the login they expected does not work.
+
+**Why it is a defect and not just a gap.** This is the silent-downgrade shape the project rules forbid: a
+setting is accepted at build time, passes validation, and is then dropped without a message. The **combined**
+image handles the same input correctly — `iso/dr-autoinstall:407-410` refuses a ZFS dispatch whose config sets
+the key, and also refuses image-baked keys — so the two images disagree about one config key, and the louder
+behaviour is the newer one.
+
+**Wanted.** Decide and then make the ZFS-only path agree with the combined dispatcher: either **refuse** the key
+naming it (matching `dr-autoinstall:407-410`), or **consume** it and install it as the target's
+`/root/.ssh/authorized_keys` the way the btrfs installer does. Refusing is the smaller change and matches the
+shipped contract; consuming it is the better product. Either way the ZFS-only image must never accept a key it
+does not deliver.
+
+**Done when:** a config that sets `ROOT_SSH_AUTHORIZED_KEY` and is installed by the ZFS-only image either
+(a) produces a `REFUSED` marker naming the key, or (b) yields an installed `/root/.ssh/authorized_keys`
+containing it — and a test at the installer boundary pins the chosen path so a silent drop cannot come back.
+**Until this lands, `docs/REQUIREMENTS.md` and `docs/INSTALLATION-ARCHITECTURE.md` state the silent drop
+explicitly**, so no reader is told the ZFS branch refuses a key it in fact ignores.
