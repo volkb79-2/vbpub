@@ -895,3 +895,30 @@
   latest Volker review at `28a56508f0e25967aa90e07e0fed64e7056ced8d`.
 - No tests or gates were run for this correction, as requested. The generated
   receipt JSON and marked receipt row were not edited.
+
+## 2026-12-13 — post-receipt tester-unified gate receipt
+
+- Successful registered run `rgw-20261213T205203-p731058-tester-unified-v1001`
+  ran on host `v1001`, lane `tester-unified`, at commit
+  `b2da96eb5ce1c2934811b6909ce8f25f66cd26ed` against base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`. Overall PASS, exit 0; R0 PASS
+  and R1 PASS. Assay version: `12.4.2.dev3032+gb2da96eb5`. The R1 judgment
+  used `changed_lines` mode and recorded 13 considered changed source files,
+  2,841/2,841 covered/executable changed lines, 590/590 branches, and
+  `pct=100.0`; scope `S1`. These counts describe the changed-line judgment,
+  not whole-project coverage. `slice_oom_kill_delta=0`.
+- Wrapper log:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T205203-p731058-tester-unified-v1001.log`.
+  Verdict:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T205203-p731058-tester-unified-v1001.verdict-1.json`.
+  Controller artifacts directory:
+  `/home/vscode/controller/remote-gates/rgw-20261213T205203-p731058-tester-unified-v1001/artifacts/`.
+- The committed receipt excerpt and its generated marked report row now bind to
+  this successful run. The failed 619 attempt remains a historical failed
+  attempt; it is not the latest run or a passing receipt. The required
+  post-receipt `tester-unified` validation and final Volker recheck remain
+  pending. The latest Volker review remains at
+  `28a56508f0e25967aa90e07e0fed64e7056ced8d`.
+- No tests or gates were run for this receipt/report refresh; the registered
+  gate above was run by the controller before the refresh. No push or release
+  occurred.

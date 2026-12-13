@@ -2,31 +2,31 @@
 
 Date: 2026-12-13
 
-Current implementation candidate (no passing gate or subsequent Volker review):
-`b843bfc1a138125076b751be6e1278371571e561`
+Implementation candidate (registered tester-unified PASS; the latest Volker review predates it):
+`b2da96eb5ce1c2934811b6909ce8f25f66cd26ed`
 
-Latest passing registered tester-unified receipt:
-`rgw-20261213T194342-p542614-tester-unified-v1001` at code head
-`7aa1d28384864382711bf48469802c8467a8d789` (R0/R1 PASS).
+Latest registered tester-unified receipt and latest run:
+`rgw-20261213T205203-p731058-tester-unified-v1001` at implementation candidate
+`b2da96eb5ce1c2934811b6909ce8f25f66cd26ed` (R0/R1 PASS).
 
-Latest completed Volker review: PASS with no blockers at candidate
-`28a56508f0e25967aa90e07e0fed64e7056ced8d` (prior review evidence).
+Latest completed Volker review remains PASS with no blockers at candidate
+`28a56508f0e25967aa90e07e0fed64e7056ced8d`; a final recheck of the current
+receipt/report state is pending.
 
-Later registered attempt `rgw-20261213T204135-p703656-tester-unified-v1001`
+Historical failed attempt `rgw-20261213T204135-p703656-tester-unified-v1001`
 ran at report-status commit `619185bd049f617964ad56e7215c24e45634ee0f`.
 R0 failed only `test_nl70_tester_unified_receipt_row_matches_json_excerpt_exactly`
-because the oracle assumed a fixed abbreviated-hash length; R1 passed at 100.0%
-changed-line and branch coverage (2,841/2,841 lines and 590/590 branches).
-This is the latest attempt, not a passing receipt. The committed passing receipt
-and its generated row remain bound to `7aa1d28384864382711bf48469802c8467a8d789`.
+on the now-corrected fixed-length hash assertion; R1 passed at 100.0% changed-line
+and branch coverage (2,841/2,841 lines and 590/590 branches). It remains a
+historical failed attempt, not the latest run or a passing receipt.
 
-Status as of this report: the implementation candidate
-`b843bfc1a138125076b751be6e1278371571e561` has no passing registered gate or
-subsequent Volker review. This oracle/report correction and the prior 619
-report-status clarification are follow-up-only; no production code changed.
-The corrected follow-up awaits a new registered gate and Volker recheck. Estate
-R3 means canary rejection; R3 canary rejection was not run. No tests or gates
-were run for this correction.
+Status snapshot as of 2026-12-13, after this receipt/report refresh: implementation
+candidate `b2da96eb5ce1c2934811b6909ce8f25f66cd26ed` passed registered
+`tester-unified` at R0 and R1. This receipt/report refresh is follow-up-only;
+no production code changed. The required post-receipt `tester-unified` validation
+and final Volker recheck remain pending. Estate R3 means canary rejection; R3
+canary rejection was not run. No tests or gates were run for this receipt/report
+refresh.
 
 ## Result
 
@@ -104,8 +104,8 @@ NL-93 and NL-95; these are follow-on backlog items, not NL-70 blockers.
 
 | Receipt | Result and scope | Evidence (current excerpt committed; historical raw logs/verdicts remain run-scoped under artifacts) |
 |---|---|---|
-|<!-- BEGIN NL-70 TESTER-UNIFIED RECEIPT ROW --> `rgw-20261213T194342-p542614-tester-unified-v1001` at commit `7aa1d28384864382711bf48469802c8467a8d789` on `v1001`, lane `tester-unified` | `PASS`, exit `0`; base `846faa9a158d8355639ce1f4f9a5951cd918e441`; R0 `PASS` / R1 `PASS`; R1 `changed_lines`: 2,820/2,820 changed executable lines, 584/584 branches in that judgment, 100.0% combined line+branch coverage, 13 changed source files; scope `S1`; slice OOM-kill event delta `0` | `nyxloom/nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json`; `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T194342-p542614-tester-unified-v1001.log`; `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T194342-p542614-tester-unified-v1001.verdict-1.json`; `/home/vscode/controller/remote-gates/rgw-20261213T194342-p542614-tester-unified-v1001/artifacts/` <!-- END NL-70 TESTER-UNIFIED RECEIPT ROW -->|
-| Later registered attempt, not a passing receipt | `rgw-20261213T204135-p703656-tester-unified-v1001` at report-status commit `619185bd049f617964ad56e7215c24e45634ee0f`; overall `FAIL`, exit `1`; R0 failed only `test_nl70_tester_unified_receipt_row_matches_json_excerpt_exactly`; R1 `PASS`, 2,841/2,841 changed lines and 590/590 branches (100.0%); `assay_version=12.4.2.dev3031+g619185bd0`. The R0 cause was the test's fixed 10-character hash assumption, while this valid suffix has 9 characters. | `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T204135-p703656-tester-unified-v1001.verdict-1.json`; `/workspaces/vbpub/artifacts/release-program-20261213T204135-p703656-tester-unified-v1001.log`. |
+|<!-- BEGIN NL-70 TESTER-UNIFIED RECEIPT ROW --> `rgw-20261213T205203-p731058-tester-unified-v1001` at commit `b2da96eb5ce1c2934811b6909ce8f25f66cd26ed` on `v1001`, lane `tester-unified` | `PASS`, exit `0`; base `846faa9a158d8355639ce1f4f9a5951cd918e441`; R0 `PASS` / R1 `PASS`; R1 `changed_lines`: 2,841/2,841 changed executable lines, 590/590 branches in that judgment, 100.0% combined line+branch coverage, 13 changed source files; scope `S1`; slice OOM-kill event delta `0` | `nyxloom/nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json`; `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T205203-p731058-tester-unified-v1001.log`; `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T205203-p731058-tester-unified-v1001.verdict-1.json`; `/home/vscode/controller/remote-gates/rgw-20261213T205203-p731058-tester-unified-v1001/artifacts/` <!-- END NL-70 TESTER-UNIFIED RECEIPT ROW -->|
+| Historical failed attempt (run 619; not the latest run or a passing receipt) | `rgw-20261213T204135-p703656-tester-unified-v1001` at report-status commit `619185bd049f617964ad56e7215c24e45634ee0f`; overall `FAIL`, exit `1`; R0 failed only `test_nl70_tester_unified_receipt_row_matches_json_excerpt_exactly`; R1 `PASS`, 2,841/2,841 changed lines and 590/590 branches (100.0%); `assay_version=12.4.2.dev3031+g619185bd0`. The R0 cause was the test's fixed 10-character hash assumption, while this valid suffix has 9 characters. | `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T204135-p703656-tester-unified-v1001.verdict-1.json`; `/workspaces/vbpub/artifacts/release-program-20261213T204135-p703656-tester-unified-v1001.log`. |
 | Historical gated code head `cde084cd1fa3290d9dbb25a18dda6adcd6ee6920` | Earlier registered lane `tester-unified` run `rgw-20261213T174523-p230284-tester-unified-v1001` on host `v1001`; verdict `commit=cde084cd1fa3290d9dbb25a18dda6adcd6ee6920`, base `846faa9a158d8355639ce1f4f9a5951cd918e441`, R0/R1 PASS and exit 0. Its `judgment.r1.mode=changed_lines`, `coverage.considered=12`, `coverage.covered=2727`, `coverage.executable=2727`, `coverage.branches_covered=550`, `coverage.branches_total=550`, and `coverage.pct=100.0` are changed-line and changed-branch totals, not whole-project or whole-measured coverage. | Wrapper log: `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T174523-p230284-tester-unified-v1001.log` (field `slice_oom_kill_delta=0`); structured verdict: `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T174523-p230284-tester-unified-v1001.verdict-1.json`. |
 | Historical code head `fdd2c6983afdfc862bc316ea68209497e9aba4f2` | Earlier registered run `rgw-20261213T163407-p37454-tester-unified-v1001`, same requested base; R0/R1 PASS and exit 0. Its `mode=changed_lines` judgment reported `coverage.covered=2727`, `coverage.executable=2727`, `coverage.branches_covered=550`, and `coverage.branches_total=550`: changed-line and changed-branch totals at this historical head. | `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T163407-p37454-tester-unified-v1001.log` and `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T163407-p37454-tester-unified-v1001.verdict-1.json`. |
 | Historical code head `5c11ea50e5084ed465f40c204c87a6d66be96000` | Earlier run `rgw-20261213T144019-p3343750-tester-unified-v1001`, same requested base; R0/R1 PASS and exit 0. Its `mode=changed_lines` judgment reported `coverage.covered=2727`, `coverage.executable=2727`, `coverage.branches_covered=550`, and `coverage.branches_total=550`: changed-line and changed-branch totals at this historical head. | `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T144019-p3343750-tester-unified-v1001.log` and `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T144019-p3343750-tester-unified-v1001.verdict-1.json`. |
@@ -155,14 +155,15 @@ The prior focused Volker recheck returned PASS with no blockers at candidate
 `096e46616b09fa89e744b79759da32a37629b356`. The final-close-out review then
 returned PASS with no blockers at candidate
 `66168c3e66ddd1ce13d99578d0a0bccf95718b7e`. The latest completed Volker review
-returned PASS with no blockers at candidate
-`28a56508f0e25967aa90e07e0fed64e7056ced8d`. The implementation candidate
-`b843bfc1a138125076b751be6e1278371571e561` has no passing registered gate or
-subsequent Volker review. The later registered attempt at report-status commit
-`619185bd049f617964ad56e7215c24e45634ee0f` failed R0 only on the overstrict
-receipt hash-suffix assertion and passed R1; the latest passing receipt remains
-at `7aa1d28384864382711bf48469802c8467a8d789`. This report-status clarification
-and the current oracle/report correction are follow-up-only; no production code
-changed. A new registered gate and Volker recheck of this correction are
-pending. Main sync, local feature merge, and cleanup of the two NL-70 worktrees
-remain pending. No push or release has occurred.
+remains PASS with no blockers at candidate
+`28a56508f0e25967aa90e07e0fed64e7056ced8d`. Implementation candidate
+`b2da96eb5ce1c2934811b6909ce8f25f66cd26ed` passed the registered gate recorded
+above; that gate preceded this receipt/report refresh. The historical registered
+attempt at report-status commit `619185bd049f617964ad56e7215c24e45634ee0f`
+failed R0 on the now-corrected fixed-length receipt hash assertion and passed
+R1. The latest passing receipt and latest run are now
+`rgw-20261213T205203-p731058-tester-unified-v1001` at
+`b2da96eb5ce1c2934811b6909ce8f25f66cd26ed`. The required post-receipt
+`tester-unified` validation and final Volker recheck remain pending as of this
+report snapshot. Main sync, local feature merge, and cleanup of the two NL-70
+worktrees remain pending. No push or release has occurred.
