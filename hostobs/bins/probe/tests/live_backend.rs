@@ -2150,12 +2150,8 @@ fn a_stale_record_answers_facts_stale_through_the_production_backend() {
     let temp = TempDir::new("live-backend-host-facts");
     let mut stale_window = host_facts_config();
     stale_window.max_age_ns = 1_000;
-    let (handle, worker) = host_facts_worker_published_at(
-        Box::new(CannedResolver),
-        two_slice_tree(),
-        stale_window,
-        0,
-    );
+    let (handle, worker) =
+        host_facts_worker_published_at(Box::new(CannedResolver), two_slice_tree(), stale_window, 0);
     let mut backend = backend_with_host_facts(&temp, handle, fixture_annotator());
     backend.begin_turn(HOST_FACT_CLOCK);
     assert_eq!(
@@ -2192,11 +2188,8 @@ fn a_record_past_the_reply_bound_answers_facts_too_large_through_the_production_
     let temp = TempDir::new("live-backend-host-facts");
     let mut tiny_reply = host_facts_config();
     tiny_reply.reply_max_bytes = 1;
-    let (handle, worker) = host_facts_worker(
-        Box::new(CannedResolver),
-        two_slice_tree(),
-        tiny_reply,
-    );
+    let (handle, worker) =
+        host_facts_worker(Box::new(CannedResolver), two_slice_tree(), tiny_reply);
     let mut backend = backend_with_host_facts(&temp, handle, fixture_annotator());
     backend.begin_turn(HOST_FACT_CLOCK);
     assert_eq!(
