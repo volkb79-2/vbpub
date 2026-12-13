@@ -756,14 +756,14 @@ promotion stops:
 [INFO] mdt-cockpit: committed prepared release inputs
 [INFO] Building + pushing mdt-cockpit (oci-image — registry, no tag)
 [INFO] ... ghcr push succeeded ...
-[ERROR] release candidate was not promoted to origin/main; the candidate branch was retained
-[ERROR] Release transaction failed; retained .../cmru-release-20260818_195012-all-abc123 on branch
-        cmru-release-20260818_195012-all-abc123 for inspection.
-[ERROR] The release artifacts are published and the release branch
-        origin/cmru-release-20260818_195012-all-abc123 carries tagged commit <sha C>;
-        origin/main was NOT advanced. Local main was left untouched. Recovery: merge the
-        release branch into main (fast-forward or --no-ff, preserving the tagged SHA), then
-        run `cmru abandon cmru-release-20260818_195012-all-abc123`.
+[ERROR] mdt-cockpit: release artifacts are published, but origin/main was NOT advanced. The
+        release branch origin/cmru-release-20260818_195012-all-abc123 carries tagged commit
+        <sha C>. Local main was left untouched. Recovery: merge that branch into main
+        (fast-forward or --no-ff, preserving the tagged SHA), then run
+        `cmru abandon cmru-release-20260818_195012-all-abc123`.
+[ERROR] The published release was retained at
+        .../cmru-release-20260818_195012-all-abc123 on branch
+        cmru-release-20260818_195012-all-abc123; do not repeat the release.
 ```
 
 `origin/main` remains at `<sha B>` (nyxloom's completed commit); `ciu-v4.9.0`
