@@ -5379,6 +5379,18 @@ def test_build_image_passes_the_selected_builder_to_buildx(tmp_path):
     assert "buildx build --builder default" in log
 
 
+def test_developer_build_defaults_to_the_local_tester_base(tmp_path):
+    script, env, log, wheel_dir = _stub_docker_tree(tmp_path, present=("tester-base:local",))
+    result = subprocess.run(
+        ["bash", str(script), "--wheel-dir", str(wheel_dir), "--cgroup-parent", "dev-gates.slice"],
+        capture_output=True, text=True, check=False, env=env,
+    )
+    docker_log = log.read_text(encoding="utf-8")
+    assert result.returncode == 42
+    assert "TESTER_UNIFIED_BASE_IMAGE=tester-base:local" in docker_log
+    assert "--base-image tester-base:local" not in docker_log
+
+
 @pytest.mark.parametrize("base", ["python:3.14-trixie", "myorg/base:local", "tester-base:local"])
 def test_build_image_does_not_pull_a_base_without_a_registry_host_unless_told(tmp_path, base):
     """TB-07: a slash no longer means a registry. `myorg/base:local` is not silently pulled from Docker Hub,
