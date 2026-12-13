@@ -31,11 +31,11 @@ use hostobs_proto::envelope::{check_req, members, EnvelopeError, Kind};
 use hostobs_proto::frame::{FrameType, PROTO_MINOR};
 
 use crate::args::{self, bounded_key, HelloArgs, SubscribeArgs};
-use crate::backend::{AnnotateArgs, EventsArgs, SpansArgs};
+use crate::backend::{AnnotateArgs, Caps, EventsArgs, SpansArgs};
 use crate::codes::{Code, Detail};
 use crate::limits::{IntervalRule, Level};
 use crate::selection::Selection;
-use crate::verbs::{find, Verb};
+use crate::verbs::{find, serves, Verb};
 
 /// The only protocol major version the probe serves.
 pub const SERVER_MAJOR: u16 = 1;
@@ -79,6 +79,10 @@ pub struct Prefix {
 /// The connection facts that join the pure precedence after the verb table.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConnFacts {
+    /// The optional sources the serving backend answers from (WIRE.md section 4.4). Its
+    /// default is empty: nothing is declared, so no optional verb is answerable until a
+    /// backend supplies its own set. A test that asks a query verb names the set it means.
+    pub caps: Caps,
     /// The binary frame `corr` is a live subscription.
     pub corr_in_use: bool,
     /// The connection's Query pool holds at least one unwritten block.
@@ -96,6 +100,7 @@ pub struct ConnFacts {
 impl Default for ConnFacts {
     fn default() -> Self {
         ConnFacts {
+            caps: Caps::NONE,
             corr_in_use: false,
             query_occupied: false,
             interval: IntervalRule::default(),
@@ -450,7 +455,10 @@ pub fn classify_with(query: &Query<'_>, facts: &ConnFacts) -> Result<Dispatch, R
     };
     let name = query.payload.get(req.verb.clone()).unwrap_or_default();
     let verb = verb_gate(query, corr, name)?;
-    if !verb.served_at(query.level) {
+    // Step 9, one decision with `hello.verbs` (WIRE.md section 4.2): the level knows the
+    // verb (`verb_gate` already refused a wrong level `forbidden`), but this build does not
+    // serve it at that level or this backend does not hold the source its answer needs.
+    if !serves(verb, query.level, facts.caps) {
         return Err(refuse(Code::UnknownVerb, corr));
     }
     let text = query.payload.get(req.args.clone()).unwrap_or_default();
@@ -465,6 +473,7 @@ mod tests {
         EventsArgs, Mode, Phase, Prefix, Query, Refusal, SpansArgs, HELLO_CORR, SERVER_MAJOR,
     };
     use crate::args::HelloArgs;
+    use crate::backend::Caps;
     use crate::codes::{Code, Detail};
     use crate::limits::{IntervalRule, Level};
     use crate::verbs::{find, Shape};
@@ -1045,27 +1054,97 @@ mod tests {
 
     #[test]
     fn p5b3_served_verbs_reach_their_shape_gates() {
+        // Each of these needs a source, so the backend must declare it; with the empty
+        // default set they never reach their schema (see the step-9 test below).
+        let facts = full_facts();
         let text = req("procs", "{}");
-        assert_refusal(
-            &binary(text.as_bytes()),
-            Code::BadRequest,
-            5,
-            &key("subject"),
+        let refusal = classify_with(&binary(text.as_bytes()), &facts).expect_err("procs schema");
+        assert_eq!(
+            (refusal.code, refusal.corr, refusal.detail),
+            (Code::BadRequest, 5, key("subject"))
         );
         let text = req("snapshot_at", "{}");
-        assert_refusal(
-            &binary(text.as_bytes()),
-            Code::BadRequest,
-            5,
-            &key("selection"),
+        let refusal = classify_with(&binary(text.as_bytes()), &facts).expect_err("snapshot schema");
+        assert_eq!(
+            (refusal.code, refusal.corr, refusal.detail),
+            (Code::BadRequest, 5, key("selection"))
         );
         let text = req("series_batch", "{}");
-        assert_refusal(
-            &binary(text.as_bytes()),
-            Code::BadRequest,
-            5,
-            &key("selection"),
+        let refusal = classify_with(&binary(text.as_bytes()), &facts).expect_err("series schema");
+        assert_eq!(
+            (refusal.code, refusal.corr, refusal.detail),
+            (Code::BadRequest, 5, key("selection"))
         );
+    }
+
+    #[test]
+    fn step_9_a_query_verb_on_a_source_less_backend_is_unknown_verb() {
+        // Kills a step 9 that still reads only the static served mask: with `Caps::NONE` the
+        // three verbs must be refused as unavailable, before any argument schema, even for
+        // lawful arguments. The same reason the same verb on a capable backend is not.
+        let selection = concat!(
+            r#"{"selection":{"entities":[{"inc":1}],"metrics":["cpu.usage_usec"]},"#,
+            r#""real_ns":0,"tier":"auto","provenance":false}"#
+        );
+        let series = concat!(
+            r#"{"selection":{"entities":[{"inc":1}],"metrics":["cpu.usage_usec"]},"#,
+            r#""from_real_ns":0,"to_real_ns":1,"step_ms":0,"aggs":["last"],"#,
+            r#""cursor":null,"max_blocks":1}"#
+        );
+        let procs = concat!(
+            r#"{"subject":{"inc":1},"descendants":false,"fields":["comm"],"#,
+            r#""limit":1,"cursor":null}"#
+        );
+        for (verb, args) in [
+            ("snapshot_at", selection),
+            ("series_batch", series),
+            ("procs", procs),
+        ] {
+            let text = req(verb, args);
+            let query = binary(text.as_bytes());
+            let refusal = classify_with(&query, &ConnFacts::default())
+                .expect_err("a source-less backend cannot answer");
+            assert!(!refusal.fatal(), "{verb}");
+            assert_eq!(
+                (refusal.code, refusal.corr, refusal.detail),
+                (Code::UnknownVerb, 5, Detail::Empty),
+                "{verb}"
+            );
+            // The declared set is what changes the answer, not the arguments or the level.
+            let capable =
+                classify_with(&query, &full_facts()).expect_err("schema, not availability");
+            assert_ne!(capable.code, Code::UnknownVerb, "{verb}");
+        }
+    }
+
+    #[test]
+    fn step_9_keeps_a_wrong_level_forbidden_when_the_source_is_absent() {
+        // Kills folding "the source is absent" into "the level does not know it": a verb
+        // that is known and served but unsourced must be `unknown-verb`, while a verb the
+        // level does not know stays `forbidden` in the same backend.
+        for verb in ["snapshot_at", "series_batch", "procs"] {
+            let text = req(verb, "{}");
+            let query = Query {
+                level: Level::Observer,
+                ..binary(text.as_bytes())
+            };
+            assert_eq!(
+                refused(&query).code,
+                Code::Forbidden,
+                "{verb} is not known at observer"
+            );
+            let query = Query {
+                level: Level::Observe,
+                ..binary(text.as_bytes())
+            };
+            assert_eq!(
+                classify_with(&query, &ConnFacts::default())
+                    .expect_err("unsourced")
+                    .code,
+                Code::UnknownVerb,
+                "{verb} is known at observe but unsourced"
+            );
+        }
     }
 
     #[test]
@@ -1326,6 +1405,7 @@ mod tests {
 
     fn full_facts() -> ConnFacts {
         ConnFacts {
+            caps: Caps::ALL,
             corr_in_use: false,
             query_occupied: true,
             interval: IntervalRule {

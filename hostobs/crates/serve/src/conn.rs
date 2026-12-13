@@ -1124,7 +1124,12 @@ impl Conn {
         }
     }
 
-    fn classify_input(&self, input: &Input, hub: &SendHub) -> Result<Dispatch, Refusal> {
+    fn classify_input(
+        &self,
+        input: &Input,
+        hub: &SendHub,
+        caps: Caps,
+    ) -> Result<Dispatch, Refusal> {
         let corr_in_use = match input {
             Input::Frame(frame) => {
                 let corr = frame.header.corr;
@@ -1138,6 +1143,7 @@ impl Conn {
             Input::Line(_) => false,
         };
         let facts = ConnFacts {
+            caps,
             corr_in_use,
             query_occupied: hub.queued(self.id).query != 0
                 || self.pending.iter().any(|(_, query)| {
@@ -1189,7 +1195,8 @@ impl Conn {
         streams: &mut SelectionStreams,
     ) {
         let first_line = self.state == State::JsonNoHello;
-        match self.classify_input(input, hub) {
+        let caps = backend.caps();
+        match self.classify_input(input, hub, caps) {
             Ok(dispatch) => self.execute(&dispatch, now_ns, hub, backend, streams),
             Err(refusal) => self.refuse(&refusal, now_ns, hub),
         }
