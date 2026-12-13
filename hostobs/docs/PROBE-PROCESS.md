@@ -62,9 +62,12 @@ archive: `Arc` publish, the sampler's deadline schedule and the stall evidence (
    blocks: the serve turn reads the acquisition worker's published map, admits one refresh with
    a non-blocking `try_send`, and answers `facts-cold`, `facts-stale` or `facts-overloaded` when
    the map has no usable record. One named worker thread resolves the unit with one bounded
-   child (`hostobs_act::command::bounded`: a two-second deadline and a 16 KiB output bound, killed
-   and reaped at the deadline) and then reads six files of each enclosing slice through
-   `kernel::resource_limits`, every read bounded by `Bounds::POLICY`. It publishes one complete
+   child (`hostobs_act::command::bounded`: a two-second deadline and a 16 KiB output bound, read
+   only after a readiness poll while it runs — the deadline covers the exit wait, the stdout
+   read and the reap, so a descendant that keeps the pipe open cannot hang the worker past it —
+   and killed and reaped at the deadline) and then reads six files of each enclosing slice through
+   `kernel::resource_limits`, every read bounded by `Bounds::POLICY`. It projects the widest reply from the resolved strings before reading a slice file and refuses
+   an oversized one as `facts-too-large` (WIRE §4.13's arithmetic). It publishes one complete
    record or a typed failure: a resolver that never answered (or answered with output that
    established nothing about the unit) is `internal`, only `LoadState=not-found` is
    `unit-unresolvable`, and a missing enclosing-slice directory is `facts-source-lost` before

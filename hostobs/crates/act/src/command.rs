@@ -6,8 +6,11 @@
 //! for `resource-limits/1` — is therefore started here and nowhere else.
 
 use std::io::Read;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
+
+use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::io::Errno;
 
 /// One child's answer: whether it exited successfully, and its bounded standard output.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -20,13 +23,15 @@ pub struct Answer {
 
 /// Run one child and return its bounded answer, or `None` when it cannot be had.
 ///
-/// `None` is every way the answer is *not* established: the program cannot be started, the
-/// child is still running at `deadline` (it is killed and reaped), waiting fails, or the
-/// output is longer than `max_stdout` (a refusal, never a truncated answer).
-///
-/// The child's stdout is read after it exits, because the probe's one child prints a single
-/// short record and the deadline is what bounds the wait; a caller whose child may print
-/// more than the pipe buffer holds must drain it while it runs instead.
+/// `deadline` bounds **the whole exchange**, not only the wait for the exit: the loop that
+/// polls the child, the stdout read and the reap all run inside the same [`Instant`]. A child
+/// that outlives the deadline is killed and reaped ([`abandon`]), and a child that exited but
+/// left a descendant holding its stdout open is abandoned at the same deadline instead of
+/// blocking the caller on a read that never reaches end-of-file: every stdout read is issued
+/// only after a readiness poll inside the deadline. `None` is every way the answer
+/// is *not* established: the program cannot be started, the deadline passes, the stdout pipe
+/// cannot be made non-blocking, waiting fails, or the output is longer than `max_stdout` (a
+/// refusal, never a truncated answer).
 pub fn bounded(
     program: &str,
     args: &[&str],
@@ -42,35 +47,99 @@ pub fn bounded(
         .spawn()
         .ok()?;
     let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() >= deadline => {
-                abandon(&mut child);
-                return None;
+    let mut stdout = child.stdout.take()?;
+    let mut collected = Vec::new();
+    let mut status: Option<ExitStatus> = None;
+    let mut eof = false;
+    let mut buffer = [0u8; 4096];
+    loop {
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(Some(exited)) => status = Some(exited),
+                Ok(None) => {}
+                Err(_) => {
+                    abandon(&mut child);
+                    return None;
+                }
             }
-            Ok(None) => std::thread::sleep(poll),
+        }
+        let left = deadline.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            abandon(&mut child);
+            return None;
+        }
+        // Poll before every read: once the child exits and a descendant keeps the write end
+        // open, a read issued without readiness blocks on a pipe that never reaches end-of-file.
+        // Readiness is what makes the blocking read safe inside the one deadline.
+        let timeout = timespec(poll.min(left));
+        let mut fds = [PollFd::new(&stdout, PollFlags::IN | PollFlags::HUP)];
+        match rustix::event::poll(&mut fds, Some(&timeout)) {
+            Ok(0) => {}
+            Ok(_) => {
+                if fds[0]
+                    .revents()
+                    .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
+                {
+                    match stdout.read(&mut buffer) {
+                        Ok(0) => eof = true,
+                        Ok(read) => {
+                            collected.extend_from_slice(&buffer[..read]);
+                            if collected.len() > max_stdout {
+                                abandon(&mut child);
+                                return None;
+                            }
+                        }
+                        Err(_) => {
+                            abandon(&mut child);
+                            return None;
+                        }
+                    }
+                }
+            }
+            Err(Errno::INTR) => {}
             Err(_) => {
                 abandon(&mut child);
                 return None;
             }
         }
-    };
-    let mut stdout = Vec::new();
-    let bound = u64::try_from(max_stdout.saturating_add(1)).ok()?;
-    child
-        .stdout
-        .take()?
-        .take(bound)
-        .read_to_end(&mut stdout)
-        .ok()?;
-    if stdout.len() > max_stdout {
-        return None;
+        if eof {
+            // End-of-file without an exit is a child that closed its stdout and kept running;
+            // it is waited for inside the same deadline, never indefinitely.
+            let exited = match status {
+                Some(exited) => Some(exited),
+                None => wait_for_exit(&mut child, started, deadline),
+            };
+            return exited.map(|exited| Answer {
+                success: exited.success(),
+                stdout: collected,
+            });
+        }
     }
-    Some(Answer {
-        success: status.success(),
-        stdout,
-    })
+}
+
+/// Wait for a child that closed its stdout but did not exit, inside the caller's deadline.
+fn wait_for_exit(child: &mut Child, started: Instant, deadline: Duration) -> Option<ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        let left = deadline.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            abandon(child);
+            return None;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(10)));
+    }
+}
+
+/// A `poll` timeout from a `Duration`.
+fn timespec(timeout: Duration) -> Timespec {
+    Timespec {
+        tv_sec: i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX),
+        tv_nsec: i64::from(timeout.subsec_nanos()),
+    }
 }
 
 /// Stop a child this function started, and reap it.
@@ -119,6 +188,69 @@ mod tests {
     fn a_program_that_cannot_be_started_has_no_answer() {
         assert_eq!(
             bounded("/hostobs-no-such-program", &[], LONG, POLL, 64),
+            None
+        );
+    }
+
+    #[test]
+    fn a_grandchild_holding_the_stdout_pipe_does_not_outlive_the_deadline() {
+        // The shell exits at once; its background `sleep` inherited the write end, so the pipe
+        // never reaches end-of-file. A blocking stdout read here hangs for the sleep's whole
+        // life — the mutation this test kills — while the fixed read polls and abandons at the
+        // deadline. The sleep is 30 s so a regression fails by timeout, not by a hung suite.
+        assert_eq!(
+            bounded(
+                "sh",
+                &["-c", "sleep 30 & exit 0"],
+                Duration::from_millis(50),
+                POLL,
+                64
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_child_that_writes_then_keeps_running_is_abandoned_at_the_deadline() {
+        // A partial answer is not an answer: the child never exits and never closes stdout.
+        assert_eq!(
+            bounded(
+                "sh",
+                &["-c", "printf hostobs; sleep 30"],
+                Duration::from_millis(50),
+                POLL,
+                64
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_child_that_writes_more_than_a_pipe_buffer_is_bounded_and_reaped() {
+        // The stdout is drained while the child runs, so a child that fills a pipe cannot
+        // deadlock against a reader that only starts after its exit.
+        assert_eq!(
+            bounded(
+                "sh",
+                &["-c", "i=0; while [ $i -lt 20000 ]; do printf x; i=$((i+1)); done"],
+                LONG,
+                POLL,
+                64
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_child_that_closes_stdout_and_keeps_running_is_still_bounded() {
+        assert_eq!(
+            bounded(
+                "sh",
+                &["-c", "exec 1>&-; sleep 30"],
+                Duration::from_millis(50),
+                POLL,
+                64
+            ),
             None
         );
     }
