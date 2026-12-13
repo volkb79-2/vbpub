@@ -359,7 +359,7 @@ def test_resolve_refuses_empty_and_nonempty_plain_directories(tmp_path, contents
     target.mkdir(parents=True)
     for name in contents:
         (target / name).write_text("keep", encoding="utf-8")
-    with pytest.raises(PathRefused, match="iso: .*existing plain directory, not a subvolume") as caught:
+    with pytest.raises(PathRefused, match="iso: .*existing plain directory, not a btrfs subvolume") as caught:
         loaded.resolve("iso", environ=environ, ops=ops)
     assert str(target) in str(caught.value)
     assert list(target.iterdir()) == [target / name for name in contents]
@@ -677,6 +677,37 @@ def test_provision_refuses_an_existing_plain_directory_with_its_repair_step(tmp_
         loaded.provision("iso", environ=environ, ops=ops, btrfs=fake.tools())
     assert str(target) in str(caught.value) and remedy in str(caught.value) and fake.calls == []
     assert list(target.iterdir()) == [target / name for name in contents]
+
+
+def test_provision_refuses_an_existing_non_directory_path(tmp_path):
+    loaded = load_repo_paths(write_repo(tmp_path))
+    area, environ, ops = btrfs_area(tmp_path)
+    target = area / "myrepo" / "downloads" / "iso"
+    target.parent.mkdir(parents=True)
+    target.write_text("keep", encoding="utf-8")
+    fake = FakeBtrfs()
+    with pytest.raises(PathRefused, match="already exists and is not a subvolume; move it away first"):
+        loaded.provision("iso", environ=environ, ops=ops, btrfs=fake.tools())
+    assert target.read_text(encoding="utf-8") == "keep" and fake.calls == []
+
+
+def test_provision_reports_when_a_plain_directory_cannot_be_inspected(tmp_path, monkeypatch):
+    loaded = load_repo_paths(write_repo(tmp_path))
+    area, environ, ops = btrfs_area(tmp_path)
+    target = area / "myrepo" / "downloads" / "iso"
+    target.mkdir(parents=True)
+    real_scandir = os.scandir
+
+    def scandir_denied_target(path, *args, **kwargs):
+        if os.fspath(path) == str(target):
+            raise PermissionError(13, "denied")
+        return real_scandir(path, *args, **kwargs)
+
+    monkeypatch.setattr(repo_paths.os, "scandir", scandir_denied_target)
+    fake = FakeBtrfs()
+    with pytest.raises(PathRefused, match="contents could not be inspected; inspect and move any data"):
+        loaded.provision("iso", environ=environ, ops=ops, btrfs=fake.tools())
+    assert fake.calls == []
 
 
 def test_provision_creates_nothing_without_a_usable_area(tmp_path):
