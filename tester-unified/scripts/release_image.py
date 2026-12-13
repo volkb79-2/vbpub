@@ -51,8 +51,14 @@ def release_base(config: Path = CONFIG) -> tuple[str, str]:
         raise SystemExit(f"release_image: {TARGET_ID} has no resolved OCI record; run `cmru versions resolve`")
     if oci.get("internal") is not True:
         raise SystemExit(f"release_image: {TARGET_ID}.oci.internal must be true for this own-tools target")
-    if target.get("age_window_days") != 0 or resolved.get("age_window_days") != 0:
-        raise SystemExit(f"release_image: {TARGET_ID} must record age_window_days = 0")
+    if "age_window_days" in target:
+        raise SystemExit(f"release_image: {TARGET_ID} must derive its zero age window from internal = true")
+    if resolved.get("age_window_days") != 0:
+        raise SystemExit(f"release_image: {TARGET_ID} must record resolved age_window_days = 0")
+    if resolved.get("internal") is not True:
+        raise SystemExit(f"release_image: {TARGET_ID}.resolved.internal must be true")
+    if resolved.get("resolved_regime") != "released":
+        raise SystemExit(f"release_image: {TARGET_ID} must be resolved in the released regime")
     source = resolved.get("sources", {}).get("oci")
     if not isinstance(source, dict):
         raise SystemExit(f"release_image: {TARGET_ID} has no resolved oci source")
