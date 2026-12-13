@@ -84,8 +84,10 @@ retained names, not work, and the serve turn still paid the child for every new 
 served the resolution for a whole tick regardless of how old the fact had become. The
 acquisition timestamp is now compared with a configured maximum age, independent of the sampler
 tick, because the consumer's decision window — not the publication cadence — is what makes a
-limit fact trustworthy. The window's shipped value is derived from that cadence (five
-publication windows at `probe.tick_ms`), but it is its own key: a record that misses one
+limit fact trustworthy. The stamp is the acquisition's completion on the monotonic clock, so the
+window is not counted in publication windows either; the shipped 5 s is chosen as five times the
+shipped `probe.tick_ms`, a policy multiple whose cost is that a fresh record can be one window
+old. It is its own key: a record that misses one
 publication is stale only when the configured window says so, not whenever a tick moves. `facts_max_age_ms`, `facts_max_entries` and `facts_max_bytes` are
 required configuration values with no inline fallback; the map evicts the oldest entry first at
 either bound.

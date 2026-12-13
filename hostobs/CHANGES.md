@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- **Changed (P-2, supersedes HOB-133):** `resource-limits/1` is answered from a published
+  acquisition map, not acquired on the serve turn. One named worker thread resolves the unit
+  and reads every enclosing slice; a request reads the map and admits at most one refresh per
+  name with a non-blocking `try_send`, and a request with no complete record is answered
+  `facts-cold`, `facts-stale`, `facts-overloaded`, `facts-source-lost` or `facts-too-large`.
+  The map is bounded by entries and by projected wire bytes (oldest entry evicted first), each
+  entry is fresh for the configured `facts_max_age_ms` measured from its acquisition's
+  completion, and the three map bounds join the two resolver keys as required
+  `[resource_limits]` configuration. Witnesses, the bounds as arithmetic and the rejected
+  designs: `docs/reports/P2-REPORT-20261213.md`.
+
 - **Changed (P-6a item 4, HOB-82, D-P6A-2):** a cgroup directory whose name is not valid
   UTF-8 has no path label — the wire carries one as a UTF-8 string — so it is now decidedly
   unpublishable instead of accidentally so. `kernel::fs::Entry` keeps the listed name as the
@@ -14,7 +25,7 @@
   log is `/cg`, `/cg/good`, so no invented path is ever addressed) and
   `a_name_that_is_not_utf8_keeps_its_bytes_and_has_no_label` (`fs.rs`: the listing keeps the
   bytes and offers no label). WIRE §4.7 states the rule; the rejected alternatives are in
-  `P6A-REPORT.md` (D-P6A-2).
+  `docs/reports/P6A-REPORT-20261213.md` (D-P6A-2).
 
 - **Fixed (P-6a item 3, HOB-76):** `read_cgroup` opened 14 files per cgroup and `read_host`
   opened `/proc/meminfo`, `/proc/vmstat`, the host-wide `/proc/pressure/*` files and the boot id,
