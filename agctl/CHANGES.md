@@ -4,6 +4,27 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+### Backlog: the role, allowance, selector and skills work is filed (AGC-9..AGC-13)
+- **AGC-9** (high, fix exists unmerged): a Codex review through `h-codex-review.sh` appends the
+  IMPLEMENTER rule set and the E-021 yield block because the wrapper never sets `CODEX_RUN_MODE`;
+  `codex-review-ephemeral-20261212` fixes it, so this is a merge decision. The existing parity test
+  cannot see it (it passes the mode by hand).
+- **AGC-10** (high): one cross-harness `AGENT_ROLE` instead of `PI_RUN_MODE`/`CODEX_RUN_MODE`/
+  nothing, with tracked role templates that carry the workflow contract (implementer self-review;
+  separate review after a non-trivial package; a separate SERIES review when a series completed and
+  a distinct model exists; the reviewer may always make easy fixes under its own trailer and must
+  report quality, not only correctness). `review-prompt-rules.md` contradicts `rules.md` today.
+- **AGC-11**: no allowance reader covers any Pi route (`ctl-limits.sh` enumerates four Codex routes
+  only), and account identity is split three ways; ports to `agctl accounts` / `agctl limits`.
+- **AGC-12**: the deterministic selector — eligibility, controller-owned policy, rank inside an
+  accepted class, explanation out. Explicit route pins survive as audit identities.
+- **AGC-13**: skills ship as package data (`register_skills_verbs`) and the `controller-handover`
+  skill is stale in five load-bearing ways (location, nonexistent verbs, block cap 8000 vs the
+  enforced 3000, DESIGN section numbers, `resume-read` usage line). `agctl` becomes a released
+  project, gated on the wheel installing its skills.
+- The reasoning record for all of the above:
+  `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md`.
+
 ### Added
 - A read-only adapter for persisted Pi session version 3 files, used by
   `agctl context advise --pi-session PATH --role ROLE`. It normalizes finalized
