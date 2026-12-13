@@ -525,8 +525,10 @@ live-shaped BLOCK (dictionary-bearing, latest tick; a Query entry, §5.3, so nev
 `reason: "complete"`, all queued in the turn that reads the request. Before the REP the server stops
 backend resolution at `max_rows + 1` rows, judges the dictionary-bearing frame's size before encoding
 and applies the §5.1 one-block refusals; a `current` never fails after its REP. Before the first
-published tick the answer is `unavailable` (§10) and no REP, BLOCK or END follows: it is the one
-seq-0 state, a statement that the probe has not sampled yet, never a server fault.
+published tick the answer is one `REP ok:false` carrying `unavailable` (§10), with no stream REP,
+BLOCK or END after it (the §2.4 rule for a block verb that fails before its first REP): it is the
+one seq-0 state, a statement that the probe has not sampled yet, never a server fault, and it
+arrives as a frame rather than as silence a client would wait out.
 
 4.7 **subscribe** — args `{"selection": Selection, "interval_ms": u32}`. The interval is accepted
 without rounding only when `tick_ms > 0`, it is a multiple of `tick_ms`, it is at least
