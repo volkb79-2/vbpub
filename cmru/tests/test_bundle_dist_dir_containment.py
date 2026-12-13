@@ -10,6 +10,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -217,6 +218,81 @@ def test_ki181_broken_git_metadata_fails_closed(tmp_path):
 
     with pytest.raises(ValueError, match="cannot inspect Git ownership"):
         bundle.parse_config(scratch.config)
+
+
+def _git_result(returncode: int, stdout: str = "", stderr: str = "") -> SimpleNamespace:
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+@pytest.mark.parametrize(
+    ("failed_option", "label"),
+    [
+        ("--absolute-git-dir", "Git administrative directory"),
+        ("--git-common-dir", "Git common directory"),
+    ],
+)
+def test_ki181_git_layout_query_failure_fails_closed(
+    tmp_path, monkeypatch, failed_option, label,
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    path = project / "dist"
+
+    def fake_run(argv, **_kwargs):
+        if "--show-toplevel" in argv:
+            return _git_result(0, f"{project}\n")
+        if failed_option in argv:
+            return _git_result(1, stderr="layout query failed")
+        if "--absolute-git-dir" in argv:
+            return _git_result(0, f"{project / '.git'}\n")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(bundle.subprocess, "run", fake_run)
+    with pytest.raises(ValueError, match=label):
+        bundle._git_staging_path_conflict(path, project)
+
+
+def test_ki181_relative_common_git_dir_is_resolved_against_project(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    admin = project / ".git"
+    admin.mkdir()
+
+    def fake_run(argv, **_kwargs):
+        if "--show-toplevel" in argv:
+            return _git_result(0, f"{project}\n")
+        if "--absolute-git-dir" in argv:
+            return _git_result(0, f"{admin}\n")
+        if "--git-common-dir" in argv:
+            return _git_result(0, ".git\n")
+        if "ls-files" in argv:
+            return _git_result(0)
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(bundle.subprocess, "run", fake_run)
+    assert bundle._git_staging_path_conflict(project / "dist", project) is None
+
+
+def test_ki181_tracked_path_query_failure_fails_closed(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    admin = project / ".git"
+    admin.mkdir()
+
+    def fake_run(argv, **_kwargs):
+        if "--show-toplevel" in argv:
+            return _git_result(0, f"{project}\n")
+        if "--absolute-git-dir" in argv:
+            return _git_result(0, f"{admin}\n")
+        if "--git-common-dir" in argv:
+            return _git_result(0, f"{admin}\n")
+        if "ls-files" in argv:
+            return _git_result(1, stderr="tracked query failed")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(bundle.subprocess, "run", fake_run)
+    with pytest.raises(ValueError, match="cannot inspect tracked paths"):
+        bundle._git_staging_path_conflict(project / "dist", project)
 
 
 def test_cleanup_recheck_refuses_dist_dir_that_escapes_after_parse(tmp_path, monkeypatch):

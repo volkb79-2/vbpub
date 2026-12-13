@@ -100,10 +100,10 @@ def _is_dotenv_name(name: str) -> bool:
     return folded == ".env" or folded.startswith(".env.")
 
 
-def _is_keepable_protected_name(
+def _is_protected_file_name(
     name: str, extra_secret_names: Sequence[str] = (),
 ) -> bool:
-    """Protected regular-file names that an exact ``[archive].keep`` path may allow."""
+    """Case-insensitive regular-file names in a protected secret, dotenv, or suffix class."""
     folded = name.casefold()
     return (
         _is_dotenv_name(name)
@@ -140,7 +140,7 @@ def _is_excluded(
     folded = name.casefold()
     if any(folded.endswith(suffix) for suffix in _NEVER_KEEP_SUFFIXES):
         return True
-    if _is_keepable_protected_name(name):
+    if _is_protected_file_name(name):
         return path.as_posix() not in keep_paths
     return False
 
@@ -444,9 +444,10 @@ def _resolve_staging_path(base: Path, raw: str, name: str) -> Path:
     lexical = path if path.is_absolute() else base / path
     try:
         lexical = lexical.absolute()
+        resolved = lexical.resolve()
         if _has_symlink_component(lexical):
             raise ValueError(f"{name} must not resolve through a symlink")
-        return lexical.resolve()
+        return resolved
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"{name} cannot be resolved safely: {exc}") from exc
 
@@ -458,7 +459,8 @@ def _git_staging_path_conflict(path: Path, project_root: Path) -> Optional[str]:
         capture_output=True, text=True,
     )
     if top.returncode != 0:
-        if (project_root / ".git").exists():
+        marker = project_root / ".git"
+        if marker.is_file() or (marker / "HEAD").exists():
             raise ValueError(
                 f"cannot inspect Git ownership of project_root {project_root}: "
                 f"{top.stderr.strip() or 'git rev-parse failed'}"
@@ -1127,7 +1129,7 @@ def _validate_final_bundle_tree(config: BundleConfig) -> None:
         if _is_excluded(rel, config.archive_keep, config.extra_secret_names):
             # Cache and private-name exclusions remain silent filters. Suffix
             # exclusions that a stage step leaves behind fail closed instead.
-            if not path.is_dir() and _is_keepable_protected_name(
+            if not path.is_dir() and _is_protected_file_name(
                 path.name, config.extra_secret_names,
             ):
                 blocked.append(rel)
