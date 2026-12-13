@@ -52,6 +52,26 @@ fn a_unit_systemd_does_not_know_is_unresolvable() {
 }
 
 #[test]
+fn a_not_found_unit_with_a_fragment_is_unresolvable() {
+    // Rule 2's witness. The report argued the branch was equivalent to deleting it, on the
+    // premise that systemd never prints `LoadState=not-found` with a non-empty `FragmentPath`.
+    // The premise is false: a unit-file symlink that points at nothing (a dangling
+    // `/etc/systemd/system/*.service` link) is exactly that shape, and so is a fragment this
+    // host cannot read. With the branch present the answer is `unit-unresolvable` ("systemd
+    // does not know the name"); with it deleted, a non-empty fragment plus a state other
+    // than `loaded` reaches rule 3 and answers `unit-not-loaded`, so this test fails.
+    let resolution = answer(
+        Some("not-found"),
+        Some("/etc/systemd/system/hob-p3fix-dangling.service"),
+        Some(""),
+    );
+    assert_eq!(
+        resolve(&resolution, &authored_roots()),
+        Err(LimitsRefusal::UnitUnresolvable)
+    );
+}
+
+#[test]
 fn a_masked_unit_is_not_loaded() {
     let mut resolution = loaded(
         "/usr/lib/systemd/system/foo.service",
