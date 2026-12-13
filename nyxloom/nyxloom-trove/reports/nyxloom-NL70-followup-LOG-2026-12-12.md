@@ -694,3 +694,9 @@
 - `git diff --check` completed with exit 0 before this entry; it will be run
   again after the append. No tests or registered gate were run, as the
   controller runs the authoritative gate after the implementation commit.
+
+## 2026-12-13 — diff-check completion correction
+
+- Correction to the preceding entry: its post-append and post-commit
+  `git diff --check` completed with exit 0. The future-tense sentence there was
+  stale; no tests or registered gate were run.
