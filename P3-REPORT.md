@@ -25,7 +25,7 @@ coherent commits, then finished the docs and the witnesses the series review mad
 | report commit | `P3-REPORT.md` (this file; docs-only, touches no judged path) |
 
 Compile receipt bound to the last code/test head, **`d2a43a7189d3007cb6d0ed36424b9c8a9ab880dd`**
-(the report commit changes only this file):
+(the report commits change only this file):
 
 - host `r1002`; image `tester-unified-rust:rs-20261124b`, image id
   `sha256:244ec57b2c6894939efe53d0bde9d771aec3c95734a3dcb9d90a8ee02cccf9f9`;
@@ -193,9 +193,9 @@ pass):**
    until P-16. Both now state the P-3 rule. The `P5B-*` design records are left as historical
    records of those packages (see the left list).
 4. **Rustfmt drift in the spill** (verbs.rs, classify.rs, conn.rs): fixed before the first
-   commit, receipt `FMTCHECK=0`. The spill's own WIRE/§4.3 table edit was also re-read: one
-   parenthetical had been left unbalanced in draft and the ordered §4.13 list needed a blank
-   line before it; both corrected before `bd11572e6` was committed.
+   commit, receipt `FMTCHECK=0`. My own WIRE §4.3/§4.4 edit was re-read too: one parenthetical
+   was awkwardly nested and the ordered §4.13 list needed a blank line before it; both
+   corrected before `bd11572e6` was committed.
 
 **Consciously left:**
 
