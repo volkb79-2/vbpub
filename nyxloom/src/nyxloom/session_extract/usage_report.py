@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import stat
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -1204,12 +1205,24 @@ def _number(value: float | None) -> str:
 
 def _table_cell(value: object) -> str:
     """Escape one source-derived value so it cannot forge rows or sections."""
-    return (
-        str(value)
-        .replace("|", "\\|")
-        .replace("\r", "\\r")
-        .replace("\n", "\\n")
-    )
+    escaped: list[str] = []
+    for character in str(value):
+        category = unicodedata.category(character)
+        if character == "|":
+            escaped.append("\\|")
+        elif character == "\r":
+            escaped.append("\\r")
+        elif character == "\n":
+            escaped.append("\\n")
+        elif character == "\t":
+            escaped.append("\\t")
+        elif category == "Cc":
+            escaped.append(f"\\x{ord(character):02x}")
+        elif category in {"Zl", "Zp"}:
+            escaped.append(f"\\u{ord(character):04x}")
+        else:
+            escaped.append(character)
+    return "".join(escaped)
 
 
 def _token_text(

@@ -234,9 +234,11 @@ configured `--runs-dir` relocation is shown separately from duplicate-source not
 source-derived text value in the text report (root and session IDs, model, effort,
 thread, and compaction labels, source paths and timestamps, and issue paths and
 details) is escaped at the rendering boundary: `|`, CR, and LF become `\|`,
-`\r`, and `\n`, so one source value cannot forge a row, table cell, section,
-or line. Ordinary values are unchanged, and the JSON report keeps the source
-values unescaped. The parent curve includes each sampling interval, each
+`\r`, and `\n`; TAB becomes `\t`; every other Unicode `Cc` control becomes
+lowercase `\xNN`; and Unicode `Zl`/`Zp` separators become lowercase `\uNNNN`.
+This prevents source values from forging rows, table cells, sections, or lines.
+Ordinary printable values are unchanged, and JSON keeps the original source
+values. The parent curve includes each sampling interval, each
 compaction boundary and the final observed call; child rows retain their peak
 and last context values.
 In JSON, the known common compaction `trigger` values are `auto` and `manual`;

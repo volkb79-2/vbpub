@@ -9,6 +9,7 @@ import itertools
 import json
 import sqlite3
 import sys
+import unicodedata
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +31,27 @@ from nyxloom.session_extract.usage_report import build_usage_report
 
 _SYNTHETIC_MESSAGE_IDS = itertools.count(1)
 _SYNTHETIC_UUIDS = itertools.count(1)
+
+
+def _escaped_table_value(value: object) -> str:
+    escaped: list[str] = []
+    for character in str(value):
+        category = unicodedata.category(character)
+        if character == "|":
+            escaped.append("\\|")
+        elif character == "\r":
+            escaped.append("\\r")
+        elif character == "\n":
+            escaped.append("\\n")
+        elif character == "\t":
+            escaped.append("\\t")
+        elif category == "Cc":
+            escaped.append(f"\\x{ord(character):02x}")
+        elif category in {"Zl", "Zp"}:
+            escaped.append(f"\\u{ord(character):04x}")
+        else:
+            escaped.append(character)
+    return "".join(escaped)
 
 
 def _write_jsonl(path: Path, records: list[dict]) -> Path:
@@ -978,10 +1000,9 @@ def test_text_report_escapes_source_values_in_every_section(tmp_path):
     placed at the rendering boundary itself: the renderer must not trust any
     report value, whatever produced it.
     """
-    def escaped(value):
-        return str(value).replace("|", "\\|").replace("\r", "\\r").replace("\n", "\\n")
-
+    terminal_value = "\x1b[2K\x07\t\x9b31m\x85\u2028\u2029"
     root_id = "root|id\rnext\nID | Role | Model\nDeduplicated sources:"
+    root_id += terminal_value
     root_model = "model|root\rnext\nTotals by model:"
     root_effort = "effort|root\rnext\nTotals by day (UTC when the source has a timezone):"
     root_timestamp = "ts|root\rnext\nParent context growth:"
@@ -1059,8 +1080,10 @@ def test_text_report_escapes_source_values_in_every_section(tmp_path):
     json_before = json.dumps(report, ensure_ascii=False, sort_keys=True)
     rendered = usage_report.render_usage_report(report)
 
-    assert escaped(root_id) in rendered.splitlines()[0]
-    assert rendered.splitlines()[0].startswith(f"Session family {escaped(root_id)} (")
+    assert _escaped_table_value(root_id) in rendered.splitlines()[0]
+    assert rendered.splitlines()[0].startswith(
+        f"Session family {_escaped_table_value(root_id)} ("
+    )
     source_values = (
         root_id, root_model, root_effort, root_timestamp, thread_id, run_model,
         trigger_value, unmatched_detail,
@@ -1068,13 +1091,23 @@ def test_text_report_escapes_source_values_in_every_section(tmp_path):
         unmatched_path, "plain-model", "2026-12-10",
     )
     for value in source_values:
-        assert escaped(value) in rendered
+        assert _escaped_table_value(value) in rendered
     hostile_values = (
         root_id, root_model, root_effort, root_timestamp, thread_id, run_model,
         trigger_value, unmatched_detail,
     )
     for value in hostile_values:
         assert value not in rendered
+    assert "\\nID | Role | Model\\nDeduplicated sources:" in rendered
+    assert "\\x1b[2K\\x07\\t\\x9b31m\\x85\\u2028\\u2029" in rendered
+    assert not any(
+        unicodedata.category(character) in {"Zl", "Zp"}
+        or (
+            unicodedata.category(character) == "Cc"
+            and character != "\n"  # Newlines separate rendered report lines.
+        )
+        for character in rendered
+    )
     headings = (
         "Session family ",
         "ID | Role |",
@@ -1130,13 +1163,8 @@ def test_session_table_escapes_pipes_and_line_breaks_in_ids_and_paths(tmp_path):
     header = next(
         line for line in rendered.splitlines() if line.startswith("ID | Role |")
     )
-    escaped_id = "root\\|session\\rnext\\nrow"
-    escaped_path = (
-        str(special_path.resolve())
-        .replace("|", "\\|")
-        .replace("\r", "\\r")
-        .replace("\n", "\\n")
-    )
+    escaped_id = _escaped_table_value(special_id)
+    escaped_path = _escaped_table_value(special_path.resolve())
     summary_lines = [
         line for line in rendered.splitlines()
         if line.startswith("Session family ")
@@ -1150,8 +1178,7 @@ def test_session_table_escapes_pipes_and_line_breaks_in_ids_and_paths(tmp_path):
     assert row.startswith(f"{escaped_id} | ")
     assert row.count(" | ") == header.count(" | ")
     assert escaped_path in row
-    assert usage_report._table_cell("plain-id") == "plain-id"
-    assert usage_report._table_cell("root|a\rb\nc") == "root\\|a\\rb\\nc"
+    assert "model-a" in row
 
 
 def test_unsupported_member_source_is_partial_and_explains_the_path(tmp_path):
@@ -1248,6 +1275,114 @@ def test_claude_content_block_rows_count_one_message_usage(
         assert "ambiguous_claude_usage" not in {
             issue["code"] for issue in report["family"]["issues"]
         }
+
+
+@pytest.mark.parametrize(
+    ("usage_state", "expected_usage_records"),
+    [("absent", 1), ("null", 1), ("empty", 1), ("unrecognized", 2)],
+)
+def test_claude_assistant_rows_without_usable_usage_remain_calls(
+    tmp_path, usage_state, expected_usage_records,
+):
+    measured = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", _usage(10, 2, 3, 4),
+        message_id="measured-message",
+    )
+    missing = _claude_call(
+        "2026-12-10T00:01:00Z", "model-a", {},
+        message_id="unmeasured-message",
+    )
+    if usage_state == "absent":
+        missing["message"].pop("usage")
+    elif usage_state == "null":
+        missing["message"]["usage"] = None
+    elif usage_state == "empty":
+        missing["message"]["usage"] = {}
+    else:
+        missing["message"]["usage"] = {"future_usage_field": "PRIVATE USAGE DATA"}
+
+    source = _write_jsonl(tmp_path / "claude-mixed.jsonl", [measured, missing])
+    member = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=member, members=(member,),
+    )
+
+    report = build_usage_report(family)
+    session = report["sessions"][0]
+    model = report["totals"]["by_model"][0]
+    day = report["totals"]["by_day"][0]
+    expected_dimensions = {
+        "input_tokens": (10, 1),
+        "cache_creation_tokens": (2, 1),
+        "cache_read_tokens": (3, 1),
+        "output_tokens": (4, 1),
+        "thinking_tokens": (2, 1),
+    }
+    for row in (session, model, day):
+        assert row["assistant_calls"] == 2
+        assert row["usage_records_observed"] == expected_usage_records
+        for dimension, (recorded_total, missing_records) in expected_dimensions.items():
+            assert row["tokens"][dimension] == {
+                "total": None,
+                "recorded_total": recorded_total,
+                "missing_records": missing_records,
+            }
+    assert model["model"] == "model-a"
+    assert day["day"] == "2026-12-10"
+    assert report["family"]["status"] == "complete"
+    assert report["family"]["issues"] == []
+
+    rendered = usage_report.render_usage_report(report)
+    session_line = next(
+        line for line in rendered.splitlines() if line.startswith("root | ")
+    )
+    assert "10 (1/2 unknown)" in session_line
+    assert "model-a: 2 calls, 0 turns, input=10 (1/2 unknown)" in rendered
+    assert "2026-12-10: 2 calls, 0 turns, input=10 (1/2 unknown)" in rendered
+    assert "PRIVATE TRANSCRIPT CONTENT" not in rendered
+    assert "PRIVATE USAGE DATA" not in rendered
+    assert "PRIVATE TRANSCRIPT CONTENT" not in json.dumps(report)
+    assert "PRIVATE USAGE DATA" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("measured_first", [True, False])
+def test_claude_no_usage_calls_do_not_conflict_with_measured_message_ids(
+    tmp_path, measured_first,
+):
+    measured = _claude_call(
+        "2026-12-10T00:00:00Z", "model-a", _usage(10, 2, 3, 4),
+        message_id="shared-message",
+    )
+    missing_copy = _claude_call(
+        "2026-12-10T00:01:00Z", "model-a", {},
+        message_id="shared-message",
+    )
+    missing_copy["message"].pop("usage")
+    unlinked_call = _claude_call(
+        "2026-12-10T00:02:00Z", "model-a", {}, include_message_id=False,
+    )
+    unlinked_call["message"].pop("usage")
+    rows = [measured, missing_copy] if measured_first else [missing_copy, measured]
+    source = _write_jsonl(tmp_path / "claude-duplicate-missing.jsonl", [*rows, unlinked_call])
+    member = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=member, members=(member,),
+    )
+
+    report = build_usage_report(family)
+    session = report["sessions"][0]
+    assert session["assistant_calls"] == 2
+    assert session["usage_records_observed"] == 1
+    assert session["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 10, "missing_records": 1,
+    }
+    assert report["family"]["status"] == "complete"
+    assert report["family"]["issues"] == []
+    rendered = usage_report.render_usage_report(report)
+    assert "10 (1/2 unknown)" in rendered
+    assert "PRIVATE TRANSCRIPT CONTENT" not in rendered
 
 
 def test_claude_duplicate_usage_ignores_model_and_effort_metadata_differences(tmp_path):

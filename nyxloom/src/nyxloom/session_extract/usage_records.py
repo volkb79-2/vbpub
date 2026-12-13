@@ -24,7 +24,8 @@ class UsageRecord:
     """One usage record, cumulative run snapshot, compaction, or identity marker.
 
     ``metadata`` records carry safe identity such as a Codex thread ID and are
-    not token observations.
+    not token observations. For Claude, ``assistant_call`` tracks call
+    existence while ``usage_payload_observed`` tracks a non-empty usage object.
     """
 
     marker: str
@@ -61,6 +62,7 @@ class UsageRecord:
     message_id: str | None = None
     source_seq: int | None = None
     is_sidechain: bool = False
+    usage_payload_observed: bool | None = None
 
     @property
     def context_tokens(self) -> int | None:
@@ -77,14 +79,14 @@ class UsageRecord:
 
     @property
     def has_token_usage_observation(self) -> bool:
-        """Whether this call row reports at least one recognized token value.
+        """Whether this call row contributes an observed usage record.
 
         An explicit numeric zero is an observation; being an assistant call is
-        not. Claude rows keep their non-empty usage object even when a missing
-        or conflicting message ID withholds its values, so those remain
-        observed usage records whose token dimensions are unknown. A Pi usage
-        map counts through its own recognized keys, and a Codex raw input
-        counts through the context override even when fresh input is unknown.
+        not. Claude tracks a non-empty usage payload independently from the
+        call flag, including when a missing or conflicting message ID withholds
+        its values. A Pi usage map counts through its own recognized keys, and
+        a Codex raw input counts through the context override even when fresh
+        input is unknown.
         """
         values = (
             self.input_tokens,
@@ -103,7 +105,11 @@ class UsageRecord:
             return True
         if self.pi_usage:
             return True
-        return self.source_format == "claude-code" and self.assistant_call
+        if self.source_format == "claude-code":
+            if self.usage_payload_observed is not None:
+                return self.usage_payload_observed
+            return self.assistant_call
+        return False
 
 
 @dataclass
@@ -157,9 +163,11 @@ def iter_unique_claude_messages(
     """Collapse repeated Claude message IDs before usage aggregation.
 
     Identical repeated usage records emit once. A conflicting signature or
-    missing safe ID emits the row with usage dimensions withheld. Source order
-    and non-call events are retained for compaction reporting. Extract-report
-    may also request row tool names, keyed by source sequence; identical
+    missing safe ID emits the row with usage dimensions withheld. Assistant
+    calls without a usage payload are still retained and deduplicated by ID,
+    but do not create usage-identity diagnostics. Source order and non-call
+    events are retained for compaction reporting. Extract-report may also
+    request row tool names, keyed by source sequence; identical
     marker/message/sidechain/name rows collapse without collapsing repeated
     names inside one row.
     """
@@ -176,6 +184,7 @@ def iter_unique_claude_messages(
                 and record.kind == "call"
                 and record.assistant_call
             )
+            has_usage = is_call and record.has_token_usage_observation
             message_id = (
                 record.message_id
                 if is_call and record.message_id is not None else None
@@ -202,10 +211,10 @@ def iter_unique_claude_messages(
                     stats.tool_names_by_source_seq.setdefault(
                         record.source_seq, [],
                     ).extend(record.tool_names)
-            if is_call:
+            if has_usage:
                 stats.message_ids_by_marker.setdefault(record.marker, set()).add(message_id)
             if message_id is None:
-                if is_call:
+                if has_usage:
                     stats.unidentified_rows += 1
                     events.append(("record", _unknown_claude_usage(record)))
                 else:
@@ -215,8 +224,18 @@ def iter_unique_claude_messages(
             signature = _claude_usage_signature(record)
             if message_id not in messages:
                 messages[message_id] = record
-                signatures[message_id] = signature
+                if has_usage:
+                    signatures[message_id] = signature
                 events.append(("message", message_id))
+                continue
+
+            existing = messages[message_id]
+            existing_has_usage = existing.has_token_usage_observation
+            if has_usage and not existing_has_usage:
+                messages[message_id] = record
+                signatures[message_id] = signature
+                continue
+            if not has_usage:
                 continue
 
             stats.duplicate_rows += 1
@@ -365,7 +384,8 @@ def claude_usage_record(
             else None
         ),
         timestamp=_text(record.get("timestamp")) or "",
-        assistant_call=has_usage,
+        assistant_call=True,
+        usage_payload_observed=has_usage,
         model=_text(message.get("model")),
         effort=_text(record.get("effort")),
         input_tokens=_count(usage.get("input_tokens")) if has_usage else None,

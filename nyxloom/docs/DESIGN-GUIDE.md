@@ -343,21 +343,24 @@ Each linked `codex exec --json` file remains a separate session row. Its token
 totals are the increment since the preceding linked snapshot for the same
 thread; `thread_totals` separately exposes the latest full cumulative snapshot.
 Session rows expose the source path and observed thread IDs so deltas can be
-traced. The family resolver's run-reference order is preserved when matching
-missing paths by filename in `--runs-dir`. A derived sibling path is preferred
-when it exists; otherwise a same-name path in the configured run directory
-resolves the reference and is recorded as a source resolution. Unlinked files
-in that directory are ignored.
+traced. For a family-linked run reference, an explicit `--runs-dir` candidate
+with the same resolved basename is authoritative even when the derived sibling
+exists. If the candidate resolves to the same physical path, it is used without
+a relocation issue. A different physical path is a filename-only match,
+reported as a partial `run_source_relocated` resolution because source identity
+is unverified. With no matching candidate, the prior derived-reference
+behavior is preserved. Only family-linked run names are read; unrelated or
+unlinked pool files are never ingested.
 
 The controller owns `CONTROLLER_RUNS_DIR` in host configuration, so the
 consumer passes that configured directory with `--runs-dir`. Launch metadata
 can name a run, but the transcript does not control where the controller
-stores it. Matching filenames in the explicit directory resolve those launch
-references without marking a successfully read run incomplete. The directory
-is not scanned for unrelated transcripts. Resolution matches a filename only;
-a same-basename file can belong to another run, and two distinct missing
-references can collapse onto that one file. The report marks its identity as
-unverified. The `session-family-usage-v1` JSON schema distinguishes missing usage
+stores it. A filename match lets the report read the linked run's available
+contents; when the configured candidate is a different physical path, the
+partial relocation issue records that its identity is unverified. The
+directory is not scanned for unrelated transcripts. A same-basename file can
+belong to another run, and two distinct missing references can collapse onto
+that one file. The `session-family-usage-v1` JSON schema distinguishes missing usage
 from explicit zeroes and gives each token dimension a nullable total plus
 recorded and missing counts. `usage_observed` and `usage_records_observed`
 separate absent usage from explicit zeros; `source_path` and `thread_ids` retain
