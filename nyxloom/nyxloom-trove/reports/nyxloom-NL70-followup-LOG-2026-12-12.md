@@ -756,3 +756,33 @@
   Exit code: `0`. The post-gate delta contains only the report and follow-up
   log; no `nyxloom/src`, `nyxloom/tests`, or `nyxloom/tools` paths changed.
 - No tests or gates were run in this report/log update task.
+
+## 2026-12-13 — append-only coverage scope correction
+
+- Correction to the earlier “whole measured coverage” phrases in the entries
+  headed “2026-12-13 — no-usage witness, corrected receipt history, and R3
+  proof,” “2026-12-13 — Volker low-follow-up fixes and refreshed receipt,” and
+  “2026-12-13 — final gate and Volker recheck preparation”: those phrases
+  refer to each gate's changed-line and changed-branch totals from its own
+  verdict, not whole-project coverage. The historical entries remain intact.
+
+## 2026-12-13 — final review-fix implementation candidate
+
+- The prior focused Volker recheck passed with no blockers at candidate
+  `096e46616b09fa89e744b79759da32a37629b356`. The final-close-out Volker
+  review then passed with no blockers at candidate
+  `66168c3e66ddd1ce13d99578d0a0bccf95718b7e`, identifying LOW-2,
+  NIT-3/NIT-4/NIT-5, and three design recommendations.
+- This implementation commit follows `66168c3e` and addresses those findings.
+  It has not yet received a controller gate or a subsequent Volker review; no
+  later review or gate is claimed here.
+- The latest completed tester-unified receipt remains bound to code head
+  `5557870543f96ae0b88cd0259cd6d96fb5c0c976`, with R0/R1 PASS. The committed
+  JSON excerpt is
+  `nyxloom/nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json`;
+  the report renders its verification row from that excerpt. Coverage is the
+  R1 changed-line and changed-branch judgment, not whole-project coverage.
+- This update adds the enum-doc regeneration CLI and tests, its README usage
+  path, the receipt-row oracle, and stable dated-heading references in the
+  current report. No tests or gates were run; the controller runs the next
+  tester-unified gate after this implementation commit.

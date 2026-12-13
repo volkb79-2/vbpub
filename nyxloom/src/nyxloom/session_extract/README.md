@@ -397,6 +397,12 @@ so `partial` during an active session is expected; the report still discloses
 the skipped line and does not count it as usage.
 String-enum inventory from `../schemas/session-family-usage-v1.schema.json`
 (JSON Pointer locations, values in schema order):
+
+This package README is the canonical complete enum inventory; adopter docs
+point readers here instead of duplicating the vocabulary. From the nyxloom
+project root, regenerate the block after schema changes with
+`PYTHONPATH=src python -m nyxloom.session_extract.usage.enum_docs --write`.
+
 <!-- BEGIN GENERATED SESSION-FAMILY-USAGE-V1 ENUMS -->
 - `/$defs/compaction/properties/role/enum`
   - `controller`

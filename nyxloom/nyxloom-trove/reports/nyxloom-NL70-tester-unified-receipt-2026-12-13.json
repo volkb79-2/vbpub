@@ -1,0 +1,68 @@
+{
+  "commit": "5557870543f96ae0b88cd0259cd6d96fb5c0c976",
+  "outcome": "PASS",
+  "exit_code": 0,
+  "claims": [
+    {
+      "rigor": "R0",
+      "source": "computed",
+      "status": "PASS",
+      "verified_by_assay": true
+    },
+    {
+      "coverage": {
+        "branch_capability": "reported",
+        "branches_covered": 550,
+        "branches_total": 550,
+        "considered": 12,
+        "covered": 2727,
+        "excluded_lines": {},
+        "exclusion_capability": "reported",
+        "executable": 2727,
+        "files_missing_coverage": [],
+        "files_with_excluded_lines": [],
+        "files_with_missing_branch_lines": [],
+        "files_with_unclassified_lines": [],
+        "missing_branch_lines": {},
+        "missing_lines": {},
+        "pct": 100.0,
+        "unclassified_lines": {}
+      },
+      "rigor": "R1",
+      "source": "computed",
+      "status": "PASS",
+      "verified_by_assay": true
+    }
+  ],
+  "judgment": {
+    "r1": {
+      "allow_excluded": false,
+      "coverage_artifact": "coverage.json",
+      "coverage_format": "coverage-py-json",
+      "fail_under": 100.0,
+      "mode": "changed_lines",
+      "require_branch": true
+    },
+    "resolved": {
+      "base": "846faa9a158d8355639ce1f4f9a5951cd918e441",
+      "base_resolution": "merge-base",
+      "language": "python",
+      "source_roots": [
+        "src",
+        "tools/jsonl-metrics.py"
+      ]
+    }
+  },
+  "scope": "S1",
+  "run_id": "rgw-20261213T184103-p378750-tester-unified-v1001",
+  "lane": "tester-unified",
+  "host": "v1001",
+  "slice_oom_kill_delta": 0,
+  "artifact_paths": {
+    "committed_receipt": "nyxloom/nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json",
+    "wrapper_log": "/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T184103-p378750-tester-unified-v1001.log",
+    "verdict_json": "/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T184103-p378750-tester-unified-v1001.verdict-1.json",
+    "controller_run_dir": "/home/vscode/controller/remote-gates/rgw-20261213T184103-p378750-tester-unified-v1001",
+    "controller_artifacts_dir": "/home/vscode/controller/remote-gates/rgw-20261213T184103-p378750-tester-unified-v1001/artifacts/"
+  }
+}
