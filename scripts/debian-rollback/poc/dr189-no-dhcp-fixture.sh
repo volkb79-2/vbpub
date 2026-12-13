@@ -22,8 +22,10 @@ for candidate in $(ip -o -4 route show to default 2>/dev/null | awk '{for (i = 1
 done
 if [ -z "$iface" ]; then
   # No default route (the normal no-DHCP case): the only non-loopback interface that is UP.
+  # `ip -o link` prints a peer suffix for veth members (`eth0@if1854`), which is not a usable device
+  # name for tc, so strip it at the first `@`.
   iface=$(ip -o link show up 2>/dev/null \
-    | awk -F': ' '{print $2}' | grep -v '^lo$' | head -n1)
+    | awk -F': ' '{print $2}' | grep -v '^lo$' | head -n1 | sed 's/@.*//')
 fi
 [ -n "$iface" ] || { echo 'NO-DHCP-FIXTURE: no usable interface found' >&2; exit 1; }
 echo "NO-DHCP-FIXTURE: iface=$iface"
