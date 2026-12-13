@@ -1103,6 +1103,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     LOCK_PATH = args.lock_path or Path(os.environ.get(LOCK_PATH_ENV) or DEFAULT_LOCK_PATH)
+    args.lock_path = LOCK_PATH
     if args.command == "matrix":
         return _matrix()
     if not args.from_source or not args.start_state or not args.to_version:
