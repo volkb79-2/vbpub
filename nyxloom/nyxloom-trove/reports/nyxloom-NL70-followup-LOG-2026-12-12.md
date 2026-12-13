@@ -295,3 +295,13 @@
   must be implemented, gated on a new exact code head, and re-checked by the
   same Sol reviewer before local merge. Pi GitHub2 is also NOT SETTLED at this
   time for the account-balance reason above; no Volker fallback was used.
+
+## 2026-12-13 — current main and judged-code head
+
+- The local integration branch still contains `main` through `b92002a6`; local
+  `main` has moved to `361d692a06e466b909d05f72f63c13b5faa479c4`. The new delta
+  since `8982d03e` touches four agctl documentation files and no Nyxloom paths.
+- `git diff --name-only 5477009d38e5dd0934c420d423493e2cd5ffac3f..HEAD --
+  nyxloom/src nyxloom/tests nyxloom/tools` is empty: no judged code changed
+  after the latest passing gate. The worktree remains clean at the report/log
+  commit until the operator chooses an available implementation route.
