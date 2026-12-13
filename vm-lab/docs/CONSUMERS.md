@@ -637,9 +637,9 @@ get wrong:
   `eth0`. A fixture hard-coded to `eth0` attaches nothing on a ZFS guest and blocks nothing, and the
   resulting boot looks exactly like a clean proof.
 
-`scripts/debian-rollback/poc/dr189-no-dhcp-fixture.sh` is the fixture: it detects the interface, adds
-`clsact` with `matchall action drop` on both egress and ingress, deletes any lease already on disk, and
-then **self-proves**:
+`scripts/debian-rollback/poc/dr189-no-dhcp-fixture.sh` is the fixture: it detects the interface, raises
+it, adds `clsact` with `matchall action drop` on both egress and ingress, deletes any lease already on
+disk, and then **self-proves**:
 
 ```
 NO-DHCP-FIXTURE-ARMED iface=<name> egress_filters=<n> ingress_filters=<n>
@@ -650,6 +650,23 @@ That line must appear in the serial log of every run that claims no-DHCP. Withou
 unfounded: "no address" is also what an interface with no fixture at all produces. Teardown is
 `poc/dr189-review-fixture-teardown.sh`, which reads the armed interface back out of the marker file
 instead of assuming `eth0`.
+
+**Run it as the unit, not by hand, and make the proof reach the console.** The fixture's real context is
+`ExecStartPre` on `networking.service` (`poc/dr189-nodhcp-dropin.conf`). A hand-run is a different test,
+not a quicker one, and both of these were measured failures (2026-12-13) that a hand-run could not see:
+
+| Hand-run | Under `ExecStartPre` |
+|---|---|
+| The link is already up (a failed `ifup` raised it), so interface detection by `ip -o link show up` finds it | The fixture runs *before* `ifup`, so the NIC is still `state DOWN`, detection by `show up` matches only `lo`, and the script exits 1 without attaching anything |
+| stdout **is** the console, so `echo`-ing the proof works | stdout is captured into the journal, so an `echo`-only proof never reaches the serial log |
+
+The script therefore selects the interface from `ip -o link show` (no `up` filter), raises the link with
+`ip link set … up` before attaching the qdisc, and writes every diagnostic through a `prove()` helper
+that emits to stdout **and** `/dev/console` **and** `/dev/kmsg`. A test of this fixture, or a review of
+it, must run it **under a systemd unit with stdout redirected to a file** and assert the ARMED line
+arrives on a console-shaped sink; running it interactively proves nothing about the case it exists for.
+When reading a boot's serial log, wait for that boot's own last marker (e.g. the getty line) before
+concluding a line is absent — counting mid-boot reads a truncated log.
 
 ## TrueNAS
 
