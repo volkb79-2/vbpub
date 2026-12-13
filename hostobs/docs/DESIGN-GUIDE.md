@@ -520,10 +520,21 @@ direction can now pass as a silent column count.
 ## Start-up: a cgroup root that cannot be sampled is refused (D-P5-1, HOB-78)
 
 `Sampler::new` checks the configured `cgroup_root` before reading anything else: the path must
-exist, be a directory, and carry a readable `cgroup.controllers` file — the one entry every
+exist, name a directory, and carry a readable `cgroup.controllers` file — the one entry every
 cgroup2 directory has, the mount root included, and which a plain directory does not. A failure
 is `SamplerError::CgroupRoot`, which `main` prints as one stderr line naming the configured path
 and exits 2 (the same start-up refusal path as a bad store or a missing metric).
+
+**A path is judged by what it names, never by how it was spelled.** The metadata step is `lstat`
+(the path's own last component), so a symbolic link is accepted there and the marker read —
+which follows the link, as every reader the walk uses does — decides the verdict: a link to a
+cgroup2 tree passes, a link to a plain directory is refused for the missing marker, and the
+trailing-slash spelling of the same link reaches the same answer, because `lstat` resolves a
+trailing slash. Refusing a link with its own reason was rejected: one tree would then have two
+start-up verdicts depending on how the operator typed it, and the probe would refuse a root the
+documented demo tools' own `Path.is_dir()` preflight accepts. The root row's identity still
+comes from the path's own last component (`cgroup_identity` is `lstat`), unchanged by this item:
+a link root is keyed by the link's inode, which is a labelling oddity and not a refusal.
 
 **Why refuse rather than publish a status bit.** A wrong root yields zero rows on every tick, and
 the `probe.*` metrics that would say so live on the root row, which is then absent: the tree

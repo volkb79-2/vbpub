@@ -121,9 +121,17 @@ impl std::fmt::Display for CgroupRootError {
 /// root included, carries `cgroup.controllers`, while a plain directory does not. The file's
 /// *contents* are not interpreted: an empty list is a legal cgroup2 root (a cgroup namespace)
 /// and the controller names belong to the kernel version, not to this build.
+///
+/// A symbolic link is accepted here rather than refused, because every reader this check and
+/// the walk use follows one ([`Fs::read`], [`Fs::list`] and the sampler's own row lookups all
+/// resolve the path), so refusing a link would make the verdict depend on how the operator
+/// spelled a path rather than on the tree it names. The marker read below follows the link and
+/// decides: a link to a cgroup2 tree is accepted, a link to a plain directory is `NotCgroup2`.
+/// A trailing slash is the same tree spelled differently — `lstat` resolves it — so it changes
+/// nothing either way.
 fn check_cgroup_root(fs: &impl Fs, root: &Path) -> Result<(), CgroupRootError> {
     match fs.meta(root) {
-        Ok(meta) if meta.is_directory => {}
+        Ok(meta) if meta.is_directory || meta.is_symlink => {}
         Ok(_) => return Err(CgroupRootError::NotADirectory),
         // A parent component that is not a directory answers the same as an absent path.
         Err(FsError::NotFound | FsError::NotADirectory) => return Err(CgroupRootError::Missing),
@@ -2200,6 +2208,56 @@ mod tests {
             check_cgroup_root(&RealFs::new(), &plain),
             Err(CgroupRootError::NotCgroup2),
             "a readable directory without cgroup.controllers is refused"
+        );
+    }
+
+    #[test]
+    fn a_symlink_cgroup_root_is_judged_by_the_tree_it_names() {
+        // P-5's blocking finding: `RealFs::meta` is `lstat`, so a `cgroup_root` that *is* a
+        // link to a real cgroup2 tree was refused "is not a directory" — a false line about
+        // a path every reader follows, and one the demo tools' `Path.is_dir()` preflight
+        // accepts. The verdict must be a fact about the tree, never about the spelling.
+        //
+        // Through `RealFs`, and through the scratch helper rather than a raw `symlink(2)`:
+        // `tools/check-lints.py` refuses that token outside the store's write path, so the
+        // only legal way to make a link in this tree is the helper that owns the write.
+        let temp = hostobs_store::fsio::testdir::TempDir::new("sampler-cgroup-link");
+        temp.mkdir("tree");
+        temp.write_file("tree/cgroup.controllers", b"cpu memory pids\n");
+        let tree = temp.at("tree");
+        let link = temp.at("link-to-tree");
+        temp.symlink_to("link-to-tree", &tree);
+        assert_eq!(
+            check_cgroup_root(&RealFs::new(), &link),
+            Ok(()),
+            "a link to a cgroup2 tree names a tree this build can sample"
+        );
+        let slashed = PathBuf::from(format!("{}/", link.display()));
+        assert_eq!(
+            check_cgroup_root(&RealFs::new(), &slashed),
+            Ok(()),
+            "the trailing-slash spelling of the same link is the same tree"
+        );
+
+        // A link to a plain directory is refused for what it names, not for being a link:
+        // the marker is missing, which is the answer a plain directory gets at any spelling.
+        temp.mkdir("plain");
+        let plain = temp.at("plain");
+        temp.symlink_to("link-to-plain", &plain);
+        assert_eq!(
+            check_cgroup_root(&RealFs::new(), &temp.at("link-to-plain")),
+            Err(CgroupRootError::NotCgroup2),
+            "a link to a directory with no marker is not a cgroup2 tree"
+        );
+
+        // A link to a regular file resolves to the file, and `<file>/cgroup.controllers`
+        // does not exist: `NotCgroup2`, never a claim that the path is not a directory.
+        temp.write_file("file", b"not a tree\n");
+        temp.symlink_to("link-to-file", &temp.at("file"));
+        assert_eq!(
+            check_cgroup_root(&RealFs::new(), &temp.at("link-to-file")),
+            Err(CgroupRootError::NotCgroup2),
+            "a link to a file is not a cgroup2 tree either"
         );
     }
 

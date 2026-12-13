@@ -33,11 +33,16 @@
   `CGROUP_CONTROLLERS_MAX_BYTES`) is what distinguishes a cgroup2 tree from a plain directory —
   metadata and one bounded read, never the file's contents, so a plain directory carrying such a
   file still passes by design, and a root unmounted *after* start-up is not covered (`D-P5-1`; both
-  costs in DESIGN-GUIDE `:475-500`). Witnesses:
-  `a_cgroup_root_that_is_not_a_cgroup2_tree_is_a_startup_refusal` (`bins/probe/src/sampler.rs:2113`)
+  costs in DESIGN-GUIDE `:475-500`). A `cgroup_root` that is a symbolic link is judged by the tree
+  it names, not by the spelling: the marker read follows the link, so a link to a cgroup2 tree is
+  accepted, a link to a plain directory is refused `NotCgroup2`, and a trailing slash changes
+  nothing. Witnesses:
+  `a_cgroup_root_that_is_not_a_cgroup2_tree_is_a_startup_refusal` (`bins/probe/src/sampler.rs:2123`)
   for the four states and the exact message, and
-  `the_committed_cgroup_fixture_tree_passes_the_check_through_real_fs` (`:2176`) so the committed
-  fixture tree passes through the production filesystem and `fixtures/proc` is refused.
+  `the_committed_cgroup_fixture_tree_passes_the_check_through_real_fs` (`:2198`) so the committed
+  fixture tree passes through the production filesystem and `fixtures/proc` is refused, and
+  `a_symlink_cgroup_root_is_judged_by_the_tree_it_names` (`:2215`) for a link to a tree (both
+  spellings), a link to a plain directory and a link to a file.
 
 - **Changed (P-5 item 3, HOB-79):** each metric's value type is part of its declaration. `ValueType`
   is a required argument of `declare` — a required argument rather than an `Option` filled later,
