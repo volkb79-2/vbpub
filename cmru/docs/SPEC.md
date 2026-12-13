@@ -510,7 +510,13 @@ operation, so there is no second mutable source to preserve.
 
 A missing drain root, a non-directory, an inside-caller destination, a destination coordinate
 that is or crosses a symlink, and an occupied immutable destination MUST refuse with exit 4
-before worktree cleanup. Each project's destination MUST be checked before that project's
+before worktree cleanup. CMRU MUST resolve and validate the root during launcher preflight,
+before family dispatch, workspace creation, tagging, building, publishing, or promotion.
+`--dry-run` MUST perform the same validation and report the resolved destination while
+changing nothing. A resumed release MUST reuse that preflight resolution rather than resolve
+the path again against a changed working directory, and MUST validate it against the recorded
+transaction worktree before dispatching the child; an unsafe resume target MUST refuse while
+naming the recorded path. Each project's destination MUST be checked before that project's
 first output move. The refused release MUST keep its internal transaction available for
 inspection. Without `--drain-root`, successful retention keeps the
 S3.5 caller-local coordinates, and the completion report MUST emit one prominent warning before

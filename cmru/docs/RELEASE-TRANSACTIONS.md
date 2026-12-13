@@ -319,8 +319,13 @@ degrades only the evidence outcome.
 The destination base above is the caller worktree unless `release --drain-root PATH` supplies
 an explicit durable directory. The drain root must already exist and resolve outside the caller
 worktree and CMRU's internal transaction worktree. It must contain no symlinked destination
-coordinate or occupied immutable record. CMRU
-moves the validated logs, artifacts, and evidence directly to the same
+coordinate or occupied immutable record. CMRU resolves and validates it once in launcher
+preflight, before family dispatch and transaction-workspace creation, then carries that exact
+path through the successful-release retention step. `--dry-run` runs the same validation and
+reports the resolved destination without changing anything. Resume reuses the preflight result;
+it does not resolve a relative path again after the working directory could have changed, and it
+refuses a destination inside the recorded transaction before dispatching the child. CMRU moves
+the validated logs, artifacts, and evidence directly to the same
 `<project>/logs...`, `<project>/artifacts...`, and `<project>/evidence...` coordinates below
 that root, so the internal transaction and caller worktree contain no second mutable copy.
 Each project's drain-root destination is checked before that project's first output move, and

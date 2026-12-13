@@ -769,11 +769,14 @@ Successful-release logs, declared `artifact_dirs`, and declared gate `evidence_p
 retained by default. Pass `--drain-root PATH` to move those validated coordinates directly to
 an existing durable directory outside the caller worktree, preserving their immutable IDs and
 `release.json` / `evidence.json` inventories. This is required in practice for releases driven
-from a removable `rel-*` worktree. CMRU refuses an absent drain root, one inside the caller
-worktree, a destination that crosses a symlink, or an already occupied immutable coordinate
-before removing its internal transaction. Without `--drain-root`, a successful release keeps
-the existing local retention and prints one warning naming every retained path plus this exact
-future-release remedy before reporting success. See the
+from a removable `rel-*` worktree. CMRU resolves and validates the root before dispatch,
+workspace creation, tagging, building, publishing, or promotion; `--dry-run` performs the same
+validation and prints the resolved destination without changing anything. A resumed release
+reuses that preflight resolution and refuses a root inside its recorded transaction before
+dispatching the child. CMRU refuses an absent drain root, one inside the caller worktree, a
+symlinked root or destination, or an already occupied immutable coordinate. Without
+`--drain-root`, a successful release keeps the existing local retention and prints one warning
+naming every retained path plus this exact future-release remedy before reporting success. See the
 [consumer recipe](docs/CONSUMERS.md#drain-release-evidence-from-a-rel-worktree) and the
 [transaction contract](docs/RELEASE-TRANSACTIONS.md#successful-output-retention).
 
