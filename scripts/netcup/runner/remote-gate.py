@@ -37,6 +37,11 @@ SHA_RE = re.compile(r"^[0-9a-f]{40,64}$")
 DEFAULT_OUT = "/home/vscode/vbpub-release-program-20261027/remote-gates"
 DEFAULT_HOSTS = os.path.expanduser("~/.config/remote-gate/hosts.json")
 VERDICT_RE = re.compile(r"lane '?([A-Za-z0-9_.:-]+)'? verdict ([A-Z_]+)")
+CHECKOUT_LINE_RE = re.compile(
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z "
+    r"checkout \S+ at ([0-9a-f]{40,64})$",
+    re.MULTILINE,
+)
 
 
 class GateError(Exception):
@@ -196,6 +201,9 @@ class Ctx:
     runner: Runner
     hosts: dict
     out_dir: Path
+    # The hosts-file spelling this invocation was started with, so the launch hint can print a command
+    # an operator can actually run (CTL-28/NC-71: the default path does not exist in this estate).
+    hosts_file: Optional[str] = None
     sleep: Callable[[float], None] = time.sleep
     now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.timezone.utc)
     say: Callable[[str], None] = lambda s: print(s, flush=True)
@@ -890,8 +898,9 @@ until mem_admit_ok; do
 done
 log "memory admission ok (waited ${waited}s): ${MEM_LAST}"
 fi
-args=("$LANE" "${EXTRA[@]}")
+args=("$LANE")
 [[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")
+args+=("${EXTRA[@]}")
 log "run-gate ${args[*]} (cwd $CKIN/$PROJ, run-gate $RG_VER)"
 LANE_STARTED=1
 docker exec -u vscode -w "$CKIN/$PROJ" -e RUN_GATE_TESTER_UNIFIED_IMAGE="$IMAGE" -e RUN_GATE_ALLOW_MAIN_CHECKOUT=1 -e ASSAY_GATE_HOST_REPO_ROOT="$HOME/checkouts/$REPO" -e RUN_GATE_PROFILE=off "${ENVX[@]}" \
@@ -1267,7 +1276,11 @@ def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
     if r.rc != 0:
         raise GateError(f"{host.name}: could not start the job: {(r.err or r.out).strip()[:200]}", 3)
     ctx.say(f"started: id={name} host={host.name} sha={st['sha'][:12]} lane={lane} dir={run_dir}")
-    ctx.say(f"follow with: remote-gate status {name} | logs {name} | collect {name} | cancel {name}")
+    _hint = f"--hosts-file {ctx.hosts_file}" if ctx.hosts_file else "--hosts-file <the wrapper's hosts file>"
+    ctx.say(
+        f"follow with: remote-gate {_hint} --out-dir {ctx.out_dir} status {name} "
+        f"| logs -f {name} | collect {name} | cancel {name}"
+    )
     if a.detach:
         return 0
     return follow(ctx, host, meta, run_dir, a.poll)
@@ -1321,6 +1334,11 @@ def follow(ctx: Ctx, host: Host, meta: dict, run_dir: Path, poll: float) -> int:
 def verdict_of(text: str, lane: str) -> str:
     found = VERDICT_RE.findall(text)
     return found[-1][1] if found else "UNKNOWN"
+
+
+def job_binds_sha(job_log: str, sha: str) -> bool:
+    """True only for the job's own whole checkout line, never for echoed run-gate argv."""
+    return any(m.group(1) == sha for m in CHECKOUT_LINE_RE.finditer(job_log))
 
 
 REASON_RE = re.compile(r"verdict [A-Z_]+;(?: exit_code \d+;)? reason ([^;\n]+)")
@@ -1431,6 +1449,10 @@ def collect(ctx: Ctx, host: Host, meta: dict, run_dir: Path) -> int:
         verdict = "PREREQ_MISSING"
     if rc == 143:
         verdict = "CANCELLED"
+    if verdict == "PASS" and not job_binds_sha(job_log, meta["sha"]):
+        (run_dir / "result.json").unlink(missing_ok=True)
+        raise GateError(
+            f"run {name}: lane {meta['lane']} reported PASS but job.log does not bind checkout to {meta['sha']}", 3)
     reason = reason_of(lane_log, job_log, verdict, rc)
     result = {"lane": meta["lane"], "verdict": verdict, "exit_code": rc}
     if reason:
@@ -1545,7 +1567,7 @@ def main(argv: Optional[Sequence[str]] = None, ctx: Optional[Ctx] = None) -> int
     a = parser().parse_args(args)
     try:
         if ctx is None:
-            ctx = Ctx(runner=Runner(), hosts=load_hosts(a.hosts_file), out_dir=Path(a.out_dir))
+            ctx = Ctx(runner=Runner(), hosts=load_hosts(a.hosts_file), out_dir=Path(a.out_dir), hosts_file=a.hosts_file)
         return {"run": cmd_run, "status": cmd_status, "logs": cmd_logs, "collect": cmd_collect, "cancel": cmd_cancel}[a.cmd](ctx, a)
     except GateError as e:
         print(f"remote-gate: {e}", file=sys.stderr)

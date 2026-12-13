@@ -29,6 +29,7 @@ def _write_bundle(
     wheel_enabled: bool = False,
     fmt: str = "xztar",
     keep_tree: bool | None = None,
+    extra_secret_names: tuple[str, ...] = (),
 ) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     archive_rows = [
@@ -38,6 +39,10 @@ def _write_bundle(
     ]
     if keep:
         archive_rows.append("keep = " + json.dumps(list(keep)))
+    if extra_secret_names:
+        archive_rows.append(
+            "extra_secret_names = " + json.dumps(list(extra_secret_names))
+        )
     if keep_tree is not None:
         archive_rows.append(f"keep_tree = {str(keep_tree).lower()}")
     rows = [
@@ -171,6 +176,111 @@ def test_copy_without_keep_warns_and_omits_excluded_source_files(tmp_path, capsy
     assert "src/app-defaults.env" not in manifest["files"]
     assert "src/cacert.pem" not in manifest["files"]
     assert "src/pyproject.toml" not in manifest["files"]
+
+
+def test_ki167_protected_names_agree_across_copy_archive_and_manifest(tmp_path, capsys):
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    protected = (
+        "SERVER.PEM", "prod.ENV", ".ENV", ".env.local", ".ENV.Local",
+        ".env.defaults", ".env.example", "id_rsa", "ID_RSA", "credentials.json",
+        "team-secret",
+    )
+    for name in protected:
+        (source / name).write_text("protected material\n", encoding="utf-8")
+    (source / "public-pem.txt").write_text("public text\n", encoding="utf-8")
+    config = _write_bundle(tmp_path, extra_secret_names=("team-secret",))
+
+    archive = bundle.run_bundle(config, manifest_project="demo", manifest_tag="demo-v1.2.3")
+
+    manifest, names = _archive_contents(archive)
+    warnings = capsys.readouterr().err
+    for name in protected:
+        assert f"app/src/{name}" not in names
+        assert f"src/{name}" not in manifest["files"]
+        assert f"src/{name}" in warnings
+    assert "app/src/public-pem.txt" in names
+    assert "src/public-pem.txt" in manifest["files"]
+
+
+@pytest.mark.parametrize(
+    "filename, extra_secret_names",
+    [
+        ("SERVER.PEM", ()),
+        ("prod.ENV", ()),
+        (".ENV", ()),
+        (".env.local", ()),
+        (".ENV.Local", ()),
+        (".env.defaults", ()),
+        ("id_rsa", ()),
+        ("credentials.json", ()),
+        ("team-secret", ("team-secret",)),
+    ],
+)
+def test_ki167_stage_created_protected_names_fail_closed(
+    tmp_path, filename, extra_secret_names,
+):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.py").write_text("print('ok')\n", encoding="utf-8")
+    config = _write_bundle(
+        tmp_path, stage=True, extra_secret_names=extra_secret_names,
+    )
+
+    def runner(_argv, _cwd):
+        (tmp_path / "dist/app" / filename).write_text("stage secret\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=filename):
+        bundle.run_bundle(
+            config, runner=runner, manifest_project="demo", manifest_tag="demo-v1.2.3",
+        )
+    assert not list((tmp_path / "dist").glob("*.tar.xz"))
+
+
+def test_ki167_keep_is_exact_and_case_sensitive_for_protected_names(tmp_path, capsys):
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    for name in (".env.example", ".ENV.EXAMPLE", "cacert.pem", "CACERT.PEM"):
+        (source / name).write_text("public material\n", encoding="utf-8")
+    config = _write_bundle(
+        tmp_path, keep=("src/.env.example", "src/cacert.pem"),
+    )
+
+    archive = bundle.run_bundle(config, manifest_project="demo", manifest_tag="demo-v1.2.3")
+
+    manifest, names = _archive_contents(archive)
+    assert "app/src/.env.example" in names and "src/.env.example" in manifest["files"]
+    assert "app/src/cacert.pem" in names and "src/cacert.pem" in manifest["files"]
+    assert "app/src/.ENV.EXAMPLE" not in names
+    assert "src/.ENV.EXAMPLE" not in manifest["files"]
+    assert "app/src/CACERT.PEM" not in names
+    assert "src/CACERT.PEM" not in manifest["files"]
+    assert "src/.ENV.EXAMPLE" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "extra_secret_names, error",
+    [
+        (("build/team-secret",), "one exact filename"),
+        (("*.secret",), "glob syntax"),
+        (("team-secret", "TEAM-SECRET"), "duplicate name"),
+    ],
+)
+def test_ki167_extra_secret_names_validate_as_additive_basenames(
+    tmp_path, extra_secret_names, error,
+):
+    config = _write_bundle(tmp_path, extra_secret_names=extra_secret_names)
+    with pytest.raises(ValueError, match=error):
+        bundle.parse_config(config)
+
+
+def test_ki167_configured_secret_names_cannot_be_kept(tmp_path):
+    config = _write_bundle(
+        tmp_path, keep=("team-secret",), extra_secret_names=("team-secret",),
+    )
+    with pytest.raises(ValueError, match="non-keepable"):
+        bundle.parse_config(config)
 
 
 def test_copy_still_rejects_missing_configured_excluded_file(tmp_path):

@@ -120,7 +120,7 @@ def _install_candidate_facts(monkeypatch, root, candidates):
 def _install_abandon_inspection(
     monkeypatch, root, candidate, *, scope=None, configs=None, snapshot=None,
     attempts=None, local_tags=None, remote_tags=None, heads=None, merge_codes=None,
-    real_git=False,
+    real_git=False, candidate_head="c" * 40,
 ):
     _install_candidate_facts(monkeypatch, root, [candidate])
     if scope is not None:
@@ -154,12 +154,18 @@ def _install_abandon_inspection(
         # Local ancestry questions go to the real repository at `root`.
         return
     outcomes = dict(merge_codes or {})
-    monkeypatch.setattr(
-        cli, "run_local_git",
-        lambda _root, *args, **_kwargs: SimpleNamespace(
-            returncode=outcomes.get(args[2] if len(args) > 2 else args[-1], 1), stdout="", stderr="",
-        ),
-    )
+    def run_local_git(_root, *args, **_kwargs):
+        if args[:2] == ("rev-parse", "refs/heads/" + candidate.branch):
+            return SimpleNamespace(returncode=0, stdout=candidate_head + "\n", stderr="")
+        return SimpleNamespace(
+            returncode=outcomes.get(
+                args[2] if len(args) > 2 else args[-1], 1
+            ),
+            stdout="",
+            stderr="",
+        )
+
+    monkeypatch.setattr(cli, "run_local_git", run_local_git)
 
 
 def _invoke_abandon(candidate, *, branch=None, dry_run=True, yes=False, runtime=None):
@@ -1245,7 +1251,10 @@ def test_rel03_legacy_abandon_keeps_a_tag_exactly_at_the_base_suspicious(
     candidate = _legacy_inspect(monkeypatch, repo, branch, base, base)
 
     assert _invoke_abandon(candidate, branch=branch) == exit_codes.REFUSED
-    assert "no pre-attempt origin tag snapshot" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "no pre-attempt origin tag snapshot" in output
+    assert "git merge-base --is-ancestor" in output and "git ls-remote --tags origin" in output
+    assert f"git worktree remove {candidate.path}" in output and f"git branch -D {branch}" in output
 
 
 def test_rel03_legacy_abandon_refuses_a_tag_on_a_candidate_only_commit(
@@ -1307,15 +1316,28 @@ def test_rel03_legacy_abandon_refuses_when_the_base_ancestry_cannot_be_inspected
     assert "could not inspect remote tag alpha-v9" in capsys.readouterr().out
 
 
-def test_abandon_refuses_selected_scope_tag_changes_since_snapshot(monkeypatch, tmp_path, capsys):
+def test_abandon_withholds_a_new_scope_tag_that_points_at_the_candidate(
+    monkeypatch, tmp_path, capsys,
+):
     candidate = _workspace(tmp_path, "cmru-release-20260924_120000-alpha-ab12cd")
+    head = "d" * 40
+    remote_candidate = "e" * 40
     _install_abandon_inspection(
         monkeypatch, tmp_path, candidate, snapshot={},
-        remote_tags={"refs/tags/alpha-v9": "d" * 40},
+        remote_tags={"refs/tags/alpha-v9": head}, candidate_head=head,
+        heads={
+            "refs/heads/main": "b" * 40,
+            "refs/heads/" + candidate.branch: remote_candidate,
+        },
+        merge_codes={remote_candidate: 0},
     )
+    monkeypatch.setattr(transaction, "backup_was_pushed", lambda *_: True)
 
     assert _invoke_abandon(candidate, branch=candidate.branch) == exit_codes.REFUSED
-    assert "selected-scope release tag refs that changed" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "selected-scope release tag refs that changed" in output and "tags pointing at candidate head: alpha-v9" in output
+    assert f"git merge-base --is-ancestor {head} " in output and f"git worktree remove {candidate.path}" in output
+    assert f"--force-with-lease=refs/heads/{candidate.branch}:{remote_candidate}" in output
 
 
 def test_abandon_refuses_a_baseline_tag_that_disappeared_from_origin(
@@ -1333,7 +1355,109 @@ def test_abandon_refuses_a_baseline_tag_that_disappeared_from_origin(
     assert _invoke_abandon(candidate, branch=candidate.branch) == exit_codes.REFUSED
     output = capsys.readouterr().out
     assert "selected-scope release tag refs that changed" in output
-    assert "origin/refs/tags/alpha-v9" in output
+    assert "origin/refs/tags/alpha-v9" in output and "changed selected-scope tag ref(s) disappeared: alpha-v9" in output
+
+
+@pytest.mark.parametrize("mutate", [False, True])
+def test_abandon_retires_an_unreachable_untagged_candidate_despite_a_new_scope_tag(
+    monkeypatch, tmp_path, capsys, mutate,
+):
+    candidate = _workspace(tmp_path, "cmru-release-20260924_120000-alpha-ab12cd")
+    head = "c" * 40
+    _install_abandon_inspection(
+        monkeypatch, tmp_path, candidate, snapshot={},
+        remote_tags={"refs/tags/alpha-v9": "d" * 40},
+        candidate_head=head, merge_codes={head: 1},
+    )
+    calls = []
+    if mutate:
+        monkeypatch.setattr(
+            transaction, "abandon_workspace",
+            lambda _root, ws, **kwargs: calls.append((ws.branch, kwargs)),
+        )
+    else:
+        monkeypatch.setattr(
+            transaction, "abandon_workspace",
+            lambda *_args, **_kwargs: pytest.fail("dry-run called abandon_workspace"),
+        )
+
+    assert _invoke_abandon(
+        candidate, branch=candidate.branch, dry_run=not mutate, yes=mutate,
+    ) == 0
+
+    output = capsys.readouterr().out
+    assert f"candidate head: {head}" in output and "): no" in output
+    assert "origin tags pointing at candidate head: none" in output and "tags: alpha-v9" in output
+    assert "remote refs/assets removed: none" in output and "retirable:" in output
+    assert bool(calls) is mutate
+
+
+def test_abandon_withholds_a_reachable_candidate_with_an_operator_path(
+    monkeypatch, tmp_path, capsys,
+):
+    candidate = _workspace(tmp_path, "cmru-release-20260924_120000-alpha-ab12cd")
+    head = "c" * 40
+    _install_abandon_inspection(
+        monkeypatch, tmp_path, candidate, snapshot={},
+        remote_tags={"refs/tags/alpha-v9": "d" * 40},
+        candidate_head=head, merge_codes={head: 0},
+    )
+
+    assert _invoke_abandon(candidate, branch=candidate.branch) == exit_codes.REFUSED
+    output = capsys.readouterr().out
+    assert "reachable from origin/main" in output and "): yes" in output
+    assert "withholding because the candidate head is reachable from origin/main" in output
+    assert f"git merge-base --is-ancestor {head} " in output and "git ls-remote --tags origin" in output
+    assert f"cmru abandon {candidate.branch} --dry-run" in output and f"git branch -D {candidate.branch}" in output
+
+
+@pytest.mark.parametrize(
+    "candidate_head,merge_code,expected",
+    [
+        ("not-an-object-id", None, "the candidate head cannot be verified"),
+        ("c" * 40, 2, "candidate ancestry cannot be determined"),
+    ],
+)
+def test_abandon_tag_change_evidence_fails_closed_when_unverifiable(
+    monkeypatch, tmp_path, capsys, candidate_head, merge_code, expected,
+):
+    candidate = _workspace(tmp_path, "cmru-release-20260924_120000-alpha-ab12cd")
+    _install_abandon_inspection(
+        monkeypatch, tmp_path, candidate, snapshot={},
+        remote_tags={"refs/tags/alpha-v9": "d" * 40},
+        candidate_head=candidate_head,
+        merge_codes={candidate_head: merge_code} if merge_code is not None else {},
+    )
+
+    assert _invoke_abandon(candidate, branch=candidate.branch) == exit_codes.REFUSED
+    assert expected in capsys.readouterr().out
+
+
+def test_abandon_rechecks_all_origin_tags_before_mutating(
+    monkeypatch, tmp_path, capsys,
+):
+    candidate = _workspace(tmp_path, "cmru-release-20260924_120000-alpha-ab12cd")
+    head = "c" * 40
+    _install_abandon_inspection(
+        monkeypatch, tmp_path, candidate, snapshot={},
+        remote_tags={"refs/tags/alpha-v9": "d" * 40},
+        candidate_head=head, merge_codes={head: 1},
+    )
+    tag_scans = iter([
+        {"refs/tags/alpha-v9": "d" * 40},
+        {"refs/tags/alpha-v9": "d" * 40, "refs/tags/beta-v9": head},
+    ])
+    monkeypatch.setattr(cli, "_read_origin_tag_refs", lambda *_a, **_k: next(tag_scans))
+    monkeypatch.setattr(
+        transaction, "abandon_workspace",
+        lambda *_a, **_k: pytest.fail("changed tag evidence reached abandonment"),
+    )
+
+    with pytest.raises(CliFailure, match="candidate head or origin tag evidence changed"):
+        _invoke_abandon(
+            candidate, branch=candidate.branch, dry_run=False, yes=True,
+        )
+    assert "retirable:" in capsys.readouterr().out
 
 
 def test_abandon_a_scope_without_a_git_tag_project_and_without_a_record_stays_withheld(
@@ -1736,6 +1860,8 @@ def test_abandon_checks_remote_tag_metadata_and_detects_release_coordinates(
             return subprocess.CompletedProcess(argv, 0, heads, "")
         if argv[:3] == ["git", "ls-remote", "--tags"]:
             return subprocess.CompletedProcess(argv, 0, tag_output, "")
+        if argv[:2] == ["git", "rev-parse"]:
+            return subprocess.CompletedProcess(argv, 0, "e" * 40 + "\n", "")
         if argv[:2] == ["git", "merge-base"]:
             # The tag is on the candidate and descends from the recorded base.
             return subprocess.CompletedProcess(argv, 0, "", "")
@@ -1776,6 +1902,8 @@ def test_abandon_refuses_a_new_release_tag_at_the_original_snapshot_commit(
             )
         if argv[:3] == ["git", "ls-remote", "--tags"]:
             return subprocess.CompletedProcess(argv, 0, tag_output, "")
+        if argv[:2] == ["git", "rev-parse"]:
+            return subprocess.CompletedProcess(argv, 0, "a" * 40 + "\n", "")
         if argv[:2] == ["git", "merge-base"]:
             merge_calls += 1
             return subprocess.CompletedProcess(argv, 1 if merge_calls == 1 else 0, "", "")
@@ -2236,7 +2364,7 @@ def test_ki98_publication_record_changed_after_confirmation_aborts(monkeypatch, 
         _invoke_abandon(candidate, branch=candidate.branch, dry_run=False, runtime=runtime)
 
 
-def test_ki98_mixed_scope_with_tag_on_origin_and_unmarked_untagged_project_is_withheld(
+def test_ki98_mixed_scope_with_an_external_tag_change_and_unmarked_untagged_project_is_abandonable(
     monkeypatch, tmp_path, capsys,
 ):
     candidate = _untagged_case(
@@ -2248,8 +2376,8 @@ def test_ki98_mixed_scope_with_tag_on_origin_and_unmarked_untagged_project_is_wi
         remote_tags={"refs/tags/alpha-v1": "d" * 40, "refs/tags/alpha-v1^{}": "d" * 40},
     )
 
-    assert _invoke_abandon(candidate, branch=candidate.branch) == exit_codes.REFUSED
-    assert "selected-scope release tag refs that changed" in capsys.readouterr().out
+    assert _invoke_abandon(candidate, branch=candidate.branch) == 0
+    assert "retirable:" in capsys.readouterr().out
 
 
 def test_ki98_mixed_scope_with_tagged_project_in_results_and_unmarked_untagged_is_withheld(
