@@ -15,6 +15,7 @@ use std::io::Read;
 use std::os::unix::net::UnixListener;
 use std::path::{Component, Path, PathBuf};
 
+use hostobs_serve::backend::Caps;
 use hostobs_serve::limits::Level;
 use hostobs_serve::server::ServerLimits;
 use hostobs_store::error::StoreError;
@@ -107,6 +108,21 @@ impl Config {
             max_bytes: self.facts_max_bytes,
             reply_max_bytes,
         }
+    }
+
+    /// The optional sources this probe's backend answers from (WIRE.md section 4.4).
+    ///
+    /// It is derived at start-up from what this configuration actually installs, and it is
+    /// the ONE place the probe decides it, so a capability cannot drift from the tier plan.
+    /// The plan-v4 store declares the hot/warm/cold history tiers, but a tier is bytes, not
+    /// an answer: this process installs the explicit no-source query seam over it
+    /// (`hostobs_probe::live`: `unavailable_query_backend!`; P5c/`HOB-62` supplies the reader)
+    /// and has no process reader either. The derived set is therefore empty, and a verb that
+    /// needs a source is neither advertised in `hello.verbs` nor served. A build that installs
+    /// a reader declares `Caps::HISTORY` or `Caps::PROCS` here, beside the plan it reads.
+    #[must_use]
+    pub(crate) fn caps(&self) -> Caps {
+        Caps::NONE
     }
 
     /// Build the named plan-v4 store for this process epoch and explicit configured paths.
@@ -787,6 +803,7 @@ mod tests {
         ServerLimits, StoreSettings, KEY_AUTHORED_ROOTS, MAX_CAP_BYTES, MAX_CONFIG_BYTES,
         MAX_RING_BYTES,
     };
+    use hostobs_serve::backend::Caps;
 
     const EXAMPLE: &str = r#"[probe]
 levels = ["observe", "operator"]   # served levels
@@ -1029,6 +1046,22 @@ events_ring_bytes = 4194304
         );
         let error = one_line(parse(&text).expect_err("cap below segment bound"));
         assert!(error.contains("store.events_cap_bytes"), "{error}");
+    }
+
+    #[test]
+    fn the_capability_set_is_derived_beside_the_tier_plan_and_a_tier_is_not_a_source() {
+        // The configuration's own plan declares the three history tiers, and the derived
+        // capability set is still empty: this build installs no reader over them. Kills the
+        // derivation that treats a tier as a source, which would advertise `snapshot_at`
+        // and `series_batch` and then answer the temporary `budget` refusal HOB-135 fixed.
+        let config = parse(EXAMPLE).expect("the documented example");
+        let store = config.store_config(9).expect("planned store");
+        let tiers: Vec<&str> = store.tiers.iter().map(|tier| tier.name.as_str()).collect();
+        assert_eq!(tiers, ["hot", "warm", "cold"]);
+        assert_eq!(config.caps(), Caps::NONE);
+        assert!(!config.caps().has(Caps::HISTORY));
+        assert!(!config.caps().has(Caps::PROCS));
+        assert!(config.caps().is_empty());
     }
 
     #[test]

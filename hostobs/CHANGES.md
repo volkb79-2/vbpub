@@ -2,6 +2,104 @@
 
 ## [Unreleased]
 
+- **Changed (P-5 item 4, HOB-77):** `hello.epoch` is an exact `u64` a client must not float. WIRE
+  §4.4 and §4.5 now say so where the field is described, because a JSON reader that takes the
+  digits through an `f64` silently answers `2^53` for `2^53 + 1` — an epoch that then compares
+  equal to the wrong process. Both clients keep the digits exact and are witnessed by one committed
+  fixture, `fixtures/hello/hello-epoch-above-2-53.json`: `an_epoch_above_two_to_the_fifty_three_parses_exactly`
+  (`crates/client/src/hello.rs:247`) reads it through `parse_hello`, and
+  `test_an_epoch_above_2_53_is_compared_exactly` (`python/tests/test_client_conn.py:68`) sends the
+  file's own bytes as the REP's `result` through the strict decoder. Each test also guards that
+  `2^53 + 1`'s nearest double is `2^53`, so a reader that floats the field changes the answer. The
+  string wire form was considered and refused on compatibility cost (no `D` id; `docs/reports/P5-REPORT-20261213.md` §2).
+
+- **Added (P-5 item 1, HOB-94):** `unavailable` — `current` before the first tick has a code of its
+  own instead of a detail on `internal`. It enters §10 at position 24, before `internal`, so the
+  closed list keeps one code per state; §9.1 keeps it minor 0, so `PROTO_MINOR` is unchanged at 2,
+  and it is not in `Code::fatal()`, so a retrying client keeps its connection
+  (`the_fatal_set_is_exactly_the_ten_codes`, `crates/serve/tests/serving_hostile.rs:394`). The
+  status poll that consumers were told to use instead is gone from `crates/client/examples/watch.rs`;
+  `read_current` retries the typed code for ≤30 s. Witnesses:
+  `conn_current_before_the_first_tick_is_unavailable_without_a_block` (`crates/serve/src/conn.rs:3674`)
+  and the one-registry-in-every-copy tests (`crates/serve/tests/error_codes.rs`,
+  `crates/client/tests/error_codes.rs`, `python/tests/test_closed_vocabularies.py`). The example's
+  retry loop itself has no witness (no fake-client harness for an example binary) — stated in
+  `docs/reports/P5-REPORT-20261213.md` §4.
+
+- **Fixed (P-5 item 2, HOB-78):** a `cgroup_root` that cannot be sampled is now refused at start-up
+  instead of producing an empty-looking probe. `Sampler::new` checks the configured root first and
+  returns `CgroupRootError::{Missing, NotADirectory, Unreadable, NotCgroup2}`; `main` exits 2 with
+  one stderr line naming the path and the reason. A readable `cgroup.controllers` (≤4 KiB,
+  `CGROUP_CONTROLLERS_MAX_BYTES`) is what distinguishes a cgroup2 tree from a plain directory —
+  metadata and one bounded read, never the file's contents, so a plain directory carrying such a
+  file still passes by design, and a root unmounted *after* start-up is not covered (`D-P5-1`; both
+  costs in DESIGN-GUIDE `:475-500`). Witnesses:
+  `a_cgroup_root_that_is_not_a_cgroup2_tree_is_a_startup_refusal` (`bins/probe/src/sampler.rs:2113`)
+  for the four states and the exact message, and
+  `the_committed_cgroup_fixture_tree_passes_the_check_through_real_fs` (`:2176`) so the committed
+  fixture tree passes through the production filesystem and `fixtures/proc` is refused.
+
+- **Changed (P-5 item 3, HOB-79):** each metric's value type is part of its declaration. `ValueType`
+  is a required argument of `declare` — a required argument rather than an `Option` filled later,
+  so the invariant is compile-time and no silent `u64` default can reappear — and the sampler reads
+  `metric_spec` instead of guessing a type from a metric's name. `derived.cpu_pct` is declared `F64`
+  and publishes no column, as WIRE §4.7 requires. Witnesses:
+  `a_value_type_comes_from_the_declaration_not_from_the_metric_name` (`bins/probe/src/sampler.rs:1685`),
+  `every_published_column_carries_the_registrys_value_type` (`:1710`),
+  `every_registered_metric_declares_a_value_type_its_kind_can_carry`
+  (`crates/model/src/metric.rs:1734`), and the redeclaration identity arm (`value_type` is part of a
+  metric's identity, `metric.rs:1356-1361`). Not witnessed: that every *declaration* matches the value a
+  writer emits — only metrics with measured-value assertions would fail a wrong declaration (`docs/reports/P5-REPORT-20261213.md` §4).
+  The extra fact puts `declare_with` one argument over clippy's limit, so it carries an
+  `#[expect(clippy::too_many_arguments)]` whose reason names the spec-value alternative (64 call
+  sites, and an `Option` `None` that would be a silent "no requirement") and why the positional
+  form is safe here (all seven parameters are distinct nominal types). `declare` itself counts
+  exactly seven of the seven clippy allows, so the next declaration fact is where that spec value
+  becomes mandatory (`crates/model/src/metric.rs:645`).
+
+- **Changed (P-3, HOB-135):** availability is a property of the backend, not of the static
+  verb table. `Backend::caps()` declares the optional sources a backend answers from
+  (`Caps::{NONE,HISTORY,PROCS}`); each `verbs::VERBS` row names the source its answer reads
+  (`needs`), and one function `serves(verb, level, caps)` builds both `hello.verbs` and
+  `classify` step 9, so an advertised verb and a dispatched verb cannot disagree. The probe
+  derives `Caps::NONE` at start-up (`Config::caps`) because it holds no history tier and no
+  process reader, so observe/operator `hello` now lists `hello`, `status`, `current`,
+  `subscribe`, `unsubscribe`, `events`, `spans`; a lawful request for `snapshot_at`,
+  `series_batch` or `procs` answers `unknown-verb` (permanent) instead of `budget`
+  (retryable), and a wrong level still answers `forbidden`. WIRE §4.3/§4.4/§4.8/§4.9/§4.11
+  and §10 state the rule; DESIGN-GUIDE "Availability" gives the reasoning and the rejected
+  alternatives. Witnesses: `a_capability_set_is_the_union_of_its_sources`,
+  `the_capability_set_is_derived_beside_the_tier_plan_and_a_tier_is_not_a_source`,
+  `every_row_needs_exactly_the_capability_its_answer_reads`,
+  `a_source_less_backend_advertises_neither_history_nor_process_verbs`,
+  `serves_is_the_one_decision_both_lists_and_dispatch_read`,
+  `step_9_a_query_verb_on_a_source_less_backend_is_unknown_verb`,
+  `step_9_keeps_a_wrong_level_forbidden_when_the_source_is_absent`,
+  `the_live_backend_advertises_and_answers_no_query_verb_it_has_no_source_for`.
+
+- **Fixed (P-3, HOB-134):** `resource-limits` classified an explicitly empty `FragmentPath`
+  as `unit-not-loaded`, so a `.slice` name that exists nowhere — systemd synthesises it as
+  `loaded` with an empty fragment — answered "there is such a unit, but not mine", and
+  `unit-unresolvable` was unreachable for the whole `.slice` family. An empty `FragmentPath`
+  now answers `unit-unresolvable` whatever `LoadState` says; a non-empty fragment outside
+  the authored roots stays `unit-not-loaded`; an explicitly empty `ControlGroup` stays
+  `unit-not-running` and is checked after the fragment rules. WIRE §4.13 states the order the
+  code applies. Witnesses: `an_empty_fragment_is_unresolvable_whatever_load_state_says`,
+  `a_synthesised_inactive_slice_is_unresolvable_not_not_loaded` and
+  `a_transient_unit_with_a_fragment_outside_the_root_is_not_loaded` (the old contrived
+  transient-empty fixture is gone).
+
+- **Changed (P-2, supersedes HOB-133):** `resource-limits/1` is answered from a published
+  acquisition map, not acquired on the serve turn. One named worker thread resolves the unit
+  and reads every enclosing slice; a request reads the map and admits at most one refresh per
+  name with a non-blocking `try_send`, and a request with no complete record is answered
+  `facts-cold`, `facts-stale`, `facts-overloaded`, `facts-source-lost` or `facts-too-large`.
+  The map is bounded by entries and by projected wire bytes (oldest entry evicted first), each
+  entry is fresh for the configured `facts_max_age_ms` measured from its acquisition's
+  completion, and the three map bounds join the two resolver keys as required
+  `[resource_limits]` configuration. Witnesses, the bounds as arithmetic and the rejected
+  designs: `docs/reports/P2-REPORT-20261213.md`.
+
 - **Changed (P-6a item 4, HOB-82, D-P6A-2):** a cgroup directory whose name is not valid
   UTF-8 has no path label — the wire carries one as a UTF-8 string — so it is now decidedly
   unpublishable instead of accidentally so. `kernel::fs::Entry` keeps the listed name as the
@@ -14,14 +112,15 @@
   log is `/cg`, `/cg/good`, so no invented path is ever addressed) and
   `a_name_that_is_not_utf8_keeps_its_bytes_and_has_no_label` (`fs.rs`: the listing keeps the
   bytes and offers no label). WIRE §4.7 states the rule; the rejected alternatives are in
-  `P6A-REPORT.md` (D-P6A-2).
+  `docs/reports/P6A-REPORT-20261213.md` (D-P6A-2).
 
 - **Fixed (P-6a item 3, HOB-76):** `read_cgroup` opened 14 files per cgroup and `read_host`
   opened `/proc/meminfo`, `/proc/vmstat`, the host-wide `/proc/pressure/*` files and the boot id,
   although `cpu.weight`, `memory.max`, `pids.max` and every host-wide PSI/meminfo/vmstat fact fed
   no registered metric — about a third of the per-tick reads. `kernel::cgroup::read_cgroup_files`
-  now reads only the files a caller names (`read_cgroup` delegates with the full
-  `CGROUP_FILES` list), and `sampler.rs` derives that list from `METRIC_MAPPINGS` (eleven cgroup
+  now reads only the files a caller names, and it is the one reader: the whole `CGROUP_FILES`
+  list is no longer a read set but the declared name→absence table the sampler resolves each
+  derived name against, and `sampler.rs` derives its list from `METRIC_MAPPINGS` (eleven cgroup
   files; a mapped file with no declared absence is a typed start-up refusal). `procfs::HostSnapshot`
   is narrowed to the two files the tick publishes, `/proc/stat` and `/proc/loadavg`.
   Witnesses: `a_full_tick_renders_byte_for_byte_the_tick_the_read_cut_back_left` compares a
@@ -41,10 +140,12 @@
   cap, so a tick cost O(all cgroups) and the DFS stack could hold `depth × max_entries` pairs.
   `sampler.rs`'s `walk` is now bounded by the same `max_rows + 1` the query layer uses: at most
   that many visits, at most that many candidates on the stack (`rows + stack <= cap`), and no
-  descent past the cap or past a label longer than `MAX_LABEL_LEN` (whose descendants could not
-  be published either). Directories the walk saw but did not push, and cgroups popped after the
-  visit bound was spent, are counted once in `probe.cgroups_skipped`; a subtree below an
-  unvisited cgroup is not listed, so the counter stays the documented lower bound (WIRE §4.7).
+  descent past the cap or past a label the model refuses (`identity::label_is_usable`: longer
+  than `MAX_LABEL_LEN` or carrying a control byte; a descendant's label inherits either defect,
+  so its subtree could not be published either). Directories the walk saw but did not push,
+  and cgroups popped after the visit bound was spent, are counted once in
+  `probe.cgroups_skipped`; a subtree below an unvisited cgroup is not listed, so the counter
+  stays the documented lower bound (WIRE §4.7).
   Witnesses `the_walk_visits_at_most_the_row_cap_of_a_tree_far_larger_than_it` (156 cgroups,
   cap 4: 4 rows, 4 visits, stack high water 3) and
   `a_tree_deeper_than_the_walk_bound_is_truncated_and_counted_not_overflowed` (60-deep chain,

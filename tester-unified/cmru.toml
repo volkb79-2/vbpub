@@ -56,13 +56,13 @@ commands = [
 [versions.targets]
 
 # tester-unified consumes a released image artifact, not the mutable tester-base:local tag.
-# This is an internal target: no minimum age (ours is meant to be adopted at its release),
-# and the committed resolved tag + digest are the release build input. A developer build
-# deliberately uses tester-base:local through build-image.sh and needs no registry lookup.
+# This is an internal target: no minimum age (ours is meant to be adopted at its release).
+# The resolver derives that zero window from internal = true; the committed resolved tag +
+# digest are the release build input. A developer build deliberately uses tester-base:local
+# through build-image.sh and needs no registry lookup.
 [versions.targets."oci.tester-base"]
 mode = "single"
 constraint = ">=0.2.0,<0.3.0"
-age_window_days = 0
 
 [versions.targets."oci.tester-base".oci]
 image = "ghcr.io/volkb79-2/tester-base"

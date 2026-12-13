@@ -77,35 +77,6 @@ valid_builder_name "$builder" || {
   usage
 }
 
-# Resolve every tester-gate prerequisite once, before downloads or a rebuild, so one
-# invocation reports all missing inputs. cmru release inherits these from the estate
-# config; a direct developer build exports them or names the usage equivalents.
-missing_inputs=()
-[[ -n "$cgroup_parent" ]] || missing_inputs+=("CGROUP_PARENT_DEV_GATES or --cgroup-parent")
-for required in \
-  CMRU_TESTER_MEMORY \
-  CMRU_TESTER_MEMORY_SWAP \
-  CMRU_TESTER_CPUS \
-  CMRU_TESTER_PIDS_LIMIT \
-  CMRU_TESTER_CGROUP_PROBE_IMAGE
-do
-  [[ -n "${!required:-}" ]] || missing_inputs+=("$required")
-done
-if (( ! base_image_explicit )); then
-  [[ -n "${CMRU_TESTER_UNIFIED_IMAGE:-}" ]] || missing_inputs+=("CMRU_TESTER_UNIFIED_IMAGE or --base-image")
-fi
-if (( ${#missing_inputs[@]} )); then
-  printf 'missing required tester-unified build input(s): %s\n' "$(IFS=';'; echo "${missing_inputs[*]}")" >&2
-  echo "set them from cmru.orchestration.toml (or --help names the matching options); refusing before download or build" >&2
-  exit 2
-fi
-: "${base_image:=tester-base:local}"
-if (( base_image_explicit )); then
-  preflight_image="$base_image"
-else
-  preflight_image="$CMRU_TESTER_UNIFIED_IMAGE"
-fi
-
 published_stage=""
 wheel_stage=""
 trap 'rm -rf ${published_stage:+"$published_stage"} ${wheel_stage:+"$wheel_stage"}' EXIT
@@ -178,6 +149,36 @@ esac
 if [[ -z "$cgroup_parent" ]]; then
   echo "CGROUP_PARENT_DEV_GATES or --cgroup-parent is required; refusing an ungoverned image build" >&2
   exit 2
+fi
+
+# Resolve every tester-gate prerequisite once, after argument validation but before
+# downloads or a rebuild, so one invocation reports all missing inputs.
+# cmru release inherits these from the estate config; a direct developer build exports
+# them or names the usage equivalents.
+missing_inputs=()
+[[ -n "$cgroup_parent" ]] || missing_inputs+=("CGROUP_PARENT_DEV_GATES or --cgroup-parent")
+for required in \
+  CMRU_TESTER_MEMORY \
+  CMRU_TESTER_MEMORY_SWAP \
+  CMRU_TESTER_CPUS \
+  CMRU_TESTER_PIDS_LIMIT \
+  CMRU_TESTER_CGROUP_PROBE_IMAGE
+do
+  [[ -n "${!required:-}" ]] || missing_inputs+=("$required")
+done
+if (( ! base_image_explicit )); then
+  [[ -n "${CMRU_TESTER_UNIFIED_IMAGE:-}" ]] || missing_inputs+=("CMRU_TESTER_UNIFIED_IMAGE or --base-image")
+fi
+if (( ${#missing_inputs[@]} )); then
+  printf 'missing required tester-unified build input(s): %s\n' "$(IFS=';'; echo "${missing_inputs[*]}")" >&2
+  echo "set them from cmru.orchestration.toml (or --help names the matching options); refusing before download or build" >&2
+  exit 2
+fi
+: "${base_image:=tester-base:local}"
+if (( base_image_explicit )); then
+  preflight_image="$base_image"
+else
+  preflight_image="$CMRU_TESTER_UNIFIED_IMAGE"
 fi
 
 if [[ -n "$run_gate_published" ]]; then

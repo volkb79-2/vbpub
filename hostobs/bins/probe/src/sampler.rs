@@ -19,10 +19,10 @@ use hostobs_kernel::procfs::{self, HostSnapshot, Proc, Roots};
 use hostobs_kernel::sysfs;
 use hostobs_kernel::Bounds;
 use hostobs_model::identity::{
-    CgroupKey, IdentityError as ModelIdentityError, IncarnationRegistry, DEFAULT_ACTIVE_MAX,
-    MAX_LABEL_LEN,
+    label_is_usable, CgroupKey, IdentityError as ModelIdentityError, IncarnationRegistry,
+    DEFAULT_ACTIVE_MAX,
 };
-use hostobs_model::metric::{sampler_baseline, Metric, MetricError, MetricRegistry};
+use hostobs_model::metric::{sampler_baseline, Metric, MetricError, MetricRegistry, ValueType};
 use hostobs_model::quality::Quality;
 use hostobs_model::value::{Sample, Value};
 use hostobs_proto::dict::{Entry, MetricFacts, MetricValueType};
@@ -42,6 +42,13 @@ pub enum SamplerError {
     UnmappedCgroupFile(&'static str),
     /// A metric mapping names a host file with no source the sampler can read.
     UnmappedHostSource(&'static str, &'static str),
+    /// The configured cgroup root is not a readable cgroup2 tree.
+    CgroupRoot {
+        /// The configured path, as the operator wrote it.
+        path: PathBuf,
+        /// Why the root cannot be watched.
+        reason: CgroupRootError,
+    },
     /// The sampler thread could not be created.
     Spawn(io::Error),
 }
@@ -60,12 +67,80 @@ impl std::fmt::Display for SamplerError {
                     "sampler: host source {file}/{reader} is not a declared fact"
                 )
             }
+            SamplerError::CgroupRoot { path, reason } => write!(
+                f,
+                "cgroup_root {}: {reason}; refusing to start",
+                path.display()
+            ),
             SamplerError::Spawn(error) => write!(f, "cannot start sampler thread: {error}"),
         }
     }
 }
 
 impl std::error::Error for SamplerError {}
+
+/// The one file every cgroup2 directory has, the mount root included.
+const CGROUP_CONTROLLERS: &str = "cgroup.controllers";
+
+/// The largest `cgroup.controllers` this build reads at start-up. The file lists a kernel's
+/// controller names, so a read past this bound is not a controller list.
+const CGROUP_CONTROLLERS_MAX_BYTES: usize = 4096;
+
+/// Why the configured `cgroup_root` cannot be watched (HOB-78, D-P5-1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CgroupRootError {
+    /// The path does not exist (or a parent component is not a directory).
+    Missing,
+    /// The path exists but is not a directory.
+    NotADirectory,
+    /// The path cannot be inspected: its metadata or its controllers file could not be read.
+    Unreadable,
+    /// A readable directory that is not a cgroup2 tree: it has no `cgroup.controllers`.
+    NotCgroup2,
+}
+
+impl std::fmt::Display for CgroupRootError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CgroupRootError::Missing => f.write_str("does not exist"),
+            CgroupRootError::NotADirectory => f.write_str("is not a directory"),
+            CgroupRootError::Unreadable => f.write_str("is not readable"),
+            CgroupRootError::NotCgroup2 => f.write_str(
+                "is not a cgroup2 tree (cgroup.controllers is missing or not a controller list)",
+            ),
+        }
+    }
+}
+
+/// Refuse a configured cgroup root that cannot be sampled (HOB-78, D-P5-1).
+///
+/// A root that is absent, unreadable or not a cgroup2 tree yields zero rows on every tick
+/// for ever, which is what an empty selection looks like; the `probe.*` metrics live on the
+/// root row, so no published fact would say the tree was never there. The check asks the
+/// question a plain "does it exist" check would not: every cgroup2 directory, the mount
+/// root included, carries `cgroup.controllers`, while a plain directory does not. The file's
+/// *contents* are not interpreted: an empty list is a legal cgroup2 root (a cgroup namespace)
+/// and the controller names belong to the kernel version, not to this build.
+fn check_cgroup_root(fs: &impl Fs, root: &Path) -> Result<(), CgroupRootError> {
+    match fs.meta(root) {
+        Ok(meta) if meta.is_directory => {}
+        Ok(_) => return Err(CgroupRootError::NotADirectory),
+        // A parent component that is not a directory answers the same as an absent path.
+        Err(FsError::NotFound | FsError::NotADirectory) => return Err(CgroupRootError::Missing),
+        Err(_) => return Err(CgroupRootError::Unreadable),
+    }
+    match fs.read(&root.join(CGROUP_CONTROLLERS), CGROUP_CONTROLLERS_MAX_BYTES) {
+        Ok(_) => Ok(()),
+        Err(FsError::NotFound | FsError::NotAFile | FsError::NotADirectory) => {
+            Err(CgroupRootError::NotCgroup2)
+        }
+        Err(FsError::PermissionDenied | FsError::Io(_)) => Err(CgroupRootError::Unreadable),
+        // A bound refusal is not a controller list either.
+        Err(FsError::TooLarge { .. } | FsError::TooManyEntries { .. }) => {
+            Err(CgroupRootError::NotCgroup2)
+        }
+    }
+}
 
 type MetricMapping = (&'static str, &'static str, &'static str);
 const METRIC_MAPPINGS: &[MetricMapping] = &[
@@ -363,6 +438,12 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
         cfg: SamplerConfig,
         registry_max: usize,
     ) -> Result<Sampler<F, C>, SamplerError> {
+        // HOB-78: a wrong root must not be served as an empty tree. Checked first, so the
+        // refusal is the first line a start-up failure prints and no other fact is read.
+        check_cgroup_root(&fs, &roots.cgroup).map_err(|reason| SamplerError::CgroupRoot {
+            path: roots.cgroup.clone(),
+            reason,
+        })?;
         let registry = sampler_baseline().map_err(SamplerError::Metrics)?;
         let metrics = supported_metrics(&registry)?;
         validate_host_sources(METRIC_MAPPINGS)?;
@@ -572,19 +653,26 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
     /// push (`skipped`) is counted once, and so is every cgroup popped after the visit
     /// bound was spent; a subtree below a cgroup the walk never listed is not counted,
     /// which is why `probe.cgroups_skipped` is a lower bound ("at least N"), as WIRE §4.7
-    /// says. A label past `MAX_LABEL_LEN` is not expanded either: every descendant's label
-    /// is only longer, so the subtree cannot be published. A directory whose name is not
-    /// valid UTF-8 has no label at all (D-P6A-2): it is counted once and its subtree is not
-    /// listed, because no descendant's label could carry the name.
+    /// says. A label the model's own rule refuses (`label_is_usable`: longer than
+    /// `MAX_LABEL_LEN`, or carrying a control byte) is not expanded either: a descendant's
+    /// label inherits either defect, so the subtree cannot be published. A directory whose
+    /// name is not valid UTF-8 has no label at all (D-P6A-2): it is counted once and its
+    /// subtree is not listed, because no descendant's label could carry the name.
     fn walk(&mut self) -> WalkReport {
         self.registry.begin_round();
         let cap = row_cap(self.cfg.max_rows);
         let mut stack = vec![(self.cgroup_root.clone(), "/".to_string())];
-        let mut report = WalkReport::default();
+        let mut report = WalkReport {
+            // The seeded root is one candidate, so the high water is one even for a tree
+            // that is just that directory. Counting after the pop instead would report an
+            // empty stack for a walk that never held fewer than one candidate, and the
+            // bound would be dead code for the root (F6-1).
+            stack_high_water: 1,
+            ..WalkReport::default()
+        };
         let mut seen = BTreeSet::new();
 
         while let Some((path, label)) = stack.pop() {
-            report.stack_high_water = report.stack_high_water.max(stack.len());
             if report.visits >= cap {
                 // Past the visit bound: counted, never expanded. Its own children are not
                 // listed, so the counter only promises a lower bound.
@@ -592,7 +680,7 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 continue;
             }
             report.visits = report.visits.saturating_add(1);
-            let publishable = report.rows.len() < cap && label.len() <= MAX_LABEL_LEN;
+            let publishable = report.rows.len() < cap && label_is_usable(&label);
             let identity = if publishable {
                 cgroup_identity(&self.fs, &path).ok().and_then(|identity| {
                     CgroupKey::new(identity.device(), identity.inode())
@@ -627,8 +715,8 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 report.skipped = report.skipped.saturating_add(1);
             }
             if !publishable {
-                // A row at the cap and a label past its bound both stop the descent here:
-                // nothing below either one can be published this tick.
+                // A row at the cap and a label the model refuses both stop the descent
+                // here: nothing below either one can be published this tick.
                 continue;
             }
 
@@ -764,15 +852,19 @@ fn empty_tick_data() -> TickData {
 fn supported_metrics(registry: &MetricRegistry) -> Result<Vec<MetricSpec>, SamplerError> {
     METRIC_MAPPINGS
         .iter()
-        .map(|&(_, _, name)| {
-            let metric = registry.get(name).map_err(SamplerError::Metrics)?;
-            Ok(MetricSpec {
-                name,
-                facts: facts(metric),
-                value_type: value_type(name),
-            })
-        })
+        .map(|&(_, _, name)| metric_spec(registry, name))
         .collect()
+}
+
+/// One mapping row's published facts and column type, read from the registry (HOB-79):
+/// the type is a declaration, never a guess from the name.
+fn metric_spec(registry: &MetricRegistry, name: &'static str) -> Result<MetricSpec, SamplerError> {
+    let metric = registry.get(name).map_err(SamplerError::Metrics)?;
+    Ok(MetricSpec {
+        name,
+        facts: facts(metric),
+        value_type: proto_value_type(metric.value_type()),
+    })
 }
 
 fn facts(metric: Metric) -> MetricFacts {
@@ -784,15 +876,14 @@ fn facts(metric: Metric) -> MetricFacts {
     }
 }
 
-fn value_type(name: &str) -> MetricValueType {
-    if matches!(
-        name,
-        "io.cost.vrate" | "host.load1" | "host.load5" | "host.load15" | "cpu.busy_pct"
-    ) || name.starts_with("psi.") && name.ends_with(".avg10")
-    {
-        MetricValueType::F64
-    } else {
-        MetricValueType::U64
+/// The wire column type of a model value type (the two crates keep their own copies of
+/// the vocabulary, HOB-3/HOB-10; this match is total, so a new model variant cannot
+/// silently become `u64`).
+fn proto_value_type(value_type: ValueType) -> MetricValueType {
+    match value_type {
+        ValueType::U64 => MetricValueType::U64,
+        ValueType::I64 => MetricValueType::I64,
+        ValueType::F64 => MetricValueType::F64,
     }
 }
 
@@ -1293,21 +1384,22 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use hostobs_kernel::fs::{Entry, Fs, FsError, MemFs, Meta};
+    use hostobs_kernel::fs::{Entry, Fs, FsError, MemFs, Meta, RealFs};
     use hostobs_model::identity::Incarnation;
     use hostobs_model::metric::MetricRegistry;
     use hostobs_model::quality::Quality;
 
     use super::{
-        advance_deadline, cgroup_files_for, host_source, is_host_file, is_snapshot_file,
-        pressure_resource, publish, signal, spawn, supported_metrics, validate_host_sources,
-        HostSource, MetricMapping, Published, Sampler, SamplerConfig, SamplerError, StopGuard,
-        Tick, Timeline, METRIC_MAPPINGS,
+        advance_deadline, cgroup_files_for, check_cgroup_root, host_source, is_host_file,
+        is_snapshot_file, metric_spec, pressure_resource, proto_value_type, publish, signal, spawn,
+        supported_metrics, validate_host_sources, CgroupRootError, HostSource, MetricMapping,
+        Published, Sampler, SamplerConfig, SamplerError, StopGuard, Tick, Timeline,
+        METRIC_MAPPINGS,
     };
     use hostobs_kernel::clock::{Clock, ManualClock};
     use hostobs_kernel::procfs::{self, Proc, Roots};
     use hostobs_kernel::sysfs::{Fact, Switch};
-    use hostobs_model::metric::{sampler_baseline, MetricKind, Source};
+    use hostobs_model::metric::{sampler_baseline, MetricKind, Scope, Source, Unit, ValueType};
     use hostobs_proto::dict::Entry as DictEntry;
     use hostobs_serve::backend::TickData as Data;
 
@@ -1333,6 +1425,15 @@ mod tests {
         max_rows: u32,
         registry_max: usize,
     ) -> Sampler<MemFs, ManualClock> {
+        // Every tree these tests build is a cgroup2 fixture for the start-up check (HOB-78):
+        // a plain directory is refused, so the helper stamps the one file that makes the
+        // root a tree. The check's own cases construct `Sampler::new` directly.
+        let mut fs = fs;
+        fs.file(
+            format!("{root}/cgroup.controllers"),
+            "cpu memory pids\n",
+            99_000,
+        );
         let cfg = config(root, max_rows);
         Sampler::new(
             fs,
@@ -1351,6 +1452,7 @@ mod tests {
     fn filled() -> MemFs {
         let mut fs = MemFs::new();
         fs.directory("/cg", 1);
+        fs.file("/cg/cgroup.controllers", "cpu memory pids\n", 12);
         fs.file(
             "/cg/cpu.stat",
             "usage_usec 10\nuser_usec 7\nsystem_usec 3\n",
@@ -1578,6 +1680,69 @@ mod tests {
             sampler_only.is_empty(),
             "METRIC_MAPPINGS publishes names the registry does not declare, so the sampler \
              refuses to start: {sampler_only:?}"
+        );
+    }
+
+    #[test]
+    fn a_value_type_comes_from_the_declaration_not_from_the_metric_name() {
+        // The removed `value_type(name)` returned U64 for every name outside a hand list
+        // of `_pct`/`avg10`/load names. The sampler now reads the declaration, so a metric
+        // whose name says nothing about a fraction publishes the declared F64: this kills
+        // the name-derived function (HOB-79).
+        let mut registry = MetricRegistry::new();
+        registry
+            .declare(
+                "test.rate",
+                MetricKind::Gauge,
+                Unit::Ratio,
+                Scope::Host,
+                Source::ProcFs,
+                ValueType::F64,
+            )
+            .expect("declare a crafted metric");
+        let spec = metric_spec(&registry, "test.rate").expect("the declared metric's spec");
+        assert_eq!(
+            spec.value_type,
+            hostobs_proto::dict::MetricValueType::F64,
+            "the declared type is published, not a guess from `test.rate`"
+        );
+    }
+
+    #[test]
+    fn every_published_column_carries_the_registrys_value_type() {
+        // The sampler's table and the model's table cannot disagree: every registered
+        // metric that is published has a column whose type is its declaration's, and a
+        // newly registered metric inherits its declared type instead of a guess. `filled`
+        // publishing every mapped column (many as an absence) is what makes this total.
+        let registry = sampler_baseline().expect("the compiled metric baseline is valid");
+        let mut sampler = sampler(filled(), "/cg", 16, 64);
+        let tick = sampler.tick();
+        let mut checked = 0;
+        for metric in registry.metrics() {
+            if metric.source() == Source::Derived {
+                // WIRE §4.7: derived metrics are not produced, so they publish no column.
+                assert!(
+                    tick.metric_column(metric.name()).is_none(),
+                    "{} is derived and publishes no column",
+                    metric.name()
+                );
+                continue;
+            }
+            let (_, column) = tick.metric_column(metric.name()).unwrap_or_else(|| {
+                panic!("{} is registered but publishes no column", metric.name())
+            });
+            assert_eq!(
+                column.value_type,
+                proto_value_type(metric.value_type()),
+                "{} publishes its declared type",
+                metric.name()
+            );
+            checked += 1;
+        }
+        assert_eq!(
+            checked,
+            registry.len() - 1,
+            "one column per registered metric, minus the one derived name"
         );
     }
 
@@ -1947,6 +2112,98 @@ mod tests {
     }
 
     #[test]
+    fn a_cgroup_root_that_is_not_a_cgroup2_tree_is_a_startup_refusal() {
+        // HOB-78, D-P5-1: a wrong root must be refused, never served as an empty tree for
+        // ever. Kills the mutant that skips the check: a plain directory then starts a
+        // sampler whose every tick has zero rows, which is what an empty selection looks
+        // like and what no published fact distinguishes (`probe.*` lives on the root row).
+        let new = |fs: MemFs, root: &str| {
+            Sampler::new(
+                fs,
+                Roots {
+                    proc: "/proc".into(),
+                    sys: "/sys".into(),
+                    cgroup: PathBuf::from(root),
+                },
+                ManualClock::new(timeline(), 100, WALL),
+                config(root, 16),
+                64,
+            )
+        };
+
+        // An absent path, and a path that is not a directory.
+        assert!(matches!(
+            new(MemFs::new(), "/cg"),
+            Err(SamplerError::CgroupRoot {
+                reason: CgroupRootError::Missing,
+                ..
+            })
+        ));
+        let mut file = MemFs::new();
+        file.file("/cg", "not a directory", 1);
+        assert!(matches!(
+            new(file, "/cg"),
+            Err(SamplerError::CgroupRoot {
+                reason: CgroupRootError::NotADirectory,
+                ..
+            })
+        ));
+
+        // The witness: a readable directory that an exists-only check would accept, and
+        // which the sampler would walk to zero rows on every tick.
+        let mut plain = MemFs::new();
+        plain.directory("/cg", 1);
+        plain.file("/cg/cpu.stat", "usage_usec 1\n", 2);
+        assert!(matches!(
+            new(plain, "/cg"),
+            Err(SamplerError::CgroupRoot {
+                reason: CgroupRootError::NotCgroup2,
+                ..
+            })
+        ));
+
+        // The accepted shape: a directory carrying the cgroup2 marker, which is what a
+        // real cgroup2 tree, a namespace root and a subtree all have.
+        let mut tree = MemFs::new();
+        tree.directory("/cg", 1);
+        tree.file("/cg/cgroup.controllers", "cpu memory pids\n", 2);
+        assert!(
+            new(tree, "/cg").is_ok(),
+            "a readable cgroup2 tree is accepted"
+        );
+
+        // One stderr line, naming the configured path (D-P5-1's exit-2 line).
+        let message = SamplerError::CgroupRoot {
+            path: PathBuf::from("/etc/not-cgroup"),
+            reason: CgroupRootError::NotCgroup2,
+        }
+        .to_string();
+        assert_eq!(
+            message,
+            "cgroup_root /etc/not-cgroup: is not a cgroup2 tree (cgroup.controllers is \
+             missing or not a controller list); refusing to start"
+        );
+        assert!(!message.contains('\n'));
+    }
+
+    #[test]
+    fn the_committed_cgroup_fixture_tree_passes_the_check_through_real_fs() {
+        // The production `Fs` implementation, not just `MemFs`: the committed kernel
+        // fixture is a real directory tree with the cgroup2 marker, and the plain fixture
+        // directory beside it is refused by the same check.
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/kernel/tests/fixtures/cgroupfs");
+        check_cgroup_root(&RealFs::new(), &root).expect("a committed cgroup2 fixture tree");
+        let plain = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/kernel/tests/fixtures/proc");
+        assert_eq!(
+            check_cgroup_root(&RealFs::new(), &plain),
+            Err(CgroupRootError::NotCgroup2),
+            "a readable directory without cgroup.controllers is refused"
+        );
+    }
+
+    #[test]
     fn identity_survives_one_absent_round_and_retires_after_two_then_recycles() {
         let mut fs = MemFs::new();
         fs.directory("/cg", 1);
@@ -2064,13 +2321,13 @@ mod tests {
             ["/", "/l0n0", "/l0n1", "/l0n2"],
             "exactly the cap is published"
         );
-        assert!(
-            report.visits <= 4,
-            "the walk visits no more cgroups than it can publish"
+        assert_eq!(
+            report.visits, 4,
+            "the walk visits exactly the cap: the figures the changelog states"
         );
-        assert!(
-            report.stack_high_water <= 4,
-            "the stack holds no more candidates than the cap"
+        assert_eq!(
+            report.stack_high_water, 3,
+            "the stack's widest point is the root's three pushed candidates"
         );
         assert!(
             report.skipped >= 2,
@@ -2096,9 +2353,27 @@ mod tests {
         assert_eq!(report.rows.len(), 4, "the cap, not the chain's length");
         assert_eq!(report.visits, 4, "the visit bound is the cap");
         assert_eq!(report.skipped, 1, "the cgroup past the cap is counted once");
-        assert!(
-            report.stack_high_water <= 4,
-            "the chain never grows the stack past the cap"
+        assert_eq!(
+            report.stack_high_water, 1,
+            "a chain holds one candidate at a time, never more than the cap"
+        );
+    }
+
+    #[test]
+    fn the_high_water_counts_the_cgroup_the_walk_starts_with() {
+        // F6-1: a tree of one cgroup is the case a post-pop measurement cannot see, because
+        // the seed is popped before anything is pushed. The walk must count what it starts
+        // with, so the stack bound is not dead code for the root.
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        let mut sampler = sampler(fs, "/cg", 3, 64);
+        let report = sampler.walk();
+        assert_eq!(report.visits, 1, "only the root is visited");
+        assert_eq!(report.rows.len(), 1, "only the root is published");
+        assert_eq!(report.skipped, 0, "nothing is left out");
+        assert_eq!(
+            report.stack_high_water, 1,
+            "the walk holds one candidate from its seed push to its only pop"
         );
     }
 
@@ -2117,6 +2392,7 @@ mod tests {
         // the directory but still descended into its invented path.
         let mut fs = MemFs::new();
         fs.directory("/cg", 1);
+        fs.file("/cg/cgroup.controllers", "cpu memory pids\n", 900);
         fs.directory("/cg/good", 2);
         let raw = OsString::from_vec(b"bad\xffname".to_vec());
         fs.directory(PathBuf::from("/cg").join(&raw), 3);
@@ -2159,6 +2435,59 @@ mod tests {
             lists,
             ["/cg", "/cg/good"],
             "the walk never lists a path it cannot label, so it never descends into one"
+        );
+    }
+
+    #[test]
+    fn a_cgroup_name_with_a_control_byte_is_counted_once_and_never_listed() {
+        // F6-2: the name is valid UTF-8 with a control byte, so a length-only publishable
+        // test accepts it. `observe` then refuses the label through the model's own rule
+        // (`validate_text`, the rule `Label::new` applies), so nothing is published — but
+        // the walk would still list that directory and descend into it for nothing, and
+        // count the name and its child as two skipped cgroups instead of one. The walk asks
+        // the same predicate (`identity::label_is_usable`), so the name stops at the parent's
+        // frontier: it is counted once and neither listed nor descended.
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        // The root must be a cgroup2 tree for the start-up check (HOB-78, D-P5-1), and this
+        // test builds its sampler directly rather than through the `sampler` helper.
+        fs.file("/cg/cgroup.controllers", "cpu memory pids\n", 5);
+        fs.directory("/cg/good", 2);
+        fs.directory("/cg/bad\nname", 3);
+        fs.directory("/cg/bad\nname/child", 4);
+        let mut sampler = Sampler::new(
+            CountingFs::new(fs),
+            Roots {
+                proc: "/proc".into(),
+                sys: "/sys".into(),
+                cgroup: "/cg".into(),
+            },
+            ManualClock::new(timeline(), 100, WALL),
+            config("/cg", 16),
+            64,
+        )
+        .expect("the compiled metric baseline is valid");
+        let tick = sampler.tick();
+        assert_eq!(
+            labels(&tick),
+            ["/", "/good"],
+            "a control-byte name is not published"
+        );
+        assert_eq!(
+            value(&tick, "probe.cgroups_skipped", 0).0,
+            1,
+            "it is counted once, at the frontier"
+        );
+        let lists: Vec<String> = sampler
+            .fs
+            .lists()
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        assert_eq!(
+            lists,
+            ["/cg", "/cg/good"],
+            "the walk never lists a name the model refuses, so it never descends into one"
         );
     }
 
@@ -2237,8 +2566,8 @@ mod tests {
     /// Values are their `u64` bits (`f64` cells included) because a percentage's bits, not
     /// its formatting, are the contract: a clean interval must stay bit-identical. The
     /// projection is the HOB-76 witness — it is compared byte for byte with the rendering
-    /// captured from the tree before `read_cgroup`/`read_host` were cut back to the files a
-    /// tick publishes.
+    /// captured from the tree before `read_cgroup_files`/`read_host` were cut back to the
+    /// files a tick publishes.
     fn render(tick: &Tick) -> String {
         let data = tick.data();
         let header = &data.header;
@@ -2292,7 +2621,7 @@ mod tests {
     }
 
     /// Every published column's value and quality for a full tick, captured before
-    /// `read_cgroup` stopped reading `cpu.weight`, `memory.max` and `pids.max` and
+    /// `read_cgroup_files` stopped reading `cpu.weight`, `memory.max` and `pids.max` and
     /// `read_host` stopped reading `/proc/meminfo`, `/proc/vmstat` and the host-wide
     /// `/proc/pressure/*` files (HOB-76).
     const RENDERED_TICK_GOLDEN: &str = "\
@@ -2412,12 +2741,11 @@ mod tests {
     #[test]
     fn a_full_tick_renders_byte_for_byte_the_tick_the_read_cut_back_left() {
         let mut sampler = sampler(golden_tree(), "/cg", 16, 64);
-        let baseline = sampler.tick();
-        assert_eq!(
-            render(&baseline),
-            render(&baseline),
-            "the projection is stable"
-        );
+        // The warm-up tick is the tick the golden follows: it advances the sampler's
+        // interval state, so the second tick carries a measured `cpu.busy_pct`. Its own
+        // projection is deliberately not compared with itself — a comparison that cannot
+        // fail is worse than none (F6-4); the golden is the assertion.
+        let _ = sampler.tick();
         let mut second = golden_tree();
         second.file("/proc/stat", SECOND_STAT, 21);
         sampler.fs = second;

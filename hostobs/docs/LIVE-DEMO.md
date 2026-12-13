@@ -230,10 +230,11 @@ setup, not a committed sysusers file:
 
 Add only the intended human or service identities to the appropriate groups:
 
-- `hostobs-observe` grants reads; the `procs` field `cmdline` is refused there as `forbidden`;
+- `hostobs-observe` grants reads; when a process reader is installed, the `procs` field `cmdline`
+  is refused there as `forbidden`;
 - `hostobs-operator` is the level that serves `procs` with `cmdline`; the live probe has no `/proc`
-  reader yet (P5c, `HOB-62`), so `procs` answers `budget {"pool":"procs"}` on it today and the
-  socket returns the same data as `hostobs-observe`;
+  reader yet (P5c, `HOB-62`), so `procs` is absent from both levels' `hello.verbs` and a lawful
+  request answers `unknown-verb` (P-3, HOB-135), not the retryable `budget`;
 - `hostobs-observer` grants annotation writes attributed to the caller's uid;
   this socket serves `hello` and `annotate` only.
 

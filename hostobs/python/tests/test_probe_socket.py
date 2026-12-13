@@ -29,7 +29,7 @@ FIXTURE_CGROUP = HOSTOBS_ROOT / "crates/kernel/tests/fixtures/cgroupfs"
 SELECTION = {"entities": [{"all": True}], "metrics": ["cpu.usage_usec"]}
 CHILD_WAIT_S = 30
 
-#: The `[resource_limits]` table this real-probe test configures. The table and both keys are
+#: The `[resource_limits]` table this real-probe test configures. The table and its five keys are
 #: required by the shipped parser. The resolver program is deliberately one that cannot exist:
 #: the tester image has no systemd, so this also pins that the probe STARTS on a host without a
 #: systemd client, and refuses the `resource-limits` request rather than the start-up. The
@@ -248,7 +248,10 @@ class RealProbeSocket(unittest.TestCase):
                 self.address, "observe", client="p09-real-socket", timeout_s=CHILD_WAIT_S
             )
             self.assertEqual(connection.level, "observe")
-            # The served list, in `crates/serve/src/verbs.rs`'s table order.
+            # The verbs this probe answers, in `crates/serve/src/verbs.rs`'s table order. The
+            # shipped probe holds no history tier and no process reader, so `snapshot_at`,
+            # `series_batch` and `procs` are absent rather than advertised and then refused
+            # with the retryable `budget` (P-3, HOB-135).
             self.assertEqual(
                 connection.verbs,
                 [
@@ -257,11 +260,8 @@ class RealProbeSocket(unittest.TestCase):
                     "current",
                     "subscribe",
                     "unsubscribe",
-                    "snapshot_at",
-                    "series_batch",
                     "events",
                     "spans",
-                    "procs",
                 ],
             )
             self.assertEqual(connection.limits["tick_ms"], 100)
