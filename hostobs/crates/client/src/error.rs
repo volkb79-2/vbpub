@@ -57,6 +57,7 @@ pub const ERROR_CODES: &[&str] = &[
     "unsupported-feature",
     "session-lost",
     "window-lost",
+    "unavailable",
     "internal",
     "unit-unresolvable",
     "unit-not-loaded",
