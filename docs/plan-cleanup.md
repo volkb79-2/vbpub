@@ -1,5 +1,7 @@
 # Repo cleanup — log (vbpub root)
 
+> Historical note: paths written `scripts/truenas/` below predate the 2026-12-13 layout move to `truenas/unchained/`; the historical text and links are retained as written.
+
 **Status:** DONE 2026-06-18.
 
 ## Principle — no legacy remains

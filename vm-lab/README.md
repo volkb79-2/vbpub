@@ -8,7 +8,7 @@ media, and a QMP socket for keys, screenshots and reset. The default mode runs
 from a cockpit container; `--plain-host` runs directly on a local Docker host.
 
 A *profile* carries every product-specific value (labels, names, sizing,
-ports). `scripts/truenas/tcg_vm.py` is one profile front. A project without its
+ports). `truenas/unchained/tcg_vm.py` is one profile front. A project without its
 own front uses the command line here.
 
 Two TrueNAS traces remain in the launcher, on purpose, because the host cap is
