@@ -443,8 +443,10 @@ retryable `budget`. The shipped probe holds no history tier and no process reade
 and operator `hello` lists `hello`, `status`, `current`, `subscribe`, `unsubscribe`, `events`,
 `spans`; observer lists `hello`, `annotate`, `resource-limits`; control lists `hello`, `status`.
 The same derived decision builds the array and the step-9 answer, so an advertised verb and a
-dispatched verb cannot disagree; a backend that installs a source (P5c, `HOB-62`) adds the verbs
-that source answers and nothing else.
+dispatched verb cannot disagree; the capability set is sampled once per connection, so that
+holds for a backend that derives its set from live state — what a connection's `hello`
+advertised is what that connection dispatches. A backend that installs a source (P5c, `HOB-62`)
+adds the verbs that source answers and nothing else.
 
 | Verb | observe | operator | observer | control | Shape | Needs | Since |
 |---|---|---|---|---|---|---|---|
@@ -463,8 +465,17 @@ that source answers and nothing else.
 | window-open, window-close | | | reserved for M5 | | JSON | — | M5 reserved |
 | version, host, session.start/stop/status/watch/list/spans, gc, reload | | | | reserved for M6 | JSON (`watch`: REP + EVT* + END) | — | M6 reserved |
 
-`Needs` names the backend source a verb's answer reads: `history` for `snapshot_at` and
-`series_batch`, a process reader for `procs`, `—` for the verbs every build answers.
+`Needs` names the backend source a verb's answer reads, and hence what `hello.verbs` gates on:
+`history` for `snapshot_at` and `series_batch`, a process reader for `procs`, and `—` for the
+verbs `Caps` does not gate. `—` is not a promise that every build answers the verb:
+`resource-limits` reads host facts through the deployment's resolver program and cgroup tree,
+which is a deployment fact rather than a backend source, and it cannot be sampled at connect
+time (the shipped probe starts on a host with no `systemctl` client at all and refuses the
+request instead, `python/tests/test_probe_socket.py:29-35`). A probe that serves `observer`
+therefore always lists `resource-limits` in `hello.verbs`, and its request answers the §4.13
+result, a unit refusal, or `internal`/`facts-*` when the deployment cannot provide the facts —
+never `unknown-verb`. It is the one verb whose availability is not decided by the hello-time
+capability set; `unknown-verb` remains the permanent-absence answer for a missing `Caps` source.
 
 A known verb at the wrong level is `forbidden`; an unknown verb is `unknown-verb`. Observe and
 operator serve `events` and `spans` unconditionally, and `snapshot_at`, `series_batch` and `procs`
@@ -519,6 +530,12 @@ sheds, dropped incoming Live ticks and the unpinned Live tick removed by an END)
 `StatusInfo::dropped_blocks` is ignored.
 `tick.last_mono_ns` is absolute `CLOCK_MONOTONIC`, so a local client can compare it with its own
 clock; a tick is stalled when `now − tick.last_mono_ns > 2 × tick_ms` or its `seq` is not advancing.
+`tiers` is the configured **store layout**, not a capability: each entry describes a segment the
+backend opened (its step, retention and byte bounds). An empty or a non-empty array says nothing
+about what this probe can be asked: `snapshot_at` and `series_batch` gate on a reader over that
+store, not on the tier's existence (§4.3 `Needs`), and the shipped probe reports `"tiers":[]`
+while its plan declares the hot/warm/cold tiers at the same time, because a tier is bytes, not an
+answer. The question "what can this probe answer" is `hello.verbs` (§4.3).
 
 4.6 **current** — args `{"selection": Selection}`. REP result `{"stream": {"tick_ms": u32}}`, one
 live-shaped BLOCK (dictionary-bearing, latest tick; a Query entry, §5.3, so never dropped), END
@@ -867,9 +884,20 @@ valid UTF-8 established nothing either. The unit rules are then applied in this 
 first that matches answers:
 
 1. an explicitly empty `FragmentPath` means no authored definition exists, whatever `LoadState`
-   says, and is `unit-unresolvable`. systemd synthesises a `.slice` unit from the requested name's
-   `Slice=` chain and reports it `loaded` with an empty fragment (HOB-134), so a name that exists
-   nowhere must not answer "there is such a unit, but not mine";
+   says. systemd synthesises a `.slice` unit from the requested name's `Slice=` chain (and a
+   scope for a cgroup it starts) and reports it `loaded` with an empty fragment (HOB-134), so a
+   name must not answer "there is such a unit, but not mine" merely because systemd printed a
+   load state. The reported `ControlGroup` decides which of the two true sentences applies, and
+   it is read before the authored-root comparison:
+
+   **1a.** an explicitly empty `ControlGroup` too: `unit-unresolvable`. Nothing systemd printed
+   establishes the name, and this is the measured inactive synthesised slice (both fields
+   empty, `LoadState=loaded`, byte-identical on v1001 and r1002).
+
+   **1b.** a non-empty `ControlGroup`: `unit-not-loaded`. Systemd resolved the unit and reported
+   its cgroup, so it exists and is running, but no authored fragment defines it
+   (`system.slice`, `init.scope` and `user-1003.slice`, measured running on both test hosts);
+   "systemd does not resolve the named unit" would be false for this input.
 2. `LoadState=not-found` is `unit-unresolvable` (systemd does not know the name);
 3. any other `LoadState` than `loaded` is `unit-not-loaded` (a masked, transient or foreign unit
    looks live but proves nothing);
@@ -920,9 +948,15 @@ systemd client the probe executes comes from the required, absolute `[resource_l
 beside it (there is no `PATH` lookup); there is no
 code fallback for an absent list, and a missing or empty list is a probe start-up refusal.
 
-The refusal vocabulary is closed: `unit-unresolvable` means systemd cannot resolve the named unit;
-`unit-not-loaded` means it is not `loaded` from an authored fragment root (including a transient or
-typo-created slice); `unit-not-running` means it is `loaded` and its `ControlGroup` was explicitly
+The refusal vocabulary is closed: `unit-unresolvable` means nothing systemd printed establishes a
+unit the probe can read — an explicitly empty `FragmentPath` **and** an explicitly empty
+`ControlGroup` (rule 1a), or `LoadState=not-found` (rule 2, the one state systemd itself reports
+for a name it does not know); `unit-not-loaded` means systemd knows the unit but no authored
+fragment root defines it — rule 1b's running synthesised unit (its `ControlGroup` was reported,
+so it exists and runs), rule 3's state other than `loaded`, or rule 4's fragment that is not a
+normalised absolute path strictly below a configured root, which is the shape a transient unit's
+`/run/systemd/transient/...` file has;
+`unit-not-running` means it is `loaded` and its `ControlGroup` was explicitly
 empty when the record was acquired — systemd knows the unit and it was not running, so it had no
 cgroup at that acquisition; `cgroup-path-not-absolute` means the
 non-empty `ControlGroup` systemd returned is not absolute; `cgroup-path-not-normalised` means the
@@ -932,9 +966,11 @@ any slice file is opened. The acquisition states are `facts-cold`, `facts-stale`
 its entry is fresh and becomes `facts-stale` after the maximum age, and a completed record carries
 the `result` above and none of them. An answer that established nothing about
 the unit — the child never answered, exited non-zero without printing `LoadState`, or printed any
-state other than `not-found` after a failed exit — is `internal`, never `unit-unresolvable`:
-`unit-unresolvable` is reserved for `LoadState=not-found`, the one state systemd itself reports for
-a name it does not know.
+state other than `not-found` after a failed exit — is `internal`, never `unit-unresolvable`.
+The fixed §10 message of `unit-unresolvable` — `systemd does not resolve the named unit` — is the
+wire's one sentence for the code: exact for rule 2, and a shorthand for rule 1a, where systemd
+itself printed `loaded` but nothing authored or running resolves the name. Rule 1b answers
+`unit-not-loaded` instead, so the message is never false about a unit systemd reported running.
 For an individual fact, `unsupported` means the kernel does not provide it, `not-implemented` means
 this build does not read it, and `unknown` means it could not be determined. These meanings are
 distinct; `budget` MUST NOT stand for any of them. The verb is served at `observer` only; asking for it
