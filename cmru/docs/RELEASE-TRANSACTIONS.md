@@ -615,6 +615,8 @@ candidate path is under the owning checkout's `.worktrees/cmru-release-*`, its
 checked-out branch matches the supplied branch, the tree is clean, and the exact
 origin candidate branch and attempt tag queries both succeed with no output.
 
+A changed release tag does not automatically mean this candidate published. The plan prints the candidate head, its `origin/main` reachability, every origin tag at that head, and changed tag names. An unreachable, untagged head is retirable when every changed tag still exists elsewhere, so a successful retry's new tag cannot strand the failed attempt. CMRU still withholds a reachable or tagged head, a disappeared tag, or an indeterminate check, prints exact verification and manual-retirement commands, and rechecks the evidence before mutating. Published tags and assets are never deleted.
+
 ### Retiring an origin-only candidate (KI-35)
 
 A candidate branch can outlive its worktree: the transaction succeeded (or was removed with

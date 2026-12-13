@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+- KI-179 FIXED: `cmru abandon` now retires an untagged candidate whose head is not reachable from `origin/main` even when a successful retry changed a selected-scope release tag. The plan and refusal print the candidate head, reachability answer, origin tag scan, changed tag refs, and exact operator commands; reachable, tagged, disappeared-ref, and indeterminate cases remain withheld, and the evidence is rechecked before mutation.
+
+- KI-171 FIXED for coverage: `tests/test_w2_pkg5_skills_doctor.py` now fails when any registered leaf verb or non-hidden parser option is absent from the packaged `cmru-cli` skill. The skill now names all 37 leaves and the previously omitted public flags; generation from `docs/cli-surface.json` remains open under P-core-15.
+
 - KI-239 FIXED: when cleanup finds the caller on `main`, it now fast-forwards with `git merge --ff-only origin/main` only when local main is strictly behind. Ahead or diverged local main is refused before any Git mutation, with exact ahead/behind counts and the `git push origin main` / `git rebase origin/main` remedies; cmru no longer rewrites the caller's history or runs rebase cleanup.
 
 - KI-202 badge half CLOSED AS WON'T-FIX by operator decision (2026-12-10): the repository-wide "Latest" badge names the newest non-draft, non-prerelease release of any product and can only be moved, never cleared, so cmru documents it as meaningless in the README instead of fighting it. Publishing as prerelease/draft was considered and rejected — the installer's own resolver skips prereleases.

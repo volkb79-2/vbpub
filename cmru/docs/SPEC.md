@@ -158,10 +158,11 @@ object ID for any requested ref is indeterminate promotion state and MUST withho
 just like a failed remote query.
 Every new release transaction MUST capture the exact origin tag refs before release work starts.
 Abandonment MUST compare reachable remote tags with that immutable snapshot, including tags at
-the original snapshot commit, and MUST withhold cleanup when a reachable tag is new, retargeted,
-or cannot be classified because the retained transaction predates snapshots. After confirmation,
-CMRU MUST recheck the exact candidate and main branch refs and the complete tag-ref set before
-the first mutation. Candidate deletion MUST use a lease against the inspected object ID; local
+the original snapshot commit. A changed selected-scope tag MUST still withhold cleanup when the
+candidate head is in `origin/main`, any origin tag points at it, a changed tag disappeared, or any
+check is indeterminate. Otherwise the tag change is external and MUST NOT alone withhold it; CMRU MUST print the ancestry answer, all origin tags at the head, changed tag names, and exact operator commands. A transaction without a snapshot remains withheld.
+After confirmation, CMRU MUST recheck exact candidate/main refs and the complete tag-ref set before mutation, repeating the candidate-head and all-origin-tags evidence.
+Candidate deletion MUST use a lease against the inspected object ID; local
 cleanup MUST wait until remote deletion has been verified.
 Abandonment MUST remove only the selected CMRU origin candidate ref, local worktree and
 branch, and transaction sidecars. It MUST NOT rewrite `origin/main`, delete public release
@@ -178,8 +179,7 @@ of that transaction's sidecars; a candidate with commits `origin/main` lacks MUS
 complete candidate plan, but MUST NOT call a mutation helper, remove local or remote refs,
 remove a worktree, delete a sidecar, or alter public assets. Candidate output MUST state
 that the worktree and its in-worktree logs/artifacts will be removed and that `origin/main`
-will remain unchanged. For a completed feature-source release it MUST also state that public
-release tags and assets are preserved.
+will remain unchanged. The retire-or-withhold evidence MUST match the pre-mutation recheck; a completed feature-source release also states that public release tags and assets are preserved.
 
 `cmru cleanup` is separate from abandonment. Its configured remote policy may delete GitHub
 Release records and their assets, matching Git tags, and GHCR package versions; it MUST NOT
