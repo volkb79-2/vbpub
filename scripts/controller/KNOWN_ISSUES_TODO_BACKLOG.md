@@ -3167,3 +3167,43 @@ Two candidate resolutions, to be decided by the owner of `tester-unified` (not b
 Whatever is chosen, the canonical fact belongs in `docs/AGENT-INFRA-FACTS.md` beside the existing gate
 instructions, because that is the document an agent opens before its first gate call. Filed here rather
 than in `mdt-cockpit` because the verb that fails is the controller kit's `dev`.
+
+## CTL-118 — a run's verdict is bound to its checkout by a grep over the job log, and the second reader ignores it
+
+Emerging from the plat-34a review (2026-12-13). The binding that makes a PASS readable is
+`remote-gate.sh:349`'s `grep -c "checkout .* at $sha" "$run_dir/job.log"`. It is **works-adjacent, not
+artifact-based**: its strength comes from `run-job` refusing an existing job dir and writing the line only after
+`git rev-parse HEAD == $SHA` (`remote-gate.py:833-836`), not from the grep itself. Three weaknesses, each measured:
+
+1. the pattern is unanchored, and `remote-gate.py:896` echoes the caller's own argv into the same `job.log`, so a
+   caller can place a matching string there (self-forgery — it cannot borrow another run's PASS, but it is a
+   hygiene hole in the certificate);
+2. `remote-gate.py:1405-1445` (`collect`) recomputes `verdict PASS; exit_code 0` from the host's `lane.log`/`rc`
+   **without applying the binding**, so the same published record read through that verb disagrees with the
+   wrapper — "every reader agrees" is the whole point of the unique-name work;
+3. a shell lane produces no verdict JSON, so no lane artifact can carry the fact, which is exactly why the
+   binding must be runner-written rather than lane-written.
+
+Proposed (design; the plat-34a round takes only the anchor + `collect` parts): the runner writes
+`<run_dir>/binding.json` = `{name, lane, project_dir, requested_sha, checkout_sha, argv_digest, job_started_utc}`
+once, atomically (`mv -n`, never rewritten), and requires `checkout_sha == requested_sha` before any verdict is
+reported; the wrapper **and** the netcup CLI read it; for assay lanes, every **copied** verdict artifact must also
+name the requested commit in its `commit` field, so the artifact is self-identifying. The log line is then a
+convenience, never the certificate. Cost: one file per run and one check in three places.
+Close when a fake-runner test shows an unbound record refused by **both** readers, and one live probe shows a real
+run whose `binding.json` matches its `job.log` line and its copied verdict artifact's `commit`.
+
+## CTL-119 — the config parser's two pre-existing value widenings (trailing comment, quote concatenation)
+
+Filed from the B658 review (2026-12-13) as deliberately out of that fix's scope, because both pre-date the
+statement-refusal change and neither is the defaults-run hazard B658 was about:
+
+- `KEY=value # comment` — the parser keeps `" # comment"` inside the value (the `#` is inside the `eval`'s double
+  quotes) while `. file` stripped it. A host file whose author expected a comment gets a different setting, silently.
+- `KEY='a'$(cmd)` and `KEY=abc'def'` — valid shell that parses as concatenation: `eval` yields `'a'<output>` /
+  `abcdef` and never refuses. Sourcing executed them; the parser silently reinterprets.
+
+The refusal (statements, stray `=`, `export` without `=`, `+=`, both ANSI-C shapes, failed expansion) is honest;
+these two are the remaining silent reinterpretations. Close when each shape either refuses with the file/line/token
+message (preferred) or is documented in `docs/CONFIGURATION.md` as a supported-but-different value form **with a
+test that pins it**.
