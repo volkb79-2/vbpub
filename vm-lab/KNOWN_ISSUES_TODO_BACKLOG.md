@@ -85,15 +85,19 @@ Offer the QEMU image through a ciu service instead of a local `docker build`, so
 
 ## VML-BL-12 — Terminate an unresponsive guest
 
-**State:** open · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/README.md, vm-lab/src/vm_lab/core.py
+**State:** closed · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/README.md, vm-lab/src/vm_lab/core.py
 
 **Problem.** `stop` only requests graceful ACPI shutdown and never force-kills, while `destroy` only removes an already stopped container. A panicked or otherwise unresponsive guest needs the operator to run `docker kill` before `vm-lab destroy`. **Wanted.** Add an explicit vm-lab verb that verifies the managed exact-name container, terminates it without deleting disk or firmware state, follows the backlog-compatible CLI conventions, and is documented in the one-host start recipe.
 
+**Closed 2026-12-13.** `vm-lab force-stop` ships: it validates the name, requires this profile's managed label and a state directory that matches the container, deliberately does **not** require QMP to answer (that is the case it exists for), kills the exact container, and never removes it — `destroy` still owns removal, so the disk and firmware state survive. A QMP reply that is unparseable (a half-crashed QEMU emitting junk) is caught as `ValueError` and falls through to the kill rather than aborting before it. Five boundary tests cover terminate-and-keep-state, a silent QMP, junk QMP, another profile's guest, a mismatched state dir, and an already-stopped guest. Measured live the same day: a guest 123 s into a DKMS build ignored `system_powerdown` entirely and `stop` declined to force it, which is the exact scenario this verb handles.
+
 ## VML-BL-13 — Force-stop after failed placement or network verification
 
-**State:** open · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py
+**State:** closed · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py
 
 **Problem.** `cleanup_failed_start` never force-stops after a startup verification failure, including a placement or network identity failure that requires the container to stop immediately. **Wanted.** After a bounded graceful attempt, force-stop the exact managed container while preserving state; tests should cover placement and network-verification failures at the Docker boundary.
+
+**Closed 2026-12-13.** The graceful attempt stays preferred and bounded; anything still running afterwards is force-stopped with `docker kill` on the exact container and then removed, with the disk and firmware state preserved in every branch. When no QMP socket exists the wait is skipped rather than spent, because no shutdown was requested — that is the placement/network-identity failure this item names. Three boundary tests: no socket → kill + rm; ACPI ignored through the whole timeout → kill + rm; the guest answers in time → still graceful, and the test asserts no kill was issued. The first version of those tests froze the fake clock and was itself OOM-killed by the gate lane; the fix advances the fake clock on every sleep and bounds the call list, because a runaway poll fails no assertion — it only eats the container.
 
 ## VML-BL-16 — Validate and verify CPU shares
 
