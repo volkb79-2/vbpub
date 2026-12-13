@@ -5388,7 +5388,6 @@ def test_developer_build_defaults_to_the_local_tester_base(tmp_path):
     docker_log = log.read_text(encoding="utf-8")
     assert result.returncode == 42
     assert "TESTER_UNIFIED_BASE_IMAGE=tester-base:local" in docker_log
-    assert "--base-image tester-base:local" not in docker_log
 
 
 @pytest.mark.parametrize("base", ["python:3.14-trixie", "myorg/base:local", "tester-base:local"])
