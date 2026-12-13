@@ -112,15 +112,36 @@ impl std::fmt::Display for CgroupRootError {
     }
 }
 
+/// Whether a `cgroup.controllers` body is a plausible controller list (D-P5-1's tightening).
+///
+/// The kernel writes space-separated names, each `[a-z0-9_]` on every version so far. A body
+/// that is only whitespace is legal, because a cgroup-namespace root lists no controller.
+/// Anything else — a comma-joined list, an upper-case or non-ASCII name, a non-UTF-8 body, a
+/// stray text file — is not this marker, so the root is refused `NotCgroup2`.
+fn controllers_are_plausible(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    if text.trim().is_empty() {
+        return true;
+    }
+    text.split_whitespace()
+        .all(|name| name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_')))
+}
+
 /// Refuse a configured cgroup root that cannot be sampled (HOB-78, D-P5-1).
 ///
 /// A root that is absent, unreadable or not a cgroup2 tree yields zero rows on every tick
 /// for ever, which is what an empty selection looks like; the `probe.*` metrics live on the
 /// root row, so no published fact would say the tree was never there. The check asks the
 /// question a plain "does it exist" check would not: every cgroup2 directory, the mount
-/// root included, carries `cgroup.controllers`, while a plain directory does not. The file's
-/// *contents* are not interpreted: an empty list is a legal cgroup2 root (a cgroup namespace)
-/// and the controller names belong to the kernel version, not to this build.
+/// root included, carries `cgroup.controllers`, while a plain directory does not. The marker's
+/// SHAPE is checked as well: a cgroup2 marker is a space-separated list of lower-case controller
+/// names ([`controllers_are_plausible`]), so a stray or stale file of the right name is refused
+/// `NotCgroup2` instead of passing on its name alone. An empty list is legal (a cgroup
+/// namespace root), and the names themselves belong to the kernel version, not to this build;
+/// the cost of the shape rule is that a future controller whose name leaves that alphabet would
+/// be refused at start-up (DESIGN-GUIDE, "Start-up: a cgroup root …").
 ///
 /// A symbolic link is accepted here rather than refused, because every reader this check and
 /// the walk use follows one ([`Fs::read`], [`Fs::list`] and the sampler's own row lookups all
@@ -138,7 +159,10 @@ fn check_cgroup_root(fs: &impl Fs, root: &Path) -> Result<(), CgroupRootError> {
         Err(_) => return Err(CgroupRootError::Unreadable),
     }
     match fs.read(&root.join(CGROUP_CONTROLLERS), CGROUP_CONTROLLERS_MAX_BYTES) {
-        Ok(_) => Ok(()),
+        Ok(bytes) if controllers_are_plausible(&bytes) => Ok(()),
+        // A readable file of the right name whose body is not a controller list is the stray
+        // or stale marker the name-only check accepted.
+        Ok(_) => Err(CgroupRootError::NotCgroup2),
         Err(FsError::NotFound | FsError::NotAFile | FsError::NotADirectory) => {
             Err(CgroupRootError::NotCgroup2)
         }
@@ -2190,29 +2214,69 @@ mod tests {
             "a readable cgroup2 tree is accepted"
         );
 
+        // The marker's SHAPE, not only its name (D-P5-1's tightening): a stray or stale file of
+        // the right name whose body is not a controller list is refused. The name-only check
+        // accepted all of these, which is most of the misconfiguration risk the check exists for.
+        for body in ["CPU memory\n", "cpu,memory\n", "cpu_memory-nope\n", "cpu\u{00e9}\n"] {
+            let mut stray = MemFs::new();
+            stray.directory("/cg", 1);
+            stray.file("/cg/cgroup.controllers", body, 2);
+            assert!(
+                matches!(
+                    new(stray, "/cg"),
+                    Err(SamplerError::CgroupRoot {
+                        reason: CgroupRootError::NotCgroup2,
+                        ..
+                    })
+                ),
+                "{body:?} is not a controller list"
+            );
+        }
+        let mut not_utf8 = MemFs::new();
+        not_utf8.directory("/cg", 1);
+        not_utf8.file("/cg/cgroup.controllers", vec![0xff_u8, 0xfe], 2);
+        assert!(
+            matches!(
+                new(not_utf8, "/cg"),
+                Err(SamplerError::CgroupRoot {
+                    reason: CgroupRootError::NotCgroup2,
+                    ..
+                })
+            ),
+            "a non-UTF-8 body is not a controller list"
+        );
+        // The empty list stays legal: a cgroup-namespace root lists no controller.
+        let mut namespace = MemFs::new();
+        namespace.directory("/cg", 1);
+        namespace.file("/cg/cgroup.controllers", "", 2);
+        assert!(
+            new(namespace, "/cg").is_ok(),
+            "the empty list is a namespace root"
+        );
+
         // The 4 KiB bound, both sides of it: a marker exactly at the bound is a controller list,
         // one byte past it is not. The two cases pin the constant in both directions — raising it
         // lets the oversized marker through, lowering it refuses the legal one — so the bound
         // cannot be changed without a failing test while CHANGES, DESIGN-GUIDE and PROBE-PROCESS
         // keep stating it.
+        // A controller list exactly at the bound: 1024 `cpu` tokens (`cpu ` is four bytes), so
+        // the shape check accepts it and the bound is the only limit in play. A run of one
+        // character would pass the alphabet test as a single token and say nothing about shape.
+        let mut plausible = Vec::new();
+        while plausible.len() < CGROUP_CONTROLLERS_MAX_BYTES {
+            plausible.extend_from_slice(b"cpu ");
+        }
         let mut at_bound = MemFs::new();
         at_bound.directory("/cg", 1);
-        at_bound.file(
-            "/cg/cgroup.controllers",
-            vec![b'c'; CGROUP_CONTROLLERS_MAX_BYTES],
-            2,
-        );
+        at_bound.file("/cg/cgroup.controllers", plausible.clone(), 2);
         assert!(
             new(at_bound, "/cg").is_ok(),
             "a marker exactly at the {CGROUP_CONTROLLERS_MAX_BYTES}-byte bound is read"
         );
+        plausible.push(b'x');
         let mut past_bound = MemFs::new();
         past_bound.directory("/cg", 1);
-        past_bound.file(
-            "/cg/cgroup.controllers",
-            vec![b'c'; CGROUP_CONTROLLERS_MAX_BYTES + 1],
-            2,
-        );
+        past_bound.file("/cg/cgroup.controllers", plausible, 2);
         assert!(
             matches!(
                 new(past_bound, "/cg"),

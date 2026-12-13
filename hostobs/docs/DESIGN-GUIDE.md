@@ -551,10 +551,15 @@ refusal costs one probe restart and names the path; the status bit would cost an
 key and put the burden on every client to notice a fact the server knew before its first tick.
 
 **What the check does not claim.** It is a start-up check: a root that is unmounted while the
-probe runs is not covered, and a plain directory that *contains* a readable file named
-`cgroup.controllers` passes, because the file's contents are not interpreted (an empty list is a
-legal cgroup-namespace root, and controller names belong to the kernel version). The read's
-4 KiB bound is the one limit on that: a larger file is not a controller list and the root is
+probe runs is not covered. It checks the marker's SHAPE, not its meaning: a cgroup2
+`cgroup.controllers` is a space-separated list of lower-case controller names (`[a-z0-9_]`), and
+an empty list is legal for a cgroup-namespace root, so a plain directory that carries a file of
+that name holding a controller list still passes — what no longer passes is a stray, stale or
+unrelated file of the right name, which was most of the misconfiguration this check exists for.
+The names themselves belong to the kernel version, and a future controller whose spelling leaves
+that alphabet would be refused at start-up: the cost of not re-deriving the alphabet per kernel.
+The read's
+4 KiB bound is the one other limit on that: a larger file is not a controller list and the root is
 refused. Matching the
 mount's `cgroup2` type in `/proc/self/mountinfo` instead would have made a fixture tree and a
 bind-mounted subtree depend on mount-table spelling; the kernel's own per-directory file is the

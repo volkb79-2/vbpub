@@ -33,16 +33,19 @@
   instead of producing an empty-looking probe. `Sampler::new` checks the configured root first and
   returns `CgroupRootError::{Missing, NotADirectory, Unreadable, NotCgroup2}`; `main` exits 2 with
   one stderr line naming the path and the reason. A readable `cgroup.controllers` (≤4 KiB,
-  `CGROUP_CONTROLLERS_MAX_BYTES`) is what distinguishes a cgroup2 tree from a plain directory —
-  metadata and one bounded read, never the file's contents, so a plain directory carrying such a
-  file still passes by design, and a root unmounted *after* start-up is not covered (`D-P5-1`; both
-  costs in DESIGN-GUIDE `:525-561`). A `cgroup_root` that is a symbolic link is judged by the tree
+  `CGROUP_CONTROLLERS_MAX_BYTES`) whose body is a space-separated list of lower-case controller
+  names (`[a-z0-9_]`, the empty list legal for a cgroup-namespace root) is what distinguishes a
+  cgroup2 tree from a plain directory — metadata and one bounded read, the marker judged by its
+  shape and never by its meaning, so a plain directory carrying such a file still passes by design
+  while a stray file of the right name does not, and a root unmounted *after* start-up is not
+  covered (`D-P5-1`; both costs in DESIGN-GUIDE `:525-566`). A `cgroup_root` that is a symbolic link is judged by the tree
   it names, not by the spelling: the marker read follows the link, so a link to a cgroup2 tree is
   accepted, a link to a plain directory is refused `NotCgroup2`, and a trailing slash changes
   nothing. Witnesses:
   `a_cgroup_root_that_is_not_a_cgroup2_tree_is_a_startup_refusal` (`bins/probe/src/sampler.rs:2123`)
   for `Missing`, `NotADirectory` and `NotCgroup2`, a marker exactly at and one byte past
-  `CGROUP_CONTROLLERS_MAX_BYTES`, and the exact message; `an_unreadable_cgroup_root_is_refused`
+  `CGROUP_CONTROLLERS_MAX_BYTES`, the marker's shape (upper-case, comma-joined, hyphenated,
+  non-ASCII and non-UTF-8 bodies refused, the empty list accepted), and the exact message; `an_unreadable_cgroup_root_is_refused`
   (`:2249`) for `Unreadable` through the production filesystem (a mode-000 marker and a mode-000
   root); `the_committed_cgroup_fixture_tree_passes_the_check_through_real_fs` (`:2232`) so the
   committed fixture tree passes through the production filesystem and `fixtures/proc` is
