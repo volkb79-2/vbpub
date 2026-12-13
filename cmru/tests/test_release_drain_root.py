@@ -176,3 +176,38 @@ def test_drain_root_may_not_itself_be_a_symlink(tmp_path):
             retain_logs=True, retain_artifacts=False, drain_root=link,
         )
     assert (workspace.path / "demo" / "logs" / "release.log").is_file()
+
+
+def test_preflight_resolved_drain_root_is_reused_without_resolution(monkeypatch, tmp_path):
+    root = _repo(tmp_path)
+    workspace = transaction.ReleaseWorkspace(root, tmp_path / "internal", "cmru-release-x", BASE)
+    _sources(workspace)
+    drain = (tmp_path / "durable-drain")
+    drain.mkdir()
+    monkeypatch.setattr(
+        transaction, "_resolve_release_drain_root",
+        lambda *_args, **_kwargs: pytest.fail("the validated root was resolved twice"),
+    )
+    project = SimpleNamespace(project_root=root / "demo")
+
+    retained = transaction.retain_success_outputs(
+        root, workspace, {"demo": project}, {"demo": "demo-v1"},
+        retain_logs=True, retain_artifacts=False,
+        drain_root=drain, drain_root_resolved=True,
+    )
+
+    assert retained == [drain / "demo" / "logs" / "cmru-release" / "demo-v1"]
+    assert retained[0].joinpath("release.log").is_file()
+
+
+def test_preflight_resolved_drain_root_must_be_absolute(tmp_path):
+    root = _repo(tmp_path)
+    workspace = transaction.ReleaseWorkspace(root, tmp_path / "internal", "cmru-release-x", BASE)
+    project = SimpleNamespace(project_root=root / "demo")
+
+    with pytest.raises(RuntimeError, match="must be absolute"):
+        transaction.retain_success_outputs(
+            root, workspace, {"demo": project}, {"demo": "demo-v1"},
+            retain_logs=False, retain_artifacts=False, retain_evidence=False,
+            drain_root=Path("relative-drain"), drain_root_resolved=True,
+        )
