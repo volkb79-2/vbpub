@@ -216,6 +216,44 @@ def test_usage_report_v1_matches_published_json_schema(tmp_path):
     assert not validator.is_valid(invalid_point)
 
 
+def test_report_vocabulary_enums_are_set_equal_to_the_published_schema():
+    """N5: the closed report vocabulary is exported, not kept in sync by coverage.
+
+    Each exported enum's value set must equal the corresponding published
+    schema enum exactly. A new emitter value without a schema update, and a
+    stale schema value, both fail that equality.
+    """
+    import enum
+
+    from nyxloom.session_extract import contracts
+
+    schema_path = (
+        Path(__file__).resolve().parents[1] / "src" / "nyxloom" / "schemas"
+        / "session-family-usage-v1.schema.json"
+    )
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    schema_enums = {
+        "issue_code": schema["$defs"]["issue"]["properties"]["code"]["enum"],
+        "role": schema["$defs"]["session"]["properties"]["role"]["enum"],
+        "family_status": schema["$defs"]["family"]["properties"]["status"]["enum"],
+        "issue_disposition": schema["$defs"]["issue"]["properties"]["disposition"]["enum"],
+        "context_point_kind": schema["$defs"]["contextPoint"]["properties"]["kind"]["enum"],
+        "compaction_status": schema["properties"]["last_compaction_status"]["enum"],
+        "client": schema["$defs"]["session"]["properties"]["client"]["enum"],
+        "source_format": schema["$defs"]["session"]["properties"]["source_format"]["enum"],
+    }
+
+    assert set(usage_report.REPORT_ENUMS) == set(schema_enums)
+    for key, published in schema_enums.items():
+        vocabulary = usage_report.REPORT_ENUMS[key]
+        assert issubclass(vocabulary, enum.Enum), key
+        assert issubclass(vocabulary, str), f"{key} must be a string-derived enum"
+        assert vocabulary.__module__ == contracts.__name__, (
+            f"{key} must be defined in session_extract.contracts"
+        )
+        assert {member.value for member in vocabulary} == set(published), key
+
+
 def test_usage_report_v1_schema_accepts_a_linked_claude_run(tmp_path):
     import jsonschema
 
@@ -2105,7 +2143,7 @@ def test_codex_exec_with_no_usage_records_is_unknown_but_explicit_zero_is_measur
         line for line in usage_report.render_usage_report(report).splitlines()
         if line.startswith("no-usage | ")
     )
-    assert no_usage_text.split(" | ")[8] == "?"
+    assert no_usage_text.split(" | ")[8] == stats._display_count(None)
     assert report["family"]["issues"] == [{
         "code": "no_usage_recorded", "disposition": "informational",
         "path": str(no_usage),
@@ -2113,6 +2151,107 @@ def test_codex_exec_with_no_usage_records_is_unknown_but_explicit_zero_is_measur
     }]
     rendered = usage_report.render_usage_report(report)
     assert "no_usage_recorded" in rendered
+
+
+def test_usage_report_text_distinguishes_partial_all_missing_and_no_observed_tokens(tmp_path):
+    """N4: three token-dimension states must not collapse into one glyph.
+
+    Zero observed usage records render the shared unknown glyph; a dimension
+    every observed record omits renders that glyph plus the unknown-record
+    count; a partially recorded dimension keeps its recorded subtotal and
+    reports only the omitted count. The JSON keeps its three-field shape and
+    numeric values, and both text renderers share one unknown glyph.
+    """
+    glyph = stats._display_count(None)
+
+    def family_for(path: Path) -> SessionFamily:
+        root = FamilyMember("claude", "root", path, "primary")
+        return SessionFamily(
+            client="claude", root_session_id="root", requested_path=path,
+            primary=root, members=(root,),
+        )
+
+    def session_cells(report: dict) -> list[str]:
+        row = next(
+            line for line in usage_report.render_usage_report(report).splitlines()
+            if line.startswith("root | ")
+        )
+        return row.split(" | ")
+
+    partial_path = _write_jsonl(tmp_path / "partial.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-partial", {
+            "input_tokens": 100, "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0, "output_tokens": 10,
+            "output_tokens_details": {"thinking_tokens": 3},
+        }),
+        _claude_call("2026-12-10T00:01:00Z", "model-partial", {
+            "input_tokens": 200, "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0, "output_tokens": 20,
+            "output_tokens_details": {"thinking_tokens": 5},
+        }),
+        _claude_call("2026-12-10T00:02:00Z", "model-partial", {
+            "input_tokens": 300, "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0, "output_tokens": 30,
+        }),
+    ])
+    partial_report = build_usage_report(family_for(partial_path))
+    partial_session = partial_report["sessions"][0]
+    assert partial_session["usage_records_observed"] == 3
+    assert partial_session["tokens"]["input_tokens"] == {
+        "total": 600, "recorded_total": 600, "missing_records": 0,
+    }
+    assert partial_session["tokens"]["thinking_tokens"] == {
+        "total": None, "recorded_total": 8, "missing_records": 1,
+    }
+    partial_cells = session_cells(partial_report)
+    assert partial_cells[8] == "600"
+    assert partial_cells[12] == "8 (1/3 unknown)"
+    partial_text = usage_report.render_usage_report(partial_report)
+    assert "thinking=8 (1/3 unknown)" in partial_text
+    assert any(
+        " | " not in line and glyph in line and "unknown" in line
+        for line in partial_text.splitlines()
+    ), "the text report must carry one legend for the unknown and partial forms"
+
+    all_missing_path = _write_jsonl(tmp_path / "all-missing.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-missing", {
+            "input_tokens": 100, "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0, "output_tokens": 10,
+        }),
+        _claude_call("2026-12-10T00:01:00Z", "model-missing", {
+            "input_tokens": 100, "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0, "output_tokens": 10,
+        }),
+        _claude_call("2026-12-10T00:02:00Z", "model-missing", {
+            "input_tokens": 100, "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0, "output_tokens": 10,
+        }),
+    ])
+    all_missing_report = build_usage_report(family_for(all_missing_path))
+    all_missing_session = all_missing_report["sessions"][0]
+    assert all_missing_session["tokens"]["thinking_tokens"] == {
+        "total": None, "recorded_total": 0, "missing_records": 3,
+    }
+    all_missing_cells = session_cells(all_missing_report)
+    assert all_missing_cells[8] == "300"
+    assert all_missing_cells[12] == f"{glyph} (3 unknown)"
+
+    no_usage_path = _write_jsonl(tmp_path / "no-usage.jsonl", [
+        {
+            "type": "user", "uuid": "operator-prompt",
+            "timestamp": "2026-12-10T00:00:00Z",
+            "message": {"role": "user", "content": "PRIVATE synthetic prompt"},
+        },
+    ])
+    no_usage_report = build_usage_report(family_for(no_usage_path))
+    no_usage_session = no_usage_report["sessions"][0]
+    assert no_usage_session["usage_records_observed"] == 0
+    assert no_usage_session["tokens"]["thinking_tokens"] == {
+        "total": None, "recorded_total": 0, "missing_records": 0,
+    }
+    no_usage_cells = session_cells(no_usage_report)
+    assert no_usage_cells[8] == glyph
+    assert no_usage_cells[12] == glyph
 
 
 def test_compaction_only_source_has_no_token_usage_not_no_records(tmp_path):
@@ -2493,6 +2632,69 @@ def test_unmatched_runs_dir_keeps_unlisted_missing_reference_partial(tmp_path):
         "code": "missing_run_log", "disposition": "partial",
         "path": str(missing), "detail": "synthetic missing ref",
     }]
+
+
+@pytest.mark.parametrize("reference_surface", ["run_logs", "missing_run_log_issue"])
+def test_broken_symlink_relocation_keys_on_the_resolved_target_name(
+    tmp_path, reference_surface,
+):
+    """N1: a broken run-log symlink relocates by its resolved basename.
+
+    ``runs_dir_by_name`` is keyed by the name present in ``--runs-dir`` while
+    the membership set is keyed by ``Path.resolve``. A broken symlink makes
+    those keys differ: the ``run_logs`` branch raised ``KeyError`` and the
+    issue-only branch silently dropped the linked run while the family stayed
+    complete. Both surfaces must read the relocated run and disclose it.
+    """
+    runs_dir = tmp_path / "configured-runs"
+    relocated = _write_jsonl(runs_dir / "run-B.jsonl", [
+        {"type": "thread.started", "thread_id": "thread-run-b"},
+        {"type": "turn.completed", "usage": {
+            "input_tokens": 30, "cached_input_tokens": 10,
+            "output_tokens": 4,
+        }},
+    ])
+    absent_target = tmp_path / "old" / "run-B.jsonl"
+    alias = tmp_path / "project-runs" / "run-A.jsonl"
+    alias.parent.mkdir(parents=True)
+    alias.symlink_to(absent_target)
+    assert alias.is_symlink() and not absent_target.exists()
+
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-root", _usage(1, 0, 0, 1)),
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    missing = FamilyIssue(
+        "missing_run_log", alias,
+        "controller launch names a run log that is not present", "partial",
+    )
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,),
+        run_logs=(alias,) if reference_surface == "run_logs" else (),
+        issues=(missing,),
+    )
+
+    report = build_usage_report(family, runs_dir=runs_dir)
+
+    assert [row["id"] for row in report["sessions"]] == ["root", "run-B"]
+    run = next(row for row in report["sessions"] if row["id"] == "run-B")
+    assert run["role"] == "codex-run"
+    assert run["source_format"] == "codex-exec"
+    assert run["usage_records_observed"] == 1
+    assert run["turns"] == 1
+    assert run["tokens"]["output_tokens"]["total"] == 4
+    assert run["source_path"] == str(relocated.resolve())
+    relocation_issues = [
+        issue for issue in report["family"]["issues"]
+        if issue["code"] == "run_source_relocated"
+    ]
+    assert [issue["path"] for issue in relocation_issues] == [str(alias)]
+    assert not [
+        issue for issue in report["family"]["issues"]
+        if issue["code"] == "missing_run_log"
+    ]
+    assert report["family"]["status"] == "complete"
 
 
 def test_run_id_read_failure_is_reported_without_aborting_family(monkeypatch, tmp_path):
