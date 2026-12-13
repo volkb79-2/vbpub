@@ -490,10 +490,18 @@ u32, "max_block_bytes": u32, "max_rows": u32, "max_block_buckets": u32,
 at the level now). `features` ⊆ {`peak_reset`, `placement`, `damon`, `enrich`}. A client MUST NOT assume a limit it
 was not given.
 
+`epoch` is the `CLOCK_BOOTTIME` nanoseconds at probe start (§6.4), an exact `u64` (§8.3): a client
+compares it exactly and MUST NOT round it through a floating-point number. It passes 2^53 after
+about 104 days of uptime, where a parser that reads JSON numbers as double precision can no
+longer hold it — the concrete reason §8.3 requires exact integers and declares JavaScript
+consumers unsupported.
+
 4.5 **status** — args `{}`. Result `{"server": str, "boot_id": str, "epoch": u64, "started_real_ns": i64,
 "uptime_ms": u64, "tick": {"seq": u64, "last_mono_ns": u64, "scan_ms": u32}, "clients": {"<level>":
 u32}, "queues": {"queued_bytes": u64, "dropped_blocks": u64}, "tiers": [{"name": str, "step_ms": u32,
-"keep_s": u32, "bytes": u64, "cap_bytes": u64}]}`. `clients` lists the served levels (observe, operator,
+"keep_s": u32, "bytes": u64, "cap_bytes": u64}]}`. `epoch` is §4.4's exact `u64` (§6.4), above 2^53
+after about 104 days of uptime: compare it exactly, never through a double. `clients` lists the
+served levels (observe, operator,
 observer) with the connections of each that are not closed: a closed connection that waits for its final
 bytes is not counted, but it holds its §5.1 connection-cap slot until the server releases it.
 `queues.dropped_blocks` is the send hub's counted drop total since the server started (coalesces,

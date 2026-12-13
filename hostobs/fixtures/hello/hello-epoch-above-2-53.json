@@ -1,0 +1,44 @@
+{
+  "proto": {
+    "major": 1,
+    "minor": 2
+  },
+  "level": "observe",
+  "server": "hostobsd-fixture",
+  "boot_id": "00112233-4455-6677-8899-aabbccddeeff",
+  "epoch": 9007199254740993,
+  "features": [
+    "peak_reset"
+  ],
+  "verbs": [
+    "hello",
+    "status"
+  ],
+  "quality_codes": [
+    {
+      "code": 0,
+      "name": "ok"
+    }
+  ],
+  "limits": {
+    "max_frame_bytes": 16777216,
+    "max_request_bytes": 32768,
+    "request_deadline_ms": 5000,
+    "hello_deadline_ms": 5000,
+    "idle_ms": 300000,
+    "stall_ms": 5000,
+    "frame_completion_ms": 5000,
+    "max_outstanding": 4,
+    "max_subscriptions": 4,
+    "client_queue_bytes": 4194304,
+    "query_queue_bytes": 1048576,
+    "control_queue_bytes": 2097152,
+    "max_reply_bytes": 458752,
+    "max_block_bytes": 1048576,
+    "max_rows": 1024,
+    "max_block_buckets": 4096,
+    "max_page_blocks": 64,
+    "min_interval_ms": 1000,
+    "tick_ms": 1000
+  }
+}

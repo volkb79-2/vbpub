@@ -238,6 +238,22 @@ mod tests {
         Err(ClientError::Protocol(ProtocolKind::HelloMismatch))
     }
 
+    /// The committed hello result whose epoch is 2^53 + 1 (HOB-77), the first integer above
+    /// the range an IEEE-754 double holds exactly.
+    const BIG_EPOCH_FIXTURE: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/hello/hello-epoch-above-2-53.json");
+
+    #[test]
+    fn an_epoch_above_two_to_the_fifty_three_parses_exactly() {
+        let text = std::fs::read_to_string(BIG_EPOCH_FIXTURE)
+            .unwrap_or_else(|error| panic!("read {BIG_EPOCH_FIXTURE}: {error}"));
+        // 2^53 + 1 has no double representation: its nearest double is 2^53, so a reader that
+        // passed the digits through a float would answer 9_007_199_254_740_992 here.
+        assert_eq!(9_007_199_254_740_993u64 as f64, 9_007_199_254_740_992.0);
+        let hello = parse_hello(&text, 2, Level::Observe, 100).expect("hello");
+        assert_eq!(hello.epoch, 9_007_199_254_740_993);
+    }
+
     #[test]
     fn a_complete_hello_parses_and_ignores_unknown_keys() {
         let text = result("observe", &[], ",\"future\":[1,2]");
