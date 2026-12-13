@@ -242,3 +242,92 @@ def test_preflight_resolved_drain_root_must_be_absolute(tmp_path):
             retain_logs=False, retain_artifacts=False, retain_evidence=False,
             drain_root=Path("relative-drain"), drain_root_resolved=True,
         )
+
+
+def test_drain_root_inspection_oserror_is_refused_with_the_inspection_result(
+    monkeypatch, tmp_path,
+):
+    root = _repo(tmp_path)
+    drain = tmp_path / "drain"
+    drain.mkdir()
+
+    def fail_resolve(_path, *_args, **_kwargs):
+        raise OSError("simulated drain-root inspection failure")
+
+    monkeypatch.setattr(Path, "resolve", fail_resolve)
+    with pytest.raises(transaction.RefusedBeforeChange) as caught:
+        transaction._resolve_release_drain_root(root, drain)
+
+    message = str(caught.value)
+    assert f"cannot inspect release drain root {drain}" in message
+    assert "simulated drain-root inspection failure" in message
+
+
+def test_drain_root_inside_the_internal_transaction_is_refused_before_its_source_move(
+    tmp_path,
+):
+    root = _repo(tmp_path)
+    internal = tmp_path / "internal"
+    _git(root, "worktree", "add", "-q", "-b", "cmru-release-inside",
+         str(internal), "main")
+    workspace = transaction.ReleaseWorkspace(
+        root, internal, "cmru-release-inside", _git(root, "rev-parse", "HEAD"),
+    )
+    source_logs, _dist, _reports = _sources(workspace)
+    drain = internal / "durable-release-evidence"
+    drain.mkdir()
+    project = SimpleNamespace(project_root=root / "demo")
+
+    with pytest.raises(transaction.RefusedBeforeChange) as caught:
+        transaction.retain_success_outputs(
+            root, workspace, {"demo": project}, {"demo": "demo-v1"},
+            retain_logs=True, retain_artifacts=False, drain_root=drain,
+        )
+
+    message = str(caught.value)
+    assert "outside the internal release transaction worktree" in message
+    assert f"transaction={internal.resolve()}" in message
+    assert f"drain={drain.resolve()}" in message
+    assert (source_logs / "release.log").is_file()
+
+
+@pytest.mark.parametrize(
+    ("immutable_id", "message"),
+    [
+        (None, "release result has no immutable ID"),
+        ("../demo-v1", "release result is not a safe immutable coordinate"),
+    ],
+)
+def test_retention_requires_a_safe_immutable_result_coordinate(
+    tmp_path, immutable_id, message,
+):
+    root = _repo(tmp_path)
+    workspace = transaction.ReleaseWorkspace(root, tmp_path / "internal", "cmru-release-x", BASE)
+    project = SimpleNamespace(project_root=root / "demo")
+
+    with pytest.raises(RuntimeError, match=message):
+        transaction.retain_success_outputs(
+            root, workspace, {"demo": project}, {"demo": immutable_id},
+            retain_logs=False, retain_artifacts=False, retain_evidence=False,
+        )
+
+
+def test_retention_refuses_project_root_outside_the_selected_workspace(tmp_path):
+    selected = tmp_path / "selected"
+    selected.mkdir()
+    internal = tmp_path / "internal"
+    workspace = transaction.ReleaseWorkspace(selected, internal, "cmru-release-x", BASE)
+    project_root = tmp_path / "outside" / "demo"
+    project_root.mkdir(parents=True)
+    project = SimpleNamespace(project_root=project_root)
+
+    with pytest.raises(RuntimeError) as caught:
+        transaction.retain_success_outputs(
+            selected, workspace, {"demo": project}, {"demo": "demo-v1"},
+            retain_logs=False, retain_artifacts=False, retain_evidence=False,
+        )
+
+    assert str(caught.value) == (
+        f"demo: project_root is outside the selected Git workspace "
+        f"{selected}: {project_root.resolve()}"
+    )
