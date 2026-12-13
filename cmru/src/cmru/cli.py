@@ -8725,6 +8725,7 @@ def _abandon_tag_change_decision(
     tag_refs: Mapping[str, str],
     changed_tags: Sequence[str],
     remote_candidate: str | None,
+    withhold_reason: str | None = None,
 ) -> tuple[bool, str]:
     """Decide whether changed release tags alone still withhold this candidate."""
     branch_ref = "refs/heads/" + workspace.branch
@@ -8763,7 +8764,13 @@ def _abandon_tag_change_decision(
         + (", ".join(tags_at_head) if tags_at_head else "none")
         + f"; changed selected-scope release tags: {', '.join(changed_tags)}"
     )
-    if head_is_valid and ancestry_note == "no" and not tags_at_head and not absent_changes:
+    if (
+        head_is_valid
+        and ancestry_note == "no"
+        and not tags_at_head
+        and not absent_changes
+        and withhold_reason is None
+    ):
         return (
             True,
             evidence
@@ -8772,6 +8779,8 @@ def _abandon_tag_change_decision(
         )
 
     reasons = []
+    if withhold_reason is not None:
+        reasons.append(withhold_reason)
     if not head_is_valid:
         reasons.append("the candidate head cannot be verified")
     elif ancestry_note == "yes":
@@ -9363,11 +9372,13 @@ def _abandon_locked(args, runtime, repo_root: Path) -> int:
             if new_tags:
                 if initial_tag_refs is None:
                     remote_assets.extend("origin/refs/tags/" + tag for tag in new_tags)
-                    raise RuntimeError(
-                        "the transaction has no pre-attempt origin tag snapshot, so selected-scope "
-                        "release tag(s) cannot be classified safely: "
-                        + ", ".join(sorted(new_tags))
+                    _retirable, evidence = _abandon_tag_change_decision(
+                        repo_root, workspace, remote_main, tag_ref_records,
+                        tuple(sorted(new_tags)), remote_candidate,
+                        "the transaction has no pre-attempt origin tag snapshot, so "
+                        "selected-scope release tags cannot be classified safely",
                     )
+                    raise RuntimeError(evidence)
                 retirable, evidence = _abandon_tag_change_decision(
                     repo_root, workspace, remote_main, tag_ref_records,
                     tuple(sorted(new_tags)), remote_candidate,
