@@ -57,6 +57,10 @@
   is now per component (`sampler.rs` `CpuTicks::is_monotonic_to` over the eight fields,
   `guest`/`guest_nice` still excluded) and any decrease publishes `reset`; WIRE §3.9 and §4.7 state
   the per-counter meaning, and the clean-interval arithmetic (and its exact value) is unchanged.
+  A sum that saturated at `u64::MAX` publishes `reset` rather than a ratio above 100 % (the
+  arithmetic cannot support one; no host produces the value, but the wire contract is
+  unconditional) — the fix round that corrected the clean-interval witness's fixture and added
+  this case to `cpu_busy_pct_never_publishes_a_percentage_above_one_hundred`.
   Witnesses `cpu_busy_pct_is_reset_when_one_component_falls_even_though_the_sums_grow`
   (busy 300→320, total 500→550; 40 % before) and
   `cpu_busy_pct_never_publishes_a_percentage_above_one_hundred` (busy 100→200, total 300→320;
