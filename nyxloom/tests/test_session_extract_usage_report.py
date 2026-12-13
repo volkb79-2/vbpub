@@ -1098,7 +1098,7 @@ def test_text_report_escapes_source_values_in_every_section(tmp_path):
     )
     for value in hostile_values:
         assert value not in rendered
-    assert "\\nID | Role | Model\\nDeduplicated sources:" in rendered
+    assert "\\nID \\| Role \\| Model\\nDeduplicated sources:" in rendered
     assert "\\x1b[2K\\x07\\t\\x9b31m\\x85\\u2028\\u2029" in rendered
     assert not any(
         unicodedata.category(character) in {"Zl", "Zp"}
