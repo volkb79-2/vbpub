@@ -2,6 +2,55 @@
 
 ## [Unreleased]
 
+- **Changed (P-5 item 4, HOB-77):** `hello.epoch` is an exact `u64` a client must not float. WIRE
+  §4.4 and §4.5 now say so where the field is described, because a JSON reader that takes the
+  digits through an `f64` silently answers `2^53` for `2^53 + 1` — an epoch that then compares
+  equal to the wrong process. Both clients keep the digits exact and are witnessed by one committed
+  fixture, `fixtures/hello/hello-epoch-above-2-53.json`: `an_epoch_above_two_to_the_fifty_three_parses_exactly`
+  (`crates/client/src/hello.rs:247`) reads it through `parse_hello`, and
+  `test_an_epoch_above_2_53_is_compared_exactly` (`python/tests/test_client_conn.py:68`) sends the
+  file's own bytes as the REP's `result` through the strict decoder. Each test also guards that
+  `2^53 + 1`'s nearest double is `2^53`, so a reader that floats the field changes the answer. The
+  string wire form was considered and refused on compatibility cost (no `D` id; `docs/reports/P5-REPORT-20261213.md` §2).
+
+- **Added (P-5 item 1, HOB-94):** `unavailable` — `current` before the first tick has a code of its
+  own instead of a detail on `internal`. It enters §10 at position 24, before `internal`, so the
+  closed list keeps one code per state; §9.1 keeps it minor 0, so `PROTO_MINOR` is unchanged at 2,
+  and it is not in `Code::fatal()`, so a retrying client keeps its connection
+  (`the_fatal_set_is_exactly_the_ten_codes`, `crates/serve/tests/serving_hostile.rs:394`). The
+  status poll that consumers were told to use instead is gone from `crates/client/examples/watch.rs`;
+  `read_current` retries the typed code for ≤30 s. Witnesses:
+  `conn_current_before_the_first_tick_is_unavailable_without_a_block` (`crates/serve/src/conn.rs:3674`)
+  and the one-registry-in-every-copy tests (`crates/serve/tests/error_codes.rs`,
+  `crates/client/tests/error_codes.rs`, `python/tests/test_closed_vocabularies.py`). The example's
+  retry loop itself has no witness (no fake-client harness for an example binary) — stated in
+  `docs/reports/P5-REPORT-20261213.md` §4.
+
+- **Fixed (P-5 item 2, HOB-78):** a `cgroup_root` that cannot be sampled is now refused at start-up
+  instead of producing an empty-looking probe. `Sampler::new` checks the configured root first and
+  returns `CgroupRootError::{Missing, NotADirectory, Unreadable, NotCgroup2}`; `main` exits 2 with
+  one stderr line naming the path and the reason. A readable `cgroup.controllers` (≤4 KiB,
+  `CGROUP_CONTROLLERS_MAX_BYTES`) is what distinguishes a cgroup2 tree from a plain directory —
+  metadata and one bounded read, never the file's contents, so a plain directory carrying such a
+  file still passes by design, and a root unmounted *after* start-up is not covered (`D-P5-1`; both
+  costs in DESIGN-GUIDE `:475-500`). Witnesses:
+  `a_cgroup_root_that_is_not_a_cgroup2_tree_is_a_startup_refusal` (`bins/probe/src/sampler.rs:2113`)
+  for the four states and the exact message, and
+  `the_committed_cgroup_fixture_tree_passes_the_check_through_real_fs` (`:2176`) so the committed
+  fixture tree passes through the production filesystem and `fixtures/proc` is refused.
+
+- **Changed (P-5 item 3, HOB-79):** each metric's value type is part of its declaration. `ValueType`
+  is a required argument of `declare` — a required argument rather than an `Option` filled later,
+  so the invariant is compile-time and no silent `u64` default can reappear — and the sampler reads
+  `metric_spec` instead of guessing a type from a metric's name. `derived.cpu_pct` is declared `F64`
+  and publishes no column, as WIRE §4.7 requires. Witnesses:
+  `a_value_type_comes_from_the_declaration_not_from_the_metric_name` (`bins/probe/src/sampler.rs:1685`),
+  `every_published_column_carries_the_registrys_value_type` (`:1710`),
+  `every_registered_metric_declares_a_value_type_its_kind_can_carry`
+  (`crates/model/src/metric.rs:1717`), and the redeclaration identity arm (`value_type` is part of a
+  metric's identity, `metric.rs:1341`). Not witnessed: that every *declaration* matches the value a
+  writer emits — only metrics with measured-value assertions would fail a wrong declaration (`docs/reports/P5-REPORT-20261213.md` §4).
+
 - **Changed (P-6a item 4, HOB-82, D-P6A-2):** a cgroup directory whose name is not valid
   UTF-8 has no path label — the wire carries one as a UTF-8 string — so it is now decidedly
   unpublishable instead of accidentally so. `kernel::fs::Entry` keeps the listed name as the
