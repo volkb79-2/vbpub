@@ -788,11 +788,23 @@ mod reply_size_tests {
         assert_eq!(WORST_ROW_BYTES, 273 + 17 * WORST_LEAF_BYTES);
         assert_eq!(RESULT_PUNCTUATION_BYTES, 38);
         assert_eq!(REP_ENVELOPE_BYTES, 39);
-        assert_eq!(reply_bytes_upper("", "", &[]), RESULT_PUNCTUATION_BYTES);
-        // One row with empty strings spends the row punctuation and 17 widest leaves.
+        // 38 is the result's punctuation alone (WIRE §4.13). The empty `unit` and
+        // `control_group` still render as two 2-byte `""` pairs, so the smallest result is
+        // 42 bytes, not 38: 8 + 2 + 17 + 2 + 11 + 2. Pin the arithmetic and the bytes
+        // `result_json` actually renders, so a future change cannot drift one without the other.
+        assert_eq!(reply_bytes_upper("", "", &[]), RESULT_PUNCTUATION_BYTES + 4);
+        let empty = LimitsFacts {
+            unit: String::new(),
+            control_group: String::new(),
+            slices: Vec::new(),
+        };
+        assert_eq!(result_json(&empty).len(), RESULT_PUNCTUATION_BYTES + 4);
+        // One row with empty strings spends the row punctuation, its 17 widest leaves and
+        // the two byte pairs each empty string renders: four around the result strings and
+        // four inside the row.
         assert_eq!(
             reply_bytes_upper("", "", &[("", "")]),
-            RESULT_PUNCTUATION_BYTES + WORST_ROW_BYTES + 4
+            RESULT_PUNCTUATION_BYTES + WORST_ROW_BYTES + 8
         );
     }
 
