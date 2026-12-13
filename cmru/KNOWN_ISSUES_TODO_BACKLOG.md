@@ -81,7 +81,7 @@
 | KI-159 | FIXED 2026-11-18 (the per-minor KI-79 window is removed; standing release rule, operator decision 2026-11-18) | `0e6e28f8b` |
 | KI-141 | OPEN (pointer since 2026-11-24: R2 owed on the latest release at all times, tracked in the T3 ledger via KI-199 and assay B562; no version upper bound after KI-159) | — |
 | KI-79 | FIXED 2026-11-18 (`gate-provisional` renamed `release-gate`; no version window; R2 owed asynchronously, recorded by marker, manifest and KI-141) | `0e6e28f8b` |
-| KI-158 | FIXED 2026-12-13 (explicit durable drain root; preflight validation before dispatch/workspace creation; dry-run and resume handling; retained-path warning) | `55ab0377e`, `dd62bff05`, `7be38b0b8`, `869d867b4`, `ecc0e35f9`, `2661dfd73`; docs close in this commit |
+| KI-158 | FIXED 2026-12-13 (explicit durable drain root; preflight validation before dispatch/workspace creation; dry-run and resume handling; retained-path warning) | `55ab0377e`, `dd62bff05`, `7be38b0b8`, `869d867b4`, `ecc0e35f9`, `2661dfd73`, `561a2f192`; docs `c8c1ef055` |
 | KI-157 | FIXED 2026-11-16 (checked-out main worktree is derived and given its owner-scoped remedy) | `4d36980b8d6f3ed7533da2f900b955c06075cb1f` |
 | KI-155 | FIXED (2026-11-12; tuple resource evidence) | `152ba5c9a5181b128ebf1364a9d57d2524ce4415` |
 | KI-154 | FIXED (2026-11-12; sibling Assay package roots) | `a25c265373e2d010033203ea10dedfb8915aba4c` |
@@ -3695,7 +3695,7 @@ Only 10 of the 40 slowest tests use repositories (`test_release_end_to_end_real_
 
 ## KI-158 — release outputs retained inside their caller's `rel-*` worktree disappear when that outer worktree is removed
 
-**Status:** FIXED 2026-12-13; filed 2026-11-12 from the nyxloom 0.13.0 release incident; severity was should-fix (successful release evidence could be silently destroyed during routine worktree cleanup). Implementation and regressions landed in `55ab0377e`, `dd62bff05`, `7be38b0b8`, and `869d867b4`. The review's preflight-ordering defect is fixed in `ecc0e35f9` and `2661dfd73`; the documentation and tracker close land in this commit.
+**Status:** FIXED 2026-12-13; filed 2026-11-12 from the nyxloom 0.13.0 release incident; severity was should-fix (successful release evidence could be silently destroyed during routine worktree cleanup). Implementation and regressions landed in `55ab0377e`, `dd62bff05`, `7be38b0b8`, and `869d867b4`. The review's preflight-ordering defect is fixed in `ecc0e35f9` and `2661dfd73`; the whole-diff self-review added direct resolved-retention witnesses in `561a2f192`, and the synchronized user documentation landed in `c8c1ef055`.
 
 **Problem.** `retain_success_outputs` correctly moves logs, declared artifact directories, and declared gate evidence out of CMRU's internal transaction worktree before removing it. Its destination is relative to the caller's `repo_root`, however. When the whole release is driven from a `rel-*` worktree, successful output is retained under that outer worktree, for example `nyxloom/artifacts/nyxloom-v0.13.0` and project release logs under `logs/cmru-release`. Those paths are Git-ignored, so a later `git worktree remove` sees a clean checkout, removes the directory, and deletes the retained evidence. The nyxloom 0.13.0 incident lost both paths this way.
 
