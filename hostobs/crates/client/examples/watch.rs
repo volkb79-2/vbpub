@@ -162,33 +162,6 @@ fn validate_interval(interval_ms: u32, tick_ms: u32, min_interval_ms: u32) -> Re
     Ok(())
 }
 
-fn status_tick_seq(result_json: &str) -> Option<u64> {
-    let tick = result_json.find("\"tick\":")?;
-    let tail = result_json.get(tick..)?;
-    let seq = tail.find("\"seq\":")?;
-    let digits = tail.get(seq.saturating_add(6)..)?;
-    let end = digits
-        .find(|ch: char| !ch.is_ascii_digit())
-        .unwrap_or(digits.len());
-    digits.get(..end)?.parse().ok()
-}
-
-/// Poll for the first published tick while seq-0 `current` is reported as `internal`
-/// (P-11(a) r1 backlog candidate; remove after the server has a typed seq-0 reply).
-fn wait_for_tick(client: &mut Client) -> Result<(), RunError> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let status = client.request("status", "{}")?;
-        if status_tick_seq(status.result_json()).is_some_and(|seq| seq > 0) {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(ClientError::Timeout.into());
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
 fn name_at(names: &[String], index: u32) -> String {
     names
         .get(usize::try_from(index).unwrap_or(usize::MAX))
@@ -268,21 +241,38 @@ fn read_current<W: Write>(
     config: &WatchConfig,
     writer: &mut W,
 ) -> Result<(), RunError> {
-    let mut stream: BlockStream<'_> = client.blocks("current", &current_args(&config.selection))?;
-    for block in stream.by_ref() {
-        let block = block?;
-        emit_to(
-            writer,
-            &[format!(
-                "current\tseq={}\trows={}",
-                block.header.seq,
-                block.rows.len()
-            )],
-        )?;
-    }
-    match stream.end() {
-        Some(end) if end.reason == "complete" => Ok(()),
-        _ => Err(ClientError::Protocol(ProtocolKind::BadReply).into()),
+    // Before the first published tick `current` answers `unavailable` (WIRE §4.6), so that
+    // code is the one server error worth retrying; every other error is reported. The wait
+    // is bounded, so a probe that never samples fails instead of hanging here.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut stream: BlockStream<'_> =
+            match client.blocks("current", &current_args(&config.selection)) {
+                Ok(stream) => stream,
+                Err(ClientError::Server { code, .. }) if code == "unavailable" => {
+                    if Instant::now() >= deadline {
+                        return Err(ClientError::Timeout.into());
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+        for block in stream.by_ref() {
+            let block = block?;
+            emit_to(
+                writer,
+                &[format!(
+                    "current\tseq={}\trows={}",
+                    block.header.seq,
+                    block.rows.len()
+                )],
+            )?;
+        }
+        return match stream.end() {
+            Some(end) if end.reason == "complete" => Ok(()),
+            _ => Err(ClientError::Protocol(ProtocolKind::BadReply).into()),
+        };
     }
 }
 
@@ -349,7 +339,6 @@ fn run<W: Write>(args: &[String], writer: &mut W) -> Result<(), RunError> {
             hello.limits.max_block_bytes,
         )],
     )?;
-    wait_for_tick(&mut client)?;
     read_current(&mut client, &config, writer)?;
     read_subscription(&mut client, &config, interval_ms, writer)
 }
@@ -374,8 +363,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        current_args, parse_args, row_line, shown_value, status_tick_seq, validate_interval,
-        WatchConfig, DEFAULT_SELECTION,
+        current_args, parse_args, row_line, shown_value, validate_interval, WatchConfig,
+        DEFAULT_SELECTION,
     };
     use hostobs_client::Level;
     use std::path::PathBuf;
@@ -480,15 +469,5 @@ mod tests {
     fn a_non_measurement_never_renders_its_value() {
         assert_eq!(shown_value(false, &0u64), "<not-measured>");
         assert_eq!(shown_value(true, &42u64), "42");
-    }
-
-    #[test]
-    fn status_readiness_finds_the_tick_sequence() {
-        assert_eq!(
-            status_tick_seq(r#"{"tick":{"seq":17,"last_mono_ns":4,"scan_ms":1}}"#),
-            Some(17)
-        );
-        assert_eq!(status_tick_seq(r#"{"tick":{"last_mono_ns":4}}"#), None);
-        assert_eq!(status_tick_seq("{}"), None);
     }
 }

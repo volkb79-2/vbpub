@@ -6,12 +6,16 @@
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import struct
 import sys
 import unittest
 from pathlib import Path
+
+HOSTOBS = Path(__file__).resolve().parents[2]
+HELLO_EPOCH_FIXTURE = HOSTOBS / "fixtures" / "hello" / "hello-epoch-above-2-53.json"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -60,6 +64,23 @@ class Handshake(RigCase):
             [(1, "hello", {"client": "test-client", "proto": {"major": 1, "minor": 2}})],
         )
         self.assertEqual(self.probe.prefix, b"HOB\x01\x01\x00\x02\x00")
+
+    def test_an_epoch_above_2_53_is_compared_exactly(self) -> None:
+        # HOB-77: the fixture's epoch is 2^53 + 1, which no IEEE-754 double holds. The client
+        # decodes the reply with its exact integer parser; a handshake that rounded the value
+        # through a float would answer 9007199254740992.
+        fixture = json.loads(HELLO_EPOCH_FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(fixture["epoch"], 9007199254740993)
+        self.assertNotEqual(float(fixture["epoch"]), 9007199254740993)
+        self.probe.prefix_reply(1, fixture["proto"]["minor"])
+        # The fixture's own bytes are the REP's `result` object, wrapped without re-encoding
+        # the epoch: the client's decoder reads the committed digits, so the assertion
+        # cannot be satisfied by a value the test built.
+        payload = b'{"ok":true,"result":' + HELLO_EPOCH_FIXTURE.read_bytes() + b"}"
+        self.probe.send(raw_frame(REP, 1, payload))
+        conn = Connection(self.rig.client, "observe", client="test-client", timeout_s=5.0, clock=self.clock)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.epoch, 9007199254740993)
 
     def test_negotiated_minor_zero(self) -> None:
         self.assertEqual(self.connect(minor=0).minor, 0)

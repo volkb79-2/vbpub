@@ -85,9 +85,10 @@ archive: `Arc` publish, the sampler's deadline schedule and the stall evidence (
    every client's reply and subscription tick. A stall shorter than a tick interval delays that
    tick; a longer stall lets the sampler publish several ticks, then the next `begin_turn` loads
    only the newest sequence and the server delivers that tick once. Eventfd wakeups coalesce.
-4. A read verb never answers "not yet". Before the first tick it answers `Unavailable`. A history verb is
-   answered from an in-RAM published index or refused; until P-16 the history verbs stay unserved
-   (`unknown-verb`, design R11).
+4. A read verb never answers "not yet". Before the first tick it answers `Unavailable`. A history
+   verb whose source the backend declares is answered from an in-RAM published index; a backend
+   with no such source does not advertise it and answers `unknown-verb` (P-3, design R11's
+   step 9), never a retryable `budget`.
 5. With D5 every request therefore finishes in the turn that parsed it: there is no completion to
    route back, so there is no request record.
 
@@ -117,7 +118,8 @@ pub trait Turn: Backend {
 - `sampler::spawn(cfg, Arc<Published>, wake: OwnedFd, stop: Arc<AtomicBool>) ->
   Result<JoinHandle<()>, SamplerError>`, where `cfg` carries `boot_id`, `epoch`, `tick_ms`,
   `cgroup_root` and `max_rows`. `Sampler::new` is also fallible: a missing compiled metric
-  baseline or required lookup is a typed start-up refusal, not an `expect`. `main` computes
+  baseline, a required lookup that is absent, or a cgroup root that is not a readable cgroup2
+  tree (§(g)) is a typed start-up refusal, not an `expect`. `main` computes
   `epoch` (`CLOCK_BOOTTIME` ns at start, P-10 rule 3), reads `boot_id`, and maps either
   start-up error to exit 2 with one stderr line.
 
@@ -345,9 +347,11 @@ systemctl_path = "/usr/bin/systemctl"
                                    # required; absolute, no `..`; the systemd client the
                                    # resolver executes
 facts_max_age_ms = 5000            # required; 100..=60000; a record older than this is stale;
-                                   # derived from probe.tick_ms: five publication windows
+                                   # policy: five times the shipped probe.tick_ms, and the age
+                                   # is measured from the acquisition's completion, not a tick
 facts_max_entries = 256            # required; 1..=4096; the map's entry bound and queue capacity
-facts_max_bytes = 524288           # required; 32768..=16777216; the map's stored-byte bound
+facts_max_bytes = 524288           # required; 32768..=16777216; the map's projected wire-byte
+                                   # bound (the reply-bound arithmetic, not heap bytes)
 ```
 
 - `levels` is a non-empty subset of `observe`, `operator` and `observer`, with no duplicates.
@@ -367,11 +371,15 @@ facts_max_bytes = 524288           # required; 32768..=16777216; the map's store
   older than this answers `facts-stale` even when the refresh queue is full; a cold name with
   no record and a full queue answers `facts-overloaded`. It is required, like the two map bounds:
   `facts_max_entries` (also the refresh queue's capacity) and `facts_max_bytes` (the map's
-  conservative stored-byte charge). At either bound the worker evicts the oldest entry first.
+  projected wire-byte charge -- each record's reply-bound size, not its heap size). At either
+  bound the worker evicts the oldest entry first.
   A missing value is a start-up refusal (`serde`'s missing-field error names the key); a value
-  outside its range is a semantic refusal naming the key at its line. The shipped 5 s is
-  **derived** from `probe.tick_ms`: it is five publication windows at the shipped 1000 ms, and
-  the deployment changes both together when it changes either. The window answers the
+  outside its range is a semantic refusal naming the key at its line. The shipped 5 s is a
+  chosen consumer-policy multiple: five times the shipped `probe.tick_ms` (1000 ms here). It is
+  NOT counted in publication windows, because the record's timestamp is taken when the
+  acquisition completes on the monotonic clock, which has no relation to the tick's phase; it is
+  a policy choice whose cost is that a fresh record is up to one window late. The deployment
+  changes both values together by policy when it changes the tick. The window answers the
   consumer's decision question (how old a limit fact may be when a reader acts on it), not the
   sampler's publication cadence.
 - `store.dir` and `store.tmpfs_dir` are absolute, have no `..` component or control character,
@@ -398,6 +406,13 @@ facts_max_bytes = 524288           # required; 32768..=16777216; the map's store
 - Every other bound stays at its compiled default (WIRE §5.1 as amended by P-06) and is announced
   in `hello.limits`. A package that needs a key adds it, required from then on.
 - `cgroup_root` is configurable so the probe can watch a subtree, or a fixture tree in a test.
+  Start-up refuses a root that is absent, unreadable, not a directory, or not a cgroup2 tree (a
+  readable directory with no usable `cgroup.controllers`: missing, or larger than the 4 KiB
+  read bound) with exit 2 and one stderr line naming
+  the configured path (HOB-78, D-P5-1): such a root yields zero rows on every tick, and the
+  `probe.*` metrics that would say so live on the root row, which is then absent. A fixture
+  tree in a test carries `cgroup.controllers` too. The check is at start-up only: a root that
+  disappears while the probe runs is not a start-up condition.
   `/proc` is fixed. It is the sampler's root and nothing else: `resource-limits` reads systemd's
   absolute `ControlGroup` paths below `/sys/fs/cgroup` and never below this key (WIRE §4.13).
 
