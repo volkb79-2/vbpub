@@ -922,3 +922,25 @@
 - No tests or gates were run for this receipt/report refresh; the registered
   gate above was run by the controller before the refresh. No push or release
   occurred.
+
+## 2026-12-13 — second post-receipt validation failure
+
+- Registered run `rgw-20261213T210440-p764558-tester-unified-v1001` tested
+  commit `b9a65fbee83ffa4cb41f03cdbffafb080647ea42` and failed overall (exit
+  1). R0 failed only `test_nl70_tester_unified_receipt_row_matches_json_excerpt_exactly`:
+  the assertion still pinned `assay_version` to the historical
+  `12.4.2.dev3027+g7aa1d2838`, while the committed receipt contains
+  `12.4.2.dev3032+gb2da96eb5`. R1 passed with 2,841/2,841 changed lines and
+  590/590 branches (100.0%). The failed run's verdict reports
+  `assay_version=12.4.2.dev3034+gb9a65fbee`.
+- Verdict:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T210440-p764558-tester-unified-v1001.verdict-1.json`.
+  The committed implementation receipt and marked report row remain the
+  successful `rgw-20261213T205203-p731058-tester-unified-v1001` at
+  `b2da96eb5ce1c2934811b6909ce8f25f66cd26ed`; the failed post-receipt
+  validation does not replace that receipt.
+- The stale exact assay-version assertion has been removed while retaining the
+  string, single terminal hexadecimal `+g` suffix, receipt-commit-prefix, and
+  exact-row checks. A corrected post-receipt validation rerun is needed, and
+  the final Volker recheck remains pending. No tests or gates were run for this
+  correction. No push or release occurred.
