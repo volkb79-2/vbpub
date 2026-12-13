@@ -1054,9 +1054,17 @@ mod tests {
 
     #[test]
     fn p5b3_served_verbs_reach_their_shape_gates() {
-        // Each of these needs a source, so the backend must declare it; with the empty
-        // default set they never reach their schema (see the step-9 test below).
-        let facts = full_facts();
+        // Each of these needs a source, so the backend must declare it, and the shape gate
+        // (step 11) is only the answering step when the Query pool is free. Both
+        // preconditions are named here because they, not a kitchen-sink fixture's value,
+        // decide which step answers:
+        // - `free_pool_facts` ("the Query pool is free"): a one-block verb is not refused
+        //   at step 10 first (kills a fixture that keeps `query_occupied: true`, under which
+        //   `snapshot_at` would answer `too-many-requests` where this test claims a schema
+        //   refusal);
+        // - `Caps::ALL` (from `full_facts`): step 9 does not answer `unknown-verb` (kills a
+        //   step 9 that ignores the backend's declared sources).
+        let facts = free_pool_facts();
         let text = req("procs", "{}");
         let refusal = classify_with(&binary(text.as_bytes()), &facts).expect_err("procs schema");
         assert_eq!(
@@ -1071,6 +1079,32 @@ mod tests {
         );
         let text = req("series_batch", "{}");
         let refusal = classify_with(&binary(text.as_bytes()), &facts).expect_err("series schema");
+        assert_eq!(
+            (refusal.code, refusal.corr, refusal.detail),
+            (Code::BadRequest, 5, key("selection"))
+        );
+
+        // The other direction, so the two preconditions above are a contract and not a way
+        // of looking away. With the pool occupied (`full_facts`), `snapshot_at` — one block
+        // (WIRE.md section 5.1, `one_block`) — is refused at step 10 BEFORE its schema, on
+        // the same arguments that reached `selection` above: kills an `one_block` list that
+        // drops `snapshot_at`, a step 10 that ignores `query_occupied`, and a step 10
+        // ordered after the argument schema.
+        let occupied = full_facts();
+        let text = req("snapshot_at", "{}");
+        let refusal = classify_with(&binary(text.as_bytes()), &occupied)
+            .expect_err("the occupied pool answers first");
+        assert_eq!(
+            (refusal.code, refusal.corr, refusal.detail),
+            (Code::TooManyRequests, 5, Detail::Empty)
+        );
+        // `series_batch` plans its own blocks per page, so the one-block rule leaves it
+        // alone and its malformed arguments reach step 11: kills an `one_block` list that
+        // grows `series_batch` (that would answer `too-many-requests` here) and a step 10
+        // that refuses every block-shaped verb rather than the one-block ones.
+        let text = req("series_batch", "{}");
+        let refusal =
+            classify_with(&binary(text.as_bytes()), &occupied).expect_err("the series schema");
         assert_eq!(
             (refusal.code, refusal.corr, refusal.detail),
             (Code::BadRequest, 5, key("selection"))
@@ -1110,10 +1144,14 @@ mod tests {
                 (Code::UnknownVerb, 5, Detail::Empty),
                 "{verb}"
             );
-            // The declared set is what changes the answer, not the arguments or the level.
-            let capable =
-                classify_with(&query, &full_facts()).expect_err("schema, not availability");
-            assert_ne!(capable.code, Code::UnknownVerb, "{verb}");
+            // The declared set is what changes the answer, not the arguments or the level:
+            // with the Query pool free, lawful arguments reach the call. Not `full_facts`:
+            // its occupied pool answers `snapshot_at` at step 10 before any schema, so the
+            // question this half asks — did step 9 let a sourced verb through? — would be
+            // hidden behind that refusal (kills a step 9 that keeps refusing a sourced verb,
+            // and an occupancy fixture that masks the check).
+            let capable = classify_with(&query, &free_pool_facts());
+            assert!(capable.is_ok(), "{verb} on a capable backend: {capable:?}");
         }
     }
 
@@ -1403,6 +1441,11 @@ mod tests {
         "\"interval_ms\":1000}"
     );
 
+    /// The facts of a fully capable backend whose Query pool holds an unwritten block: the
+    /// step-10 witnesses read exactly that (`classify_step_10_...`). Caps, a paced 1000 ms
+    /// interval, an operator connection and a negotiated minor ride along. A test that
+    /// measures a one-block verb's argument schema must not inherit the occupied pool: it
+    /// names [`free_pool_facts`] instead, because step 10 otherwise answers first.
     fn full_facts() -> ConnFacts {
         ConnFacts {
             caps: Caps::ALL,
@@ -1415,6 +1458,17 @@ mod tests {
             minor: crate::conn::SERVER_MINOR,
             max_page_blocks: 64,
             operator: true,
+        }
+    }
+
+    /// The same capable backend with a FREE Query pool (`query_occupied: false`): step 10
+    /// does not apply, so a one-block verb's request is judged by its argument schema
+    /// (step 11). A schema test for `current` or `snapshot_at` names this value explicitly
+    /// rather than relying on a fixture whose pool happens to be empty.
+    fn free_pool_facts() -> ConnFacts {
+        ConnFacts {
+            query_occupied: false,
+            ..full_facts()
         }
     }
 
