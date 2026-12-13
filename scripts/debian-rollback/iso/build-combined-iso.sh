@@ -322,12 +322,18 @@ grep -q '^# Live boot' "$SCRATCH/grub.base" || die "base grub.cfg has no '# Live
       print "# debian-rollback entries (added by build-combined-iso.sh)"
       print "# Secure-Boot-ON firmware: with --secure-boot, the intended route is through the Microsoft CA (shim);"
       print "# guest boot has not yet been verified (DR-186). An unsigned chain needs Secure Boot OFF in the firmware."
+      print "# The Linux entries below pass overlay-size=75%: live-boot sizes the RAM-backed overlay tmpfs at 50"
+      print "# percent of RAM by default (9990-overlay.sh, its size= default). The ZFS branch builds OpenZFS"
+      print "# via DKMS inside that overlay, and at 2048 MiB the default 50 percent (983 MiB) is not enough to link"
+      print "# zfs.ko (measured: link failed with 113 MiB free, 871/983 used). 75 percent raises the ceiling to about"
+      print "# 1536 MiB at 2048 MiB. It is set on BOTH entries because the overlay is sized at mount time and cannot"
+      print "# be raised later. See decision D46 in docs/DESIGN-GUIDE.md."
       print "menuentry \"debian-rollback: UNATTENDED install to the disk named by the config (UEFI)\" {"
-      print "\tlinux\t" k " boot=live components noeject live-config.hooks=file:///run/live/medium/live/config-hooks/10-dr-autoinstall dr.mode=auto console=tty0 console=ttyS0,115200n8"
+      print "\tlinux\t" k " boot=live components overlay-size=75% noeject live-config.hooks=file:///run/live/medium/live/config-hooks/10-dr-autoinstall dr.mode=auto console=tty0 console=ttyS0,115200n8"
       print "\tinitrd\t" i
       print "}"
       print "menuentry \"debian-rollback: live system with the installer payload in /run/live/medium/dr\" {"
-      print "\tlinux\t" k " boot=live components live-config.hooks=file:///run/live/medium/live/config-hooks/10-dr-autoinstall console=tty0 console=ttyS0,115200n8"
+      print "\tlinux\t" k " boot=live components overlay-size=75% live-config.hooks=file:///run/live/medium/live/config-hooks/10-dr-autoinstall console=tty0 console=ttyS0,115200n8"
       print "\tinitrd\t" i
       print "}"
       done=1
