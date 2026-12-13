@@ -12,7 +12,7 @@ code is a change to the registry **and** every copy in one commit.
 ordered, never sorted):
 
 ```json
-{"position": 35, "variant": "ExampleCode", "name": "example-code", "message": "the example code", "detail": []}
+{"position": 36, "variant": "ExampleCode", "name": "example-code", "message": "the example code", "detail": []}
 ```
 
 - `position` — the code's 1-based place in the list. The example appends to the registry's list,
