@@ -37,7 +37,9 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   unknown and for Pi, whose cost currency is unverified. JSON consumers must
   distinguish `null` from a measured zero. Per-call JSON rows
   expose both `usage_duplicate` and `usage_unowned`; detailed event rows expose
-  those values in a `USAGE_STATE` column. Its CSV appends two fixed columns,
+  those values in a `USAGE_STATE` column whose cells are blank, `non-owner`, or
+  `unowned`, with a legend that names them as accounting ownership markers rather
+  than content repeats. Its CSV appends two fixed columns,
   `usage_duplicate` and `usage_unowned`, after all previously existing columns
   for every source kind, preserving their column positions; CSV cells are
   `True` or `False`. Usage-report `missing_records` coverage text includes
@@ -54,11 +56,17 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   subagent, and linked Codex-run token use, context growth, compactions, and
   model/day totals in text or JSON. It reads JSONL incrementally, emits no
   transcript content, shares the normalized usage reader with `extract-report`
-  and `jsonl-metrics.py`, and keeps unknown dimensions explicit. Codex exec
-  cumulative usage is counted once per run with separate turn totals; Pi
-  compactions use their source schema and exclude failed attempts. Controller
-  logs use the host-configured `--runs-dir`, and repeated sources do not mark
-  an otherwise complete report partial. Claude content-block rows collapse by
+  and `jsonl-metrics.py`, and keeps unknown dimensions explicit: text token cells
+  show `—` when no usage record was observed, `— (K unknown)` when every observed
+  usage record omitted a dimension, and `N (M/K unknown)` when a recorded subtotal
+  has omissions, while a non-token `?` (including an unknown duration, where a
+  measured duration ends in `s`) marks a value the source did not report or cannot
+  derive. Codex exec cumulative usage is counted once per run with separate
+  turn totals; thread totals show the latest cumulative snapshot, and earlier
+  snapshots are superseded. Pi compactions use their source schema and exclude
+  failed attempts. Controller logs use the host-configured `--runs-dir`, and
+  repeated sources do not mark an otherwise complete report partial. Claude
+  content-block rows collapse by
   safe `message.id`; rows without a safe ID retain call counts but make token
   and cost totals unknown. Claude usage rows are read in one pass and duplicate
   usage is resolved before aggregation while preserving compaction order.

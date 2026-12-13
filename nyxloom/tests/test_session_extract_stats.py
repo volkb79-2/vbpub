@@ -452,7 +452,7 @@ def test_claude_adapter_skips_non_object_jsonl_records(tmp_path):
     ] == [("first", ["read"]), ("second", ["write"])]
 
 
-def test_condensed_marks_duplicate_only_response_as_a_copy_not_a_zero_answer(tmp_path):
+def test_condensed_marks_non_owner_response_as_excluded_not_a_zero_answer(tmp_path):
     message = {
         "role": "assistant",
         "id": "shared-answer",

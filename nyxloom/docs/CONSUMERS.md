@@ -1080,11 +1080,12 @@ source path and observed thread IDs, the latest timezone-qualified compaction
 when its order is knowable, a sampled parent context curve, and totals by model
 and UTC day. Codex exec usage is cumulative per thread: each linked run-file
 row contains the increment since the previous linked snapshot, while
-`thread_totals` exposes the final cumulative snapshot. Model/day totals use the
-same successive deltas. The `compactions` array lists timezone-qualified
-entries chronologically, followed by entries with unusable timestamps in
-source order. Real `codex exec --json` streams commonly omit model,
-effort, and timestamp on `turn.completed`; those values group under `unknown`,
+`thread_totals` exposes only the latest cumulative snapshot; earlier snapshots
+are superseded. Model/day totals use the same successive deltas. The
+`compactions` array lists timezone-qualified entries chronologically, followed
+by entries with unusable timestamps in source order. Real `codex exec --json`
+streams commonly omit model, effort, and timestamp on `turn.completed`;
+those values group under `unknown`,
 and First/Last/Wall remain `?`. A source with no recognized token-usage record
 has unknown token totals and an informational `no_usage_recorded` issue; explicit
 zero snapshots remain measured zeros. Cross-file snapshot deduplication
@@ -1095,8 +1096,13 @@ post-compaction token counts are estimates. The known common compaction
 `reason: "manual"` normalize to those values. Claude's other valid trigger
 strings are preserved. Pi maps only `threshold` and `manual`; other Pi reasons
 and invalid or missing source values produce `null`. Missing token dimensions remain
-unknown, and transcript content is never rendered. Claude assistant rows with
-the same safe `message.id` collapse to one usage observation. Claude usage rows
+unknown, and transcript content is never rendered. In the text report, token cells
+show `—` when no usage record was observed, `— (K unknown)` when every observed
+usage record omitted a dimension, and `N (M/K unknown)` when a recorded subtotal
+has omissions; a non-token `?` (including an unknown duration, where a measured
+duration ends in `s`) marks a value the source did not report or cannot derive.
+The table's legend repeats these forms. Claude assistant rows with the same safe
+`message.id` collapse to one usage observation. Claude usage rows
 are read in one pass; content-free records and ordered event references are
 buffered so duplicates can be resolved before aggregation without changing
 context or compaction order. Memory grows with unique safe IDs and retained
