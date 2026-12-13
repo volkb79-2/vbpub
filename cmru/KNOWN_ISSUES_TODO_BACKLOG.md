@@ -35,7 +35,7 @@
 | KI-207 | OPEN (filed 2026-11-24, KI-141 parts 6+7 review: three stale "first release" / "asynchronous R2" comments) | — |
 | KI-206 | BY DESIGN (filed 2026-11-24, the `release-gate` lane needs GitHub auth: local or release transaction only, never a remote-gate lane) | — |
 | KI-205 | OPEN (filed 2026-11-24, P-core-06 review follow-ups: watchdog escaped PIDs unprinted, SystemExit(143) swallowed by refusal handlers, test gaps, stale 0.3.0 prose) | — |
-| KI-204 | OPEN (filed 2026-11-24, tester-unified/build-image.sh by hand: undeclared env and builder assumptions) | — |
+| KI-204 | CLOSED/FIXED at `17545cf91` (filed 2026-11-24, tester-unified/build-image.sh by hand: undeclared env and builder assumptions; `c36bc5a6e` implemented the documented inputs, builder selection and fake-boundary tests, and `17545cf91` fixed the refusal ordering found by the post-merge gate) | `c36bc5a6e`, `17545cf91` |
 | KI-203 | FIXED IN THIS BRANCH (reports main's project-path advances and promotes a clean merge; conflict and merge failure still refuse) | promotion-20261213 |
 | KI-202 | WON'T FIX by operator decision 2026-12-10 (documented as meaningless: the badge names whichever product released last and cannot be cleared — `false` is a no-op, only `true` moves it; prerelease/draft publishing was rejected because the installer's own resolver skips prereleases). The README now says so explicitly. Its installer single-page half is FIXED in this branch | — |
 | KI-201 | OPEN (filed 2026-11-24, test-policy-v0.1.0 push failure) | — |
@@ -4505,7 +4505,7 @@ Source: the operator via the main controller, 2026-11-24 (mdt-cockpit release).
 
 ## KI-204 - tester-unified/build-image.sh run by hand has undeclared env and builder assumptions
 
-**Status:** OPEN (filed 2026-11-24); severity: low.
+**Status:** CLOSED/FIXED at `17545cf91`; severity: low. `c36bc5a6e` implemented the wanted contract, and the post-merge gate found that the new prerequisite sweep pre-empted specific argument refusals; `17545cf91` moved it below argument validation while retaining one combined report for all remaining missing inputs.
 
 Building `tester-unified:wave-20261124b` by hand on the cockpit (P-core-05) failed twice before it worked:
 - `build-image.sh` calls `cmru tester-gate` as a host-slice preflight. That needs six values (`CMRU_TESTER_UNIFIED_IMAGE`, `CMRU_TESTER_MEMORY`, `CMRU_TESTER_MEMORY_SWAP`, `CMRU_TESTER_CPUS`, `CMRU_TESTER_PIDS_LIMIT`, `CMRU_TESTER_CGROUP_PROBE_IMAGE`), which normally come from `cmru.orchestration.toml` through `cmru release`. The script neither sets them nor names them in its usage text.
@@ -4518,6 +4518,8 @@ Building `tester-unified:wave-20261124b` by hand on the cockpit (P-core-05) fail
 - Tests at a fake docker/cmru boundary.
 
 Source: vbpub-core, P-core-05 image build, 2026-11-24.
+
+**Outcome (2026-12-13).** The six tester-gate inputs are named in `--help`, and a direct build reports every remaining missing input together before downloading or building. `--builder NAME` selects the Buildx builder with `TESTER_UNIFIED_BUILDER`/`mdt-managed` as the default; the usage explains why a local-only base needs `default`, and invalid names are refused. The README documents the hand build, while `cmru/tests/test_tester_image_cli_extended_identity.py` exercises the docker/cmru boundary. The 2026-12-13 post-merge gate exposed a usability regression in the order of those refusals: environment prerequisites ran before argument validation, so a malformed cli-extended request was answered with an unrelated list of missing environment values. The same change moves that complete prerequisite sweep below all typed-argument checks.
 
 ## KI-205 - P-core-06 (procio adoption) review follow-ups
 
