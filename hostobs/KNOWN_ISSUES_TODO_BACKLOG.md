@@ -108,6 +108,7 @@ holds the full bodies.
 | HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | CLOSED (2026-12-12): `crates/act/src` is declared in both lanes, and `assay-r1` rendered a real R1 verdict at `08660e7d9` — PASS, 70 considered, 48320/49776 = 97.07 % (`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json`) |
 | HOB-131 | No host had answered the eight metric readers HOB-129 added; HOB-100's criterion 2 (45 columns for 54 requested names) and criterion 5's per-cgroup half were open | Major | CLOSED (2026-12-12 third VM run): 60 ticks of 53 dense columns, all eight readers answered on a guest, 7 named + 36 enumerated cgroup captures, `resource-limits` unchanged, `ASSESS PASS` (`.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob131-vm-20261212/REPORT.md`) |
 | HOB-132 | Two host answers whose **values** are still only unit-tested: the `zswap` value path (needs a guest with zswap and a swap device) and `cpu.max`'s readable quota/period branch (needs a real `CPUQuota=` unit) | Minor | HALF CLOSED (2026-12-13): the `cpu.max` branch is measured on two hosts — v1001 `300000 100000`, r1002 `400000 100000`, each equal to the kernel's own `cpu.max`; the `zswap` half stays OPEN |
+| HOB-135 | `snapshot_at`, `series_batch` and `procs` are advertised in `hello.verbs` at observe and operator but cannot be served without a history tier or a process source; a probe without them answers `budget {"pool":"rows"|"procs"}` — "you asked for too much" for a permanent "this source does not exist" | Minor | OPEN (2026-12-13, measured on v1001; review decision C) |
 | HOB-134 | A slice name that does not exist answers `unit-not-loaded` ("not loaded from an authored fragment root"), because systemd reports `LoadState=loaded` with an empty `FragmentPath` for implicitly synthesised slices; "systemd does not resolve the name" is unreachable for the whole `.slice` family | Minor | OPEN (2026-12-13, found by the P-1 two-host native run) |
 | HOB-133 | The `resource-limits` per-turn work has no meter: N distinct unit names from one uid still run N `RESOLVE_DEADLINE`-bounded `systemctl show` children on the serve turn, holding every other client's reply for up to 2 s each; the per-tick cache bounds memory, not work | Minor | OPEN, SUPERSEDED IN DIRECTION (2026-12-13 review decision B): the per-uid credit is NOT the fix; one bounded acquisition worker off the serve turn retires the per-turn work itself. Close it when that package merges |
 
@@ -2439,3 +2440,45 @@ WIRE §4.13 states the rule in that order, so the closed list keeps its meanings
 
 Source: the P-1 two-host native run (2026-12-13), which is also the first receipt for the
 `cpu.max` quota branch (HOB-132).
+
+## HOB-135 — Advertised query verbs answer "budget exhausted" when the source is absent
+
+**Where:** `crates/serve/src/verbs.rs` (`VERBS`: `snapshot_at`, `series_batch`, `procs` marked
+`TELEMETRY`), `bins/probe/src/live.rs` (the query/procs pools), `docs/WIRE.md` §4.8, §4.9, §4.11 and
+§10's `budget`.
+
+Measured on v1001 (probe `66875b64…`, config with no history tier and no process source; evidence
+`evidence/p3-verb-availability-20261213/`):
+
+```
+observe  hello.verbs = [hello, status, current, subscribe, unsubscribe, snapshot_at, series_batch, events, spans, procs]
+observe  snapshot_at  -> budget {"pool":"rows"}
+operator series_batch -> budget {"pool":"rows"}
+operator procs        -> budget {"pool":"procs"}
+```
+
+With lawful arguments (a valid `Selection`, `tier:"auto"`, `cursor:null`), so the refusal is the
+verb's real answer and not a schema error. The three verbs cannot succeed on this probe at any
+time: there is no history tier to read and no process reader, which is a **permanent** property, but
+the code is the **temporary** one a client reacts to by retrying with backoff (as
+`docs/CONSUMERS.md` instructs). One code, two unrelated conditions, the wrong one reported.
+
+**Direction (review decision C).** The verbs a probe advertises must be the verbs its backend can
+answer, derived from the backend's capabilities rather than a static table; and the answer for a
+verb this probe cannot serve is a single availability refusal (`unknown-verb`, the meaning WIRE §10
+rule 9 already gives it), never a budget.
+
+**Exit criteria.**
+
+1. A probe with no history tier and no process source does **not** list `snapshot_at`,
+   `series_batch` or `procs` in `hello.verbs`, and asking one at a permitted level answers
+   `unknown-verb`; the two-host transcript is re-run to show it.
+2. A probe that *has* the source lists and serves them (a unit test with the seam populated, or the
+   existing query tests once the capability is threaded).
+3. WIRE §4.8/§4.9/§4.11 state which levels serve the verbs and under which backend capability; the
+   `budget` sentences stop being the answer for a missing source.
+4. `hello.verbs` and the dispatch table cannot drift: one test compares them, and it names the
+   mutant (a verb appended to `VERBS` without a capability check).
+
+Source: the review decision C plus the v1001 measurement that confirmed it
+(`evidence/p3-verb-availability-20261213/REPORT.md`).
