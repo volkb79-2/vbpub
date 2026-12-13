@@ -525,8 +525,10 @@ live-shaped BLOCK (dictionary-bearing, latest tick; a Query entry, §5.3, so nev
 `reason: "complete"`, all queued in the turn that reads the request. Before the REP the server stops
 backend resolution at `max_rows + 1` rows, judges the dictionary-bearing frame's size before encoding
 and applies the §5.1 one-block refusals; a `current` never fails after its REP. Before the first
-published tick the answer is `unavailable` (§10) and no REP, BLOCK or END follows: it is the one
-seq-0 state, a statement that the probe has not sampled yet, never a server fault.
+published tick the answer is one `REP ok:false` carrying `unavailable` (§10), with no stream REP,
+BLOCK or END after it (the §2.4 rule for a block verb that fails before its first REP): it is the
+one seq-0 state, a statement that the probe has not sampled yet, never a server fault, and it
+arrives as a frame rather than as silence a client would wait out.
 
 4.7 **subscribe** — args `{"selection": Selection, "interval_ms": u32}`. The interval is accepted
 without rounding only when `tick_ms > 0`, it is a multiple of `tick_ms`, it is at least
@@ -567,8 +569,11 @@ the cap or past a label the model refuses (too long, or carrying a control byte 
 own label rule). The count therefore covers the cgroups the walk **saw** and did not publish —
 at the row cap, at the stack bound, or with an unusable identity or label — and it is a lower
 bound ("at least N"): a subtree below a cgroup the walk never listed is not counted at all,
-while a cgroup the walk could not list — one popped after the visit bound was spent, or one
-whose own directory listing was refused — is counted once. A directory whose name is not valid
+while a cgroup whose own directory listing was refused is counted once at the cgroup that could
+not be listed. There is no "popped past the visit bound" case to count: the stack empties
+before the bound is spent (`rows + stack <= cap`, and a row is added only by a candidate that
+passed the visit test), so the walk's `visits >= cap` guard is defence and the walk visits at
+most `cap` cgroups. A directory whose name is not valid
 UTF-8 has no label at all: labels are UTF-8 strings, no escaped spelling exists, and the cgroup
 is counted once while neither it nor its subtree is published (`D-P6A-2`).
 
@@ -878,8 +883,9 @@ first that matches answers:
 The serve turn does not acquire these
 facts: one bounded acquisition worker resolves the unit and reads every enclosing slice, and a
 request reads only the worker's published record. A name the worker has never attempted answers
-`facts-cold` immediately and admits one refresh; a record older than the configured maximum age
-answers `facts-stale` and admits a refresh when the queue has room (when it does not, the old record
+`facts-cold` immediately and admits one refresh (a mark left by a worker that has stopped is not
+such a name: the answer is `internal`, because nothing will publish it); a record older than the
+configured maximum age answers `facts-stale` and admits a refresh when the queue has room (when it does not, the old record
 still answers `facts-stale`); a cold request whose refresh was not admitted because the bounded
 queue is full answers `facts-overloaded`; a record whose enclosing slice directory vanished
 answers `facts-source-lost`; a stored `facts-source-lost` or `facts-too-large` is repeated while
