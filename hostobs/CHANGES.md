@@ -102,7 +102,8 @@
   now answers `unit-unresolvable` whatever `LoadState` says; a non-empty fragment outside
   the authored roots stays `unit-not-loaded`; an explicitly empty `ControlGroup` stays
   `unit-not-running` and is checked after the fragment rules. WIRE §4.13 states the order the
-  code applies. Witnesses: `an_empty_fragment_is_unresolvable_whatever_load_state_says`,
+  code applies. Witnesses: `an_empty_fragment_is_decided_by_the_reported_control_group` (the
+  rule-1 witness after the P-3 review split it on the `ControlGroup`),
   `a_synthesised_inactive_slice_is_unresolvable_not_not_loaded` and
   `a_transient_unit_with_a_fragment_outside_the_root_is_not_loaded` (the old contrived
   transient-empty fixture is gone). *Superseded for the running shape by the P-3 review fix
@@ -244,7 +245,9 @@
   `one_tick_resolves_a_unit_once_however_many_requests_name_it`,
   `a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver`,
   `the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts` and
-  `the_tick_cache_is_capped_and_never_evicts_an_answer_it_served`.
+  `the_tick_cache_is_capped_and_never_evicts_an_answer_it_served`. *Superseded by P-2 above: the
+  per-tick cache and its tests are deleted, and `resource-limits` now reads the published
+  acquisition map; that map's bounds are witnessed in `docs/reports/P2-REPORT-20261213.md`.*
 
 - **Fixed (HOB-127):** both clients now carry a scripted witness for WIRE §9.1/§10's client
   MUST: a reply carrying a code outside the closed list (`no-such-code-xyz`) surfaces as
