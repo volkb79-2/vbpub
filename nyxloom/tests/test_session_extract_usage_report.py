@@ -1137,9 +1137,17 @@ def test_session_table_escapes_pipes_and_line_breaks_in_ids_and_paths(tmp_path):
         .replace("\r", "\\r")
         .replace("\n", "\\n")
     )
-    id_lines = [line for line in rendered.splitlines() if escaped_id in line]
-    assert len(id_lines) == 1
-    row = id_lines[0]
+    summary_lines = [
+        line for line in rendered.splitlines()
+        if line.startswith("Session family ")
+    ]
+    assert len(summary_lines) == 1
+    assert summary_lines[0].startswith(f"Session family {escaped_id} (")
+
+    table_rows = [line for line in rendered.splitlines() if escaped_path in line]
+    assert len(table_rows) == 1
+    row = table_rows[0]
+    assert row.startswith(f"{escaped_id} | ")
     assert row.count(" | ") == header.count(" | ")
     assert escaped_path in row
     assert usage_report._table_cell("plain-id") == "plain-id"
