@@ -121,6 +121,7 @@ bash "$SCRIPT_DIR/test-pi-ctl-send.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-pidns.sh" || exit $?
 node --test --test-timeout=60000 --test-reporter=tap "$SCRIPT_DIR/test-pi-ctx.mjs" "$SCRIPT_DIR/test-pi-ctx-note.mjs" || exit $?
 bash "$SCRIPT_DIR/test-pi-review.sh" || exit $?
+bash "$SCRIPT_DIR/test-controller-config.sh" || exit $?
 bash "$SCRIPT_DIR/test-hardening-tools.sh" || exit $?
 bash "$SCRIPT_DIR/test-gate-slots.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctx-hooks.sh" || exit $?

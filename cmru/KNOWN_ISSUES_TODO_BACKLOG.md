@@ -14,7 +14,7 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
-| KI-239 | OPEN (filed 2026-12-13 from a measured failed-release attempt: post-cleanup ran `git rebase origin/main` on a SHARED checkout whose local `main` was 168 commits ahead with OTHER sessions' unpushed work, replaying 29 before a concurrent `.git/index.lock` stopped it; the current-main arm at `cmru/src/cmru/transaction.py:4137` lacks the ahead guard at `:4272`, while `cmru/tests/test_release_transaction.py:2582` deliberately pins that clean current-main rebase rewrite, so resolution requires an operator decision) | — |
+| KI-239 | CLOSED/FIXED at `da1bbca49` (operator decision: option (b)). Current-main cleanup now fast-forwards only when local `main` is strictly behind; ahead or diverged local `main` is refused before any Git mutation with exact counts and remedies, and the unreachable rebase conflict cleanup is removed. Remote `assay-r0-r1` PASS is bound to `da1bbca49d8637caf31561de47c3e312e704564a` with R1 100.0% and empty missing line/branch lists. | `3dc5f5d5c`, `da1bbca49` |
 | KI-238 | FIXED IN THIS BRANCH (filed and fixed 2026-12-10 after the 8.1.0 release refused for a SHARED-checkout reason: `assert_local_main_not_ahead` refused whenever `refs/heads/main` was ahead of `origin/main`, but that ref is one object-store-wide ref any concurrent session advances, and the release never reads it — its worktree is reset to a fetched `origin/main` and `--ahead-check-ref` was the only escape. Ahead is now an advisory `MainDivergence` report that names the ahead files when they touch a released project's paths, and the check is fail-open; `--ahead-check-ref` is kept unchanged) | — |
 | KI-229 | FIXED IN THIS BRANCH (filed 2026-12-04, operator decision: the age window is per target, `0` = record the digest with no minimum age; own published images opt out explicitly; commit `4ac345491`, tests `7b0111124`/`80708bc27`/`4c77247b3`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `4ac345491` |
 | KI-230 | FIXED IN THIS BRANCH (filed 2026-12-04, an age-window refusal names no way out; the rolling form also refuses the override escape hatch; commit `8ff5ad8fb`, tests `0f95b96e1`; cmru lane `r0-r1` PASS bound to `8ff5ad8fb`, docs `98e3ad839`) | `8ff5ad8fb` |
@@ -5082,8 +5082,9 @@ the warning text.
 
 ## KI-239 - the failed-release cleanup rebases an ahead shared checkout
 
-**Status:** OPEN, filed 2026-12-13 from a measured attempt, not from inspection
-alone.
+**Status:** CLOSED/FIXED at `da1bbca49d8637caf31561de47c3e312e704564a`
+(2026-12-13). Filed from a measured attempt, not from inspection alone; the two
+message/log-quality sub-findings below remain OPEN and out of this fix.
 
 **Incident:** A `cmru release` for a non-cmru project failed in `run-tests`.
 After the failure, caller-main cleanup reached the current-main rebase at
@@ -5147,13 +5148,26 @@ controller recommends (b).
 - **(d) never touch the ref on the failure path at all.** Narrowest blast
   radius; loses the safe FF.
 
-**Sub-findings - message/log quality, OUT of the safety fix's scope:**
+**Resolution:** The operator selected option (b). The behavior-changing commit
+is `3dc5f5d5c`; the code head that closes all new terminal branches is
+`da1bbca49`. The current-main arm now compares local `main` with the fetched
+`origin/main` after its clean/ignored-path refusals. It refuses when
+`ahead > 0`, leaves the ref untouched, and reports the exact counts plus
+`git push origin main` / `git rebase origin/main`. It runs
+`git merge --ff-only origin/main` only when strictly behind, returns without a
+mutation when already up to date, and reports Git's output when the
+fast-forward command itself fails. The obsolete rebase conflict classifier and
+its tests were removed. Remote `assay-r0-r1` PASS is bound to
+`da1bbca49d8637caf31561de47c3e312e704564a` with R0/R1 PASS, R1 100.0%, and
+empty `missing_lines` / `missing_branch_lines`.
 
-1. The `[WARN]` says "the cause is undetermined" when the cause was
+**Open sub-findings - message/log quality, OUT of the safety fix's scope:**
+
+1. **KI-239a (OPEN).** The `[WARN]` says "the cause is undetermined" when the cause was
    determinable: a held `.git/index.lock`. cmru never creates that lock, so the
    one in the measured attempt was another session's `git add`; the rebase
    stopped by luck. The abort branch should test for the lock and say so.
-2. `--show-run-details` interleaves Dockerfile `RUN` bodies into the release log,
+2. **KI-239b (OPEN).** `--show-run-details` interleaves Dockerfile `RUN` bodies into the release log,
    so a failure tail contains `pip` resolver noise from inside the build. A
    per-step verdict line
    (`prepare PASS, run-tests FAIL (1 failed of 1788), build NOT RUN, push NOT RUN`)

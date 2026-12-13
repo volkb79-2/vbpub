@@ -126,12 +126,16 @@ grep -q '^# Live boot' "$SCRATCH/grub.base" || die "base grub.cfg has no '# Live
   awk -v k="$KERNEL" -v i="$INITRD" '
     /^# Live boot/ && !done {
       print "# debian-rollback ZFS entries (added by build-zfs-iso.sh)"
+      print "# overlay-size=75%: the DKMS build of zfs.ko happens INSIDE the RAM-backed live overlay, which live-boot"
+      print "# sizes at 50 percent of RAM by default (9990-overlay.sh, its size= default). At 2048 MiB that is"
+      print "# 983 MiB and the link was measured failing with 113 MiB free; 75 percent raises the ceiling to about"
+      print "# 1536 MiB. Set on BOTH entries because the overlay is sized at mount time and cannot be raised later."
       print "menuentry \"debian-rollback ZFS: UNATTENDED install (UEFI)\" {"
-      print "\tlinux\t" k " boot=live components live-config.hooks=file:///run/live/medium/live/config-hooks/20-dr-zfs-autoinstall.sh dr.mode=auto dr.after=poweroff console=tty0 console=ttyS0,115200n8"
+      print "\tlinux\t" k " boot=live components overlay-size=75% live-config.hooks=file:///run/live/medium/live/config-hooks/20-dr-zfs-autoinstall.sh dr.mode=auto dr.after=poweroff console=tty0 console=ttyS0,115200n8"
       print "\tinitrd\t" i
       print "}"
       print "menuentry \"debian-rollback ZFS: live system with installer payload\" {"
-      print "\tlinux\t" k " boot=live components live-config.hooks=file:///run/live/medium/live/config-hooks/20-dr-zfs-autoinstall.sh console=tty0 console=ttyS0,115200n8"
+      print "\tlinux\t" k " boot=live components overlay-size=75% live-config.hooks=file:///run/live/medium/live/config-hooks/20-dr-zfs-autoinstall.sh console=tty0 console=ttyS0,115200n8"
       print "\tinitrd\t" i
       print "}"
       done=1

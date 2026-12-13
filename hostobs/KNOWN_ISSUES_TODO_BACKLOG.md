@@ -107,8 +107,12 @@ holds the full bodies.
 | HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | CLOSED (2026-12-12): one registry `fixtures/registry/error-codes.json` with one comparison per copy (`the_enum_list_is_the_registry_in_order`, `the_wire_spellings_are_the_registry_in_order`, `the_fixed_messages_are_the_registrys`, `the_clients_closed_list_is_the_registry_in_order`, `test_the_python_fixture_is_the_registrys_list`, `test_the_wire_list_is_the_registry_in_order`, `test_the_detail_keys_are_the_registrys`), each naming the copy and the code; the pairwise pins are gone and `Code::ALL`/`ERROR_CODES` are slices (no `28` literal) |
 | HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | CLOSED (2026-12-12): `crates/act/src` is declared in both lanes, and `assay-r1` rendered a real R1 verdict at `08660e7d9` — PASS, 70 considered, 48320/49776 = 97.07 % (`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json`) |
 | HOB-131 | No host had answered the eight metric readers HOB-129 added; HOB-100's criterion 2 (45 columns for 54 requested names) and criterion 5's per-cgroup half were open | Major | CLOSED (2026-12-12 third VM run): 60 ticks of 53 dense columns, all eight readers answered on a guest, 7 named + 36 enumerated cgroup captures, `resource-limits` unchanged, `ASSESS PASS` (`.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob131-vm-20261212/REPORT.md`) |
-| HOB-132 | Two host answers whose **values** are still only unit-tested: the `zswap` value path (needs a guest with zswap and a swap device) and `cpu.max`'s readable quota/period branch (needs a real `CPUQuota=` unit) | Minor | OPEN (filed 2026-12-12 by the HOB-131 external review, design finding 8) |
-| HOB-133 | The `resource-limits` per-turn work has no meter: N distinct unit names from one uid still run N `RESOLVE_DEADLINE`-bounded `systemctl show` children on the serve turn, holding every other client's reply for up to 2 s each; the per-tick cache bounds memory, not work | Minor | OPEN (the meter HOB-126 names; the cache stays HOB-126's, capped at 128 names) |
+| HOB-132 | Two host answers whose **values** are still only unit-tested: the `zswap` value path (needs a guest with zswap and a swap device) and `cpu.max`'s readable quota/period branch (needs a real `CPUQuota=` unit) | Minor | HALF CLOSED (2026-12-13): the `cpu.max` branch is measured on two hosts — v1001 `300000 100000`, r1002 `400000 100000`, each equal to the kernel's own `cpu.max`; the `zswap` half stays OPEN |
+| HOB-137 | `assay.toml`'s `assay-r1` comment quotes `15100 / 15723` executable lines (96.04 %) as the measured coverage, while the only green receipt says `48320 / 49776` (97.07 %) at `08660e7d9` — the lane's own document does not describe the lane's own measurement | Minor | OPEN (2026-12-13) |
+| HOB-136 | The coverage floors measure a denominator where **46 % of the judged lines are inline `#[cfg(test)]` test code** (serve 55.6 %), so "serve line coverage 98 %" is not a statement about product code | Minor | OPEN (2026-12-13, measured; review decision D's third clause) |
+| HOB-135 | `snapshot_at`, `series_batch` and `procs` are advertised in `hello.verbs` at observe and operator but cannot be served without a history tier or a process source; a probe without them answers `budget {"pool":"rows"|"procs"}` — "you asked for too much" for a permanent "this source does not exist" | Minor | OPEN (2026-12-13, measured on v1001; review decision C) |
+| HOB-134 | A slice name that does not exist answers `unit-not-loaded` ("not loaded from an authored fragment root"), because systemd reports `LoadState=loaded` with an empty `FragmentPath` for implicitly synthesised slices; "systemd does not resolve the name" is unreachable for the whole `.slice` family | Minor | OPEN (2026-12-13, found by the P-1 two-host native run) |
+| HOB-133 | The `resource-limits` per-turn work has no meter: N distinct unit names from one uid still run N `RESOLVE_DEADLINE`-bounded `systemctl show` children on the serve turn, holding every other client's reply for up to 2 s each; the per-tick cache bounds memory, not work | Minor | OPEN, SUPERSEDED IN DIRECTION (2026-12-13 review decision B): the per-uid credit is NOT the fix; one bounded acquisition worker off the serve turn retires the per-turn work itself. Close it when that package merges |
 
 ---
 
@@ -2318,6 +2322,17 @@ HOB-131 measured the eight HOB-129 **states** on a guest, and that is what its c
 Neither is a HOB-131 criterion and nothing in that package needed to wait for them; the package
 states both as "not this run".
 
+**The `cpu.max` half is measured (2026-12-13, no transient unit needed).** the test hosts' own
+`dev-gates.slice` already carries a quota: on v1001 `CPUQuotaPerSecUSec=3s` and the answer is
+`value` with quota `300000`, period `100000` — equal to the kernel's `/sys/fs/cgroup/dev.slice/dev-gates.slice/cpu.max`
+(`300000 100000`); on r1002 it is `4s` and `400000 100000` (`cpu.max` `400000 100000`). The probe
+binary is byte-identical on both hosts (sha256 `66875b64…`), so the difference is the host's, not the
+build's. Evidence: `evidence/p1-native-20261213/` (`transcript.txt` sha256 `b6323c45…`,
+`transcript-r1002.txt` sha256 `6ad10be4…`).
+
+**The `zswap` half stays open** and needs a guest with zswap enabled *and* a swap device; no host
+run reaches it.
+
 **Exit criteria.** (1) A guest or host with zswap plus swap answers `zswap.pool_bytes` and
 `zswap.stored_bytes` `ok`, and `stored_bytes` equals `stored_pages × AT_PAGESZ` for that guest's
 page size. (2) A `CPUQuota=` transient unit answers `cpu.max` with a real `Q P`, and the same unit's
@@ -2367,3 +2382,211 @@ the churn the cap leaves unmetered.
 
 Source: the HOB-126/127 external review, design finding 3
 (`runs/hob126-127-review-20261212.md`).
+
+## HOB-134 — A slice that does not exist answers `unit-not-loaded`, not `unit-unresolvable`
+
+**Where:** `crates/kernel/src/resource_limits.rs` (the `LoadState` → refusal mapping), against
+`docs/WIRE.md` §4.13's closed refusal list.
+
+Measured on **both** test hosts with the **byte-identical** probe binary (sha256 `66875b64…`):
+
+```
+$ hostobs … resource-limits {"unit":"no-such-unit.slice"}
+  unit-not-loaded: the unit is not loaded from an authored fragment root
+$ systemctl show no-such-unit.slice -p LoadState,FragmentPath
+  LoadState=loaded
+  FragmentPath=
+```
+
+The name exists in no fragment anywhere. systemd synthesises `.slice` units from the name's
+`Slice=` chain, so asking about one makes it `loaded` with an **empty** `FragmentPath`; the mapping
+looks at `LoadState` alone, concludes "not authored", and answers `unit-not-loaded` — a code whose
+sentence asserts that an existing unit is defined outside the authored roots. That is the
+absence-for-emptiness pattern (§"A check is only as strong as what it actually compares"): "there
+is no such unit" is reported as "there is such a unit, but not mine".
+
+Two consequences, both closed-vocabulary facts a consumer plans on:
+
+1. For the entire `.slice` family, `unit-unresolvable` is **unreachable**, because any slice name
+   systemd is asked about becomes `loaded`. A consumer cannot tell a typo'd slice name from a
+   slice whose fragment is outside its configured roots — the two cases it most needs to tell apart.
+2. A `.service` name behaves correctly (`nosuchfoo.service` → `LoadState=not-found` →
+   `unit-unresolvable`), so the defect is exactly the family whose members systemd can synthesise.
+
+**Reproduction** (no privileged anything, one running probe): `evidence/p1-native-20261213/tools/ghost.sh` —
+a never-before-asked `hob-p1-ghost-$$.slice` answers `unit-not-loaded` on its first call. The
+transcripts are `evidence/p1-native-20261213/transcript.txt` (`:331` region) and
+`transcript-r1002.txt`.
+
+**Fix (one rule, no host- or call-order dependence).** Classify on whether a fragment defines the
+unit, not on `LoadState`:
+
+- `FragmentPath` empty ⇒ there is no authored definition ⇒ `unit-unresolvable` (this covers
+  `not-found` and the synthesised-slice case alike);
+- `FragmentPath` non-empty but outside every authored root ⇒ `unit-not-loaded`;
+- `FragmentPath` non-empty and authored ⇒ continue to the `ActiveState`/`ControlGroup` checks
+  (`unit-not-running` and the facts).
+
+WIRE §4.13 states the rule in that order, so the closed list keeps its meanings; the sentence for
+`unit-not-loaded` stops claiming a unit exists when it may not.
+
+**Exit criteria.**
+
+1. A witness per shape, each naming the mutant it kills: empty `FragmentPath` with `LoadState`
+   `loaded` and with `not-found` (one mutant: the code reads `LoadState` again);
+   non-empty-but-foreign path (`unit-not-loaded`); authored+active (facts).
+2. The two-host receipt is re-run and both hosts answer `unit-unresolvable` for
+   `no-such-unit.slice` (`evidence/p1-native-20261213/` is the before-picture).
+3. WIRE §4.13's rule is stated in that order and no sentence claims a unit exists on empty
+   evidence.
+
+Source: the P-1 two-host native run (2026-12-13), which is also the first receipt for the
+`cpu.max` quota branch (HOB-132).
+
+## HOB-135 — Advertised query verbs answer "budget exhausted" when the source is absent
+
+**Where:** `crates/serve/src/verbs.rs` (`VERBS`: `snapshot_at`, `series_batch`, `procs` marked
+`TELEMETRY`), `bins/probe/src/live.rs` (the query/procs pools), `docs/WIRE.md` §4.8, §4.9, §4.11 and
+§10's `budget`.
+
+Measured on v1001 (probe `66875b64…`, config with no history tier and no process source; evidence
+`evidence/p3-verb-availability-20261213/`):
+
+```
+observe  hello.verbs = [hello, status, current, subscribe, unsubscribe, snapshot_at, series_batch, events, spans, procs]
+observe  snapshot_at  -> budget {"pool":"rows"}
+operator series_batch -> budget {"pool":"rows"}
+operator procs        -> budget {"pool":"procs"}
+```
+
+With lawful arguments (a valid `Selection`, `tier:"auto"`, `cursor:null`), so the refusal is the
+verb's real answer and not a schema error. The three verbs cannot succeed on this probe at any
+time: there is no history tier to read and no process reader, which is a **permanent** property, but
+the code is the **temporary** one a client reacts to by retrying with backoff (as
+`docs/CONSUMERS.md` instructs). One code, two unrelated conditions, the wrong one reported.
+
+**Direction (review decision C).** The verbs a probe advertises must be the verbs its backend can
+answer, derived from the backend's capabilities rather than a static table; and the answer for a
+verb this probe cannot serve is a single availability refusal (`unknown-verb`, the meaning WIRE §10
+rule 9 already gives it), never a budget.
+
+**Exit criteria.**
+
+1. A probe with no history tier and no process source does **not** list `snapshot_at`,
+   `series_batch` or `procs` in `hello.verbs`, and asking one at a permitted level answers
+   `unknown-verb`; the two-host transcript is re-run to show it.
+2. A probe that *has* the source lists and serves them (a unit test with the seam populated, or the
+   existing query tests once the capability is threaded).
+3. WIRE §4.8/§4.9/§4.11 state which levels serve the verbs and under which backend capability; the
+   `budget` sentences stop being the answer for a missing source.
+4. `hello.verbs` and the dispatch table cannot drift: one test compares them, and it names the
+   mutant (a verb appended to `VERBS` without a capability check).
+
+Source: the review decision C plus the v1001 measurement that confirmed it
+(`evidence/p3-verb-availability-20261213/REPORT.md`).
+
+## HOB-136 — The coverage floors divide product lines by product-plus-test lines
+
+**Where:** `hostobs/coverage-floors.toml` (the per-crate line floors), `hostobs/tools/crate-floors.py`
+(reads `cov-summary.json`, which `llvm-cov report --summary-only` derives from `lcov.info`), and the
+`selftest` lane's argv in `hostobs/run-gate.toml`.
+
+The floors' sentences read as product coverage ("serve line coverage 98.0 %"). The denominator is
+every **instrumented** line of the crate, and llvm-cov instruments inline `#[cfg(test)]` modules —
+which this repository uses heavily. Measured 2026-12-13 over `hostobs/*.rs` excluding `tests/`
+directories, counting each source file's `#[cfg(test)]` region to its closing brace:
+
+| crate | test lines | total lines | share |
+|---|---|---|---|
+| `crates/serve` | 16,804 | 30,241 | **55.6 %** |
+| `crates/store` | 7,282 | 16,992 | 42.9 % |
+| `crates/proto` | 5,591 | 11,298 | 49.5 % |
+| `bins/probe` | 3,080 | 6,948 | 44.3 % |
+| `crates/model` | 1,891 | 4,429 | 42.7 % |
+| `crates/kernel` | 1,840 | 7,199 | 25.6 % |
+| `crates/client` | 673 | 2,969 | 22.7 % |
+| all crates | 37,241 | 80,259 | **46.4 %** |
+
+Method: a brace-depth scan of `#[cfg(test)]` regions; a nested brace inside a string literal can
+mis-count a region's end, so the per-crate figures are approximate and the aggregate magnitude is
+not (a scanner error cannot move 46 % to a harmless number). The point survives the imprecision.
+
+**Why it matters.** The floor's numerator gains the test lines *because the test run executes them*,
+and the denominator gains the same lines. So the ratio is not a product-coverage measurement: a
+crate whose product code is 70 % covered but whose test code is 100 % covered can pass a floor of
+90 % and look healthy. The floor still catches a *large* regression, but it cannot be quoted as
+product coverage — and "a doc claim wider than the code is a defect" applies to a floor's sentence
+exactly as to a README's.
+
+**Options, with what each costs.**
+
+- **A. State the denominator precisely.** One sentence beside the floors: "the denominator is every
+  instrumented line, including inline tests; a crate above its floor says the crate's *total*
+  instrumentation is covered, not its product code". Zero measurement change, zero risk. It removes
+  the false claim but not the blind spot.
+- **B. Exclude the test regions in one place (recommended).** `tools/crate-floors.py` already parses
+  the summary and owns the floor decision; give it the sources and let it drop the line numbers that
+  lie inside a `#[cfg(test)]` region before it computes the ratio. One place, no Assay change, no
+  lane-argv change, and it can be witnessed against a fixture with **two** test modules in one file
+  plus a test module nested inside a function (a scan that stops at the first module, or that treats
+  `#[cfg(test)]` on a single-item function as a module, must fail). Requires care: LCOV line numbers
+  are 1-based and per-file, so the mapping is exact; `bins/act`/`crates/eval` are 12- and 13-line
+  crates with no floor. The floors' **numbers** must not move in the same change — a floor change
+  would hide whether the exclusion is right.
+- **C. Relocate the inline tests** (to `tests/`, losing access to private items, ~37,000 lines moved).
+  The review's decision E already refuses a blanket move; it is listed here only to be refused
+  explicitly.
+
+**Exit criteria.** (B) the floor check drops inline test lines before dividing, with the fixture
+witness above naming its mutant; (A) the floor document states the denominator in one sentence; the
+selftest lane re-renders the per-crate numbers and the release record quotes the product-only figure.
+Floors stay unchanged in that change unless a separate decision moves them with its own evidence.
+
+**The exact figure needs an artifact the lane currently discards.** `run-gate` records
+`hostobs/lcov.info` and `hostobs/cov-summary.json` as lane artifacts, but the throwaway worktree is
+removed after the run and `remote-gate.sh --collect-store <rel>` refuses a **file**
+(`STORE-COLLECT-FAILED hostobs/cov-summary.json not-a-directory`, measured 2026-12-13), so the
+per-crate covered/executable counts are not retrievable after a gate. A package that wants the exact
+product-only number must have the lane write it into a declared directory the store can collect (or
+the check print and log the per-crate pair), otherwise the only available method is the source scan
+above — which is honest but approximate.
+
+Source: the holistic review's decision D ("product-only coverage denominator"), measured here.
+
+## HOB-137 — `assay.toml`'s own coverage sentence names numbers no receipt can reproduce
+
+**Where:** `hostobs/assay.toml` `:30-42` (the `assay-r1` design comment), against
+`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json` (the
+only `assay-r1` receipt that is `PASS`).
+
+```
+assay.toml:36   coverage:   15100 / 15723 executable lines = 96.0377 %
+assay.toml:41   one full point (629 lines of headroom on 15723)
+receipt         judgment.r1.claims[1] (R1): covered 48320, executable 49776, considered 70  = 97.07 %
+```
+
+The receipt's 49,776 executable lines are **3.2×** the comment's 15,723, and the two headroom
+figures (629 versus 1,456 lines) differ by the same factor, so this is not a rounding drift: the
+comment describes some earlier scoping of the lane (fewer targets, or a different artifact) and was
+never re-stated when the target list grew from 33 to 70. The lane's own document therefore tells a
+reader the lane measures 15,723 lines when it measures 49,776, and quotes a floor margin that is
+less than half the real one — in the more alarming direction, which is the safe direction to be
+wrong in, but still a document that cannot be checked against its own artifact.
+
+**Fix.** Replace the two figures with the newest receipt's — `48392 / 49842` (97.09 %) at head
+`a6fee80bb`, `rgw-assay-r1-20261213T033439-v1001`; the older receipt at `08660e7d9` said
+`48320 / 49776` (97.07 %), so the figure moves with the head and must name its head. State that rule
+in the comment: "a figure in this comment names the receipt it came from, and a new receipt replaces
+it". If the older 15,723 figure is reproducible, name that command too; do not keep an unexplained
+number.
+
+**Why not just delete the sentence.** It carries the reasoning for `fail_under = 95.0` (the measured
+value rounded down one point), which is the policy a reader needs. Keep the reasoning, correct the
+inputs.
+
+**Exit criteria.** The numbers match a named receipt; a test or CI step is not required (this is
+prose), but the release record's `R1` line and this comment must cite the same head, and the
+receipt's path is written in the comment so the next reader can check it.
+
+Source: the package-1 evidence run (2026-12-13), which needed the receipt to answer "is there a live
+R1 verdict for this head?" and found the lane's own prose disagreeing with it.

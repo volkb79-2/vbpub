@@ -352,8 +352,12 @@ class EstateDoctorTests(unittest.TestCase):
         self.assertIn("configured-cockpit", argv[-1])
         self.assertEqual(row["status"], "pass")
 
-    def test_cli_host_uses_remote_gate_identity_guard_and_injected_runner(self):
-        remote_gate = DOCTOR._load_remote_gate()
+    def _write_cli_host_fixture(self, temp):
+        """Write the one-host/one-component CLI fixture; return (requirements, hosts_path, requirements_path).
+
+        The doctor resolves the host through remote-gate's real load_hosts, so the JSON and the
+        serialized TOML are both exercised, exactly as `estate-doctor --host` does.
+        """
         hosts = {
             "hosts": {
                 "fixture-host": {
@@ -386,37 +390,44 @@ class EstateDoctorTests(unittest.TestCase):
                 }
             },
         }
+        hosts_path = temp / "hosts.json"
+        hosts_path.write_text(json.dumps(hosts), encoding="utf-8")
+        requirements_path = temp / "requirements.toml"
+        requirements_path.write_text(
+            'schema_version = 1\n[components.fixture]\n'
+            'kind = "probe"\napplies_to = "test-host"\nrequires = []\n'
+            'provides = ["fixture"]\nminimum_version = "capability-based"\n'
+            'required = true\nfix = "repair fixture"\nowner = "mdt-cockpit"\n'
+            'doc = "CONSUMERS.md"\n[components.fixture.verify]\n'
+            'command = "printf PASS"\nexpected_regex = "^PASS$"\ntimeout_seconds = 2\n',
+            encoding="utf-8",
+        )
+        (temp / "CONSUMERS.md").write_text("# Fixture\n", encoding="utf-8")
+        return requirements, hosts_path, requirements_path
+
+    def test_cli_host_uses_remote_gate_identity_guard_and_injected_runner(self):
+        remote_gate = DOCTOR._load_remote_gate()
         with tempfile.TemporaryDirectory() as temp_dir:
             temp = Path(temp_dir)
-            hosts_path = temp / "hosts.json"
-            hosts_path.write_text(json.dumps(hosts), encoding="utf-8")
-            requirements_path = temp / "requirements.toml"
+            requirements, hosts_path, requirements_path = self._write_cli_host_fixture(temp)
             import tomllib
-            # The fixture is serialized as TOML to exercise the same CLI path.
-            requirements_path.write_text(
-                'schema_version = 1\n[components.fixture]\n'
-                'kind = "probe"\napplies_to = "test-host"\nrequires = []\n'
-                'provides = ["fixture"]\nminimum_version = "capability-based"\n'
-                'required = true\nfix = "repair fixture"\nowner = "mdt-cockpit"\n'
-                'doc = "CONSUMERS.md"\n[components.fixture.verify]\n'
-                'command = "printf PASS"\nexpected_regex = "^PASS$"\ntimeout_seconds = 2\n',
-                encoding="utf-8",
-            )
-            (temp / "CONSUMERS.md").write_text("# Fixture\n", encoding="utf-8")
             self.assertEqual(tomllib.loads(requirements_path.read_text()), requirements)
             runner = FakeRunner(
                 DOCTOR.Result(0, "provider identity matches\n"),
                 DOCTOR.Result(0, "PASS\n"),
             )
             output = io.StringIO()
-            with patch.object(remote_gate, "ALLOWED_HOSTS", ("fixture-host",)):
-                with patch.object(DOCTOR, "_load_remote_gate", return_value=remote_gate):
-                    with redirect_stdout(output):
-                        exit_code = DOCTOR.main(
-                            ["--host", "fixture-host", "--hosts-file", str(hosts_path),
-                             "--requirements", str(requirements_path), "--json"],
-                            runner=runner,
-                        )
+            # The provider API check is OPT-IN (operator 2026-12-10: default off); this case
+            # pins the opt-in path, so it states the opt-in rather than inheriting the ambient value.
+            with patch.dict(os.environ, {"CONTROLLER_HOST_API_CHECK_REQUIRED": "on"}):
+                with patch.object(remote_gate, "ALLOWED_HOSTS", ("fixture-host",)):
+                    with patch.object(DOCTOR, "_load_remote_gate", return_value=remote_gate):
+                        with redirect_stdout(output):
+                            exit_code = DOCTOR.main(
+                                ["--host", "fixture-host", "--hosts-file", str(hosts_path),
+                                 "--requirements", str(requirements_path), "--json"],
+                                runner=runner,
+                            )
         self.assertEqual(exit_code, 0)
         self.assertEqual(json.loads(output.getvalue())["checks"][0]["status"], "pass")
         self.assertEqual(runner.calls[0][0], ["provider-identity-check"])
@@ -424,6 +435,33 @@ class EstateDoctorTests(unittest.TestCase):
         self.assertEqual(ssh_argv[:2], ["ssh", "fixture-target"])
         self.assertIn("test -r /etc/os-release", ssh_argv[-1])
         self.assertIn("/home/fixture-runner/src/vbpub-current", ssh_argv[-1])
+
+    def test_cli_host_default_off_skips_the_provider_identity_call(self):
+        """The default path makes no provider call: the first result is the component probe."""
+        remote_gate = DOCTOR._load_remote_gate()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp = Path(temp_dir)
+            _requirements, hosts_path, requirements_path = self._write_cli_host_fixture(temp)
+            runner = FakeRunner(DOCTOR.Result(0, "PASS\n"))
+            output = io.StringIO()
+            # Stated explicitly so the case cannot pass or fail by whatever the caller's
+            # environment happens to hold; `off` is the shipped default.
+            with patch.dict(os.environ, {"CONTROLLER_HOST_API_CHECK_REQUIRED": "off"}):
+                with patch.object(remote_gate, "ALLOWED_HOSTS", ("fixture-host",)):
+                    with patch.object(DOCTOR, "_load_remote_gate", return_value=remote_gate):
+                        with redirect_stdout(output):
+                            exit_code = DOCTOR.main(
+                                ["--host", "fixture-host", "--hosts-file", str(hosts_path),
+                                 "--requirements", str(requirements_path), "--json"],
+                                runner=runner,
+                            )
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(json.loads(output.getvalue())["checks"][0]["status"], "pass")
+        self.assertEqual(len(runner.calls), 1)
+        ssh_argv = runner.calls[0][0]
+        self.assertEqual(ssh_argv[:2], ["ssh", "fixture-target"])
+        self.assertIn("test -r /etc/os-release", ssh_argv[-1])
+        self.assertNotIn("provider-identity-check", ssh_argv)
 
     def test_only_required_components_control_exit(self):
         rows = [

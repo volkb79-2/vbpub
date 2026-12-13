@@ -258,8 +258,9 @@ format = "lcov"
 artifact = "lcov.info"
 
 # ---------------------------------------------------------------------------
-# assay-r2: Rust R2 (mutation) over the CHANGED lines of the seven judged crates,
-# by ingesting cargo-mutants' own report (assay B245 U8b; template and rules:
+# assay-r2: Rust R2 (mutation) over the CHANGED lines of the same eight roots
+# `assay-r1` judges (the seven crates and `bins/probe`), by ingesting cargo-mutants'
+# own report (assay B245 U8b; template and rules:
 # assay/docs/CONSUMERS.md "Rust R2 lanes (cargo-mutants)").
 #
 # HAND-RUN ONLY. This lane is K15 evidence (the first real hostobs-sized
@@ -278,9 +279,10 @@ artifact = "lcov.info"
 #   `ERROR/BAD_LANE_CONFIG`, and through run-gate a missing `--base` falls back to the
 #   worktree's recorded fork point or `@{upstream}` (and refuses with `no-base` if none
 #   exists), so ALWAYS pass `--base` explicitly.
-# - `source_roots` are the seven `crates/<name>/src` roots `assay-r1` judges (it is the
-#   same crate-root list, so HOB-130's added `crates/act/src` reaches this lane too: a
-#   change there is now in the diff `cargo-mutants` is handed, where before HOB-130
+# - `source_roots` are the same eight roots `assay-r1` judges: the seven
+#   `crates/<name>/src` roots and `bins/probe/src` (so HOB-130's added
+#   `crates/act/src` reaches this lane too: a change there is now in the diff
+#   `cargo-mutants` is handed, where before HOB-130
 #   `crates/act/src` sat outside every r2 root and such a change yielded no mutants). The
 #   output directory `assay-mutants-out` sits beside, not under, them (an artifact
 #   inside a source root is refused at lane load) and is git-ignored in
@@ -366,6 +368,7 @@ source_roots = [
   "crates/store/src",
   "crates/client/src",
   "crates/act/src",
+  "bins/probe/src",
 ]
 base_source = "request"
 

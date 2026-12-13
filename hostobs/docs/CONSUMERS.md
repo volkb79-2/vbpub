@@ -118,15 +118,15 @@ that admission and `run-gate` refuses container lanes on the main checkout, so d
 as the way to run these.
 
 The separately registered `assay-r2` command lane is hand-run only. `assay.toml` scopes its
-changed-line mutation judge to seven crate `src` roots; registration does not establish a passing
-run (HOB-45/K15).
+changed-line mutation judge to the same eight `src` roots `assay-r1` judges (seven crates and
+`bins/probe`); registration does not establish a passing run (HOB-45/K15).
 
 **Locally**, from the project directory `hostobs/` of a *linked worktree* (never the main
 checkout):
 
 ```sh
 cd <linked-worktree>/hostobs
-. "$HOME/controller/.env.controller.local"        # CONTROLLER_HOME's .env.controller.local
+# no sourcing: the controller config is parsed by controller_init, never executed
 scripts_dir=<repo>/scripts/controller
 "$scripts_dir/gate-run.sh" lint
 "$scripts_dir/gate-run.sh" selftest
@@ -254,7 +254,8 @@ B549 records the same finding from the judge's side.
 - **Branches** — unavailable on stable Rust (see above). A branch number here would be invented.
 - **Mutation (R2)** — a hand-run `assay-r2` lane is registered. `assay.toml` judges changed
   lines in `crates/model/src`, `proto/src`, `serve/src`, `kernel/src`, `store/src`,
-  `client/src` and `act/src` by ingesting cargo-mutants' outcomes; `run-gate.toml` declares
+  `client/src`, `act/src` and `bins/probe/src` by ingesting cargo-mutants' outcomes;
+  `run-gate.toml` declares
   the command lane and does not put it in a default sequence. The first hostobs-sized campaign
   is tracked by K15, so lane registration is not a pass. The hand-mutation campaigns in
   [`HAND-MUTANTS-M1.md`](HAND-MUTANTS-M1.md), [`HAND-MUTANTS-M1B.md`](HAND-MUTANTS-M1B.md) and
@@ -772,7 +773,10 @@ host's answer, not the column's presence: the host/daemon facts are `absent` on 
 the root (WIRE §4.7), and a host without zswap debugfs, without KSM or without a readable
 `/proc/self/auxv` answers `unsupported`/`absent` in those cells with its reason. A narrower
 entity selector (`{"path":"/system.slice"}`, `{"prefix":"/system.slice"}`, an `inc`, or the
-`cgroup_id` pair above) reads the same columns for its rows.
+`cgroup_id` pair above) reads the same columns for its rows. A cgroup whose directory name is
+not valid UTF-8 has no label, so it is in no block: the probe counts it in
+`probe.cgroups_skipped` and publishes no row for it or its subtree (WIRE §4.7, D-P6A-2). There
+is no escaped or lossy spelling to select by.
 
 ## Status: the live slice
 

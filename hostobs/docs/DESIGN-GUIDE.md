@@ -332,6 +332,39 @@ reappears is minted again with a fresh id and never reused (`Incarnation::UNASSI
 0 and ids start at 1). Process identity is `(boot_id, pid, start_ticks)` for the same
 reason: a bare pid is recycled.
 
+## Data model: why a cgroup name that is not UTF-8 is counted, not escaped
+
+A label is the cgroup's real path relative to the configured root, carried as a UTF-8 string
+(WIRE §4.7). The filesystem's names are bytes, so a name can exist that no label can carry.
+D-P6A-2 settles that case by counting: the walk counts the directory once in
+`probe.cgroups_skipped`, publishes nothing for it or its subtree, and never invents a
+spelling. `kernel::fs::Entry` keeps the name as the bytes the filesystem reports (`OsString`)
+and offers `Entry::label()`, so the listing does not decide for the producer and the producer
+never receives a rendered name it could mistake for the cgroup's.
+
+Rejected alternatives:
+
+- **A percent (or other) escape, published as a row.** It needs a new WIRE rule — an escape
+  prefix, the escape of the prefix itself, and a way for a client to tell an escaped label
+  from an ordinary one — and it changes what `path`/`prefix` selectors mean. The cheapest
+  forms are also not injective across every byte name without escaping every ordinary label.
+- **A lossy rendering (`to_string_lossy`).** This is what the code accidentally did before:
+  one replacement character can stand for many distinct byte names, two different cgroups
+  collapse into one label, and since the invented path resolves to whatever real directory
+  carries the rendering, a row can point at the wrong directory. A consumer cannot tell the
+  row from the cgroup it names.
+- **Refusing at start-up.** A cgroup can be created after start-up (a delegated subtree), so
+  a start-up refusal is not a stable rule, and one odd name would make the probe unstartable
+  for every other cgroup.
+- **Descending with the raw path and labelling descendants under the parent.** Every
+  descendant's label would have to carry the unlabelled component, so no descendant is
+  addressable either; giving rows the parent's label would give a row a label that is not its
+  path.
+
+The accepted cost: such a cgroup and its subtree are invisible to clients, and the only
+signal is the lower-bound counter `probe.cgroups_skipped`. The alternative is an
+addressable-looking row that names the wrong thing.
+
 ## Data model: why quality is a mandatory column
 
 §C.2: zero is a value; absence is never zero. The sampler stores a value or a state code
@@ -883,6 +916,17 @@ Scaffold identity tests are not a product-coverage claim. Floors are never lower
 is never excluded from coverage.
 The line-only Assay claim sits ON TOP of these per-crate line/region floors: the floors fire
 in the lane's argv (R0), assay judges the same artifact (R1), and neither replaces the other.
+
+`assay-r2` is that lane's changed-lines twin: it restricts the requested-base diff to the same
+`source_roots` and hands it to `cargo-mutants`, while `assay-r1` judges every executable line of
+its declared targets. The two root lists are equal on purpose — equality is what makes a file
+judged for coverage reachable by mutation — and `tools/check-assay-roots.py`, run by `lint`,
+refuses a root missing from either lane in either direction, checks that every whole-target
+`judge.targets` entry lies under a root (assay resolves that containment per run rather than at
+declaration time, HOB-130), and re-proves every refusal in `--self-test` (one root removed from
+each lane, one target placed outside every root). A difference would make the two halves of a
+release verdict describe different trees — coverage over source no mutation campaign can reach,
+or mutants in source no coverage target judges — so it is refused before either lane runs.
 
 Rust R2 (`cargo-mutants` judged by assay) is not adopted yet (R-3b in
 [`assay/docs/RUST-METHODOLOGY.md`](../../assay/docs/RUST-METHODOLOGY.md)), so the test-quality
