@@ -5,6 +5,7 @@
 
 #![warn(missing_docs)]
 
+pub mod hostfacts;
 pub mod live;
 pub mod sampler;
 pub mod systemd;
