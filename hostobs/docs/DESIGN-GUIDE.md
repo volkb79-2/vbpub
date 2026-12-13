@@ -1032,6 +1032,21 @@ its first post-move measurement was 98.49% line/98.50% region. The other five pa
 their bootstrap floor: `act`, `client`, `eval`, `bins/act` and `bins/probe` retain 90%/85%.
 Scaffold identity tests are not a product-coverage claim. Floors are never lowered and code
 is never excluded from coverage.
+
+**The floor's denominator includes inline test code (HOB-136).** The line floor divides
+every instrumented line of the crate, and cargo-llvm-cov instruments inline
+`#[cfg(test)] mod tests` blocks too. Measured 2026-12-13 over the eight judged source
+roots, 46.4 % of their 80,259 source lines are inside a `#[cfg(test)]` region (37,241
+lines; `crates/serve` 55.6 %, 16,804 of 30,241), counting each file's region to its
+closing brace — a brace-depth scan, so a brace inside a string literal can end a region
+early and the per-crate shares are approximate while the aggregate magnitude survives
+that error. The test lines are executable and are covered whenever the tests run, so a
+crate at its line floor states that its *product-plus-test* lines are covered, not that
+its product code is: "`serve` line coverage 98 %" is a bound on 30,241 lines of code
+and tests, not a statement about product code. The floor still catches a large
+regression; a product-only measure is a separate decision and the floors' numbers do
+not move with this paragraph.
+
 The line-only Assay claim sits ON TOP of these per-crate line/region floors: the floors fire
 in the lane's argv (R0), assay judges the same artifact (R1), and neither replaces the other.
 
