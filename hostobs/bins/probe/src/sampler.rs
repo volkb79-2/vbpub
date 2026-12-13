@@ -564,7 +564,9 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
     /// bound was spent; a subtree below a cgroup the walk never listed is not counted,
     /// which is why `probe.cgroups_skipped` is a lower bound ("at least N"), as WIRE §4.7
     /// says. A label past `MAX_LABEL_LEN` is not expanded either: every descendant's label
-    /// is only longer, so the subtree cannot be published.
+    /// is only longer, so the subtree cannot be published. A directory whose name is not
+    /// valid UTF-8 has no label at all (D-P6A-2): it is counted once and its subtree is not
+    /// listed, because no descendant's label could carry the name.
     fn walk(&mut self) -> WalkReport {
         self.registry.begin_round();
         let cap = row_cap(self.cfg.max_rows);
@@ -633,7 +635,25 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 .into_iter()
                 .filter(|entry| entry.is_dir())
                 .collect();
-            directories.sort_by(|left, right| left.name.as_bytes().cmp(right.name.as_bytes()));
+            // A directory whose name is not UTF-8 has no path label: the wire carries a label
+            // as a UTF-8 string and this build publishes no escaped spelling (D-P6A-2). It is
+            // counted at the frontier, like a directory the row cap leaves out, and its
+            // subtree is not listed: every descendant's label would have to carry the name
+            // (HOB-82).
+            let mut unlabelled = 0u64;
+            directories.retain(|entry| {
+                let labelled = entry.label().is_some();
+                if !labelled {
+                    unlabelled = unlabelled.saturating_add(1);
+                }
+                labelled
+            });
+            report.skipped = report.skipped.saturating_add(unlabelled);
+            directories.sort_by(|left, right| {
+                left.name
+                    .as_encoded_bytes()
+                    .cmp(right.name.as_encoded_bytes())
+            });
             let room = cap.saturating_sub(report.rows.len() + stack.len());
             if directories.len() > room {
                 // Every cgroup not pushed is left out of this tick. Its subtree is not
@@ -645,12 +665,18 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 directories.truncate(room);
             }
             for entry in directories.into_iter().rev() {
+                let Some(name) = entry.label() else {
+                    // `retain` above removed every unlabelled name; count rather than invent
+                    // a label if one reaches here anyway.
+                    report.skipped = report.skipped.saturating_add(1);
+                    continue;
+                };
                 let mut child_label = String::from(&label);
                 if child_label != "/" {
                     child_label.push('/');
                 }
-                child_label.push_str(&entry.name);
-                stack.push((path.join(entry.name), child_label));
+                child_label.push_str(name);
+                stack.push((path.join(&entry.name), child_label));
             }
             report.stack_high_water = report.stack_high_water.max(stack.len());
         }
@@ -2050,6 +2076,66 @@ mod tests {
         assert!(
             report.stack_high_water <= 4,
             "the chain never grows the stack past the cap"
+        );
+    }
+
+    #[test]
+    fn a_cgroup_name_that_is_not_utf8_is_counted_once_and_never_invented() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        // D-P6A-2: a path label is a UTF-8 wire string, so a directory whose name is not
+        // valid UTF-8 has no label. The walk counts it once and does not descend; neither a
+        // lossy (`bad\u{FFFD}name`) nor an escaped spelling is published or addressed.
+        //
+        // Kills two mutants: the old `to_string_lossy` name, which pushed a spelling the
+        // tree does not hold (the listing then names a path no filesystem has, and the
+        // count is two: the failed identity and the failed listing), and a fix that counted
+        // the directory but still descended into its invented path.
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        fs.directory("/cg/good", 2);
+        let raw = OsString::from_vec(b"bad\xffname".to_vec());
+        fs.directory(PathBuf::from("/cg").join(&raw), 3);
+        let mut sampler = Sampler::new(
+            CountingFs::new(fs),
+            Roots {
+                proc: "/proc".into(),
+                sys: "/sys".into(),
+                cgroup: "/cg".into(),
+            },
+            ManualClock::new(timeline(), 100, WALL),
+            config("/cg", 16),
+            64,
+        )
+        .expect("the compiled metric baseline is valid");
+        let tick = sampler.tick();
+        assert_eq!(
+            labels(&tick),
+            ["/", "/good"],
+            "only the cgroup whose name is a UTF-8 label is published"
+        );
+        assert_eq!(
+            value(&tick, "probe.cgroups_skipped", 0).0,
+            1,
+            "the nameless cgroup is counted once, at the frontier"
+        );
+        assert!(
+            labels(&tick)
+                .iter()
+                .all(|label| !label.contains('\u{FFFD}') && !label.contains("bad")),
+            "no lossy and no escaped spelling of the name is published"
+        );
+        let lists: Vec<String> = sampler
+            .fs
+            .lists()
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        assert_eq!(
+            lists,
+            ["/cg", "/cg/good"],
+            "the walk never lists a path it cannot label, so it never descends into one"
         );
     }
 

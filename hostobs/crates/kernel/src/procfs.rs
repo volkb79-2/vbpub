@@ -742,7 +742,11 @@ pub fn list_pids<F: Fs>(fs: &F, proc: &Proc, bounds: Bounds) -> Result<Vec<u32>,
         if !entry.is_dir() {
             continue;
         }
-        let Ok(pid) = entry.name.parse::<u32>() else {
+        let Some(pid) = entry
+            .name
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
             continue;
         };
         if pid == 0 {
