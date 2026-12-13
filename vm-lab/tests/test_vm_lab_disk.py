@@ -875,6 +875,8 @@ def test_golden_copies_secrets_without_opening_them_in_vm_lab(promote_rig, host,
     assert promote(promote_rig, "golden", "--golden", "--secrets", str(secret)) == 0
     copied = promote_rig.dest / "golden" / "secrets.toml"
     assert copied.is_file() and copied.stat().st_mode & 0o777 == 0o600
+    secret_copy = next(call for call in host.cp_calls() if call[-1].endswith("/secrets.toml"))
+    assert secret_copy[:2] == ["cp", "--no-dereference"]
 
 
 def test_golden_failure_removes_its_directory_and_partials(promote_rig, host, capsys):
