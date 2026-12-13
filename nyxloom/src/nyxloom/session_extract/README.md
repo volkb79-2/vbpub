@@ -337,10 +337,12 @@ copy. Conflicts, row UUIDs mapping to multiple message IDs, and missing IDs
 remain unknown on all three surfaces.
 Rows without a safe ID remain separate calls, but their token and cost values
 are unknown and the family is indeterminate because they cannot be reliably
-deduplicated. A row UUID is ambiguous only when its rows do not all map to the
-same safe message ID. An ambiguous row UUID, conflict, or missing ID withholds
-its cost as unknown: it is excluded from the reported-cost subtotal, not
-counted as an observed zero.
+deduplicated. A row UUID is ambiguous only when its usage-bearing assistant
+rows resolve to more than one message identity, including a safe ID alongside
+a missing ID. Assistant rows without usage do not contribute to this ambiguity.
+An ambiguous row UUID, conflict, or missing ID withholds its cost as unknown:
+it is excluded from the reported-cost subtotal, not counted as an observed
+zero.
 Informational codes include `duplicate_member` and `duplicate_run` when the
 duplicate identity is the same physical file, `duplicate_claude_usage`
 (repeated Claude usage rows collapsed by message ID after comparing
