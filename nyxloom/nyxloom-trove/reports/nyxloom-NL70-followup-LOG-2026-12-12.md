@@ -461,3 +461,24 @@
   and
   `nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md`.
   No judged source, test, or tool path changed after the gated code head.
+
+## 2026-12-13 — route provenance correction
+
+- The preceding entry's claim “Every refresh commit carries the Luna
+  provenance trailer” was wrong. The inspected commit bodies for
+  `dc50f1c28a393ca3e28ed95b9db01d49a024062a`,
+  `d70cd6103e0c35d5ae1bab35f91f59c67dbe1ca0`, and
+  `256ef7b6ca1a4b96523829d667b93cbc951cf3ad` contain no
+  `Implementation-Route` trailer. No trailers are backfilled or inferred.
+- The Volker low-follow-up implementation's route evidence is the saved run
+  marker `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-volker-low-fixes-luna-20261213.route`
+  = `luna`, with companion marker
+  `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-volker-low-fixes-luna-20261213.done`
+  = `EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0 EFFORT=xhigh`.
+- The report refresh's route evidence is the saved run marker
+  `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-report-after-volker-fixes-luna-20261213.route`
+  = `luna`, with companion marker
+  `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-report-after-volker-fixes-luna-20261213.done`
+  = `EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0 EFFORT=xhigh`. These invocation
+  records establish the Luna (`gpt-6-luna`) route at `xhigh`; they do not assign
+  routes to older history.

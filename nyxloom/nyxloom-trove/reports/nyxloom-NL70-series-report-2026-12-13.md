@@ -59,9 +59,20 @@ documentation-only refresh.
 
 ## Route and integration status
 
-This documentation refresh's controller route record is
-`/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-report-after-volker-fixes-luna-20261213.route`, which contains `luna`. The controller maps Luna to
-`gpt-6-luna` at `xhigh`; the commit trailer uses the matching Luna identity.
+The Volker low-follow-up implementation is attributed to the saved invocation
+record `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-volker-low-fixes-luna-20261213.route`
+(`luna`) and its companion `.done`
+`/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-volker-low-fixes-luna-20261213.done`
+(`EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0 EFFORT=xhigh`). This report refresh is
+attributed to `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-report-after-volker-fixes-luna-20261213.route`
+(`luna`) and its companion `.done`
+`/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-report-after-volker-fixes-luna-20261213.done`
+(`EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0 EFFORT=xhigh`). These saved invocation
+records establish the Luna (`gpt-6-luna`) route at `xhigh`; route is not
+established by commit trailers. The inspected commit bodies for `256ef7b6`,
+`dc50f1c28a393ca3e28ed95b9db01d49a024062a`, and
+`d70cd6103e0c35d5ae1bab35f91f59c67dbe1ca0` contain no `Implementation-Route`
+trailer. No route is assigned here to older history.
 The Volker review route and effort are recorded above.
 
 Main sync, local feature merge, the final Volker recheck, and cleanup of the
