@@ -66,22 +66,40 @@ A representative successful reply has these exact WIRE field names (ellipses sta
 
 ```
 
-Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, `unit-not-running` and
-`cgroup-path-not-absolute` identify distinct unit-resolution failures. `unit-unresolvable` is only
-systemd's own `LoadState=not-found`; when the probe cannot get an answer at all — no client, a
-deadline, an oversized or `LoadState`-less answer — the refusal is `internal` (WIRE §10), which
-is a statement about this build rather than about the unit. `unit-not-running` means the
-unit is loaded but was not running when the tick's resolution was made, so it had no cgroup in
-that tick: start it, or ask again in the next published tick. A resolution — a refusal
-included — belongs to the tick it was resolved in (WIRE §4.13), so a retry inside that tick
-repeats it while the tick's cache holds that name (a tick keeps at most 128 distinct names),
-and the next tick is the reliable answer. A fact state of `unsupported`
-means the kernel does not provide it; `not-implemented` means this build does not read it; `unknown`
-means it could not be determined. `budget` is not used for any of these. The verb is served at
-`observer` only: a request at `observe`, `operator` or `control` is `forbidden` (that level does
-not know the verb, so it is not `unknown-verb`; WIRE §4.2). What the lanes prove is the adapter's seams and the refusal
-vocabulary; no gate here runs a real systemd or reads a real cgroup tree, so a host or VM run is
-still the only proof of a real answer.
+The serve turn reads a published acquisition map, not the host: a request never waits for
+`systemctl` and never reads a cgroup file. The first request naming a unit normally answers
+`facts-cold`; the probe has admitted one refresh and the next request returns the complete record
+or one of the typed failures. Retryable states are `facts-cold` (no acquisition completed yet),
+`facts-stale` (the record is older than the configured `facts_max_age_ms`), `facts-overloaded`
+(a cold request found the bounded refresh queue full), `facts-source-lost` (an enclosing slice
+directory vanished before the record was read) and `facts-too-large` (the complete record would
+not fit the reply bound). Each is answered immediately and leaves the connection open; a retry
+after the record's maximum age — or a retry of a `facts-cold`/`facts-overloaded` name, which has
+no record — admits one refresh. A stored `facts-source-lost` or `facts-too-large` is repeated
+while its entry is fresh, so its recovery latency is bounded by `facts_max_age_ms`; the answer
+after that window is `facts-stale`. A completed record is never partial: the worker verifies every enclosing
+slice directory before it reads a file (`WIRE` §4.13), and one missing directory is
+`facts-source-lost`, not a set of `unknown` leaves.
+
+Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, `unit-not-running`,
+`cgroup-path-not-absolute` and `cgroup-path-not-normalised` identify distinct unit-resolution
+failures. `unit-unresolvable` is only systemd's own `LoadState=not-found`; when the probe cannot
+get an answer at all — no client, a deadline, an oversized or `LoadState`-less answer — the
+refusal is `internal` (WIRE §10), which is a statement about this build rather than about the
+unit. `unit-not-running` means the unit is loaded but was not running when the record was
+acquired, so it had no cgroup at that acquisition: start it, or ask again after
+`facts_max_age_ms` (or after a `facts-stale` answer). A record — a refusal included — is served
+while it is fresh, and a request naming it after the maximum age answers `facts-stale` and
+admits one refresh. An adopter chooses `facts_max_age_ms` against its own decision interval, not
+against its poll rate; the shipped value is five publication windows (`5 * probe.tick_ms` = 5 s
+at the shipped tick), and a reader that acts within its own decision interval can treat
+`facts-stale` as the signal to retry rather than as an error. A fact state of `unsupported` means the kernel does not provide it;
+`not-implemented` means this build does not read it; `unknown` means it could not be determined.
+`budget` is not used for any of these. The verb is served at `observer` only: a request at
+`observe`, `operator` or `control` is `forbidden` (that level does not know the verb, so it is
+not `unknown-verb`; WIRE §4.2). What the lanes prove is the adapter's seams and the vocabulary;
+no gate here runs a real systemd or reads a real cgroup tree, so a host or VM run is still the
+only proof of a real answer.
 
 **Retargeting.** The interim is cgpd extended with `cpu.max` and one generic unit/pid fact verb
 until vm-lab moves onto this verb; then vm-lab drops the bridge's D-Bus mount and `/hostproc`.

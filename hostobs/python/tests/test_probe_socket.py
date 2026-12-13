@@ -121,7 +121,14 @@ class RealProbeSocket(unittest.TestCase):
             "\n"
             "[resource_limits]\n"
             f"authored_fragment_roots = {AUTHORED_ROOTS_TOML}\n"
-            f'systemctl_path = "{RESOLVER_PROGRAM}"\n',
+            f'systemctl_path = "{RESOLVER_PROGRAM}"\n'
+            # The acquisition worker's publication-map bounds are required at start-up, so
+            # every test configuration carries the deployed shape. Each value is inside the
+            # parser's range and no test here exercises the map itself; that is the Rust tests'
+            # subject. Declared once here rather than at each write_config call site.
+            "facts_max_age_ms = 5000\n"
+            "facts_max_entries = 256\n"
+            "facts_max_bytes = 524288\n",
             encoding="utf-8",
         )
 

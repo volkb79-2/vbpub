@@ -32,14 +32,19 @@ const LOADED: &str = "loaded";
 const NOT_FOUND: &str = "not-found";
 
 /// The three systemd properties one request needs, exactly as `systemctl show` printed them.
+///
+/// Each property is `None` when the answer did not carry it and `Some("")` only when systemd
+/// printed it explicitly empty: an omitted property established nothing, while an explicit
+/// `ControlGroup=` is systemd saying the unit has no cgroup. Folding the two together made an
+/// incomplete answer look like a stopped unit (the defect this shape removes).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Resolution {
-    /// `LoadState` (for example `loaded`, `masked`, `not-found`).
-    pub load_state: String,
-    /// `FragmentPath`: the unit file systemd loaded, or empty for a transient unit.
-    pub fragment_path: String,
-    /// `ControlGroup`: the unit's absolute cgroup path, or empty when the unit has none.
-    pub control_group: String,
+    /// `LoadState` (for example `loaded`, `masked`, `not-found`), when the answer carried it.
+    pub load_state: Option<String>,
+    /// `FragmentPath`: the unit file systemd loaded, or explicitly empty for a transient unit.
+    pub fragment_path: Option<String>,
+    /// `ControlGroup`: the unit's absolute cgroup path, or explicitly empty when it has none.
+    pub control_group: Option<String>,
 }
 
 /// The one fact a resolved unit contributes: its absolute cgroup path.
@@ -63,91 +68,136 @@ pub trait UnitResolver {
 
 /// Parse a `systemctl show -p LoadState -p FragmentPath -p ControlGroup` answer.
 ///
-/// The answer is one `Key=Value` line per property. A property the answer does not carry
-/// stays empty, and an answer without a `LoadState` line is not an answer at all: it
-/// established nothing about the unit, so the request is `internal` — never
-/// `unit-unresolvable`, which is a statement about the unit rather than about this build.
+/// The answer is one `Key=Value` line per property. Every property keeps its own state:
+/// a name the answer does not carry stays `None` (it established nothing), and an explicit
+/// empty value stays `Some("")` (systemd said there is nothing). A repeated property, or a
+/// value that is not valid UTF-8, is `internal`: last-wins would hide whichever value systemd
+/// meant, and a lossy decode would invent one. An answer without a `LoadState` line is not an
+/// answer at all, so the request is `internal` — never `unit-unresolvable`, which is a
+/// statement about the unit rather than about this build.
 ///
 /// # Errors
 ///
-/// [`LimitsRefusal::Internal`] when no `LoadState` line was printed.
+/// [`LimitsRefusal::Internal`] when no `LoadState` line was printed, a property repeats, or
+/// a value is not valid UTF-8.
 pub fn parse_show(text: &[u8]) -> Result<Resolution, LimitsRefusal> {
     let mut resolution = Resolution::default();
-    let mut saw_load_state = false;
     for line in text.split(|byte| *byte == b'\n') {
-        let Some((key, value)) = property(line) else {
+        let Some(index) = line.iter().position(|byte| *byte == b'=') else {
             continue;
         };
-        match key {
-            b"LoadState" => {
-                resolution.load_state = value;
-                saw_load_state = true;
-            }
-            b"FragmentPath" => resolution.fragment_path = value,
-            b"ControlGroup" => resolution.control_group = value,
-            _ => {}
+        let (key, raw) = line.split_at(index);
+        let value = std::str::from_utf8(&raw[1..]).map_err(|_| LimitsRefusal::Internal)?;
+        let slot = match key {
+            b"LoadState" => &mut resolution.load_state,
+            b"FragmentPath" => &mut resolution.fragment_path,
+            b"ControlGroup" => &mut resolution.control_group,
+            _ => continue,
+        };
+        if slot.is_some() {
+            return Err(LimitsRefusal::Internal);
         }
+        *slot = Some(value.to_owned());
     }
-    if !saw_load_state {
+    if resolution.load_state.is_none() {
         return Err(LimitsRefusal::Internal);
     }
     Ok(resolution)
 }
 
-/// One `Key=Value` line, split at the first `=`.
-fn property(line: &[u8]) -> Option<(&[u8], String)> {
-    let index = line.iter().position(|byte| *byte == b'=')?;
-    let value = String::from_utf8_lossy(&line[index + 1..]).into_owned();
-    Some((&line[..index], value))
+/// Whether `path` is absolute and already in normal form.
+///
+/// Normal form means: one leading separator, no duplicate separator, no trailing separator
+/// (except `/` itself), no `.` or `..` component, and no control byte. The check is
+/// lexical and runs before any comparison or read, so an authored-root prefix can never be
+/// reached with `..` (the classic prefix escape) and a cgroup path is never handed to the
+/// filesystem with a component the kernel would resolve away.
+#[must_use]
+pub fn normalised_absolute(path: &str) -> bool {
+    path.starts_with('/')
+        && (path == "/" || !path.ends_with('/'))
+        && !path.contains("//")
+        && !path.bytes().any(|byte| byte < 0x20 || byte == 0x7F)
+        && !path
+            .split('/')
+            .any(|segment| segment == "." || segment == "..")
 }
 
 /// Decide whether one systemd answer names an authored, loaded unit.
 ///
 /// The chain fails closed, one refusal per broken link (DESIGN-GUIDE.md §"Observer host
-/// facts"): `not-found` is `unit-unresolvable` (systemd does not know the name), any other
-/// state than `loaded` and a fragment that is not an absolute unit file below one of the
-/// authored roots are `unit-not-loaded` (a transient, masked or foreign unit looks live but
-/// proves nothing), an empty `ControlGroup` is `unit-not-running` (systemd knows the unit and
-/// it is not running, so it has no cgroup *now* — the state of most units on a healthy host,
-/// not an error about a path), and a non-empty `ControlGroup` without a leading `/` is
-/// `cgroup-path-not-absolute`, which keeps that literal meaning.
+/// facts"): `not-found` is `unit-unresolvable` (systemd does not know the name); any other
+/// state than `loaded`, and a fragment that is not a normalised absolute unit file strictly
+/// below one of the authored roots, are `unit-not-loaded` (a transient, masked or foreign unit
+/// looks live but proves nothing); an explicitly empty `FragmentPath` is also `unit-not-loaded`;
+/// an explicitly empty `ControlGroup` is `unit-not-running` (systemd knows the unit and it is
+/// not running, so it has no cgroup *now* — the state of most units on a healthy host, not an
+/// error about a path); a non-empty `ControlGroup` without a leading `/` is
+/// `cgroup-path-not-absolute`, and an absolute one that is not normalised is
+/// `cgroup-path-not-normalised`, both kept at their literal meaning and both refused before any
+/// slice file is opened.
+///
+/// An **omitted** property is different from an explicitly empty one: nothing was established
+/// about that link, so the answer is `internal` rather than `unit-not-loaded` or
+/// `unit-not-running`. An authored-root comparison runs only on a normalised fragment path, so
+/// `..`, `.`, a duplicate separator or a trailing slash is refused here and never repaired into
+/// a trusted path; a fragment equal to the root itself is not *below* the root and is refused.
 ///
 /// # Errors
 ///
+/// [`LimitsRefusal::Internal`] for an omitted property,
 /// [`LimitsRefusal::UnitUnresolvable`], [`LimitsRefusal::UnitNotLoaded`],
-/// [`LimitsRefusal::UnitNotRunning`] or [`LimitsRefusal::CgroupPathNotAbsolute`] for a chain
-/// that cannot be established.
+/// [`LimitsRefusal::UnitNotRunning`], [`LimitsRefusal::CgroupPathNotAbsolute`] or
+/// [`LimitsRefusal::CgroupPathNotNormalised`] for a chain that cannot be established.
 pub fn resolve(
     resolution: &Resolution,
     authored_roots: &[PathBuf],
 ) -> Result<ResolvedUnit, LimitsRefusal> {
-    if resolution.load_state == NOT_FOUND {
+    let Some(load_state) = resolution.load_state.as_deref() else {
+        // `parse_show` cannot produce this; a canned answer can. Nothing was established.
+        return Err(LimitsRefusal::Internal);
+    };
+    if load_state.is_empty() {
+        return Err(LimitsRefusal::Internal);
+    }
+    if load_state == NOT_FOUND {
         return Err(LimitsRefusal::UnitUnresolvable);
     }
-    if resolution.load_state != LOADED {
+    if load_state != LOADED {
         return Err(LimitsRefusal::UnitNotLoaded);
     }
-    let fragment = Path::new(&resolution.fragment_path);
-    if resolution.fragment_path.is_empty()
-        || !fragment.is_absolute()
-        || !authored_roots.iter().any(|root| fragment.starts_with(root))
+    let Some(fragment_path) = resolution.fragment_path.as_deref() else {
+        return Err(LimitsRefusal::Internal);
+    };
+    if !normalised_absolute(fragment_path) {
+        return Err(LimitsRefusal::UnitNotLoaded);
+    }
+    let fragment = Path::new(fragment_path);
+    if !authored_roots
+        .iter()
+        .any(|root| fragment.starts_with(root) && fragment != root)
     {
         return Err(LimitsRefusal::UnitNotLoaded);
     }
-    if resolution.control_group.is_empty() {
+    let Some(control_group) = resolution.control_group.as_deref() else {
+        return Err(LimitsRefusal::Internal);
+    };
+    if control_group.is_empty() {
         return Err(LimitsRefusal::UnitNotRunning);
     }
-    if !resolution.control_group.starts_with('/') {
+    if !control_group.starts_with('/') {
         return Err(LimitsRefusal::CgroupPathNotAbsolute);
     }
+    if !normalised_absolute(control_group) {
+        return Err(LimitsRefusal::CgroupPathNotNormalised);
+    }
     Ok(ResolvedUnit {
-        control_group: resolution.control_group.clone(),
+        control_group: control_group.to_owned(),
     })
 }
 
-/// The production resolver: one bounded `systemctl show` per `show` call. How many `show`
-/// calls one `resource-limits` request costs is the backend's per-tick cache, not this type's
-/// contract.
+/// The production resolver: one bounded `systemctl show` per `show` call. The acquisition
+/// worker calls it once per refresh; the serve turn never calls it (PROBE-PROCESS.md §(b)).
 ///
 /// It runs the program the required `[resource_limits].systemctl_path` names, never a bare
 /// name looked up in `PATH`: under the installed unit `PATH` starts at `/usr/local/bin`,
@@ -205,7 +255,7 @@ impl UnitResolver for SystemctlResolver {
 fn interpret(answer: Option<Answer>) -> Result<Resolution, LimitsRefusal> {
     let answer = answer.ok_or(LimitsRefusal::Internal)?;
     let resolution = parse_show(&answer.stdout)?;
-    if !answer.success && resolution.load_state != NOT_FOUND {
+    if !answer.success && resolution.load_state.as_deref() != Some(NOT_FOUND) {
         return Err(LimitsRefusal::Internal);
     }
     Ok(resolution)
@@ -236,7 +286,7 @@ mod tests {
         // `systemctl show` prints `LoadState=not-found` and exits non-zero for a name it
         // does not know; the stdout is the answer that names the unit.
         let resolution = interpret(answered(false, "LoadState=not-found\n")).expect("not-found");
-        assert_eq!(resolution.load_state, "not-found");
+        assert_eq!(resolution.load_state.as_deref(), Some("not-found"));
     }
 
     #[test]
@@ -263,7 +313,10 @@ mod tests {
              ControlGroup=/system.slice/foo.service\n",
         ))
         .expect("a complete answer");
-        assert_eq!(resolution.control_group, "/system.slice/foo.service");
+        assert_eq!(
+            resolution.control_group.as_deref(),
+            Some("/system.slice/foo.service")
+        );
     }
 
     #[test]
@@ -273,12 +326,15 @@ mod tests {
               FragmentPath=/usr/lib/systemd/system/foo.service\nLoadState=loaded\n",
         )
         .expect("a complete answer");
-        assert_eq!(resolution.load_state, "loaded");
+        assert_eq!(resolution.load_state.as_deref(), Some("loaded"));
         assert_eq!(
-            resolution.fragment_path,
-            "/usr/lib/systemd/system/foo.service"
+            resolution.fragment_path.as_deref(),
+            Some("/usr/lib/systemd/system/foo.service")
         );
-        assert_eq!(resolution.control_group, "/system.slice/foo.service");
+        assert_eq!(
+            resolution.control_group.as_deref(),
+            Some("/system.slice/foo.service")
+        );
     }
 
     #[test]
@@ -301,8 +357,60 @@ mod tests {
               ControlGroup=/system.slice/foo.service\n",
         )
         .expect("load state present");
-        assert_eq!(resolution.load_state, "loaded");
-        assert_eq!(resolution.control_group, "/system.slice/foo.service");
-        assert_eq!(resolution.fragment_path, "");
+        assert_eq!(resolution.load_state.as_deref(), Some("loaded"));
+        assert_eq!(
+            resolution.control_group.as_deref(),
+            Some("/system.slice/foo.service")
+        );
+        assert_eq!(
+            resolution.fragment_path, None,
+            "an omitted property stays omitted, not empty"
+        );
+    }
+
+    #[test]
+    fn an_explicitly_empty_property_stays_empty_and_is_distinguishable_from_omitted() {
+        // Kills the mutation that folds `ControlGroup=` into "not carried": the first answer
+        // is a loaded, inactive unit (`unit-not-running`), the second is an incomplete answer
+        // (`internal`), and only the distinction can tell them apart.
+        let empty = parse_show(b"LoadState=loaded\nControlGroup=\nFragmentPath=\n")
+            .expect("three carried properties");
+        assert_eq!(empty.control_group.as_deref(), Some(""));
+        assert_eq!(empty.fragment_path.as_deref(), Some(""));
+        let omitted = parse_show(b"LoadState=loaded\n").expect("load state only");
+        assert_eq!(omitted.control_group, None);
+        assert_eq!(omitted.fragment_path, None);
+        assert_ne!(empty.control_group, omitted.control_group);
+    }
+
+    #[test]
+    fn a_repeated_property_is_refused_instead_of_last_wins() {
+        // Kills last-wins: the second `LoadState` would otherwise decide, and a `not-found`
+        // printed after a `loaded` (or the reverse) would pick whichever came last.
+        for text in [
+            b"LoadState=loaded\nLoadState=not-found\n".as_slice(),
+            b"LoadState=loaded\nFragmentPath=/usr/lib/systemd/system/a.service\nFragmentPath=/home/x\n".as_slice(),
+            b"LoadState=loaded\nControlGroup=/a\nControlGroup=/b\n".as_slice(),
+        ] {
+            assert_eq!(
+                parse_show(text),
+                Err(LimitsRefusal::Internal),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_not_utf8_is_refused_instead_of_lossy_decoded() {
+        // Kills `from_utf8_lossy`: a replacement character would rename the path or the state
+        // and the answer would be accepted as if it were systemd's own spelling.
+        assert_eq!(
+            parse_show(b"LoadState=loaded\nFragmentPath=/usr/lib/systemd/system/\xff.service\n"),
+            Err(LimitsRefusal::Internal)
+        );
+        assert_eq!(
+            parse_show(b"LoadState=lo\xffaded\n"),
+            Err(LimitsRefusal::Internal)
+        );
     }
 }
