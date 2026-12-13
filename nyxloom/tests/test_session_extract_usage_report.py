@@ -2155,24 +2155,18 @@ def test_codex_exec_thread_totals_use_latest_snapshot_and_render_usage_records_l
         f"cache-read=40, output=12, thinking={glyph} "
         "(latest snapshot omitted; 3 snapshots observed)"
     )
-    token_legend = (
-        f"  Token cells: {glyph} = no usage records observed; "
-        "N (M/K unknown) = recorded subtotal N, with M of K observed usage records "
-        f"omitting the dimension; {glyph} (K unknown) = every observed usage record omitted it. "
-        "Codex exec thread totals show the latest cumulative snapshot; earlier snapshots are superseded, "
-        "so a dimension the latest snapshot omits is unknown, not zero, and renders as "
-        f"{glyph} (latest snapshot omitted; K snapshot(s) observed)."
-    )
-    assert token_legend in rendered.splitlines()
-    other_legend = (
-        "  Other cells: ? = a source value that was not reported or cannot be derived "
-        "from it; it can be a token count (for example a context-curve, peak-context, or "
-        "compaction token count) or a non-token value such as cost, model, or duration. "
-        "A measured duration ends in s. Usage-token cells use "
-        f"{glyph} instead: they distinguish no records observed, every record missing, "
-        "a partial subtotal, and a complete total."
-    )
-    assert other_legend in rendered.splitlines()
+    assert usage_report.TOKEN_LEGEND in rendered.splitlines()
+    assert usage_report.OTHER_LEGEND in rendered.splitlines()
+    project_root = Path(__file__).resolve().parents[1]
+    for document in (
+        project_root / "CHANGES.md",
+        project_root / "docs" / "CONSUMERS.md",
+        project_root / "src" / "nyxloom" / "session_extract" / "README.md",
+    ):
+        assert (
+            usage_report.LATEST_SNAPSHOT_OMISSION_TEMPLATE
+            in document.read_text(encoding="utf-8")
+        ), f"{document} must quote the shared snapshot-omission marker"
     assert "0s" in rendered
     legend_lines = [
         line for line in rendered.splitlines()
