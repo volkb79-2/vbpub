@@ -321,12 +321,15 @@ rows are read in one pass. The report buffers content-free usage records and
 ordered event references, then resolves duplicate IDs before aggregation so
 context and compaction order stay intact. Memory grows with unique safe IDs and
 retained non-ID events; in the worst case that is O(normalized source rows).
-Transcript text is never retained. Identical usage copies collapse
-informationally. If copies have different usage signatures,
-the one reported call keeps the first row's metadata and has unknown token and
-cost dimensions; the conflict makes family coverage indeterminate. Timestamp,
-model, effort, and context metadata come from the first row for that ID. This
-reader uses safe `message.id` and keeps the first row to preserve source order.
+Transcript text is never retained. Duplicate IDs use the first row as their
+representative, except that when it has no usage observation and a later copy
+does, the first usage-bearing copy is promoted and supplies the reported
+metadata. Identical usage copies collapse informationally. If copies with
+usage have different signatures, the representative's token and cost
+dimensions are unknown and the conflict makes family coverage indeterminate.
+Timestamp, model, effort, and context metadata come from that representative.
+This reader uses safe `message.id` and preserves source order for the selected
+representative.
 That differs from the historical requestId/last-line rule in the
 [2026-10-28 usage analysis](../../../docs/plan-usage-analysis-2026-10-28.md#streaming-duplicates):
 the shared reader has no requestId projection, and a message ID is the stable
@@ -343,6 +346,12 @@ a missing ID. Assistant rows without usage do not contribute to this ambiguity.
 An ambiguous row UUID, conflict, or missing ID withholds its cost as unknown:
 it is excluded from the reported-cost subtotal, not counted as an observed
 zero.
+Record selection precedes usage ID and conflict handling. Session extraction
+excludes Claude sidechain conversation rows when the transcript contains
+primary-thread records, while `jsonl-metrics.py` indexes conversation records
+including sidechain rows. Totals can therefore differ for a mixed transcript;
+this record-universe difference is separate from the ID and conflict policy
+applied to the selected rows.
 Informational codes include `duplicate_member` and `duplicate_run` when the
 duplicate identity is the same physical file, `duplicate_claude_usage`
 (repeated Claude usage rows collapsed by message ID after comparing
@@ -388,6 +397,16 @@ so `partial` during an active session is expected; the report still discloses
 the skipped line and does not count it as usage.
 The schema closes the issue-code, disposition,
 session-role, compaction-status, and context-point-kind enums for consumers.
+The complete closed values are: `family.client` is `claude`, `codex`,
+`codex-exec`, `opencode`, `pi`, or `reasonix`; `session.source_format` is
+`claude-code`, `codex`, `codex-exec`, `opencode`, `pi`, or `reasonix`;
+`family.status` is `complete`, `partial`, or `indeterminate`; issue
+`disposition` is `informational`, `partial`, or `indeterminate`; session and
+compaction `role` is `controller`, `controller-run`, `codex-run`, `session`,
+or `subagent`; `last_compaction_status` is `none`, `available`,
+`timezone-unqualified`, or `missing-or-invalid-timestamp`; and context-point
+`kind` is `sample`, `compaction`, or `final`. Issue `code` values are listed
+above by disposition.
 Missing codes identify absent family, member, or run metadata; duplicate and
 alias codes identify repeated references. Unsupported codes mean a source
 reader could not parse or recognize the source fully. Unreadable codes mean
@@ -888,6 +907,11 @@ follow.py       JsonlTailer/JsonlSource/OpencodeSource/FollowSelector/
                 checkpoint-scoring lookahead buffer, attention detection and
                 delivery -- see "Follow mode" below.
 ```
+
+The shared JSONL reader decodes malformed UTF-8 with replacement, so extraction
+and usage projections keep their source-record indexes aligned. Extracted text
+can now contain U+FFFD where earlier decoding dropped invalid bytes. This text
+compatibility change does not change usage totals.
 
 ## Pointing at a session by id alone
 
