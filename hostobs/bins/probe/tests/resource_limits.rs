@@ -131,7 +131,11 @@ fn an_omitted_property_is_internal_not_a_unit_verdict() {
     );
     assert_eq!(
         resolve(
-            &answer(Some("loaded"), Some("/usr/lib/systemd/system/foo.service"), None),
+            &answer(
+                Some("loaded"),
+                Some("/usr/lib/systemd/system/foo.service"),
+                None
+            ),
             &authored_roots()
         ),
         Err(LimitsRefusal::Internal)
@@ -203,10 +207,7 @@ fn an_absolute_but_unnormalised_control_group_is_refused_before_any_read() {
         "/system.slice/../foo.service",
         "/system.slice/foo.service/",
     ] {
-        let resolution = loaded(
-            "/usr/lib/systemd/system/foo.service",
-            control_group,
-        );
+        let resolution = loaded("/usr/lib/systemd/system/foo.service", control_group);
         assert_eq!(
             resolve(&resolution, &authored_roots()),
             Err(LimitsRefusal::CgroupPathNotNormalised),
@@ -215,7 +216,9 @@ fn an_absolute_but_unnormalised_control_group_is_refused_before_any_read() {
     }
     let root = loaded("/usr/lib/systemd/system/foo.service", "/");
     assert_eq!(
-        resolve(&root, &authored_roots()).expect("the root cgroup is normal").control_group,
+        resolve(&root, &authored_roots())
+            .expect("the root cgroup is normal")
+            .control_group,
         "/"
     );
 }

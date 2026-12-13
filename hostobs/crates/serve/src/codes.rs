@@ -268,7 +268,9 @@ impl Code {
             Code::UnitNotRunning => "the unit is loaded but is not running",
             Code::CgroupPathNotNormalised => "the unit's control group path is not normalised",
             Code::FactsCold => "no host-fact acquisition has completed for this unit",
-            Code::FactsStale => "the published host facts are older than the configured maximum age",
+            Code::FactsStale => {
+                "the published host facts are older than the configured maximum age"
+            }
             Code::FactsOverloaded => "the acquisition queue is full",
             Code::FactsSourceLost => "an enclosing slice directory vanished",
             Code::FactsTooLarge => "the complete record would not fit the reply bound",

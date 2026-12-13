@@ -731,12 +731,12 @@ mod tests {
 
 #[cfg(test)]
 mod reply_size_tests {
-    use crate::encode::{json_string, string_bytes};
     use super::{
         f64_wire_bytes, reply_bytes_upper, result_json, Fact, LimitsFacts, SliceRow,
         MAX_UNIT_BYTES, REP_ENVELOPE_BYTES, RESULT_PUNCTUATION_BYTES, WORST_FACT_VALUE_BYTES,
         WORST_LEAF_BYTES, WORST_ROW_BYTES,
     };
+    use crate::encode::{json_string, string_bytes};
 
     /// One row whose every leaf is the widest value the wire can carry.
     fn widest_row(unit: &str, control_group: &str) -> SliceRow {

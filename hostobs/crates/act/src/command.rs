@@ -232,7 +232,10 @@ mod tests {
         assert_eq!(
             bounded(
                 "sh",
-                &["-c", "i=0; while [ $i -lt 20000 ]; do printf x; i=$((i+1)); done"],
+                &[
+                    "-c",
+                    "i=0; while [ $i -lt 20000 ]; do printf x; i=$((i+1)); done"
+                ],
                 LONG,
                 POLL,
                 64

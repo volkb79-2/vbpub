@@ -97,7 +97,10 @@ impl Config {
 
     /// The acquisition worker's bounds, with the observer reply bound derived from the
     /// serving core rather than restated here.
-    pub(crate) fn facts_config(&self, reply_max_bytes: usize) -> hostobs_probe::hostfacts::FactsConfig {
+    pub(crate) fn facts_config(
+        &self,
+        reply_max_bytes: usize,
+    ) -> hostobs_probe::hostfacts::FactsConfig {
         hostobs_probe::hostfacts::FactsConfig {
             max_age_ns: u64::from(self.facts_max_age_ms).saturating_mul(1_000_000),
             max_entries: self.facts_max_entries,
