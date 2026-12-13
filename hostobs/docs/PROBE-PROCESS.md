@@ -364,7 +364,8 @@ facts_max_bytes = 524288           # required; 32768..=16777216; the map's store
   the request `internal` (DESIGN-GUIDE.md §"Observer host facts").
 - `facts_max_age_ms` is how long one published host-fact record stays fresh; the serve side
   compares it with the worker's acquisition timestamp, never with the sampler tick. A record
-  older than this answers `facts-stale`. It is required, like the two map bounds:
+  older than this answers `facts-stale` even when the refresh queue is full; a cold name with
+  no record and a full queue answers `facts-overloaded`. It is required, like the two map bounds:
   `facts_max_entries` (also the refresh queue's capacity) and `facts_max_bytes` (the map's
   conservative stored-byte charge). At either bound the worker evicts the oldest entry first.
   A missing value is a start-up refusal (`serde`'s missing-field error names the key); a value

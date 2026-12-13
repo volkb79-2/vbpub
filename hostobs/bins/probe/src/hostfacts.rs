@@ -21,9 +21,13 @@
 //! a partial record. Each entry carries the acquisition timestamp that the serve side compares
 //! with the configured maximum age.
 //!
-//! The map is bounded twice: by entry count and by a conservative stored-byte charge (name
-//! bytes plus the per-row worst case). At either bound the oldest entry is evicted first, so
-//! the map has a defined policy instead of silent growth.
+//! The map is bounded twice: by entry count and by each record's projected wire size (the
+//! reply bound's own arithmetic, with every stored string's actual length). At either bound the
+//! oldest entry is evicted first, so the map has a defined policy instead of silent growth.
+//!
+//! A stored failure is answered while its entry is fresh; a retry after the configured maximum
+//! age answers `stale` and admits one refresh, so the recovery latency of a stored failure is
+//! bounded by that window.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,7 +40,7 @@ use hostobs_kernel::fs::Fs;
 use hostobs_serve::resource_limits::{
     f64_wire_bytes, reply_bytes_upper, CpuFacts, CpuMaxFacts, Fact, LimitsFacts, LimitsRefusal,
     MemoryFacts, PsiDomain, PsiFacts, PsiWindow, SliceRow, REP_ENVELOPE_BYTES,
-    WORST_FACT_VALUE_BYTES, WORST_LEAF_BYTES,
+    WORST_FACT_VALUE_BYTES,
 };
 
 use crate::systemd::{Resolution, ResolvedUnit, UnitResolver};
@@ -194,8 +198,9 @@ impl HostFactsHandle {
 
     /// Answer one request from the published map, admitting a refresh when one is due.
     ///
-    /// This never blocks: a full queue is reported as [`FactsState::Overloaded`] and a
-    /// duplicate request for an in-flight name queues nothing.
+    /// This never blocks: a cold request whose refresh is refused by a full queue is
+    /// [`FactsState::Overloaded`], a stale record still answers [`FactsState::Stale`] while
+    /// nothing is queued, and a duplicate request for an in-flight name queues nothing.
     #[must_use]
     pub fn answer(&self, unit: &str, now_ns: u64) -> FactsAnswer {
         let Some(queue) = &self.queue else {
@@ -204,9 +209,10 @@ impl HostFactsHandle {
         let mut map = lock(&self.shared);
         if let Some(entry) = map.entries.get(unit) {
             if map.is_stale(entry, now_ns) {
+                // The record exists, so its own state is the answer even when the refresh
+                // cannot be admitted: `overloaded` means a cold request found the queue full.
                 return match map.admit(unit, queue) {
-                    Ok(()) => FactsAnswer::Retry(FactsState::Stale),
-                    Err(Admission::Full) => FactsAnswer::Retry(FactsState::Overloaded),
+                    Ok(()) | Err(Admission::Full) => FactsAnswer::Retry(FactsState::Stale),
                     Err(Admission::Gone) => FactsAnswer::Refused(LimitsRefusal::Internal),
                 };
             }
@@ -363,18 +369,24 @@ impl FactsMap {
 }
 
 /// The bytes an entry charges against the map's byte bound.
+///
+/// A completed record is charged its projected wire size — the reply-bound arithmetic, with
+/// every string's actual escaped length — so ancestor paths wider than a unit name are charged
+/// what they store. A failure stores no facts, so it charges the name key it is filed under.
 fn entry_bytes(unit: &str, record: &Record) -> usize {
-    unit.len()
-        + match record {
-            Record::Facts(facts) => facts.slices.len().saturating_mul(ROW_BYTES),
-            Record::Refused(_) | Record::Retry(_) => 0,
+    match record {
+        Record::Facts(facts) => {
+            let rows: Vec<(&str, &str)> = facts
+                .slices
+                .iter()
+                .map(|row| (row.unit.as_str(), row.control_group.as_str()))
+                .collect();
+            reply_bytes_upper(&facts.unit, &facts.control_group, &rows)
+                .saturating_add(REP_ENVELOPE_BYTES)
         }
+        Record::Refused(_) | Record::Retry(_) => unit.len(),
+    }
 }
-
-/// A conservative per-slice-row charge: three memory facts, two `cpu.max` facts and twelve PSI
-/// facts, each bounded by the widest wire leaf, plus the two path strings at their unit-name
-/// bound. A charge that overstates a row is safe for the bound; an understatement would not be.
-const ROW_BYTES: usize = 17 * WORST_LEAF_BYTES + 2 * 256;
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
@@ -611,7 +623,7 @@ mod tests {
 
     use super::{
         acquire, limits_fact, FactsAnswer, FactsConfig, FactsMap, FactsState, HostFacts,
-        HostFactsHandle, HostFactsWorker, Record, CGROUP_MOUNT, ROW_BYTES,
+        HostFactsHandle, HostFactsWorker, Record, CGROUP_MOUNT,
     };
 
     use crate::systemd::{Resolution, UnitResolver};
@@ -650,6 +662,14 @@ mod tests {
                 fragment_path: Some(String::from("/usr/lib/systemd/system/foo.service")),
                 control_group: Some(self.0.clone()),
             })
+        }
+    }
+
+    struct NotRunningResolver;
+
+    impl UnitResolver for NotRunningResolver {
+        fn show(&self, _unit: &str) -> Result<Resolution, LimitsRefusal> {
+            Err(LimitsRefusal::UnitNotRunning)
         }
     }
 
@@ -818,16 +838,22 @@ mod tests {
     #[test]
     fn a_full_queue_answers_overloaded_without_blocking() {
         let (handle, worker, _now, entered, release) = blocking_worker();
-        for index in 0..4 {
+        assert_eq!(
+            handle.answer("unit0.service", 1),
+            FactsAnswer::Retry(FactsState::Cold)
+        );
+        entered
+            .recv_timeout(Duration::from_secs(30))
+            .expect("first acquisition started");
+        // The worker holds unit0 and the queue is empty again, so four more names fill the
+        // queue exactly: the next cold name is the one that finds it full.
+        for index in 1..=4 {
             assert_eq!(
                 handle.answer(&format!("unit{index}.service"), 1),
                 FactsAnswer::Retry(FactsState::Cold),
                 "{index}"
             );
         }
-        entered
-            .recv_timeout(Duration::from_secs(30))
-            .expect("first acquisition started");
         assert_eq!(
             handle.answer("cold.service", 1),
             FactsAnswer::Retry(FactsState::Overloaded),
@@ -965,8 +991,9 @@ mod tests {
 
     #[test]
     fn the_byte_bound_evicts_the_oldest_and_a_single_oversized_record_is_too_large() {
+        // 2 KiB holds one projected record of this shape but not two.
         let mut map = FactsMap::new(FactsConfig {
-            max_bytes: ROW_BYTES * 2,
+            max_bytes: 2_000,
             ..config()
         });
         map.publish(
@@ -997,6 +1024,69 @@ mod tests {
             .expect("the typed failure is kept");
         assert_eq!(entry.record, Record::Retry(FactsState::TooLarge));
         assert_eq!(map.entries.len(), 2, "the entry bound still holds");
+    }
+
+    #[test]
+    fn a_record_with_paths_wider_than_a_unit_name_is_charged_what_it_stores() {
+        // Kills the per-row charge that reserved only two unit-name strings: a deep control
+        // group's ancestor strings are longer, and the record would then exceed
+        // `facts_max_bytes` while the map still claimed it fit.
+        let wide = format!("/{}", "a".repeat(1_000));
+        let mut facts = fresh_facts("foo.service");
+        facts.control_group = wide.clone();
+        facts.slices[0].control_group = wide;
+        let mut map = FactsMap::new(FactsConfig {
+            max_bytes: 2_000,
+            ..config()
+        });
+        map.publish("foo.service", Record::Facts(Box::new(facts)), 10);
+        let entry = map.entries.get("foo.service").expect("published");
+        assert_eq!(entry.record, Record::Retry(FactsState::TooLarge));
+        assert!(map.bytes <= map.config.max_bytes);
+    }
+
+    #[test]
+    fn a_stored_failure_is_repeated_without_reacquiring_while_fresh() {
+        // The chosen retry policy: a stored failure is answered immediately and is re-acquired
+        // only after its entry is stale. A per-retry re-admission would put `foo.service`
+        // in flight here and spawn a child for every retry of a structural failure.
+        let (queue, _requests) = sync_channel(1);
+        let mut map = FactsMap::new(config());
+        map.publish("foo.service", Record::Retry(FactsState::SourceLost), 10);
+        let handle = HostFactsHandle {
+            shared: Arc::new(std::sync::Mutex::new(map)),
+            queue: Some(queue),
+        };
+        assert_eq!(
+            handle.answer("foo.service", 11),
+            FactsAnswer::Retry(FactsState::SourceLost)
+        );
+        assert!(handle.shared.lock().expect("map").in_flight.is_empty());
+    }
+
+    #[test]
+    fn a_stale_record_answers_stale_when_its_refresh_cannot_be_queued() {
+        // The record is the answer: a full queue must not turn a stale fact into an
+        // admission failure. Only a cold name with no record can answer `overloaded`.
+        let (queue, _requests) = sync_channel(1);
+        queue
+            .send(String::from("other.service"))
+            .expect("fill the queue");
+        let mut map = FactsMap::new(config());
+        map.publish(
+            "foo.service",
+            Record::Facts(Box::new(fresh_facts("foo.service"))),
+            10,
+        );
+        let handle = HostFactsHandle {
+            shared: Arc::new(std::sync::Mutex::new(map)),
+            queue: Some(queue),
+        };
+        assert_eq!(
+            handle.answer("foo.service", 11 + config().max_age_ns),
+            FactsAnswer::Retry(FactsState::Stale)
+        );
+        assert!(handle.shared.lock().expect("map").in_flight.is_empty());
     }
 
     #[test]
@@ -1042,6 +1132,24 @@ mod tests {
         use hostobs_kernel::resource_limits::Fact as KernelFact;
         assert_eq!(limits_fact(KernelFact::f64(1e-300)), Fact::unknown());
         assert_eq!(limits_fact(KernelFact::f64(99.99)), Fact::f64(99.99));
+    }
+
+    #[test]
+    fn a_stored_refusal_is_served_with_its_own_code() {
+        let (handle, worker, _now) =
+            worker_with(Box::new(NotRunningResolver), MemFs::new(), config());
+        assert_eq!(
+            handle.answer("foo.service", 1),
+            FactsAnswer::Retry(FactsState::Cold)
+        );
+        assert!(handle.wait_idle(Instant::now() + Duration::from_secs(30)));
+        assert_eq!(
+            handle.answer("foo.service", 1),
+            FactsAnswer::Refused(LimitsRefusal::UnitNotRunning),
+            "the map returns the refusal the worker published, not Internal"
+        );
+        drop(handle);
+        worker.shutdown();
     }
 
     #[test]

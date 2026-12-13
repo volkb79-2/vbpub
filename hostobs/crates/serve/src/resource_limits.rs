@@ -334,15 +334,18 @@ pub enum LimitsRefusal {
     /// The resolved `ControlGroup` is absolute but not normalised (`..`, `.`, duplicate
     /// separators or a trailing slash).
     CgroupPathNotNormalised,
-    /// No acquisition has completed for the named unit yet; a refresh was admitted.
+    /// No acquisition has completed for the named unit yet; a refresh is in flight.
     FactsCold,
-    /// The published record is older than the configured maximum age; a refresh was admitted.
+    /// The published record is older than the configured maximum age; a refresh was admitted,
+    /// or the queue was full and the old record itself was the answer.
     FactsStale,
-    /// The acquisition queue is full, so no refresh was admitted.
+    /// A cold request found the acquisition queue full, so its refresh was not admitted.
     FactsOverloaded,
-    /// An enclosing slice directory vanished before the record could be read.
+    /// An enclosing slice directory vanished before the record could be read; the state is
+    /// repeated while its entry is fresh and refreshed after the maximum age.
     FactsSourceLost,
-    /// The complete record would not fit the reply bound.
+    /// The complete record would not fit the reply bound; the state is repeated while its
+    /// entry is fresh and refreshed after the maximum age.
     FactsTooLarge,
 }
 
