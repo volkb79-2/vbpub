@@ -111,8 +111,9 @@ holds the full bodies.
 | HOB-138 | Host-fact freshness is `CLOCK_MONOTONIC`, which stops while the host is suspended, so a suspended laptop/VM resumes with records that are arbitrarily old while the map still calls them fresh | Minor | OPEN (2026-12-13, answered from the tree; the review's F2-9) |
 | HOB-137 | `assay.toml`'s `assay-r1` comment quotes `15100 / 15723` executable lines (96.04 %) as the measured coverage, while the only green receipt says `48320 / 49776` (97.07 %) at `08660e7d9` — the lane's own document does not describe the lane's own measurement | Minor | OPEN (2026-12-13) |
 | HOB-136 | The coverage floors measure a denominator where **46 % of the judged lines are inline `#[cfg(test)]` test code** (serve 55.6 %), so "serve line coverage 98 %" is not a statement about product code | Minor | OPEN (2026-12-13, measured; review decision D's third clause) |
-| HOB-135 | `snapshot_at`, `series_batch` and `procs` are advertised in `hello.verbs` at observe and operator but cannot be served without a history tier or a process source; a probe without them answers `budget {"pool":"rows"|"procs"}` — "you asked for too much" for a permanent "this source does not exist" | Minor | OPEN (2026-12-13, measured on v1001; review decision C) |
-| HOB-134 | A slice name that does not exist answers `unit-not-loaded` ("not loaded from an authored fragment root"), because systemd reports `LoadState=loaded` with an empty `FragmentPath` for implicitly synthesised slices; "systemd does not resolve the name" is unreachable for the whole `.slice` family | Minor | OPEN (2026-12-13, found by the P-1 two-host native run) |
+| HOB-135 | `snapshot_at`, `series_batch` and `procs` are advertised in `hello.verbs` at observe and operator but cannot be served without a history tier or a process source; a probe without them answers `budget {"pool":"rows"|"procs"}` — "you asked for too much" for a permanent "this source does not exist" | Minor | CLOSED (2026-12-13): `hello.verbs` is derived from one `serves(verb, level, caps)` decision and the two-host receipt shows `unknown-verb` at the level that serves a history verb, `forbidden` at the level that does not; the running-synthesised-slice residue it also touched is HOB-139 |
+| HOB-134 | A slice name that does not exist answers `unit-not-loaded` ("not loaded from an authored fragment root"), because systemd reports `LoadState=loaded` with an empty `FragmentPath` for implicitly synthesised slices; "systemd does not resolve the name" is unreachable for the whole `.slice` family | Minor | CLOSED (2026-12-13): the rule keys on the fragment path and the two-host receipt is re-run — `unit-unresolvable` on v1001 and r1002 for a never-asked ghost slice and for `no-such-unit.slice`; the *running* synthesised slice it also matches is HOB-139 |
+| HOB-139 | A **running** synthesised slice (`system.slice`, `init.scope`: `LoadState=loaded`, `ActiveState=active`, empty `FragmentPath`, non-empty `ControlGroup`) answers `unit-unresolvable` — "systemd does not resolve the named unit" — although systemd resolved it and it holds children; the rule that fixed HOB-134's inactive case over-extends to the active one | Major | OPEN (2026-12-13, measured on both hosts; P-3 review design finding) |
 | HOB-133 | The `resource-limits` per-turn work has no meter: N distinct unit names from one uid still run N `RESOLVE_DEADLINE`-bounded `systemctl show` children on the serve turn, holding every other client's reply for up to 2 s each; the per-tick cache bounds memory, not work | Minor | OPEN, SUPERSEDED IN DIRECTION (2026-12-13 review decision B): the per-uid credit is NOT the fix; one bounded acquisition worker off the serve turn retires the per-turn work itself. Close it when that package merges |
 
 ---
@@ -2384,6 +2385,49 @@ the churn the cap leaves unmetered.
 Source: the HOB-126/127 external review, design finding 3
 (`runs/hob126-127-review-20261212.md`).
 
+## HOB-139 — A running synthesised slice answers "systemd does not resolve the named unit"
+
+**Where:** `bins/probe/src/systemd.rs` (rule 1: empty `FragmentPath` ⇒ `UnitUnresolvable`),
+`crates/serve/src/resource_limits.rs:323`, `crates/serve/src/codes.rs:265`,
+`fixtures/registry/error-codes.json:29` (the frozen sentence).
+
+HOB-134's rule was "empty `FragmentPath` ⇒ `unit-unresolvable`, whatever `LoadState` says", which
+is right for the case that produced it (an *inactive* synthesised slice) and wrong for a slice that
+is **running** because another unit's `Slice=` chain synthesised it. Measured on both hosts with the
+binary built from `main` `d63912244`:
+
+```
+systemctl show system.slice -p LoadState,ActiveState,FragmentPath,ControlGroup
+  LoadState=loaded  ActiveState=active  FragmentPath=  ControlGroup=/system.slice
+/sys/fs/cgroup/system.slice/  → 119 entries (v1001)
+answer: unit-unresolvable — systemd does not resolve the named unit     (both hosts)
+
+systemctl show init.scope   → loaded, active, FragmentPath=, ControlGroup=/init.scope
+answer: unit-unresolvable — systemd does not resolve the named unit     (both hosts)
+
+systemctl show user.slice   → loaded, active, FragmentPath=/usr/lib/systemd/system/user.slice
+answer: facts (state "value")                                          (both hosts)
+```
+
+systemd *did* resolve `system.slice` and `init.scope` and reported their cgroups; the refusal says
+otherwise. This is the estate's "a check's message states a conclusion wider than its comparison"
+pattern one level up: the comparison is "empty fragment", the sentence is "does not resolve", and
+the fixture that "deliberately includes `control_group = /foo.slice`"
+(`bins/probe/tests/resource_limits.rs`, `an_empty_fragment_is_unresolvable_whatever_load_state_says`)
+encodes the wrong answer as the expected one, which is why no lane caught it.
+
+**Fix.** Split inside the closed vocabulary: `FragmentPath` empty **and** not running
+(`ActiveState` inactive / empty `ControlGroup`) ⇒ `unit-unresolvable`;
+`FragmentPath` empty **and** running ⇒ `unit-not-loaded` ("there is such a unit, but not from an
+authored root"), which is the true sentence for that shape. WIRE §4.13 states the split, the
+fixture asserts both states, and the receipt script
+(`evidence/hob134-native-20261213/tools/hob135.sh`) is the witness on both hosts — `system.slice`
+must answer `unit-not-loaded` after the fix.
+
+**Exit criteria.** 1. A fixture witness per state, each naming its mutant. 2. Both hosts answer
+`unit-not-loaded` for `system.slice`/`init.scope` and `unit-unresolvable` for a ghost slice name.
+3. WIRE §4.13 states the two shapes and no sentence claims non-resolution for a running slice.
+
 ## HOB-134 — A slice that does not exist answers `unit-not-loaded`, not `unit-unresolvable`
 
 **Where:** `crates/kernel/src/resource_limits.rs` (the `LoadState` → refusal mapping), against
@@ -2452,6 +2496,21 @@ WIRE §4.13 states the rule in that order, so the closed list keeps its meanings
    `no-such-unit.slice` (`evidence/p1-native-20261213/` is the before-picture).
 3. WIRE §4.13's rule is stated in that order and no sentence claims a unit exists on empty
    evidence.
+
+**CLOSED 2026-12-13 — exit criteria 1 and 2 met, criterion 3 met by the fix round that follows.**
+P-3 landed the rule (`bins/probe/src/systemd.rs`, WIRE §4.13) and the two-host receipt is re-run
+with the probe built from `main` `d63912244` (sha256 `bdd5f5b6…`, **byte-identical** on both hosts):
+a never-asked `hob134-ghost-…slice` and `no-such-unit.slice` both answer **`unit-unresolvable`**
+on v1001 and r1002, while authored inactive services still answer `unit-not-running` and
+`chrony.service` (`not-found`) still answers `unit-unresolvable`. Transcripts
+`transcript-v1001.txt` (2,526 B, sha256 `227bd80e…`) and `transcript-r1002.txt` (2,568 B,
+sha256 `a006df99…`) under
+`.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob134-native-20261213/`,
+report beside them; a durable excerpt is `docs/reports/NATIVE-RECEIPTS-20261213.md`.
+
+The receipt also found that the same rule over-extends: `system.slice` and `init.scope` are
+**running** with an empty fragment, and they now answer `unit-unresolvable`, whose sentence is
+false for them. Filed as **HOB-139** and fixed in the P-3 review round.
 
 Source: the P-1 two-host native run (2026-12-13), which is also the first receipt for the
 `cpu.max` quota branch (HOB-132).
