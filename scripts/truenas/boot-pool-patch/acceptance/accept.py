@@ -30,7 +30,9 @@ NETCUP_ROOT = WORKTREE_ROOT / "scripts" / "netcup"
 ARTIFACTS = PATCH_ROOT / "artifacts"
 RESULTS_DIR = TRUENAS_ROOT / "docs" / "acceptance-results"
 RESULTS_INDEX = TRUENAS_ROOT / "docs" / "ACCEPTANCE-RESULTS.md"
-LOCK_PATH = Path("/home/vscode/vbpub-release-program-20261027/v1001.lock")
+DEFAULT_LOCK_PATH = Path("/home/vscode/vbpub-release-program-20261027/v1001.lock")
+LOCK_PATH = DEFAULT_LOCK_PATH
+LOCK_PATH_ENV = "TRUENAS_ACCEPT_LOCK_PATH"
 SERVER_ID = 804027
 HOST = "v1001.vxxu.de"
 PORT = 22
@@ -253,6 +255,7 @@ def _pwmcp_network() -> str:
 @contextmanager
 def _host_lock() -> Iterator[None]:
     try:
+        LOCK_PATH.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         handle = LOCK_PATH.open("a+")
     except OSError as exc:
         raise AcceptError(f"cannot open the disposable-host lock {LOCK_PATH}: {exc}") from exc
@@ -1077,6 +1080,8 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    global LOCK_PATH
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", nargs="?", choices=("matrix",))
     parser.add_argument("--from", dest="from_source")
@@ -1089,7 +1094,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="reuse a prior survival manifest when update or verify is run without plant")
     parser.add_argument("--allow-high-psi", action="store_true",
                         help="pass Run-Gate's one-run PSI override to each live lane")
+    parser.add_argument(
+        "--lock-path", type=Path,
+        help=(
+            f"acceptance lock file (default: ${LOCK_PATH_ENV}, else "
+            f"{DEFAULT_LOCK_PATH})"
+        ),
+    )
     args = parser.parse_args(argv)
+    LOCK_PATH = args.lock_path or Path(os.environ.get(LOCK_PATH_ENV) or DEFAULT_LOCK_PATH)
     if args.command == "matrix":
         return _matrix()
     if not args.from_source or not args.start_state or not args.to_version:
