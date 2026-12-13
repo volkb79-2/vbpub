@@ -83,7 +83,8 @@ artifact = "coverage.json"
 # tester-unified lane, whose R1 suite covers the complete CLI.
 #
 # require_branch = true: this lane's argv passes --cov-branch, and this lane's
-# changed-line judge is the only thing gating the new session_extract code.
+# changed-line scope judges this package's edits; the broader lane covers the
+# complete CLI, while this lane adds R2 mutation targeting for the package.
 #
 # base = "126ccc39e151e33cc7bbcaa18bf765f9c9cd7dd1": the selected
 # current-main boundary for this integration. source_roots still limits the

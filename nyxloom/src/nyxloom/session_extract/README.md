@@ -152,11 +152,13 @@ copy of a safe message ID has an unusable timestamp, a later timestamp-qualified
 copy supplies that call's index timestamp.
 
 The CSV columns `usage_duplicate` and `usage_unowned` identify the two withheld
-usage states; `report-detailed` exposes them as `USAGE_STATE=duplicate` or
-`USAGE_STATE=unowned`, and per-call JSON uses the same boolean field names.
-The two fixed CSV columns are appended after existing columns for non-Pi
-reports and inserted before optional Pi/profile columns for Pi reports, so
-positional CSV readers must account for them. `extract-usage` counts
+usage states; `report-detailed` shows a `USAGE_STATE` column with the cell value
+`duplicate` or `unowned`, and per-call JSON uses the same boolean field names.
+Every CSV report appends these two fixed columns after all previously existing
+columns, including Pi usage/cost and profile columns, so existing column
+positions stay stable. Their cells are `True` or `False`. Consumers that
+require an exact column count must accept the two trailing booleans.
+`extract-usage` counts
 boundary-only source usage that `extract-report` cannot assign to a rendered
 row; family totals can therefore be higher than extract-report's block totals.
 Claude messages with

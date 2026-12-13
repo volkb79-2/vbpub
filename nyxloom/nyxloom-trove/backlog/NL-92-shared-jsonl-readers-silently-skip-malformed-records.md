@@ -43,6 +43,15 @@ and share the content-free projection where possible. `load_calls` also maps
 missing token dimensions to zero (`value or 0`), so unknown usage can appear as a
 measured zero; preserve unknowns or disclose that conversion.
 
+## Progress
+
+On 2026-12-12, the Claude transcript adapter's `_load_records` was switched to
+the shared `iter_jsonl_records` reader used by the session-family usage
+projection. Tests cover a corrupt UTF-8 byte that would shift source indexes
+under the former `errors="ignore"` behavior and a valid non-object JSON row
+that previously raised. NL-92 remains open for its broader consumer-by-consumer
+coverage contract.
+
 ## Wanted
 
 Define and implement a content-free malformed-source coverage contract for the remaining shared-reader consumers. Preserve valid rows around malformed input, disclose counts and source positions without printing row contents, and ensure the output cannot be mistaken for a complete measured total. Keep the existing default behavior only where a caller explicitly documents why it does not report coverage.

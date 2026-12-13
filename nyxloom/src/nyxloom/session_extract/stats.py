@@ -291,7 +291,7 @@ class Block:
     compact_duration_ms: int | None = None
     # Rendered rows whose usage is attributed to another row.
     n_duplicate_rows: int = 0
-    # Source messages with usage but no rendered non-boundary row to own it.
+    # Rendered rows whose source message has usage but no non-boundary row to own it.
     n_unowned_rows: int = 0
 
 
@@ -1374,12 +1374,14 @@ def render_detailed_csv(rows: list[CallRow]) -> str:
         "cache_creation_5m_tokens", "cache_read_tokens", "output_tokens", "thinking_tokens",
         "cost_usd", "context_size", "model", "effort", "tools_called", "checkpoint_score",
         "is_real_lifecycle", "compact_trigger", "compact_pre_tokens", "compact_post_tokens",
-        "compact_duration_ms", "usage_duplicate", "usage_unowned",
+        "compact_duration_ms",
     ]
     if pi_rows:
         headers.extend(f"pi_usage_{key}" for key in pi_usage_keys)
         headers.extend(f"pi_cost_{key}" for key in pi_cost_keys)
-    w.writerow(headers + [f"profile_{p}_words" for p in profile_names])
+    profile_headers = [f"profile_{p}_words" for p in profile_names]
+    usage_headers = ["usage_duplicate", "usage_unowned"]
+    w.writerow(headers + profile_headers + usage_headers)
     for r in rows:
         values = [
             r.marker, r.timestamp,
@@ -1392,7 +1394,6 @@ def render_detailed_csv(rows: list[CallRow]) -> str:
             f"{r.checkpoint_score:.2f}" if r.checkpoint_score is not None else "",
             r.is_real_lifecycle, r.compact_trigger or "", r.compact_pre_tokens or "",
             r.compact_post_tokens or "", r.compact_duration_ms or "",
-            r.usage_duplicate, r.usage_unowned,
         ]
         if pi_rows:
             pi_usage = r.pi_usage if isinstance(r, PiCallRow) and r.pi_usage is not None else {}
@@ -1401,10 +1402,13 @@ def render_detailed_csv(rows: list[CallRow]) -> str:
                           for key in pi_usage_keys)
             values.extend(pi_cost.get(key, "") if pi_cost.get(key) is not None else ""
                           for key in pi_cost_keys)
-        w.writerow(["" if value is None else value for value in values] + [
+        profile_values = [
             r.profile_running_words.get(p) if r.profile_running_words.get(p) is not None else ""
             for p in profile_names
-        ])
+        ]
+        usage_values = [r.usage_duplicate, r.usage_unowned]
+        output_values = values + profile_values + usage_values
+        w.writerow(["" if value is None else value for value in output_values])
     return out.getvalue()
 
 

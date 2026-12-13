@@ -22,16 +22,30 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   this pre-existing gap. The `jsonl-metrics.py` call index now uses a
   later qualified timestamp when the first duplicate copy has an invalid
   timestamp; tool indices stay aligned
-  with that message's unique call. `report-sheet --json` block fields
-  `first_response_*` and `sum_*` are `null` when the block has no counted
-  response or trailing rows; JSON consumers must accept `null` in those fields
-  and distinguish it from a measured zero. Per-call JSON rows expose both
-  `usage_duplicate` and `usage_unowned`; detailed event rows expose duplicate
-  and unowned usage states as `USAGE_STATE`. Its CSV adds two fixed columns:
-  appended after existing fields for non-Pi reports and before optional
-  Pi/profile fields for Pi reports. Positional readers must account for the
-  added columns. Usage-report `missing_records` coverage text includes
+  with that message's unique call. In `report-sheet --json`, each first-response
+  token field is `null` when there is no counted first response or that token
+  dimension is unknown. `first_response_context_size` is `null` when there is no
+  first response or the row has no measurable context size;
+  `first_response_timestamp` is an empty string when there is no first response.
+  The trailing token sums `sum_input_tokens`, `sum_cache_creation_tokens`,
+  `sum_cache_read_tokens`, and `sum_output_tokens` are `null` when no counted
+  trailing rows exist or any counted trailing row has an unknown dimension.
+  `sum_cost_usd` covers cost-bearing rows across the whole block, including its
+  trigger and first response; it is `null` when eligible costs are absent or
+  unknown and for Pi, whose cost currency is unverified. JSON consumers must
+  distinguish `null` from a measured zero. Per-call JSON rows
+  expose both `usage_duplicate` and `usage_unowned`; detailed event rows expose
+  those values in a `USAGE_STATE` column. Its CSV appends two fixed columns,
+  `usage_duplicate` and `usage_unowned`, after all previously existing columns
+  for every source kind, preserving their column positions; CSV cells are
+  `True` or `False`. Usage-report `missing_records` coverage text includes
   ambiguous row UUIDs.
+
+- The published `session-family-usage-v1` schema now accepts the emitted
+  `path_resolution_failed` issue. The Claude adapter and shared usage projection
+  use the same JSONL reader, keeping event and tool attribution indexes aligned
+  when malformed UTF-8 or non-object rows are skipped; NL-92's broader malformed
+  source-coverage contract remains open.
 
 ### Added
 - `nyxloom-harness extract-usage SESSION_OR_FAMILY` reports per-session,
