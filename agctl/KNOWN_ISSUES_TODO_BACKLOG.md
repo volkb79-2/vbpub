@@ -6,7 +6,8 @@ Closed items go to `archive/YYYY-QN.md`; format: `docs/BACKLOG-FORMAT.md`.
 
 ## AGC-9 — a Codex review launch appends the IMPLEMENTER rule set (measured, fixed only on an unmerged branch)
 
-**State:** open (fix exists on `codex-review-ephemeral-20261212`, not merged) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** scripts/controller/h-codex-review.sh, scripts/controller/h-codex-job.sh:91-94, scripts/controller/.env.controller:195, `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` section 3
+**State:** fixed, awaiting lanes (merge `0d5763a57` on `route-selection-20261213`; branch head
+`9a4f28e85` lane in flight, merge product's lane not yet run) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** scripts/controller/h-codex-review.sh, scripts/controller/h-codex-job.sh:91-94, scripts/controller/.env.controller:195, `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` section 3
 
 **Problem.** `h-codex-review.sh` exports route, model, effort and home, then `exec`s
 `h-codex-job.sh` — and never sets `CODEX_RUN_MODE`. `h-codex-job.sh` reads it from the committed
@@ -20,6 +21,20 @@ now reproduced on the Codex path by reading. `test-codex-parity.sh:116` only eve
 **Wanted.** Merge `codex-review-ephemeral-20261212` after its lane; the wrapper sets the mode
 itself (a caller's implementer default cannot override a review entry point), and the test drives
 the **review wrapper**, not a hand-set environment.
+
+**Fix (merged 2026-12-13).** `h-codex-review.sh` exports `CODEX_RUN_MODE=review` itself;
+`lib.sh` precedence rule 3 makes that beat both `.env.controller` and the caller's value.
+`test-wrappers.sh` launches the wrapper with `CODEX_RUN_MODE=implementer` in the caller's
+environment and asserts the review rules survive and the yield block is absent. The merge
+(three conflicts: `h-codex-job.sh`, `tests/mutate-sources.py`, `CHANGES.md`) was resolved by
+keeping **both** orthogonal additions — main's `${project_doc_args[@]}` and the branch's
+`${codex_exec_flags[@]}` (`--ephemeral`) at all three invocations — never by side-picking.
+What the merge does **not** carry: the separate ephemeral-report rewrite that was sitting
+uncommitted in that worktree (worktree invariance by hashing HEAD/index/untracked modes/diff,
+atomic report publication, NOT-SETTLED handling) was **DELETED unmerged** by operator decision
+(2026-12-13): *"too complicated, we need to trust"*. It was the wrong direction — the framework
+states the rule and the controller decides where a report goes, rather than proving compliance.
+Do not rebuild it.
 
 ## AGC-10 — the role is cross-harness, but it is spelled per harness and implemented in three degrees
 
@@ -43,6 +58,23 @@ report bad choices, code quality, performance/efficiency and non-DRY — not onl
 harness that cannot grant partial write authority says so **to the reviewer** in the template
 rather than silently promising it.
 
+**Operator decisions 2026-12-13 (binding; record §11.5):**
+- **Accepted.** `AGENT_ROLE` is cross-harness; the role decides the rule paragraph, the write
+  capability AND the verdict class, **on all three harnesses** (claude, codex, pi). A package
+  that fixes one launcher and leaves the others inconsistent is the defect this seat exists to
+  remove (that is how AGC-9 happened).
+- **The "execute nothing" ban is REMOVED.** `review-prompt-rules.md`'s *"execute nothing … there is
+  nothing to write, install, build, format, clean up or verify"* goes away. Reviewers **may run
+  things needed for validation** (tests, builds, probes) and **may make small correctness fixes
+  themselves** under their own trailer. The no-writer tool set on a review (e.g. pi review's
+  `--tools read,grep,find,ls`) is therefore **also wrong** and must be revisited per harness.
+- **Series review is not "strongest available".** It means **reasonably stronger and
+  cost-efficient for the task**. A difficult project/task may warrant different impl and review
+  models than the default. Scripts/config propose a default for *current availability*; the
+  **controller decides whether to deviate**.
+- Placement is the **controller's** decision (temporary → controller-owned territory; persisted →
+  repo/project), not something a wrapper enforces by measurement (record §11.3).
+
 ## AGC-11 — no allowance reader covers a Pi route, and accounts are not one registry
 
 **State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-limits.sh` (four Codex routes), `scripts/controller/opendesign-accounts.py`, `scripts/controller/model-defaults.json`, `scripts/controller/account-home.py`, CTL-42, CTL-120
@@ -58,6 +90,13 @@ resolution, and the wrappers' own route cases. Open Design's `blocked_until` is 
 `agctl limits` (read-only, normalized observations with source and observation time) as ports —
 including Pi routes and Open Design local state as a **hint**, with the provider's 402 as authority.
 No generation probe, no launch gate.
+
+**Binding (record §11.7):** the three evidence classes are not equal and must not be rendered as
+one column. **Codex = measured** (per-run `rate_limits` snapshots attributed via `<run>.route` /
+`<run>.thread`, so it knows only routes that already ran). **Open Design = hint** (local
+`blocked_until`; the 402 is authority). **Pi subscription and Claude plans = unknown** (no
+supported reader). An unknown is printed as unknown, is never a number, and never silently ranks
+a route first. Also add the missing `pi:openai-codex-*` account labels (CTL-120's second gap).
 
 ## AGC-12 — the deterministic selector: policy in, explanation out
 
@@ -75,6 +114,19 @@ from `agctl.toml`, deterministic rank inside an accepted suitability class (earl
 reset, then readiness, then fairness), and a JSON/text **explanation** naming exclusions, evidence
 ages and revisions. Explicit route pins stay (they are audit identities and resume keys). Unknown
 allowance stays eligible but labelled; the selector never spends a probe.
+
+**Operator decision 2026-12-13 — resolution order (binding, record §11.6).** A controller is
+launched with a **hint** (e.g. "use openai github luna for impl") even when the config default
+would be something else (e.g. opendesign github2 deepseek-eco). The controller **honours the hint
+for its lifetime**. Therefore:
+
+1. explicit controller/operator hint — binding, honoured as given;
+2. otherwise controller policy in `agctl.toml`;
+3. otherwise the default for current availability.
+
+A suggestion/availability report may state that the hint's route is unavailable or over cost,
+but **never overrides the hint**; the controller decides. Allowance must be presented as
+**measured / hint / unknown** (§11.7), never as one undifferentiated column.
 
 ## AGC-13 — the agent skills are loose files, and the handover skill misdirects a successor
 
