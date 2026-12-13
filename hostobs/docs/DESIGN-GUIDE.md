@@ -66,7 +66,10 @@ than `facts_max_age_ms` answers `facts-stale`; a cold request whose refresh was 
 queue answers `facts-overloaded`; a vanished enclosing-slice directory answers
 `facts-source-lost`; a record that would not fit the observer reply bound answers
 `facts-too-large`. One refresh per name is in flight, so a retry loop collapses into the first
-request's work. Every answer still finishes in the turn that parsed it and retains no connection,
+request's work. The worker computes the widest reply the record could render from the resolved strings
+before it reads any slice file, and refuses one over the observer's `max_reply_bytes` as
+`facts-too-large`; reading the tree first and answering `internal` afterwards would pay for the
+work it refuses and would report a fact that was never established. Every answer still finishes in the turn that parsed it and retains no connection,
 correlation id or pending reply (PROBE-PROCESS.md §(b), WIRE §4.13).
 
 Why one worker and not a pool: a request never waits for its answer, so a pool would buy only

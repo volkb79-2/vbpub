@@ -34,8 +34,9 @@ use std::time::Duration;
 
 use hostobs_kernel::fs::Fs;
 use hostobs_serve::resource_limits::{
-    CpuFacts, CpuMaxFacts, Fact, LimitsFacts, LimitsRefusal, MemoryFacts, PsiDomain, PsiFacts,
-    PsiWindow, SliceRow,
+    f64_wire_bytes, reply_bytes_upper, CpuFacts, CpuMaxFacts, Fact, LimitsFacts, LimitsRefusal,
+    MemoryFacts, PsiDomain, PsiFacts, PsiWindow, SliceRow, REP_ENVELOPE_BYTES,
+    WORST_FACT_VALUE_BYTES, WORST_LEAF_BYTES,
 };
 
 use crate::systemd::{Resolution, ResolvedUnit, UnitResolver};
@@ -373,7 +374,7 @@ fn entry_bytes(unit: &str, record: &Record) -> usize {
 /// A conservative per-slice-row charge: three memory facts, two `cpu.max` facts and twelve PSI
 /// facts, each bounded by the widest wire leaf, plus the two path strings at their unit-name
 /// bound. A charge that overstates a row is safe for the bound; an understatement would not be.
-const ROW_BYTES: usize = 17 * 48 + 2 * 256;
+const ROW_BYTES: usize = 17 * WORST_LEAF_BYTES + 2 * 256;
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
@@ -402,9 +403,19 @@ impl HostFactsWorker {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_shared = Arc::clone(&shared);
         let worker_stop = Arc::clone(&stop);
+        let worker_config = config;
         let thread = thread::Builder::new()
             .name(String::from("hostobs-hostfacts"))
-            .spawn(move || run(&sources, &worker_shared, &requests, &worker_stop, &clock))?;
+            .spawn(move || {
+                run(
+                    &sources,
+                    &worker_shared,
+                    &requests,
+                    &worker_stop,
+                    &clock,
+                    worker_config,
+                )
+            })?;
         Ok((
             HostFactsHandle {
                 shared,
@@ -441,6 +452,7 @@ fn run(
     requests: &std::sync::mpsc::Receiver<String>,
     stop: &AtomicBool,
     clock: &Arc<dyn Fn() -> u64 + Send + Sync>,
+    config: FactsConfig,
 ) {
     while !stop.load(Ordering::SeqCst) {
         let unit = match requests.recv_timeout(WORKER_POLL) {
@@ -451,14 +463,14 @@ fn run(
         if stop.load(Ordering::SeqCst) {
             break;
         }
-        let record = acquire(sources, &unit);
+        let record = acquire(sources, &config, &unit);
         let acquired_ns = clock();
         lock(shared).publish(&unit, record, acquired_ns);
     }
 }
 
 /// Resolve one unit and read every enclosing slice, or produce a typed failure.
-fn acquire(sources: &HostFacts, unit: &str) -> Record {
+fn acquire(sources: &HostFacts, config: &FactsConfig, unit: &str) -> Record {
     let resolved = match sources.resolver.show(unit) {
         Ok(resolution) => match crate::systemd::resolve(&resolution, &sources.authored_fragment_roots)
         {
@@ -467,7 +479,7 @@ fn acquire(sources: &HostFacts, unit: &str) -> Record {
         },
         Err(refusal) => return Record::Refused(refusal),
     };
-    read_record(sources, unit, &resolved)
+    read_record(sources, config, unit, &resolved)
 }
 
 /// Read the fact set of a resolved unit: every enclosing slice, or `source-lost` when a
@@ -475,8 +487,26 @@ fn acquire(sources: &HostFacts, unit: &str) -> Record {
 ///
 /// The directories are verified before the first file is read, so a vanished source is
 /// reported as one typed failure and never as rows whose every leaf is `unknown`.
-fn read_record(sources: &HostFacts, unit: &str, resolved: &ResolvedUnit) -> Record {
+fn read_record(
+    sources: &HostFacts,
+    config: &FactsConfig,
+    unit: &str,
+    resolved: &ResolvedUnit,
+) -> Record {
     let ancestors = hostobs_kernel::resource_limits::slice_ancestors(&resolved.control_group);
+    // The reply bound is computed from the strings alone, before any slice file is opened or
+    // read: an oversized answer is `facts-too-large` here, not a complete record the encoder
+    // would have to replace with `internal` after paying for the tree reads.
+    let rows: Vec<(&str, &str)> = ancestors
+        .iter()
+        .map(|ancestor| (ancestor.unit.as_str(), ancestor.control_group.as_str()))
+        .collect();
+    if reply_bytes_upper(unit, &resolved.control_group, &rows)
+        .saturating_add(REP_ENVELOPE_BYTES)
+        > config.reply_max_bytes
+    {
+        return Record::Retry(FactsState::TooLarge);
+    }
     let mount = std::path::Path::new(CGROUP_MOUNT);
     for ancestor in &ancestors {
         let directory = hostobs_kernel::cgroup::cgroup_dir(mount, &ancestor.control_group);
@@ -533,7 +563,13 @@ fn limits_fact(leaf: hostobs_kernel::resource_limits::Fact) -> Fact {
     match leaf.state {
         FactState::Value => match leaf.value {
             FactValue::U64(value) => Fact::u64(value),
-            FactValue::F64(value) => Fact::f64(value),
+            // A `f64` renders in full decimal notation, so a tiny value is hundreds of bytes:
+            // one wider than the leaf budget is not reportable and becomes `unknown` here,
+            // which is what keeps `reply_bytes_upper` a real bound.
+            FactValue::F64(value) if f64_wire_bytes(value) <= WORST_FACT_VALUE_BYTES => {
+                Fact::f64(value)
+            }
+            FactValue::F64(_) => Fact::unknown(),
             FactValue::Max => Fact::max(),
             FactValue::Null => Fact::unknown(),
         },
@@ -574,8 +610,8 @@ mod tests {
     };
 
     use super::{
-        acquire, FactsAnswer, FactsConfig, FactsMap, FactsState, HostFacts, HostFactsHandle,
-        HostFactsWorker, Record, CGROUP_MOUNT, ROW_BYTES,
+        acquire, limits_fact, FactsAnswer, FactsConfig, FactsMap, FactsState, HostFacts,
+        HostFactsHandle, HostFactsWorker, Record, CGROUP_MOUNT, ROW_BYTES,
     };
 
     use crate::systemd::{Resolution, UnitResolver};
@@ -601,6 +637,18 @@ mod tests {
                 load_state: Some(String::from("loaded")),
                 fragment_path: Some(String::from("/usr/lib/systemd/system/foo.service")),
                 control_group: Some(String::from("/system.slice/foo.service")),
+            })
+        }
+    }
+
+    struct CgroupResolver(String);
+
+    impl UnitResolver for CgroupResolver {
+        fn show(&self, _unit: &str) -> Result<Resolution, LimitsRefusal> {
+            Ok(Resolution {
+                load_state: Some(String::from("loaded")),
+                fragment_path: Some(String::from("/usr/lib/systemd/system/foo.service")),
+                control_group: Some(self.0.clone()),
             })
         }
     }
@@ -923,6 +971,51 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_over_the_observer_bound_is_refused_before_any_slice_is_read() {
+        // The fixture has no cgroup directory at all, so a worker that verified the tree
+        // before it judged the reply would answer `facts-source-lost`. `facts-too-large`
+        // proves the projection ran first; the second run with a wide bound proves the
+        // bound — not the absent tree — is what decided the first answer.
+        let mut control_group = String::new();
+        for index in 0..10 {
+            control_group.push_str(&format!("/s{index}.slice"));
+        }
+        control_group.push_str("/foo.service");
+        let sources = HostFacts {
+            resolver: Box::new(CgroupResolver(control_group)),
+            fs: Box::new(MemFs::new()),
+            authored_fragment_roots: vec![std::path::PathBuf::from("/usr/lib/systemd/system")],
+        };
+        let narrow = FactsConfig {
+            reply_max_bytes: 4_096,
+            ..config()
+        };
+        assert_eq!(
+            acquire(&sources, &narrow, "foo.service"),
+            Record::Retry(FactsState::TooLarge)
+        );
+        let wide = FactsConfig {
+            reply_max_bytes: 65_536,
+            ..config()
+        };
+        assert_eq!(
+            acquire(&sources, &wide, "foo.service"),
+            Record::Retry(FactsState::SourceLost),
+            "with a wide bound the missing directory is what refuses"
+        );
+    }
+
+    #[test]
+    fn a_f64_fact_wider_than_the_leaf_budget_is_unknown() {
+        // `Display` prints an `f64` in full decimal notation, so 1e-300 is 300+ bytes.
+        // Kills the mutation that adds the fact to the record without the width check:
+        // no leaf budget could bound a reply that carries it.
+        use hostobs_kernel::resource_limits::Fact as KernelFact;
+        assert_eq!(limits_fact(KernelFact::f64(1e-300)), Fact::unknown());
+        assert_eq!(limits_fact(KernelFact::f64(99.99)), Fact::f64(99.99));
+    }
+
+    #[test]
     fn a_resolver_refusal_is_a_complete_typed_answer() {
         let sources = HostFacts {
             resolver: Box::new(super::RefusingResolver),
@@ -930,7 +1023,7 @@ mod tests {
             authored_fragment_roots: Vec::new(),
         };
         assert_eq!(
-            acquire(&sources, "foo.service"),
+            acquire(&sources, &config(), "foo.service"),
             Record::Refused(LimitsRefusal::Internal),
             "no refusal is a partial slice read"
         );
@@ -962,7 +1055,7 @@ mod tests {
             )],
         };
         assert_eq!(
-            acquire(&sources, "foo.service"),
+            acquire(&sources, &config(), "foo.service"),
             Record::Retry(FactsState::SourceLost)
         );
         assert!(Path::new(CGROUP_MOUNT).is_absolute());

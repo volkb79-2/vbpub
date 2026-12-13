@@ -816,8 +816,21 @@ request reads only the worker's published record. A name the worker has never at
 `facts-cold` immediately and admits one refresh; a record older than the configured maximum age
 answers `facts-stale` and admits a refresh; a cold request whose refresh was not admitted because
 the bounded queue is full answers `facts-overloaded`; a record whose enclosing slice directory
-vanished answers `facts-source-lost`; a complete record that would not fit the reply bound answers
-`facts-too-large`. The queue is entered with a non-blocking send and one refresh per name is in
+vanished answers `facts-source-lost`; a complete record whose widest REP would exceed the reply bound answers
+`facts-too-large`, computed from the resolved strings before any slice file is opened (the
+arithmetic is below). The reply bound is checked before the tree is read: the worker projects the widest REP from
+the strings alone — the requested `unit` (≤ 256 B), the resolved `control_group`, and each
+enclosing row's `(unit, control_group)` — with the widest leaf (50 B: `{"value":` 9, a value
+≤ 24 B, `,"state":"` 10, a 5-byte state, `"}` 2), 17 leaves per row, 273 B of row punctuation
+and 38 B of result punctuation, plus the JSON line's 39-byte envelope
+(`{"ok":true,"corr":N,"result":…}`, `N` at most 10 digits). One row therefore costs at most
+1123 B plus its two strings; the result is at most `38 + escaped(unit) + escaped(control_group)
++ Σ rows + (rows−1)`, where an escaped string costs 2 B plus one byte per character, two for
+`"` or `\` and six for a control byte. A projection above the observer level's
+`max_reply_bytes` (16 KiB, §5.1) is `facts-too-large` before any slice file is opened, so the
+encoder never replaces a served record with `internal`. With the longest legal unit an ordinary
+6-row record projects to about 7 KiB; 15 rows cross 16 KiB, so the bound is reached by depth,
+not by a name the answer would have read the tree for. The queue is entered with a non-blocking send and one refresh per name is in
 flight, so a retry naming an outstanding unit queues nothing. Every answer is returned in the turn
 that parsed the request; no request retains a connection, a correlation id or a pending reply, and
 `facts-cold`, `facts-stale`, `facts-overloaded` and `facts-source-lost` are retryable. The maximum
