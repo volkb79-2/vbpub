@@ -11,7 +11,8 @@ wheel_dir="$repo_root/run-gate-project/dist"
 wheel_dir_given=0
 image_tag="tester-unified:local"
 cgroup_parent="${CGROUP_PARENT_DEV_GATES:-}"
-base_image="tester-base:local"
+base_image=""
+base_image_explicit=0
 cli_extended_resolve=""
 cli_extended_sha256=""
 no_cache=0
@@ -31,7 +32,7 @@ while [[ $# -gt 0 ]]; do
     --run-gate-published) run_gate_published=${2:?}; shift 2 ;;
     --pip-min-release-age) pip_min_release_age=${2:?}; shift 2 ;;
     --tag) image_tag=${2:?}; shift 2 ;;
-    --base-image) base_image=${2:?}; shift 2 ;;
+    --base-image) base_image=${2:?}; base_image_explicit=1; shift 2 ;;
     --cli-extended-resolve) cli_extended_resolve=${2:?}; shift 2 ;;
     --cli-extended-wheel-sha256) cli_extended_sha256=${2:?}; shift 2 ;;
     --no-cache) no_cache=1; shift ;;
@@ -90,7 +91,7 @@ for required in \
 do
   [[ -n "${!required:-}" ]] || missing_inputs+=("$required")
 done
-if [[ -z "$base_image" ]]; then
+if (( ! base_image_explicit )); then
   [[ -n "${CMRU_TESTER_UNIFIED_IMAGE:-}" ]] || missing_inputs+=("CMRU_TESTER_UNIFIED_IMAGE or --base-image")
 fi
 if (( ${#missing_inputs[@]} )); then
@@ -98,6 +99,7 @@ if (( ${#missing_inputs[@]} )); then
   echo "set them from cmru.orchestration.toml (or --help names the matching options); refusing before download or build" >&2
   exit 2
 fi
+: "${base_image:=tester-base:local}"
 
 published_stage=""
 wheel_stage=""
