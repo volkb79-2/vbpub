@@ -1251,7 +1251,10 @@ def test_rel03_legacy_abandon_keeps_a_tag_exactly_at_the_base_suspicious(
     candidate = _legacy_inspect(monkeypatch, repo, branch, base, base)
 
     assert _invoke_abandon(candidate, branch=branch) == exit_codes.REFUSED
-    assert "no pre-attempt origin tag snapshot" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "no pre-attempt origin tag snapshot" in output
+    assert "git merge-base --is-ancestor" in output and "git ls-remote --tags origin" in output
+    assert f"git worktree remove {candidate.path}" in output and f"git branch -D {branch}" in output
 
 
 def test_rel03_legacy_abandon_refuses_a_tag_on_a_candidate_only_commit(
