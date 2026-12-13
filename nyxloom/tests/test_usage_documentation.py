@@ -487,6 +487,67 @@ def test_nl70_receipt_renderer_and_commit_suffix_oracle():
     ) in row
 
 
+@pytest.mark.parametrize(
+    "case,path,value,delete",
+    [
+        ("claims-missing", ("claims",), None, True),
+        ("claims-not-list", ("claims",), {}, False),
+        ("claims-too-short", ("claims",), [{"rigor": "R0"}], False),
+        ("R0-not-mapping", ("claims", 0), None, False),
+        ("R1-not-mapping", ("claims", 1), None, False),
+        ("R0-wrong-rigor", ("claims", 0, "rigor"), "R1", False),
+        ("R1-wrong-rigor", ("claims", 1, "rigor"), "R0", False),
+        ("coverage-not-mapping", ("claims", 1, "coverage"), [], False),
+        ("judgment-not-mapping", ("judgment",), [], False),
+        ("r1-judgment-not-mapping", ("judgment", "r1"), [], False),
+        ("resolved-not-mapping", ("judgment", "resolved"), [], False),
+        ("artifact-paths-not-mapping", ("artifact_paths",), [], False),
+        ("missing-required-run-id", ("run_id",), None, True),
+    ],
+)
+def test_nl70_receipt_renderer_rejects_malformed_shapes(
+    case, path, value, delete
+):
+    receipt = json.loads(NL70_RECEIPT.read_text(encoding="utf-8"))
+    if case == "claims-not-list":
+        value = tuple(receipt["claims"])
+    parent = receipt
+    for key in path[:-1]:
+        parent = parent[key]
+    if delete:
+        del parent[path[-1]]
+    else:
+        parent[path[-1]] = value
+
+    with pytest.raises(ValueError):
+        _nl70_row_renderer()(receipt)
+
+
+def test_nl70_receipt_row_replacement_rejects_invalid_utf8():
+    module = runpy.run_path(str(NL70_RECEIPT_TOOL))
+    report = (
+        b"\xff"
+        + module["RECEIPT_ROW_START"].encode()
+        + b" old "
+        + module["RECEIPT_ROW_END"].encode()
+    )
+    with pytest.raises(ValueError):
+        module["replace_receipt_row"](report, "row")
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r"], ids=["lf", "cr"])
+def test_nl70_receipt_row_replacement_rejects_multiline_rows(newline):
+    module = runpy.run_path(str(NL70_RECEIPT_TOOL))
+    report = (
+        module["RECEIPT_ROW_START"].encode()
+        + b" old "
+        + module["RECEIPT_ROW_END"].encode()
+    )
+
+    with pytest.raises(ValueError):
+        module["replace_receipt_row"](report, f"first{newline}second")
+
+
 def test_nl70_receipt_row_default_paths_and_report_are_current(
     monkeypatch, capsys
 ):
@@ -600,6 +661,39 @@ def test_nl70_receipt_row_cli_write_changes_only_marked_row(
     assert report_path.read_bytes() == prefix + b" " + row + b" " + suffix
 
 
+def test_nl70_receipt_row_cli_write_current_row_does_not_rewrite_report(
+    tmp_path, monkeypatch, capsys
+):
+    receipt, receipt_path, report_path = _nl70_receipt_inputs(tmp_path)
+    module = runpy.run_path(str(NL70_RECEIPT_TOOL))
+    start = module["RECEIPT_ROW_START"].encode()
+    end = module["RECEIPT_ROW_END"].encode()
+    row = module["render_nl70_receipt_row"](receipt).encode()
+    current = b"before\n|" + start + b" " + row + b" " + end + b"|\nafter\n"
+    report_path.write_bytes(current)
+
+    write_attempts = []
+    write_bytes = Path.write_bytes
+
+    def record_write(path, data):
+        if path == report_path:
+            write_attempts.append(data)
+        return write_bytes(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", record_write)
+    code, output = _invoke_nl70_receipt_row(
+        ["--write", "--receipt", str(receipt_path), "--report", str(report_path)],
+        monkeypatch,
+        capsys,
+    )
+
+    assert code == 0
+    assert output.out == ""
+    assert output.err == ""
+    assert write_attempts == []
+    assert report_path.read_bytes() == current
+
+
 @pytest.mark.parametrize(
     "report",
     [
@@ -691,6 +785,26 @@ def test_nl70_receipt_row_cli_invalid_input_and_conflicting_flags_do_not_write(
     )
     assert conflicting_code == 2
     assert conflicting_output.out == ""
+    assert report_path.read_bytes() == original
+
+
+def test_nl70_receipt_row_cli_rejects_valid_non_object_json_without_writing(
+    tmp_path, monkeypatch, capsys
+):
+    receipt_path = tmp_path / "receipt.json"
+    report_path = tmp_path / "series-report.md"
+    receipt_path.write_text("[]", encoding="utf-8")
+    original = b"before\nunchanged report\nafter\n"
+    report_path.write_bytes(original)
+
+    code, output = _invoke_nl70_receipt_row(
+        ["--check", "--receipt", str(receipt_path), "--report", str(report_path)],
+        monkeypatch,
+        capsys,
+    )
+
+    assert code == 2
+    assert output.out == ""
     assert report_path.read_bytes() == original
 
 
