@@ -801,7 +801,16 @@ facts `unknown` (the resolver's cgroup was not under the tree that was read), wh
 inside a directory that exists keeps the `unsupported` meaning above. For `cpu.max`, quota and period remain separate: quota `"max"` means no quota and is
 never converted to a large number. A returned unit must resolve through systemd to `LoadState =
 loaded`, with a `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`; it
-must not be inferred from a name or cgroup directory alone. The serve turn does not acquire these
+must not be inferred from a name or cgroup directory alone. The `FragmentPath` is compared with
+each authored root only after it is normalised (one leading separator, no `.` or `..` component,
+no duplicate or trailing separator) and must be strictly below the root; an unnormalised path is
+refused, never repaired into a trusted one, and the root list itself is normalised at start-up.
+An absolute `ControlGroup` must be normalised the same way before any slice file is opened; one
+that is not is `cgroup-path-not-normalised`. A property the resolver's answer did not carry,
+or one it carried twice, established nothing about that link and is `internal` (never
+last-wins, and never `unit-not-loaded` or `unit-not-running` by omission); an explicitly empty
+`ControlGroup` is `unit-not-running`, an explicitly empty `FragmentPath` is `unit-not-loaded`,
+and a value that is not valid UTF-8 established nothing either. The serve turn does not acquire these
 facts: one bounded acquisition worker resolves the unit and reads every enclosing slice, and a
 request reads only the worker's published record. A name the worker has never attempted answers
 `facts-cold` immediately and admits one refresh; a record older than the configured maximum age

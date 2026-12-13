@@ -480,8 +480,11 @@ fn parse_systemctl_path(source: &str, table: &ResourceLimits) -> Result<PathBuf,
 /// `FragmentPath` must be under for `resource-limits` to answer for it.
 ///
 /// An empty list is refused: it would accept no unit at all, so the probe could advertise
-/// the verb and never answer it. Every root must be an absolute path with no `..` component
-/// and no control character, the same path rules `probe.cgroup_root` has.
+/// the verb and never answer it. Every root must be normalised as well as absolute: one
+/// separator, no `..` or `.` component, no duplicate separator, no trailing separator and no
+/// control character. The normal form matters because the resolver compares a unit's
+/// `FragmentPath` against these roots; a root it had to normalise itself (`/usr//lib`,
+/// `/usr/lib/.`) would make two spellings of one root disagree about what is authored.
 fn parse_authored_roots(source: &str, table: &ResourceLimits) -> Result<Vec<PathBuf>, ConfigError> {
     let roots = table.authored_fragment_roots.get_ref();
     if roots.is_empty() {
@@ -494,21 +497,16 @@ fn parse_authored_roots(source: &str, table: &ResourceLimits) -> Result<Vec<Path
     }
     let mut paths = Vec::with_capacity(roots.len());
     for root in roots {
-        let path = Path::new(root);
-        if !path.is_absolute()
-            || path
-                .components()
-                .any(|component| component == Component::ParentDir)
-            || root.chars().any(char::is_control)
-        {
+        if !hostobs_probe::systemd::normalised_absolute(root) {
             return Err(ConfigError::semantic(
                 source,
                 &table.authored_fragment_roots.span(),
                 KEY_AUTHORED_ROOTS,
-                "every root must be absolute and contain no .. component",
+                "every root must be absolute and normalised (no .. or . component, duplicate \
+                 or trailing separator, or control character)",
             ));
         }
-        paths.push(path.to_path_buf());
+        paths.push(Path::new(root).to_path_buf());
     }
     Ok(paths)
 }
@@ -783,8 +781,8 @@ mod tests {
 
     use super::{
         decode, map_levels, parse, parse_args, read, Action, Config, Level, LevelMapError, Path,
-        ServerLimits, StoreSettings, KEY_AUTHORED_ROOTS, KEY_FACTS_MAX_AGE, KEY_FACTS_MAX_BYTES,
-        KEY_FACTS_MAX_ENTRIES, MAX_CAP_BYTES, MAX_CONFIG_BYTES, MAX_RING_BYTES,
+        ServerLimits, StoreSettings, KEY_AUTHORED_ROOTS, MAX_CAP_BYTES, MAX_CONFIG_BYTES,
+        MAX_RING_BYTES,
     };
 
     const EXAMPLE: &str = r#"[probe]
@@ -1184,6 +1182,11 @@ max_rows = 1
             "[]",
             "[\"relative/systemd\"]",
             "[\"/usr/../lib/systemd/system\"]",
+            // Kills comparing a unit fragment against a root the resolver had to normalise
+            // itself: each spelling names the same directory as the accepted root.
+            "[\"/usr/lib\u{2f}\u{2f}systemd/system\"]",
+            "[\"/usr/lib/systemd/./system\"]",
+            "[\"/usr/lib/systemd/system/\"]",
         ] {
             let text = format!(
                 "{without}{TEST_STORE}[resource_limits]\n\

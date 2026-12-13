@@ -598,9 +598,9 @@ mod tests {
                 .recv_timeout(Duration::from_secs(30))
                 .expect("test releases acquisition");
             Ok(Resolution {
-                load_state: String::from("loaded"),
-                fragment_path: String::from("/usr/lib/systemd/system/foo.service"),
-                control_group: String::from("/system.slice/foo.service"),
+                load_state: Some(String::from("loaded")),
+                fragment_path: Some(String::from("/usr/lib/systemd/system/foo.service")),
+                control_group: Some(String::from("/system.slice/foo.service")),
             })
         }
     }
@@ -610,9 +610,9 @@ mod tests {
     impl UnitResolver for CannedResolver {
         fn show(&self, _unit: &str) -> Result<Resolution, LimitsRefusal> {
             Ok(Resolution {
-                load_state: String::from("loaded"),
-                fragment_path: String::from("/usr/lib/systemd/system/foo.service"),
-                control_group: String::from("/system.slice/foo.service"),
+                load_state: Some(String::from("loaded")),
+                fragment_path: Some(String::from("/usr/lib/systemd/system/foo.service")),
+                control_group: Some(String::from("/system.slice/foo.service")),
             })
         }
     }

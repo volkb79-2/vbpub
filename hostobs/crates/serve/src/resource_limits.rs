@@ -53,19 +53,24 @@ pub fn args(text: &[u8]) -> Result<LimitsArgs, ArgError> {
 
 /// Whether `name` is a systemd unit name this reader accepts.
 ///
-/// The grammar is systemd's own charset (`A-Za-z0-9`, `:`, `_`, `.`, `@`, `\`, `-`), without a
-/// leading `-` and at most [`MAX_UNIT_BYTES`]. This decides only that the name is *shapeable*: it
-/// never decides that the unit exists, and it is never evidence of trust (WIRE §4.13).
+/// The grammar is systemd's own charset (`A-Za-z0-9`, `:`, `_`, `.`, `@`, `\`, `-`), applied to
+/// **every** byte including the first, without a leading `-` and at most [`MAX_UNIT_BYTES`]. A
+/// first-byte-only test is not the grammar: it accepted a name whose openers are outside the
+/// charset (`é` is not `-`, so it passed the old first-byte check). This decides only that the
+/// name is *shapeable*: it never decides that the unit exists, and it is never evidence of
+/// trust (WIRE §4.13).
 #[must_use]
 pub fn unit_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    if !matches!(bytes.next(), Some(first) if first != b'-') {
+    let bytes = name.as_bytes();
+    let Some(first) = bytes.first() else {
         return false;
-    }
-    name.len() <= MAX_UNIT_BYTES
-        && bytes.all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'@' | b'\\' | b'-')
-        })
+    };
+    bytes.len() <= MAX_UNIT_BYTES && *first != b'-' && bytes.iter().all(|byte| unit_byte(*byte))
+}
+
+/// One byte of systemd's unit-name charset.
+fn unit_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'@' | b'\\' | b'-')
 }
 
 /// The state of one fact leaf (WIRE §4.13's closed vocabulary).
@@ -521,7 +526,22 @@ mod tests {
         ] {
             assert!(unit_name(accepted), "{accepted}");
         }
-        for refused in ["", "-p", "--property=x", "a/b", "a b", "a\"b"] {
+        for refused in [
+            "",
+            "-p",
+            "--property=x",
+            "a/b",
+            "a b",
+            "a\"b",
+            // Kills the first-byte-only check: each opener is outside the charset and none is
+            // `-`, so a check that tested only "first != '-'" accepted all three.
+            "$x",
+            "é.service",
+            "\u{7f}x",
+            " x",
+            // The whole-name half: a bad byte after a legal opener is refused too.
+            "a\u{85}b",
+        ] {
             assert!(!unit_name(refused), "{refused}");
         }
         // `a..b` is inside systemd's charset and the name is never one of our path components.
