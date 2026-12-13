@@ -1769,7 +1769,7 @@ def test_pi_assistant_rows_without_usage_are_calls_but_not_usage_records(tmp_pat
     assert absent_row["usage_observed"] is False
     assert absent_row["usage_records_observed"] == 0
     assert absent_row["tokens"]["input_tokens"] == {
-        "total": None, "recorded_total": 0, "missing_records": 0,
+        "total": None, "recorded_total": 0, "missing_records": 1,
     }
     assert zero_row["assistant_calls"] == 1
     assert zero_row["usage_observed"] is True
@@ -1790,6 +1790,60 @@ def test_pi_assistant_rows_without_usage_are_calls_but_not_usage_records(tmp_pat
     )
     assert absent_line.split(" | ")[8] == stats._display_count(None)
     assert zero_line.split(" | ")[8] == "0"
+
+
+def test_mixed_pi_calls_keep_the_recorded_subtotal_and_disclose_the_unknown_call(tmp_path):
+    source = _write_jsonl(tmp_path / "pi-mixed.jsonl", [
+        {"type": "session", "version": 3, "id": "pi-mixed", "cwd": "/tmp/synthetic"},
+        {"type": "message", "message": {
+            "role": "assistant", "model": "model-mixed",
+            "timestamp": "2026-12-10T00:00:00Z",
+            "usage": {"input": 7},
+        }},
+        {"type": "message", "message": {
+            "role": "assistant", "model": "model-mixed",
+            "timestamp": "2026-12-10T00:01:00Z",
+        }},
+    ])
+    primary = FamilyMember("pi", "pi-mixed", source, "primary")
+    family = SessionFamily(
+        client="pi", root_session_id="pi-mixed", requested_path=source,
+        primary=primary, members=(primary,),
+    )
+
+    report = build_usage_report(family)
+    session = report["sessions"][0]
+    assert session["assistant_calls"] == 2
+    assert session["usage_records_observed"] == 1
+    assert session["usage_observed"] is True
+    assert session["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 7, "missing_records": 1,
+    }
+    assert session["tokens"]["output_tokens"] == {
+        "total": None, "recorded_total": 0, "missing_records": 2,
+    }
+
+    model_row = next(row for row in report["totals"]["by_model"] if row["model"] == "model-mixed")
+    assert model_row["assistant_calls"] == 2
+    assert model_row["usage_records_observed"] == 1
+    assert model_row["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 7, "missing_records": 1,
+    }
+    day_row = next(row for row in report["totals"]["by_day"] if row["day"] == "2026-12-10")
+    assert day_row["assistant_calls"] == 2
+    assert day_row["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 7, "missing_records": 1,
+    }
+
+    rendered = usage_report.render_usage_report(report)
+    session_line = next(
+        line for line in rendered.splitlines() if line.startswith("pi-mixed | ")
+    )
+    assert session_line.split(" | ")[8] == "7 (1/2 unknown)"
+    assert "model-mixed: 2 calls, 0 turns, input=7 (1/2 unknown)" in rendered
+    assert "2026-12-10: 2 calls, 0 turns, input=7 (1/2 unknown)" in rendered
+    assert report["family"]["issues"] == []
+    assert report["family"]["status"] == "complete"
 
 
 def test_opencode_assistant_rows_without_tokens_are_calls_but_not_usage_records(tmp_path):
@@ -1831,6 +1885,7 @@ def test_opencode_assistant_rows_without_tokens_are_calls_but_not_usage_records(
     assert absent_row["usage_observed"] is False
     assert absent_row["usage_records_observed"] == 0
     assert absent_row["tokens"]["input_tokens"]["total"] is None
+    assert absent_row["tokens"]["input_tokens"]["missing_records"] == 1
     assert zero_row["assistant_calls"] == 1
     assert zero_row["usage_observed"] is True
     assert zero_row["usage_records_observed"] == 1
@@ -2315,8 +2370,9 @@ def test_codex_exec_cumulative_snapshots_continue_across_linked_files(tmp_path):
     by_day = {row["day"]: row for row in report["totals"]["by_day"]}
     assert by_day["unknown"]["tokens"]["input_tokens"]["total"] == 160
     assert by_day["2026-12-10"]["tokens"]["input_tokens"]["total"] == 1
+    assert report["family"]["status"] == "partial"
     assert report["family"]["issues"] == [{
-        "code": "run_source_relocated", "disposition": "informational",
+        "code": "run_source_relocated", "disposition": "partial",
         "path": str(derived_second),
         "detail": (
             f"resolved to {second.resolve()} by filename match only; "
@@ -2337,8 +2393,8 @@ def test_codex_exec_thread_totals_use_latest_snapshot_and_render_usage_records_l
 
     Three snapshots report reasoning, but the third omits it. The thread total
     must show the final snapshot's unknown dimension rather than the earlier
-    values, and the legend must call each observation a usage record, not a
-    call.
+    values, and the legend must keep the shared no-records and latest-snapshot
+    wording, with the per-call gap denominator naming accounted calls/turns.
     """
     glyph = stats._display_count(None)
     run_path = _write_jsonl(tmp_path / "three-snapshots.jsonl", [
@@ -2627,6 +2683,10 @@ def test_codex_exec_with_no_usage_records_is_unknown_but_explicit_zero_is_measur
         {"type": "thread.started", "thread_id": "thread-empty"},
         {"type": "item.started", "item": {"type": "message"}},
     ])
+    absent_turn = _write_jsonl(tmp_path / "absent-usage-turn.jsonl", [
+        {"type": "thread.started", "thread_id": "thread-absent"},
+        {"type": "turn.completed", "usage": None},
+    ])
     zero_usage = _write_jsonl(tmp_path / "zero-usage.jsonl", [
         {"type": "thread.started", "thread_id": "thread-zero"},
         {"type": "turn.completed", "usage": {
@@ -2641,33 +2701,66 @@ def test_codex_exec_with_no_usage_records_is_unknown_but_explicit_zero_is_measur
     root = FamilyMember("claude", "root", root_path, "primary")
     family = SessionFamily(
         client="claude", root_session_id="root", requested_path=root_path,
-        primary=root, members=(root,), run_logs=(no_usage, zero_usage),
+        primary=root, members=(root,), run_logs=(no_usage, absent_turn, zero_usage),
     )
 
     report = build_usage_report(family)
     empty_row = next(row for row in report["sessions"] if row["id"] == "no-usage")
+    absent_row = next(row for row in report["sessions"] if row["id"] == "absent-usage-turn")
     zero_row = next(row for row in report["sessions"] if row["id"] == "zero-usage")
     assert report["family"]["status"] == "complete"
     assert empty_row["usage_observed"] is False
     assert empty_row["usage_records_observed"] == 0
+    assert empty_row["turns"] == 0
     assert empty_row["tokens"]["input_tokens"]["total"] is None
     assert empty_row["tokens"]["input_tokens"]["recorded_total"] == 0
     assert empty_row["thread_ids"] == ["thread-empty"]
+
+    assert absent_row["usage_observed"] is False
+    assert absent_row["usage_records_observed"] == 0
+    assert absent_row["turns"] == 1
+    assert absent_row["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 0, "missing_records": 1,
+    }
+    assert absent_row["thread_ids"] == ["thread-absent"]
+    absent_thread = next(
+        item for item in report["thread_totals"] if item["scope_id"] == "thread-absent"
+    )
+    assert absent_thread["turns"] == 1
+    assert absent_thread["usage_records_observed"] == 0
+    assert absent_thread["tokens"]["input_tokens"]["total"] is None
+
     assert zero_row["usage_observed"] is True
     assert zero_row["usage_records_observed"] == 1
+    assert zero_row["turns"] == 1
     assert zero_row["tokens"]["input_tokens"]["total"] == 0
+    zero_thread = next(
+        item for item in report["thread_totals"] if item["scope_id"] == "thread-zero"
+    )
+    assert zero_thread["usage_records_observed"] == 1
+    assert zero_thread["tokens"]["input_tokens"]["total"] == 0
     no_usage_text = next(
         line for line in usage_report.render_usage_report(report).splitlines()
         if line.startswith("no-usage | ")
     )
     assert no_usage_text.split(" | ")[8] == stats._display_count(None)
+    absent_text = next(
+        line for line in usage_report.render_usage_report(report).splitlines()
+        if line.startswith("absent-usage-turn | ")
+    )
+    assert absent_text.split(" | ")[8] == stats._display_count(None)
+    rendered = usage_report.render_usage_report(report)
+    assert "no_usage_recorded" in rendered
+    assert "thread-absent (?, 1 observed turn): input=" in rendered
     assert report["family"]["issues"] == [{
         "code": "no_usage_recorded", "disposition": "informational",
         "path": str(no_usage),
         "detail": "source contains no recognized token-usage records; token totals are unknown",
+    }, {
+        "code": "no_usage_recorded", "disposition": "informational",
+        "path": str(absent_turn),
+        "detail": "source contains no recognized token-usage records; token totals are unknown",
     }]
-    rendered = usage_report.render_usage_report(report)
-    assert "no_usage_recorded" in rendered
 
 
 def test_usage_report_text_distinguishes_partial_all_missing_and_no_observed_tokens(tmp_path):
@@ -2823,9 +2916,9 @@ def test_runs_dir_does_not_ingest_unlinked_pool_files(tmp_path):
 
     report = build_usage_report(family, runs_dir=linked_directory)
     assert [row["id"] for row in report["sessions"]] == ["root", "wanted-run"]
-    assert report["family"]["status"] == "complete"
+    assert report["family"]["status"] == "partial"
     assert report["family"]["issues"] == [{
-        "code": "run_source_relocated", "disposition": "informational",
+        "code": "run_source_relocated", "disposition": "partial",
         "path": str(missing),
         "detail": (
             f"resolved to {(linked_directory / linked_name).resolve()} by filename match only; "
@@ -2858,25 +2951,30 @@ def test_pi_family_member_and_linked_run_stream_with_same_id_are_counted_once(tm
     )
 
     report = build_usage_report(family, runs_dir=configured_runs)
-    assert report["family"]["status"] == "complete"
+    assert report["family"]["status"] == "partial"
     assert [row["id"] for row in report["sessions"]] == ["shared-pi"]
     assert report["sessions"][0]["tokens"]["input_tokens"]["total"] == 10
+    linked_path = configured_runs / "linked-pi.jsonl"
     assert report["family"]["issues"] == [{
-        "code": "run_source_relocated", "disposition": "informational",
+        "code": "run_source_relocated", "disposition": "partial",
         "path": str(missing),
         "detail": (
-            f"resolved to {(configured_runs / 'linked-pi.jsonl').resolve()} "
+            f"resolved to {linked_path.resolve()} "
             "by filename match only; source identity is unverified"
         ),
     }, {
-        "code": "duplicate_run", "disposition": "informational",
-        "path": str(configured_runs / "linked-pi.jsonl"),
-        "detail": "duplicate pi run id shared-pi matches a family member",
+        "code": "duplicate_run", "disposition": "partial",
+        "path": str(linked_path),
+        "detail": (
+            f"duplicate pi run id shared-pi at {linked_path.resolve()} conflicts with the "
+            f"same identity counted as a family member at {stored.resolve()}; "
+            "coverage is incomplete"
+        ),
     }]
     rendered = usage_report.render_usage_report(report)
-    assert "Deduplicated sources:" in rendered
+    assert "Deduplicated sources:" not in rendered
     assert "Run source resolutions:" in rendered
-    assert "Family coverage issues:" not in rendered
+    assert "Family coverage issues:" in rendered
 
 
 def test_cumulative_usage_deltas_keep_missing_and_decreasing_dimensions_unknown():
@@ -3075,13 +3173,13 @@ def test_runs_dir_resolves_controller_launches_from_the_configured_run_location(
     )
 
     report = build_usage_report(family, runs_dir=configured_runs)
-    assert report["family"]["status"] == "complete"
+    assert report["family"]["status"] == "partial"
     run = next(row for row in report["sessions"] if row["role"] == "codex-run")
     assert run["id"] == "resumed-run"
     assert run["turns"] == 1
     assert len(report["sessions"]) == 2
     assert report["family"]["issues"] == [{
-        "code": "run_source_relocated", "disposition": "informational",
+        "code": "run_source_relocated", "disposition": "partial",
         "path": str(derived_path),
         "detail": (
             f"resolved to {run_path.resolve()} by filename match only; "
@@ -3161,7 +3259,8 @@ def test_broken_symlink_relocation_keys_on_the_resolved_target_name(
     the membership set is keyed by ``Path.resolve``. A broken symlink makes
     those keys differ: the ``run_logs`` branch raised ``KeyError`` and the
     issue-only branch silently dropped the linked run while the family stayed
-    complete. Both surfaces must read the relocated run and disclose it.
+    complete. Both surfaces must read the relocated run and disclose it as
+    partial coverage because the source identity is unverified.
     """
     runs_dir = tmp_path / "configured-runs"
     relocated = _write_jsonl(runs_dir / "run-B.jsonl", [
@@ -3207,11 +3306,12 @@ def test_broken_symlink_relocation_keys_on_the_resolved_target_name(
         if issue["code"] == "run_source_relocated"
     ]
     assert [issue["path"] for issue in relocation_issues] == [str(alias)]
+    assert [issue["disposition"] for issue in relocation_issues] == ["partial"]
     assert not [
         issue for issue in report["family"]["issues"]
         if issue["code"] == "missing_run_log"
     ]
-    assert report["family"]["status"] == "complete"
+    assert report["family"]["status"] == "partial"
 
 
 def test_run_id_read_failure_is_reported_without_aborting_family(monkeypatch, tmp_path):
@@ -3383,7 +3483,7 @@ def test_codex_exec_resumed_thread_files_remain_distinct_runs(tmp_path):
     }]
 
 
-def test_duplicate_codex_rollout_identity_is_informational(tmp_path):
+def test_duplicate_codex_rollout_identity_at_distinct_paths_is_partial(tmp_path):
     metadata = {"type": "session_meta", "payload": {
         "id": "shared-rollout", "cli_version": "0.154.0",
     }}
@@ -3400,14 +3500,18 @@ def test_duplicate_codex_rollout_identity_is_informational(tmp_path):
 
     report = build_usage_report(family)
     assert [row["id"] for row in report["sessions"]] == ["root", "shared-rollout"]
-    assert report["family"]["status"] == "complete"
+    assert report["family"]["status"] == "partial"
     assert report["family"]["issues"] == [{
         "code": "no_usage_recorded", "disposition": "informational",
         "path": str(first),
         "detail": "source contains no recognized token-usage records; token totals are unknown",
     }, {
-        "code": "duplicate_run", "disposition": "informational",
-        "path": str(second), "detail": "duplicate codex run id shared-rollout",
+        "code": "duplicate_run", "disposition": "partial",
+        "path": str(second),
+        "detail": (
+            f"duplicate codex run id shared-rollout at {second.resolve()} conflicts with "
+            f"the same identity at {first.resolve()}; coverage is incomplete"
+        ),
     }]
 
 
@@ -3593,8 +3697,11 @@ def test_claude_linked_run_is_supported_and_deduplicated_by_session_id(tmp_path)
     linked = next(row for row in report["sessions"] if row["id"] == "linked-session")
     assert linked["source_format"] == "claude-code"
     assert linked["tokens"]["input_tokens"]["total"] == 2
+    assert report["family"]["status"] == "partial"
     assert [issue["code"] for issue in report["family"]["issues"]] == ["duplicate_run"]
+    assert report["family"]["issues"][0]["disposition"] == "partial"
     assert "duplicate claude-code run id linked-session" in report["family"]["issues"][0]["detail"]
+    assert str(first_link.resolve()) in report["family"]["issues"][0]["detail"]
 
 
 def test_ambiguous_linked_run_detection_is_partial_with_specific_issue(monkeypatch, tmp_path):
