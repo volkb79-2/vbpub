@@ -4052,10 +4052,10 @@ run for every project in the release scope and are keyed on the exact argv verbs
 `cmru handler wheel-build` and `cmru tester-gate`; each row uses that project's release-source
 env. `tests/test_release_gate_preconditions.py` proves a non-cmru wheel-build release with an
 absent probe image exits 4 before dispatch and before a workspace exists, and the wheel-build
-case shows both image rows. The per-verb table also proves a wheel-build project gets the
-wheel-builder row without a probe-use false positive, a tester-gate project gets the probe row,
-and a project with neither verb gets no row and no Docker call. A PASS report de-duplicates a
-project that contributes more than one row.
+case shows both image rows. The per-verb table also proves a wheel-build project gets both
+the wheel-builder and probe rows, a tester-gate project gets only the probe row, and a project
+with neither verb gets no row and no Docker call. A PASS report de-duplicates a project that
+contributes more than one row.
 
 **Remaining.** This bounded fix satisfies KI-183's close condition only. The general
 declared-preflight system, the Run-Gate image-identity row, and the bootstrap-version row
