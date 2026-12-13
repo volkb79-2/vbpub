@@ -6,9 +6,11 @@ Closed items go to `archive/YYYY-QN.md`; format: `docs/BACKLOG-FORMAT.md`.
 
 ## AGC-9 — a Codex review launch appends the IMPLEMENTER rule set (measured, fixed only on an unmerged branch)
 
-**State:** fixed — branch head `9a4f28e85` lane PASS (`rgw-20261213T114517-p2564978-suite-v1001`,
-bound `run-gate.commit=9a4f28e85`); merge product `0d5763a57` lane in flight
-(`rgw-20261213T123008-p2658913-suite-v1001`) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** scripts/controller/h-codex-review.sh, scripts/controller/h-codex-job.sh:91-94, scripts/controller/.env.controller:195, `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` section 3
+**State:** FIXED AND GATED — branch head `9a4f28e85` lane PASS (`rgw-20261213T114517-p2564978-suite-v1001`);
+merge product `0d5763a57` lane **PASS** (`rgw-20261213T123008-p2658913-suite-v1001`, bound
+`run-gate.commit=0d5763a575fa`, exit 0). Scope caveat: the `suite` lane drives the review wrapper
+through its fake-`codex` fixtures, not a live Codex launch — it proves the merge broke nothing,
+not that the wrapper selects its role against a real harness. · **Severity:** high · **Owner:** vbpub-agctl · **Links:** scripts/controller/h-codex-review.sh, scripts/controller/h-codex-job.sh:91-94, scripts/controller/.env.controller:195, `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` section 3
 
 **Problem.** `h-codex-review.sh` exports route, model, effort and home, then `exec`s
 `h-codex-job.sh` — and never sets `CODEX_RUN_MODE`. `h-codex-job.sh` reads it from the committed
