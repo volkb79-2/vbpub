@@ -2050,9 +2050,11 @@ fn the_production_backend_maps_every_worker_answer_to_the_verbs_reply() {
     //  3. `FactsAnswer::Refused(UnitNotRunning) => Ok(_)` or `=> Err(Internal)`: the stored
     //     refusal is answered with its own code, never as a fact set or a build failure.
     //
-    // The two states a request never reaches by admission — `Stale`, `SourceLost` and
+    // The three states a request never reaches by admission — `Stale`, `SourceLost` and
     // `TooLarge` — cannot be produced by the queue alone, so each has its own sibling test
-    // (`a_stale_record_`, `a_vanished_slice_`, `a_record_past_the_reply_bound_answers_`below):
+    // below: `a_stale_record_answers_facts_stale_through_the_production_backend`,
+    // `a_vanished_slice_answers_facts_source_lost_through_the_production_backend`, and
+    // `a_record_past_the_reply_bound_answers_facts_too_large_through_the_production_backend`.
     // `Retry(Stale) => Err(Internal)` used to survive here because only Cold and Overloaded
     // were driven.
 

@@ -2265,10 +2265,9 @@ mod tests {
         // one byte past it is not. The two cases pin the constant in both directions — raising it
         // lets the oversized marker through, lowering it refuses the legal one — so the bound
         // cannot be changed without a failing test while CHANGES, DESIGN-GUIDE and PROBE-PROCESS
-        // keep stating it.
-        // A controller list exactly at the bound: 1024 `cpu` tokens (`cpu ` is four bytes), so
-        // the shape check accepts it and the bound is the only limit in play. A run of one
-        // character would pass the alphabet test as a single token and say nothing about shape.
+        // keep stating it. The body is a plausible list (1024 `cpu` tokens, four bytes each), so
+        // the shape check accepts it and the bound is the only limit in play; a run of one
+        // character would pass the alphabet test as a single token and witness nothing.
         let mut plausible = Vec::new();
         while plausible.len() < CGROUP_CONTROLLERS_MAX_BYTES {
             plausible.extend_from_slice(b"cpu ");

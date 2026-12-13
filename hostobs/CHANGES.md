@@ -38,18 +38,18 @@
   cgroup2 tree from a plain directory — metadata and one bounded read, the marker judged by its
   shape and never by its meaning, so a plain directory carrying such a file still passes by design
   while a stray file of the right name does not, and a root unmounted *after* start-up is not
-  covered (`D-P5-1`; both costs in DESIGN-GUIDE `:525-566`). A `cgroup_root` that is a symbolic link is judged by the tree
-  it names, not by the spelling: the marker read follows the link, so a link to a cgroup2 tree is
+  covered (`D-P5-1`; both costs in DESIGN-GUIDE `:525-566`). A `cgroup_root` that is a
+  symbolic link is judged by the tree it names, not by the spelling: the marker read follows the link, so a link to a cgroup2 tree is
   accepted, a link to a plain directory is refused `NotCgroup2`, and a trailing slash changes
   nothing. Witnesses:
-  `a_cgroup_root_that_is_not_a_cgroup2_tree_is_a_startup_refusal` (`bins/probe/src/sampler.rs:2123`)
+  `a_cgroup_root_that_is_not_a_cgroup2_tree_is_a_startup_refusal` (`bins/probe/src/sampler.rs:2159`)
   for `Missing`, `NotADirectory` and `NotCgroup2`, a marker exactly at and one byte past
   `CGROUP_CONTROLLERS_MAX_BYTES`, the marker's shape (upper-case, comma-joined, hyphenated,
   non-ASCII and non-UTF-8 bodies refused, the empty list accepted), and the exact message; `an_unreadable_cgroup_root_is_refused`
-  (`:2249`) for `Unreadable` through the production filesystem (a mode-000 marker and a mode-000
-  root); `the_committed_cgroup_fixture_tree_passes_the_check_through_real_fs` (`:2232`) so the
+  (`:2330`) for `Unreadable` through the production filesystem (a mode-000 marker and a mode-000
+  root); `the_committed_cgroup_fixture_tree_passes_the_check_through_real_fs` (`:2313`) so the
   committed fixture tree passes through the production filesystem and `fixtures/proc` is
-  refused; and `a_symlink_cgroup_root_is_judged_by_the_tree_it_names` (`:2286`) for a link to a
+  refused; and `a_symlink_cgroup_root_is_judged_by_the_tree_it_names` (`:2367`) for a link to a
   tree (both spellings), a link to a plain directory and a link to a file.
 
 - **Changed (P-5 item 3, HOB-79):** each metric's value type is part of its declaration. `ValueType`
@@ -57,20 +57,20 @@
   so the invariant is compile-time and no silent `u64` default can reappear — and the sampler reads
   `metric_spec` instead of guessing a type from a metric's name. `derived.cpu_pct` is declared `F64`
   and publishes no column, as WIRE §4.7 requires. Witnesses:
-  `a_value_type_comes_from_the_declaration_not_from_the_metric_name` (`bins/probe/src/sampler.rs:1695`),
-  `every_published_column_carries_the_registrys_value_type` (`:1720`),
+  `a_value_type_comes_from_the_declaration_not_from_the_metric_name` (`bins/probe/src/sampler.rs:1731`),
+  `every_published_column_carries_the_registrys_value_type` (`:1756`),
   `every_registered_metric_declares_a_value_type_its_kind_can_carry`
-  (`crates/model/src/metric.rs:1734`), and the redeclaration identity arm (`value_type` is part of a
-  metric's identity, `metric.rs:1356-1361`), and the declaration's truth by the rendered-tick
-  golden (`RENDERED_TICK_GOLDEN`, `bins/probe/src/sampler.rs:2756-2869`, asserted byte for byte by
-  `:2871`): every mapped column's `type=` and its measured cells are pinned, so a mis-declared
+  (`crates/model/src/metric.rs:1737`), and the redeclaration identity arm (`value_type` is part of a
+  metric's identity, `metric.rs:1352-1365`), and the declaration's truth by the rendered-tick
+  golden (`RENDERED_TICK_GOLDEN`, `bins/probe/src/sampler.rs:2837-2949`, asserted byte for byte by
+  `:2963-2968`): every mapped column's `type=` and its measured cells are pinned, so a mis-declared
   metric changes the rendering and fails that test.
   The extra fact puts `declare_with` one argument over clippy's limit, so it carries an
   `#[expect(clippy::too_many_arguments)]` whose reason names the spec-value alternative (64 call
   sites, and an `Option` `None` that would be a silent "no requirement") and why the positional
   form is safe here (all seven parameters are distinct nominal types). `declare` itself counts
   exactly seven of the seven clippy allows, so the next declaration fact is where that spec value
-  becomes mandatory (`crates/model/src/metric.rs:604` for `declare`, `:645` for the `#[expect]` on
+  becomes mandatory (`crates/model/src/metric.rs:604` for `declare`, `:649` for the `#[expect]` on
   `declare_with`). The `#[expect]` needs no `cfg_attr(clippy,…)` guard: in the lane image a
   rustc-only `cargo check --workspace --all-targets` with `RUSTFLAGS="-D warnings"` and no clippy
   does not report the expectation as unfulfilled (measured; the crate is re-checked, not cached),
