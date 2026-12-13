@@ -366,6 +366,7 @@ source_roots = [
   "crates/store/src",
   "crates/client/src",
   "crates/act/src",
+  "bins/probe/src",
 ]
 base_source = "request"
 
