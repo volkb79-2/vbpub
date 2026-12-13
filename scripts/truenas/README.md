@@ -183,6 +183,9 @@ flowchart LR
 - [`tcg_vm.py`](tcg_vm.py) and the registered `run-gate` lanes in
   [`run-gate.toml`](run-gate.toml) provide local VM testing and registered gates. It can run up to three disposable TrueNAS guests
   in the host background slice when recent cgroup memory PSI is below policy.
+  Cockpit starts require one `io.vbpub.hostctx=1` inspector with read-only
+  host `/sys/fs/cgroup` and system D-Bus mounts; the runner resolves the guest
+  scope through systemd and does not need `/hostproc`.
   `--data-disk-size` adds sparse QCOW2 disks for isolated storage-topology
   tests and pins their PCI addresses above the base boot disk. See the [guest consumer guide](docs/CONSUMERS.md#run-a-local-truenas-tcg-guest)
   and [runner design](docs/DESIGN-GUIDE.md#sparse-additional-data-disks).
