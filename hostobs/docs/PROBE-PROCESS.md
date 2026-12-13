@@ -407,8 +407,10 @@ facts_max_bytes = 524288           # required; 32768..=16777216; the map's proje
   in `hello.limits`. A package that needs a key adds it, required from then on.
 - `cgroup_root` is configurable so the probe can watch a subtree, or a fixture tree in a test.
   Start-up refuses a root that is absent, unreadable, not a directory, or not a cgroup2 tree (a
-  readable directory with no usable `cgroup.controllers`: missing, or larger than the 4 KiB
-  read bound) with exit 2 and one stderr line naming
+  readable directory with no usable `cgroup.controllers`: missing, larger than the 4 KiB
+  read bound, or a body that is not a space-separated lower-case controller list — the marker is
+  judged by its shape, and an empty list stays legal for a namespace root) with exit 2 and one
+  stderr line naming
   the configured path (HOB-78, D-P5-1): such a root yields zero rows on every tick, and the
   `probe.*` metrics that would say so live on the root row, which is then absent. A fixture
   tree in a test carries `cgroup.controllers` too. The check is at start-up only: a root that
