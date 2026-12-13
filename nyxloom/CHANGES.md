@@ -48,8 +48,12 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - The published `session-family-usage-v1` schema now accepts the emitted
   `path_resolution_failed` issue. The Claude adapter and shared usage projection
   use the same JSONL reader, keeping event and tool attribution indexes aligned
-  when malformed UTF-8 or non-object rows are skipped; NL-92's broader malformed
+  when malformed JSON or non-object rows are skipped; NL-92's broader malformed
   source-coverage contract remains open.
+- The shared JSONL reader replacement-decodes invalid UTF-8 to preserve
+  row/index alignment. Rendered extraction text may now contain U+FFFD where
+  invalid bytes were previously silently omitted; this presentation effect
+  does not change usage totals.
 
 ### Added
 - `nyxloom-harness extract-usage SESSION_OR_FAMILY` reports per-session,

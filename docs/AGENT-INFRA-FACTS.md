@@ -232,6 +232,9 @@ Thresholds come from `scripts/controller/context-policy.json` (soft 120 000, har
   from all copies of a message share its unique call index. A copy with a
   missing, invalid, or naive timestamp contributes no call or tool index only
   when no other copy of the same `message.id` has a qualified timestamp.
+  `jsonl-metrics.py` indexes conversation rows including sidechains;
+  session-family extraction filters sidechain rows when primary-thread rows
+  exist, so mixed transcripts can have different call totals.
   Readset, orientation, and boundary outputs do not currently report an
   excluded-row count.
 - `pi-impl.sh` appends `implementer-prompt-rules.md` (which carries the batching rule) and
