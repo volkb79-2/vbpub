@@ -246,20 +246,18 @@ fn read_current<W: Write>(
     // is bounded, so a probe that never samples fails instead of hanging here.
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let mut stream: BlockStream<'_> = match client.blocks(
-            "current",
-            &current_args(&config.selection),
-        ) {
-            Ok(stream) => stream,
-            Err(ClientError::Server { code, .. }) if code == "unavailable" => {
-                if Instant::now() >= deadline {
-                    return Err(ClientError::Timeout.into());
+        let mut stream: BlockStream<'_> =
+            match client.blocks("current", &current_args(&config.selection)) {
+                Ok(stream) => stream,
+                Err(ClientError::Server { code, .. }) if code == "unavailable" => {
+                    if Instant::now() >= deadline {
+                        return Err(ClientError::Timeout.into());
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                    continue;
                 }
-                thread::sleep(Duration::from_millis(10));
-                continue;
-            }
-            Err(error) => return Err(error.into()),
-        };
+                Err(error) => return Err(error.into()),
+            };
         for block in stream.by_ref() {
             let block = block?;
             emit_to(
@@ -365,8 +363,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        current_args, parse_args, row_line, shown_value, validate_interval,
-        WatchConfig, DEFAULT_SELECTION,
+        current_args, parse_args, row_line, shown_value, validate_interval, WatchConfig,
+        DEFAULT_SELECTION,
     };
     use hostobs_client::Level;
     use std::path::PathBuf;

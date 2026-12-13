@@ -851,10 +851,7 @@ fn supported_metrics(registry: &MetricRegistry) -> Result<Vec<MetricSpec>, Sampl
 
 /// One mapping row's published facts and column type, read from the registry (HOB-79):
 /// the type is a declaration, never a guess from the name.
-fn metric_spec(
-    registry: &MetricRegistry,
-    name: &'static str,
-) -> Result<MetricSpec, SamplerError> {
+fn metric_spec(registry: &MetricRegistry, name: &'static str) -> Result<MetricSpec, SamplerError> {
     let metric = registry.get(name).map_err(SamplerError::Metrics)?;
     Ok(MetricSpec {
         name,
@@ -1387,17 +1384,15 @@ mod tests {
 
     use super::{
         advance_deadline, cgroup_files_for, check_cgroup_root, host_source, is_host_file,
-        is_snapshot_file, metric_spec, pressure_resource, proto_value_type, publish, signal,
-        spawn, supported_metrics, validate_host_sources, CgroupRootError, HostSource,
-        MetricMapping, Published, Sampler, SamplerConfig, SamplerError, StopGuard, Tick,
-        Timeline, METRIC_MAPPINGS,
+        is_snapshot_file, metric_spec, pressure_resource, proto_value_type, publish, signal, spawn,
+        supported_metrics, validate_host_sources, CgroupRootError, HostSource, MetricMapping,
+        Published, Sampler, SamplerConfig, SamplerError, StopGuard, Tick, Timeline,
+        METRIC_MAPPINGS,
     };
     use hostobs_kernel::clock::{Clock, ManualClock};
     use hostobs_kernel::procfs::{self, Proc, Roots};
     use hostobs_kernel::sysfs::{Fact, Switch};
-    use hostobs_model::metric::{
-        sampler_baseline, MetricKind, Scope, Source, Unit, ValueType,
-    };
+    use hostobs_model::metric::{sampler_baseline, MetricKind, Scope, Source, Unit, ValueType};
     use hostobs_proto::dict::Entry as DictEntry;
     use hostobs_serve::backend::TickData as Data;
 
@@ -2132,13 +2127,19 @@ mod tests {
         // An absent path, and a path that is not a directory.
         assert!(matches!(
             new(MemFs::new(), "/cg"),
-            Err(SamplerError::CgroupRoot { reason: CgroupRootError::Missing, .. })
+            Err(SamplerError::CgroupRoot {
+                reason: CgroupRootError::Missing,
+                ..
+            })
         ));
         let mut file = MemFs::new();
         file.file("/cg", "not a directory", 1);
         assert!(matches!(
             new(file, "/cg"),
-            Err(SamplerError::CgroupRoot { reason: CgroupRootError::NotADirectory, .. })
+            Err(SamplerError::CgroupRoot {
+                reason: CgroupRootError::NotADirectory,
+                ..
+            })
         ));
 
         // The witness: a readable directory that an exists-only check would accept, and
@@ -2148,7 +2149,10 @@ mod tests {
         plain.file("/cg/cpu.stat", "usage_usec 1\n", 2);
         assert!(matches!(
             new(plain, "/cg"),
-            Err(SamplerError::CgroupRoot { reason: CgroupRootError::NotCgroup2, .. })
+            Err(SamplerError::CgroupRoot {
+                reason: CgroupRootError::NotCgroup2,
+                ..
+            })
         ));
 
         // The accepted shape: a directory carrying the cgroup2 marker, which is what a
@@ -2156,7 +2160,10 @@ mod tests {
         let mut tree = MemFs::new();
         tree.directory("/cg", 1);
         tree.file("/cg/cgroup.controllers", "cpu memory pids\n", 2);
-        assert!(new(tree, "/cg").is_ok(), "a readable cgroup2 tree is accepted");
+        assert!(
+            new(tree, "/cg").is_ok(),
+            "a readable cgroup2 tree is accepted"
+        );
 
         // One stderr line, naming the configured path (D-P5-1's exit-2 line).
         let message = SamplerError::CgroupRoot {

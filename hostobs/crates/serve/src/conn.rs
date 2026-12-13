@@ -1491,9 +1491,7 @@ impl Conn {
                 let detail = Detail::Pool(Pool::Rows);
                 match error {
                     crate::backend::BackendError::TooManyRows => (Code::Budget, detail),
-                    crate::backend::BackendError::Unavailable => {
-                        (Code::Unavailable, Detail::Empty)
-                    }
+                    crate::backend::BackendError::Unavailable => (Code::Unavailable, Detail::Empty),
                 }
             })?;
         let bounds = BlockBounds {
