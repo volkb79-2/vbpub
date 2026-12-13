@@ -26,7 +26,7 @@ detail lives. A FIXED entry means code, tests and docs landed together.
 | TN-13 | Storage layout migration (vm-lab, downloads, cache modes, requirements naming) | Minor | FIXED (finish-truenas-iso-20261104) |
 | TN-15 | `unit` and `unit-boot-pool-patch` lanes are red on main: the live-UI Playwright pin (1.64.0) no longer matches the pwmcp contract (1.64.1) | Major | FIXED (truenas-red-20261118) |
 | TN-16 | `unit` and `unit-boot-pool-patch` lanes are red on main: the registered v27 RC.1 install bundle digest differs from the digest recomputed from the archive | Major | FIXED (truenas-red-20261118) |
-| TN-17 | Acceptance uses a fixed release-program lock path with no alternate-home override | Minor | OPEN 2026-11-13 |
+| TN-17 | Acceptance uses a fixed release-program lock path with no alternate-home override | Minor | FIXED 2026-12-13 |
 | TN-18 | TrueNAS docs miss the read-only cgroup and D-Bus mount requirement inherited from vm-lab (tracked as `vm-lab` VML-BL-11) | Minor | OPEN 2026-11-24 |
 
 ## Entries
@@ -121,12 +121,12 @@ bundle members are digest-frozen.
 
 ### TN-17 acceptance lock is rooted in the release-program directory
 
-`boot-pool-patch/acceptance/accept.py` opens `v1001.lock` from a fixed
-release-program location. The acceptance command has no lock-path or
-controller-home override, so it cannot run from an alternate program home
-today. Preserve that lock location while the acceptance script remains
-unchanged, or add a configuration-driven path before retiring the current
-program directory.
+FIXED 2026-12-13. `boot-pool-patch/acceptance/accept.py` retains the historical
+`/home/vscode/vbpub-release-program-20261027/v1001.lock` default and accepts
+`--lock-path PATH` or `TRUENAS_ACCEPT_LOCK_PATH=PATH`; the CLI wins over the
+environment. Tests in `boot-pool-patch/tests/test_accept.py` cover both
+overrides and the unchanged default. The consumer and design guides document
+the precedence and the requirement that concurrent runs use the same lock.
 
 ### TN-18 TrueNAS docs miss the vm-lab mount requirement (cross-entry)
 

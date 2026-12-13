@@ -121,4 +121,10 @@ The gate runs in `tester-unified`. Host acceptance is separate and mutating;
 use the registered scenario runner only against its configured disposable
 target. See [`accept.py`](acceptance/accept.py). External TrueNAS host runs
 require an explicit `--docker-network` for the verified tester bridge; use
-`--allow-high-psi` only under the documented external-run guard.
+`--allow-high-psi` only under the documented external-run guard. Acceptance
+serializes host-touching work on
+`/home/vscode/vbpub-release-program-20261027/v1001.lock` by default. Select an
+alternate program home with `--lock-path PATH` or
+`TRUENAS_ACCEPT_LOCK_PATH=PATH`; the CLI value wins and the environment value
+wins over the unchanged default. See the
+[consumer guide](docs/CONSUMERS.md#choose-the-acceptance-lock-path).
