@@ -27,6 +27,16 @@ deep copy of the parsed declaration and asserts the rendered refusal text):
   was invisible to the lane (F2-1). A root equality is a lane-granularity invariant and
   cannot see this; a per-file check can, and the exclusion list is declared rather than a
   heuristic so nothing is skipped silently.
+* one file is never a target and an exclusion -- killed by appending an excluded file
+  (`crates/client/src/lib.rs`) to `assay-r1`'s targets, which would judge the file this
+  lane excuses.
+* an exclusion names a file that exists -- killed by declaring
+  `crates/eval/src/missing.rs`, an exclusion that excuses nothing because there is nothing
+  there (and a stale entry a later reader would trust).
+
+Both of those refusals were added after `--self-test` was written and had no case of their
+own, so deleting either loop left every lane green; the table below is the list the
+self-test must keep complete.
 
 Which files a root covers, not where it is listed, is what the two modes share, so order is not
 compared. Run `python3 -I tools/check-assay-roots.py` (silent on success, exit 0; 1 = drift or a
@@ -165,8 +175,14 @@ def under(target: str, root: str) -> bool:
     return target_path == root_path or root_path in target_path.parents
 
 
-def check(data: dict) -> list[str]:
-    """Return every refusal. An empty list is the pass, and the pass says nothing."""
+def check(data: dict, exclusions: dict[str, str] | None = None) -> list[str]:
+    """Return every refusal. An empty list is the pass, and the pass says nothing.
+
+    `exclusions` is the table to compare against, defaulting to [`EXCLUDED_TARGETS`]. The
+    `--self-test` passes its own copy so it can prove the stale-exclusion refusal without
+    editing the declaration it sits in.
+    """
+    excluded = EXCLUDED_TARGETS if exclusions is None else exclusions
     r1_roots = source_roots(data, R1)
     r2_roots = source_roots(data, R2)
     problems: list[str] = []
@@ -187,19 +203,19 @@ def check(data: dict) -> list[str]:
                 )
         # A declared target and a declared exclusion cannot describe one file: the exclusion
         # would be a stale entry, and the lane would judge the file it claims to leave out.
-        for target in sorted(set(targets) & set(EXCLUDED_TARGETS)):
+        for target in sorted(set(targets) & set(excluded)):
             problems.append(
                 f"{lane}: {target!r} is a judge.targets entry AND a declared exclusion"
             )
         for root in roots:
             for file in files_under(root):
-                if file in targets or file in EXCLUDED_TARGETS:
+                if file in targets or file in excluded:
                     continue
                 problems.append(
                     f"{lane}: {file} exists under a declared source root but is in no "
                     "judge.targets entry and in no declared exclusion"
                 )
-    for file in sorted(EXCLUDED_TARGETS):
+    for file in sorted(excluded):
         if not (project_root() / file).is_file():
             problems.append(
                 f"declared exclusion {file} does not exist; the list is stale and excuses nothing"
@@ -215,13 +231,13 @@ def self_test(data: dict) -> None:
             "the real declaration is already refused: " + "; ".join(baseline)
         )
 
-    def expect(label: str, mutate, expected: str) -> None:
+    def expect(label: str, mutate, expected: str, exclusions: dict[str, str] | None = None) -> None:
         case = copy.deepcopy(data)
         try:
             mutate(case)
         except (KeyError, TypeError, ValueError) as exc:
             raise SelfTestFailure(f"{label}: cannot apply the mutation: {exc}") from exc
-        refused = check(case)
+        refused = check(case, exclusions)
         if not refused:
             raise SelfTestFailure(f"{label}: the check accepted the mutated declaration")
         if expected not in refused:
@@ -272,6 +288,20 @@ def self_test(data: dict) -> None:
         drop_target(R1, "bins/probe/src/hostfacts.rs"),
         f"{R1}: bins/probe/src/hostfacts.rs exists under a declared source root but is in no "
         "judge.targets entry and in no declared exclusion",
+    )
+    # The two refusals the P-2 package added: one file cannot be judged and excused at once,
+    # and an excuse for a file that is not there excuses nothing.
+    expect(
+        "a target that is also a declared exclusion",
+        add_target(R1, "crates/client/src/lib.rs"),
+        f"{R1}: 'crates/client/src/lib.rs' is a judge.targets entry AND a declared exclusion",
+    )
+    expect(
+        "an exclusion that names no file",
+        lambda _case: None,
+        "declared exclusion crates/eval/src/missing.rs does not exist; the list is stale and "
+        "excuses nothing",
+        exclusions={**EXCLUDED_TARGETS, "crates/eval/src/missing.rs": "stale entry"},
     )
 
 
