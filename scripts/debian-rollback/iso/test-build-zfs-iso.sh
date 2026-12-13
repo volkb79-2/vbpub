@@ -36,8 +36,14 @@ cat >"$WORK/base/boot/grub/grub.cfg" <<'GRUB'
 source /boot/grub/config.cfg
 # Live boot
 menuentry "live" {
-  linux /live/vmlinuz-test
-  initrd /live/initrd-test
+	linux	/live/vmlinuz-test boot=live components quiet splash findiso=${iso_path}
+	initrd	/live/initrd-test
+}
+menuentry "live (fail-safe mode)" {
+	linux	/live/vmlinuz-test boot=live components memtest noapic noapm nodma nosplash vga=788
+}
+menuentry "Verify integrity" {
+	linux	/live/vmlinuz-test boot=live components verify-checksums
 }
 GRUB
 printf 'kernel\n' >"$WORK/base/live/vmlinuz-test"
@@ -151,6 +157,27 @@ grep -Fq 'dr.mode=auto' "$WORK/grub.cfg" \
   || { echo "FAIL synthetic-build: unattended ZFS menu entry lacks dr.mode=auto" >&2; exit 1; }
 grep -Fq '20-dr-zfs-autoinstall.sh' "$WORK/grub.cfg" \
   || { echo "FAIL synthetic-build: GRUB hook path does not match the staged .sh hook" >&2; exit 1; }
+# Every entry THIS builder writes must raise the RAM-backed overlay ceiling, or a 2048 MiB ZFS install cannot
+# link zfs.ko from the DKMS build (the default size=50% tmpfs is 983 MiB there and the link ran out).
+#
+# Earlier versions of this assertion counted ALL tab-indented `linux` lines and demanded that every one carry
+# the parameter. That invariant holds only for this test's own fixture: the real Debian Live base ships five
+# tab-indented `linux` lines (quiet/splash, fail-safe, verify-checksums and more) and NONE of them can carry
+# `overlay-size`, so the old assertion would have failed against a real base while the image it produced was
+# correct. An independent review reproduced exactly that (`linux lines: 5, overlay lines: 2` on a real build).
+# The invariant that actually matters is about the entries this builder emits, so anchor on them by their
+# hook path, match the parameter as a whitespace-delimited ARGUMENT (not a substring that a comment could
+# satisfy), and keep `|| true` on every grep: under `set -euo pipefail` a zero-match grep would abort the
+# script with no FAIL line at all.
+DRHOOK='live/config-hooks/20-dr-zfs-autoinstall.sh'
+[ "$(grep -Fc -- "$DRHOOK" "$WORK/grub.cfg" || true)" = 2 ] \
+  || { echo "FAIL synthetic-build: expected 2 entries for the ZFS hook, found $(grep -Fc -- "$DRHOOK" "$WORK/grub.cfg" || true)" >&2; exit 1; }
+linuxlines=$(grep -F -- "$DRHOOK" "$WORK/grub.cfg" | grep -Fc -- $'\tlinux\t' || true)
+overlaylines=$(grep -F -- "$DRHOOK" "$WORK/grub.cfg" | grep -Fc -- 'overlay-size=75% ' || true)
+[ "$linuxlines" = 2 ] \
+  || { echo "FAIL synthetic-build: expected 2 live linux lines carrying the ZFS hook, found $linuxlines" >&2; exit 1; }
+[ "$overlaylines" = "$linuxlines" ] \
+  || { echo "FAIL synthetic-build: $linuxlines live linux lines carry the hook but only $overlaylines pass overlay-size=75%" >&2; exit 1; }
 echo 'test-build-zfs-iso: staged /dr tree:'
 cat "$WORK/dr-tree"
 echo "test-build-zfs-iso: refusal cases and synthetic ISO staging OK"

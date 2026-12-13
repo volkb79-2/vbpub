@@ -22,7 +22,10 @@ sides non-empty. For example:
 ```
 
 Set `CONTROLLER_REPO` if you install the queue outside the checkout. Keep keys
-and provider tokens in their supported local credential stores. See
+and provider tokens in their supported local credential stores. The local
+configuration file accepts blank/comment lines and one `NAME=value` assignment
+per line; any line the loader cannot interpret refuses configuration loading
+with its file and line rather than continuing on defaults. See
 [configuration details](CONFIGURATION.md) and the
 [queue validation design](DESIGN-GUIDE.md#queue-lane-validation).
 
@@ -574,8 +577,6 @@ directory's lane declaration, then use the shared gate lock:
 
 ```bash
 cd scripts/controller
-CONTROLLER_HOME=${CONTROLLER_HOME:-"$HOME/controller"}
-. "$CONTROLLER_HOME/.env.controller.local"
 ./gate-run.sh suite
 ```
 

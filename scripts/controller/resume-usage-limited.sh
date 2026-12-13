@@ -12,7 +12,7 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 . "$SCRIPT_DIR/lib.sh"
 requested_exclude_prefixes=${RESUME_EXCLUDE_PREFIXES-}
 had_exclude_prefixes=${RESUME_EXCLUDE_PREFIXES+x}
-controller_init
+controller_init || exit 2
 if [[ -n $had_exclude_prefixes ]]; then RESUME_EXCLUDE_PREFIXES=$requested_exclude_prefixes; fi
 
 usage() {
