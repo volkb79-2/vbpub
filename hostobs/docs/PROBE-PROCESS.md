@@ -85,9 +85,10 @@ archive: `Arc` publish, the sampler's deadline schedule and the stall evidence (
    every client's reply and subscription tick. A stall shorter than a tick interval delays that
    tick; a longer stall lets the sampler publish several ticks, then the next `begin_turn` loads
    only the newest sequence and the server delivers that tick once. Eventfd wakeups coalesce.
-4. A read verb never answers "not yet". Before the first tick it answers `Unavailable`. A history verb is
-   answered from an in-RAM published index or refused; until P-16 the history verbs stay unserved
-   (`unknown-verb`, design R11).
+4. A read verb never answers "not yet". Before the first tick it answers `Unavailable`. A history
+   verb whose source the backend declares is answered from an in-RAM published index; a backend
+   with no such source does not advertise it and answers `unknown-verb` (P-3, design R11's
+   step 9), never a retryable `budget`.
 5. With D5 every request therefore finishes in the turn that parsed it: there is no completion to
    route back, so there is no request record.
 
@@ -346,9 +347,11 @@ systemctl_path = "/usr/bin/systemctl"
                                    # required; absolute, no `..`; the systemd client the
                                    # resolver executes
 facts_max_age_ms = 5000            # required; 100..=60000; a record older than this is stale;
-                                   # derived from probe.tick_ms: five publication windows
+                                   # policy: five times the shipped probe.tick_ms, and the age
+                                   # is measured from the acquisition's completion, not a tick
 facts_max_entries = 256            # required; 1..=4096; the map's entry bound and queue capacity
-facts_max_bytes = 524288           # required; 32768..=16777216; the map's stored-byte bound
+facts_max_bytes = 524288           # required; 32768..=16777216; the map's projected wire-byte
+                                   # bound (the reply-bound arithmetic, not heap bytes)
 ```
 
 - `levels` is a non-empty subset of `observe`, `operator` and `observer`, with no duplicates.
@@ -368,11 +371,15 @@ facts_max_bytes = 524288           # required; 32768..=16777216; the map's store
   older than this answers `facts-stale` even when the refresh queue is full; a cold name with
   no record and a full queue answers `facts-overloaded`. It is required, like the two map bounds:
   `facts_max_entries` (also the refresh queue's capacity) and `facts_max_bytes` (the map's
-  conservative stored-byte charge). At either bound the worker evicts the oldest entry first.
+  projected wire-byte charge -- each record's reply-bound size, not its heap size). At either
+  bound the worker evicts the oldest entry first.
   A missing value is a start-up refusal (`serde`'s missing-field error names the key); a value
-  outside its range is a semantic refusal naming the key at its line. The shipped 5 s is
-  **derived** from `probe.tick_ms`: it is five publication windows at the shipped 1000 ms, and
-  the deployment changes both together when it changes either. The window answers the
+  outside its range is a semantic refusal naming the key at its line. The shipped 5 s is a
+  chosen consumer-policy multiple: five times the shipped `probe.tick_ms` (1000 ms here). It is
+  NOT counted in publication windows, because the record's timestamp is taken when the
+  acquisition completes on the monotonic clock, which has no relation to the tick's phase; it is
+  a policy choice whose cost is that a fresh record is up to one window late. The deployment
+  changes both values together by policy when it changes the tick. The window answers the
   consumer's decision question (how old a limit fact may be when a reader acts on it), not the
   sampler's publication cadence.
 - `store.dir` and `store.tmpfs_dir` are absolute, have no `..` component or control character,

@@ -108,6 +108,7 @@ holds the full bodies.
 | HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | CLOSED (2026-12-12): `crates/act/src` is declared in both lanes, and `assay-r1` rendered a real R1 verdict at `08660e7d9` — PASS, 70 considered, 48320/49776 = 97.07 % (`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json`) |
 | HOB-131 | No host had answered the eight metric readers HOB-129 added; HOB-100's criterion 2 (45 columns for 54 requested names) and criterion 5's per-cgroup half were open | Major | CLOSED (2026-12-12 third VM run): 60 ticks of 53 dense columns, all eight readers answered on a guest, 7 named + 36 enumerated cgroup captures, `resource-limits` unchanged, `ASSESS PASS` (`.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob131-vm-20261212/REPORT.md`) |
 | HOB-132 | Two host answers whose **values** are still only unit-tested: the `zswap` value path (needs a guest with zswap and a swap device) and `cpu.max`'s readable quota/period branch (needs a real `CPUQuota=` unit) | Minor | HALF CLOSED (2026-12-13): the `cpu.max` branch is measured on two hosts — v1001 `300000 100000`, r1002 `400000 100000`, each equal to the kernel's own `cpu.max`; the `zswap` half stays OPEN |
+| HOB-138 | Host-fact freshness is `CLOCK_MONOTONIC`, which stops while the host is suspended, so a suspended laptop/VM resumes with records that are arbitrarily old while the map still calls them fresh | Minor | OPEN (2026-12-13, answered from the tree; the review's F2-9) |
 | HOB-137 | `assay.toml`'s `assay-r1` comment quotes `15100 / 15723` executable lines (96.04 %) as the measured coverage, while the only green receipt says `48320 / 49776` (97.07 %) at `08660e7d9` — the lane's own document does not describe the lane's own measurement | Minor | OPEN (2026-12-13) |
 | HOB-136 | The coverage floors measure a denominator where **46 % of the judged lines are inline `#[cfg(test)]` test code** (serve 55.6 %), so "serve line coverage 98 %" is not a statement about product code | Minor | OPEN (2026-12-13, measured; review decision D's third clause) |
 | HOB-135 | `snapshot_at`, `series_batch` and `procs` are advertised in `hello.verbs` at observe and operator but cannot be served without a history tier or a process source; a probe without them answers `budget {"pool":"rows"|"procs"}` — "you asked for too much" for a permanent "this source does not exist" | Minor | OPEN (2026-12-13, measured on v1001; review decision C) |
@@ -2602,3 +2603,28 @@ receipt's path is written in the comment so the next reader can check it.
 
 Source: the package-1 evidence run (2026-12-13), which needed the receipt to answer "is there a live
 R1 verdict for this head?" and found the lane's own prose disagreeing with it.
+
+## HOB-138 — Freshness is monotonic, so a suspend does not age a host-facts record
+
+**Where:** `bins/probe/src/main.rs:139-144` (the worker's clock is `SystemClock::mono_ns()`),
+`crates/kernel/src/clock.rs:11` and `:211-214` (`CLOCK_MONOTONIC`, "it stops while the system is
+suspended"), `bins/probe/src/hostfacts.rs:479` (`acquired_ns = clock()` after the acquisition),
+`docs/WIRE.md` §4.13 and `docs/CONSUMERS.md` (they do not state the property).
+
+The review could not settle this by reading; the tree answers it: every age in the host-facts path is
+`CLOCK_MONOTONIC`, and the kernel's own clock contract says intervals come from it *because* it
+excludes suspend. So after a two-hour suspend, a record acquired just before it is still "fresh" —
+`facts_max_age_ms = 5000` bounds elapsed *monotonic* time, not real time, and the map will serve a
+two-hour-old systemd resolution as a fresh fact. The kernel's choice is deliberate and right for
+intervals; what is missing is the consequence, stated where a consumer reads it.
+
+**Not a defect of the worker, a fact of the contract.** Do not switch the clock: `CLOCK_BOOTTIME`
+would make every interval include suspend time and change what a "fresh" record means everywhere.
+The fix is documentation in the two places that own it — `PROBE-PROCESS.md` (the worker's clock and
+why) and `CONSUMERS.md` (one sentence: freshness is monotonic, so a suspend does not age a record; a
+consumer that needs wall-time freshness compares its own timestamps).
+
+**Exit criteria.** Both documents state it; a reader can answer "what happens to a record across a
+suspend?" without reading the code; no behaviour change is claimed or made.
+
+Source: the 2026-12-13 series review, F2-9 (a question it could not settle by reading), answered here.

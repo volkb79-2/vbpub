@@ -145,12 +145,14 @@ fn serve(config_path: &Path) -> Result<i32, ProcessError> {
     )
     .map_err(|error| ProcessError::Startup(StartupError::FactsWorker(error)))?;
     let backend_clock = clock;
+    let caps = config.caps();
     let backend = ProbeBackend::new(
         identity,
         Arc::clone(&published),
         store,
         annotator,
         host_facts,
+        caps,
         move || backend_clock.mono_ns(),
     );
     let server = Server::new(limits, backend);

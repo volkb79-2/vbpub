@@ -412,7 +412,8 @@ verb other than `hello` is `hello-required` on its own `corr`, `hello` with a `c
 `bad-frame` `corr` 0 (both fatal); (5) a verb not in the table or reserved (§4.13): `unknown-verb`; (6) a
 verb the level does not know: `forbidden`; (7) `hello` when already answered, either mode: `bad-request`
 `{"key":"verb"}`; (8) retired (JSON mode never reaches a level with BLK verbs, §1.3); (9) a verb known at the
-level but not served there by this build: `unknown-verb`; (10) `too-many-requests` (non-fatal, `detail {}`) for a
+level but not served there by this build, or whose answer needs a backend source this
+backend does not hold: `unknown-verb`; (10) `too-many-requests` (non-fatal, `detail {}`) for a
 one-block verb while the connection's Query pool is not empty, or a `series_batch` at the
 per-connection history cap (§5.1 "No request waits"); the one other `too-many-requests` is judged at
 step 12; (11) the argument schema: `bad-request` with the schema path (a `hello` with a JSON-mode
@@ -432,37 +433,44 @@ value must fit the field's own type (`proto.minor` is a `u16`: 65,536 is `bad-re
 4.3 **Verbs by level** (✓ = served; JSON = REP only; BLK = REP + BLOCK* + END; JSON mode exists only
 at observer and control, which serve no BLK verb, §1.3):
 
-The `hello.verbs` array at a level lists exactly the verbs that level serves, in the order of the
-server's verb table (`crates/serve/src/verbs.rs`, which is this table's order): observe and operator
-list `hello`, `status`, `current`, `subscribe`, `unsubscribe`, `snapshot_at`, `series_batch`,
-`events`, `spans`, `procs`; observer lists `hello`, `annotate`. M3 B6 serves `events`, M3 B7
-`spans`, and P5b-3 serves the three query verbs `snapshot_at`, `series_batch` and `procs` at
-observe and operator. The three are served, but the probe's live and test backends still declare
-`unavailable_query_backend!`: no production history store, `/proc` reader, cgroup-membership or
-provenance reader exists yet (P5c, `HOB-62`), so on a live probe they answer `budget`
-(`{"pool":"rows"}` for `snapshot_at` and `series_batch`, `{"pool":"procs"}` for `procs`) rather
-than data, and the fixed backend behind the unit tests is bring-up data only.
+The `hello.verbs` array at a level lists exactly the verbs **this probe answers** at that level,
+in the order of the server's verb table (`crates/serve/src/verbs.rs`, which is this table's order).
+It is not "the verbs this server version knows": each optional query verb names the backend source
+its answer reads (the `Needs` column below and §4.8, §4.9, §4.11), and the array contains only the
+verbs the serving backend holds that source for. A verb absent from the array is permanently
+unavailable on this probe: a lawful request for it answers `unknown-verb` (§4.2 step 9), never the
+retryable `budget`. The shipped probe holds no history tier and no process reader, so its observe
+and operator `hello` lists `hello`, `status`, `current`, `subscribe`, `unsubscribe`, `events`,
+`spans`; observer lists `hello`, `annotate`, `resource-limits`; control lists `hello`, `status`.
+The same derived decision builds the array and the step-9 answer, so an advertised verb and a
+dispatched verb cannot disagree; a backend that installs a source (P5c, `HOB-62`) adds the verbs
+that source answers and nothing else.
 
-| Verb | observe | operator | observer | control | Shape | Since |
-|---|---|---|---|---|---|---|
-| hello | ✓ | ✓ | ✓ | ✓ | JSON | M2 |
-| status | ✓ | ✓ | | ✓ (relayed) | JSON | M2 |
-| current | ✓ | ✓ | | | BLK | M2 |
-| subscribe / unsubscribe | ✓ | ✓ | | | BLK / JSON | M2 |
-| snapshot_at | ✓ | ✓ | | | BLK | P5b-3 |
-| series_batch | ✓ | ✓ | | | BLK | P5b-3 |
-| events | ✓ | ✓ | | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
-| spans | ✓ | ✓ | | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
-| procs | ✓ (no cmdline) | ✓ (+cmdline) | | | JSON | P5b-3 |
-| annotate | | | ✓ | M6, relayed by `act`; `unknown-verb` until then | JSON | M3 |
-| export | reserved for M6 | reserved for M6 | | | BLK | M6 reserved |
-| resource-limits | | | ✓ | | JSON | `resource-limits/1`, M5 |
-| window-open, window-close | | | reserved for M5 | | JSON | M5 reserved |
-| version, host, session.start/stop/status/watch/list/spans, gc, reload | | | | reserved for M6 | JSON (`watch`: REP + EVT* + END) | M6 reserved |
+| Verb | observe | operator | observer | control | Shape | Needs | Since |
+|---|---|---|---|---|---|---|---|
+| hello | ✓ | ✓ | ✓ | ✓ | JSON | — | M2 |
+| status | ✓ | ✓ | | ✓ (relayed) | JSON | — | M2 |
+| current | ✓ | ✓ | | | BLK | — | M2 |
+| subscribe / unsubscribe | ✓ | ✓ | | | BLK / JSON | — | M2 |
+| snapshot_at | ✓ (when sourced) | ✓ (when sourced) | | | BLK | history | P5b-3 |
+| series_batch | ✓ (when sourced) | ✓ (when sourced) | | | BLK | history | P5b-3 |
+| events | ✓ | ✓ | | M6, relayed by `act`; `unknown-verb` until then | JSON | — | M3 |
+| spans | ✓ | ✓ | | M6, relayed by `act`; `unknown-verb` until then | JSON | — | M3 |
+| procs | ✓ (no cmdline) | ✓ (+cmdline) | | | JSON | process reader | P5b-3 |
+| annotate | | | ✓ | M6, relayed by `act`; `unknown-verb` until then | JSON | — | M3 |
+| export | reserved for M6 | reserved for M6 | | | BLK | — | M6 reserved |
+| resource-limits | | | ✓ | | JSON | — | `resource-limits/1`, M5 |
+| window-open, window-close | | | reserved for M5 | | JSON | — | M5 reserved |
+| version, host, session.start/stop/status/watch/list/spans, gc, reload | | | | reserved for M6 | JSON (`watch`: REP + EVT* + END) | — | M6 reserved |
+
+`Needs` names the backend source a verb's answer reads: `history` for `snapshot_at` and
+`series_batch`, a process reader for `procs`, `—` for the verbs every build answers.
 
 A known verb at the wrong level is `forbidden`; an unknown verb is `unknown-verb`. Observe and
-operator serve `events`, `spans`, `snapshot_at`, `series_batch` and `procs`; observer serves
-`hello, annotate, resource-limits`.
+operator serve `events` and `spans` unconditionally, and `snapshot_at`, `series_batch` and `procs`
+only when the backend declares the `Needs` source; observer serves `hello`, `annotate` and
+`resource-limits`. `unknown-verb` also covers a verb this build knows and the level knows but the
+backend holds no source for: it is a permanent absence on this probe, not a temporary budget.
 
 4.4 **hello** — args `{"client": str ≤ 64, "proto": {"major": 1, "minor": u16}}` (binary: `proto` MUST
 equal the client's own prefix, major 1 and its highest minor C, not the negotiated N, else `bad-request`
@@ -486,8 +494,10 @@ u32, "max_block_bytes": u32, "max_rows": u32, "max_block_buckets": u32,
 §5.1, plus defaults `max_rows` 1,024 (D-W52), `max_block_buckets` 4,096, `max_page_blocks` 64,
 `min_interval_ms` 1,000, `tick_ms` 1,000 (levels that serve no block verb report the block keys as
 0: `max_subscriptions`, `client_queue_bytes`, `query_queue_bytes`, `max_block_bytes`, `max_rows`,
-`max_block_buckets`, `max_page_blocks`, `min_interval_ms` and `tick_ms`; `verbs` lists the verbs served
-at the level now). `features` ⊆ {`peak_reset`, `placement`, `damon`, `enrich`}. A client MUST NOT assume a limit it
+`max_block_buckets`, `max_page_blocks`, `min_interval_ms` and `tick_ms`; `verbs` lists the verbs
+this probe answers at the level now: served there by this build and backed by the source each
+needs (§4.3), not the verbs the server version knows). `features` ⊆ {`peak_reset`, `placement`,
+`damon`, `enrich`}. A client MUST NOT assume a limit it
 was not given.
 
 `epoch` is the `CLOCK_BOOTTIME` nanoseconds at probe start (§6.4), an exact `u64` (§8.3): a client
@@ -551,14 +561,16 @@ facts; host readings from `/proc` and `/sys` and daemon `probe.*` metrics appear
 `absent` on every other row, while cgroup columns are dense and carry a quality code on every row
 (a missing or failed reading has a non-measured placeholder, never a measured zero).
 `probe.cgroups_skipped` counts cgroups and directory listings the walk left out in that tick
-(a refused listing counts once). The walk is bounded by the row cap, `max_rows + 1`: it visits
-at most that many cgroups, holds at most that many candidates on its stack, and never descends
-past the cap or past a label longer than the model's label bound. The count therefore covers the
-cgroups the walk **saw** and did not publish — at the row cap, at the stack bound, or with an
-unusable identity or label — and it is a lower bound ("at least N"): a subtree below a cgroup
-the walk never listed is not counted at all. A directory whose name is not valid UTF-8 has no
-label at all: labels are UTF-8 strings, no escaped spelling exists, and the cgroup is counted
-once while neither it nor its subtree is published (`D-P6A-2`).
+(a refused listing counts once). The walk is bounded by the row cap, `max_rows + 1`: it visits at
+most that many cgroups, holds at most that many candidates on its stack, and never descends past
+the cap or past a label the model refuses (too long, or carrying a control byte — the model's
+own label rule). The count therefore covers the cgroups the walk **saw** and did not publish —
+at the row cap, at the stack bound, or with an unusable identity or label — and it is a lower
+bound ("at least N"): a subtree below a cgroup the walk never listed is not counted at all,
+while a cgroup the walk could not list — one popped after the visit bound was spent, or one
+whose own directory listing was refused — is counted once. A directory whose name is not valid
+UTF-8 has no label at all: labels are UTF-8 strings, no escaped spelling exists, and the cgroup
+is counted once while neither it nor its subtree is published (`D-P6A-2`).
 
 **Where the host facts come from.** `/proc/stat` gives `cpu.busy_pct`, from the sampler's own two
 readings of the aggregate `cpu` row; its interval is the sampler's tick period widened by any skipped
@@ -624,7 +636,9 @@ and this note adds no field, no value and no rule to it.
 "provenance": bool}`. REP result `{"resolved": {"tier": str, "bucket_real_ns": i64, "step_ms": u32,
 "covered_ms": u32}, "provenance": [object] (≤ 64 objects, each ≤ 4 KiB encoded) | null}`; one live-shaped BLOCK (rows + columns,
 `t_off_us = 0`, header `real_ns = bucket_real_ns`); END `complete`; the one-block refusals of §5.1
-apply. Outside retention: `not-found`.
+apply. Outside retention: `not-found`. The verb needs a readable history tier: a backend that
+declares none does not list it in `hello.verbs` and answers a lawful request `unknown-verb`
+(§4.2 step 9), never `budget`.
 
 4.9 **series_batch** — args `{"selection": Selection, "from_real_ns": i64, "to_real_ns": i64,
 "step_ms": u32 (0 = coarsest tier covering the range), "aggs": [agg-name] (1..4), "cursor": str|null,
@@ -648,7 +662,9 @@ reason `complete` or `page` with `next`. **Packing (deterministic):**
    `n_rows` = buckets, `dropped = 0`.
 A client continues with the same args and `cursor = next`; the cursor is bound to every arg except
 `cursor` and `max_blocks` (a continuation may change its page size); a cursor from another epoch or
-other args is `cursor-invalid`.
+other args is `cursor-invalid`. The verb needs a readable history tier: a backend that declares
+none does not list it in `hello.verbs` and answers a lawful request `unknown-verb` (§4.2 step 9),
+never `budget`.
 
 4.10 **events / spans**
 
@@ -734,7 +750,9 @@ session-sourced `cpu_seconds`, stall deltas, I/O bytes and memory summaries; tho
 {"scanned": u32, "total": u32, "scan_age_ms": u32, "complete": bool}, "next": cursor|null}`.
 `cmdline` is the first 4,096 B of `/proc/<pid>/cmdline` (NUL separators as spaces, cut at a UTF-8
 boundary). A page holds at most `limit` items and ends earlier, with `next`, before the item that would
-push the REP over `max_reply_bytes` (§5.1 reply sizes).
+push the REP over `max_reply_bytes` (§5.1 reply sizes). The verb needs a process reader: a backend
+that declares none does not list it in `hello.verbs` and answers a lawful request `unknown-verb`
+(§4.2 step 9), never `budget`.
 
 4.12 **annotate** — args `{"kind": "begin|end|point", "name": name, "key": str ≤ 64 | null, "ctx": {...}
 (as 4.10), "outcome": str|null (end only), "code": str ≤ 64 | null, "attrs": {key: str} (≤ 8 pairs,
@@ -839,9 +857,25 @@ refused, never repaired into a trusted one, and the root list itself is normalis
 An absolute `ControlGroup` must be normalised the same way before any slice file is opened; one
 that is not is `cgroup-path-not-normalised`. A property the resolver's answer did not carry,
 or one it carried twice, established nothing about that link and is `internal` (never
-last-wins, and never `unit-not-loaded` or `unit-not-running` by omission); an explicitly empty
-`ControlGroup` is `unit-not-running`, an explicitly empty `FragmentPath` is `unit-not-loaded`,
-and a value that is not valid UTF-8 established nothing either. The serve turn does not acquire these
+last-wins, and never `unit-not-loaded` or `unit-not-running` by omission); a value that is not
+valid UTF-8 established nothing either. The unit rules are then applied in this order, and the
+first that matches answers:
+
+1. an explicitly empty `FragmentPath` means no authored definition exists, whatever `LoadState`
+   says, and is `unit-unresolvable`. systemd synthesises a `.slice` unit from the requested name's
+   `Slice=` chain and reports it `loaded` with an empty fragment (HOB-134), so a name that exists
+   nowhere must not answer "there is such a unit, but not mine";
+2. `LoadState=not-found` is `unit-unresolvable` (systemd does not know the name);
+3. any other `LoadState` than `loaded` is `unit-not-loaded` (a masked, transient or foreign unit
+   looks live but proves nothing);
+4. a non-empty `FragmentPath` that is not a normalised absolute path strictly below an authored
+   root is `unit-not-loaded` (a transient unit's `/run/systemd/transient/...` fragment is the real
+   shape of this case);
+5. an explicitly empty `ControlGroup` is `unit-not-running`; it is checked after the fragment
+   rules, so a synthesised inactive slice (both fields empty) is `unit-unresolvable`, not
+   `unit-not-running`.
+
+The serve turn does not acquire these
 facts: one bounded acquisition worker resolves the unit and reads every enclosing slice, and a
 request reads only the worker's published record. A name the worker has never attempted answers
 `facts-cold` immediately and admits one refresh; a record older than the configured maximum age
@@ -1418,6 +1452,10 @@ selector (§4.2) and the `resource-limits` verb (§4.13). `PROTO_MINOR` is 2 (`H
 `facts-overloaded`, `facts-source-lost`, `facts-too-large` (the request refusals of
 `resource-limits/1`, §4.13; a code added to that capability later keeps the minor of the verb that
 introduced it, §9.1).
+`unknown-verb` is one code with two causes, both permanent for a connection: a verb not in the
+table or reserved (§4.2 step 5), and a verb the level knows but this build does not serve there or
+whose answer needs a source this backend does not hold (step 9). `budget` is never its
+substitute; a client retries after `budget`, not after `unknown-verb`.
 The connection-fatal ones are the ten `Code::fatal()` marks, in §5.4's own order; they are a set,
 so that sentence does not define a second ordering.
 **This list is the registry `fixtures/registry/error-codes.json`**, which holds each code's name,

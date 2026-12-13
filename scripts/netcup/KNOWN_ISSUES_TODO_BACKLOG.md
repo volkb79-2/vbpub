@@ -2218,3 +2218,18 @@ Fix: classify by the step's own status rather than by the clock — `timeout -s 
 and report `CUT-SHORT` only for that status (the exact status — `124` for the timeout itself or `137` for the killed child — must
 first be measured on the host's own coreutils, which no test here can do). Close when a test makes a tree error land inside the
 final second of an expired window and gets `STORE-COLLECT-FAILED`, not `CUT-SHORT`.
+
+## NC-79 — a runner-directory document landed on `main` naming a host, reddening the `suite` lane
+
+**Status:** FIXED 2026-12-13. Source: the controller of the B658 / plat-34a merge queue, 2026-12-13 05:20Z.
+
+`runner/tests/test_runner_scripts.py::test_tracked_runner_files_are_host_agnostic` refuses any file in `scripts/netcup/runner/`
+that names a host identity (`r1002`, the IP prefixes, the certificate serials). A 2026-12-13 evidence note added to
+`runner/README.md` quoted its own measured incident with the host name twice, so `origin/main` `dc57b60dc` was red on
+**three** tests, not NC-75's two, and every branch merging main inherited that third red. The guard did its job — it
+caught the file within one lane run — but the note had already landed, because the same lane is not run by the topic that
+wrote the prose.
+
+Fix: the two host names are scrubbed to "one of the two gate hosts" / `<that host>`, keeping the measurement, its date and
+its remedy (the paragraph teaches the same lesson without an identity). The lane is green again at NC-75's two.
+Close when the scrub is on `main` with a `suite` lane proving the floor.

@@ -35,8 +35,8 @@
 | KI-207 | OPEN (filed 2026-11-24, KI-141 parts 6+7 review: three stale "first release" / "asynchronous R2" comments) | — |
 | KI-206 | BY DESIGN (filed 2026-11-24, the `release-gate` lane needs GitHub auth: local or release transaction only, never a remote-gate lane) | — |
 | KI-205 | OPEN (filed 2026-11-24, P-core-06 review follow-ups: watchdog escaped PIDs unprinted, SystemExit(143) swallowed by refusal handlers, test gaps, stale 0.3.0 prose) | — |
-| KI-204 | OPEN (filed 2026-11-24, tester-unified/build-image.sh by hand: undeclared env and builder assumptions) | — |
-| KI-203 | OPEN (filed 2026-11-24, operator challenge: promotion refuses a clean merge when main touched the project) | — |
+| KI-204 | CLOSED/FIXED at `17545cf91` (filed 2026-11-24, tester-unified/build-image.sh by hand: undeclared env and builder assumptions; `c36bc5a6e` implemented the documented inputs, builder selection and fake-boundary tests, and `17545cf91` fixed the refusal ordering found by the post-merge gate) | `c36bc5a6e`, `17545cf91` |
+| KI-203 | FIXED IN THIS BRANCH (reports main's project-path advances and promotes a clean merge; conflict and merge failure still refuse) | promotion-20261213 |
 | KI-202 | WON'T FIX by operator decision 2026-12-10 (documented as meaningless: the badge names whichever product released last and cannot be cleared — `false` is a no-op, only `true` moves it; prerelease/draft publishing was rejected because the installer's own resolver skips prereleases). The README now says so explicitly. Its installer single-page half is FIXED in this branch | — |
 | KI-201 | OPEN (filed 2026-11-24, test-policy-v0.1.0 push failure) | — |
 | KI-200 | OPEN (filed 2026-11-24, Opus design review) | — |
@@ -58,17 +58,17 @@
 | KI-184 | FIXED 2026-11-18 (every line in one multi-line write is processed at a severity boundary) | `54b9d3b75` |
 | KI-183 | OPEN (the wheel-builder and probe rows and the cmru gate rows of the release preflight run only for a release that includes cmru; solved by KI-190, declared preflight) | — |
 | KI-182 | FIXED 2026-11-18 (the release preflight checks the DinD sidecar image of every project in the scope that has an `--enable-docker` step) | see KI-182 entry |
-| KI-181 | OPEN (`dist_dir` containment still accepts project-owned directories such as `src`, `.git` or a symlink to another project directory) | — |
+| KI-181 | FIXED IN THIS BRANCH (Git-derived staging-path ownership, symlink, and tracked-content refusals; code `23ee9e3f6`, follow-up `2a5d66331`) | `23ee9e3f6`, `2a5d66331` |
 | KI-180 | FIXED IN THIS BRANCH (P-core-06; procio defers signals across spawn and closes pipes in `finally`) | P-core-06 |
-| KI-179 | OPEN (`cmru abandon` withholds a superseded release candidate whose content is on main and offers no operator path) | — |
+| KI-179 | FIXED IN THIS BRANCH (`cmru abandon` retires an unreachable, untagged candidate despite a changed retry tag, with evidence and a recheck; tagged/reachable/indeterminate candidates stay withheld) | this branch |
 | KI-178 | FIXED IN THIS BRANCH (P-core-06; items 3-4 added to the earlier 2026-11-18 bounded-drain/group-reaping implementation) | P-core-06 (items 3-4; earlier `4d9ecf912`, `4b59e8740`, `d21e1921b`) |
 | KI-175 | FIXED 2026-11-18 (`dist_dir` must be a strict descendant of `project_root` at parse time and is rechecked before every recursive removal) | `f582481c4` |
 | KI-173 | FIXED 2026-11-16 (estate argv failures explain shell-expanded values for typed options and their environment fallback) | `f20d3ae566e60f591638f9bc5e66e9bfd7e38a39` |
-| KI-171 | OPEN (the packaged cmru-cli SKILL is grammar-checked but not coverage-checked: a verb or flag a release adds can be missing from it with every existing test green) | — |
+| KI-171 | FIXED IN THIS BRANCH for coverage (the skill now covers every registered leaf verb and public parser option; generation from `docs/cli-surface.json` remains open under P-core-15) | this branch; P-core-15 remains open |
 | KI-170 | OPEN (bundle validator outcomes pinned; SPEC wording and R2 lane-cost policy remain) | — |
 | KI-169 | FIXED 2026-11-16 (bundle/client staging paths are resolved, disjoint descendants of `dist_dir`, and rechecked before cleanup) | `493ecc6a2ba9a885d748de350210ee06a85af66b` |
 | KI-168 | FIXED 2026-11-16 (configured wheel-builder and cgroup-probe images are checked before release dispatch) | `953e3668e` |
-| KI-167 | OPEN (case-sensitive suffix checks, no `.env` / `.env.*` prefix class and an incomplete name list can miss secret-class paths) | — |
+| KI-167 | FIXED IN THIS BRANCH (case-insensitive protected suffixes, `.env` / `.env.*` prefix matching, expanded exact names, and configurable additive names; code `750fc8f75`, follow-up `2a5d66331`) | `750fc8f75`, `2a5d66331` |
 | KI-166 | FIXED (included bundle source symlinks could dereference and ship their targets) | `f2b56b12743f6a764bbadefa8b937c1bd642b32f` |
 | KI-165 | OPEN (item 2 fixed; items 1, 3, 4, 5 and 6 remain) | `f2b56b12743f6a764bbadefa8b937c1bd642b32f` |
 | KI-164 | FIXED (`bundle-build` removes bundle and wheel staging trees after a successful archive by default) | `d6cd7fb54aff97dfb47fb7a537e0d31b0d7af3e0` |
@@ -77,7 +77,7 @@
 | KI-161 | FIXED 2026-11-18 (`cmru versions resolve` and `init` edit only the values and tables they own; comments, blank-line runs and multi-line values stay byte-identical; unsupported shapes are refused with the hand edit named) | `7b3364a7b` (merged into main by `5f862034b`) |
 | KI-176 | FIXED 2026-11-18 (every manifest-contradicting target is reported in one run with the exact `package.json` edit; nothing is written) | `7b3364a7b` (merged into main by `5f862034b`) |
 | KI-177 | FIXED 2026-11-18 (same mechanism as KI-161; the mdt-cockpit ADVISORY comment shape is a regression test) | `7b3364a7b` (merged into main by `5f862034b`) |
-| KI-160 | OPEN (post-promotion evidence retention can exit 1 after a successful release) | — |
+| KI-160 | FIXED IN THIS BRANCH (missing declared evidence degrades to exit 6 while retaining every available log, artifact, and evidence path) | promotion-20261213 |
 | KI-159 | FIXED 2026-11-18 (the per-minor KI-79 window is removed; standing release rule, operator decision 2026-11-18) | `0e6e28f8b` |
 | KI-141 | OPEN (pointer since 2026-11-24: R2 owed on the latest release at all times, tracked in the T3 ledger via KI-199 and assay B562; no version upper bound after KI-159) | — |
 | KI-79 | FIXED 2026-11-18 (`gate-provisional` renamed `release-gate`; no version window; R2 owed asynchronously, recorded by marker, manifest and KI-141) | `0e6e28f8b` |
@@ -3750,7 +3750,7 @@ Only 10 of the 40 slowest tests use repositories (`test_release_end_to_end_real_
 
 ## KI-160 - successful promotion can exit 1 before retaining artifacts when declared gate evidence is missing
 
-**Status:** OPEN (filed 2026-11-12); severity: major (post-promotion reporting and release evidence).
+**Status:** FIXED IN THIS BRANCH `promotion-20261213`; formerly OPEN (filed 2026-11-12); severity: major (post-promotion reporting and release evidence).
 
 **Finding.** The `cmru-v7.3.0` release completed its tag, wheel publication, push, and promotion, then exited 1 while retaining outputs because `cmru/cmru.toml` declared `coverage.json` even though Assay produced it only inside its isolated lane snapshot. The missing path caused the all-or-nothing retention pass to stop before collecting either gate evidence or built artifacts. Correcting CMRU's declaration to `.assay` removes this trigger, but a different missing declared path can still make a publicly promoted release appear to have failed and leave no retained artifact directory.
 
@@ -4463,7 +4463,7 @@ Source: vbpub-edge, via the main controller (get.py investigation), 2026-11-24.
 
 ## KI-203 - promotion refuses a clean merge when origin/main changed the released project's paths
 
-**Status:** OPEN (filed 2026-11-24, operator challenge); severity: medium.
+**Status:** FIXED IN THIS BRANCH `promotion-20261213`; formerly OPEN (filed 2026-11-24, operator challenge); severity: medium.
 
 `transaction._merge_origin_main_into_candidate` (`transaction.py:3609`, the refusal at about :3655-3662) refuses to promote a published release when origin/main advanced AND `git diff merge-base..origin/main -- <project paths>` is non-empty, even when the merge itself is clean. The stated reason is that "merging would land content that differs from what was gated and published". On 2026-11-24 the mdt-cockpit release published, then refused promotion because main had touched `mdt-cockpit/CHANGES.md`, its backlog and `host-setup/*`. The main controller landed it by hand with a clean merge, and the `[Unreleased]` entries from main stayed unreleased.
 
@@ -4505,7 +4505,7 @@ Source: the operator via the main controller, 2026-11-24 (mdt-cockpit release).
 
 ## KI-204 - tester-unified/build-image.sh run by hand has undeclared env and builder assumptions
 
-**Status:** OPEN (filed 2026-11-24); severity: low.
+**Status:** CLOSED/FIXED at `17545cf91`; severity: low. `c36bc5a6e` implemented the wanted contract, and the post-merge gate found that the new prerequisite sweep pre-empted specific argument refusals; `17545cf91` moved it below argument validation while retaining one combined report for all remaining missing inputs.
 
 Building `tester-unified:wave-20261124b` by hand on the cockpit (P-core-05) failed twice before it worked:
 - `build-image.sh` calls `cmru tester-gate` as a host-slice preflight. That needs six values (`CMRU_TESTER_UNIFIED_IMAGE`, `CMRU_TESTER_MEMORY`, `CMRU_TESTER_MEMORY_SWAP`, `CMRU_TESTER_CPUS`, `CMRU_TESTER_PIDS_LIMIT`, `CMRU_TESTER_CGROUP_PROBE_IMAGE`), which normally come from `cmru.orchestration.toml` through `cmru release`. The script neither sets them nor names them in its usage text.
@@ -4518,6 +4518,8 @@ Building `tester-unified:wave-20261124b` by hand on the cockpit (P-core-05) fail
 - Tests at a fake docker/cmru boundary.
 
 Source: vbpub-core, P-core-05 image build, 2026-11-24.
+
+**Outcome (2026-12-13).** The six tester-gate inputs are named in `--help`, and a direct build reports every remaining missing input together before downloading or building. `--builder NAME` selects the Buildx builder with `TESTER_UNIFIED_BUILDER`/`mdt-managed` as the default; the usage explains why a local-only base needs `default`, and invalid names are refused. The README documents the hand build, while `cmru/tests/test_tester_image_cli_extended_identity.py` exercises the docker/cmru boundary. The 2026-12-13 post-merge gate exposed a usability regression in the order of those refusals: environment prerequisites ran before argument validation, so a malformed cli-extended request was answered with an unrelated list of missing environment values. The same change moves that complete prerequisite sweep below all typed-argument checks.
 
 ## KI-205 - P-core-06 (procio adoption) review follow-ups
 

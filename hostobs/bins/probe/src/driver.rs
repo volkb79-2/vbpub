@@ -724,9 +724,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use hostobs_kernel::fs::MemFs;
-    use hostobs_probe::hostfacts::{
-        FactsAnswer, FactsConfig, HostFacts, HostFactsHandle, HostFactsWorker,
-    };
+    use hostobs_probe::hostfacts::{FactsConfig, HostFacts, HostFactsHandle, HostFactsWorker};
     use hostobs_probe::live::ProbeBackend;
     use hostobs_probe::systemd::{Resolution, UnitResolver};
     use hostobs_proto::envelope::{check_end, check_evt, check_rep};
@@ -739,7 +737,7 @@ mod tests {
         read_cgroup_key_from, run, PollDescriptors, StopCause, MAX_CGROUP_BYTES,
     };
     use hostobs_serve::backend::{
-        AnnotateArgs, AnnotateRefusal, AnnotateReply, Backend, BackendError, FixedBackend,
+        AnnotateArgs, AnnotateRefusal, AnnotateReply, Backend, BackendError, Caps, FixedBackend,
         Identity, StatusInfo, TickData, Turn,
     };
     use hostobs_serve::conn::{CgroupKey, Peer};
@@ -831,6 +829,11 @@ mod tests {
             self.fixed.identity()
         }
 
+        fn caps(&self) -> Caps {
+            // The explicit no-source query seam below is this backend's set.
+            Caps::NONE
+        }
+
         fn status(&self) -> StatusInfo {
             self.fixed.status()
         }
@@ -889,11 +892,8 @@ mod tests {
             let Some(host_facts) = &self.host_facts else {
                 return Err(hostobs_serve::resource_limits::LimitsRefusal::Internal);
             };
-            match host_facts.answer(&args.unit, self.fixed.seen) {
-                FactsAnswer::Facts(facts) => Ok(facts.as_ref().clone()),
-                FactsAnswer::Refused(refusal) => Err(refusal),
-                FactsAnswer::Retry(state) => Err(state.refusal()),
-            }
+            // One mapping, in `hostfacts`: this test backend and the production one share it.
+            host_facts.answer(&args.unit, self.fixed.seen).into()
         }
 
         fn connection_closed(&mut self, conn: hostobs_serve::hub::ConnId) {
@@ -939,6 +939,10 @@ mod tests {
     impl Backend for ProbeCloseBackend {
         fn identity(&self) -> Identity {
             self.inner.identity()
+        }
+
+        fn caps(&self) -> Caps {
+            self.inner.caps()
         }
 
         fn status(&self) -> StatusInfo {
@@ -1524,6 +1528,7 @@ mod tests {
             store,
             Annotator::new(50, 64).expect("annotator"),
             HostFactsHandle::refusing(),
+            Caps::NONE,
             || 0,
         );
         let close_signal = eventfd(0, EventfdFlags::CLOEXEC).expect("close eventfd");

@@ -460,25 +460,27 @@ def test_rel04_main_advancing_during_the_gate_is_merged_not_lost(e2e):
     ).returncode == 0
 
 
-def test_rel04_main_advance_touching_the_project_path_stops_with_recovery(e2e):
+def test_ki203_clean_merge_touching_the_project_path_promotes_with_metadata_report(e2e):
     e2e.advance_main_hook("demo/a.txt")
 
     result = e2e.release()
 
-    assert result.returncode != 0
-    assert "changed the released project's own paths" in result.log
+    assert result.returncode == 0, result.log
+    assert "changed project paths: demo/a.txt" in result.log
+    assert "tag points at the candidate commit" in result.log
     assert "demo/a.txt" in result.log
-    # Publication already happened; the tag is kept, never rolled back.
     assert e2e.published() == ["pub"]
     assert f"refs/tags/{_TAG}" in e2e.origin_tags()
-    # origin/main still holds only the concurrent commit: no force, no merge.
+    # The clean merge lands both the newer main commit and the candidate's
+    # release metadata; nothing is rebased or force-pushed.
     subjects = e2e.out(
         "--git-dir", str(e2e.origin), "log", "--format=%s", "main", cwd=e2e.root,
     ).splitlines()
-    assert subjects[0] == "concurrent change"
-    assert not any(s.startswith("Merge origin/main") for s in subjects)
-    # The candidate was retained for the manual merge.
-    assert e2e.retained_workspace().is_dir()
+    assert f"Merge origin/main into release candidate {_TAG}" in subjects
+    e2e.git("fetch", "-q", "origin", "--tags")
+    assert e2e.git(
+        "merge-base", "--is-ancestor", _TAG, "origin/main", check=False,
+    ).returncode == 0
 
 
 def _real_candidate(e2e, branch: str):
@@ -837,57 +839,54 @@ exit 1
     assert Path(launcher_tail.split(" ", 1)[0]).is_dir()
 
 
-def test_rel04_project_path_touch_is_detected_by_promote_in_process(e2e):
+def test_ki203_project_path_touch_is_reported_and_clean_promote_succeeds(e2e, capsys):
     workspace = _real_candidate(e2e, "cmru/release/touch")
     e2e.advance_main_hook("demo/a.txt")
     subprocess.run(["sh", e2e.env["GATE_HOOK"]], check=True, env=e2e.env)
 
-    with pytest.raises(RuntimeError, match="changed the released project's own paths") as raised:
-        transaction.promote_workspace(
-            workspace, project_paths=("demo",), release_label="demo-v9",
-        )
+    transaction.promote_workspace(
+        workspace, project_paths=("demo",), release_label="demo-v9",
+    )
 
-    assert "demo/a.txt" in str(raised.value)
-    assert "git push origin HEAD:refs/heads/main" in str(raised.value)
+    output = capsys.readouterr().out
+    assert "changed project paths: demo/a.txt" in output
+    assert "tag points at the candidate commit" in output
     assert e2e.out("status", "--porcelain=v1", cwd=workspace.path) == ""
+    subjects = e2e.out(
+        "--git-dir", str(e2e.origin), "log", "--format=%s", "main", cwd=e2e.root,
+    ).splitlines()
+    assert "Merge origin/main into release candidate demo-v9" in subjects
 
 
 @pytest.mark.parametrize(
-    ("project_paths", "concurrent", "merges"),
+    ("project_paths", "concurrent", "touched"),
     [
-        # Two projects in one transaction: main may advance in an unreleased sibling,
-        # never in either released project.
-        (("demo",), "other/b.txt", True),
-        (("demo", "other"), "other/b.txt", False),
-        (("demo", "other"), "demo/a.txt", False),
-        (("demo", "other"), "third/c.txt", True),
+        # Touched-path reporting still uses each project's exact pathspec.
+        (("demo",), "other/b.txt", False),
+        (("demo", "other"), "other/b.txt", True),
+        (("demo", "other"), "demo/a.txt", True),
+        (("demo", "other"), "third/c.txt", False),
         # A project nested two levels deep: its siblings, its parent directory and a
         # directory sharing its name prefix are not its own paths; its subtree is.
-        (("group/inner",), "group/sibling/x.txt", True),
-        (("group/inner",), "group/x.txt", True),
-        (("group/inner",), "group/inner-two/x.txt", True),
-        (("group/inner",), "group/inner/deep/x.txt", False),
-        (("group/inner", "demo"), "group/inner/deep/x.txt", False),
+        (("group/inner",), "group/sibling/x.txt", False),
+        (("group/inner",), "group/x.txt", False),
+        (("group/inner",), "group/inner-two/x.txt", False),
+        (("group/inner",), "group/inner/deep/x.txt", True),
+        (("group/inner", "demo"), "group/inner/deep/x.txt", True),
     ],
 )
-def test_ki57_promote_checks_every_released_project_path_including_nested_ones(
-    e2e, project_paths, concurrent, merges,
+def test_ki203_clean_merge_promotes_for_every_exact_project_path_shape(
+    e2e, capsys, project_paths, concurrent, touched,
 ):
     workspace = _real_candidate(e2e, "cmru/release/multi")
     e2e.advance_main_hook(concurrent)
     subprocess.run(["sh", e2e.env["GATE_HOOK"]], check=True, env=e2e.env)
 
-    if not merges:
-        with pytest.raises(RuntimeError, match="changed the released project's own paths") as raised:
-            transaction.promote_workspace(
-                workspace, project_paths=project_paths, release_label="demo-v9",
-            )
-        assert concurrent in str(raised.value)
-        assert e2e.out("status", "--porcelain=v1", cwd=workspace.path) == ""
-        return
     transaction.promote_workspace(
         workspace, project_paths=project_paths, release_label="demo-v9",
     )
+    output = capsys.readouterr().out
+    assert (f"changed project paths: {concurrent}" in output) is touched
     main = e2e.origin_main()
     files = e2e.out(
         "--git-dir", str(e2e.origin), "ls-tree", "-r", "--name-only", main, cwd=e2e.root,
@@ -899,13 +898,17 @@ def test_ki57_promote_checks_every_released_project_path_including_nested_ones(
     assert "Merge origin/main into release candidate demo-v9" in subjects
 
 
-def test_rel04_unknown_project_paths_stop_the_merge(e2e):
+def test_ki203_unknown_project_paths_do_not_block_a_clean_merge(e2e):
     workspace = _real_candidate(e2e, "cmru/release/unknown")
     e2e.advance_main_hook("other.txt")
     subprocess.run(["sh", e2e.env["GATE_HOOK"]], check=True, env=e2e.env)
 
-    with pytest.raises(RuntimeError, match="paths are unknown"):
-        transaction.promote_workspace(workspace, release_label="demo-v9")
+    transaction.promote_workspace(workspace, release_label="demo-v9")
+
+    subjects = e2e.out(
+        "--git-dir", str(e2e.origin), "log", "--format=%s", "main", cwd=e2e.root,
+    ).splitlines()
+    assert "Merge origin/main into release candidate demo-v9" in subjects
 
 
 def test_rel04_an_inaccessible_origin_stops_before_any_merge(e2e):
