@@ -108,15 +108,51 @@ that turn reached the server: it says what the window looked like then, for that
 sum, plus any other consumer of the account or key. It is stale by construction, so it is **not an
 allowance figure**. The classes are:
 
-- **live** — queried now over the provider's own channel. For Codex this is the **app-server
-  JSON-RPC** that `codex-models.sh` already speaks (`model/list`, `account/read`), which costs no
-  inference; a dummy/ephemeral instance is sufficient. **May rank.**
-- **stale snapshot** — a lower bound at a stated time. **Tie-break only, labelled.**
-- **unknown** — no supported reader yet. **May rank, labelled**; never first by default.
+- **live** — queried now over the provider's own channel. For **OpenAI** this is the Codex
+  **app-server JSON-RPC** that `codex-models.sh` already speaks (`model/list`, `account/read`),
+  which costs no inference; a dummy/ephemeral instance is sufficient. **The only allowance
+  source.**
+- **unknown** — no live reader yet. **May rank, labelled**; never rendered as a figure, never
+  first by default.
+
+**The `rate_limits` rollout scraping is REMOVED, not downgraded** (operator 2026-12-13, record
+§13.1): *"snapshot-derived 'remaining' is not an allowance figure at all. plain useless to be
+removed."* A number that looks like an allowance and is not one is worse than no number. So
+`ctl-limits.sh`'s rollout-walk half is not ported into agctl.
+- **Anthropic**: no usable subscription API today — **open entry**, allowance unknown.
+- **Open Design**: needs reading **and a web-site login** — **open entry**. Its local
+  `blocked_until` stays an ordering hint, with the provider's 402 as authority.
+
+**Session pressure is a DIFFERENT question and not this entry** (record §13.2). "How full is this
+session / when should it compact?" is answered by **analysing the session transcript live**
+(Claude `.jsonl`, pi session, codex rollout) to produce **compaction pressure**, so self-compaction
+is informed rather than line-count triggered. That analysis lives in **`nyxloom-harness` territory**
+(`nyxloom/tools/jsonl-metrics.py` today) and gains features there if needed — the controller
+consumes the signal and must not grow a second transcript parser. Filed separately below.
 
 Pi subscription routes, Claude plans and Open Design must each be investigated through **their own
 surfaces** (provider sites / the harness's own API), not written off; `opendesign-accounts.py` is
 an existing start. Also add the missing `pi:openai-codex-*` account labels (CTL-120's second gap).
+
+## AGC-16 — compaction pressure from the SESSION FILE (nyxloom-harness territory)
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-nyxloom / vbpub-agctl · **Links:** `nyxloom/tools/jsonl-metrics.py`, `scripts/controller/hooks/ctx-hooks.py`, `scripts/controller/context-policy.json`, `scripts/controller/h-claude-compact.sh`, record §13.2
+
+**Problem.** Compaction is triggered by coarse thresholds in `context-policy.json` (implementer
+soft/hard, controller inform/urge/force) applied by `ctx-hooks.py`, and by a line/byte cap on the
+handover. None of these measures the session that is actually running. The operator wants
+**dynamic analysis of the session file** so the controller can be informed about *optimal
+compaction point* and self-compact on evidence instead of a lucky `/compact`.
+
+**Wanted.** Live analysis of a running session's transcript — Claude `.jsonl`, pi session, codex
+rollout — producing a **compaction-pressure** signal: how full the window is, how fast it is
+filling, and whether the current point is a good compaction point. The controller acts on the
+signal; the signal never blocks a turn by itself.
+
+**Where.** This is `nyxloom-harness` territory, not `scripts/controller`: `nyxloom/tools/jsonl-metrics.py`
+already measures transcripts and gains the features if they are missing. The controller consumes
+an output; it must **not** grow a second transcript parser. `context-policy.json`'s thresholds then
+become the coarse fallback for harnesses whose session file cannot be read.
 
 ## AGC-12 — the deterministic selector: policy in, explanation out
 

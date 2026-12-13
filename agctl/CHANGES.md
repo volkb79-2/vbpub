@@ -21,6 +21,15 @@ All notable changes to `agctl` are recorded here.
 - **A series is a review scope at the merge point**, not a role tier: the whole diff of a completed
   group (e.g. 2 backlog items x 3 packages, all 6) reviewed once before that group merges to main.
   The controller declares it; nothing infers it.
+- **Snapshot-derived "remaining" is REMOVED** (not downgraded): a number that looks like an
+  allowance and is not one is worse than no number. **Live is the only allowance source** — for
+  OpenAI the Codex app-server JSON-RPC. Anthropic (no usable subscription API) and Open Design
+  (needs reading plus a web-site login) stay **open backlog entries** with allowance unknown.
+- **Analysis belongs on the SESSION FILE, not on account usage.** For estimating the optimal
+  compaction point — dynamic compaction pressure driving self-compaction — read the running
+  transcript (Claude `.jsonl`, pi session, codex rollout). That is `nyxloom-harness` territory
+  (`nyxloom/tools/jsonl-metrics.py`); the controller consumes the signal and does not grow a
+  second parser. Filed as AGC-16.
 - **Rate-limit snapshots are a lower bound, not an allowance**: they cannot attribute consumption
   across a shared account and are stale by construction. Allowance is **live** (the provider's own
   channel — Codex's app-server RPC, no inference cost), **stale snapshot** (tie-break only), or

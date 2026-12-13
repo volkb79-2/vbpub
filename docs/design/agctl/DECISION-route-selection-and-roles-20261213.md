@@ -482,3 +482,57 @@ So a series review is **not** a per-package review with a stronger model. It is:
 Consequence for AGC-10: the role set needs a distinct `series-reviewer` whose **prompt states a
 whole-diff scope**, and whose **trigger is an explicit controller declaration at the merge point**.
 It is not inferred from a hook or a plan.yaml grouping.
+
+## 13. OPERATOR STEERING 2026-12-13 (third round) — drop the snapshots; analyse the SESSION, not a scraped number
+
+### 13.1 Snapshot-derived "remaining" is removed, not merely downgraded (§12.2 corrected again)
+
+Operator: *"snapshot-derived 'remaining' is not an allowance figure at all. plain useless to be
+removed."*
+
+So the `rate_limits` rollout scraping goes **out of the product**, not into a "stale snapshot"
+class. It is not a lower bound worth a column, a tie-break or a label — it is a number that looks
+like an allowance and is not one, which is worse than no number.
+
+**Live is the only allowance source.** For **OpenAI** that is the Codex **app-server over
+JSON-RPC** (the channel `codex-models.sh` already speaks; no inference cost). Agreed and adopted.
+
+**Two readers stay as open backlog entries, not as written-off rows** (operator):
+- **Anthropic** — no usable subscription API today. Keep the entry open.
+- **Open Design** — needs reading *and* a web-site login.
+
+Until a reader exists for one of them, its allowance is **unknown**, printed as unknown, and never
+rendered as a figure.
+
+### 13.2 Analysis, where it is actually wanted: the SESSION FILE (this steering supersedes §13.1's scope)
+
+Operator: *"if we want some analysis (and we do, e.g. for estimating the optimal compaction point,
+so we can dynamically inform on compaction pressure towards self-compaction), we want dynamic
+analysis of the session file (currently territory of `nyxloom-harness` but might need new features
+for this)."*
+
+This is the real requirement behind "allowance", and it is a **different question** from "how much
+has this account used": it is **"how full is THIS session, and when should it compact?"**
+
+Design consequences:
+- The input is the **session transcript** (Claude `.jsonl`, pi session, codex rollout), read live
+  while the session runs — not a provider API and not a controller run record.
+- The output is **compaction pressure**: a signal the controller can act on, so self-compaction
+  is *informed* rather than triggered by a fixed line count or a lucky `/compact`.
+- Ownership: the analysis is **`nyxloom-harness` territory today** (`nyxloom/tools/jsonl-metrics.py`
+  is the existing measured tool, per the user-global CLAUDE.md). If it needs new features, they are
+  added **there**, not invented inside `scripts/controller`. The controller consumes a signal; it
+  does not grow a second transcript parser.
+- This replaces the earlier assumption that `ctx-hooks.py`-style thresholds are the whole story: a
+  threshold is a coarse stand-in for a measurement that the session file can actually provide.
+
+### 13.3 So the corrected mental model of "availability"
+
+Two unrelated concerns were being conflated under one word:
+1. **Account allowance / entitlement** — "may this account serve a turn now, and on which models?"
+   → **live** reads only (OpenAI app-server today; Anthropic and Open Design open entries).
+2. **Session pressure** — "how close is this session to needing compaction?"
+   → **session-file analysis** in nyxloom-harness.
+
+Neither is a scraped rollout snapshot, and neither is a launch gate. `agctl` presents both as
+**information**; the controller decides. Nothing here may block a launch.
