@@ -534,7 +534,10 @@ fn the_live_backend_advertises_and_answers_no_query_verb_it_has_no_source_for() 
             !text.contains("\"code\":\"budget\""),
             "{verb} must not report a temporary pool budget: {text}"
         );
-        assert!(!text.contains("\"ok\":false,\"corr\""), "{verb}: {text}");
+        assert!(
+            text.starts_with("{\"ok\":false"),
+            "{verb} must be a refusal, not an answer: {text}"
+        );
     }
 }
 
