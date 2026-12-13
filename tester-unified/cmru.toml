@@ -1,0 +1,86 @@
+schema_version = 1
+
+[runtime]
+kind = "none"
+
+[env]
+
+[project]
+id = "tester-unified"
+description = "Shared gate image: tester-base plus the estate toolchains and test runtimes."
+template_revision = 5
+prefix = "tester-unified-v"
+artifacts = ["oci-image"]
+
+[project.version]
+strategy = "file:VERSION"
+bump = "conventional"
+
+[project.release]
+git_tag = true
+build_step = "build"
+artifact_dirs = []
+
+# ONE build (R1), versioned late (V1), private candidate tag (W5). prepare builds from the
+# committed oci.tester-base tag+digest record under tester-unified:release-<source-commit>;
+# run-tests gates that recorded image with the project's suite lane; build gives the SAME image
+# its registry names after cmru writes VERSION; push logs in with the step credentials and
+# pushes :latest first and :<VERSION> last (the immutable commit point).
+[steps.prepare]
+quiet = true
+commands = [
+  { label = "tester-unified: build once from the recorded tester-base digest under a private tag", argv = ["python3", "scripts/release_image.py", "build"], cwd = "." },
+]
+
+[steps.run-tests]
+quiet = true
+commands = [
+  { label = "tester-unified: run the suite lane against the recorded private tag", argv = ["python3", "scripts/release_image.py", "gate"], cwd = "." },
+]
+
+[steps.build]
+quiet = true
+commands = [
+  { label = "tester-unified: give the tested image its version and latest names", argv = ["python3", "scripts/release_image.py", "tag"], cwd = "." },
+]
+
+[steps.push]
+quiet = true
+required_env = ["GITHUB_USERNAME", "GITHUB_PUSH_PAT"]
+commands = [
+  { label = "tester-unified: log in, push latest then the version tag, verify served digests", argv = ["python3", "scripts/release_image.py", "push"], cwd = "." },
+]
+
+[versions]
+
+[versions.targets]
+
+# tester-unified consumes a released image artifact, not the mutable tester-base:local tag.
+# This is an internal target: no minimum age (ours is meant to be adopted at its release),
+# and the committed resolved tag + digest are the release build input. A developer build
+# deliberately uses tester-base:local through build-image.sh and needs no registry lookup.
+[versions.targets."oci.tester-base"]
+mode = "single"
+constraint = ">=0.2.0,<0.3.0"
+age_window_days = 0
+
+[versions.targets."oci.tester-base".oci]
+image = "ghcr.io/volkb79-2/tester-base"
+tag = "{version}"
+internal = true
+token_env = "GITHUB_PUSH_PAT"
+
+[versions.targets."oci.tester-base".resolved]
+version = "0.2.0"
+resolved_at = "2026-12-13T06:30:00Z"
+age_cutoff = "2026-12-13T06:30:00Z"
+age_window_days = 0
+internal = true
+resolved_regime = "released"
+
+[versions.targets."oci.tester-base".resolved.sources.oci]
+version = "0.2.0"
+released_at = "2026-10-28T08:46:29Z"
+age_source = "oci-image-created-fallback"
+tag = "0.2.0"
+digest = "sha256:940c7f7ab4a4860c7a27453db4aa2a1c5ad98175ef5c95e7247ab3fc84b4b7f1"
