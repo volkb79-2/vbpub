@@ -4060,9 +4060,9 @@ def revert_promotion(
 _SYNC_DIRTY_REASON = (
     "Could not sync local main automatically: the caller checkout is dirty "
     "(tracked or untracked changes), "
-    "so no rebase or rebase-abort was attempted and local main plus those files "
+    "so no merge update was attempted and local main plus those files "
     "were left untouched. Commit or stash all changes, then run "
-    "`git rebase origin/main` from the clean checkout."
+    "cleanup again from the clean checkout."
 )
 
 
@@ -4070,7 +4070,7 @@ _SYNC_IGNORED_COLLISION_REASON = (
     "Could not sync local main automatically: origin/main adds file(s) at path(s) that "
     "are ignored (and present) in the caller checkout, which a checkout would silently "
     "overwrite (or they could not be inspected). Local main and those files were left "
-    "untouched. Move them away (or `git stash -a`), then run `git rebase origin/main`."
+    "untouched. Move them away (or `git stash -a`), then rerun cleanup."
 )
 
 
@@ -4131,12 +4131,11 @@ def _sync_local_main_result(
             False,
             "Could not sync local main automatically: fetching origin/main failed "
             f"({exc}). Local main was left untouched; run `git fetch origin main` and "
-            "`git rebase origin/main` from the caller checkout when origin is reachable.",
+            "`git merge --ff-only origin/main` from the caller checkout when origin is "
+            "reachable.",
         )
     current = _git(repo_root, "branch", "--show-current", check=False)
     if current == "main":
-        # ``git rebase`` refuses a dirty checkout itself, but calling it first
-        # would produce a misleading secondary ``rebase --abort`` error.
         # Tracked and untracked (non-ignored) changes always block. Ignored files
         # (REL-13) block only where origin/main would actually create a file at
         # an ignored path: a checkout silently overwrites those, but ordinary
@@ -4152,82 +4151,46 @@ def _sync_local_main_result(
         collisions = _ignored_paths_origin_would_overwrite(repo_root)
         if collisions is None or collisions:
             return _SyncLocalMainResult(False, _SYNC_IGNORED_COLLISION_REASON)
+        try:
+            ahead, behind = local_main_divergence(repo_root)
+        except _DOMAIN_ERRORS as exc:
+            return _SyncLocalMainResult(
+                False,
+                "Could not sync local main automatically: comparing local main with "
+                f"origin/main failed ({exc}); local main was left untouched. Inspect "
+                "the refs, then retry synchronization.",
+            )
+        if ahead > 0:
+            return _SyncLocalMainResult(
+                False,
+                "Could not sync local main automatically: local main has commits of "
+                f"its own ({ahead} ahead / {behind} behind), so it was left untouched; "
+                "cmru will not rewrite the caller's history. If those commits are "
+                "intended for origin/main, run `git push origin main`; if they are "
+                "your own local work to replay, run `git rebase origin/main`.",
+            )
         if _rebase_in_progress(repo_root) is True:
             return _SyncLocalMainResult(
                 False,
                 "Could not sync local main automatically: a rebase is already in progress "
-                "in the clean-looking caller checkout, so no new rebase or abort was "
-                "attempted. Finish or abort that existing rebase, then retry cleanup.",
+                "in the clean-looking caller checkout, so no merge update was attempted. "
+                "Finish or abort that existing rebase, then retry cleanup.",
             )
-        result = run_local_git(repo_root, "rebase", "origin/main")
+        if behind == 0:
+            return _SyncLocalMainResult(True)
+        result = run_local_git(
+            repo_root, "merge", "--ff-only", "origin/main", capture_output=True,
+        )
         if result.returncode == 0:
             return _SyncLocalMainResult(True)
-
-        # A non-zero rebase is not synonymous with a content conflict. Inspect
-        # the index and rebase state while this invocation still owns the
-        # outcome, before deciding whether an abort is both needed and safe.
-        try:
-            unmerged = _git(repo_root, "ls-files", "-u")
-            conflict_known = True
-        except RuntimeError:
-            unmerged = ""
-            conflict_known = False
-        rebase_active = _rebase_in_progress(repo_root)
-        abort_result = None
-        if rebase_active is True:
-            abort_result = run_local_git(repo_root, "rebase", "--abort", check=False)
-
-        if conflict_known and unmerged:
-            if abort_result is not None and abort_result.returncode == 0:
-                return _SyncLocalMainResult(
-                    False,
-                    "Could not sync local main automatically: a clean checkout's rebase "
-                    "established a genuine conflict (content conflict); the rebase was aborted and "
-                    "local main was left untouched. Inspect the overlap, then rerun "
-                    "`git rebase origin/main` from a clean checkout and resolve it manually.",
-                )
-            return _SyncLocalMainResult(
-                False,
-                "Could not sync local main automatically: the rebase established a genuine "
-                "conflict (content conflict), but automatic rebase cleanup failed; local main or the "
-                "caller checkout may still require manual inspection before retrying.",
-            )
-
-        # ``abort_result`` is assigned only after observing
-        # ``rebase_active is True``. Its presence therefore records the state
-        # transition that required an abort; keep the return-code check nested
-        # so an absent result cannot be confused with a failed abort.
-        if abort_result is not None:
-            if abort_result.returncode != 0:
-                return _SyncLocalMainResult(
-                    False,
-                    "Could not sync local main automatically: the rebase failed without an "
-                    "established content conflict, and its in-progress state could not be "
-                    "aborted. The cause is undetermined; inspect the caller checkout before "
-                    "retrying.",
-                )
-            if conflict_known:
-                return _SyncLocalMainResult(
-                    False,
-                    "Could not sync local main automatically: the rebase failed without an "
-                    "established content conflict, and its in-progress state was aborted "
-                    "successfully. The cause is undetermined; local main was not claimed to be "
-                    "synchronized. Inspect the caller checkout before retrying.",
-                )
-        if rebase_active is None or not conflict_known:
-            return _SyncLocalMainResult(
-                False,
-                "Could not sync local main automatically: the rebase failed, but its "
-                "conflict state could not be determined. The cause is undetermined; "
-                "local main was not claimed to be synchronized. Inspect the caller "
-                "checkout before retrying.",
-            )
+        detail = (result.stderr or result.stdout).strip()
+        if not detail:
+            detail = f"git exited {result.returncode}"
         return _SyncLocalMainResult(
             False,
-            "Could not sync local main automatically: the rebase failed without "
-            "establishing a content conflict (for example, a hook or other Git failure); "
-            "no rebase-abort was needed. The cause is undetermined, and local main was "
-            "not claimed to be synchronized. Inspect the caller checkout before retrying.",
+            "Could not sync local main automatically: `git merge --ff-only origin/main` "
+            f"failed ({detail}); local main was left untouched. Inspect Git's refusal "
+            "and retry synchronization.",
         )
     try:
         worktrees = _shared_worktree().list_git_worktrees(repo_root)
@@ -4273,8 +4236,9 @@ def _sync_local_main_result(
             return _SyncLocalMainResult(
                 False,
                 "Could not sync local main automatically: local main has commits of its own "
-                "and is not checked out, so it was not force-moved. Reconcile that ref "
-                "manually; no caller checkout synchronization is claimed.",
+                "and is not checked out, so it was not force-moved and will not be "
+                "rewritten. Reconcile that ref manually; no caller checkout "
+                "synchronization is claimed.",
             )
     result = run_local_git(repo_root, "branch", "-f", "main", "origin/main")
     if result.returncode == 0:
