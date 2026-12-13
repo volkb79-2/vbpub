@@ -57,14 +57,15 @@ diff --git a/scripts/controller/release-from-wt.sh b/scripts/controller/release-
 -  fi
 -fi
 -
-@@ -92 +67,8 @@
+@@ -92 +67,9 @@
 -if cmru release "$@" >> "$log" 2>&1; then rc=0; else rc=$?; fi
 +release_args=("$@")
-+drain_given=0
 +for arg in "${release_args[@]}"; do
-+  [[ $arg == --drain-root || $arg == --drain-root=* ]] && drain_given=1
++  [[ $arg != --drain-root && $arg != --drain-root=* ]] || continue
++  echo "release-from-wt.sh supplies --drain-root from RELEASE_DRAIN_ROOT; remove the caller option" >&2
++  exit 2
 +done
-+(( drain_given )) || release_args=(--drain-root "$drain_root" "${release_args[@]}")
++release_args=(--drain-root "$drain_root" "${release_args[@]}")
 +
 +if cmru release "${release_args[@]}" >> "$log" 2>&1; then rc=0; else rc=$?; fi
 @@ -93,0 +76,16 @@
@@ -81,7 +82,7 @@ diff --git a/scripts/controller/release-from-wt.sh b/scripts/controller/release-
 +      exit 2
 +    fi
 +    verified=$((verified + 1))
-+  done < <(sed -n 's/^\[INFO\] Drained release output: //p' "$log")
++  done < <(sed -n 's/^.*\[INFO\] Drained release output: //p' "$log")
 +  printf 'DRAIN_VERIFY=PASS root=%s paths=%s\n' "$drain_root" "$verified" >> "$log"
 +fi
 ```
