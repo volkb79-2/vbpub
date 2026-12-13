@@ -105,6 +105,7 @@ together.
 | CTL-110 | the wrapper's bare `umask 077` (`pi-pidns-bash-worker.sh:87`) protects last-mile-only status storage but applies to EVERY tool-shell command: all 1489 dirs and 9955 of 10366 files of a fresh worktree are 0700/0600 and not one is 0644, so a checkout copied by `docker build`/an image build lands `root 0600` and dies with `Permission denied` -- worked around twice already (`mdt-cockpit/Dockerfile:48 chmod -R a+rX`, `local_dev.py:205,216 chmod 0644`), and silent because it only bites after a COPY | Major | OPEN 2026-12-09 |
 | CTL-112 | `controller-policy.toml` is a second config system: the parked `plat-27-policy` branch (`28542e26c`, 7 commits, suite FAIL at its head) adds `controller-policy.toml` + `policy.py` and wires every knob through it, competing with `.env.controller`, the estate's one committed source (and with the config sweep in flight). Decision: do not merge as a second source; salvage the bounded run-stream scans and the ctx-hooks session-naming fixes only | Medium | OPEN 2026-12-09 (decision recorded) |
 | CTL-111 | the codex REVIEW path is blind, dead or mis-scaffolded by four separate defects: `review-prompt-rules.md` asserts a tool surface codex lacks (so an obedient review cannot read the files it must cite), `codex-review.sh:12` defaults `CODEX_HOME_REVIEW` to the dead `~/.codex` while overriding an exported `CODEX_HOME`, the same script never sets `CODEX_RUN_MODE=review` so the brief is scaffolded with implementer rules, and `AGENTS.md` (84,823 B) exceeds codex's 32,768 B prompt budget so every agent silently reads the first 38 % | High | OPEN 2026-12-09 |
+| CTL-120 | the route/account/model surface is not one decision: `start_job`'s enums cannot start the `openai-codex-*` routes that `pi-impl.sh`/`pi-review.sh` implement, `model-defaults.json` knows neither pi subscription account, and `codex:github2` records `gpt-6.2-sol` as unentitled although it answered (2026-12-13) | Medium | OPEN 2026-12-13 |
 
 ---
 
@@ -3207,3 +3208,53 @@ The refusal (statements, stray `=`, `export` without `=`, `+=`, both ANSI-C shap
 these two are the remaining silent reinterpretations. Close when each shape either refuses with the file/line/token
 message (preferred) or is documented in `docs/CONFIGURATION.md` as a supported-but-different value form **with a
 test that pins it**.
+
+## CTL-120 — the route/account/model surface is not one decision, and `start_job` cannot start two of the routes that exist
+
+**Filed 2026-12-13 from the hostobs sub-controller, after it spent four calls proving that a capability
+already existed.** `pi-impl.sh` implements `PI_ROUTE=openai-codex-volker|openai-codex-github2`
+(`pi-impl.sh:1287-1295`), `pi-review.sh` accepts `--account openai-volker|openai-github2` (`:158-163`), and
+`README.md` documents the family well ("OpenAI subscription routes"). A controller asked for a gpt-6.2-sol
+review anyway tried `codex exec` first, found a trust-directory refusal, then concluded from
+`~/.pi/agent/models.json` (Open Design + Google only) that pi had no OpenAI provider at all. It had: the
+provider lives per-agent-dir in `~/.pi-codex-<account>/`, which no top-level file mentions. The capability
+was easy to implement and hard to find — that is a product defect, not a reading failure.
+
+Three separate gaps, one entry because they are one problem:
+
+1. **`start_job` (pi-ctl) cannot start the subscription routes.** The tool's route enum is
+   `["luna", "sol", "deepseek-pi", "deepseek-pi-volker", "deepseek-pi-github2"]`
+   (`pi-ctl/core.mjs:2131`, mirrored by the `pi-impl` route list at `:1303`), and its `account` enum for
+   `pi-review` is `["volker", "github2"]` (Open Design). So a controller that must start pi implementer
+   jobs with `start_job` — the documented rule — has **no supported way** to start a
+   `openai-codex-github2` job; it must bypass the tool with a bare launcher call, losing the run record,
+   the pane lock and the monitor integration. `pi-review.sh` already accepts the account, so the gap is
+   the tool's enums plus their tests, not the wrappers.
+2. **`model-defaults.json` does not know the pi subscription accounts.** It is documented as "the ONE
+   place model effort defaults and account entitlement live" (`README.md`, "Which launcher, which
+   harness, which account") yet its `accounts` object lists `codex:github2`, `codex:volker` and the two
+   Open Design homes — no `pi:openai-codex-*` entry, although per-account entitlement is exactly what
+   those directories carry (`~/.pi-codex-github2/settings.json` names
+   `openai-codex/gpt-6-luna: xhigh` and `openai-codex/gpt-6.2-sol: medium`). Anything that reads this
+   registry to choose an effort therefore cannot see the provider at all.
+3. **The `codex:github2` entitlement note is stale.** It records `gpt-6.2-sol` as `catalog_only_models`
+   ("a catalog listing is not an entitlement"); measured 2026-12-13, `codex exec -m gpt-6.2-sol` under
+   `CODEX_HOME=~/.codex2` answered. An entitlement record that is wrong in the safe direction still
+   steers a controller away from the strongest route it has.
+
+**The larger observation (operator, 2026-12-13):** the kit has several harnesses, providers, accounts,
+models and efforts for different roles, grown one at a time, and a controller has to reverse-engineer
+which combination to use. The direction to implement, not merely to document: **one resolver** a
+controller calls with a role and a constraint — e.g. `ctl route --role review --tier strong
+--host github2` or `ctl route --role implement --budget cheap` — that reads `model-defaults.json` (effort
+defaults, entitlement, account state), the wrapper's own supported routes, `start_job`'s enum, and the
+recorded limits/oracle state, then prints the launch line it would use, with refusals that name the
+missing fact. Defaults live in that resolver and the registry; no launcher invents one. A README table
+(`README.md`, "Every route in one table") is the interim map until the resolver exists — it is a
+documentation fix, and documentation is what failed here.
+
+**Close when:** a test starts `openai-codex-<account>` through `start_job` and reads the run record it
+produced (RED first: the enum refuses today); `model-defaults.json` carries both pi subscription accounts
+with their measured entitlement, and a test fails if a cited account is missing from it; the stale
+`codex:github2` entry is corrected to the measurement; and the role→route resolver, if built, is the only
+place a launcher's default comes from.
