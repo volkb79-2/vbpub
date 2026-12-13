@@ -511,7 +511,10 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
     /// - `not-sampled`: no tick advanced between the two readings, so `0/0` has no rate.
     ///
     /// Because every field is monotonic when the cell is `ok`, `delta_busy <= delta_total`
-    /// holds and a published percentage is never above 100 (WIRE §4.7).
+    /// holds and a published percentage is never above 100 (WIRE §4.7). The one exception is
+    /// a `u64` sum that saturated: the monotonic fields can then leave `delta_busy` above
+    /// `delta_total`, and that interval publishes `reset` instead of a ratio the sums cannot
+    /// support (no host produces such a value, but the wire contract is unconditional).
     fn cpu_busy(&mut self, host: &HostSnapshot) -> Sample {
         let current = match &host.stat {
             Ok(readings) => match cpu_ticks(readings) {
@@ -534,6 +537,12 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             return missing(Quality::NotSampled);
         }
         let busy = current.busy() - previous.busy();
+        if busy > total {
+            // Only a saturated sum reaches this: with monotonic fields `busy <= total`,
+            // because `total` contains `busy`. Publishing the ratio would break the
+            // never-above-100 contract (WIRE §4.7).
+            return missing(Quality::Reset);
+        }
         Sample::measured(Value::F64(100.0 * busy as f64 / total as f64))
     }
 
@@ -1660,11 +1669,6 @@ mod tests {
             (0, Quality::Reset.code()),
             "a component that went backwards is a reset, not the 40 % the sums imply"
         );
-        assert_eq!(
-            (320u64 - 300, 550u64 - 500),
-            (20, 50),
-            "the witness's premise: both sums grew, so no sum comparison can fire"
-        );
     }
 
     #[test]
@@ -1672,15 +1676,15 @@ mod tests {
         // `idle` and `iowait` both fall by 40 while `user` grows by 100: busy rises
         // 100 -> 200 and total rises only 300 -> 320. A sum comparison published
         // 100/20 = 500 %, a value the column's contract cannot mean.
-        let mut sampler = sampler(
+        let mut falling = sampler(
             proc_stat_tree("cpu 100 0 0 100 100 0 0 0 0 0\nctxt 1\n"),
             "/cg",
             16,
             64,
         );
-        sampler.tick();
-        sampler.fs = proc_stat_tree("cpu 200 0 0 60 60 0 0 0 0 0\nctxt 2\n");
-        let tick = sampler.tick();
+        falling.tick();
+        falling.fs = proc_stat_tree("cpu 200 0 0 60 60 0 0 0 0 0\nctxt 2\n");
+        let tick = falling.tick();
         let (bits, quality) = value(&tick, "cpu.busy_pct", 0);
         assert_eq!(
             quality,
@@ -1691,10 +1695,29 @@ mod tests {
             quality != Quality::Ok.code() || f64::from_bits(bits) <= 100.0,
             "no published percentage exceeds 100 %"
         );
+
+        // A second way the percentage could exceed 100: `u64::MAX` in one field makes
+        // `busy` and `total` both saturate, so the monotonic fields leave delta_busy above
+        // delta_total. No host produces the value, but the contract is unconditional and
+        // the sums are the only arithmetic that can break it.
+        let mut saturated = sampler(
+            proc_stat_tree("cpu 10 0 0 100 100 0 0 0 0 0\nctxt 1\n"),
+            "/cg",
+            16,
+            64,
+        );
+        saturated.tick();
+        saturated.fs = proc_stat_tree("cpu 18446744073709551615 0 0 100 100 0 0 0 0 0\nctxt 2\n");
+        let tick = saturated.tick();
+        let (bits, quality) = value(&tick, "cpu.busy_pct", 0);
         assert_eq!(
-            (200u64 - 100, 320u64 - 300),
-            (100, 20),
-            "the witness's premise: the busy delta exceeds the total delta"
+            quality,
+            Quality::Reset.code(),
+            "a saturated sum is not an interval"
+        );
+        assert!(
+            quality != Quality::Ok.code() || f64::from_bits(bits) <= 100.0,
+            "a saturated sum never publishes a percentage above 100 % either"
         );
     }
 
@@ -1709,7 +1732,7 @@ mod tests {
             64,
         );
         sampler.tick();
-        sampler.fs = proc_stat_tree("cpu 40 0 20 130 10 0 0 0 0 0\nctxt 2\n");
+        sampler.fs = proc_stat_tree("cpu 40 0 20 120 10 0 0 0 0 0\nctxt 2\n");
         let tick = sampler.tick();
         let (bits, quality) = value(&tick, "cpu.busy_pct", 0);
         assert_eq!(quality, Quality::Ok.code());

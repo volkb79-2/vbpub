@@ -562,7 +562,9 @@ column the file does not list (an older kernel writes fewer than ten) publishes 
 never an invented zero. `guest` and `guest_nice` are left out of both sums: the kernel counts
 them inside `user`/`nice`, so adding them would double-count a guest's time. When every field is
 monotonic the cell is `Δbusy / Δtotal × 100` over the interval, and because `Δbusy` then cannot
-exceed `Δtotal` it is never above 100.
+exceed `Δtotal` it is never above 100. A `u64` sum that saturated is the one exception — the
+monotonic fields can leave `Δbusy` above `Δtotal` — and that interval publishes `reset` rather
+than a ratio the sums cannot support.
 `/proc/self/auxv` carries `AT_PAGESZ`, the base page size the zswap byte fact multiplies a
 page count by. `/sys` carries the optional kernel features: `zswap.enabled` and
 `zswap.max_pool_percent` from `/sys/module/zswap/parameters/{enabled,max_pool_percent}`,
