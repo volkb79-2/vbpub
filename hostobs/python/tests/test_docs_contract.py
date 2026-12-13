@@ -77,6 +77,12 @@ VOCABULARY = {
     ),
 }
 
+#: The first registry position that carries a `resource-limits/1` refusal: the block runs from
+#: here to the end of the registry. WIRE §10 places the ten after `internal` (position 25 today);
+#: the number is the contract's own declaration, not a consequence of where `internal` sits, so
+#: an unrelated code inserted before it is a refusal this test reports rather than one it misses.
+FIRST_RESOURCE_LIMITS_POSITION = 26
+
 #: The `resource-limits/1` refusal codes, in WIRE §10's order (the codes it lists after
 #: `internal`). Ten, not the four the contract listed before P-2: `cgroup-path-not-normalised`
 #: and the five `facts-*` states are served answers too. `internal` itself is not in this tuple:
@@ -175,28 +181,48 @@ class ResourceLimitsContract(unittest.TestCase):
     """The ten refusals and the five keys are a named contract, and each side of it can go red."""
 
     def test_the_refusal_list_is_the_registrys(self):
-        """The registry's codes after `internal` ARE this tuple. A code that reaches the wire
-        without entering the contract fails here; that is the estate's three-document rule turned
-        into a comparison rather than a lexical scan."""
-        codes = [entry["name"] for entry in json.loads(read(REGISTRY))["codes"]]
-        self.assertIn("internal", codes, f"{REGISTRY.name} lost the shared `internal` code")
+        """The ten `resource-limits/1` refusals occupy ONE declared position block: every
+        registry entry at or after `FIRST_RESOURCE_LIMITS_POSITION`, in position order, is the
+        contract's tuple. That is what the message claims, and it fails in both directions a
+        comparison of "everything after `internal`" missed: an `facts-*` code inserted *before*
+        `internal` leaves nine in the block, and an unrelated wire code appended after it enters
+        the block without being one of the ten."""
+        registry = json.loads(read(REGISTRY))["codes"]
+        by_position = {entry["position"]: entry["name"] for entry in registry}
         self.assertEqual(
-            codes[codes.index("internal") + 1 :],
+            sorted(by_position),
+            list(range(1, len(registry) + 1)),
+            f"{REGISTRY.name}: the declared positions are not 1..{len(registry)}",
+        )
+        block = [
+            by_position[position]
+            for position in sorted(by_position)
+            if position >= FIRST_RESOURCE_LIMITS_POSITION
+        ]
+        self.assertEqual(
+            block,
             list(RESOURCE_LIMITS_CODES),
-            f"{REGISTRY.name}: the resource-limits codes after `internal` are not the contract's ten",
+            f"{REGISTRY.name}: the codes declared at positions "
+            f"{FIRST_RESOURCE_LIMITS_POSITION}..{len(registry)} are not the contract's ten",
         )
 
-    def test_each_refusal_is_in_each_adopter_document(self):
-        """Every one of the ten is an inline code span in README, CONSUMERS and DESIGN-GUIDE. A
-        code that disappears from one of the three documents fails here, not only from all three
-        (the union check above cannot see that)."""
-        problems = []
-        for path in (README, CONSUMERS, DESIGN):
-            spans = code_spans(read(path))
-            for code in RESOURCE_LIMITS_CODES:
-                if code not in spans:
-                    problems.append(f"{path.name}: no code span names {code}")
-        self.assertEqual(problems, [], f"a resource-limits refusal is missing from a document: {problems}")
+    def test_each_refusal_is_in_at_least_one_adopter_document(self):
+        """The estate rule is *at least one* of the three adopter documents: a legitimate
+        editorial split (README links to the list, CONSUMERS or DESIGN-GUIDE carries it) is not
+        drift, so requiring all three would refuse an ordinary state. Each of the ten is an
+        inline code span in at least one of README, CONSUMERS and DESIGN-GUIDE; a code that
+        disappears from all three fails here with the documents that lack it."""
+        spans = {path.name: code_spans(read(path)) for path in (README, CONSUMERS, DESIGN)}
+        missing = [
+            f"{code} is in none of: {', '.join(sorted(spans))}"
+            for code in RESOURCE_LIMITS_CODES
+            if not any(code in found for found in spans.values())
+        ]
+        self.assertEqual(
+            missing,
+            [],
+            f"a resource-limits refusal is documented in no adopter document: {missing}",
+        )
 
     def test_the_key_list_is_the_shipped_tables(self):
         """The five keys the contract names are the five `deploy/hostobsd.toml` carries. A new key
@@ -255,22 +281,27 @@ class LintLaneInvariants(unittest.TestCase):
     def test_the_lint_lane_still_runs_the_assay_root_check_both_ways(self):
         """`tools/check-assay-roots.py` proves the two assay lanes judge the same files. This proves
         the `lint` lane still calls it: a check nothing calls cannot fail, and an edit that removes
-        one argv line otherwise passes every suite. It lives in `conformance`, a DIFFERENT lane
+        one invocation otherwise passes every suite. It lives in `conformance`, a DIFFERENT lane
         from the one it guards, because a `--lane-check` inside `lint` would be disarmed by the
         same edit it was added to catch.
+
+        The claim is about the COMMANDS the lane runs, so the argv's own spelling is not asserted:
+        a lane that carries the lines inline, wraps them in another shell, or names a committed
+        script is compared through the commands it ends up running, not through `argv[:2]`.
         """
         lanes = tomllib.loads(read(RUN_GATE))["lanes"]
         self.assertIn("lint", lanes, f"{RUN_GATE.name} lost its [lanes.lint] table")
-        argv = lanes["lint"]["argv"]
-        self.assertEqual(argv[:2], ["bash", "-c"], f"[lanes.lint] argv begins: {argv[:2]}")
-        self.assertEqual(
-            len(argv), 3, "the lint lane is one shell script, not a list of separate commands"
-        )
-        invocations = [
-            line.strip()
-            for line in argv[2].splitlines()
-            if line.strip().startswith(ASSAY_ROOTS_CHECK)
-        ]
+        argv = [str(argument) for argument in lanes["lint"].get("argv", [])]
+        commands = [line.strip() for argument in argv for line in argument.splitlines()]
+        # A lane may wrap the lines in a committed shell script, so a command line that names
+        # one is followed one level: the claim is about the commands the lane ends up running,
+        # not about whether the lines are inline in `argv` or live in a script it names.
+        for line in list(commands):
+            for token in line.split():
+                script = HOSTOBS / token
+                if token.endswith(".sh") and script.is_file():
+                    commands.extend(nested.strip() for nested in read(script).splitlines())
+        invocations = [line for line in commands if line.startswith(ASSAY_ROOTS_CHECK)]
         self.assertEqual(
             invocations,
             [ASSAY_ROOTS_CHECK, f"{ASSAY_ROOTS_CHECK} --self-test"],
