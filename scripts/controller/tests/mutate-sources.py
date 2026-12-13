@@ -552,17 +552,17 @@ mutant("scripts/controller/codex-impl.sh", "codex-newlaunch-child-close.sh",
        '    nice codex exec -C "$worktree"')
 mutant("scripts/controller/codex-impl.sh", "codex-resume-child-close.sh",
        '  if (cd -- "$worktree" && controller_close_ownership_fds && \\\n'
-       '    nice codex exec resume -m "$model" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
+       '    nice codex exec resume -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
        '    --skip-git-repo-check --json "$session_id"',
        '  if (cd -- "$worktree" && \\\n'
-       '    nice codex exec resume -m "$model" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
+       '    nice codex exec resume -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
        '    --skip-git-repo-check --json "$session_id"')
 mutant("scripts/controller/codex-impl.sh", "codex-autoresume-child-close.sh",
        '  if (cd -- "$worktree" && controller_close_ownership_fds && \\\n'
-       '    nice codex exec resume -m "$model" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
+       '    nice codex exec resume -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
        '    --skip-git-repo-check --json "$thread_id"',
        '  if (cd -- "$worktree" && \\\n'
-       '    nice codex exec resume -m "$model" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
+       '    nice codex exec resume -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\\"$effort\\"" \\\n'
        '    --skip-git-repo-check --json "$thread_id"')
 mutant("scripts/controller/job-check.sh", "job-check-report-litter.sh",
        "stray=$(git -C \"$worktree\" status --short --ignored 2>/dev/null | grep -E '^\\?\\? (reports|scripts/.*/reports)/' | head -2 || true)",
@@ -616,6 +616,10 @@ mutant("scripts/controller/rules.md", "RULES-stale-last-text.md",
 mutant("scripts/controller/codex-impl.sh", "codex-autoresume-bound.sh",
        'while (( auto_count < auto_limit )) && reasoning_end',
        'while (( auto_count <= auto_limit )) && reasoning_end')
+mutant("scripts/controller/codex-impl.sh", "codex-project-doc-budget.sh",
+       'project_doc_args=(-c "$project_doc_key=$project_doc_bytes")', 'project_doc_args=()')
+mutant("scripts/controller/codex-impl.sh", "codex-project-doc-guard.sh",
+       '    *"$project_doc_key"*) return 0 ;;', '    *) return 0 ;;')
 mutant("scripts/controller/codex-impl.sh", "codex-autoresume-attempt-stream.sh",
        '  # The whole invocation stream is the source of truth. A failed or empty later\n'
        '  # attempt must not erase a completed agent message that this invocation\'s\n'
@@ -774,6 +778,11 @@ mutant("scripts/controller/build-readback.py", "build-readback-budget-minimum.py
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-since-marker.py",
        '    if marker:\n        command += ["--since", marker]',
        '    if False:\n        command += ["--since", marker]')
+mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-unknown-tail-option.py",
+       '    if tail is not None:', '    if True:')
+mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-error-uses-help-tail.py",
+       'f"{diagnostic[:300] if diagnostic else \'no diagnostic output\'}"',
+       'f"{detail[-1][:300] if detail else \'no output\'}"')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-number-next.py",
        '    return highest + 1', '    return highest')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-subagent-own.py",
@@ -1945,9 +1954,16 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-delta.sh",
 mutant("scripts/controller/remote-gate.sh", "remote-gate-budget-verdict.sh",
        '[[ $rg_verdict != BUDGET_EXCEEDED ]]', 'true')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-verdict-anchor.sh",
-       "index($0, p) == 1 { l = $0 }", "index($0, p) >= 1 { l = substr($0, index($0, p)) }")
+       'if (accepted && index($0, prefix) == 1) line = $0',
+       'if (accepted && index($0, prefix) >= 1) line = $0')
+mutant("scripts/controller/remote-gate.sh", "remote-gate-verdict-shard.sh",
+       '      if (!accepted && index(candidate, shard_prefix) == 1) {',
+       '      if (0) {')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-commit-binding.sh",
        'if [[ ${checked:-0} -ge 1 ]]; then', 'if false; then')
+mutant("scripts/controller/remote-gate.sh", "remote-gate-commit-binding-unanchored.sh",
+       '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z checkout',
+       'checkout')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-slot-descriptors.sh",
        '( close_slots; cd "$wt" &&', '( cd "$wt" &&')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-base-forward.sh",
@@ -1968,6 +1984,12 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-base-passthrough.sh",
        '    --base|--base=*)', '    --base-never|--base-never=*)')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-base-twice.sh",
        "      [[ -z $base ]] || die '--base given twice (option and pass-through)'", '      : # a second base is accepted')
+mutant("scripts/controller/remote-gate.sh", "remote-gate-name-truncates-pid.sh",
+       'name="rgw-${ts}-p$$-${safe}-${host}"; name=${name:0:60}',
+       'name="rgw-${safe}-${ts}-${host}-p$$"; name=${name:0:60}')
+mutant("scripts/controller/remote-gate.sh", "remote-gate-private-out-dir.sh",
+       'run_args=(--hosts-file "$hosts_file" --out-dir "$out" run',
+       'run_args=(--hosts-file "$hosts_file" --out-dir "$workroot/private" run')
 for _name, _before, _after in (
     ("old-env-silent", '[[ -z ${!old_name:-} ]] || echo', 'true || echo'),
     ("old-env-one-dropped", " REMOTE_GATE_DRYRUN:CONTROLLER_REMOTE_DRYRUN \\\n", " \\\n"),
@@ -1980,6 +2002,14 @@ for _name, _before, _after in (
     ("snapshot-leftover", '    rm -f -- "$rg_tmp"\n    die "cannot read scripts', '    die "cannot read scripts'),
 ):
     mutant("scripts/controller/remote-gate.sh", f"remote-gate-{_name}.sh", _before, _after)
+mutant("scripts/netcup/runner/remote-gate.py", "remote-gate-base-after-pass-through.py",
+       'args=("$LANE")\n[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")\nargs+=("${EXTRA[@]}")',
+       'args=("$LANE" "${EXTRA[@]}")\n[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")',
+       runner)
+mutant("scripts/netcup/runner/remote-gate.py", "remote-gate-collect-unbound-pass.py",
+       'if verdict == "PASS" and not job_binds_sha(job_log, meta["sha"]):',
+       'if False:',
+       runner)
 # chain-run.sh: the generic chain wrapper that replaces the per-package chain-*.sh files.
 chain_gate_run = 'gate_run=${CONTROLLER_GATE_RUN_SCRIPT:-$SCRIPT_DIR/gate-run.sh}'
 mutant("scripts/controller/chain-run.sh", "chain-run-log-name.sh",

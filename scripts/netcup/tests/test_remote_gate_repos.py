@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -323,8 +324,10 @@ def sandbox(tmp_path):
 
 
 def _source_bundle(tmp_path: Path):
-    src = tmp_path / "src"
-    src.mkdir()
+    # A single test may exercise more than one rendered job. Give every call its
+    # own source repository and bundle so the second invocation does not inherit
+    # the first invocation's fixture paths.
+    src = Path(tempfile.mkdtemp(dir=tmp_path, prefix="src-"))
     env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     run = lambda *a: subprocess.run(a, cwd=src, env=env, check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
     run("git", "init", "-q", "-b", "main")
@@ -332,16 +335,17 @@ def _source_bundle(tmp_path: Path):
     run("git", "add", "f.txt")
     run("git", "commit", "-q", "-m", "one")
     sha = run("git", "rev-parse", "HEAD")
-    run("git", "bundle", "create", str(tmp_path / "in.bundle"), "HEAD")
-    return sha, tmp_path / "in.bundle"
+    bundle = src / "in.bundle"
+    run("git", "bundle", "create", str(bundle), "HEAD")
+    return sha, bundle
 
 
-def _job(sb, repo, extra=("--x",), profile=None, lane="docs", proj="."):
+def _job(sb, repo, extra=("--x",), profile=None, lane="docs", proj=".", base=False):
     sha, bundle = _source_bundle(sb.tmp)
     (sb.home / "rg" / "j1" / "in.bundle").write_bytes(bundle.read_bytes())
     host = hosts()["r1002"]
     host.repos = {repo: {"run_gate_bins": [str(sb.rgbin)], **(profile or {})}}
-    text = rg.render_job(host, "j1", {"sha": sha, "base": None, "tags": []}, lane, proj, "", 0, list(extra), repo)
+    text = rg.render_job(host, "j1", {"sha": sha, "base": sha if base else None, "tags": []}, lane, proj, "", 0, list(extra), repo)
     # the sandbox has its own pressure files and pid file location: a verdict about the job must not depend on this machine's load
     (sb.tmp / "mem").write_text("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
     (sb.tmp / "io").write_text("some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
@@ -354,6 +358,18 @@ def _job(sb, repo, extra=("--x",), profile=None, lane="docs", proj="."):
 
 def _docker_calls(sb):
     return [json.loads(x) for x in (sb.tmp / "docker.log").read_text().splitlines()]
+
+
+def test_job_places_bundle_base_before_run_gate_pass_through(sandbox):
+    r, sha, _ = _job(
+        sandbox, "dstdns", extra=("--", "--shard", "0/3"), lane="r2", base=True,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"argv: <r2> <--base> <{sha}> <--> <--shard> <0/3>" in (sandbox.tmp / "rg.log").read_text()
+
+    r, sha, _ = _job(sandbox, "dstdns", extra=(), lane="r2", base=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"argv: <r2> <--base> <{sha}>" in (sandbox.tmp / "rg.log").read_text()
 
 
 def _preflight(sandbox, host, repo="dstdns", psi_value="0.00", io_full="0.00"):
