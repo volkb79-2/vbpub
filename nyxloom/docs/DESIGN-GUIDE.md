@@ -252,6 +252,116 @@ unreadable. This keeps first use of the default store quiet while making a
 misspelled selected path visible. `usage anchor add` can create an alternate
 store from an observed UI reading.
 
+## Session-family usage
+
+`nyxloom-harness extract-report` summarizes one selected transcript and its
+`↳agents` rows are block-level aggregates. `extract-usage` exists for the
+operator question that those rows cannot answer: which parent, subagent, and
+controller run used which tokens, and when did context growth and compaction
+occur. It resolves a family, reads source records incrementally, and never
+retains transcript or tool text. For Claude, resolving conflicting message IDs
+before aggregation requires buffering one content-free usage record per safe
+ID plus ordered references for retained non-ID events; memory is O(normalized
+source rows) in the worst case, independent of transcript text size.
+
+Token dimensions stay unknown when their source values are absent or withheld
+for an unidentified/conflicted Claude row; the issue reports the cause.
+Context is derived from input plus cache creation and cache read, while `codex exec
+--json` supplies cumulative thread snapshots: the final snapshot supplies the
+run totals, turn-level group totals use successive deltas, and there is no
+per-call context observation for those runs. Pi compaction events use the
+source `reason`, `tokensBefore`, and `estimatedTokensAfter` fields; failed or
+aborted attempts are not presented as completed compactions. A latest family
+compaction is named only when all compaction timestamps carry timezones.
+Codex fresh input subtracts each cache subset that the source reports. If a
+subset is absent, the derived fresh-input value can be overstated; that cache
+dimension remains unknown in the report.
+Codex exec streams commonly omit model, effort, and timestamp on
+`turn.completed`, so model/day totals use `unknown` and the session timestamps
+remain unavailable. Codex model/day deltas begin at the first snapshot observed
+in the stream. If the stream starts mid-thread, that first row can include
+earlier cumulative usage and is not a precise per-model or per-day attribution.
+Cross-file snapshot deduplication requires a thread ID; unscoped snapshots are
+compared only within each source file and can overcount if the same thread
+resumes in another file. A successfully read source with no recognized usage
+records has unknown token totals and an informational `no_usage_recorded` note;
+explicit zero snapshots remain measured zeros.
+Claude rows sharing a safe `message.id` collapse to one API usage observation.
+Claude usage rows are read in one pass. Content-free usage records and ordered
+event references are buffered so duplicate IDs can be resolved before
+aggregation while keeping context and compaction order. A two-pass index was
+rejected because its snapshot can be stale by aggregation: a later conflicting
+copy can be discarded after the ID is marked consumed, leaving a falsely
+complete numeric total. One-pass resolution closes that race at the cost of
+O(normalized source rows) content-free memory in the worst case. The removed
+`claude_usage_index_mismatch` issue code described that two-pass design and was
+removed before release. Usage belongs to a safe `message.id`, so `extract-report`
+attributes it once to the first rendered non-boundary row and marks later rows
+as copies, not missing usage; if no non-boundary event renders, no boundary
+row owns that usage. A reused row UUID withholds usage when its rows
+map to different message IDs (including a missing ID alongside a safe ID),
+because that marker no longer identifies one message; repeats that map to the
+same safe ID remain ordinary message duplicates. Identical copies collapse
+informationally. Conflicting usage signatures make that call's token and cost
+values unknown, retain metadata from its first row, and make the family
+indeterminate. Boundary-only message usage has no owning row and is absent
+from block/session aggregates. The condensed table reports the number of
+unowned boundary rows in each block and in its footer; a block with no counted
+trailing calls shows `—` for those agent-row totals instead of numeric zeroes.
+Those omissions do not null totals for usage assigned to rendered rows. Usage
+is message-level, while tool names and
+timestamps remain source-row facts. Distinct marker copies retain their tool
+occurrences; identical tool-name sequences for the same marker, message
+identity, and sidechain status collapse once, while repeated tool blocks
+within one row remain separate occurrences. An `AskUserQuestion` tool name
+stays on its Q&A boundary row when the same source row also contains prose.
+Rows without a safe ID remain separate calls with unknown token and cost values.
+In `jsonl-metrics.py`, if the first copy of a safe message ID has no usable
+timestamp, the first timestamp-qualified copy supplies its call-index time.
+Conflicted and unidentified costs are withheld from the
+reported-cost subtotal, not counted as observed zeroes. A source-reader IO
+failure produces an indeterminate
+`unreadable_*` issue and reports how many normalized records were read before
+it; a parse or format error produces a partial `unsupported_*` issue with the
+same count. Skipped malformed JSONL lines and malformed OpenCode message rows
+produce a partial `malformed_source_record` issue with their count and first
+one-based physical line or per-session query row; the issue contains no row
+content. Skips do not increment `missing_records` or null numeric dimension
+totals, so consumers should check `family.status` before treating those totals
+as complete. A live JSONL transcript can end while its final write is in
+progress, making `partial` expected during an active session. An unavailable
+`--runs-dir` is reported as an indeterminate issue without discarding readable
+family sessions.
+The CLI rejects nonpositive `--every` values during argument parsing.
+
+Each linked `codex exec --json` file remains a separate session row. Its token
+totals are the increment since the preceding linked snapshot for the same
+thread; `thread_totals` separately exposes the latest full cumulative snapshot.
+Session rows expose the source path and observed thread IDs so deltas can be
+traced. The family resolver's run-reference order is preserved when matching
+missing paths by filename in `--runs-dir`. A derived sibling path is preferred
+when it exists; otherwise a same-name path in the configured run directory
+resolves the reference and is recorded as a source resolution. Unlinked files
+in that directory are ignored.
+
+The controller owns `CONTROLLER_RUNS_DIR` in host configuration, so the
+consumer passes that configured directory with `--runs-dir`. Launch metadata
+can name a run, but the transcript does not control where the controller
+stores it. Matching filenames in the explicit directory resolve those launch
+references without marking a successfully read run incomplete. The directory
+is not scanned for unrelated transcripts. Resolution matches a filename only;
+a same-basename file can belong to another run, and two distinct missing
+references can collapse onto that one file. The report marks its identity as
+unverified. The `session-family-usage-v1` JSON schema distinguishes missing usage
+from explicit zeroes and gives each token dimension a nullable total plus
+recorded and missing counts. `usage_observed` and `usage_records_observed`
+separate absent usage from explicit zeros; `source_path` and `thread_ids` retain
+source traceability. Its issue records carry a stable code, disposition,
+source path, and detail; `no_usage_recorded` is informational, while missing,
+unsupported, and unreadable sources affect coverage status. See the
+[complete nested JSON Schema](../src/nyxloom/schemas/session-family-usage-v1.schema.json) and
+[consumer recipe](CONSUMERS.md#extract-a-session-family-usage-report).
+
 ## Usage chart data
 
 `usage-report-v1` remains the single exact ledger and tree contract. Its
@@ -617,7 +727,7 @@ and `OPENCODE_DB`/XDG); directory discovery recurses by default so nested
 Codex rollouts are found.
 
 Report output types make the audience explicit. `report-sheet` is the compact
-operator overview, `report-detailed` is a readable row per API call, and `csv`
+operator overview, `report-detailed` is a readable row per rendered event, and `csv`
 is the stable-column form for spreadsheets or scripts. The legacy
 `--detailed` flag remains an alias for CSV.
 

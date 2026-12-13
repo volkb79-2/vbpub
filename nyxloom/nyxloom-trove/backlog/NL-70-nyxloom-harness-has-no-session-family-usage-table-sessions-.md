@@ -65,3 +65,14 @@ compactions, three subagents on different models, a Codex run); a documented
 example answers the three operator questions above (last compaction, number of
 subagent sessions, tokens per session) in one call; `extract-report` documents
 that its `↳agents` rows are aggregates and points to the new verb.
+
+## Review follow-up scope amendment — 2026-12-12
+
+The NL-70 JSON contract also requires
+`src/nyxloom/schemas/session-family-usage-v1.schema.json` to accept every issue
+code emitted by the report. The existing `path_resolution_failed` issue is
+valid output for an unresolved family reference, but the published schema
+rejected it; this prevented consumers from validating a legitimate report.
+The requested change is limited to adding that emitted code to the schema
+enum, with a regression oracle that validates the emitted unresolved-path
+report against the published schema. No other schema files are in scope.

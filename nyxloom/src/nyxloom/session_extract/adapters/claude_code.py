@@ -102,7 +102,6 @@ from typing import Any
 from .. import agentcomms, shellcmd, toolresult
 from ..config import ExtractConfig
 from ..events import EventKind, NormalizedEvent
-
 from ..record_projection import ProjectedRecord
 from ..sessions import SessionNode
 
@@ -774,18 +773,15 @@ def is_conversation_record(rec: dict[str, Any]) -> bool:
 
 
 def _load_records(path: Path) -> list[dict[str, Any]]:
+    # Keep the adapter and the shared usage projection on one JSONL source
+    # universe. Different UTF-8 recovery rules can otherwise make their
+    # filtered source_seq/Event.seq indexes drift after one corrupt row.
+    from ..usage_records import iter_jsonl_records
+
     records: list[dict[str, Any]] = []
-    with path.open("r", errors="ignore") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if is_conversation_record(obj):
-                records.append(obj)
+    for _line_index, record in iter_jsonl_records(path):
+        if is_conversation_record(record):
+            records.append(record)
     return records
 
 

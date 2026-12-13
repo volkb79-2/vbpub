@@ -187,7 +187,7 @@ short `-h` alias is not accepted.
 | Program | Commands and target | Daemon required? |
 |---|---|---|
 | `nyxloom` | `init`, `onboard`, project-local `lint`, `backlog *`, and usage analytics (`report`, `prices`, `windows`, `anchor`, `calibrate`); reports read local Claude Code metadata, while `anchor add` stores private UI readings. | No |
-| `nyxloom-harness` | `search`, `extract`, `extract-lossless`, `extract-debug`, `extract-report`, and `extract-sessions`; reads AI-harness session files/stores. | No |
+| `nyxloom-harness` | `search`, `extract`, `extract-lossless`, `extract-debug`, `extract-report`, `extract-usage`, and `extract-sessions`; reads AI-harness session files/stores. | No |
 | `nyxloomctl` | Local host operations: `project`, host-wide `lint`, `doctor`, `status`, `resync`, workflow/intake/finding actions, `auth`, `route`, model catalogs, `migrate-store`, and `daemon`. This is a local operator tool, not a remote HTTP client. | Only `daemon` starts it; other commands run directly. |
 | `nyxloomd` | Direct service-manager entrypoint for the daemon lifecycle used by the existing container. | Starts the daemon |
 
@@ -321,6 +321,7 @@ clear previously saved handles when the existing cache is writable.
 | `nyxloom-harness extract-lossless SESSION_LOG` | Dump every recoverable prose/thinking block, dropping only tool calls and harness bookkeeping. |
 | `nyxloom-harness extract-debug SESSION_LOG` | Compare the lossless dump with what `extract` keeps, including drop reasons. |
 | `nyxloom-harness extract-report SESSION_LOG` | Report tool calls, compactions, and session activity in condensed, detailed, or JSON form. |
+| `nyxloom-harness extract-usage SESSION_OR_FAMILY` | Report per-session family token use, compactions, context growth, and model/day totals without transcript content. |
 | `nyxloom-harness extract-sessions FAMILY` | List the selected family and discovered subagent transcripts. |
 
 `extract` and `extract-lossless` can be bounded with `--since MARKER` and

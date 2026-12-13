@@ -76,15 +76,15 @@ artifact = "coverage.json"
 
 # session-extract: narrow package lane (2026-09-10), added alongside
 # tester-unified rather than modifying it. Its judged source scope is only
-# src/nyxloom/session_extract. Every test_usage_*.py module is selected because
-# the full usage package is in this lane's changed-source scope; the browser
-# acceptance test remains opt-in. Parser/registry source coverage belongs to
-# the broader tester-unified lane, whose R1 suite covers the complete CLI.
+# src/nyxloom/session_extract. Every test_usage_*.py module and both
+# test_session_extract_usage_*.py modules are selected because their source
+# packages are in this lane's changed-source scope; the browser acceptance
+# test remains opt-in. Parser/registry source coverage belongs to the broader
+# tester-unified lane, whose R1 suite covers the complete CLI.
 #
-# require_branch = true: unlike tester-unified, this lane's argv passes
-# --cov-branch and this judge.mode is the ONLY thing gating the new
-# session_extract code, so there is no reason to leave branch coverage
-# unmeasured here the way tester-unified's D-064-L2 migration had to.
+# require_branch = true: this lane's argv passes --cov-branch, and this lane's
+# changed-line scope judges this package's edits; the broader lane covers the
+# complete CLI, while this lane adds R2 mutation targeting for the package.
 #
 # base = "126ccc39e151e33cc7bbcaa18bf765f9c9cd7dd1": the selected
 # current-main boundary for this integration. source_roots still limits the
@@ -125,6 +125,8 @@ argv = ["/opt/tester-venv/bin/python", "-m", "pytest",
   "tests/test_session_extract_stats_codex.py",
   "tests/test_session_extract_stats_opencode.py",
   "tests/test_session_extract_stats.py",
+  "tests/test_session_extract_usage_records.py",
+  "tests/test_session_extract_usage_report.py",
   "tests/test_cli_extract.py",
   "tests/test_session_extract_follow.py",
   "tests/test_session_extract_locate.py",

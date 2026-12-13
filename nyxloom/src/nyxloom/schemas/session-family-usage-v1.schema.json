@@ -1,0 +1,249 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Nyxloom session-family usage report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "family", "sessions", "parent_context_growth",
+    "compactions", "last_compaction", "last_compaction_status",
+    "compactions_with_naive_timestamps", "thread_totals", "totals", "estimates"
+  ],
+  "properties": {
+    "schema_version": {"const": "session-family-usage-v1"},
+    "family": {"$ref": "#/$defs/family"},
+    "sessions": {"type": "array", "items": {"$ref": "#/$defs/session"}},
+    "parent_context_growth": {"$ref": "#/$defs/contextGrowth"},
+    "compactions": {"type": "array", "items": {"$ref": "#/$defs/compaction"}},
+    "last_compaction": {"oneOf": [{"$ref": "#/$defs/compaction"}, {"type": "null"}]},
+    "last_compaction_status": {
+      "enum": ["none", "available", "timezone-unqualified", "missing-or-invalid-timestamp"]
+    },
+    "compactions_with_naive_timestamps": {"type": "integer", "minimum": 0},
+    "thread_totals": {"type": "array", "items": {"$ref": "#/$defs/threadTotals"}},
+    "totals": {"$ref": "#/$defs/groupedTotals"},
+    "estimates": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "nullableString": {"type": ["string", "null"]},
+    "nullableCount": {"type": ["integer", "null"], "minimum": 0},
+    "nullableNumber": {"type": ["number", "null"], "minimum": 0},
+    "family": {
+      "type": "object", "additionalProperties": false,
+      "required": ["client", "root_session_id", "status", "session_count", "subagent_count", "controller_run_count", "codex_run_count", "issues"],
+      "properties": {
+        "client": {"enum": ["claude", "codex", "codex-exec", "opencode", "pi", "reasonix"]},
+        "root_session_id": {"$ref": "#/$defs/nullableString"},
+        "status": {"enum": ["complete", "partial", "indeterminate"]},
+        "session_count": {"type": "integer", "minimum": 0},
+        "subagent_count": {"type": "integer", "minimum": 0},
+        "controller_run_count": {"type": "integer", "minimum": 0},
+        "codex_run_count": {"type": "integer", "minimum": 0},
+        "issues": {"type": "array", "items": {"$ref": "#/$defs/issue"}}
+      }
+    },
+    "issue": {
+      "type": "object", "additionalProperties": false,
+      "required": ["code", "disposition", "path", "detail"],
+      "properties": {
+        "code": {"enum": [
+          "ambiguous_claude_usage", "conflicting_claude_usage", "duplicate_claude_usage", "duplicate_file_alias",
+          "duplicate_member", "duplicate_run", "duplicate_sidecar_id", "duplicate_subagent_id",
+          "incomplete_claude_family", "invalid_subagent_transcript",
+          "malformed_sidecar", "malformed_source_record", "missing_family_entry", "missing_member_cwd", "missing_parent",
+          "missing_pi_session", "missing_primary", "missing_primary_id", "missing_project_metadata",
+          "missing_run_log", "missing_session_id", "missing_sidecar", "missing_subagent_transcript",
+          "no_usage_recorded", "orphan_sidecar", "parent_cycle", "path_resolution_failed",
+          "primary_identity_mismatch",
+          "run_source_relocated", "runs_dir_unavailable", "unlisted_requested_subagent",
+          "unidentified_claude_usage",
+          "unreadable_claude_project_store", "unreadable_claude_store", "unreadable_claude_store_entry",
+          "unreadable_claude_transcript", "unreadable_codex_transcript", "unreadable_family_entry",
+          "unreadable_launch_transcript", "unreadable_opencode_store", "unreadable_pi_session",
+          "unreadable_pi_store", "unreadable_primary", "unreadable_run_log", "unreadable_session",
+          "unreadable_sidecar", "unreadable_subagent_directory", "unreadable_subagent_transcript",
+          "unresolved_run_path", "unsupported_run_log", "unsupported_session_source"
+        ]},
+        "disposition": {"enum": ["informational", "partial", "indeterminate"]},
+        "path": {"type": "string"},
+        "detail": {"type": "string"}
+      }
+    },
+    "tokenDimension": {
+      "type": "object", "additionalProperties": false,
+      "required": ["total", "recorded_total", "missing_records"],
+      "properties": {
+        "total": {"$ref": "#/$defs/nullableCount"},
+        "recorded_total": {"type": "integer", "minimum": 0},
+        "missing_records": {"type": "integer", "minimum": 0}
+      }
+    },
+    "tokens": {
+      "type": "object", "additionalProperties": false,
+      "required": ["input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens", "thinking_tokens"],
+      "properties": {
+        "input_tokens": {"$ref": "#/$defs/tokenDimension"},
+        "output_tokens": {"$ref": "#/$defs/tokenDimension"},
+        "cache_creation_tokens": {"$ref": "#/$defs/tokenDimension"},
+        "cache_read_tokens": {"$ref": "#/$defs/tokenDimension"},
+        "thinking_tokens": {"$ref": "#/$defs/tokenDimension"}
+      }
+    },
+    "recordedCostUsd": {
+      "type": "object", "additionalProperties": false,
+      "required": ["total", "calls_reporting_usd"],
+      "properties": {
+        "total": {"$ref": "#/$defs/nullableNumber"},
+        "calls_reporting_usd": {"type": "integer", "minimum": 0}
+      }
+    },
+    "recordedCostDimensions": {
+      "type": "object", "additionalProperties": false,
+      "required": ["unit", "calls_reporting_dimensions", "calls_reporting_by_dimension", "totals"],
+      "properties": {
+        "unit": {"$ref": "#/$defs/nullableString"},
+        "calls_reporting_dimensions": {"type": "integer", "minimum": 0},
+        "calls_reporting_by_dimension": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+        "totals": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0}}
+      }
+    },
+    "totals": {
+      "type": "object", "additionalProperties": false,
+      "required": ["usage_observed", "usage_records_observed", "assistant_calls", "turns", "tokens", "recorded_cost_usd", "recorded_cost_dimensions"],
+      "properties": {
+        "usage_observed": {"type": "boolean"},
+        "usage_records_observed": {"type": "integer", "minimum": 0},
+        "assistant_calls": {"type": "integer", "minimum": 0},
+        "turns": {"type": "integer", "minimum": 0},
+        "tokens": {"$ref": "#/$defs/tokens"},
+        "recorded_cost_usd": {"$ref": "#/$defs/recordedCostUsd"},
+        "recorded_cost_dimensions": {"$ref": "#/$defs/recordedCostDimensions"}
+      }
+    },
+    "session": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "id", "role", "client", "parent_id", "source_format", "source_path", "thread_ids",
+        "model", "models", "effort", "efforts", "first_timestamp", "last_timestamp", "wall_seconds",
+        "usage_observed", "usage_records_observed", "assistant_calls", "turns", "tokens",
+        "recorded_cost_usd", "recorded_cost_dimensions", "peak_context_tokens", "last_context_tokens",
+        "last_context_timestamp"
+      ],
+      "properties": {
+        "id": {"type": "string"},
+        "role": {"enum": ["controller", "controller-run", "codex-run", "session", "subagent"]},
+        "client": {"enum": ["claude", "codex", "codex-exec", "opencode", "pi", "reasonix"]},
+        "parent_id": {"$ref": "#/$defs/nullableString"},
+        "source_format": {"enum": ["claude-code", "codex", "codex-exec", "opencode", "pi", "reasonix"]},
+        "source_path": {"type": "string"},
+        "thread_ids": {"type": "array", "items": {"type": "string"}},
+        "model": {"$ref": "#/$defs/nullableString"},
+        "models": {"type": "array", "items": {"type": "string"}},
+        "effort": {"$ref": "#/$defs/nullableString"},
+        "efforts": {"type": "array", "items": {"type": "string"}},
+        "first_timestamp": {"$ref": "#/$defs/nullableString"},
+        "last_timestamp": {"$ref": "#/$defs/nullableString"},
+        "wall_seconds": {"type": ["number", "null"], "minimum": 0},
+        "peak_context_tokens": {"$ref": "#/$defs/nullableCount"},
+        "last_context_tokens": {"$ref": "#/$defs/nullableCount"},
+        "last_context_timestamp": {"$ref": "#/$defs/nullableString"},
+        "usage_observed": {"type": "boolean"},
+        "usage_records_observed": {"type": "integer", "minimum": 0},
+        "assistant_calls": {"type": "integer", "minimum": 0},
+        "turns": {"type": "integer", "minimum": 0},
+        "tokens": {"$ref": "#/$defs/tokens"},
+        "recorded_cost_usd": {"$ref": "#/$defs/recordedCostUsd"},
+        "recorded_cost_dimensions": {"$ref": "#/$defs/recordedCostDimensions"}
+      }
+    },
+    "contextPoint": {
+      "type": "object", "additionalProperties": false,
+      "required": ["call", "timestamp", "context_tokens", "kind", "estimated"],
+      "properties": {
+        "call": {"type": "integer", "minimum": 0},
+        "timestamp": {"$ref": "#/$defs/nullableString"},
+        "context_tokens": {"$ref": "#/$defs/nullableCount"},
+        "after_tokens": {"$ref": "#/$defs/nullableCount"},
+        "after_estimated": {"type": "boolean"},
+        "kind": {"enum": ["sample", "compaction", "final"]},
+        "estimated": {"type": "boolean"}
+      }
+    },
+    "contextGrowth": {
+      "type": "object", "additionalProperties": false,
+      "required": ["session_id", "sample_every_calls", "points"],
+      "properties": {
+        "session_id": {"$ref": "#/$defs/nullableString"},
+        "sample_every_calls": {"type": "integer", "minimum": 1},
+        "points": {"type": "array", "items": {"$ref": "#/$defs/contextPoint"}}
+      }
+    },
+    "compaction": {
+      "type": "object", "additionalProperties": false,
+      "required": [
+        "session_id", "role", "timestamp", "timestamp_timezone_known", "trigger",
+        "before_tokens", "after_tokens", "after_estimated", "duration_ms", "summary_usage",
+        "summary_cost", "since_previous_seconds", "previous_session_id", "context_estimated"
+      ],
+      "properties": {
+        "session_id": {"type": "string"},
+        "role": {"enum": ["controller", "controller-run", "codex-run", "session", "subagent"]},
+        "timestamp": {"$ref": "#/$defs/nullableString"},
+        "timestamp_timezone_known": {"type": "boolean"},
+        "trigger": {"$ref": "#/$defs/nullableString"},
+        "before_tokens": {"$ref": "#/$defs/nullableCount"},
+        "after_tokens": {"$ref": "#/$defs/nullableCount"},
+        "after_estimated": {"type": "boolean"},
+        "duration_ms": {"$ref": "#/$defs/nullableCount"},
+        "summary_usage": {"oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}]},
+        "summary_cost": {"$ref": "#/$defs/nullableNumber"},
+        "since_previous_seconds": {"type": ["number", "null"], "minimum": 0},
+        "previous_session_id": {"$ref": "#/$defs/nullableString"},
+        "context_estimated": {"type": "boolean"}
+      }
+    },
+    "threadTotals": {
+      "type": "object", "additionalProperties": false,
+      "required": ["scope_id", "model", "effort", "last_timestamp", "usage_observed", "usage_records_observed", "assistant_calls", "turns", "tokens", "recorded_cost_usd", "recorded_cost_dimensions"],
+      "properties": {
+        "scope_id": {"type": "string"},
+        "model": {"$ref": "#/$defs/nullableString"},
+        "effort": {"$ref": "#/$defs/nullableString"},
+        "last_timestamp": {"$ref": "#/$defs/nullableString"},
+        "usage_observed": {"type": "boolean"},
+        "usage_records_observed": {"type": "integer", "minimum": 0},
+        "assistant_calls": {"type": "integer", "minimum": 0},
+        "turns": {"type": "integer", "minimum": 0},
+        "tokens": {"$ref": "#/$defs/tokens"},
+        "recorded_cost_usd": {"$ref": "#/$defs/recordedCostUsd"},
+        "recorded_cost_dimensions": {"$ref": "#/$defs/recordedCostDimensions"}
+      }
+    },
+    "group": {
+      "type": "object", "additionalProperties": false,
+      "required": ["usage_observed", "usage_records_observed", "assistant_calls", "turns", "tokens", "recorded_cost_usd", "recorded_cost_dimensions"],
+      "properties": {
+        "model": {"type": "string"},
+        "day": {"type": "string"},
+        "usage_observed": {"type": "boolean"},
+        "usage_records_observed": {"type": "integer", "minimum": 0},
+        "assistant_calls": {"type": "integer", "minimum": 0},
+        "turns": {"type": "integer", "minimum": 0},
+        "tokens": {"$ref": "#/$defs/tokens"},
+        "recorded_cost_usd": {"$ref": "#/$defs/recordedCostUsd"},
+        "recorded_cost_dimensions": {"$ref": "#/$defs/recordedCostDimensions"}
+      },
+      "oneOf": [
+        {"required": ["model"], "not": {"required": ["day"]}},
+        {"required": ["day"], "not": {"required": ["model"]}}
+      ]
+    },
+    "groupedTotals": {
+      "type": "object", "additionalProperties": false,
+      "required": ["by_model", "by_day"],
+      "properties": {
+        "by_model": {"type": "array", "items": {"$ref": "#/$defs/group"}},
+        "by_day": {"type": "array", "items": {"$ref": "#/$defs/group"}}
+      }
+    }
+  }
+}
