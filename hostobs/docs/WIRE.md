@@ -443,8 +443,10 @@ retryable `budget`. The shipped probe holds no history tier and no process reade
 and operator `hello` lists `hello`, `status`, `current`, `subscribe`, `unsubscribe`, `events`,
 `spans`; observer lists `hello`, `annotate`, `resource-limits`; control lists `hello`, `status`.
 The same derived decision builds the array and the step-9 answer, so an advertised verb and a
-dispatched verb cannot disagree; a backend that installs a source (P5c, `HOB-62`) adds the verbs
-that source answers and nothing else.
+dispatched verb cannot disagree; the capability set is sampled once per connection, so that
+holds for a backend that derives its set from live state — what a connection's `hello`
+advertised is what that connection dispatches. A backend that installs a source (P5c, `HOB-62`)
+adds the verbs that source answers and nothing else.
 
 | Verb | observe | operator | observer | control | Shape | Needs | Since |
 |---|---|---|---|---|---|---|---|

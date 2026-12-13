@@ -513,6 +513,9 @@ pub struct Conn {
     subs: BTreeMap<u32, SelId>,
     open_spans: usize,
     pending: Vec<(u32, QueryPending)>,
+    /// The capability set sampled on this connection's first request, if any. One sample,
+    /// read by both `hello.verbs` and every dispatch (WIRE.md section 4.3).
+    caps: Option<Caps>,
 }
 
 impl Conn {
@@ -541,6 +544,24 @@ impl Conn {
             subs: BTreeMap::new(),
             open_spans: 0,
             pending: Vec::new(),
+            caps: None,
+        }
+    }
+
+    /// The capability set this connection answers from. It is sampled once, on the first
+    /// request, and both `hello.verbs` and every dispatch read that one value: "absent from
+    /// the array is permanently unavailable on this probe" (WIRE.md section 4.2 step 9,
+    /// section 10) then holds for the connection itself, not only for a backend whose
+    /// `caps` happens to be a construction-time constant. Two reads would let a backend
+    /// that derives its set from live state advertise a verb and answer it `unknown-verb`.
+    fn connection_caps(&mut self, backend: &dyn Backend) -> Caps {
+        match self.caps {
+            Some(caps) => caps,
+            None => {
+                let caps = backend.caps();
+                self.caps = Some(caps);
+                caps
+            }
         }
     }
 
@@ -1195,7 +1216,7 @@ impl Conn {
         streams: &mut SelectionStreams,
     ) {
         let first_line = self.state == State::JsonNoHello;
-        let caps = backend.caps();
+        let caps = self.connection_caps(&*backend);
         match self.classify_input(input, hub, caps) {
             Ok(dispatch) => self.execute(&dispatch, now_ns, hub, backend, streams),
             Err(refusal) => self.refuse(&refusal, now_ns, hub),
@@ -1230,13 +1251,10 @@ impl Conn {
             Call::Hello(args) => {
                 self.minor = args.minor.min(SERVER_MINOR);
                 let identity = backend.identity();
-                hello_result(
-                    self.level,
-                    self.minor,
-                    &identity,
-                    &self.limits,
-                    backend.caps(),
-                )
+                // The set `dispatch` sampled before it classified this request. A test that
+                // drives `execute` directly has no earlier dispatch, so it samples here.
+                let caps = self.caps.unwrap_or_else(|| backend.caps());
+                hello_result(self.level, self.minor, &identity, &self.limits, caps)
             }
             Call::Status => {
                 let queued = hub.global_pools();
@@ -1523,7 +1541,7 @@ impl Conn {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, VecDeque};
     use std::sync::Arc;
 
@@ -1674,6 +1692,10 @@ mod tests {
     struct CountingBackend {
         inner: FixedBackend,
         current_calls: Cell<usize>,
+        /// `caps` answers in order; the fixed backend answers once this is empty.
+        caps_script: RefCell<VecDeque<Caps>>,
+        /// How many times the backend was asked for its capability set.
+        caps_calls: Cell<usize>,
         /// `annotate` answers in order; the fixed backend answers once this is empty.
         annotate_script: VecDeque<Result<AnnotateReply, AnnotateRefusal>>,
         events_refusal: Option<crate::backend::PageRefusal>,
@@ -1685,6 +1707,8 @@ mod tests {
             CountingBackend {
                 inner: FixedBackend::new(),
                 current_calls: Cell::new(0),
+                caps_script: RefCell::new(VecDeque::new()),
+                caps_calls: Cell::new(0),
                 annotate_script: VecDeque::new(),
                 events_refusal: None,
                 spans_refusal: None,
@@ -1698,7 +1722,11 @@ mod tests {
         }
 
         fn caps(&self) -> Caps {
-            self.inner.caps()
+            self.caps_calls.set(self.caps_calls.get().saturating_add(1));
+            self.caps_script
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or_else(|| self.inner.caps())
         }
 
         fn status(&self) -> StatusInfo {
@@ -3029,6 +3057,64 @@ mod tests {
         let observer = text(&ready_hello_body(Level::Observer));
         assert!(observer.contains("\"verbs\":[\"hello\",\"annotate\",\"resource-limits\"]"));
         assert!(observer.contains("\"max_subscriptions\":0"));
+    }
+
+    #[test]
+    fn a_capability_set_is_sampled_once_so_the_advertised_verbs_stay_answerable() {
+        // The one-decision guarantee binds the *input*, not only the predicate: `dispatch`
+        // samples `backend.caps()` and `hello` renders from that same value. A backend whose
+        // set comes from live state could otherwise advertise `snapshot_at` and answer the
+        // next lawful request `unknown-verb` — a permanent refusal for a verb it listed
+        // (WIRE.md section 4.2 step 9, section 10). This backend answers `Caps::ALL` to its
+        // first caller and `Caps::NONE` to every later one, so a second read is visible.
+        let mut rig = Rig::new(Level::Observe);
+        let mut backend = CountingBackend::new();
+        backend.inner.caps = Caps::NONE;
+        backend.caps_script = RefCell::new(VecDeque::from(vec![Caps::ALL]));
+        let mut input = client_prefix(2);
+        input.extend_from_slice(&req(1, "hello"));
+        rig.conn.on_bytes(
+            &input,
+            rig.now,
+            &mut rig.hub,
+            &mut backend,
+            &mut rig.streams,
+        );
+        rig.pump(usize::MAX);
+        let hello = text(&rig.out);
+        assert!(
+            hello.contains("\"snapshot_at\""),
+            "the hello advertised the set its dispatch sampled: {hello}"
+        );
+        assert_eq!(
+            backend.caps_calls.get(),
+            1,
+            "one sample per connection, not one per render"
+        );
+        // A lawful `snapshot_at` on the same connection is dispatched, not refused: the
+        // connection answers from the set it advertised, whatever `caps()` says now.
+        let request = raw_req(
+            5,
+            concat!(
+                r#"{"verb":"snapshot_at","args":{"selection":"#,
+                r#"{"entities":[{"inc":1}],"metrics":["cpu.usage_usec"]},"#,
+                r#""real_ns":0,"tier":"auto","provenance":false}}"#
+            ),
+        );
+        rig.conn.on_bytes(
+            &request,
+            rig.now,
+            &mut rig.hub,
+            &mut backend,
+            &mut rig.streams,
+        );
+        rig.pump(usize::MAX);
+        let reply = text(&rig.out);
+        assert!(reply.contains("\"corr\":5"), "{reply}");
+        assert!(
+            !reply.contains("unknown-verb"),
+            "the advertised verb was dispatched: {reply}"
+        );
     }
 
     fn ready_hello_body(level: Level) -> Vec<u8> {
