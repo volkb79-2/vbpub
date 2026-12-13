@@ -77,6 +77,12 @@ VOCABULARY = {
     ),
 }
 
+#: The first registry position that carries a `resource-limits/1` refusal: the block runs from
+#: here to the end of the registry. WIRE §10 places the ten after `internal` (position 25 today);
+#: the number is the contract's own declaration, not a consequence of where `internal` sits, so
+#: an unrelated code inserted before it is a refusal this test reports rather than one it misses.
+FIRST_RESOURCE_LIMITS_POSITION = 26
+
 #: The `resource-limits/1` refusal codes, in WIRE §10's order (the codes it lists after
 #: `internal`). Ten, not the four the contract listed before P-2: `cgroup-path-not-normalised`
 #: and the five `facts-*` states are served answers too. `internal` itself is not in this tuple:
@@ -175,15 +181,29 @@ class ResourceLimitsContract(unittest.TestCase):
     """The ten refusals and the five keys are a named contract, and each side of it can go red."""
 
     def test_the_refusal_list_is_the_registrys(self):
-        """The registry's codes after `internal` ARE this tuple. A code that reaches the wire
-        without entering the contract fails here; that is the estate's three-document rule turned
-        into a comparison rather than a lexical scan."""
-        codes = [entry["name"] for entry in json.loads(read(REGISTRY))["codes"]]
-        self.assertIn("internal", codes, f"{REGISTRY.name} lost the shared `internal` code")
+        """The ten `resource-limits/1` refusals occupy ONE declared position block: every
+        registry entry at or after `FIRST_RESOURCE_LIMITS_POSITION`, in position order, is the
+        contract's tuple. That is what the message claims, and it fails in both directions a
+        comparison of "everything after `internal`" missed: an `facts-*` code inserted *before*
+        `internal` leaves nine in the block, and an unrelated wire code appended after it enters
+        the block without being one of the ten."""
+        registry = json.loads(read(REGISTRY))["codes"]
+        by_position = {entry["position"]: entry["name"] for entry in registry}
         self.assertEqual(
-            codes[codes.index("internal") + 1 :],
+            sorted(by_position),
+            list(range(1, len(registry) + 1)),
+            f"{REGISTRY.name}: the declared positions are not 1..{len(registry)}",
+        )
+        block = [
+            by_position[position]
+            for position in sorted(by_position)
+            if position >= FIRST_RESOURCE_LIMITS_POSITION
+        ]
+        self.assertEqual(
+            block,
             list(RESOURCE_LIMITS_CODES),
-            f"{REGISTRY.name}: the resource-limits codes after `internal` are not the contract's ten",
+            f"{REGISTRY.name}: the codes declared at positions "
+            f"{FIRST_RESOURCE_LIMITS_POSITION}..{len(registry)} are not the contract's ten",
         )
 
     def test_each_refusal_is_in_each_adopter_document(self):
