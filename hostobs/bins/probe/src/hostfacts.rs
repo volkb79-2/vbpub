@@ -109,7 +109,7 @@ pub struct FactsConfig {
     pub max_age_ns: u64,
     /// The largest number of entries the map keeps; also the refresh queue's capacity.
     pub max_entries: usize,
-    /// The largest number of stored bytes the map keeps.
+    /// The largest projected wire-byte total the map keeps (`entry_bytes`); not heap bytes.
     pub max_bytes: usize,
     /// The reply bound the acquisition computes before reading any slice.
     pub reply_max_bytes: usize,

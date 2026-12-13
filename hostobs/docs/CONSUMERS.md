@@ -91,8 +91,10 @@ acquired, so it had no cgroup at that acquisition: start it, or ask again after
 `facts_max_age_ms` (or after a `facts-stale` answer). A record — a refusal included — is served
 while it is fresh, and a request naming it after the maximum age answers `facts-stale` and
 admits one refresh. An adopter chooses `facts_max_age_ms` against its own decision interval, not
-against its poll rate; the shipped value is five publication windows (`5 * probe.tick_ms` = 5 s
-at the shipped tick), and a reader that acts within its own decision interval can treat
+against its poll rate; the shipped value is a chosen policy multiple — five times the shipped
+`probe.tick_ms` (`5 * 1000 ms` = 5 s) — not a count of publication windows: the record's age is
+measured from its acquisition's completion, which has no relation to the tick's phase. A reader
+that acts within its own decision interval can treat
 `facts-stale` as the signal to retry rather than as an error. A fact state of `unsupported` means the kernel does not provide it;
 `not-implemented` means this build does not read it; `unknown` means it could not be determined.
 `budget` is not used for any of these. The verb is served at `observer` only: a request at
