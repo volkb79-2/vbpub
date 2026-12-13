@@ -655,7 +655,7 @@ mutant("scripts/controller/lib.sh", "controller-run-dir-override.sh",
        '    if [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then',
        '    if false && [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then')
 mutant("scripts/controller/lib.sh", "controller-config-skip-statement-lines.sh",
-       '    if [[ ! $line =~ $config_re_assignment ]]; then',
+       '    if [[ $REPLY == unsupported ]]; then',
        '    if false; then')
 mutant("scripts/controller/lib.sh", "controller-config-keep-bad-expansion.sh",
        '      if (( expansion_rc != 0 )); then',
@@ -664,7 +664,7 @@ mutant("scripts/controller/lib.sh", "controller-config-literal-ansi-c.sh",
        '      ansi_c=1',
        '      ansi_c=0')
 mutant("scripts/controller/lib.sh", "controller-config-swallow-host-refusal.sh",
-       '    controller_apply_config_file "$host_file" 1 || exit 2',
+       '    controller_apply_config_file "$host_file" 1 || return 2',
        '    controller_apply_config_file "$host_file" 1 || true')
 mutant("scripts/controller/resume-usage-limited.sh", "resume-usage-detection.sh",
        'if ! reset_time=$(usage_retry_text "$run_file" "$runs_dir/$run.err"); then continue; fi',

@@ -245,7 +245,7 @@ untracked work is the point.
 
 ```bash
 # from the repository root; BR is your briefs directory
-RUNS=$(CONTROLLER_INIT_READONLY=1 bash -c '. /workspaces/vbpub/scripts/controller/lib.sh; controller_init; printf %s "$CONTROLLER_RUNS_DIR"')
+RUNS=$(CONTROLLER_INIT_READONLY=1 bash -c '. /workspaces/vbpub/scripts/controller/lib.sh; controller_init || exit 2; printf %s "$CONTROLLER_RUNS_DIR"')
 N=<chain>-y1; P=<predecessor run>; T=$BR/<chain>.tmpl.md
 sed -e "s|@E021_RUN@|$N|g" -e "s|@E021_PRED@|$P|g" \
     -e "s|@E021_PRED_PRIME@|$RUNS/$P.prime.md|g" \

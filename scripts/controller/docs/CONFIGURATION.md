@@ -23,8 +23,9 @@ configured". Both files are read by `controller_load_config` in `lib.sh`, which
 every controller entrypoint calls; a value in either file may reference another
 variable (`PI_SESSION_DIR="$HOME/.pi/agent/sessions"`) and it expands at load time,
 exactly as sourcing it always did. An uninterpretable non-comment line, or an
-assignment whose value cannot be expanded, is a hard refusal (exit 2) naming the
-file and line; the loader never skips it and continues with defaults.
+assignment whose value cannot be expanded, is a hard refusal (return status 2)
+naming the file and line; every controller entrypoint exits 2, and the loader
+never skips it and continues with defaults.
 
 **No script invents its own default.** If a key is missing from both files, an
 entrypoint refuses with `${KEY:?}` rather than falling back to a literal. That is

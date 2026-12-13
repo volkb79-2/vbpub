@@ -29,7 +29,7 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
 # shellcheck disable=SC1091 # lib.sh is linted separately; the source path is resolved at runtime.
 . "$SCRIPT_DIR/lib.sh"
-controller_init
+controller_init || exit 2
 
 usage() {
   cat >&2 <<'EOF'

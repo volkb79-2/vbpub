@@ -18,6 +18,26 @@ controller_init_resolve() {
   target=$(cd -- "$target" && pwd -P)
 }
 
+controller_config_line_kind() {
+  # Classify one line for BOTH consumers of the configuration grammar: the
+  # loader below and ctl-doctor.sh. REPLY is ignored, assignment, or unsupported.
+  # For an assignment, the two CONTROLLER_CONFIG_LINE_* globals carry the parser's
+  # exact key and raw value; no caller reimplements the assignment regexp.
+  local line=$1
+  local config_re_assignment='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
+  CONTROLLER_CONFIG_LINE_KEY=''
+  CONTROLLER_CONFIG_LINE_VALUE=''
+  if [[ $line =~ ^[[:space:]]*([#]|[[:space:]]*$) ]]; then
+    REPLY=ignored
+  elif [[ $line =~ $config_re_assignment ]]; then
+    REPLY=assignment
+    CONTROLLER_CONFIG_LINE_KEY=${BASH_REMATCH[2]}
+    CONTROLLER_CONFIG_LINE_VALUE=${BASH_REMATCH[3]}
+  else
+    REPLY=unsupported
+  fi
+}
+
 controller_apply_config_file() {
   # $1 = a KEY=value file. $2 = may_replace_defaults (1 = yes).
   #
@@ -32,7 +52,6 @@ controller_apply_config_file() {
   # exported is still never touched.
   local file=$1 may_replace_defaults=${2:-0} line key value line_no=0 first_token
   local expanded='' ansi_c=0 expansion_rc=0
-  local config_re_assignment='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
   local config_re_single="^'([^']*)'\$" config_re_double='^"([^"]*)"$'
   local config_re_ansi="^[$]'([^'\\\\]|\\\\.)*'\$"
   local config_ansi_prefix="\$'"
@@ -48,8 +67,9 @@ controller_apply_config_file() {
     line_no=$((line_no + 1))
     ansi_c=0 expansion_rc=0
     line=${line%$'\r'}
-    [[ $line =~ ^[[:space:]]*([#]|[[:space:]]*$) ]] && continue
-    if [[ ! $line =~ $config_re_assignment ]]; then
+    controller_config_line_kind "$line"
+    [[ $REPLY == ignored ]] && continue
+    if [[ $REPLY == unsupported ]]; then
       first_token=$line
       first_token=${first_token#"${first_token%%[![:space:]]*}"}
       first_token=${first_token%%[[:space:]]*}
@@ -59,8 +79,8 @@ controller_apply_config_file() {
       [[ -z $error_file ]] || rm -f -- "$error_file"
       return 1
     fi
-    key=${BASH_REMATCH[2]}
-    value=${BASH_REMATCH[3]}
+    key=$CONTROLLER_CONFIG_LINE_KEY
+    value=$CONTROLLER_CONFIG_LINE_VALUE
     # A value that references an EARLIER key in this same file must see it
     # (`CONTROLLER_LOGS_DIR=$CONTROLLER_PROGRAM_DIR/logs` is the real shape), so
     # the expansion below happens line by line as the file is read. Replacing a
@@ -198,15 +218,17 @@ controller_load_config() {
   # would fall back to whatever literal it still carries, which is the sprawl this
   # replaced.
   # A readable file that contains a line the assignment parser cannot interpret,
-  # or an assignment whose value expansion fails, is fatal (exit 2). Skipping it
-  # would let the caller continue on defaults after only partly reading the file.
+  # or an assignment whose value expansion fails, is a fatal load (return 2).
+  # Entrypoints exit 2; report-oriented callers may capture the status and
+  # diagnostic. Skipping it would let the caller continue on defaults after
+  # only partly reading the file.
   local lib_dir defaults_file host_file legacy_file
   lib_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || return 0
   defaults_file=$lib_dir/.env.controller
   host_file=${CONTROLLER_CONFIG_HOST_FILE:-"${CONTROLLER_HOME:-$HOME/controller}/.env.controller.local"}
   legacy_file=${CONTROLLER_HOME:-$HOME/controller}/controller.local.env
   if [[ -r $defaults_file ]]; then
-    controller_apply_config_file "$defaults_file" 0 || exit 2
+    controller_apply_config_file "$defaults_file" 0 || return 2
   else
     printf 'controller: WARNING: the committed default set is missing: %s\n' "$defaults_file" >&2
   fi
@@ -214,7 +236,7 @@ controller_load_config() {
     # The host file overrides the shipped default, so it may replace a key that ONLY
     # the default set provided. The caller's own environment still wins over both:
     # only origin=default values are eligible for replacement here.
-    controller_apply_config_file "$host_file" 1 || exit 2
+    controller_apply_config_file "$host_file" 1 || return 2
   elif [[ -e $host_file ]]; then
     printf 'controller: WARNING: the host config file is unreadable: %s\n' "$host_file" >&2
   elif [[ -z ${CONTROLLER_CONFIG_HOST_FILE:-} && -r $legacy_file ]]; then
@@ -222,11 +244,12 @@ controller_load_config() {
     # must not silently lose its gate slots and account homes. The warning names
     # both files so the fix is a `mv`, not a search.
     printf 'controller: WARNING: %s uses the LEGACY host-file name; move it to %s (the legacy name is read for one release)\n' "$legacy_file" "$host_file" >&2
-    controller_apply_config_file "$legacy_file" 1 || exit 2
+    controller_apply_config_file "$legacy_file" 1 || return 2
   fi
   if [[ -z ${CONTROLLER_CONFIG_HOST_FILE:-} && -e $host_file && -e $legacy_file ]]; then
     printf 'controller: WARNING: ignoring the LEGACY host file %s; the new name wins: %s\n' "$legacy_file" "$host_file" >&2
   fi
+  return 0
 }
 
 # ---- owner-derived defaults ------------------------------------------------
@@ -301,7 +324,7 @@ controller_init() {
   CONTROLLER_HOME=${CONTROLLER_HOME:-"$HOME/controller"}
   local requested_run_token=${CONTROLLER_RUN_TOKEN-} requested_run_token_set=0
   [[ -v CONTROLLER_RUN_TOKEN ]] && requested_run_token_set=1
-  controller_load_config
+  controller_load_config || return 2
   if (( requested_run_token_set == 1 )); then
     CONTROLLER_RUN_TOKEN=$requested_run_token
     export CONTROLLER_RUN_TOKEN

@@ -39,7 +39,7 @@ expect_config_refusal() {
     controller_load_config
   ) || status=$?
   if (( status != 2 )); then
-    echo "FAIL: $label exited $status, expected the loader's refusal (2): $output" >&2
+    echo "FAIL: $label returned $status, expected the loader's refusal (2): $output" >&2
     return 1
   fi
   [[ $output == *"$expected"* ]] || {
@@ -142,6 +142,24 @@ RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=pri
     || { echo "FAIL: a configured value did not expand at load time ($PI_SESSION_DIR)" >&2; exit 1; }
 ) || fail 'a $VAR value in the host file was not expanded at load time'
 
+# 5b2. A later value may reference a key assigned by an EARLIER line in the SAME
+#      file. The cockpit's own host file derives CONTROLLER_RUNS_DIR from
+#      CONTROLLER_PROGRAM_DIR, so assignment order is part of the grammar.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h5b2
+  mkdir -p "$CONTROLLER_HOME"
+  printf '%s\n' \
+    'CONTROLLER_CONFIG_TEST_PROGRAM=/opt/controller' \
+    'CONTROLLER_CONFIG_TEST_RUNS=$CONTROLLER_CONFIG_TEST_PROGRAM/runs' \
+    > "$CONTROLLER_HOME/.env.controller.local"
+  controller_load_config
+  [[ $CONTROLLER_CONFIG_TEST_RUNS == /opt/controller/runs ]] \
+    || { echo "FAIL: a later key did not see an earlier key in the same file ($CONTROLLER_CONFIG_TEST_RUNS)" >&2; exit 1; }
+) || fail 'a value did not resolve an earlier key in the same configuration file'
+
 # 5c. The LEGACY host-file name is still read (with a WARNING naming the move),
 #     so an upgrade does not silently drop a host's overrides.
 (
@@ -235,12 +253,12 @@ expect_config_refusal \
   . "$LIB"
   CONTROLLER_HOME=$ROOT/h5i
   mkdir -p "$CONTROLLER_HOME"
-  printf '%s\n' "CONTROLLER_CONFIG_TEST_NEWLINE=\$'one\\ntwo'" \
+  printf '%s\n' "CONTROLLER_CONFIG_TEST_NEWLINE=\$'one\\ntwo\\n'" \
     > "$CONTROLLER_HOME/.env.controller.local"
   controller_load_config
-  [[ ${CONTROLLER_CONFIG_TEST_NEWLINE-} == $'one\ntwo' ]] \
+  [[ ${CONTROLLER_CONFIG_TEST_NEWLINE-} == $'one\ntwo\n' ]] \
     || { echo "FAIL: ANSI-C newline value was not interpreted exactly (${CONTROLLER_CONFIG_TEST_NEWLINE-})" >&2; exit 1; }
-) || fail 'an ANSI-C quoted newline value was not interpreted exactly'
+) || fail 'an ANSI-C quoted newline value, including a trailing newline, was not interpreted exactly'
 
 # 5j. Adjacent ANSI-C words are valid shell but more than the parser implements.
 #     They must refuse rather than enter the opaque expansion path.
@@ -252,6 +270,36 @@ expect_config_refusal \
   "$ROOT/h5j" \
   "cannot interpret the value of CONTROLLER_CONFIG_TEST_CONCATENATED on configuration line 1 of $ROOT/h5j/.env.controller.local" \
   || fail 'concatenated ANSI-C words entered the expansion path'
+
+# 5k. The loader RETURNS its refusal status; it must not kill a caller that
+#     wants to capture the diagnostic and choose its own report shape.
+mkdir -p "$ROOT/h5k"
+printf '%s\n' 'not-an-assignment' > "$ROOT/h5k/.env.controller.local"
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h5k
+  status=0
+  controller_load_config || status=$?
+  [[ $status == 2 ]] || { echo "FAIL: captured loader status was $status, expected 2" >&2; exit 1; }
+  printf 'caller-continued\n' > "$ROOT/h5k/captured"
+) || fail 'the loader terminated its caller instead of returning status 2'
+[[ -e $ROOT/h5k/captured ]] || fail 'the caller could not continue after capturing the loader refusal'
+
+# 5l. A real controller entrypoint still terminates on that return status and
+#     passes the loader's diagnostic through unchanged. These two shapes cover
+#     controller_init (`ctl-status.sh`) and a configuration-only read
+#     (`resume-read.sh`).
+mkdir -p "$ROOT/h5l" "$ROOT/h5l-home"
+printf '%s\n' 'not-an-assignment' > "$ROOT/h5l/.env.controller.local"
+for entrypoint in ctl-status.sh resume-read.sh; do
+  status=0
+  output=$(HOME=$ROOT/h5l-home CONTROLLER_HOME=$ROOT/h5l bash "$CONTROLLER_DIR/$entrypoint" 2>&1) || status=$?
+  [[ $status == 2 ]] || { echo "FAIL: $entrypoint returned $status after a loader refusal, expected 2: $output" >&2; exit 1; }
+  [[ $output == *"cannot interpret configuration line 1 of $ROOT/h5l/.env.controller.local: unsupported shell construct 'not-an-assignment'"* ]] \
+    || { echo "FAIL: $entrypoint did not surface the loader's diagnostic: $output" >&2; exit 1; }
+done
 
 # 6. The rule itself, read from the entrypoints: an inline `:-literal` default for
 #    a CONFIG key is the defect this file exists to prevent. TWO forms are correct
