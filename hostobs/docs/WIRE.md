@@ -948,6 +948,17 @@ systemd client the probe executes comes from the required, absolute `[resource_l
 beside it (there is no `PATH` lookup); there is no
 code fallback for an absent list, and a missing or empty list is a probe start-up refusal.
 
+**Freshness is monotonic, not wall time (HOB-138).** The maximum age bounds elapsed
+`CLOCK_MONOTONIC`, which stops while the host is suspended: a record acquired before a
+suspend is still answered as fresh after it, however long the suspend lasted, and the
+choice is deliberate — a wall-clock step (NTP, a timezone-less VM clock fix) must
+neither age nor refresh a record. The answer carries no acquisition timestamp or
+`boot_id` of its own (a complete record's result is `unit`, `control_group` and
+`slices`), so nothing in it can be aged against a wall clock: a consumer that needs
+wall-clock honesty must keep its own read time with each answer — and the connection's
+`boot_id`/`epoch` (§4.4, §6.4) to know it is the same probe process — rather than
+read "fresh" as real-time evidence.
+
 The refusal vocabulary is closed: `unit-unresolvable` means nothing systemd printed establishes a
 unit the probe can read — an explicitly empty `FragmentPath` **and** an explicitly empty
 `ControlGroup` (rule 1a), or `LoadState=not-found` (rule 2, the one state systemd itself reports
