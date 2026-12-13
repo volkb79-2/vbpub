@@ -2097,3 +2097,36 @@ id `f7de4592…`, `RestartPolicy=unless-stopped`, `StartedAt 04:47:18Z`) with th
 recovered by someone (the operator or another agent) between 03:57Z and 04:47Z, not by a mechanism in this repo.
 `lint` on `3aecf9833` then **PASS**ed on v1001 at 05:52Z, so the host is usable again. The manual step is exactly
 the gap this entry describes.
+
+### 2026-12-13 r1002: the policy was RIGHT and the cockpit was still down 46 hours
+
+The second case is not the v1001 case. r1002's `mdt-cockpit-runner` carried `RestartPolicy=unless-stopped` — the
+policy `start-cockpit-runner.sh` installs — and was nonetheless `Exited (127)` for **46 hours**, with this recorded
+state error:
+
+```text
+failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed:
+unable to start container process: error during container init: failed to fulfil mount request:
+open /run/mdt-buildkitd: no such file or directory
+```
+
+`/run` is tmpfs. The cockpit binds `/run/mdt-buildkitd`, `/run/docker-api`, `/run/cgprofile/control`,
+`/run/cgprofile/observer` and `/run/topos/observe`; at the first boot-time restart attempt those directories did not
+exist yet (they appear about a minute after boot, with mdt-buildkitd's own start), the task could not be created, and
+Docker retried with backoff and then **gave up permanently**. `docker start mdt-cockpit-runner` succeeded immediately
+afterwards and the host was green at once (`run-gate 25.10.0` in the cockpit, `tester-unified:local` present,
+`/workspaces/vbpub` bind-mounted, both PSI tens of zero).
+
+This widens NC-72's fix, because "policy is `unless-stopped`" is not the assertion that matters:
+
+1. The host check must require the cockpit to be **`Up`**. A policy check alone certifies a host that has been down
+   for two days — exactly the false certification this estate treats as worse than no check.
+2. The structural cause is ordering, not policy: either create the tmpfs sources (a `tmpfiles.d` entry matched to what
+   buildkitd itself creates) before any container start, or run the cockpit under a boot unit ordered
+   `After=` the provider of `/run/mdt-buildkitd`, so the first attempt cannot race the directory.
+3. The refusal still prescribes nothing (finding 2 above), and here it cost a whole host: the 2026-12-12 waves queued
+   eight callers on v1001 while r1002 was idle and refused every lane for a want of one `docker start`. The remedy line
+   must name that command.
+
+The measured recovery is recorded in `runner/README.md` "Cockpit restart policy" so the next agent does not have to
+rediscover that `unless-stopped` can be true while the host is dead.
