@@ -54,7 +54,7 @@ if [[ -n $verify ]]; then
   exit 0
 fi
 
-controller_init
+controller_init || exit 2
 backup_dir=${CONTROLLER_BACKUP_DIR:-}
 [[ -n $backup_dir ]] || die 'CONTROLLER_BACKUP_DIR is not set: name an existing or creatable directory OUTSIDE every git work tree (.env.controller.local)'
 [[ $backup_dir == /* ]] || die 'CONTROLLER_BACKUP_DIR must be an absolute path'
