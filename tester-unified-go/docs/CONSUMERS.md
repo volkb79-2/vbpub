@@ -3,8 +3,14 @@
 Build the local developer image from the repository root:
 
 ```bash
-tester-unified-go/build-image.sh --cgroup-parent "$CGROUP_PARENT_DEV_GATES"
+tester-unified-go/build-image.sh \
+  --builder default \
+  --cgroup-parent "$CGROUP_PARENT_DEV_GATES"
 ```
+
+`--builder default` lets BuildKit see the developer base in the local Docker
+daemon. Omit that override only when the selected base is visible to the
+managed remote builder.
 
 Run the registered image contract:
 
