@@ -4,6 +4,15 @@
 One release CLI for a **central registry of independently-versioned products** that share a
 **single** GitHub Releases page. cmru gives each product its own `<prefix><semver>` tag line and a monorepo-safe per-product "latest" (GitHub's repo-global *Latest* badge can only point at one release; cmru's resolver fixes that).
 
+> **The repository-wide `releases/latest` / "Latest" badge is meaningless here — don't link it.**
+> GitHub assigns that badge to the newest non-draft, non-prerelease release of ANY product in this
+> repository, and it can only be moved, never cleared (measured 2026-12-10: `make_latest: false` is
+> ignored; only `true` on another release moves it). It therefore names a different product after
+> almost every release. For "the current release of product X", use the per-product pointer cmru
+> publishes (`<prefix>-latest` release with `latest.json`) or cmru's own `<prefix>-v*` resolver —
+> never `releases/latest`. Precisely because of this, cmru does not publish releases as
+> prerelease/draft: those would disappear from the installer's own resolver.
+
 cmru is **just the orchestrator**: it owns the generic git/host mechanics (tags, commits, GitHub Releases, ghcr pruning, the `latest.json` pointer) and calls each project's own `build`/`push`/`clean` step commands for the artifact-specific work. No project logic is hardcoded in cmru.
 
 Retained design record:
@@ -707,8 +716,9 @@ refuses a source-tree or editable controller and records the wheel and installed
 digests in the release log; see the
 [controller design](docs/DESIGN-GUIDE.md#release-uses-a-wheel-bound-controller) and
 [bootstrap instructions](docs/RELEASE-TRANSACTIONS.md#bootstrap-when-the-release-engine-changes-in-the-same-wave).
-cmru fetches `origin/main`, rejects local-only `main` commits that the snapshot would omit,
-and creates a temporary `cmru-release-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id>` worktree at that exact
+cmru fetches `origin/main`, warns (never refuses) when local `main` is ahead of it — naming
+the ahead commits' files when they touch a released project, because the shared `refs/heads/main`
+may be advanced by any concurrent session — and creates a temporary `cmru-release-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id>` worktree at that exact
 commit — chronologically sortable, and flat, so the `.worktrees/` directory name is
 byte-for-byte the branch name (true 1:1, matching ciu's `<prefix>-<YYYYMMDD_HHMMSS>-<feature>`
 naming). The shared allocator derives a six-character lower-case base-36 identity from an explicit
@@ -716,7 +726,8 @@ canonical allocation path recorded in the shared workspace record (the final vis
 contains that identity, so hashing the basename itself would be circular) and refuses collisions
 while naming both paths. Worktrees retained under the
 older nested `cmru/release/…` naming are still recognised. A local `main` behind the remote is warned about but safe because the
-remote is authoritative. This matters because setuptools-scm sees the
+remote is authoritative; one that is ahead is warned about too, and safe for the same reason — the
+release never reads it. This matters because setuptools-scm sees the
 whole Git worktree: a harmless edit in another project can otherwise make a wheel dirty.
 The release child reads registered project configs from this isolated snapshot; when the central
 orchestration file is external, CMRU maps its project paths from the source Git root into the

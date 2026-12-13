@@ -105,6 +105,7 @@ together.
 | CTL-110 | the wrapper's bare `umask 077` (`pi-pidns-bash-worker.sh:87`) protects last-mile-only status storage but applies to EVERY tool-shell command: all 1489 dirs and 9955 of 10366 files of a fresh worktree are 0700/0600 and not one is 0644, so a checkout copied by `docker build`/an image build lands `root 0600` and dies with `Permission denied` -- worked around twice already (`mdt-cockpit/Dockerfile:48 chmod -R a+rX`, `local_dev.py:205,216 chmod 0644`), and silent because it only bites after a COPY | Major | OPEN 2026-12-09 |
 | CTL-112 | `controller-policy.toml` is a second config system: the parked `plat-27-policy` branch (`28542e26c`, 7 commits, suite FAIL at its head) adds `controller-policy.toml` + `policy.py` and wires every knob through it, competing with `.env.controller`, the estate's one committed source (and with the config sweep in flight). Decision: do not merge as a second source; salvage the bounded run-stream scans and the ctx-hooks session-naming fixes only | Medium | OPEN 2026-12-09 (decision recorded) |
 | CTL-111 | the codex REVIEW path is blind, dead or mis-scaffolded by four separate defects: `review-prompt-rules.md` asserts a tool surface codex lacks (so an obedient review cannot read the files it must cite), `codex-review.sh:12` defaults `CODEX_HOME_REVIEW` to the dead `~/.codex` while overriding an exported `CODEX_HOME`, the same script never sets `CODEX_RUN_MODE=review` so the brief is scaffolded with implementer rules, and `AGENTS.md` (84,823 B) exceeds codex's 32,768 B prompt budget so every agent silently reads the first 38 % | High | OPEN 2026-12-09 (the budget defect, item 4, is FIXED by P-plat-34a 2026-12-10: every exec, manual resume and automatic continuation passes `-c project_doc_max_bytes=131072`, and the wrapper refuses to launch when the installed CLI does not name that key. Items 1-3 stay open) |
+| CTL-120 | the route/account/model surface is not one decision: `start_job`'s enums cannot start the `openai-codex-*` routes that `pi-impl.sh`/`pi-review.sh` implement, `model-defaults.json` knows neither pi subscription account, and `codex:github2` records `gpt-6.2-sol` as unentitled although it answered (2026-12-13) | Medium | OPEN 2026-12-13 |
 
 ---
 
@@ -3130,3 +3131,193 @@ as an NDJSON stream plus a notification hook), because it already owns cross-ses
 the merged Python surface; the bash launchers would only *emit* lifecycle events. Until it exists,
 `/new` MUST be refused when the session has live background jobs (the helper can detect the pane's
 running job count via pi-ctl's core module) or the operator must confirm the loss explicitly.
+
+## CTL-116 — an agent cannot enumerate the other running agent sessions, and cannot send one text
+
+Operator request 2026-12-12: *"add functionality so an agent can enumerate other running sessions and
+directly send text via tmux (all our sessions should run in tmux) — should go to `scripts/controller`."*
+
+The gap, measured in this session's own work: this controller dispatched three implementer runs, then
+needed to know what other topics were doing on the shared hosts and could not ask them. `pi-ctl` owns
+peer messaging (`send_message`/`pi-ctl-send.sh`) but **only for pi roles it launched**, through an inbox
+directory; a Claude Code session, a hand-started Codex session, or a `pi-review` run has no address at
+all. Everything else is inference: `ps` to guess a job's age, `cat` on a `.done` file to guess its class,
+and the operator's own words carried across by hand. When a controller must be told "update main", and
+there is no `main`, the message goes nowhere — that is the failure this item exists to remove.
+
+Proposal (design sketch; the shape is the offer, not a commitment):
+1. **A registry, not a scan.** One JSON record per agent session under `$CONTROLLER_HOME/agent-sessions/`,
+   written by each launcher at start and refreshed on exit: session id, role, launching tool
+   (`pi`/`claude`/`codex`, with its own run name), tmux socket + pane id, cwd/worktree, started epoch,
+   last-seen epoch, and the run record or `.done` path it owns. A launcher that already writes a run
+   record (`codex-impl.sh`, `pi-impl.sh`, `pi-review.sh`, `pi-ctl-launch.sh`) gains one more line; no
+   new daemon is needed.
+2. **`agent-sessions list`** prints one line per live session (role, tool, pane, age, worktree, last
+   activity) and, with `--json`, the records. Alive means "the tmux pane exists and the process in it
+   still matches the recorded tool", not "the record file exists" — a stale record is reported as
+   STALE, never as live.
+3. **`agent-say <session|role> <text>`** types the text into that pane's real tmux socket and submits it
+   (send-keys then the tool's own submit key). It must resolve the pane from the registry, refuse an
+   ambiguous role, refuse a non-tmux session with a sentence naming why, and never type into a pane
+   whose foreground process is not the recorded tool. Reuse `pi_send_text`'s flattening rule from
+   `pi-resume-lib.sh`: pi drops literal LF, so multi-line text becomes one line; that lesson is already
+   paid for.
+4. **`agent-sessions watch`** prints changes only, so a controller can arm one monitor instead of a
+   `ps` loop (the `pgrep -f` trap and the "wait on a `.done`" trap both die with it).
+
+Open questions for the implementer: the tmux **socket** must be recorded, not assumed (a session on the
+default socket from another uid is unreachable); a Claude Code pane's submit key differs from pi's
+(Enter vs `Insert newline`); and typing into a busy pane is the failure the two resume helpers already
+guard against — reuse their idle+empty-input check rather than inventing a second one.
+`KNOWN_ISSUES_TODO_BACKLOG` house rule applies: this ships with its tests or not at all.
+
+## CTL-117 — `dev -p assay` cannot preflight: the cockpit and v1001 disagree on the tester image
+
+Measured 2026-12-12 by the V5 implementer and confirmed in its report: `scripts/controller/dev -p assay
+lint` exits 2 and says a **push-image grant** is required, because `v1001` advertises
+`tester-unified:local` as `sha256:65ccb40a…` while this cockpit has `sha256:12982666…`. The consequence
+is worse than the refusal: every codex brief in this programme mandates the `dev` check *before every
+commit*, and that check silently cannot run for assay, so the shake-down that precedent says catches
+mistakes early is simply absent, and a run can only discover it at a full lane (25 minutes, on a shared
+host).
+
+Two candidate resolutions, to be decided by the owner of `tester-unified` (not by an implementer):
+1. make the two images the same build (rebuild and redeploy the host image, so the advertised digest is
+   the cockpit's), or
+2. teach `dev` to say precisely which side is stale and whether the check is being *skipped* rather than
+   *refused* — a refusal a caller cannot act on reads like a broken tool, and one already did (the V5
+   report records the pre-commit check as unrun for this reason).
+
+Whatever is chosen, the canonical fact belongs in `docs/AGENT-INFRA-FACTS.md` beside the existing gate
+instructions, because that is the document an agent opens before its first gate call. Filed here rather
+than in `mdt-cockpit` because the verb that fails is the controller kit's `dev`.
+
+## CTL-118 — a run's verdict is bound to its checkout by a grep over the job log, and the second reader ignores it
+
+Emerging from the plat-34a review (2026-12-13). The binding that makes a PASS readable is
+`remote-gate.sh:349`'s `grep -c "checkout .* at $sha" "$run_dir/job.log"`. It is **works-adjacent, not
+artifact-based**: its strength comes from `run-job` refusing an existing job dir and writing the line only after
+`git rev-parse HEAD == $SHA` (`remote-gate.py:833-836`), not from the grep itself. Three weaknesses, each measured:
+
+1. the pattern is unanchored, and `remote-gate.py:896` echoes the caller's own argv into the same `job.log`, so a
+   caller can place a matching string there (self-forgery — it cannot borrow another run's PASS, but it is a
+   hygiene hole in the certificate);
+2. `remote-gate.py:1405-1445` (`collect`) recomputes `verdict PASS; exit_code 0` from the host's `lane.log`/`rc`
+   **without applying the binding**, so the same published record read through that verb disagrees with the
+   wrapper — "every reader agrees" is the whole point of the unique-name work;
+3. a shell lane produces no verdict JSON, so no lane artifact can carry the fact, which is exactly why the
+   binding must be runner-written rather than lane-written.
+
+Proposed (design; the plat-34a round takes only the anchor + `collect` parts): the runner writes
+`<run_dir>/binding.json` = `{name, lane, project_dir, requested_sha, checkout_sha, argv_digest, job_started_utc}`
+once, atomically (`mv -n`, never rewritten), and requires `checkout_sha == requested_sha` before any verdict is
+reported; the wrapper **and** the netcup CLI read it; for assay lanes, every **copied** verdict artifact must also
+name the requested commit in its `commit` field, so the artifact is self-identifying. The log line is then a
+convenience, never the certificate. Cost: one file per run and one check in three places.
+Close when a fake-runner test shows an unbound record refused by **both** readers, and one live probe shows a real
+run whose `binding.json` matches its `job.log` line and its copied verdict artifact's `commit`.
+
+## CTL-119 — the config parser's two pre-existing value widenings (trailing comment, quote concatenation)
+
+Filed from the B658 review (2026-12-13) as deliberately out of that fix's scope, because both pre-date the
+statement-refusal change and neither is the defaults-run hazard B658 was about:
+
+- `KEY=value # comment` — the parser keeps `" # comment"` inside the value (the `#` is inside the `eval`'s double
+  quotes) while `. file` stripped it. A host file whose author expected a comment gets a different setting, silently.
+- `KEY='a'$(cmd)` and `KEY=abc'def'` — valid shell that parses as concatenation: `eval` yields `'a'<output>` /
+  `abcdef` and never refuses. Sourcing executed them; the parser silently reinterprets.
+
+The refusal (statements, stray `=`, `export` without `=`, `+=`, both ANSI-C shapes, failed expansion) is honest;
+these two are the remaining silent reinterpretations. Close when each shape either refuses with the file/line/token
+message (preferred) or is documented in `docs/CONFIGURATION.md` as a supported-but-different value form **with a
+test that pins it**.
+
+## CTL-120 — the route/account/model surface is not one decision, and `start_job` cannot start two of the routes that exist
+
+**Filed 2026-12-13 from the hostobs sub-controller, after it spent four calls proving that a capability
+already existed.** `pi-impl.sh` implements `PI_ROUTE=openai-codex-volker|openai-codex-github2`
+(`pi-impl.sh:1287-1295`), `pi-review.sh` accepts `--account openai-volker|openai-github2` (`:158-163`), and
+`README.md` documents the family well ("OpenAI subscription routes"). A controller asked for a gpt-6.2-sol
+review anyway tried `codex exec` first, found a trust-directory refusal, then concluded from
+`~/.pi/agent/models.json` (Open Design + Google only) that pi had no OpenAI provider at all. It had: the
+provider lives per-agent-dir in `~/.pi-codex-<account>/`, which no top-level file mentions. The capability
+was easy to implement and hard to find — that is a product defect, not a reading failure.
+
+Three separate gaps, one entry because they are one problem:
+
+1. **`start_job` (pi-ctl) cannot start the subscription routes.** The tool's route enum is
+   `["luna", "sol", "deepseek-pi", "deepseek-pi-volker", "deepseek-pi-github2"]`
+   (`pi-ctl/core.mjs:2131`, mirrored by the `pi-impl` route list at `:1303`), and its `account` enum for
+   `pi-review` is `["volker", "github2"]` (Open Design). So a controller that must start pi implementer
+   jobs with `start_job` — the documented rule — has **no supported way** to start a
+   `openai-codex-github2` job; it must bypass the tool with a bare launcher call, losing the run record,
+   the pane lock and the monitor integration. `pi-review.sh` already accepts the account, so the gap is
+   the tool's enums plus their tests, not the wrappers.
+   A second, measured witness (2026-12-13): `job-check.sh` refuses the same name — its route
+   `case` at `:77-98` lists `luna`, `sol`, the five `deepseek*` names and `opencode`, so a review
+   started on `openai-codex-github2` cannot be checked with its own route and the controller must
+   pass `none` and lose the trailer verdict. Two tools, one vocabulary, two enums, one missing.
+2. **`model-defaults.json` does not know the pi subscription accounts.** It is documented as "the ONE
+   place model effort defaults and account entitlement live" (`README.md`, "Which launcher, which
+   harness, which account") yet its `accounts` object lists `codex:github2`, `codex:volker` and the two
+   Open Design homes — no `pi:openai-codex-*` entry, although per-account entitlement is exactly what
+   those directories carry (`~/.pi-codex-github2/settings.json` names
+   `openai-codex/gpt-6-luna: xhigh` and `openai-codex/gpt-6.2-sol: medium`). Anything that reads this
+   registry to choose an effort therefore cannot see the provider at all.
+3. **The `codex:github2` entitlement note is stale.** It records `gpt-6.2-sol` as `catalog_only_models`
+   ("a catalog listing is not an entitlement"); measured 2026-12-13, `codex exec -m gpt-6.2-sol` under
+   `CODEX_HOME=~/.codex2` answered. An entitlement record that is wrong in the safe direction still
+   steers a controller away from the strongest route it has.
+
+**The larger observation (operator, 2026-12-13):** the kit has several harnesses, providers, accounts,
+models and efforts for different roles, grown one at a time, and a controller has to reverse-engineer
+which combination to use. The direction to implement, not merely to document: **one resolver** a
+controller calls with a role and a constraint — e.g. `ctl route --role review --tier strong
+--host github2` or `ctl route --role implement --budget cheap` — that reads `model-defaults.json` (effort
+defaults, entitlement, account state), the wrapper's own supported routes, `start_job`'s enum, and the
+recorded limits/oracle state, then prints the launch line it would use, with refusals that name the
+missing fact. Defaults live in that resolver and the registry; no launcher invents one. A README table
+(`README.md`, "Every route in one table") is the interim map until the resolver exists — it is a
+documentation fix, and documentation is what failed here.
+
+**Close when:** a test starts `openai-codex-<account>` through `start_job` and reads the run record it
+produced (RED first: the enum refuses today); `model-defaults.json` carries both pi subscription accounts
+with their measured entitlement, and a test fails if a cited account is missing from it; the stale
+`codex:github2` entry is corrected to the measurement; and the role→route resolver, if built, is the only
+place a launcher's default comes from.
+
+## CTL-120 — nothing applies the Docker credential generation to a non-interactive agent shell
+
+Measured 2026-12-13, releasing `mdt-cockpit`: two `cmru release` attempts and one
+`tester-unified/build-image.sh` attempt each died at *"Failed to pull base image"* with
+`error getting credentials - err: exit status 255`. The cause is documented and the fix exists —
+`mdt-cockpit/scripts/mdt-docker-auth.py` — but **nothing calls it from a non-interactive shell**.
+
+The mechanism, measured: the Dev Containers extension writes `credsStore: dev-containers-<generation>`
+into the persisted `~/.docker/config.json`, naming the generation of the window that connected last;
+that helper forwards over `$REMOTE_CONTAINERS_IPC` to that window's server. Docker consults `credsStore`
+before the config's own `auths` and the image's inferred entry, so a helper that cannot be reached
+fails *every* lookup: a plain `docker pull`, every BuildKit base-image resolve, `docker login`'s
+attempt to store a login. `profile.sh` runs `eval "$(mdt-docker-auth env)"` for **interactive** shells
+only, so a pi/codex/tmux/gate shell inherits whatever socket started it. Measured here: config named
+`3190035c-…`, the agent shell carried `f82955fd-…`; `eval "$(mdt-docker-auth env)"` made the pull and
+the ghcr manifest inspect work instantly.
+
+The gap is therefore not the tool but its **injection point**:
+1. `scripts/controller/lib.sh`'s `controller_init` (or each launcher: `codex-impl.sh`, `pi-impl.sh`,
+   `pi-review.sh`, `pi-ctl-launch.sh`, `h-*.sh`) should adopt the generation when `mdt-docker-auth.py`
+   is reachable — the boundary is the cockpit's, the command is read-only and the alternative is a
+   silently broken pull three layers away. A launcher that cannot apply it should print one INFO line
+   naming `mdt-docker-auth check`, never fail the launch.
+2. The failure text must be actionable somewhere: `ctl-doctor` should run `mdt-docker-auth check` and
+   render `FAIL docker-credentials` with the exact `eval` line, the way it already renders config-file
+   failures. `/usr/local/bin/mdt doctor` reports the state, but no *agent* runs `mdt doctor` before a
+   build.
+3. Image-build drivers (`cmru release`, `tester-unified/build-image.sh`, `mdt-cockpit/build-push.py`)
+   should preflight it before the first pull, because their own error ("Failed to pull base image") is
+   the one that hid this for three attempts. The cmru side is cmru's unit (asked in
+   `.controller-state/.../reports/cmru-mail/`); the tester side is this repo's.
+
+Close when a test plants a config with a non-resolving `credsStore` and proves `ctl-doctor` reports it
+with the fix line, and one live probe shows a codex/pi shell launching a `docker pull` successfully
+after the launcher applied the generation without a human typing the `eval`.

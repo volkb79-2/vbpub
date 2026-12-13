@@ -71,7 +71,7 @@ holds the full bodies.
 | HOB-77 | `hello.epoch` exceeds 2^53 after about 104 days of uptime | Minor | OPEN (P-hostobs-10 review) |
 | HOB-78 | A missing or unreadable `cgroup_root` looks like an empty tree | Major | OPEN (P-hostobs-09 start-up check) |
 | HOB-79 | A metric's value type is derived from its name, not carried by the registry | Minor | OPEN (P-hostobs-10 review) |
-| HOB-80 | Registered metrics without a producer have no explicit unsupported state | Minor | OPEN (P-hostobs-10 review) |
+| HOB-80 | Registered metrics without a producer have no explicit unsupported state | Minor | CLOSED by HOB-129 (2026-12-12): the nine have a producer or are un-declared; `derived.cpu_pct` has no column by WIRE §4.7's own rule |
 | HOB-81 | The reverse-index rebuild holds memory at the configured bound, not the live set | Minor | OPEN (P-hostobs-10 review) |
 | HOB-82 | Cgroups with non-UTF-8 names can never be published | Minor | OPEN (P-hostobs-10 review) |
 | HOB-83 | Sampler hygiene: skip double-count, `Tick::new` duplicate rows, shared test harness | Minor | OPEN (P-hostobs-10 review) |
@@ -91,7 +91,7 @@ holds the full bodies.
 | HOB-97 | `watch`'s hello-derived interval default loses its reason and can refuse a legal hello | Minor | OPEN (P-hostobs-11(a) r2) |
 | HOB-98 | P-hostobs-11/P-12 residual doc, lane-comment and coverage-header nits | Minor | PARTLY FIXED, rest OPEN ((e) closed by the P-11(b) follow-ups; (a)-(d) open) |
 | HOB-99 | The probe's self-overhead was unmeasured on native hardware with a release build | Major | PARTLY MEASURED (native release figure in a container, 2026-12-10, 1 entity); host own-cgroup variant OPEN |
-| HOB-100 | The next VM run must check the tightened verdict rules, the full model table, a reboot, a non-root operator member and the cgroup controller files | Minor | OPEN (P-11(b) final review F2/F5/F7) |
+| HOB-100 | The next VM run must check the tightened verdict rules, the full model table, a reboot, a non-root operator member and the cgroup controller files | Minor | CLOSED (2026-12-12, two runs): `assess()` judge, second boot, non-root operator, `/` controllers (second run), then criterion 2 (53 dense columns × 60 ticks) and criterion 5's per-cgroup capture in the third run (HOB-131) |
 | HOB-101 | `watch` prints the client's own loop count in its `closed` line, not the server's END `blocks`/`dropped` | Minor | OPEN (P-11(b) final review F6) |
 | HOB-102 | Freeze state is not a sampled metric | Major | FIXED in tree (M3 B8); live frozen-scope evidence open |
 | HOB-103 | Effective CPU time needs server-side M5 window verbs and event attribution | Major | OPEN (M5 window/1) |
@@ -101,6 +101,18 @@ holds the full bodies.
 | HOB-107 | Inferred span ends lose the initiating event's event/1 fields | Minor | RESOLVED (M3 B5) |
 | HOB-108 | Build the writer thread when measured seal stalls exceed one tick interval in practice | Major | OPEN (M3 B5 decision) |
 | HOB-109 | `SpanTable` has no production caller after M3 B5 | Minor | CLOSED (S3 removal) |
+| HOB-126 | The `resource-limits` resolver blocks the single serve turn for up to 2 s with no meter, so one client's retry loop slips every other client's reply and subscription tick | Minor | CLOSED (2026-12-12): one resolution per published tick per unit name while the tick's cache keeps the name (refusals kept too), slice facts still per request — `one_tick_resolves_a_unit_once_however_many_requests_name_it`, `a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver`, `the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts` and `the_tick_cache_is_capped_and_never_evicts_an_answer_it_served`; the churn residual remains — N distinct names still run N bounded resolutions on the serve turn with no meter, and a resolution (refusal or stale `control_group`) answers for the rest of the tick for names the cap keeps, up to 60 s — the cache bounds the map at `MAX_CACHED_UNITS` (128) rather than the work, and the per-uid credit that would meter the churn is HOB-133 |
+| HOB-127 | A reply carrying a code outside `ERROR_CODES` has no witness in either client: WIRE §9.1/§10's client MUST (raw text, never a protocol error) is stated and unexercised | Minor | CLOSED (2026-12-12): `a_code_outside_the_known_list_is_carried_as_raw_text_and_keeps_the_connection` in the Rust scripted-transport tests (`crates/client/tests/client_scripted.rs`) and the Python fake-probe tests (`python/tests/test_client_conn.py`) |
+| HOB-129 | Nine registered model metrics are never served: the model table and the sampler's `METRIC_MAPPINGS` disagree | Minor | CLOSED (2026-12-12): the drift test compares both directions, the eight names get columns and `probe.resets` is un-declared; a guest answered all eight (HOB-131), `cpu.busy_pct` `ok`, `ksm.*` `ok = 0`, `zswap.*` `unsupported`, `memevl.oom_kill` `absent` |
+| HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | CLOSED (2026-12-12): one registry `fixtures/registry/error-codes.json` with one comparison per copy (`the_enum_list_is_the_registry_in_order`, `the_wire_spellings_are_the_registry_in_order`, `the_fixed_messages_are_the_registrys`, `the_clients_closed_list_is_the_registry_in_order`, `test_the_python_fixture_is_the_registrys_list`, `test_the_wire_list_is_the_registry_in_order`, `test_the_detail_keys_are_the_registrys`), each naming the copy and the code; the pairwise pins are gone and `Code::ALL`/`ERROR_CODES` are slices (no `28` literal) |
+| HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | CLOSED (2026-12-12): `crates/act/src` is declared in both lanes, and `assay-r1` rendered a real R1 verdict at `08660e7d9` — PASS, 70 considered, 48320/49776 = 97.07 % (`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json`) |
+| HOB-131 | No host had answered the eight metric readers HOB-129 added; HOB-100's criterion 2 (45 columns for 54 requested names) and criterion 5's per-cgroup half were open | Major | CLOSED (2026-12-12 third VM run): 60 ticks of 53 dense columns, all eight readers answered on a guest, 7 named + 36 enumerated cgroup captures, `resource-limits` unchanged, `ASSESS PASS` (`.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob131-vm-20261212/REPORT.md`) |
+| HOB-132 | Two host answers whose **values** are still only unit-tested: the `zswap` value path (needs a guest with zswap and a swap device) and `cpu.max`'s readable quota/period branch (needs a real `CPUQuota=` unit) | Minor | HALF CLOSED (2026-12-13): the `cpu.max` branch is measured on two hosts — v1001 `300000 100000`, r1002 `400000 100000`, each equal to the kernel's own `cpu.max`; the `zswap` half stays OPEN |
+| HOB-137 | `assay.toml`'s `assay-r1` comment quotes `15100 / 15723` executable lines (96.04 %) as the measured coverage, while the only green receipt says `48320 / 49776` (97.07 %) at `08660e7d9` — the lane's own document does not describe the lane's own measurement | Minor | OPEN (2026-12-13) |
+| HOB-136 | The coverage floors measure a denominator where **46 % of the judged lines are inline `#[cfg(test)]` test code** (serve 55.6 %), so "serve line coverage 98 %" is not a statement about product code | Minor | OPEN (2026-12-13, measured; review decision D's third clause) |
+| HOB-135 | `snapshot_at`, `series_batch` and `procs` are advertised in `hello.verbs` at observe and operator but cannot be served without a history tier or a process source; a probe without them answers `budget {"pool":"rows"|"procs"}` — "you asked for too much" for a permanent "this source does not exist" | Minor | OPEN (2026-12-13, measured on v1001; review decision C) |
+| HOB-134 | A slice name that does not exist answers `unit-not-loaded` ("not loaded from an authored fragment root"), because systemd reports `LoadState=loaded` with an empty `FragmentPath` for implicitly synthesised slices; "systemd does not resolve the name" is unreachable for the whole `.slice` family | Minor | OPEN (2026-12-13, found by the P-1 two-host native run) |
+| HOB-133 | The `resource-limits` per-turn work has no meter: N distinct unit names from one uid still run N `RESOLVE_DEADLINE`-bounded `systemctl show` children on the serve turn, holding every other client's reply for up to 2 s each; the per-tick cache bounds memory, not work | Minor | OPEN, SUPERSEDED IN DIRECTION (2026-12-13 review decision B): the per-uid credit is NOT the fix; one bounded acquisition worker off the serve turn retires the per-turn work itself. Close it when that package merges |
 
 ---
 
@@ -1067,6 +1079,17 @@ Source: `reviews/p10-r1-26db62e8c.md` backlog 6 (the implementer's candidate too
 
 **Exit criteria.** Each one either has a producer or is published as an explicit `unsupported` column, documented in WIRE.
 
+**Closed 2026-12-12 (HOB-129).** Every non-derived name it lists now has a producer:
+`cpu.busy_pct`, `memevl.oom_kill`, the four zswap facts and the two KSM facts are served, and
+`probe.resets` is un-declared with its reason recorded (HOB-129 below). `derived.cpu_pct` is
+the one registered name with no
+producer, and that is deliberate rather than a gap: it is `Source::Derived`, and WIRE §4.7's
+live-block rule says derived metrics are not produced. Publishing it as an `unsupported`
+column would be a second rule set opposite to §4.7, so the exit criterion's "every" is read as
+"every non-derived registered metric". Nothing here measured a real host: the producers' files
+are exercised through `MemFs` fixtures and the drift test compares tables, not a host's
+answers.
+
 Source: `reviews/p10-r1-26db62e8c.md` backlog 7; `.controller-state/hostobs/runs/p10-sampler.report.md`.
 
 ## HOB-81 — The reverse-index rebuild holds memory at the configured bound, not the live set
@@ -1543,8 +1566,134 @@ verdict that can pass a transcript it should reject.
   and for each cgroup that carries an `absent` cell, so `docs/LIVE-DEMO.md`'s `absent` table is
   shown by the kernel rather than inferred (final review F7).
 
+**Closed 2026-12-12 by two runs.** The first run (below) satisfied the verdict, boot, identity and
+root-controller criteria; the third run (HOB-131) witnessed criterion 2 (53 dense columns on 60
+consecutive ticks) and criterion 5's per-cgroup controller capture. A VM
+run on v1001 (Debian 13 cloud image, kernel 6.12.121, product from `33d9cda78`) installed the
+shipped units, rebooted once, and measured the rest: the verdict stream is `assess()`'s
+(`tools/live-demo.py --assess-transcript`, `ASSESS PASS`, 60 ticks × 45 columns, transcript
+sha256 `49e659a6…` verified against the guest's own declaration); the three sockets entered
+`active` at 08:42:27 with this unit's first read reporting `now=08:42:30` (the phase began
+08:42:29), before any connection; a non-root
+`hostobs-operator` member completed one operator tick (`exit 0`) while a non-root non-member
+was refused (`exit 1`); and `cgroup.controllers`/`cgroup.subtree_control` were captured for
+`/` (`cpuset cpu io memory hugetlb pids rdma misc` / `memory pids`). The same run answered
+`resource-limits/1` on a real systemd body: a running unit with an authored fragment returned
+its control group, slice chain and live memory/PSI facts; a loaded-but-inactive unit returned
+`unit-not-running`; an unresolvable name returned `unit-unresolvable`.
+
+What the run also produced, and what it could not: **nine of the model table's 55 names yielded
+no column** — `cpu.busy_pct`, `zswap.*`, `ksm.*`, `memevl.oom_kill`, `probe.resets` (HOB-129).
+Criterion 2's "every registered metric appears in every tick's columns" did **not** hold at
+`33d9cda78`. HOB-129 closes that gap in tree: the sampler now serves the 53 non-derived names,
+the drift test compares the two tables in both directions, and `derived.cpu_pct` is the one name
+without a column by WIRE §4.7's own rule. No run since then has measured a host, so criterion 2
+was **satisfied by construction and not yet witnessed** at the time of that run; the third run
+(**HOB-131**, 2026-12-12, `.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob131-vm-20261212/REPORT.md`) has since witnessed it: a
+53-name request produced **53 dense columns on every one of 60 ticks**, and the per-cgroup
+controller capture ran for seven named cgroups plus every cgroup the kernel exposes (36 rows),
+with 27 entities in the stream carrying an `absent` cell — arithmetically the root plus the 26
+cgroup entities of the separately requested stream, where `absent` is what WIRE §4.7 makes host
+facts on every non-root row, so that count is a shape, not a finding; the capture's real witness is
+`CGROUP_CAPTURED=7` with the kernel's own 36 `CGROUP_ROW` lines. Criterion 2 and criterion 5's
+per-cgroup half are therefore **closed**; what remains open below is only the harness notes.
+
+The run split the table rather than asking for every name on every entity. That is a harness
+decision — nothing in the run forced it (no refusal is recorded anywhere), it is not `max_rows`
+(which bounds **entity rows**: a 36-entity all-entity selection was served, `current seq=75
+rows=36`), and its magnitude is arithmetic: the subtree watcher's 936 `tick` lines per tick
+already carried a judged transcript of 1,249,322 bytes, and the unsplit 36-entity × 45-column ×
+60-tick stream is ~97,000 tick lines, an order past the ~250 KB serial-console burst the harness
+drops (below). A 54-name request on the root row
+produced **45 columns** per tick; a 44-name request on `/system.slice` and its descendants — 7 of
+those names are host-scope, so it is not a cgroup-scope-only request — produced **36 columns** and
+**26 entity rows** per tick, 936 `tick` lines each. The units matter: 45 and 36 are served
+columns, 26 is the entity count. `derived.cpu_pct` alone yielded a block of `rows=36 columns=0`
+(no column for it, WIRE §4.7 witnessed).
+
+Criterion 5's per-cgroup half was not captured: the guest's absent-cell detector failed with
+`awk` syntax errors (five messages in the transcript, on its "line 4" and "line 6"), while the
+transcript itself shows an `absent` cell on `/system.slice/systemd-udevd.service/udev` — so that
+capture stays open with HOB-129's run; `derived.cpu_pct` was requested alone and yielded a
+block of `rows=36 columns=0` (WIRE §4.7's "derived metrics are not produced", witnessed rather
+than assumed); and `cpu.max`
+quota/period came back `unsupported` on this guest, which is the host's own answer rather than
+a defect.
+
+Harness facts measured the hard way, recorded so the next run does not pay for them again:
+`systemctl daemon-reload`/`enable` called from inside a cloud-init unit deadlocks (two attempts
+stopped there); a backgrounded reboot child is killed with the cloud-init unit's cgroup, so the
+reboot needs `systemctl reboot`, and `reboot` is at `/bin/reboot`, never `/usr/bin/reboot`; the
+serial console silently drops a ~250 KB tick stream while the guest keeps running, so the
+transcript travels gzipped-base64 at 76 columns with a declared byte count and sha256, and the
+host refuses a hash mismatch rather than trusting a short transcript; and `vm-lab` guests sit
+on QEMU's slirp (`10.0.2.2`), so there is no route back to a host listener.
+
 Source: `reviews/p11b-final-opus.md` F2, F5, F7; `reviews/p11b-r1-evidence.md` N2, N2b, N3 and
 "Follow-up candidates"; `evidence/p11b-vm-20261124/scripts/guest-check-attempt5.sh:276,361`.
+
+## HOB-129 — Nine registered model metrics are never served, so the model table and the selection disagree
+
+**Where:** `crates/model/src/metric.rs` (55 `declare` calls at filing — 54 after
+`probe.resets` left, see the closing note — one of them `Source::Derived`) and
+`bins/probe/src/sampler.rs` (`METRIC_MAPPINGS`, the table `supported_metrics` reads).
+
+**Measured (2026-12-12, HOB-100 VM run):** a selection naming all 54 non-derived registered
+metrics returned 45 columns on every tick. Nine registered names never produced a column on
+that guest: `cpu.busy_pct`, `zswap.enabled`, `zswap.max_pool_percent`, `zswap.pool_bytes`,
+`zswap.stored_bytes`, `ksm.run`, `ksm.pages_sharing`, `memevl.oom_kill` and `probe.resets`.
+`derived.cpu_pct` is the tenth and is expected (WIRE §4.7: derived metrics are not produced).
+
+**Why it matters:** a consumer that reads the model table to build a selection — which is what
+`docs/LIVE-DEMO.md` now tells it to do — gets a selection whose columns silently shrink. The
+same class as the four copies of the error-code list: two tables that must agree, with no
+comparison between them. `supported_metrics` fails loudly only when a **mapping** has no
+registration (`registry.get(name)`), never when a **registration** has no mapping — which is
+exactly the direction the nine fall in.
+
+**Exit criteria.** One test compares `sampler_baseline()`'s (`crates/model/src/metric.rs:665`)
+registered names against `METRIC_MAPPINGS` and names both directions (`registry-only` vs `sampler-only`, the derived name excepted by its
+`Source`), so a registration without a mapping and a mapping without a registration are both
+red; or the nine are declared deliberately unmapped with a reason in the table itself, and the
+comparison asserts that set exactly. `docs/LIVE-DEMO.md`'s full-table paragraph then says which
+of the table's names a selection actually resolves.
+
+**Closed 2026-12-12.** The drift is a test:
+`the_registry_and_the_sampler_publish_one_set_of_names_in_both_directions`
+(`bins/probe/src/sampler.rs:1283`) compares the registered names with `METRIC_MAPPINGS` as sets
+and fails naming `registry-only` and `sampler-only` separately, `derived.cpu_pct` excepted by
+its `Source`. The sampler now serves the eight remaining names: `cpu.busy_pct` from its own two
+`/proc/stat` readings, the four `zswap.*` facts from `/sys/module/zswap/parameters` and
+`/sys/kernel/debug/zswap`, `ksm.run`/`ksm.pages_sharing` from `/sys/kernel/mm/ksm`, and
+`memevl.oom_kill` from the cgroup's own `memory.events.local`. `probe.resets` is un-declared
+because the daemon has no reset event to count: the sampler's counters are
+`probe.cgroups_skipped`/`probe.ticks_skipped` and the events ring's `displaced` is event loss
+with no path into the sampler, so a stub zero would be a fabricated measurement. The table
+therefore declares 54 names and the sampler serves 53, one column each, with `derived.cpu_pct`
+the expected exception. The drift test compares tables; the new readers are exercised through
+`MemFs` fixtures — a few tests also drive `RealFs` over the committed fixture trees. **A guest has
+since answered them** (HOB-131, third VM run 2026-12-12; `.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob131-vm-20261212/REPORT.md`), each in the state
+`D-HOB129-1` predicts, **on the root row** (WIRE §4.7 makes host facts root-only): `cpu.busy_pct`
+`ok` from the first published tick, `ksm.run`/`ksm.pages_sharing` `ok = 0` with KSM present and
+switched off, four `zswap.*` `unsupported` (no `/sys/module/zswap/parameters` and no debugfs
+directory on that cloud kernel), `memevl.oom_kill` `absent`. The page-size read is still exercised
+only at 4096 on a host; the zswap value path (`pool_bytes`, `stored_bytes × AT_PAGESZ`) is only
+unit-tested (HOB-132).
+
+**The guard's own red, recorded.** Two demonstration commits showed it on 2026-12-12:
+`1999dbcb0` deleted exactly one `METRIC_MAPPINGS` row for a declared name (`cpu.system_usec`;
+not `zswap.pool_bytes`, which two sampler tests assert and whose panics the lane's fail-fast
+could schedule ahead of the guard), and `d19333c15` restored it verbatim. The controller's
+`selftest` lane at `1999dbcb0` (`rgw-selftest-20261212T104637-v1001`) printed the registry-only
+assertion alone:
+
+    the registry declares names with no METRIC_MAPPINGS row, so they never become a column: ["cpu.system_usec"]
+
+`291/1280 tests run: 290 passed, 1 failed, 0 skipped`. The earlier red-first commit
+`90338f39b` did **not** show this guard: it added a sampler-only name (`ksm.runs`), which makes
+`Sampler::new` refuse at startup, and fail-fast stopped after three other sampler fixtures
+panicked — the drift test never ran and 996 of 1269 tests were not run. That commit is a
+startup-refusal demonstration only; the guard's red is the demonstration above.
 
 ## HOB-101 — `watch` prints the client's own loop count in its `closed` line
 
@@ -1957,10 +2106,18 @@ Source: M3 B560 closure review finding L1 (`.controller-state/hostobs/reviews/m3
 
 ## HOB-124: Host facts for containerised consumers: the requirement is hostobs's, `resource-limits` is the delivery, vm-lab is the first consumer
 
-**Where:** `docs/WIRE.md` §4.3 (verb table: `resource-limits` is *reserved for M5* at the observer
-level); `deploy/systemd/hostobs-observe.socket` (`0660 root:hostobs-observe`); consumers: `vm-lab`
+**Where:** `docs/WIRE.md` §4.3 (verb table: `resource-limits` is served at the observer level
+since M5); `deploy/systemd/hostobs-observe.socket` (`0660 root:hostobs-observe`); consumers: `vm-lab`
 (containerised inspector and its `hostctx-bridge`, deployed from `mdt-cockpit/host-setup`) and, today,
 `cgprofile`'s `host` verb (`cgprofilectl host`).
+
+**Status:** the delivery is built — `resource-limits/1` served at `observer`, the six slice-file
+readers and the four fact states in `crates/kernel/src/resource_limits.rs`, the bounded
+`systemctl show` adapter in `crates/act`, and the required `[resource_limits]` table (authored
+fragment roots and the absolute `systemctl_path`). What is NOT delivered is host proof: no gate
+runs a real systemd or reads a real cgroup tree, so acceptance on a host or VM is still owed,
+and vm-lab's retarget (`hostctx-bridge`'s D-Bus mount and `/hostproc` dropped) is the next
+consumer step.
 
 **IDs 121–123** are held for the three parked drafts in `.controller-state/hostobs/prompts/` (see the
 topic state); this entry therefore starts at 124.
@@ -2042,3 +2199,394 @@ tests are deleted, not kept as a fallback.
 Source: the HOB-99 round-2 independent review's design critique
 (`artifacts/release-program-20261027/logs/hob99-recipe-review-20261210.md`, "Design critique"),
 and `tools/live-demo.py:332-365`.
+
+## HOB-128 — one source of truth for the wire error-code list (closed)
+
+**Where:** `fixtures/registry/error-codes.json` (the registry), `crates/serve/src/codes.rs`
+(`Code::ALL`, `Code::name`, `Code::message`), `crates/client/src/error.rs` (`ERROR_CODES`),
+`python/tests/fake_probe.py` (the fixture) and `docs/WIRE.md` §10 (the prose list and its `detail`
+paragraph).
+
+**What was wrong.** Four copies of one closed list, joined pairwise by text pins: `ERROR_CODES`
+was compared with `Code::ALL`, the fixture with `Code::name`'s arms, WIRE §10 with `Code::name`'s
+arms, and `Code::ALL` with `name()`. Pairwise pins are how the drift survived: §10 was pinned
+only to the enum, pairwise — a WIRE-side edit and an enum-side edit could agree while the
+published contract changed with no third, independent copy to disagree — and the fixture was
+pinned to `Code::name`'s arms, never to §10. The fixture was missing `data-gap`
+and `unit-not-running` while a test asserted it held every code; and `unit-not-running`
+reached the server with no counterpart at the client end.
+
+**Closed 2026-12-12 (`D-HOB128-1`).** `fixtures/registry/error-codes.json` holds the list once —
+the Rust identifier, the wire spelling, the fixed `message`, the `detail` keys and the 1-based
+`position` per code, in §10's published order — and each copy has exactly one comparison to it,
+with no copy compared to another: `the_enum_list_is_the_registry_in_order`, `the_wire_spellings_are_the_registry_in_order`
+and `the_fixed_messages_are_the_registrys` (`crates/serve/tests/error_codes.rs`);
+`the_clients_closed_list_is_the_registry_in_order` (`crates/client/tests/error_codes.rs`);
+`test_the_python_fixture_is_the_registrys_list`, `test_the_wire_list_is_the_registry_in_order`
+(membership **and** order) and `test_the_detail_keys_are_the_registrys`
+(`python/tests/test_closed_vocabularies.py`). A failure names the copy and the code: the counts,
+the first position whose order or spelling disagrees with both sides' text, and every name one
+side has and the other lacks. The pairwise pins are removed (`the_list_is_the_closed_set_of_section_10`,
+the client's comparisons to `Code::ALL` and to `Code::from_name`, and this suite's text reading of
+`Code::name`'s arms); `Code::ALL` and `ERROR_CODES` are slices, so no `28` literal remains and a
+reorder of the same length is caught; `Code`'s variants are unchanged, so an exhaustive `match` is
+unaffected. The registry lives under `fixtures/registry/`, not `fixtures/wire/`, so the five
+hand-maintained non-case allowlists there do not grow a third name, and §5.4's fatality stays out
+of it (§10 defers it to `Code::fatal()`). Witnesses for the comparison itself: the red pair
+`517881840` (one code in the registry only, all four comparisons failing) and `7f16c5025` (the
+restore). Recipe: `docs/ADDING-AN-ERROR-CODE.md`. Rationale and the rejected alternatives:
+`docs/DESIGN-GUIDE.md` `D-HOB128-1`.
+
+Source: the M5 fix round's delta review, section 5 ("One generated source of truth"),
+`runs/hobs-m5-deltareview-20261212.md`.
+
+## HOB-130 — `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` from M5b on: a judged target sat outside every source root
+
+**Where:** `assay.toml` — `[lanes.assay-r1.judge]`'s `source_roots` beside its `targets`, and
+`[lanes.assay-r2.judge].source_roots`. The offending target is `crates/act/src/command.rs`, added
+by M5b's `23c7ffd19`.
+
+**Measured:** `assay-r1` at any head from `23c7ffd19` on exits 2 before it judges anything. At
+this worktree's base (`ea783c5c6`):
+
+```
+assay: ERROR/BAD_LANE_CONFIG: judge.targets entry 'crates/act/src/command.rs' resolves to
+…/hostobs/crates/act/src/command.rs, which is not contained beneath any declared source root
+['crates/model/src', 'crates/proto/src', 'crates/serve/src', 'crates/kernel/src',
+ 'crates/store/src', 'crates/client/src', 'bins/probe/src']
+```
+
+`23c7ffd19` ("M5b: the systemd resolver seam and its one bounded child") added
+`bins/probe/src/systemd.rs` and `crates/act/src/command.rs` to `judge.targets` and added no
+source root. Assay 12.4.1 resolves each declared target against the roots at judge time and
+refuses `ERROR`/`BAD_LANE_CONFIG` before the lane's argv runs
+(`assay/src/assay/evaluate.py:1101-1108`), so neither half of this lane's R0+R1 was rendered at
+those heads. The gate's R0 still came from the separate `selftest` lane; what was missing is
+this lane's own verdict.
+
+**Why nothing caught it.** The target is right and the root is what was missing: `crates/act` is
+a judged package in `coverage-floors.toml` (`line = 90.0`, `region = 85.0`) and
+`tools/crate-floors.py` reads its coverage from the one `cov-summary.json`, so `judge.targets`
+correctly named the file. What never ran is the lane: M5's and HOB-100's packets were merged on
+`lint`, `selftest` and `conformance`, and none of those three reads an assay declaration. `assay
+lanes` validates the declaration's shape, not target containment, because containment is a fact
+about the commit being judged and is therefore resolved per run by design
+(`evaluate.py:1035-1040`), so a lane whose root list drifted stays "valid" until something runs
+it. The two packets' four-lane claim was false for this lane, and R1 has not run for M5's or
+HOB-100's evidence.
+
+**Fix (this package).** `crates/act/src` is an `assay-r1` source root, placed after the other
+crate roots and before `bins/probe/src`; no target changed by HOB-130, and all 70 declared
+targets at the restacked head are now inside a root (checked as a set comparison over both
+tables, and `assay lanes` prints the eight roots). `assay-r2` declares the same crate roots, so
+`crates/act/src` is its seventh: that lane is `mode = "changed_lines"` with
+`base_source = "request"`, so a diff touching `crates/act/src` now
+enters the `cargo-mutants` `--in-diff` set where before it produced no mutants at all; `assay-r1`
+is `mode = "whole_target"`, so its judged set is unchanged by HOB-130 — the restacked head judges
+70 because HOB-129 added and declared `crates/kernel/src/sysfs.rs`. The judged-surface sentences
+in `README.md`, `docs/CONSUMERS.md` and `docs/DESIGN-GUIDE.md` state the eight roots and the 70
+targets; their "61" had gone stale for the same reason — nothing ran the lane to contradict it.
+
+**Named and deliberately not changed:** `crates/act/src/lib.rs` carries `package_name`, so the
+coverage artifact DOES record it, and it is still undeclared; the package's 90.0/85.0 floor in
+`coverage-floors.toml` bounds it from the same summary. A later run decides whether a whole-target
+entry belongs there instead of discovering the omission.
+
+**Exit criteria.** At a head, `assay-r1` returns `R1 PASS` or a real judge verdict for its artifact
+(`FAIL/UNCOVERED_LINES`, a floor refusal, ...) — never `ERROR/BAD_LANE_CONFIG`. The controller
+gates it at the head that lands this fix.
+
+Source: the HOB-130 handoff; `23c7ffd19`; assay `evaluate.py:1101-1108`.
+
+## HOB-132 — Two value paths in the host answers are still only unit-tested
+
+**Where:** `bins/probe/src/sampler.rs` (the `zswap` fact path: `pool_bytes`, and `stored_bytes`
+rendered as `stored_pages × AT_PAGESZ`), `crates/kernel/src/resource_limits.rs` (the `cpu.max`
+quota/period branch), against `docs/WIRE.md` §4.7 and §4.13.
+
+HOB-131 measured the eight HOB-129 **states** on a guest, and that is what its criteria asked. Two
+**values** remain unmeasured, because that guest offered no way to reach them:
+
+- **The zswap value path.** The Debian 13 cloud kernel in the run exposes neither
+  `/sys/module/zswap/parameters` nor a `zswap` debugfs directory (transcript `:14880`–`:14881`),
+  so all four `zswap.*` cells are `unsupported` and the multiplication
+  `stored_bytes = stored_pages × AT_PAGESZ` is exercised by unit tests only. Reaching it needs a
+  guest with zswap **enabled and a swap device**, not a parameter toggle — a different image, which
+  is why the run could not claim it.
+- **`cpu.max`'s readable branch.** On that guest every slice answers `cpu.max` `unsupported`
+  (`/`, `/system.slice`, `/user.slice`, `/init.scope`; transcript `:14807`, `:14811`), so the
+  `Q P` rendering and the quota/period arithmetic are unit-tested only. This one is cheap to
+  witness: a transient unit with `CPUQuota=50%` on any real-systemd host answers it without a new
+  boot, and HOB-99's own-cgroup variant would have it for free.
+
+Neither is a HOB-131 criterion and nothing in that package needed to wait for them; the package
+states both as "not this run".
+
+**The `cpu.max` half is measured (2026-12-13, no transient unit needed).** the test hosts' own
+`dev-gates.slice` already carries a quota: on v1001 `CPUQuotaPerSecUSec=3s` and the answer is
+`value` with quota `300000`, period `100000` — equal to the kernel's `/sys/fs/cgroup/dev.slice/dev-gates.slice/cpu.max`
+(`300000 100000`); on r1002 it is `4s` and `400000 100000` (`cpu.max` `400000 100000`). The probe
+binary is byte-identical on both hosts (sha256 `66875b64…`), so the difference is the host's, not the
+build's. Evidence: `evidence/p1-native-20261213/` (`transcript.txt` sha256 `b6323c45…`,
+`transcript-r1002.txt` sha256 `6ad10be4…`).
+
+**The `zswap` half stays open** and needs a guest with zswap enabled *and* a swap device; no host
+run reaches it.
+
+**Exit criteria.** (1) A guest or host with zswap plus swap answers `zswap.pool_bytes` and
+`zswap.stored_bytes` `ok`, and `stored_bytes` equals `stored_pages × AT_PAGESZ` for that guest's
+page size. (2) A `CPUQuota=` transient unit answers `cpu.max` with a real `Q P`, and the same unit's
+`cpu.usage_usec` window agrees. (3) Each figure lands in the report that cites it, with the
+transcript line or the command that produced it.
+
+Source: the HOB-131 external review's design finding 8
+(`.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/runs/hob131-review-20261212.md`).
+
+## HOB-133 — `resource-limits` has no per-uid credit for distinct unit names
+
+**Where:** `bins/probe/src/live.rs` (`resolution_for`, `MAX_CACHED_UNITS`), the spending side
+`crates/act/src/command.rs`'s `bounded` child (run on the serve turn), and the host policy
+table in `/etc/hostobs/hostobsd.toml` beside `[resource_limits]`.
+
+HOB-126 asked for a cache *and* a meter. The cache is in and capped at 128 distinct names per
+tick, which bounds the map's memory and the cost of a repeated name; it bounds neither the work
+nor the turn. A client naming N distinct valid units in one tick still runs N
+`RESOLVE_DEADLINE`-bounded `systemctl show` children on the serve turn, so every other client's
+reply and every subscription tick waits up to 2 s per name. Neither the observer level's
+`max_connections_per_uid` (64, `crates/serve/src/limits.rs`) nor the name grammar bounds how
+many distinct names one uid may ask about; the cache is process-wide, so a cached refusal is
+also served to every other observer for the rest of the tick while the cap keeps it.
+
+**Proposal.** One per-uid credit for distinct unit resolutions, spent once per name that is not
+already in the tick cache, with a host-owned limit (no default in code: a missing key refuses
+start-up, a bad value refuses loudly). The refusal is `too-many-requests`, the shape HOB-126's
+review named; `budget {"pool": …}` is the alternative, rejected because WIRE §4.13 says `budget`
+is not used by this verb and because a pool name would let this credit borrow a shared budget's
+meaning. WIRE §4.13's closed refusal list gains `too-many-requests` in the same change. The
+credit refills per published tick rather than per wall-clock second, so its limit cannot go
+stale between ticks; a name the cap did not keep spends again inside one tick, which is exactly
+the churn the cap leaves unmetered.
+
+**Exit criteria.**
+
+1. A burst of distinct unit names from one uid is refused after its credit, and a second uid's
+   request in the same turn is still answered. The seam carries no uid today:
+   `Backend::resource_limits(&self, args)` (`crates/serve/src/backend.rs`, implemented in
+   `bins/probe/src/live.rs`) receives only the args, which `crates/serve/src/conn.rs` passes,
+   while `annotate` is handed the connection and its peer. Thread the peer/uid into the backend call as `annotate` is threaded (or meter in the
+   conn/server layer instead), then have a test spend one uid's credit and get a reply for
+   another uid on the same backend, so the burst costs at most its credit in children rather
+   than one child per name.
+2. The credit is configurable and refuses a bad value loudly: absent, zero, negative and
+   unparsable all fail start-up naming the key, and a legal value is what the burst test spends.
+
+Source: the HOB-126/127 external review, design finding 3
+(`runs/hob126-127-review-20261212.md`).
+
+## HOB-134 — A slice that does not exist answers `unit-not-loaded`, not `unit-unresolvable`
+
+**Where:** `crates/kernel/src/resource_limits.rs` (the `LoadState` → refusal mapping), against
+`docs/WIRE.md` §4.13's closed refusal list.
+
+Measured on **both** test hosts with the **byte-identical** probe binary (sha256 `66875b64…`):
+
+```
+$ hostobs … resource-limits {"unit":"no-such-unit.slice"}
+  unit-not-loaded: the unit is not loaded from an authored fragment root
+$ systemctl show no-such-unit.slice -p LoadState,FragmentPath
+  LoadState=loaded
+  FragmentPath=
+```
+
+The name exists in no fragment anywhere. systemd synthesises `.slice` units from the name's
+`Slice=` chain, so asking about one makes it `loaded` with an **empty** `FragmentPath`; the mapping
+looks at `LoadState` alone, concludes "not authored", and answers `unit-not-loaded` — a code whose
+sentence asserts that an existing unit is defined outside the authored roots. That is the
+absence-for-emptiness pattern (§"A check is only as strong as what it actually compares"): "there
+is no such unit" is reported as "there is such a unit, but not mine".
+
+Two consequences, both closed-vocabulary facts a consumer plans on:
+
+1. For the entire `.slice` family, `unit-unresolvable` is **unreachable**, because any slice name
+   systemd is asked about becomes `loaded`. A consumer cannot tell a typo'd slice name from a
+   slice whose fragment is outside its configured roots — the two cases it most needs to tell apart.
+2. A `.service` name behaves correctly (`nosuchfoo.service` → `LoadState=not-found` →
+   `unit-unresolvable`), so the defect is exactly the family whose members systemd can synthesise.
+
+**Reproduction** (no privileged anything, one running probe): `evidence/p1-native-20261213/tools/ghost.sh` —
+a never-before-asked `hob-p1-ghost-$$.slice` answers `unit-not-loaded` on its first call. The
+transcripts are `evidence/p1-native-20261213/transcript.txt` (`:331` region) and
+`transcript-r1002.txt`.
+
+**Fix (one rule, no host- or call-order dependence).** Classify on whether a fragment defines the
+unit, not on `LoadState`:
+
+- `FragmentPath` empty ⇒ there is no authored definition ⇒ `unit-unresolvable` (this covers
+  `not-found` and the synthesised-slice case alike);
+- `FragmentPath` non-empty but outside every authored root ⇒ `unit-not-loaded`;
+- `FragmentPath` non-empty and authored ⇒ continue to the `ActiveState`/`ControlGroup` checks
+  (`unit-not-running` and the facts).
+
+WIRE §4.13 states the rule in that order, so the closed list keeps its meanings; the sentence for
+`unit-not-loaded` stops claiming a unit exists when it may not.
+
+**Exit criteria.**
+
+1. A witness per shape, each naming the mutant it kills: empty `FragmentPath` with `LoadState`
+   `loaded` and with `not-found` (one mutant: the code reads `LoadState` again);
+   non-empty-but-foreign path (`unit-not-loaded`); authored+active (facts).
+2. The two-host receipt is re-run and both hosts answer `unit-unresolvable` for
+   `no-such-unit.slice` (`evidence/p1-native-20261213/` is the before-picture).
+3. WIRE §4.13's rule is stated in that order and no sentence claims a unit exists on empty
+   evidence.
+
+Source: the P-1 two-host native run (2026-12-13), which is also the first receipt for the
+`cpu.max` quota branch (HOB-132).
+
+## HOB-135 — Advertised query verbs answer "budget exhausted" when the source is absent
+
+**Where:** `crates/serve/src/verbs.rs` (`VERBS`: `snapshot_at`, `series_batch`, `procs` marked
+`TELEMETRY`), `bins/probe/src/live.rs` (the query/procs pools), `docs/WIRE.md` §4.8, §4.9, §4.11 and
+§10's `budget`.
+
+Measured on v1001 (probe `66875b64…`, config with no history tier and no process source; evidence
+`evidence/p3-verb-availability-20261213/`):
+
+```
+observe  hello.verbs = [hello, status, current, subscribe, unsubscribe, snapshot_at, series_batch, events, spans, procs]
+observe  snapshot_at  -> budget {"pool":"rows"}
+operator series_batch -> budget {"pool":"rows"}
+operator procs        -> budget {"pool":"procs"}
+```
+
+With lawful arguments (a valid `Selection`, `tier:"auto"`, `cursor:null`), so the refusal is the
+verb's real answer and not a schema error. The three verbs cannot succeed on this probe at any
+time: there is no history tier to read and no process reader, which is a **permanent** property, but
+the code is the **temporary** one a client reacts to by retrying with backoff (as
+`docs/CONSUMERS.md` instructs). One code, two unrelated conditions, the wrong one reported.
+
+**Direction (review decision C).** The verbs a probe advertises must be the verbs its backend can
+answer, derived from the backend's capabilities rather than a static table; and the answer for a
+verb this probe cannot serve is a single availability refusal (`unknown-verb`, the meaning WIRE §10
+rule 9 already gives it), never a budget.
+
+**Exit criteria.**
+
+1. A probe with no history tier and no process source does **not** list `snapshot_at`,
+   `series_batch` or `procs` in `hello.verbs`, and asking one at a permitted level answers
+   `unknown-verb`; the two-host transcript is re-run to show it.
+2. A probe that *has* the source lists and serves them (a unit test with the seam populated, or the
+   existing query tests once the capability is threaded).
+3. WIRE §4.8/§4.9/§4.11 state which levels serve the verbs and under which backend capability; the
+   `budget` sentences stop being the answer for a missing source.
+4. `hello.verbs` and the dispatch table cannot drift: one test compares them, and it names the
+   mutant (a verb appended to `VERBS` without a capability check).
+
+Source: the review decision C plus the v1001 measurement that confirmed it
+(`evidence/p3-verb-availability-20261213/REPORT.md`).
+
+## HOB-136 — The coverage floors divide product lines by product-plus-test lines
+
+**Where:** `hostobs/coverage-floors.toml` (the per-crate line floors), `hostobs/tools/crate-floors.py`
+(reads `cov-summary.json`, which `llvm-cov report --summary-only` derives from `lcov.info`), and the
+`selftest` lane's argv in `hostobs/run-gate.toml`.
+
+The floors' sentences read as product coverage ("serve line coverage 98.0 %"). The denominator is
+every **instrumented** line of the crate, and llvm-cov instruments inline `#[cfg(test)]` modules —
+which this repository uses heavily. Measured 2026-12-13 over `hostobs/*.rs` excluding `tests/`
+directories, counting each source file's `#[cfg(test)]` region to its closing brace:
+
+| crate | test lines | total lines | share |
+|---|---|---|---|
+| `crates/serve` | 16,804 | 30,241 | **55.6 %** |
+| `crates/store` | 7,282 | 16,992 | 42.9 % |
+| `crates/proto` | 5,591 | 11,298 | 49.5 % |
+| `bins/probe` | 3,080 | 6,948 | 44.3 % |
+| `crates/model` | 1,891 | 4,429 | 42.7 % |
+| `crates/kernel` | 1,840 | 7,199 | 25.6 % |
+| `crates/client` | 673 | 2,969 | 22.7 % |
+| all crates | 37,241 | 80,259 | **46.4 %** |
+
+Method: a brace-depth scan of `#[cfg(test)]` regions; a nested brace inside a string literal can
+mis-count a region's end, so the per-crate figures are approximate and the aggregate magnitude is
+not (a scanner error cannot move 46 % to a harmless number). The point survives the imprecision.
+
+**Why it matters.** The floor's numerator gains the test lines *because the test run executes them*,
+and the denominator gains the same lines. So the ratio is not a product-coverage measurement: a
+crate whose product code is 70 % covered but whose test code is 100 % covered can pass a floor of
+90 % and look healthy. The floor still catches a *large* regression, but it cannot be quoted as
+product coverage — and "a doc claim wider than the code is a defect" applies to a floor's sentence
+exactly as to a README's.
+
+**Options, with what each costs.**
+
+- **A. State the denominator precisely.** One sentence beside the floors: "the denominator is every
+  instrumented line, including inline tests; a crate above its floor says the crate's *total*
+  instrumentation is covered, not its product code". Zero measurement change, zero risk. It removes
+  the false claim but not the blind spot.
+- **B. Exclude the test regions in one place (recommended).** `tools/crate-floors.py` already parses
+  the summary and owns the floor decision; give it the sources and let it drop the line numbers that
+  lie inside a `#[cfg(test)]` region before it computes the ratio. One place, no Assay change, no
+  lane-argv change, and it can be witnessed against a fixture with **two** test modules in one file
+  plus a test module nested inside a function (a scan that stops at the first module, or that treats
+  `#[cfg(test)]` on a single-item function as a module, must fail). Requires care: LCOV line numbers
+  are 1-based and per-file, so the mapping is exact; `bins/act`/`crates/eval` are 12- and 13-line
+  crates with no floor. The floors' **numbers** must not move in the same change — a floor change
+  would hide whether the exclusion is right.
+- **C. Relocate the inline tests** (to `tests/`, losing access to private items, ~37,000 lines moved).
+  The review's decision E already refuses a blanket move; it is listed here only to be refused
+  explicitly.
+
+**Exit criteria.** (B) the floor check drops inline test lines before dividing, with the fixture
+witness above naming its mutant; (A) the floor document states the denominator in one sentence; the
+selftest lane re-renders the per-crate numbers and the release record quotes the product-only figure.
+Floors stay unchanged in that change unless a separate decision moves them with its own evidence.
+
+**The exact figure needs an artifact the lane currently discards.** `run-gate` records
+`hostobs/lcov.info` and `hostobs/cov-summary.json` as lane artifacts, but the throwaway worktree is
+removed after the run and `remote-gate.sh --collect-store <rel>` refuses a **file**
+(`STORE-COLLECT-FAILED hostobs/cov-summary.json not-a-directory`, measured 2026-12-13), so the
+per-crate covered/executable counts are not retrievable after a gate. A package that wants the exact
+product-only number must have the lane write it into a declared directory the store can collect (or
+the check print and log the per-crate pair), otherwise the only available method is the source scan
+above — which is honest but approximate.
+
+Source: the holistic review's decision D ("product-only coverage denominator"), measured here.
+
+## HOB-137 — `assay.toml`'s own coverage sentence names numbers no receipt can reproduce
+
+**Where:** `hostobs/assay.toml` `:30-42` (the `assay-r1` design comment), against
+`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json` (the
+only `assay-r1` receipt that is `PASS`).
+
+```
+assay.toml:36   coverage:   15100 / 15723 executable lines = 96.0377 %
+assay.toml:41   one full point (629 lines of headroom on 15723)
+receipt         judgment.r1.claims[1] (R1): covered 48320, executable 49776, considered 70  = 97.07 %
+```
+
+The receipt's 49,776 executable lines are **3.2×** the comment's 15,723, and the two headroom
+figures (629 versus 1,456 lines) differ by the same factor, so this is not a rounding drift: the
+comment describes some earlier scoping of the lane (fewer targets, or a different artifact) and was
+never re-stated when the target list grew from 33 to 70. The lane's own document therefore tells a
+reader the lane measures 15,723 lines when it measures 49,776, and quotes a floor margin that is
+less than half the real one — in the more alarming direction, which is the safe direction to be
+wrong in, but still a document that cannot be checked against its own artifact.
+
+**Fix.** Replace the two figures with the newest receipt's — `48392 / 49842` (97.09 %) at head
+`a6fee80bb`, `rgw-assay-r1-20261213T033439-v1001`; the older receipt at `08660e7d9` said
+`48320 / 49776` (97.07 %), so the figure moves with the head and must name its head. State that rule
+in the comment: "a figure in this comment names the receipt it came from, and a new receipt replaces
+it". If the older 15,723 figure is reproducible, name that command too; do not keep an unexplained
+number.
+
+**Why not just delete the sentence.** It carries the reasoning for `fail_under = 95.0` (the measured
+value rounded down one point), which is the policy a reader needs. Keep the reasoning, correct the
+inputs.
+
+**Exit criteria.** The numbers match a named receipt; a test or CI step is not required (this is
+prose), but the release record's `R1` line and this comment must cite the same head, and the
+receipt's path is written in the comment so the next reader can check it.
+
+Source: the package-1 evidence run (2026-12-13), which needed the receipt to answer "is there a live
+R1 verdict for this head?" and found the lane's own prose disagreeing with it.

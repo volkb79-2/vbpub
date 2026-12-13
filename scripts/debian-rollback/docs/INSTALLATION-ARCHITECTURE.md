@@ -116,6 +116,29 @@ The separate ZFS builder carries a fixed ZFS choice. A `dr-install.conf` file
 or optional config medium cannot override the btrfs target bootloader. The
 NoCloud builder instead uses a one-line `bootloader` marker on the seed.
 
+### The three image builders side by side
+
+The paragraphs above and in [README.md](../README.md) describe each builder in
+prose. This table is the same facts in one place, one row per builder, so a
+consumer can pick a builder without reading all three. Every cell restates
+something the scripts or the sections above already say; nothing here is a new
+claim. `iso/build-seed.sh` is not in this table: it is a builder input (a
+cloud-image seed), not an image of the product.
+
+| | `iso/build-iso.sh` (btrfs) | `iso/build-zfs-iso.sh` (ZFS-only) | `iso/build-combined-iso.sh` |
+|---|---|---|---|
+| Payload staged under `/dr/` | btrfs installer: `dr-autoinstall`, `dr-plan`, `dr-pick-disk`, `install-btrfs.sh`, `files/` | ZFS installer: `dr-zfs-autoinstall.sh`, `install-zfs.sh`, ZBM assets and their manifest, shared `files/` | **both** complete payloads, plus `/dr/target-filesystem` = `combined` |
+| Target bootloader | `--bootloader grub\|systemd-boot`, required; written as `/dr/target-bootloader` | none to choose: ZFS always boots through ZFSBootMenu, whose EFI asset `--zbm-assets` supplies | `--bootloader` for the btrfs branch only (same two values); the ZFS branch is ZFSBootMenu |
+| Filesystem selection | none at install time: the image is a btrfs image | none at install time: `/dr/target-filesystem` = `zfs`, fixed in the payload | at install time, from the **resolved config's** `FILESYSTEM`: `btrfs`, `zfs`, absent → btrfs (the no-config path included); any other value refused by name. Never read from `/proc/cmdline` |
+| Root password source | `--root-password first-boot\|fixed` (default `first-boot`), or `ROOT_PASSWORD`/`ROOT_PASSWORD_HASH` in a config | config `ROOT_PASSWORD`/`ROOT_PASSWORD_HASH`, else the combined image's baked `fixed` hash when it dispatches here, else a password generated in the live session and printed to the local console | btrfs branch as `build-iso.sh`; ZFS branch as `build-zfs-iso.sh` |
+| Root SSH keys | `--root-ssh-keys FILE` bakes them as `/dr/root-authorized-keys`, and `ROOT_SSH_AUTHORIZED_KEY` in a config is honoured | **no key is delivered** — and only the build-time path is loud about it: the builder itself has no `--root-ssh-keys` option (it dies `unknown argument`), but a `ROOT_SSH_AUTHORIZED_KEY` in a `--config` passes `dr-plan --check-config` and is then **silently dropped** at install time; `iso/dr-zfs-autoinstall.sh` reads only the password/identity keys, so the installed system gets no root key and no message says so (DR-196) | the options are accepted on the build, but they apply to the **btrfs branch**; a ZFS dispatch **refuses** a config that sets `ROOT_SSH_AUTHORIZED_KEY` |
+| Secure Boot | `--secure-boot` = the signed shim/GRUB chain; requires `--bootloader grub` and refuses the pair with `systemd-boot` | none: ZFSBootMenu is the boot path and the builder takes no secure-boot option | `--secure-boot` same rule as `build-iso.sh`, and it describes the **btrfs** branch; the ZFS branch is ZFSBootMenu |
+| What each refuses | a base ISO that already carries `/dr`; a missing `.sha256` beside `--base` without `--allow-unverified`; an `/dev/…` output; `--secure-boot` with `systemd-boot`; `--root-password` plus a config that sets a password; `first-boot` with a non-trixie `SUITE`; a key file with no usable key | the same base-ISO, device-path and checksum rules; a ZBM manifest whose version, EFI name, hash or signer fingerprint differs from the pin; an unknown option (there is no `--root-ssh-keys`), but **not** a config-provided root SSH key, which it accepts and then drops | everything the two rows above refuse, applied to whichever branch; a staging tree missing either payload, `dr-autoinstall`, or `dr-plan`; `target-filesystem` not exactly `combined`; on a ZFS dispatch, a config-provided root SSH key or image-baked keys |
+| Proven by a guest install + media-free boot | yes, with and without a DHCP answer | yes, with and without a DHCP answer | yes, both branches, each with and without a DHCP answer |
+
+Each acceptance run, its image sha256 and its evidence report are listed in
+[REQUIREMENTS.md](REQUIREMENTS.md), "What each image has been proven to do".
+
 ### Combined filesystem selection
 
 `iso/build-combined-iso.sh` writes `/dr/target-filesystem` as `combined` and
@@ -494,7 +517,9 @@ generated-password path displays its password during installation.
   ZFS branch uses a password or hash from the resolved config, the image-baked
   hash when the image mode is `fixed`, or the existing ZFS generated-password
   flow. ZFS selection refuses when the image contains baked root SSH keys or
-  the btrfs signed-shim marker.
+  the btrfs signed-shim marker. A **config-provided** key is a different case:
+  the combined dispatcher refuses it too, but a ZFS-only image accepts it and
+  silently drops it (DR-196).
 - **`build-iso.sh --root-ssh-keys FILE`** (optional) bakes the image's root SSH
   keys in, `authorized_keys` style: blank lines and lines starting with `#` are
   skipped, one trailing CR is ignored, and every other line must pass the key

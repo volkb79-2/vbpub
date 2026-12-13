@@ -25,9 +25,19 @@ functional:
   `cgroup.freeze` (the cgroup's own setting), `cgroup.events` (`populated` says whether the
   cgroup or any descendant has a live process, and `frozen` is the effective state that a
   frozen ancestor also sets), the three PSI files) and `/proc` (`stat`, `meminfo`, `vmstat`,
-  `loadavg`, one process's `stat`/`statm`/`status`/`cmdline`, the boot id and the host
-  `/proc/pressure/*` files), plus the identity inputs (`(device, inode)`, boot id,
-  `starttime` ticks) and an injectable clock. Every file access goes through one
+  `loadavg`, one process's `stat`/`statm`/`status`/`cmdline`, the boot id, the host
+  `/proc/pressure/*` files and the base page size `AT_PAGESZ` from `/proc/self/auxv`), `/sys`
+  (`module/zswap/parameters/{enabled,max_pool_percent}`,
+  `kernel/debug/zswap/{pool_total_size,stored_pages}` and `kernel/mm/ksm/{run,pages_sharing}`,
+  where a missing module, an unmounted debugfs or absent KSM is `unsupported` by reason, never a
+  zero), the cgroup's own `memory.events.local`, plus the identity inputs (`(device, inode)`,
+  boot id, `starttime` ticks) and an injectable clock. The sampler publishes `cpu.busy_pct` from
+  its own two `/proc/stat` aggregate readings (the interval is its tick period widened by any
+  skipped deadline, the first tick is `absent`), and one test compares the model table's
+  registered names against the sampler's `METRIC_MAPPINGS` in **both** directions, so a
+  registered name with no column and a mapping with no registration are both red
+  ([design rationale](docs/DESIGN-GUIDE.md#data-model-the-sampler-serves-the-table-and-absence-carries-a-reason)).
+  Every file access goes through one
   root-anchored, read-only `Fs` trait carrying a byte bound, a line bound and an
   entry bound; every parse failure is a typed error carrying a quality code, never a zero.
 - **`store`** — the on-disk history and events store: a segment file is a sequence of
@@ -48,7 +58,7 @@ functional:
   **Every write goes through one module**, `crates/store/src/fsio.rs`, and the `lint` lane
   refuses a write anywhere else (plan v4 §A.3). The byte layout is specified in
   [`docs/SEGMENT-FORMAT.md`](docs/SEGMENT-FORMAT.md).
-- **Observer host facts (planned, HOB-124):** `resource-limits/1` will answer slice and ancestor memory limits, `cpu.max` quota/period, PSI and authored-unit resolution via `HOSTOBS_OBSERVER_SOCKET`, with trusted roots from the required `[resource_limits].authored_fragment_roots`; refusals are `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`, `unsupported`, `not-implemented` or `unknown`. Do not add this table before M5: the shipped parser refuses unknown tables (exit 2). ([design rationale](docs/DESIGN-GUIDE.md#observer-host-facts-hob-124)).
+- **Observer host facts (HOB-124, served at `observer`):** `resource-limits/1` answers slice and ancestor memory limits, `cpu.max` quota/period, PSI and authored-unit resolution via `HOSTOBS_OBSERVER_SOCKET`, with trusted roots from the required `[resource_limits].authored_fragment_roots` and the systemd client named by the required absolute `[resource_limits].systemctl_path`; a missing table or key is a start-up refusal. Refusals are `unit-unresolvable`, `unit-not-loaded`, `unit-not-running`, `cgroup-path-not-absolute`, and `internal` when the probe cannot ask the resolver at all; each fact is `value`, `unsupported`, `not-implemented` or `unknown`. No gate here runs a real systemd or reads a real cgroup tree, so the adapter's seams are what is tested and a host or VM run is still owed. ([design rationale](docs/DESIGN-GUIDE.md#observer-host-facts-hob-124)).
 
 The three crates are pure in the sense that matters: facts in, typed answers out, and every
 refusal is a typed error rather than a panic or an invented zero. The codec's refusals cover
@@ -115,14 +125,24 @@ the numbers that confirm decision D4 are in [`docs/SP-4-WIRE-SIZES.md`](docs/SP-
 The normative `hostobs/1` protocol (connection, frames, verbs, budgets, the Python access path) is
 [`docs/WIRE.md`](docs/WIRE.md).
 
+The closed wire error-code list is not one of those fixture cases: its one source is
+`fixtures/registry/error-codes.json`, and the four copies — `Code::ALL`'s order and `Code::name`'s
+spellings, `ERROR_CODES`, the Python fixture and WIRE §10 — are each compared to it. Both lists are
+slices: `Code::ALL` is `&[Code]` and `ERROR_CODES` is `&[&str]`, so iterating `ERROR_CODES` yields
+`&&str` (indexing, `.len()` and `.contains()` read as before); `Code`'s variants are unchanged, so
+an exhaustive `match` on `Code` still compiles. A contributor adding a code follows
+[`docs/ADDING-AN-ERROR-CODE.md`](docs/ADDING-AN-ERROR-CODE.md); the reason it is one file rather
+than pairwise pins is
+[`docs/DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md#wire-one-registry-for-the-closed-code-list-d-hob128-1).
+
 The test-quality record includes hand mutation campaigns, recorded in
 [`docs/HAND-MUTANTS-M1.md`](docs/HAND-MUTANTS-M1.md) (twenty-one mutations, all killed),
 [`docs/HAND-MUTANTS-M1B.md`](docs/HAND-MUTANTS-M1B.md) (thirty-one mutations, all killed) and
 [`docs/HAND-MUTANTS-M1C.md`](docs/HAND-MUTANTS-M1C.md) (fifteen mutations over the store's
 bounds and crash-safety guards, all killed). Each is a stored patch in a replayable script, and
 every restore is SHA-256-verified. A separate registered `assay-r2` lane is hand-run over
-changed lines in six crates; its registration is not a passing result (HOB-45/K15). R3 remains
-unregistered. The P0 bug fold-in adds
+changed lines in the same eight source roots `assay-r1` judges; its registration is not a
+passing result (HOB-45/K15). R3 remains unregistered. The P0 bug fold-in adds
 [`docs/HAND-MUTANTS-M1D.md`](docs/HAND-MUTANTS-M1D.md) (fifty-four stored patches over the
 frame-header bound, quarantined files inside the cap, the sealed-footer and name/header rules
 and the time-section length); its campaign ran on 2026-11-18: 50 of 54 patches killed on the
@@ -133,7 +153,8 @@ Open items found while building these packages are in
 `HOB-42` and `HOB-43` are FIXED by the P0 bug fold-in, `HOB-55` … `HOB-58` by the P0b store
 follow-ups, `HOB-46` … `HOB-48` and `HOB-50` … `HOB-53` by the P2a1 wire codec; `HOB-54` is the
 closed live slice shown on a VM 2026-11-24 (see its closure and the HOB-63 split); `HOB-49` was
-the Python-reference citation issue, now archived as closed): the remaining live-slice coverage is HOB-99/HOB-100,
+the Python-reference citation issue, now archived as closed): the remaining live-slice coverage is HOB-99 and HOB-63's history half
+(HOB-100 closed 2026-12-12 with the third VM run),
 and HOB-63's history half awaits P-17. The sharpest other open items are
 `HOB-21`/`HOB-29` (no `/sys` device-topology source, and `store`'s tmpfs check reads the mount
 table rather than `statfs`), `HOB-39` (a store range answer is still the stored payload, not
@@ -230,10 +251,11 @@ which carries it). `selftest` is the workspace's own
 R0/R1 baseline (nextest, doctests, llvm-cov and the per-crate line/region floors).
 
 **`assay-r1` is the estate-standard coverage verdict**: assay's Rust R1 judge reads the
-same `lcov.info` and judges the 61 declared `src` files of the seven functional packages
-(the six crates and `bins/probe`) against
+same `lcov.info` and judges the 70 declared `src` files beneath its eight `source_roots` —
+the seven crates (`model`, `proto`, `serve`, `kernel`, `store`, `client` and `act`) plus
+`bins/probe` — against
 a 95.0% line floor (derived by rounding one point down from the historical 96.04% measured
-at head `3b46df06` over the initial 33-file set; the current declaration has 61 files — see
+at head `3b46df06` over the initial 33-file set; the current declaration has 70 files — see
 [`assay.toml`](assay.toml)). The verdict carries the measured totals, lists the uncovered
 lines as findings, and reports branch coverage as **unavailable** (stable Rust emits no
 branch arcs; assay B523), never as zero-of-zero. R3 (canary) is not registered for Rust yet.
@@ -247,11 +269,12 @@ that re-declaration). `selftest` stays as the enforced baseline alongside it. Hi
 at head `3b46df06`, when the lane declared 33 targets, recorded `PASS` 15100/15723 = 96.0377 %
 in the lane's own log and `FAIL/UNCOVERED_LINES` 14777/15723 = 93.9833 % when one kernel test
 file was deleted and that deletion was committed in a temporary worktree. The current
-declaration has 61 targets, so those historical totals are not a current-head result.
+declaration has 70 targets, so those historical totals are not a current-head result.
 
 **`assay-r2` is hand-run, never a default gate (assay B245 U8b).** It judges mutation (R2) of
-the lines a change touches in the six judged crates by ingesting cargo-mutants' report
-(`cargo-mutants-outcomes`; flags and reasons in the comment block of [`assay.toml`](assay.toml)).
+the lines a change touches in the same eight `source_roots` `assay-r1` judges by ingesting
+cargo-mutants' report (`cargo-mutants-outcomes`; flags and reasons in the comment block of
+[`assay.toml`](assay.toml)).
 It is not a default lane and no sequence chains it. Run it by hand, one run at a time, on a
 host that can spend hours (about 20-35 s per mutant is an estimate, not a measurement):
 

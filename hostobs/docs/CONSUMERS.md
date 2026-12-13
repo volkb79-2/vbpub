@@ -37,17 +37,20 @@ HOSTOBS_OBSERVER_SOCKET=/run/hostobs/observer/hostobs.sock \
 
 Usage errors exit 2 (WIRE §8.5 and `hostobs/python/hostobs_client/mark.py`).
 
-## Observer host facts: `resource-limits/1` (declared, unserved)
+## Observer host facts: `resource-limits/1` (served at `observer`)
 
-The future observer-level `resource-limits/1` request asks for one systemd unit and returns its
+The observer-level `resource-limits/1` request asks for one systemd unit and returns its
 resolved cgroup plus per-slice facts for its containing slice and slice ancestors; if the requested unit is itself a slice, that slice is included. Connect through the public socket
 config key `HOSTOBS_OBSERVER_SOCKET`. The host config also requires a nonempty
-`[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml` when the verb ships;
-the daemon will not invent a root when this list is absent. Do not add this table before M5:
-the shipped parser refuses unknown tables (exit 2). The request is one JSON line in JSON mode:
+`[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml` and an absolute
+`[resource_limits].systemctl_path`: the systemd client the probe executes (the shipped file names
+`/usr/bin/systemctl`, never a name looked up in `PATH`). The daemon
+refuses to start without the table, will not invent a root when the list is empty, and refuses a
+program path that is not absolute. The
+request is one JSON line in JSON mode:
 
 ```sh
-python3 -c 'import os,socket; s=socket.socket(socket.AF_UNIX); s.connect(os.environ["HOSTOBS_OBSERVER_SOCKET"]); s.sendall(b"{\"verb\":\"resource-limits\",\"args\":{\"unit\":\"dev.slice\"}}\n"); print(s.makefile("r").readline(), end="")'
+python3 -c 'import os,socket; s=socket.socket(socket.AF_UNIX); s.connect(os.environ["HOSTOBS_OBSERVER_SOCKET"]); s.sendall(b"{\"verb\":\"resource-limits\",\"corr\":1,\"args\":{\"unit\":\"dev.slice\"}}\n"); print(s.makefile("r").readline(), end="")'
 ```
 
 The request line sent by that example is:
@@ -60,27 +63,36 @@ A representative successful reply has these exact WIRE field names (ellipses sta
 
 ```json
 {"ok":true,"corr":1,"result":{"unit":"dev.slice","control_group":"/dev.slice","slices":[{"unit":"dev.slice","control_group":"/dev.slice","memory":{"current":{"value":123456,"state":"value"},"max":{"value":"max","state":"value"},"high":{"value":262144,"state":"value"}},"cpu":{"max":{"quota":{"value":"max","state":"value"},"period":{"value":100000,"state":"value"}}},"psi":{"cpu":{"some":{"avg10":{"value":0.01,"state":"value"},"avg60":{"value":0.02,"state":"value"},"avg300":{"value":0.03,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}},"memory":{"some":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}}}}]}}
-||||||| de7919732
-{"ok":true,"corr":1,"result":{"unit":"dev.slice","load_state":"loaded","control_group":"/dev.slice","slices":[{"unit":"dev.slice","control_group":"/dev.slice","memory":{"current":{"value":123456,"state":"value"},"max":{"value":"max","state":"value"},"high":{"value":262144,"state":"value"}},"cpu":{"max":{"quota":{"value":"max","state":"value"},"period":{"value":100000,"state":"value"}}},"psi":{"cpu":{"some":{"avg10":{"value":0.01,"state":"value"},"avg60":{"value":0.02,"state":"value"},"avg300":{"value":0.03,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}},"memory":{"some":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}},"full":{"avg10":{"value":0,"state":"value"},"avg60":{"value":0,"state":"value"},"avg300":{"value":0,"state":"value"}}}}}]}}
 
 ```
 
-Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, and
-`cgroup-path-not-absolute` identify distinct unit-resolution failures. A fact state of `unsupported`
+Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, `unit-not-running` and
+`cgroup-path-not-absolute` identify distinct unit-resolution failures. `unit-unresolvable` is only
+systemd's own `LoadState=not-found`; when the probe cannot get an answer at all — no client, a
+deadline, an oversized or `LoadState`-less answer — the refusal is `internal` (WIRE §10), which
+is a statement about this build rather than about the unit. `unit-not-running` means the
+unit is loaded but was not running when the tick's resolution was made, so it had no cgroup in
+that tick: start it, or ask again in the next published tick. A resolution — a refusal
+included — belongs to the tick it was resolved in (WIRE §4.13), so a retry inside that tick
+repeats it while the tick's cache holds that name (a tick keeps at most 128 distinct names),
+and the next tick is the reliable answer. A fact state of `unsupported`
 means the kernel does not provide it; `not-implemented` means this build does not read it; `unknown`
-means it could not be determined. `budget` is not used for any of these. Once served, requests at
-`observe`, `operator` and `control` are `forbidden` (a known verb at the wrong level, WIRE §4.3); in
-the current build the reserved verb answers `unknown-verb` at every level.
+means it could not be determined. `budget` is not used for any of these. The verb is served at
+`observer` only: a request at `observe`, `operator` or `control` is `forbidden` (that level does
+not know the verb, so it is not `unknown-verb`; WIRE §4.2). What the lanes prove is the adapter's seams and the refusal
+vocabulary; no gate here runs a real systemd or reads a real cgroup tree, so a host or VM run is
+still the only proof of a real answer.
 
-**Retargeting.** Until `resource-limits` ships, the interim is cgpd extended: add `cpu.max` and one
-generic unit/pid fact verb. When this verb ships, vm-lab drops the bridge's D-Bus mount and `/hostproc`.
+**Retargeting.** The interim is cgpd extended with `cpu.max` and one generic unit/pid fact verb
+until vm-lab moves onto this verb; then vm-lab drops the bridge's D-Bus mount and `/hostproc`.
 The design keeps one privileged path, never both. See [the rationale](DESIGN-GUIDE.md#observer-host-facts-hob-124)
 and [HOB-124](../KNOWN_ISSUES_TODO_BACKLOG.md#hob-124-host-facts-for-containerised-consumers-the-requirement-is-hostobss-resource-limits-is-the-delivery-vm-lab-is-the-first-consumer).
 
 # Using the hostobs Rust lanes
 
 `model`, `proto`, `serve`, `kernel`, `store`, `client` and `bins/probe` are functional;
-`eval`, `act` and `bins/act` are still the M0 scaffold. The registered default lanes are `lint`, `selftest`, `assay-r1`
+`eval` and `bins/act` are still the M0 scaffold (`crates/act` is a judged package now: its
+`command.rs` is the probe's one child-process wrapper and the R1/R2 lanes carry its root). The registered default lanes are `lint`, `selftest`, `assay-r1`
 and `conformance` (the Python tests). The estate wraps every lane run in the controller's gate wrappers, which take the
 shared gate slots and the lane's lock (see `scripts/controller/README.md`, "Running the
 registered gate" and "Run one lane on a remote gate worker"); a bare `run-gate <lane>` skips
@@ -88,8 +100,8 @@ that admission and `run-gate` refuses container lanes on the main checkout, so d
 as the way to run these.
 
 The separately registered `assay-r2` command lane is hand-run only. `assay.toml` scopes its
-changed-line mutation judge to six crate `src` roots; registration does not establish a passing
-run (HOB-45/K15).
+changed-line mutation judge to the same eight `src` roots `assay-r1` judges (seven crates and
+`bins/probe`); registration does not establish a passing run (HOB-45/K15).
 
 **Locally**, from the project directory `hostobs/` of a *linked worktree* (never the main
 checkout):
@@ -149,7 +161,8 @@ this directory (git-ignored), and the verdict is
 `hostobs/.assay/verdict-assay-r1.json`.
 
 The verdict's R1 claim carries measured totals, not a restated floor. The current declaration
-in `assay.toml` judges 61 `src` files across the six functional crates and `bins/probe`. The
+in `assay.toml` judges 70 `src` files across the seven judged crates and `bins/probe` (eight
+`source_roots`). The
 example below is a historical verdict from head `3b46df06`, when the declaration had 33 files;
 it shows the shape, not the current file count or a current-head result:
 
@@ -222,10 +235,11 @@ B549 records the same finding from the judge's side.
 
 - **Branches** — unavailable on stable Rust (see above). A branch number here would be invented.
 - **Mutation (R2)** — a hand-run `assay-r2` lane is registered. `assay.toml` judges changed
-  lines in `crates/model/src`, `proto/src`, `serve/src`, `kernel/src`, `store/src` and
-  `client/src` by ingesting cargo-mutants' outcomes; `run-gate.toml` declares the command lane
-  and does not put it in a default sequence. The first hostobs-sized campaign is tracked by K15,
-  so lane registration is not a pass. The hand-mutation campaigns in
+  lines in `crates/model/src`, `proto/src`, `serve/src`, `kernel/src`, `store/src`,
+  `client/src`, `act/src` and `bins/probe/src` by ingesting cargo-mutants' outcomes;
+  `run-gate.toml` declares
+  the command lane and does not put it in a default sequence. The first hostobs-sized campaign
+  is tracked by K15, so lane registration is not a pass. The hand-mutation campaigns in
   [`HAND-MUTANTS-M1.md`](HAND-MUTANTS-M1.md), [`HAND-MUTANTS-M1B.md`](HAND-MUTANTS-M1B.md) and
   [`HAND-MUTANTS-M1C.md`](HAND-MUTANTS-M1C.md) remain the test-quality evidence;
   [`HAND-MUTANTS-M1D.md`](HAND-MUTANTS-M1D.md) holds the stored patches of the P0 bug fold-in,
@@ -244,12 +258,14 @@ B549 records the same finding from the judge's side.
   a drop of the 629-line headroom lands almost entirely on product code, so 95.0 % is looser
   on product code than it reads (the sampled uncovered line `store/src/tier.rs:1553` is a test
   `assert!` message argument). The per-crate floors in the lane's argv carry the same bias.
-- **Five of the six judged `crates/*/src/lib.rs` files** (`model`, `proto`, `serve`, `store`,
-  `client`) are module
-  declarations and `//!` documentation only, so cargo-llvm-cov emits no LCOV record for them and
-  they are not declared targets; Assay refuses a declared target it cannot measure rather than
-  excusing it. `crates/kernel/src/lib.rs` does carry `Bounds` (7 executable lines, all covered),
-  so it is one of the current 61 targets.
+- **Five of the seven `crates/*/src/lib.rs` files** (`model`, `proto`, `serve`, `store`,
+  `client`) are module declarations and `//!` documentation only, so cargo-llvm-cov emits no
+  LCOV record for them and they are not declared targets; Assay refuses a declared target it
+  cannot measure rather than excusing it. `crates/kernel/src/lib.rs` does carry `Bounds`
+  (7 executable lines, all covered), so it is one of the current 70 targets. The seventh,
+  `crates/act/src/lib.rs`, carries `package_name`, so the artifact DOES record it; it is still
+  not a declared target (HOB-130 added only the `crates/act/src` source root that
+  `crates/act/src/command.rs` needs).
 
 ## The independent Python cross-check run
 
@@ -703,6 +719,43 @@ member as `bad-request` with `detail.key` `selection.entities.cgroup_id`; a mino
 negotiated minor is below 2 refuses it as `unsupported-feature` with `detail.feature`
 `cgroup_id`. A container has to receive the host key from its launcher; no launcher passes one
 yet (HOB-105). This document makes no claim about a container-local `stat`.
+
+### Select every metric the sampler serves
+
+A selection that names the whole served table is pasteable. It carries the **53** non-derived
+names `sampler_baseline()` registers, in the canonical sorted order the server stores
+(`crates/serve/src/selection.rs` sorts the metric list); `derived.cpu_pct` is deliberately not
+among them, because the sampler produces no column for a derived metric (WIRE §4.7). Naming it
+anyway is not a refusal: the selection is accepted and the block simply has no column for that
+name — a selection naming only it returns `rows=<n> columns=0`. `probe.resets` is no longer
+declared (HOB-129 removed it; see [`CHANGES.md`](../CHANGES.md)): a selection that still names it
+gets no column for that name, exactly as for any name the server does not register — the
+selection is accepted, not refused.
+
+```sh
+hostobs-watch --socket /run/hostobs/observe/hostobs.sock --level observe --ticks 60 \
+  --selection '{
+  "entities":[{"all":true}],"metrics":[
+  "cgevents.frozen", "cgevents.populated", "cgroup.freeze", "cpu.busy_pct", "cpu.system_usec",
+  "cpu.usage_usec", "cpu.user_usec", "host.ctxt", "host.forks", "host.load1",
+  "host.load15", "host.load5", "host.procs_blocked", "host.procs_running", "io.cost.indelay",
+  "io.cost.usage", "io.cost.vrate", "io.cost.wait", "io.dbytes", "io.dios",
+  "io.rbytes", "io.rios", "io.wbytes", "io.wios", "ksm.pages_sharing",
+  "ksm.run", "limit.cpu.max.period", "limit.cpu.max.quota", "mem.anon", "mem.current",
+  "mem.file", "mem.swap_current", "memev.oom_kill", "memevl.oom_kill", "pids.current",
+  "probe.cgroups_skipped", "probe.ticks_skipped", "psi.cpu.full.avg10", "psi.cpu.full.total", "psi.cpu.some.avg10",
+  "psi.cpu.some.total", "psi.io.full.avg10", "psi.io.full.total", "psi.io.some.avg10", "psi.io.some.total",
+  "psi.memory.full.avg10", "psi.memory.full.total", "psi.memory.some.avg10", "psi.memory.some.total", "zswap.enabled",
+  "zswap.max_pool_percent", "zswap.pool_bytes", "zswap.stored_bytes"
+]}'
+```
+
+Every one of those names has a column on every tick. Whether a cell is a measurement is the
+host's answer, not the column's presence: the host/daemon facts are `absent` on every row but
+the root (WIRE §4.7), and a host without zswap debugfs, without KSM or without a readable
+`/proc/self/auxv` answers `unsupported`/`absent` in those cells with its reason. A narrower
+entity selector (`{"path":"/system.slice"}`, `{"prefix":"/system.slice"}`, an `inc`, or the
+`cgroup_id` pair above) reads the same columns for its rows.
 
 ## Status: the live slice
 
