@@ -487,6 +487,33 @@ def test_nl70_receipt_renderer_and_commit_suffix_oracle():
     ) in row
 
 
+def test_nl70_receipt_row_default_paths_and_report_are_current(
+    monkeypatch, capsys
+):
+    module = runpy.run_path(str(NL70_RECEIPT_TOOL))
+    expected_report = (
+        PROJECT
+        / "nyxloom-trove"
+        / "reports"
+        / "nyxloom-NL70-series-report-2026-12-13.md"
+    )
+
+    assert module["PROJECT_DIR"] == PROJECT
+    assert module["DEFAULT_RECEIPT"] == NL70_RECEIPT
+    assert module["DEFAULT_REPORT"] == expected_report
+    assert module["PROJECT_DIR"].is_dir()
+    assert module["DEFAULT_RECEIPT"].is_file()
+    assert module["DEFAULT_REPORT"].is_file()
+    defaults = module["_parser"]().parse_args(["--check"])
+    assert defaults.receipt == NL70_RECEIPT
+    assert defaults.report == expected_report
+
+    code, output = _invoke_nl70_receipt_row(["--check"], monkeypatch, capsys)
+
+    assert code == 0
+    assert output.out == ""
+
+
 def test_nl70_receipt_row_cli_default_prints_updated_report_without_writing(
     tmp_path, monkeypatch, capsys
 ):
