@@ -3323,7 +3323,8 @@ covered by the existing subtree mount.
 | `[archive].name_template` | string | Required. Filename template containing exactly one plain `{version}` field and no path separators; `bundle-build` uses the named environment value when set, otherwise it supplies the CMRU-derived development version. A direct `run_bundle()` caller may pass `version_fallback`. The resulting filename is checked again after substitution. |
 | `[archive].version_env` | string | Required. Name of the environment variable used for an explicit release version. When that variable is unset, `bundle-build` resolves a development version from the selected project's CMRU release plan and current Git identity. |
 | `[archive].format` | string | Optional; defaults to `gztar`. Allowed values: `tar`, `gztar`, `bztar`, `xztar`, `zip`. The deterministic normalized writer is guaranteed for `xztar`. |
-| `[archive].keep` | array of strings | Optional; defaults to empty. Each value is one exact bundle-relative POSIX file path, with no glob syntax, absolute path, or traversal. It lets that named file pass the suffix hard-exclude filter at copy, archive, and manifest time. The path must exist as a regular file after copy/vendor/stage. Hard-excluded names (`.git`, `.ciu`, `ciu.env`, `minisign.key`, cache directories, `node_modules`) and `.pyc` files cannot be kept. There is no implicit exception for `pyproject.toml`; set `keep = ["pyproject.toml"]` under `[archive]` when that bundle-relative file is needed. |
+| `[archive].keep` | array of strings | Optional; defaults to empty. Each value is one exact, case-sensitive bundle-relative POSIX file path, with no glob syntax, absolute path, or traversal. It lets that named regular file pass the protected suffix or `.env` / `.env.*` name class at copy, archive, and manifest time. The path must exist as a regular file after copy/vendor/stage. Hard-excluded names (`.git`, `.ciu`, the default and configured credential filenames, cache directories, `node_modules`) and `.pyc` files cannot be kept. There is no implicit exception for `pyproject.toml`; set `keep = ["pyproject.toml"]` under `[archive]` when that bundle-relative file is needed. |
+| `[archive].extra_secret_names` | array of strings | Optional; defaults to empty. Exact, case-insensitive basenames added to the default non-keepable credential-name set. Entries must be filenames without path or glob syntax. This only extends protection: it cannot remove defaults, and a configured name cannot be enabled through `keep`. Default names include OpenSSH private keys (`id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, and their `_sk` variants), `.netrc`, `.git-credentials`, `.npmrc`, `.pypirc`, `.pgpass`, `.authinfo`, `.htpasswd`, `.docker`-style `auth.json`, `credentials.json`, `client_secret.json`, `application_default_credentials.json`, `service-account.json`, and `secrets.json`. |
 | `[archive].keep_tree` | boolean | Optional; defaults to `false`. After the archive and any configured manifest are created successfully, CMRU removes both `bundle_dir` and the wheel output `client_dir` from `dist_dir`; `true` retains both trees. Failures after staging starts retain both trees for diagnosis. |
 | `[copy].files` | array of strings | Within the required `[copy]` table; defaults to an empty list when omitted. File paths are resolved from `project_root`. |
 | `[copy].dirs` | array of strings | Within the required `[copy]` table; defaults to an empty list when omitted. Directory paths are resolved from `project_root`. |
@@ -3365,9 +3366,10 @@ separator. `[archive].keep` paths describe the final output layout: `copy.dirs =
 ["a/b"]` writes under `b/`, while a `copy.files` entry is flattened to its
 basename. Suffix rules apply to regular files; directories whose names end in a
 protected suffix are traversed. CMRU emits one WARN per skipped copy path per
-build. A stage-created suffix-class file without an exact keep entry fails with
-its path. Suffix matching is currently case-sensitive, and secret-class names
-outside the exclusion list remain eligible (KI-167). Included source symlinks
+build. Suffix matching is case-insensitive, and `.env` / `.env.*` is protected
+in any case. A stage-created protected file without an exact keep entry fails
+with its path. `[archive].extra_secret_names` adds exact credential basenames but
+cannot replace or shrink the defaults. Included source symlinks
 and stage-created symlinks are refused, so the archive writer does not
 dereference their targets. Set `keep_tree = true` only when a later consumer
 needs the assembled bundle and wheel trees; the default removes both after a
@@ -3389,10 +3391,12 @@ configuration boundary (KI-33).
 
 - Archive membership comes from configured copy paths and generated wheel, vendor, and stage
   outputs. One bundle-relative hard-exclude predicate filters copied files, archive members, and
-  manifest entries; suffix classes can pass only through exact `[archive].keep` paths. Suffix
-  rules apply to regular files, so a directory named `certs.pem/` is traversed.
-- The name-class exclusions and `.pyc`/`__pycache__` remain non-keepable. A suffix-class file
-  left by stage without a keep entry fails closed before the manifest or archive is written.
+  manifest entries; protected suffix and `.env` classes can pass only through exact, case-sensitive
+  `[archive].keep` paths. Suffix rules apply to regular files, so a directory named `certs.pem/`
+  is traversed. Suffix and `.env` / `.env.*` matching is case-insensitive.
+- The default and `[archive].extra_secret_names` credential-name classes and
+  `.pyc`/`__pycache__` remain non-keepable. A protected file left by stage without a keep entry
+  fails closed before the manifest or archive is written.
 - `dist_dir` MUST resolve to a strict descendant of `project_root` (KI-175). A value that equals
   `project_root`, resolves to its parent or any other outside directory, or reaches outside
   through a symlink is refused during configuration parsing with an error that names `dist_dir`,
@@ -3417,13 +3421,14 @@ configuration boundary (KI-33).
   members sorted by path in byte order.
 - Compression: `tarfile` with `mode="w:xz"` (fixed format; no timestamp in container).
 - Hard excludes applied at each bundle boundary: `.git`, `.ciu`, rendered `*.toml`, `ciu.env`,
-  `minisign.key`, `__pycache__`, `*.pyc`, `*.log`, `*.pem/.key/.crt` and similar. Formats other
-  than `xztar` archive a filtered temporary copy through the standard archive writer.
+  `minisign.key`, common private-key and credential filenames, configured exact credential
+  basenames, `__pycache__`, `*.pyc`, `*.log`, `*.pem/.key/.crt`, and `.env` / `.env.*`. Formats
+  other than `xztar` archive a filtered temporary copy through the standard archive writer.
   A source-package metadata file such as `client/pyproject.toml` is included only when that
   exact bundle-relative file path appears in `[archive].keep`; there is no implicit `.toml`
   exception. For a root `pyproject.toml`, add `keep = ["pyproject.toml"]` under `[archive]`.
-- Suffix matching is case-sensitive; secret-class names outside the configured exclusion list
-  remain eligible (KI-167). With a manifest, archive-eligible path membership is rechecked against
+- Protected suffix and dotenv matching is case-insensitive; `[archive].keep` remains exact and
+  case-sensitive. With a manifest, archive-eligible path membership is rechecked against
   the manifest immediately before archiving. This catches paths added or removed since manifest
   creation, but a concurrent writer can change paths or file contents after the check and before
   archive reading; the bundle tree must remain private during the build.
