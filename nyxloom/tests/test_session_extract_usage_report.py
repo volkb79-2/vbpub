@@ -936,6 +936,182 @@ def test_duplicate_member_at_a_distinct_path_is_partial_coverage(tmp_path):
     assert "Deduplicated sources:" not in rendered
 
 
+@pytest.mark.parametrize("code", ["duplicate_member", "duplicate_run"])
+@pytest.mark.parametrize(
+    ("disposition", "expected_status", "expected_section"),
+    [
+        ("informational", "complete", "Deduplicated sources:"),
+        ("partial", "partial", "Family coverage issues:"),
+    ],
+)
+def test_incoming_duplicate_issue_keeps_its_declared_disposition(
+    tmp_path, code, disposition, expected_status, expected_section,
+):
+    source = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    primary = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=primary, members=(primary,),
+        issues=(FamilyIssue(
+            code, source, "synthetic duplicate identity", disposition,
+        ),),
+    )
+
+    report = build_usage_report(family)
+
+    assert report["family"]["status"] == expected_status
+    assert report["family"]["issues"] == [{
+        "code": code, "disposition": disposition,
+        "path": str(source), "detail": "synthetic duplicate identity",
+    }]
+    rendered = usage_report.render_usage_report(report)
+    assert expected_section in rendered
+    assert f"  {code} ({disposition}) {source}: synthetic duplicate identity" in rendered
+
+
+def test_text_report_escapes_source_values_in_every_section(tmp_path):
+    """Hostile source strings stay escaped in every text section; JSON keeps them.
+
+    The adapters normalize today's trigger vocabulary, so a hostile trigger is
+    placed at the rendering boundary itself: the renderer must not trust any
+    report value, whatever produced it.
+    """
+    def escaped(value):
+        return str(value).replace("|", "\\|").replace("\r", "\\r").replace("\n", "\\n")
+
+    root_id = "root|id\rnext\nID | Role | Model\nDeduplicated sources:"
+    root_model = "model|root\rnext\nTotals by model:"
+    root_effort = "effort|root\rnext\nTotals by day (UTC when the source has a timezone):"
+    root_timestamp = "ts|root\rnext\nParent context growth:"
+    thread_id = "thread|id\rnext\nCodex exec thread totals:"
+    run_model = "model|run\rnext\nTotals by model:"
+    trigger_value = "trigger|auto\rnext\nCompactions:\nLast compaction:"
+    unmatched_detail = "detail|line\rnext\nFamily coverage issues:"
+    relocation_name = "reloc|run\rnext\nRun source resolutions:.jsonl"
+
+    root_path = _write_jsonl(tmp_path / "root|src\rnext\nSymbols.jsonl", [
+        _claude_call(root_timestamp, root_model, _usage(10, 1, 2, 3), effort=root_effort),
+        {
+            "type": "system", "subtype": "compact_boundary", "uuid": "compact-1",
+            "timestamp": "2026-12-10T00:01:00.000Z",
+            "compactMetadata": {"trigger": "manual", "preTokens": 100, "postTokens": 10},
+        },
+    ])
+    ordinary_path = _write_jsonl(tmp_path / "ordinary.jsonl", [
+        _claude_call("2026-12-10T00:02:00.000Z", "plain-model", _usage(2, 0, 0, 1)),
+    ])
+    empty_path = _write_jsonl(
+        tmp_path / "empty|note\rnext\nInformational source notes:.jsonl", [],
+    )
+    linked_run = _write_jsonl(tmp_path / "linked-run.jsonl", [
+        {"type": "thread.started", "thread_id": thread_id},
+        {"type": "turn.completed", "model": run_model, "timestamp": root_timestamp,
+         "usage": {"input_tokens": 5, "output_tokens": 1}},
+    ])
+    configured_runs = tmp_path / "configured-runs"
+    relocation_run = _write_jsonl(configured_runs / relocation_name, [
+        {"type": "thread.started", "thread_id": "reloc-thread"},
+        {"type": "turn.completed", "usage": {"input_tokens": 3, "output_tokens": 1}},
+    ])
+    relocation_reference = tmp_path / "old-runs" / relocation_name
+    unmatched_path = tmp_path / "missing|ref\rnext\nFamily coverage issues:.jsonl"
+
+    root = FamilyMember("claude", root_id, root_path, "primary")
+    ordinary = FamilyMember(
+        "claude", "ordinary", ordinary_path, "subagent", parent_id=root_id,
+    )
+    empty = FamilyMember(
+        "claude", "empty-note", empty_path, "subagent", parent_id=root_id,
+    )
+    duplicate = FamilyMember(
+        "claude", root_id, root_path, "subagent", parent_id=root_id,
+    )
+    family = SessionFamily(
+        client="claude", root_session_id=root_id, requested_path=root_path,
+        primary=root, members=(root, ordinary, empty, duplicate),
+        run_logs=(linked_run, relocation_reference),
+        issues=(
+            FamilyIssue(
+                "missing_run_log", relocation_reference, "synthetic relocation", "partial",
+            ),
+            FamilyIssue(
+                "missing_run_log", unmatched_path, unmatched_detail, "partial",
+            ),
+        ),
+    )
+
+    report = build_usage_report(family, runs_dir=configured_runs)
+    assert report["last_compaction"] is not None
+    assert report["parent_context_growth"]["points"][-1]["timestamp"] == root_timestamp
+    assert {thread["scope_id"] for thread in report["thread_totals"]} == {
+        thread_id, "reloc-thread",
+    }
+    assert run_model in {row["model"] for row in report["totals"]["by_model"]}
+    duplicate_issue = next(
+        issue for issue in report["family"]["issues"]
+        if issue["code"] == "duplicate_member"
+    )
+    assert duplicate_issue["path"] == str(root_path)
+    report["compactions"][0]["trigger"] = trigger_value
+    report["last_compaction"]["trigger"] = trigger_value
+    json_before = json.dumps(report, ensure_ascii=False, sort_keys=True)
+    rendered = usage_report.render_usage_report(report)
+
+    assert escaped(root_id) in rendered.splitlines()[0]
+    assert rendered.splitlines()[0].startswith(f"Session family {escaped(root_id)} (")
+    source_values = (
+        root_id, root_model, root_effort, root_timestamp, thread_id, run_model,
+        trigger_value, unmatched_detail,
+        root_path, empty_path, relocation_reference, relocation_run.resolve(),
+        unmatched_path, "plain-model", "2026-12-10",
+    )
+    for value in source_values:
+        assert escaped(value) in rendered
+    hostile_values = (
+        root_id, root_model, root_effort, root_timestamp, thread_id, run_model,
+        trigger_value, unmatched_detail,
+    )
+    for value in hostile_values:
+        assert value not in rendered
+    headings = (
+        "Session family ",
+        "ID | Role |",
+        "Codex exec thread totals:",
+        "Last compaction:",
+        "Compactions:",
+        "Parent context growth:",
+        "Totals by model:",
+        "Totals by day (UTC when the source has a timezone):",
+        "Family coverage issues:",
+        "Run source resolutions:",
+        "Deduplicated sources:",
+        "Informational source notes:",
+    )
+    for heading in headings:
+        assert sum(
+            line.startswith(heading) for line in rendered.splitlines()
+        ) == 1
+    assert "  plain-model: " in rendered
+
+    # The text boundary escapes; the structured report keeps source values.
+    assert json.dumps(report, ensure_ascii=False, sort_keys=True) == json_before
+    assert report["family"]["root_session_id"] == root_id
+    unmatched_issue = next(
+        issue for issue in report["family"]["issues"]
+        if issue["path"] == str(unmatched_path)
+    )
+    assert unmatched_issue["detail"] == unmatched_detail
+    assert report["compactions"][0]["trigger"] == trigger_value
+    assert report["sessions"][0]["model"] == root_model
+    assert report["sessions"][0]["effort"] == root_effort
+    assert report["sessions"][0]["thread_ids"] == []
+    linked = next(row for row in report["sessions"] if row["id"] == "linked-run")
+    assert linked["thread_ids"] == [thread_id]
+    assert linked["model"] == run_model
+
+
 def test_session_table_escapes_pipes_and_line_breaks_in_ids_and_paths(tmp_path):
     special_id = "root|session\rnext\nrow"
     special_path = tmp_path / "source|path\rnext\nrow.jsonl"
@@ -984,7 +1160,7 @@ def test_unsupported_member_source_is_partial_and_explains_the_path(tmp_path):
     report = build_usage_report(family)
     assert report["family"]["status"] == "partial"
     assert report["family"]["issues"] == [{
-        "code": "duplicate_member", "disposition": "informational",
+        "code": "duplicate_member", "disposition": "partial",
         "path": str(source), "detail": "duplicate family member opencode:root",
     }, {
         "code": "unsupported_session_source", "disposition": "partial",
@@ -2926,6 +3102,57 @@ def test_runs_dir_does_not_ingest_unlinked_pool_files(tmp_path):
         ),
     }]
     assert all("unrelated" not in row["id"] for row in report["sessions"])
+
+
+def test_configured_runs_dir_replaces_an_existing_derived_run_file(tmp_path):
+    """The configured same-basename file wins when the derived sibling exists."""
+    name = "run-A.jsonl"
+    derived = _write_jsonl(tmp_path / "project-runs" / name, [
+        {"type": "thread.started", "thread_id": "derived-thread"},
+        {"type": "turn.completed", "usage": {"input_tokens": 11, "output_tokens": 2}},
+    ])
+    configured_runs = tmp_path / "controller-state" / "runs"
+    configured = _write_jsonl(configured_runs / name, [
+        {"type": "thread.started", "thread_id": "configured-thread"},
+        {"type": "turn.completed", "usage": {
+            "input_tokens": 30, "cached_input_tokens": 10,
+            "cache_write_input_tokens": 5, "output_tokens": 7,
+        }},
+    ])
+    _write_jsonl(configured_runs / "unrelated.jsonl", [
+        {"type": "thread.started", "thread_id": "unrelated-thread"},
+        {"type": "turn.completed", "usage": {"input_tokens": 999, "output_tokens": 99}},
+    ])
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-root", _usage(1, 0, 0, 1)),
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(derived,),
+    )
+
+    report = build_usage_report(family, runs_dir=configured_runs)
+
+    run = next(row for row in report["sessions"] if row["id"] == "run-A")
+    assert run["source_path"] == str(configured.resolve())
+    assert run["thread_ids"] == ["configured-thread"]
+    assert run["tokens"]["input_tokens"]["total"] == 15
+    assert run["tokens"]["output_tokens"]["total"] == 7
+    assert run["turns"] == 1
+    assert report["family"]["status"] == "partial"
+    assert report["family"]["issues"] == [{
+        "code": "run_source_relocated", "disposition": "partial",
+        "path": str(derived),
+        "detail": (
+            f"resolved to {configured.resolve()} by filename match only; "
+            "source identity is unverified"
+        ),
+    }]
+    assert [row["id"] for row in report["sessions"]] == ["root", "run-A"]
+    assert [thread["scope_id"] for thread in report["thread_totals"]] == [
+        "configured-thread",
+    ]
 
 
 def test_pi_family_member_and_linked_run_stream_with_same_id_are_counted_once(tmp_path):

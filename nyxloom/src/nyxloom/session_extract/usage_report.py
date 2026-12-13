@@ -793,6 +793,31 @@ def build_usage_report(
         path for path in missing_run_paths if path.name in runs_dir_by_name
     }
 
+    def select_run_source(reference: Path, reference_key: Path) -> Path:
+        """Select the configured source for one family-linked run reference.
+
+        An explicit runs directory is the configured location for a matching
+        resolved basename, so it wins even when the originally derived sibling
+        still exists. A candidate that resolves to the same physical path
+        needs no disclosure; any other candidate is a filename-only match and
+        its identity is unverified, so coverage becomes partial.
+        """
+        candidate = runs_dir_by_name.get(reference_key.name)
+        if candidate is None:
+            return reference
+        candidate_key = _resolved_path(candidate, issues, seen_issues)
+        if candidate_key == reference_key:
+            return reference
+        _append_issue(
+            issues, seen_issues, code=IssueCode.RUN_SOURCE_RELOCATED,
+            disposition=IssueDisposition.PARTIAL, path=reference,
+            detail=(
+                f"resolved to {candidate_key} by filename match only; "
+                "source identity is unverified"
+            ),
+        )
+        return candidate
+
     parent_member = family.primary
     parent_identity = parent_member.session_id if parent_member is not None else None
     sessions: list[_Session] = []
@@ -810,13 +835,12 @@ def build_usage_report(
             and _resolved_path(issue.path, issues, seen_issues) in resolved_missing_run_paths
         ):
             continue
+        # A family issue already declares its own severity. Duplicate identity
+        # is informational only when the family resolver found the same
+        # physical source twice; a duplicate at a distinct path is partial
+        # coverage, and blanket-downgrading the code here would hide that.
         _append_issue(
-            issues, seen_issues, code=issue.code,
-            disposition=(
-                IssueDisposition.INFORMATIONAL
-                if issue.code in {IssueCode.DUPLICATE_MEMBER, IssueCode.DUPLICATE_RUN}
-                else issue.disposition
-            ),
+            issues, seen_issues, code=issue.code, disposition=issue.disposition,
             path=issue.path, detail=issue.detail,
         )
     seen_members: set[tuple[str, str]] = set()
@@ -876,27 +900,15 @@ def build_usage_report(
         )
         sessions.append(session)
 
-    # The configured run directory is a relocation map for family-linked
-    # names, not an instruction to ingest every transcript in a shared pool.
+    # The configured run directory is the source for family-linked names, not
+    # an instruction to ingest every transcript in a shared pool.
     run_paths: list[Path] = []
     listed_run_refs: set[Path] = set()
     for original_path in family.run_logs:
         reference = Path(original_path).expanduser()
         reference_key = _resolved_path(reference, issues, seen_issues)
         listed_run_refs.add(reference_key)
-        if reference_key in resolved_missing_run_paths:
-            replacement = runs_dir_by_name[reference_key.name]
-            run_paths.append(replacement)
-            _append_issue(
-                issues, seen_issues, code=IssueCode.RUN_SOURCE_RELOCATED, disposition=IssueDisposition.PARTIAL,
-                path=reference,
-                detail=(
-                    f"resolved to {_resolved_path(replacement, issues, seen_issues)} by filename match only; "
-                    "source identity is unverified"
-                ),
-            )
-        else:
-            run_paths.append(reference)
+        run_paths.append(select_run_source(reference, reference_key))
     for issue in family.issues:
         if issue.code != IssueCode.MISSING_RUN_LOG:
             continue
@@ -904,17 +916,8 @@ def build_usage_report(
         reference_key = _resolved_path(reference, issues, seen_issues)
         if reference_key in listed_run_refs:
             continue
-        replacement = runs_dir_by_name.get(reference_key.name)
-        if replacement is not None:
-            run_paths.append(replacement)
-            _append_issue(
-                issues, seen_issues, code=IssueCode.RUN_SOURCE_RELOCATED, disposition=IssueDisposition.PARTIAL,
-                path=reference,
-                detail=(
-                    f"resolved to {_resolved_path(replacement, issues, seen_issues)} by filename match only; "
-                    "source identity is unverified"
-                ),
-            )
+        if reference_key.name in runs_dir_by_name:
+            run_paths.append(select_run_source(reference, reference_key))
     seen_run_paths: set[str] = set()
     seen_run_ids: set[tuple[str, str]] = set()
     run_paths_by_key: dict[tuple[str, str], str] = {}
@@ -1200,7 +1203,7 @@ def _number(value: float | None) -> str:
 
 
 def _table_cell(value: object) -> str:
-    """Escape one session-table value so it cannot create columns or rows."""
+    """Escape one source-derived value so it cannot forge rows or sections."""
     return (
         str(value)
         .replace("|", "\\|")
@@ -1277,8 +1280,9 @@ def render_usage_report(report: dict[str, Any]) -> str:
     """Render a compact, content-free text view of the family report."""
     family = report["family"]
     sessions = report["sessions"]
+    root_text = _table_cell(family["root_session_id"] or "(unknown root)")
     summary_line = (
-        f"Session family {family['root_session_id'] or '(unknown root)'} "
+        f"Session family {root_text} "
         f"({family['status']}; {family['session_count']} sessions, "
         f"{family['subagent_count']} subagents, {family['controller_run_count']} linked runs, "
         f"{family['codex_run_count']} Codex runs)"
@@ -1308,7 +1312,7 @@ def render_usage_report(report: dict[str, Any]) -> str:
             _token_text(tokens["output_tokens"], session["usage_records_observed"], records=accounted),
             _token_text(tokens["thinking_tokens"], session["usage_records_observed"], records=accounted),
             usd_text,
-            dimensions_text,
+            _table_cell(dimensions_text),
             _number(session["peak_context_tokens"]),
             _number(session["last_context_tokens"]),
             _table_cell(session["first_timestamp"] or "?"),
@@ -1323,7 +1327,7 @@ def render_usage_report(report: dict[str, Any]) -> str:
             tokens = thread["tokens"]
             observed = thread["usage_records_observed"]
             lines.append(
-                f"  {thread['scope_id']} ({thread['model'] or '?'}, "
+                f"  {_table_cell(thread['scope_id'])} ({_table_cell(thread['model'] or '?')}, "
                 f"{_count_phrase(thread['turns'], 'observed turn', 'observed turns')}): "
                 f"input={_token_text(tokens['input_tokens'], observed, cumulative=True)}, "
                 f"cache-create={_token_text(tokens['cache_creation_tokens'], observed, cumulative=True)}, "
@@ -1348,8 +1352,9 @@ def render_usage_report(report: dict[str, Any]) -> str:
         if latest["after_estimated"]:
             after = f"~{after}"
         lines.append(
-            f"  {latest['timestamp'] or '?'} session={latest['session_id']} "
-            f"trigger={latest['trigger'] or 'unknown'} {before}→{after} tokens"
+            f"  {_table_cell(latest['timestamp'] or '?')} "
+            f"session={_table_cell(latest['session_id'])} "
+            f"trigger={_table_cell(latest['trigger'] or 'unknown')} {before}→{after} tokens"
         )
 
     lines.extend(("", "Compactions:"))
@@ -1362,8 +1367,9 @@ def render_usage_report(report: dict[str, Any]) -> str:
         if compact["after_estimated"]:
             after = f"~{after}"
         lines.append(
-            f"  {compact['timestamp'] or '?'} session={compact['session_id']} "
-            f"trigger={compact['trigger'] or 'unknown'} "
+            f"  {_table_cell(compact['timestamp'] or '?')} "
+            f"session={_table_cell(compact['session_id'])} "
+            f"trigger={_table_cell(compact['trigger'] or 'unknown')} "
             f"{_number(compact['before_tokens'])}→{after} tokens; {gap_text}"
         )
 
@@ -1381,7 +1387,8 @@ def render_usage_report(report: dict[str, Any]) -> str:
         after = point.get("after_tokens")
         after_text = f", after={'~' if point.get('after_estimated') else ''}{_number(after)}" if after is not None else ""
         lines.append(
-            f"  {label}: {point['timestamp'] or '?'} context={_number(point['context_tokens'])}"
+            f"  {label}: {_table_cell(point['timestamp'] or '?')} "
+            f"context={_number(point['context_tokens'])}"
             f"{after_text}{suffix}"
         )
 
@@ -1391,13 +1398,13 @@ def render_usage_report(report: dict[str, Any]) -> str:
         observed = row["usage_records_observed"]
         accounted = _accounted_records(row)
         lines.append(
-            f"  {row['model']}: {row['assistant_calls']} calls, {row['turns']} turns, "
+            f"  {_table_cell(row['model'])}: {row['assistant_calls']} calls, {row['turns']} turns, "
             f"input={_token_text(row['tokens']['input_tokens'], observed, records=accounted)}, "
             f"cache-create={_token_text(row['tokens']['cache_creation_tokens'], observed, records=accounted)}, "
             f"cache-read={_token_text(row['tokens']['cache_read_tokens'], observed, records=accounted)}, "
             f"output={_token_text(row['tokens']['output_tokens'], observed, records=accounted)}, "
             f"thinking={_token_text(row['tokens']['thinking_tokens'], observed, records=accounted)}, "
-            f"cost USD={usd_text}, native cost={dimensions_text}"
+            f"cost USD={usd_text}, native cost={_table_cell(dimensions_text)}"
         )
     lines.extend(("", "Totals by day (UTC when the source has a timezone):"))
     for row in report["totals"]["by_day"]:
@@ -1405,13 +1412,13 @@ def render_usage_report(report: dict[str, Any]) -> str:
         observed = row["usage_records_observed"]
         accounted = _accounted_records(row)
         lines.append(
-            f"  {row['day']}: {row['assistant_calls']} calls, {row['turns']} turns, "
+            f"  {_table_cell(row['day'])}: {row['assistant_calls']} calls, {row['turns']} turns, "
             f"input={_token_text(row['tokens']['input_tokens'], observed, records=accounted)}, "
             f"cache-create={_token_text(row['tokens']['cache_creation_tokens'], observed, records=accounted)}, "
             f"cache-read={_token_text(row['tokens']['cache_read_tokens'], observed, records=accounted)}, "
             f"output={_token_text(row['tokens']['output_tokens'], observed, records=accounted)}, "
             f"thinking={_token_text(row['tokens']['thinking_tokens'], observed, records=accounted)}, "
-            f"cost USD={usd_text}, native cost={dimensions_text}"
+            f"cost USD={usd_text}, native cost={_table_cell(dimensions_text)}"
         )
     coverage_issues = [
         item for item in family["issues"]
@@ -1440,26 +1447,30 @@ def render_usage_report(report: dict[str, Any]) -> str:
     if coverage_issues:
         lines.extend(("", "Family coverage issues:"))
         lines.extend(
-            f"  {item['code']} ({item['disposition']}) {item['path']}: {item['detail']}"
+            f"  {_table_cell(item['code'])} ({_table_cell(item['disposition'])}) "
+            f"{_table_cell(item['path'])}: {_table_cell(item['detail'])}"
             for item in coverage_issues
         )
     if relocation_issues:
         lines.extend(("", "Run source resolutions:"))
         lines.extend(
-            f"  {item['code']} ({item['disposition']}) {item['path']} → "
-            f"{item['detail'].removeprefix('resolved to ')}"
+            f"  {_table_cell(item['code'])} ({_table_cell(item['disposition'])}) "
+            f"{_table_cell(item['path'])} → "
+            f"{_table_cell(item['detail'].removeprefix('resolved to '))}"
             for item in relocation_issues
         )
     if duplicate_issues:
         lines.extend(("", "Deduplicated sources:"))
         lines.extend(
-            f"  {item['code']} ({item['disposition']}) {item['path']}: {item['detail']}"
+            f"  {_table_cell(item['code'])} ({_table_cell(item['disposition'])}) "
+            f"{_table_cell(item['path'])}: {_table_cell(item['detail'])}"
             for item in duplicate_issues
         )
     if source_notes:
         lines.extend(("", "Informational source notes:"))
         lines.extend(
-            f"  {item['code']} {item['path']}: {item['detail']}"
+            f"  {_table_cell(item['code'])} {_table_cell(item['path'])}: "
+            f"{_table_cell(item['detail'])}"
             for item in source_notes
         )
     lines.extend(("", "Estimates and accounting:"))
