@@ -276,6 +276,56 @@ def test_the_skill_no_longer_carries_the_review_listed_errors():
     assert "dependencies --write --dry-run" in text.split("## Writing verbs", 1)[1]
 
 
+# ---------------------------------------------------- SKILL.md coverage guard (KI-171)
+
+def _registered_leaf_parsers(registry, prefix=()):
+    """Yield every public leaf path and its parser from the live registry."""
+    for verb in registry.registered_verbs:
+        path = (*prefix, verb.name)
+        parser = registry.command_parsers.get(verb.name)
+        if verb.delegate is not None and not verb.delegate.single_command:
+            yield from _registered_leaf_parsers(verb.delegate, path)
+        else:
+            assert parser is not None
+            yield path, parser
+
+
+def _skill_surface_gaps(text: str, registry) -> tuple[list[str], list[str]]:
+    leaves = list(_registered_leaf_parsers(registry))
+    missing_verbs = sorted(
+        " ".join(path)
+        for path, _parser in leaves
+        if (f"cmru {' '.join(path)}" if len(path) == 1 else " ".join(path)) not in text
+    )
+    options: dict[str, set[str]] = {}
+    for path, parser in leaves:
+        for action in parser._actions:
+            if getattr(action, "help", None) == "==SUPPRESS==":
+                continue
+            for flag in action.option_strings:
+                if flag not in text:
+                    options.setdefault(flag, set()).add(" ".join(path))
+    missing_options = sorted(
+        f"{flag} ({', '.join(sorted(contexts))})"
+        for flag, contexts in options.items()
+    )
+    return missing_verbs, missing_options
+
+
+def test_the_skill_covers_every_registered_verb_and_public_option(registry):
+    missing_verbs, missing_options = _skill_surface_gaps(
+        SKILL.read_text(encoding="utf-8"), registry,
+    )
+    assert all(_skill_surface_gaps("", registry))
+    assert not missing_verbs and not missing_options, (
+        "The packaged skill is missing registered CLI surface entries:\n"
+        "  verbs: " + ", ".join(missing_verbs) + "\n"
+        "  options: " + ", ".join(missing_options) + "\n"
+        f"Update {SKILL.relative_to(PROJECT)} and verify each entry against the "
+        "corresponding `cmru ... --help` output."
+    )
+
+
 # ---------------------------------------------------------------------- doctor
 
 

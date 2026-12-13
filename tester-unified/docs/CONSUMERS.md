@@ -211,8 +211,8 @@ developer `run-gate-project/dist` wheel can never pass it.
    default in `tester-unified/Dockerfile`, the `ARG WHEEL_BUILDER_BASE_IMAGE=` default in
    `wheel-builder/Dockerfile` and `[environments.host].image` in `run-gate.root.toml`; run
    `tester-unified/tests/test_tester_unified_image.py` and `tester-base/tests/test_docs_in_sync.py` and commit that on its own.
-2. Export the supported builder's environment (the values are those of `cmru.orchestration.toml`):
-   `BUILDX_BUILDER=default` (only the docker-driver builder sees a local base; not needed for a registry base),
+2. Select `--builder default` (only the docker-driver builder sees a local base; not needed for a
+   registry base), and export the resource environment (the values are those of `cmru.orchestration.toml`):
    `CGROUP_PARENT_DEV_GATES`, `CMRU_TESTER_MEMORY`, `CMRU_TESTER_MEMORY_SWAP`, `CMRU_TESTER_CPUS`,
    `CMRU_TESTER_PIDS_LIMIT`, `CMRU_TESTER_CGROUP_PROBE_IMAGE`, `CMRU_TESTER_CGROUP_PARENT`, and
    `CMRU_TESTER_UNIFIED_IMAGE` naming an image that still exists (the preflight probes in it).

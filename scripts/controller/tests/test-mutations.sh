@@ -129,6 +129,10 @@ expect_killed job-owner-liveness \
   env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-owner-liveness.sh" bash "$SCRIPT_DIR/test-job-check.sh"
 expect_killed codex-run-name-claim \
   env CODEX_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/codex-run-name-claim.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
+expect_killed codex-project-doc-budget \
+  env CODEX_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/codex-project-doc-budget.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
+expect_killed codex-project-doc-guard \
+  env CODEX_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/codex-project-doc-guard.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
 expect_killed codex-resume-stale-marker \
   env CODEX_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/codex-resume-stale-marker.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
 expect_killed codex-resume-stale-last-text \
@@ -553,6 +557,10 @@ expect_killed usage-retry-dated-parser \
   env CONTROLLER_LIB_SCRIPT="$ROOT/mutants/scripts/controller/usage-retry-time-only-lib.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
 expect_killed build-readback-budget-minimum \
   env BUILD_READBACK_SCRIPT="$ROOT/mutants/scripts/controller/build-readback-budget-minimum.py" bash "$SCRIPT_DIR/test-hardening-tools.sh"
+expect_killed ctx-hooks-unknown-tail-option \
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-unknown-tail-option.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
+expect_killed ctx-hooks-error-uses-help-tail \
+  env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-error-uses-help-tail.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-since-marker \
   env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/ctx-hooks-since-marker.py" bash "$SCRIPT_DIR/test-ctx-hooks.sh"
 expect_killed ctx-hooks-number-next \
@@ -616,6 +624,16 @@ for cache_mutant in remote-gate-cache-inplace-publish remote-gate-cache-name-onl
     env REMOTE_GATE_CACHE_SCRIPT="$ROOT/mutants/scripts/netcup/runner/$cache_mutant.sh" \
       bash "$REPO_ROOT/scripts/netcup/runner/tests/test_remote_gate_cache.sh"
 done
+# shellcheck disable=SC2016 # $1 and $TESTER_VENV belong to the child bash
+expect_killed remote-gate-collect-unbound-pass \
+  env NETCUP_REMOTE_GATE_SCRIPT="$ROOT/mutants/scripts/netcup/runner/remote-gate-collect-unbound-pass.py" \
+    bash -c 'cd "$1/scripts/netcup" && "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider \
+      tests/test_remote_gate.py::test_collect_refuses_an_unbound_pass_and_leaves_no_pass_result' sh "$REPO_ROOT"
+# shellcheck disable=SC2016 # $1 and $TESTER_VENV belong to the child bash
+expect_killed remote-gate-base-after-pass-through \
+  env NETCUP_REMOTE_GATE_SCRIPT="$ROOT/mutants/scripts/netcup/runner/remote-gate-base-after-pass-through.py" \
+    bash -c 'cd "$1/scripts/netcup" && "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider \
+      tests/test_remote_gate_repos.py::test_job_places_bundle_base_before_run_gate_pass_through' sh "$REPO_ROOT"
 expect_killed queue-auto-pause-threshold \
   env QUEUE_SCRIPT="$ROOT/mutants/scripts/netcup/runner/queue-threshold.sh" bash "$REPO_ROOT/scripts/netcup/runner/tests/test-queue.sh"
 expect_killed queue-pause-write-failure-fallback \
@@ -650,7 +668,8 @@ for gate_run_profile_mutant in default override; do
   expect_killed "gate-run-profile-$gate_run_profile_mutant" \
     env GATE_RUN_SCRIPT="$ROOT/mutants/scripts/controller/gate-run-profile-$gate_run_profile_mutant.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
 done
-for remote_gate_mutant in identity allow-list project-dir-guard slot-roundup weight-min oom-delta budget-verdict verdict-anchor commit-binding slot-descriptors base-forward api-override runner-ref base-passthrough base-twice \
+for remote_gate_mutant in identity allow-list project-dir-guard slot-roundup weight-min oom-delta budget-verdict verdict-anchor verdict-shard commit-binding commit-binding-unanchored slot-descriptors base-forward api-override runner-ref base-passthrough base-twice \
+                          name-truncates-pid private-out-dir \
                           api-switch-ignored api-switch-lax \
                           old-env-silent old-env-one-dropped old-env-py-name old-env-dry-hold weights-unreadable-silent weights-missing-warns repo-name-default snapshot-fixed-name snapshot-leftover; do
   expect_killed "remote-gate-$remote_gate_mutant" \

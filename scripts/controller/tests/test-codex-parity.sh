@@ -36,6 +36,13 @@ printf 'BRIEF-BODY\n' > "$ROOT/brief.md"
 # its .done path both run.
 cat > "$ROOT/bin/codex" <<'SH'
 #!/usr/bin/env bash
+# The wrapper proves the installed CLI knows the project-document key with one probe
+# (an invalid value the usize key must reject BY NAME); answer it as codex 0.174.0
+# does, before logging or counting this call: a probe is not a run.
+if [[ $* == *project_doc_max_bytes=__controller-probe-not-a-number__* ]]; then
+  printf 'Error loading config.toml: invalid type: string "__controller-probe-not-a-number__", expected usize\nin `project_doc_max_bytes`\n' >&2
+  exit 1
+fi
 printf '%s\n' "$*" >> "$CODEX_LOG"
 cat > "$CODEX_STDIN"
 printf '{"type":"thread.started","thread_id":"parity-thread"}\n'

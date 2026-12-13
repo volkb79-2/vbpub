@@ -209,26 +209,59 @@ def test_missing_or_symlinked_evidence_preflight_preserves_logs_and_sources(tmp_
     assert not (root / "demo" / "evidence").exists()
 
 
-def test_missing_evidence_is_refused_before_retention_moves_anything(tmp_path):
+def test_missing_evidence_degrades_but_retains_available_outputs(tmp_path):
     root = repo(tmp_path)
-    workspace = transaction.ReleaseWorkspace(root, tmp_path / "release", "cmru/release/x", "a" * 40)
+    workspace = transaction.create_workspace(
+        root, base=git(root, "rev-parse", "HEAD"), purpose="release",
+    )
     child = workspace.path / "demo"
     (child / "logs").mkdir(parents=True)
     (child / "logs" / "step.log").write_text("passed\n", encoding="utf-8")
+    (child / "dist").mkdir()
+    (child / "dist" / "demo.whl").write_bytes(b"wheel")
+    (child / "report.json").write_text("report\n", encoding="utf-8")
     project = SimpleNamespace(
         project_root=root / "demo",
-        artifact_dirs=(),
-        evidence_paths=("coverage.json",),
+        artifact_dirs=("dist",),
+        evidence_paths=("coverage.json", "report.json", "other-missing.json"),
     )
 
-    with pytest.raises(RuntimeError, match="declared evidence path is missing"):
+    with pytest.raises(transaction.ReleaseEvidenceRetentionDegraded) as raised:
         transaction.retain_success_outputs(
             root, workspace, {"demo": project}, {"demo": "demo-v1"},
-            retain_logs=True, retain_artifacts=False,
+            retain_logs=True, retain_artifacts=True,
         )
 
-    assert (child / "logs" / "step.log").is_file()
-    assert not (root / "demo" / "evidence").exists()
+    degraded = raised.value
+    assert degraded.exit_code == transaction.RELEASE_EVIDENCE_DEGRADED_EXIT_CODE == 6
+    assert degraded.outcome == transaction.RELEASE_EVIDENCE_DEGRADED_OUTCOME
+    assert degraded.missing_paths == (
+        "demo: coverage.json",
+        "demo: other-missing.json",
+    )
+    logs_root = root / "demo" / "logs" / "cmru-release" / "demo-v1"
+    artifacts_root = root / "demo" / "artifacts" / "demo-v1"
+    evidence_root = root / "demo" / "evidence" / "cmru-release" / "demo-v1"
+    assert degraded.retained == (logs_root, artifacts_root, evidence_root)
+    assert (logs_root / "step.log").read_text(encoding="utf-8") == "passed\n"
+    assert (artifacts_root / "dist" / "demo.whl").read_bytes() == b"wheel"
+    assert (evidence_root / "report.json").read_text(encoding="utf-8") == "report\n"
+    manifest = json.loads((evidence_root / "evidence.json").read_text(encoding="utf-8"))
+    assert manifest["missing_paths"] == ["coverage.json", "other-missing.json"]
+    assert not (child / "logs").exists()
+    assert not (child / "dist").exists()
+    assert not (child / "report.json").exists()
+
+    message = str(degraded)
+    published_at = message.index("Release published and promoted successfully")
+    missing_at = message.index("Missing declared evidence paths:")
+    retained_at = message.index("Retained available outputs:")
+    incomplete_at = message.index("The retained set is incomplete.")
+    assert published_at < missing_at < retained_at < incomplete_at
+    assert "demo: coverage.json" in message
+    assert "demo: other-missing.json" in message
+    assert str(evidence_root) in message
+    transaction.remove_workspace(workspace)
 
 
 def test_overlapping_evidence_paths_are_refused_before_moves(tmp_path):
