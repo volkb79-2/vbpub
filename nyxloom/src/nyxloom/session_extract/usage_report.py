@@ -1104,23 +1104,25 @@ def _number(value: float | None) -> str:
 def _token_text(
     dimension: dict[str, Any], observed: int, *, cumulative: bool = False,
 ) -> str:
-    """Render one token dimension, keeping its recorded subtotal and its gap.
+    """Render one token dimension from its published total or recorded subtotal.
 
-    A cumulative dimension comes from `_Totals.set_cumulative_snapshot`, which
-    assigns each dimension from the latest snapshot: a non-zero
-    `missing_records` count then means the latest snapshot omitted the
-    dimension, not that some older record did, and the accumulator's
-    placeholder zero must not be shown as a recorded subtotal.
+    A cumulative dimension's source of truth is `_token_dimension`'s `total`
+    field: it is `None` when no usage record was observed or the latest
+    snapshot omitted the dimension, and otherwise carries the measured value,
+    including an explicit zero. Render from that field rather than from
+    `_Totals.set_cumulative_snapshot`'s private `missing_records` bookkeeping,
+    so the text cannot disagree with the JSON.
     """
     if observed == 0:
         return UNKNOWN
-    recorded = dimension["recorded_total"]
-    missing = dimension["missing_records"]
     if cumulative:
-        if missing:
+        total = dimension["total"]
+        if total is None:
             snapshots = _count_phrase(observed, "snapshot", "snapshots")
             return f"{UNKNOWN} (latest snapshot omitted; {snapshots} observed)"
-        return f"{recorded:,}"
+        return f"{total:,}"
+    recorded = dimension["recorded_total"]
+    missing = dimension["missing_records"]
     if missing >= observed:
         return f"{UNKNOWN} ({missing} unknown)"
     if missing:
