@@ -73,6 +73,16 @@ def test_wheel_distribution_prefers_the_retained_build_record(tmp_path):
     assert handlers._wheel_distribution_name(tmp_path, record) == "estate_test_policy"
 
 
+def test_wheel_distribution_falls_back_when_retained_record_has_no_wheel(tmp_path):
+    record = {"manifest": {"artifacts": [{"files": [{"path": "README.md"}]}]}}
+    (tmp_path / "cmru.toml").write_text(
+        '[project]\nid = "test-policy"\nscm_dist = "estate-test-policy"\n',
+        encoding="utf-8",
+    )
+
+    assert handlers._wheel_distribution_name(tmp_path, record) == "estate-test-policy"
+
+
 def test_wheel_distribution_refuses_ambiguous_retained_distributions(tmp_path):
     record = {"manifest": {"artifacts": [{"files": [
         {"path": "alpha-1.0-py3-none-any.whl"},

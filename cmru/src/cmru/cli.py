@@ -7482,8 +7482,7 @@ def _release_handler_preconditions(
                 distribution=project_scm_dist(config_text),
                 version=version,
             )
-            if selector_row is not None:
-                rows.append(selector_row)
+            rows.append(selector_row)
 
     if any(row.status == "FAIL" for row in rows):
         print(format_gate_precondition_report(rows), file=sys.stderr)
