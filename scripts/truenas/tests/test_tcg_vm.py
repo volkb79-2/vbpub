@@ -834,17 +834,35 @@ def test_failed_start_cleanup_uses_qmp_then_removes_only_stopped_container(monke
     assert all("-f" not in call for call in docker_calls)
 
 
-def test_failed_start_cleanup_leaves_running_container_without_qmp(monkeypatch, tmp_path):
+def test_failed_start_cleanup_force_stops_container_without_qmp(monkeypatch, tmp_path):
     docker_calls = []
+    running = True
 
     def fake_docker_run(argv, **_kwargs):
+        nonlocal running
         docker_calls.append(argv)
-        return SimpleNamespace(returncode=0, stdout=json.dumps({"State": {"Running": True}}), stderr="")
+        if argv[:2] == ["docker", "kill"]:
+            running = False
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if argv[-1] == "{{json .}}":
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps({"State": {"Running": True}}),
+                stderr="",
+            )
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({"Running": running}),
+            stderr="",
+        )
 
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker_run)
     result = tcg_vm.cleanup_failed_start("tns-test", tmp_path, timeout=1)
-    assert "remains running" in result
-    assert len(docker_calls) == 1
+    assert "force-stopped" in result
+    assert "no QMP socket" in result
+    assert ["docker", "kill", "tns-test"] in docker_calls
+    assert ["docker", "rm", "tns-test"] in docker_calls
+    assert len(docker_calls) <= 4
 
 
 def test_terminate_paused_requires_paused_managed_guest_and_preserves_state(monkeypatch, tmp_path, capsys):
