@@ -301,10 +301,12 @@ one run behind.
 On default-mode success: the origin candidate branch and the local worktree/branch are removed,
 and cmru attempts to sync the caller's local `main` with `origin/main` by fast-forward only.
 When the caller is currently on `main`, cmru first requires the checkout to be clean,
-including tracked and untracked changes. A dirty checkout returns a false sync result
-without attempting a merge update, leaves both the dirty files and local `main` ref
-untouched, and reports how to make the checkout clean. An ignored path that `origin/main`
-would overwrite is refused before mutation for the same reason.
+including tracked and untracked changes (ignored files are not part of this check). A dirty
+checkout returns a false sync result without attempting a merge update, leaves both the
+dirty files and local `main` ref untouched, and reports that exact reason together with its
+remedy: commit or stash all changes, then rerun cleanup from the clean checkout. An ignored
+path that `origin/main` would overwrite as a tracked file is refused before mutation for its
+own reason, and its remedy is to move that path away or `git stash -a`.
 
 After those refusals, cmru compares local `main` with the fetched `origin/main`. If local
 `main` is strictly behind, `git merge --ff-only origin/main` advances it without a merge
