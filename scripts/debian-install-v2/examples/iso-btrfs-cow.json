@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "fresh_install": true,
+  "swap_policy": "off",
+  "swap_partition_count": 0,
+  "run_io_benchmark": false,
+  "run_docker_install": true,
+  "run_user_config": true,
+  "run_cgroup2_config": true,
+  "run_zswap_config": true,
+  "cloud_init_cleanup_mode": "userdata-only",
+  "retain_controller_ssh_key": true,
+  "partitioning": {
+    "root": "*",
+    "reserve_gb": 0,
+    "data": {
+      "kind": "subvolumes",
+      "volumes": [
+        {"name": "@cow", "mount": "/srv/cow", "nocow": false}
+      ]
+    }
+  }
+}
