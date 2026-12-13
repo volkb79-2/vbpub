@@ -2198,3 +2198,70 @@ Credential side, **not restated here**: `~/.docker/config.json`'s `credsStore` f
 running `buildx --help`: every command in the new row is a copy-paste sequence, and the `--load` row names its
 precondition. No lane is needed for a docs-only row; if item 3 becomes code, it takes `mdt-cockpit`'s own suite
 lane (`mdt-cockpit/run-gate.toml` `[lanes.smoke]` and `[lanes.release]`).
+
+## MDT-119 - the estate-doctor CLI-host test inherited the provider-check switch, so every mdt-cockpit release failed its smoke lane (2026-12-13)
+
+**Status:** FIXED 2026-12-13. Code head `dba1f7b91`: `estate-doctor` lane PASS
+(`rgw-estate-doctor-20261213T023509-r1002`) and `smoke` lane PASS
+(`rgw-smoke-20261213T023544-r1002`), both bound to that sha. Found by `vbpub-assay` while running
+`cmru release mdt-cockpit` at `origin/main` `210dddad3`.
+
+**Observed.** `host-setup/tests/test_estate_doctor.py:420`
+(`test_cli_host_uses_remote_gate_identity_guard_and_injected_runner`) handed its `FakeRunner` two
+results (`provider identity matches\n`, `PASS\n`) and expected the first to be the provider
+`api_check`. With `CONTROLLER_HOST_API_CHECK_REQUIRED` at its shipped value (unset = off, operator
+2026-12-10) `remote-gate.identity()` makes **no** provider call, so the first result was consumed
+by the single component probe (the ssh command). Its output did not match `^PASS$`, the doctor
+reported `expected output was not present` and exited 1:
+
+```text
+host-setup/tests/test_estate_doctor.py:420: AssertionError: 1 != 0
+1 failed, 1784 passed, 1 skipped, 7 deselected, 335 subtests passed
+```
+
+`cmru release mdt-cockpit` runs this as its `smoke` lane before `build`/`push`, so no image could
+release at that head.
+
+**Root cause.** A test whose name is about the **opt-in** path, whose fixture did not state the
+opt-in: it inherited a switch that had since been made default-off. It passed wherever a stale
+export happened to be set and failed under the shipped environment — the masked-default shape
+(AGENTS "Defaults and fallbacks are hazards"), this time in a test.
+
+**Fix.** `dba1f7b91` in `mdt-cockpit/host-setup/tests/test_estate_doctor.py`:
+1. the identity case wraps the call in
+   `patch.dict(os.environ, {"CONTROLLER_HOST_API_CHECK_REQUIRED": "on"})`, so the two-result fake
+   and the `calls[0] == ["provider-identity-check"]` assertion are together about the opt-in path;
+2. a new case `test_cli_host_default_off_skips_the_provider_identity_call` states `off` explicitly
+   and pins the shipped default: one result, exactly one ssh probe, no provider call, PASS;
+3. the host JSON / serialized TOML / doc fixture is one helper (`_write_cli_host_fixture`).
+
+The doctor's probe contract is unchanged: the provider call happens only when the switch is on,
+and every remote command still carries the on-host guard.
+
+**Prevention.** A test that depends on a configuration switch states its value with
+`patch.dict`; it never inherits the caller's environment. The gate host's environment is the
+shipped one, which is what the test must exercise.
+
+## MDT-120 - a signalled accept-kit run can leave the flock held, so the next run refuses (smoke-lane flake) (2026-12-13)
+
+**Status:** OPEN (severity Medium: it intermittently blocks the `smoke` lane and therefore a release; not
+reproduced on demand). Found while verifying MDT-119's fix.
+
+**Observed.** At `21e440d12` (docs commit above the gated code head) the `smoke` lane failed once:
+`host-setup/tests/test_accept_kit.py::ShellKitTests::test_int_term_and_hup_remove_the_dummy_by_its_exact_name`
+failed in `start_long()` with `AssertionError: the run ended early rc=3: accept-run: another run holds
+/tmp/<tmp>/lock; refusing` (`1 failed, 1786 passed, 1 skipped, 7 deselected, 334 subtests passed`).
+A rerun of the same sha passed, and the same test passed on the two other lane runs of that day, so it
+is load-dependent, not deterministic.
+
+**Root-cause lead.** `host-setup/tools/accept/accept-run.sh:138-139` opens the lock fd
+(`exec 9>>"$LOCK"`) and flocks it; every child inherits fd 9. `finish()` kills only `$SLP`
+(`:274`) before running `docker rm -f` and `accept-restore.sh`; a signalled run whose child outlives
+the shell keeps the flock open until that child exits. The test's next subtest starts immediately after
+`p.wait()` returns the shell's status (143/130/129), so under load it can collide with the previous
+subtest's still-open inherited fd. No retry or sleep is a fix: the lock must be held by the owning shell
+alone (children close fd 9, or the run kills/waits for every child before exiting), and the test should
+assert the lock is free before it starts the next subtest.
+
+**Do not.** Do not paper over it with a retry or a longer timeout; a release that hits it must record it
+here, not silently pass.
