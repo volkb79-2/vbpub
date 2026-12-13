@@ -55,8 +55,10 @@
   `every_published_column_carries_the_registrys_value_type` (`:1710`),
   `every_registered_metric_declares_a_value_type_its_kind_can_carry`
   (`crates/model/src/metric.rs:1734`), and the redeclaration identity arm (`value_type` is part of a
-  metric's identity, `metric.rs:1356-1361`). Not witnessed: that every *declaration* matches the value a
-  writer emits — only metrics with measured-value assertions would fail a wrong declaration (`docs/reports/P5-REPORT-20261213.md` §4).
+  metric's identity, `metric.rs:1356-1361`), and the declaration's truth by the rendered-tick
+  golden (`RENDERED_TICK_GOLDEN`, `bins/probe/src/sampler.rs:2756-2869`, asserted byte for byte by
+  `:2871`): every mapped column's `type=` and its measured cells are pinned, so a mis-declared
+  metric changes the rendering and fails that test.
   The extra fact puts `declare_with` one argument over clippy's limit, so it carries an
   `#[expect(clippy::too_many_arguments)]` whose reason names the spec-value alternative (64 call
   sites, and an `Option` `None` that would be a silent "no requirement") and why the positional
