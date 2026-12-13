@@ -2486,12 +2486,11 @@ mod tests {
     #[test]
     fn a_full_tick_renders_byte_for_byte_the_tick_the_read_cut_back_left() {
         let mut sampler = sampler(golden_tree(), "/cg", 16, 64);
-        let baseline = sampler.tick();
-        assert_eq!(
-            render(&baseline),
-            render(&baseline),
-            "the projection is stable"
-        );
+        // The warm-up tick is the tick the golden follows: it advances the sampler's
+        // interval state, so the second tick carries a measured `cpu.busy_pct`. Its own
+        // projection is deliberately not compared with itself — a comparison that cannot
+        // fail is worse than none (F6-4); the golden is the assertion.
+        let _ = sampler.tick();
         let mut second = golden_tree();
         second.file("/proc/stat", SECOND_STAT, 21);
         sampler.fs = second;
