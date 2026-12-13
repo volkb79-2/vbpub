@@ -2233,3 +2233,21 @@ wrote the prose.
 Fix: the two host names are scrubbed to "one of the two gate hosts" / `<that host>`, keeping the measurement, its date and
 its remedy (the paragraph teaches the same lesson without an identity). The lane is green again at NC-75's two.
 Close when the scrub is on `main` with a `suite` lane proving the floor.
+
+## NC-80 — a gate host can be missing the pinned postgres image the SQL phase needs
+
+**Status:** FIXED 2026-12-13 (host provisioning; the code path is correct by design). Source: the assay v21 V5 lanes.
+
+`tester-unified`'s SQL qualification phase runs with the network disabled and needs
+`postgres:18-alpine@sha256:d3e1620b…` already in the host's image store. Both gate hosts were missing it,
+so the phase reported **INCONCLUSIVE** (`image absent: docker pull …`) and the whole lane returned
+`ERROR … rerun` — including on `origin/main` `8ffb6a759`, which is how it was known not to be a branch
+defect. The inconclusive path was correct (a missing image is not a tree failure); what was missing was
+the host fact.
+
+Fix: `scripts/netcup/runner/README.md` now names the image, its pinned digest and the two commands
+(`docker pull <ref>` then `docker tag <ref> postgres:18-alpine` — a digest-only pull is not found by an
+`image ls` check for the tag), recorded because the containing image store is per host and a reinstall
+loses it. Both hosts carry it as of 2026-12-13. Close when the lane's SQL phase reaches
+`sql-qualification-passed` on a host rebuilt from `provision-runner.sh`, or fold the tag into that
+provisioner so a fresh host cannot miss it.
