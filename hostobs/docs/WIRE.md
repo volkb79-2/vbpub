@@ -822,15 +822,49 @@ facts `unknown` (the resolver's cgroup was not under the tree that was read), wh
 inside a directory that exists keeps the `unsupported` meaning above. For `cpu.max`, quota and period remain separate: quota `"max"` means no quota and is
 never converted to a large number. A returned unit must resolve through systemd to `LoadState =
 loaded`, with a `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`; it
-must not be inferred from a name or cgroup directory alone. The resolved unit belongs to the
-turn's published tick: the resolution — a `control_group` or one of the refusals below — is what
-the probe established for that tick, and it is kept for the rest of that tick (a tick's cache
-holds at most 128 distinct names; past that cap a name is resolved again), so `control_group` may
-have been resolved earlier in that tick, and a unit that starts or stops inside a tick may keep
-answering with that tick's earlier resolution — an earlier `unit-not-running`, or a
-`control_group` the unit has since left, whose slice facts read at that path and are `unknown`
-when the path is gone — until a request is served under the next published tick; the `slices`
-facts are read for the request itself. The allowed roots come from the required,
+must not be inferred from a name or cgroup directory alone. The `FragmentPath` is compared with
+each authored root only after it is normalised (one leading separator, no `.` or `..` component,
+no duplicate or trailing separator) and must be strictly below the root; an unnormalised path is
+refused, never repaired into a trusted one, and the root list itself is normalised at start-up.
+An absolute `ControlGroup` must be normalised the same way before any slice file is opened; one
+that is not is `cgroup-path-not-normalised`. A property the resolver's answer did not carry,
+or one it carried twice, established nothing about that link and is `internal` (never
+last-wins, and never `unit-not-loaded` or `unit-not-running` by omission); an explicitly empty
+`ControlGroup` is `unit-not-running`, an explicitly empty `FragmentPath` is `unit-not-loaded`,
+and a value that is not valid UTF-8 established nothing either. The serve turn does not acquire these
+facts: one bounded acquisition worker resolves the unit and reads every enclosing slice, and a
+request reads only the worker's published record. A name the worker has never attempted answers
+`facts-cold` immediately and admits one refresh; a record older than the configured maximum age
+answers `facts-stale` and admits a refresh when the queue has room (when it does not, the old record
+still answers `facts-stale`); a cold request whose refresh was not admitted because the bounded
+queue is full answers `facts-overloaded`; a record whose enclosing slice directory vanished
+answers `facts-source-lost`; a stored `facts-source-lost` or `facts-too-large` is repeated while
+its entry is fresh and answers `facts-stale` after the maximum age; a complete record whose widest
+REP would exceed the reply bound answers
+`facts-too-large`, computed from the resolved strings before any slice file is opened (the
+arithmetic is below). The reply bound is checked before the tree is read: the worker projects the widest REP from
+the strings alone — the requested `unit` (≤ 256 B), the resolved `control_group`, and each
+enclosing row's `(unit, control_group)` — with the widest leaf (50 B: `{"value":` 9, a value
+≤ 24 B, `,"state":"` 10, a 5-byte state, `"}` 2), 17 leaves per row, 273 B of row punctuation
+and 38 B of result punctuation, plus the JSON line's 39-byte envelope
+(`{"ok":true,"corr":N,"result":…}`, `N` at most 10 digits). One row therefore costs at most
+1123 B plus its two strings; the result is at most `38 + escaped(unit) + escaped(control_group)
++ Σ rows + (rows−1)`, where an escaped string costs 2 B plus one byte per character, two for
+`"` or `\` and six for a control byte. The 38 B is punctuation alone: an empty `unit` and
+`control_group` still render as two 2-byte `""` pairs, so the smallest result is 42 B, not 38,
+and a row with two empty strings adds their four bytes on top of its 1123. A projection above the
+observer level's `max_reply_bytes` (16 KiB, §5.1) is `facts-too-large` before any slice file is
+opened, so the encoder never replaces a served record with `internal`. With the longest legal unit an ordinary
+6-row record projects to about 7 KiB; 15 rows cross 16 KiB, so the bound is reached by depth,
+not by a name the answer would have read the tree for. The queue is entered with a non-blocking send and one refresh per name is in
+flight, so a retry naming an outstanding unit queues nothing. Every answer is returned in the turn
+that parsed the request; no request retains a connection, a correlation id or a pending reply.
+`facts-cold`, `facts-stale`, `facts-overloaded`, `facts-source-lost` and `facts-too-large` are
+retryable; a stored failure is repeated while its entry is fresh and a retry after the maximum
+age answers `facts-stale` and admits one refresh. The maximum
+age and both map bounds come from the required `[resource_limits] facts_max_age_ms`,
+`facts_max_entries` and `facts_max_bytes` keys; a missing value is a probe start-up refusal. The
+allowed roots come from the required,
 nonempty `[resource_limits].authored_fragment_roots` list in `/etc/hostobs/hostobsd.toml`, and the
 systemd client the probe executes comes from the required, absolute `[resource_limits].systemctl_path`
 beside it (there is no `PATH` lookup); there is no
@@ -838,10 +872,15 @@ code fallback for an absent list, and a missing or empty list is a probe start-u
 
 The refusal vocabulary is closed: `unit-unresolvable` means systemd cannot resolve the named unit;
 `unit-not-loaded` means it is not `loaded` from an authored fragment root (including a transient or
-typo-created slice); `unit-not-running` means it is `loaded` and its `ControlGroup` was empty when
-the tick's resolution was made — systemd knows the unit and it was not running, so it had no
-cgroup at that resolution; `cgroup-path-not-absolute` means the
-non-empty `ControlGroup` systemd returned is not absolute. An answer that established nothing about
+typo-created slice); `unit-not-running` means it is `loaded` and its `ControlGroup` was explicitly
+empty when the record was acquired — systemd knows the unit and it was not running, so it had no
+cgroup at that acquisition; `cgroup-path-not-absolute` means the
+non-empty `ControlGroup` systemd returned is not absolute; `cgroup-path-not-normalised` means the
+absolute path carries `..`, `.`, a duplicate separator or a trailing slash and is refused before
+any slice file is opened. The acquisition states are `facts-cold`, `facts-stale`,
+`facts-overloaded`, `facts-source-lost` and `facts-too-large`; a stored state is repeated while
+its entry is fresh and becomes `facts-stale` after the maximum age, and a completed record carries
+the `result` above and none of them. An answer that established nothing about
 the unit — the child never answered, exited non-zero without printing `LoadState`, or printed any
 state other than `not-found` after a failed exit — is `internal`, never `unit-unresolvable`:
 `unit-unresolvable` is reserved for `LoadState=not-found`, the one state systemd itself reports for
@@ -1365,8 +1404,10 @@ selector (§4.2) and the `resource-limits` verb (§4.13). `PROTO_MINOR` is 2 (`H
 `binary-required`, `too-many-requests`, `budget`, `rate-limited`, `not-found`, `data-gap`,
 `cursor-invalid`, `span-unknown`, `unsupported-feature`, `session-lost`, `window-lost`,
 `internal`, `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`,
-`unit-not-running` (the request refusals of `resource-limits/1`, §4.13; a code added to that
-capability later keeps the minor of the verb that introduced it, §9.1).
+`unit-not-running`, `cgroup-path-not-normalised`, `facts-cold`, `facts-stale`,
+`facts-overloaded`, `facts-source-lost`, `facts-too-large` (the request refusals of
+`resource-limits/1`, §4.13; a code added to that capability later keeps the minor of the verb that
+introduced it, §9.1).
 The connection-fatal ones are the ten `Code::fatal()` marks, in §5.4's own order; they are a set,
 so that sentence does not define a second ordering.
 **This list is the registry `fixtures/registry/error-codes.json`**, which holds each code's name,
