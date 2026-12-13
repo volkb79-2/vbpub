@@ -664,9 +664,14 @@ def iter_usage_records(
 
         # Extraction drops sidechain rows when the file has a primary thread,
         # but keeps an all-sidechain file as a dedicated subagent transcript.
-        # Apply the same whole-file selection here or mixed files double-count
-        # noise while subagent transcripts lose their real calls.
-        has_primary = claude_code.has_primary_thread(path)
+        # Apply the same whole-file selection here in ONE streaming pass: a
+        # primary row resolves the file's policy the moment it is read, so the
+        # reader never parses ahead. Sidechain projections seen before that are
+        # held only as content-free UsageRecords; the first primary row proves
+        # this is a mixed transcript and discards them, while EOF with no
+        # primary row yields them in source order (a dedicated subagent file).
+        pending_sidechain: list[UsageRecord] = []
+        has_primary = False
         filtered_position = 0
         for _line_index, record in jsonl_records():
             if not claude_code.is_conversation_record(record):
@@ -677,13 +682,24 @@ def iter_usage_records(
             source_seq = filtered_position
             marker = str(record.get("uuid") or f"line{filtered_position}")
             filtered_position += 1
-            if record.get("isSidechain") and has_primary:
+            if record.get("isSidechain"):
+                if has_primary:
+                    continue
+                observation = claude_usage_record(
+                    record, marker=marker, source_seq=source_seq,
+                )
+                if observation is not None:
+                    pending_sidechain.append(observation)
                 continue
+            if not has_primary:
+                has_primary = True
+                pending_sidechain.clear()
             observation = claude_usage_record(
                 record, marker=marker, source_seq=source_seq,
             )
             if observation is not None:
                 yield observation
+        yield from pending_sidechain
         return
 
     if source_format == "codex":
