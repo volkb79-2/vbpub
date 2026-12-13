@@ -869,3 +869,29 @@
   test reads both report files as fixtures. The controller will record the
   exact post-gate comparison separately.
 - No tests or gates were run. No push or release occurred.
+
+## 2026-12-13 — receipt hash-suffix oracle correction
+
+- The latest passing registered tester-unified receipt remains
+  `rgw-20261213T194342-p542614-tester-unified-v1001` at code head
+  `7aa1d28384864382711bf48469802c8467a8d789` (R0/R1 PASS). The committed
+  receipt JSON and its generated report row remain unchanged.
+- The later registered attempt
+  `rgw-20261213T204135-p703656-tester-unified-v1001` targeted the report-status
+  commit `619185bd049f617964ad56e7215c24e45634ee0f`. It failed R0 only at
+  `test_nl70_tester_unified_receipt_row_matches_json_excerpt_exactly`; R1 passed
+  with 2,841/2,841 changed lines and 590/590 branches (100.0%). The assertion
+  required a 10-character hash prefix, but the valid `assay_version`
+  `12.4.2.dev3031+g619185bd0` carries a 9-character unique commit prefix.
+  Verdict: `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T204135-p703656-tester-unified-v1001.verdict-1.json`.
+- The oracle now requires exactly one nonempty hexadecimal `+g` suffix at the
+  end of `assay_version` and checks that the full receipt commit starts with
+  that suffix, without prescribing its length. It retains the exact assay
+  version assertion for the committed historical receipt.
+- The 619 report-status clarification and this oracle/report correction are
+  follow-up-only; no production code changed. This correction awaits a new
+  registered tester-unified gate and Volker recheck. The series report now
+  distinguishes the 619 failed attempt, the 7aa latest passing receipt, and the
+  latest Volker review at `28a56508f0e25967aa90e07e0fed64e7056ced8d`.
+- No tests or gates were run for this correction, as requested. The generated
+  receipt JSON and marked receipt row were not edited.

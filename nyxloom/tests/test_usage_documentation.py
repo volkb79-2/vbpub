@@ -452,7 +452,11 @@ def test_nl70_tester_unified_receipt_row_matches_json_excerpt_exactly():
     report = NL70_REPORT.read_text(encoding="utf-8")
     assert "assay_version" in receipt
     assert receipt["assay_version"] == "12.4.2.dev3027+g7aa1d2838"
-    assert receipt["assay_version"].endswith(f"+g{receipt['commit'][:10]}")
+    commit_suffixes = re.findall(r"\+g([0-9a-fA-F]+)", receipt["assay_version"])
+    assert len(commit_suffixes) == 1
+    commit_suffix = commit_suffixes[0]
+    assert receipt["assay_version"].endswith(f"+g{commit_suffix}")
+    assert receipt["commit"].startswith(commit_suffix)
     assert report.count(RECEIPT_ROW_START) == 1
     assert report.count(RECEIPT_ROW_END) == 1
     start = report.index(RECEIPT_ROW_START)
