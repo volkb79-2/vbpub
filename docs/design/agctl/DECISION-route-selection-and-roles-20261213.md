@@ -403,3 +403,82 @@ the functionality they would otherwise block.
 | 6 | **AGC-11 `agctl accounts` / `agctl limits`** with measured/hint/unknown (§11.7) | after the scripts agree on what a route *is* |
 | 7 | **AGC-12 selector**: hint → policy → default (§11.6) | last; consumes 4-6 |
 | 8 | **Phase B: declare CTL-40 in force** for new development | after Phase A holds |
+
+## 12. OPERATOR CORRECTIONS 2026-12-13 (second round — overrides §11.5/§11.7 where they differ)
+
+The operator corrected three claims in §11. Those claims were mine, not the operator's, and they
+were wrong. This section supersedes them.
+
+### 12.1 A role is a PROMPT, not a harness capability (§11.5 item 2 corrected)
+
+Operator: *"review is not a setting on the harness, its only about the prompt assigned, the rules
+given."*
+
+So the pi review tool set (`--tools read,grep,find,ls`) is a **policy decision I encoded as a
+capability restriction**. It is wrong and must be reversed: a reviewer is given the prompt that
+permits validation runs and small correctness fixes, and its tools follow that role — the harness
+is not narrowed to enforce the role.
+
+**Every harness must be able to carry every role.** That is not enforced by a setting or a
+sandbox, unless a setting explicitly activates it. The framework may decline a combination as
+*impossible*, but that is a last resort to be named when it occurs, not a design position — and we
+cannot name such a case today. Nothing in the role design may invent one.
+
+### 12.2 Rate-limit snapshots are not an allowance figure (§11.7 corrected)
+
+Operator: *"which numbers? if we have several sessions using an account the usage is deducted from
+their sum and even potential other consumers of that account/API key. how are rate limit snapshots
+useful? querying the current limit and avail models is possible with a dummy codex instance (or you
+queried some server/api i think)"*
+
+Correct on every point. A recorded `rate_limits` snapshot is written when that turn reached the
+server; it says what the window looked like **then**, for that account, and it:
+- **cannot attribute consumption** — several controllers on one account drain the window by their
+  sum, plus any other consumer of the account or key;
+- is **stale by construction**, so a "remaining" read from it is meaningless.
+
+Therefore the §11.7 taxonomy is **wrong**. It is replaced by:
+
+| Class | Meaning | May it rank? |
+|---|---|---|
+| **live** | queried now from the provider's own channel (Codex: the app-server JSON-RPC that `codex-models.sh` already speaks — `model/list`, `account/read`; costs no inference) | yes |
+| **stale snapshot** | a recorded turn's window, a **lower bound at a stated time**, never "remaining" | only as a tie-break, labelled |
+| **unknown** | no supported reader yet | yes, labelled; never first by default |
+
+**Per-provider work is required, not written off** (operator): Pi subscription routes and Claude
+plans must be investigated through their own surfaces (provider sites / the harness's own API),
+Open Design through its site plus `opendesign-accounts.py`. "No supported reader exists" was a
+claim about *readers* that I wrongly stated as a claim about *facts*.
+
+### 12.3 Prompt text is SHARED DATA; skills are pointers, not copies (§11.3-§11.4 extension)
+
+Operator on where templates live: *"if we talk about text/data, we could share this data between
+scripts and agctl? maybe skills should just be small and pointers?"*
+
+Yes, and this is the stronger design:
+- **One tracked role-template set is the single source**, read by both `scripts/controller` and
+  agctl. Prompt text is data, not code, so there is no port to do and no freeze to survive.
+- **A skill is a pointer**, never a duplicated paragraph: "the contract is at `<path>`". This is
+  exactly how `controller-handover` went stale — it embedded facts instead of pointing at the
+  live source (§9 is the evidence, not a prediction).
+- A shipped skill may add *how to operate this tool*, but it must not restate policy text that
+  the templates own.
+
+### 12.4 A "series" is a review SCOPE with a controller-declared trigger (§11.5 item 3 corrected)
+
+Operator: *"a implementation streak of several implementers, several tasks being implemented in
+several rounds, a overall complex bigger change/feature that makes a additional review useful. lets
+say you group 2 backlog items each into 3 packages, when all 6 backlog items are done you would
+merge to main, thats when you get a whole diff review over all 6"*
+
+So a series review is **not** a per-package review with a stronger model. It is:
+- **scope:** the WHOLE diff of the completed group (all 6 backlog items / all 6 packages), reviewed
+  once;
+- **trigger:** before the group merges to main, and **declared by the controller** — nothing in the
+  tree can know that six packages constitute one series, so the controller states it;
+- **model:** reasonably stronger and cost-efficient (operator, §11.5 item 3) — chosen *because* the
+  scope is the whole change, not because "series" is a special role.
+
+Consequence for AGC-10: the role set needs a distinct `series-reviewer` whose **prompt states a
+whole-diff scope**, and whose **trigger is an explicit controller declaration at the merge point**.
+It is not inferred from a hook or a plan.yaml grouping.

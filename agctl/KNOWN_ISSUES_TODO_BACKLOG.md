@@ -6,8 +6,9 @@ Closed items go to `archive/YYYY-QN.md`; format: `docs/BACKLOG-FORMAT.md`.
 
 ## AGC-9 — a Codex review launch appends the IMPLEMENTER rule set (measured, fixed only on an unmerged branch)
 
-**State:** fixed, awaiting lanes (merge `0d5763a57` on `route-selection-20261213`; branch head
-`9a4f28e85` lane in flight, merge product's lane not yet run) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** scripts/controller/h-codex-review.sh, scripts/controller/h-codex-job.sh:91-94, scripts/controller/.env.controller:195, `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` section 3
+**State:** fixed — branch head `9a4f28e85` lane PASS (`rgw-20261213T114517-p2564978-suite-v1001`,
+bound `run-gate.commit=9a4f28e85`); merge product `0d5763a57` lane in flight
+(`rgw-20261213T123008-p2658913-suite-v1001`) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** scripts/controller/h-codex-review.sh, scripts/controller/h-codex-job.sh:91-94, scripts/controller/.env.controller:195, `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` section 3
 
 **Problem.** `h-codex-review.sh` exports route, model, effort and home, then `exec`s
 `h-codex-job.sh` — and never sets `CODEX_RUN_MODE`. `h-codex-job.sh` reads it from the committed
@@ -66,12 +67,22 @@ rather than silently promising it.
 - **The "execute nothing" ban is REMOVED.** `review-prompt-rules.md`'s *"execute nothing … there is
   nothing to write, install, build, format, clean up or verify"* goes away. Reviewers **may run
   things needed for validation** (tests, builds, probes) and **may make small correctness fixes
-  themselves** under their own trailer. The no-writer tool set on a review (e.g. pi review's
-  `--tools read,grep,find,ls`) is therefore **also wrong** and must be revisited per harness.
+  themselves** under their own trailer.
+- **A role is a PROMPT, never a sandbox** (operator 2026-12-13, record §12.1). pi review's
+  `--tools read,grep,find,ls` is a policy decision wrongly encoded as a capability restriction and
+  must be **reversed**. No role is enforced by narrowing a harness's tools. **Every harness must
+  carry every role**; the framework may decline a combination as *impossible*, but that is a last
+  resort to be named when it occurs — not a design position, and no case is known today.
 - **Series review is not "strongest available".** It means **reasonably stronger and
   cost-efficient for the task**. A difficult project/task may warrant different impl and review
   models than the default. Scripts/config propose a default for *current availability*; the
   **controller decides whether to deviate**.
+- **A "series" is a review SCOPE, not a role tier** (operator 2026-12-13, record §12.4). It is the
+  whole diff of a completed group — e.g. 2 backlog items × 3 packages each, all 6 packages — and it
+  is triggered by the upcoming **merge to main** of that group. The **controller declares the
+  series**; nothing in the tree can infer that six packages are one series. The `series-reviewer`
+  prompt therefore states a **whole-diff scope**, and its model is chosen because the scope is the
+  whole change.
 - Placement is the **controller's** decision (temporary → controller-owned territory; persisted →
   repo/project), not something a wrapper enforces by measurement (record §11.3).
 
@@ -91,12 +102,21 @@ resolution, and the wrappers' own route cases. Open Design's `blocked_until` is 
 including Pi routes and Open Design local state as a **hint**, with the provider's 402 as authority.
 No generation probe, no launch gate.
 
-**Binding (record §11.7):** the three evidence classes are not equal and must not be rendered as
-one column. **Codex = measured** (per-run `rate_limits` snapshots attributed via `<run>.route` /
-`<run>.thread`, so it knows only routes that already ran). **Open Design = hint** (local
-`blocked_until`; the 402 is authority). **Pi subscription and Claude plans = unknown** (no
-supported reader). An unknown is printed as unknown, is never a number, and never silently ranks
-a route first. Also add the missing `pi:openai-codex-*` account labels (CTL-120's second gap).
+**Binding (record §12.2, superseding §11.7).** A recorded `rate_limits` snapshot is written when
+that turn reached the server: it says what the window looked like then, for that account, and it
+**cannot attribute consumption** — several controllers on one account drain the window by their
+sum, plus any other consumer of the account or key. It is stale by construction, so it is **not an
+allowance figure**. The classes are:
+
+- **live** — queried now over the provider's own channel. For Codex this is the **app-server
+  JSON-RPC** that `codex-models.sh` already speaks (`model/list`, `account/read`), which costs no
+  inference; a dummy/ephemeral instance is sufficient. **May rank.**
+- **stale snapshot** — a lower bound at a stated time. **Tie-break only, labelled.**
+- **unknown** — no supported reader yet. **May rank, labelled**; never first by default.
+
+Pi subscription routes, Claude plans and Open Design must each be investigated through **their own
+surfaces** (provider sites / the harness's own API), not written off; `opendesign-accounts.py` is
+an existing start. Also add the missing `pi:openai-codex-*` account labels (CTL-120's second gap).
 
 ## AGC-12 — the deterministic selector: policy in, explanation out
 
