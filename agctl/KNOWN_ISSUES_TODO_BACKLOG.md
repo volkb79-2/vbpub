@@ -4,6 +4,176 @@
 
 Closed items go to `archive/YYYY-QN.md`; format: `docs/BACKLOG-FORMAT.md`.
 
+## AGC-9 — a Codex review launch appends the IMPLEMENTER rule set (measured, fixed only on an unmerged branch)
+
+**State:** fixed, awaiting lanes (merge `0d5763a57` on `route-selection-20261213`; branch head
+`9a4f28e85` lane in flight, merge product's lane not yet run) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** scripts/controller/h-codex-review.sh, scripts/controller/h-codex-job.sh:91-94, scripts/controller/.env.controller:195, `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` section 3
+
+**Problem.** `h-codex-review.sh` exports route, model, effort and home, then `exec`s
+`h-codex-job.sh` — and never sets `CODEX_RUN_MODE`. `h-codex-job.sh` reads it from the committed
+default `implementer` (`.env.controller:195`), so a Codex review through the documented review
+entry point appends `implementer-prompt-rules.md` **and** the E-021 yield block, and omits
+`review-prompt-rules.md`. That is the wrong-toolset failure measured for pi on 2026-12-09
+(operator-decisions: a review relaunched through `pi-impl.sh` printed "run mode implementer"),
+now reproduced on the Codex path by reading. `test-codex-parity.sh:116` only ever exercises
+`CODEX_RUN_MODE=review` passed explicitly, so the suite cannot see it.
+
+**Wanted.** Merge `codex-review-ephemeral-20261212` after its lane; the wrapper sets the mode
+itself (a caller's implementer default cannot override a review entry point), and the test drives
+the **review wrapper**, not a hand-set environment.
+
+**Fix (merged 2026-12-13).** `h-codex-review.sh` exports `CODEX_RUN_MODE=review` itself;
+`lib.sh` precedence rule 3 makes that beat both `.env.controller` and the caller's value.
+`test-wrappers.sh` launches the wrapper with `CODEX_RUN_MODE=implementer` in the caller's
+environment and asserts the review rules survive and the yield block is absent. The merge
+(three conflicts: `h-codex-job.sh`, `tests/mutate-sources.py`, `CHANGES.md`) was resolved by
+keeping **both** orthogonal additions — main's `${project_doc_args[@]}` and the branch's
+`${codex_exec_flags[@]}` (`--ephemeral`) at all three invocations — never by side-picking.
+What the merge does **not** carry: the separate ephemeral-report rewrite that was sitting
+uncommitted in that worktree (worktree invariance by hashing HEAD/index/untracked modes/diff,
+atomic report publication, NOT-SETTLED handling) was **DELETED unmerged** by operator decision
+(2026-12-13): *"too complicated, we need to trust"*. It was the wrong direction — the framework
+states the rule and the controller decides where a report goes, rather than proving compliance.
+Do not rebuild it.
+
+## AGC-10 — the role is cross-harness, but it is spelled per harness and implemented in three degrees
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `h-pi-job.sh` / `h-pi-review.sh` (`PI_RUN_MODE`), `h-codex-job.sh` (`CODEX_RUN_MODE`), `h-opencode-job.sh` and `h-claude-*` (none), `implementer-prompt-rules.md`, `review-prompt-rules.md`, `rules.md:91-93`, `BRIEF-TEMPLATE.md` section 9i
+
+**Problem.** A role (`implementer | reviewer | series-reviewer | controller`) is harness
+independent, but it is two different variables, absent on two harnesses, and the role decides
+only one of the three things it must: which rule paragraph is appended. It does not decide the
+write capability (pi review has no shell and no writer; codex review has `danger-full-access`)
+and it does not decide the verdict class consistently. Separately, the workflow contract the
+operator asked for is prose in `rules.md`/`BRIEF-TEMPLATE.md` that an agent may never be given,
+and `review-prompt-rules.md` **contradicts** `rules.md:91-93`: it says "execute nothing … there is
+nothing to write, install, build, format, clean up or verify", while the rules permit a reviewer
+to make easy fixes.
+
+**Wanted.** One `AGENT_ROLE` (`PI_RUN_MODE`/`CODEX_RUN_MODE` as one-release aliases); tracked
+**role templates** appended fail-closed, carrying: implementer self-reviews; a separate review
+follows a non-trivial package; a separate **series** review when a series completed and a
+distinct model exists; the reviewer may always make **easy fixes under its own trailer** and must
+report bad choices, code quality, performance/efficiency and non-DRY — not only correctness. A
+harness that cannot grant partial write authority says so **to the reviewer** in the template
+rather than silently promising it.
+
+**Operator decisions 2026-12-13 (binding; record §11.5):**
+- **Accepted.** `AGENT_ROLE` is cross-harness; the role decides the rule paragraph, the write
+  capability AND the verdict class, **on all three harnesses** (claude, codex, pi). A package
+  that fixes one launcher and leaves the others inconsistent is the defect this seat exists to
+  remove (that is how AGC-9 happened).
+- **The "execute nothing" ban is REMOVED.** `review-prompt-rules.md`'s *"execute nothing … there is
+  nothing to write, install, build, format, clean up or verify"* goes away. Reviewers **may run
+  things needed for validation** (tests, builds, probes) and **may make small correctness fixes
+  themselves** under their own trailer. The no-writer tool set on a review (e.g. pi review's
+  `--tools read,grep,find,ls`) is therefore **also wrong** and must be revisited per harness.
+- **Series review is not "strongest available".** It means **reasonably stronger and
+  cost-efficient for the task**. A difficult project/task may warrant different impl and review
+  models than the default. Scripts/config propose a default for *current availability*; the
+  **controller decides whether to deviate**.
+- Placement is the **controller's** decision (temporary → controller-owned territory; persisted →
+  repo/project), not something a wrapper enforces by measurement (record §11.3).
+
+## AGC-11 — no allowance reader covers a Pi route, and accounts are not one registry
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-limits.sh` (four Codex routes), `scripts/controller/opendesign-accounts.py`, `scripts/controller/model-defaults.json`, `scripts/controller/account-home.py`, CTL-42, CTL-120
+
+**Problem.** After the 2026-12-10 restore, `ctl-limits.sh` still enumerates exactly `luna`,
+`sol`, `deepseek-volker` and `deepseek-github2`; `grep` for `pi`/`openai-codex` finds nothing, so
+**no Pi route has an allowance reader**. Account identity is split three ways: the seven
+`model-defaults.json` labels (with **no** `pi:openai-codex-*` entry), `account-home.py`'s home
+resolution, and the wrappers' own route cases. Open Design's `blocked_until` is still a refusal
+(`available_accounts`, `pick_available` raise exit 3) rather than an ordering hint.
+
+**Wanted.** `agctl accounts` (one registry: labels, provider, account, harness, home/auth_home) and
+`agctl limits` (read-only, normalized observations with source and observation time) as ports —
+including Pi routes and Open Design local state as a **hint**, with the provider's 402 as authority.
+No generation probe, no launch gate.
+
+**Binding (record §11.7):** the three evidence classes are not equal and must not be rendered as
+one column. **Codex = measured** (per-run `rate_limits` snapshots attributed via `<run>.route` /
+`<run>.thread`, so it knows only routes that already ran). **Open Design = hint** (local
+`blocked_until`; the 402 is authority). **Pi subscription and Claude plans = unknown** (no
+supported reader). An unknown is printed as unknown, is never a number, and never silently ranks
+a route first. Also add the missing `pi:openai-codex-*` account labels (CTL-120's second gap).
+
+## AGC-12 — the deterministic selector: policy in, explanation out
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` sections 5-7, `scripts/controller/docs/ROUTE-SELECTION-FINDINGS-AND-PLAN-2026-12-13.md`
+
+**Problem.** There is no machine suitability model and no explained selection. The controller
+chooses a route name by hand; availability, reset order and task class live in prose, in
+`model-defaults.json` and in three launcher `case` arms. "Resets first" is ambiguous between
+"nearest future reset" (which can select a currently blocked account) and "usable allowance that
+expires soonest".
+
+**Wanted.** Eligibility (implemented pair, legal effort, credentials not missing, launch mode
+available, account not authoritatively unavailable), a controller-owned role/task policy read
+from `agctl.toml`, deterministic rank inside an accepted suitability class (earliest usable
+reset, then readiness, then fairness), and a JSON/text **explanation** naming exclusions, evidence
+ages and revisions. Explicit route pins stay (they are audit identities and resume keys). Unknown
+allowance stays eligible but labelled; the selector never spends a probe.
+
+**Operator decision 2026-12-13 — resolution order (binding, record §11.6).** A controller is
+launched with a **hint** (e.g. "use openai github luna for impl") even when the config default
+would be something else (e.g. opendesign github2 deepseek-eco). The controller **honours the hint
+for its lifetime**. Therefore:
+
+1. explicit controller/operator hint — binding, honoured as given;
+2. otherwise controller policy in `agctl.toml`;
+3. otherwise the default for current availability.
+
+A suggestion/availability report may state that the hint's route is unavailable or over cost,
+but **never overrides the hint**; the controller decides. Allowance must be presented as
+**measured / hint / unknown** (§11.7), never as one undifferentiated column.
+
+## AGC-13 — the agent skills are loose files, and the handover skill misdirects a successor
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `.claude/skills/controller-handover/SKILL.md`, `libraries/cli-extended/src/cli_extended/skills.py`, `scripts/controller/hooks/ctx-hooks.py`, `scripts/controller/resume-read.sh`, `scripts/controller/.env.controller:298-307`, DESIGN sections 2 and 3
+
+**Problem.** (a) The skills live and die in `.claude/skills/` (one tracked copy plus ~140 stale
+worktree copies) instead of shipping as package data, so a wheel installs code but not the agent
+contract that makes the code usable. (b) The `controller-handover` skill is **stale** against the
+live code: it says to append to `.controller-state/HANDOFF.md` while the session factory makes
+`<session-dir>/HANDOFF.md` authoritative and `resume-read.sh:222` calls the central file frozen
+lineage; it instructs `agctl handover archive/header/check/ready`, none of which exist (no handover
+module, no registered verb); it caps the block at 8,000 characters where the enforced cap is
+`RESUME_READ_CAP_BLOCK=3000` with `RESUME_READ_TOTAL=26500`; and it cites DESIGN sections 4-5 for
+handover where they are sections 3, 6 and 6a. `resume-read.sh`'s usage line also omits `agctl`
+although the derived fallback serves it.
+
+**Wanted.** `src/agctl/skills/<name>/SKILL.md` as package data, registered via
+`cli_extended.register_skills_verbs(registry, package="agctl")`, proven by `agctl skills
+install|check|list`; a rewritten `controller-handover` whose first lines survive truncation; a
+new `controller-self-compaction` skill (guidance/prompt/launch/verify) replacing prose; retire
+the `.claude/skills` copy after the install is proven. The release (DESIGN section 8) is gated on
+the wheel installing the skills.
+
+## AGC-14 — series review has no rule paragraph, the E-021 yield block names one harness, and OpenCode and Claude have no contract
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `implementer-prompt-rules.md` (no series paragraph), `implementer-yield-block.md` (names `pi-impl.sh`), `h-opencode-job.sh` (no rule file at all), `h-claude-*` (interactive only), AGC-10
+
+**Problem.** Three gaps the role work must close, measured by reading:
+
+1. **`implementer-prompt-rules.md` carries no series-review paragraph.** `BRIEF-TEMPLATE.md` §9i
+   specifies one, so a launcher rule file and the brief template disagree about what the contract
+   is. If the role templates are to own the contract (AGC-10), the series paragraph must move into
+   them, not stay in an unwritten brief rule.
+2. **The E-021 yield block is harness-specific by text.** `implementer-yield-block.md` says
+   "`pi-impl.sh` renders YOUR YIELD block"; `codex-impl.sh` appends it too. The text names one
+   wrapper while two append it, so a Codex implementer is told a falsehood about its own launch.
+3. **OpenCode and Claude have no role contract.** `h-opencode-job.sh` appends no rule paragraph at
+   all — an OpenCode implementer gets no self-review step, no trailer instruction and no yield
+   block — and `h-claude-*` are interactive helpers with no job/review entry point. `ctl` refuses
+   `review -H opencode` and `job -H claude`.
+
+**Wanted.** One role-template set appended by every launcher that starts an agent, with per-harness
+notes where a capability differs (write authority, transport, yield support) instead of per-harness
+facts baked into shared text; a series paragraph owned by the `series-reviewer` role; an explicit
+"unsupported in this harness" refusal rather than a silent absence when a launcher cannot carry a
+role's contract.
+
 ## AGC-7 — the starter samples are not shipped as package data
 
 **State:** open · **Severity:** low · **Owner:** vbpub-agctl · **Links:** agctl/pyproject.toml, agctl/src/agctl/providers.sample.toml, agctl/docs/CONSUMERS.md section 1

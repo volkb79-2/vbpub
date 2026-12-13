@@ -38,7 +38,7 @@
 | KI-204 | CLOSED/FIXED at `17545cf91` (filed 2026-11-24, tester-unified/build-image.sh by hand: undeclared env and builder assumptions; `c36bc5a6e` implemented the documented inputs, builder selection and fake-boundary tests, and `17545cf91` fixed the refusal ordering found by the post-merge gate) | `c36bc5a6e`, `17545cf91` |
 | KI-203 | FIXED IN THIS BRANCH (reports main's project-path advances and promotes a clean merge; conflict and merge failure still refuse) | promotion-20261213 |
 | KI-202 | WON'T FIX by operator decision 2026-12-10 (documented as meaningless: the badge names whichever product released last and cannot be cleared — `false` is a no-op, only `true` moves it; prerelease/draft publishing was rejected because the installer's own resolver skips prereleases). The README now says so explicitly. Its installer single-page half is FIXED in this branch | — |
-| KI-201 | OPEN (filed 2026-11-24, test-policy-v0.1.0 push failure) | — |
+| KI-201 | FIXED IN THIS BRANCH (the publish default comes from the built distribution; release preflight rejects a mismatched explicit glob before dispatch) | this branch |
 | KI-200 | OPEN (filed 2026-11-24, Opus design review) | — |
 | KI-199 | OPEN (filed 2026-11-24, Opus design review) | — |
 | KI-198 | OPEN (filed 2026-11-24, Opus design review) | — |
@@ -56,7 +56,7 @@
 | KI-186 | FIXED IN THIS BRANCH (P-core-06; re-scoped close condition, `run_process(capture=True)` adopts procio; remaining sites migrate on touch) | P-core-06 |
 | KI-185 | OPEN (adopt the [cli-extended line-stream renderer proposal](../libraries/cli-extended/docs/DESIGN-LINE-STREAM-RENDERER.md) through CLI-EXT-35/38/39; CLI-EXT-36/37 deferred, CLI-EXT-40 a rule) | — |
 | KI-184 | FIXED 2026-11-18 (every line in one multi-line write is processed at a severity boundary) | `54b9d3b75` |
-| KI-183 | OPEN (the wheel-builder and probe rows and the cmru gate rows of the release preflight run only for a release that includes cmru; solved by KI-190, declared preflight) | — |
+| KI-183 | PARTIALLY FIXED IN THIS BRANCH (the wheel-builder and probe image rows are per-project and keyed on cmru's own verbs; the broader declared-preflight system and Run-Gate/bootstrap rows remain KI-190) | this branch |
 | KI-182 | FIXED 2026-11-18 (the release preflight checks the DinD sidecar image of every project in the scope that has an `--enable-docker` step) | see KI-182 entry |
 | KI-181 | FIXED IN THIS BRANCH (Git-derived staging-path ownership, symlink, and tracked-content refusals; code `23ee9e3f6`, follow-up `2a5d66331`) | `23ee9e3f6`, `2a5d66331` |
 | KI-180 | FIXED IN THIS BRANCH (P-core-06; procio defers signals across spawn and closes pipes in `finally`) | P-core-06 |
@@ -4060,7 +4060,7 @@ Call: `SOURCE_DATE_EPOCH=1700000000 DEMO_VERSION=1.0.0 cmru handler bundle-build
 
 ## KI-183 the existing image rows of the release preflight do not run for non-cmru releases
 
-**Status:** OPEN (filed 2026-11-18); severity: low.
+**Status:** PARTIALLY FIXED IN THIS BRANCH (filed 2026-11-18); severity: low.
 
 **Amended 2026-11-24 (Opus design review):** Solved by KI-190 (declared preflight), not by widening the cmru-only rows.
 
@@ -4071,6 +4071,20 @@ Call: `SOURCE_DATE_EPOCH=1700000000 DEMO_VERSION=1.0.0 cmru handler bundle-build
 **Wanted.** Evaluate the wheel-builder and probe rows for every project in the release scope against that project's own config, as KI-182 does for the DinD row.
 
 **Close when.** A release scoped to a project other than cmru refuses before dispatch when its probe image is absent, shown by a test.
+
+**Proved (2026-12-13).** The built-in `Wheel-builder image` and `Cgroup probe image` rows now
+run for every project in the release scope and are keyed on the exact argv verbs
+`cmru handler wheel-build` and `cmru tester-gate`; each row uses that project's release-source
+env. `tests/test_release_gate_preconditions.py` proves a non-cmru wheel-build release with an
+absent probe image exits 4 before dispatch and before a workspace exists, and the wheel-build
+case shows both image rows. The per-verb table also proves a wheel-build project gets both
+the wheel-builder and probe rows, a tester-gate project gets only the probe row, and a project
+with neither verb gets no row and no Docker call. A PASS report de-duplicates a project that
+contributes more than one row.
+
+**Remaining.** This bounded fix satisfies KI-183's close condition only. The general
+declared-preflight system, the Run-Gate image-identity row, and the bootstrap-version row
+remain unplanned under KI-190 and were not widened or changed here.
 
 ## KI-185 adopt the cli-extended line-stream renderer in the cmru output layer
 
@@ -4419,7 +4433,7 @@ Source: .controller-state/design-review-2026-11-24/cmru-cli-extended.md M7, M8, 
 
 ## KI-201 - wheel-publish glob is derived from the tag prefix and the dry run never checks it
 
-**Status:** OPEN (filed 2026-11-24); severity: medium.
+**Status:** FIXED IN THIS BRANCH (filed 2026-11-24); severity: medium.
 
 `cmru handler wheel-publish` without `--glob` matches `<prefix with - as _>-*.whl` (`handlers._wheel_glob`), taken from the tag prefix rather than from the distribution the build produced. For test-policy (prefix `test-policy`, distribution `estate-test-policy`), the first release `test-policy-v0.1.0` built `estate_test_policy-0.1.0-py3-none-any.whl`. It then failed at the push step with `No artifact in .../libraries/test-policy/dist (glob: test_policy-*.whl)`, after the tag was already on origin. The preceding `--dry-run` passed, because it never resolves the publish glob against the build's output. Recovery was post-publication: delete the tag by exact object, abandon, and re-release.
 
@@ -4435,6 +4449,18 @@ Review notes for the implementation (2026-11-24):
 - The `_wheel_glob` docstring calls this "PEP 503 dist-name normalisation", which is wrong; it is the wheel-spec escaping.
 - `scm_dist` is optional (`truenas/tnt/cmru.toml` has none), so a derived default needs a fallback.
 - `libraries/test-policy/tests/test_release_contract.py` pairs argv items by position; walk the argv instead.
+
+**Fix (2026-12-13).** `wheel-publish` now derives its default from the retained build record's
+wheel filename, then `[project] scm_dist`, then the single wheel in `dist`; the tag prefix is
+not an input. Its help text and escaping docstring match that contract. Release preflight
+reads each project's `wheel-publish` argv, obtains the project's `scm_dist` and planned
+release version, and refuses an explicit selector that cannot match the resulting wheel with
+exit 4 before dispatch and before any tag exists. The test-policy contract now requires its
+explicit `estate_test_policy-*.whl` selector and walks argv by option name. Witnesses:
+`tests/test_wheel_publish_distribution_glob.py` proves a `test-policy` prefix publishes an
+`estate-test-policy` distribution with no `--glob`; the same file and
+`tests/test_release_gate_preconditions.py` prove a wrong selector stops a dry-run before
+dispatch/workspace creation.
 
 ## KI-202 - every cmru release becomes the repository-wide GitHub "Latest"
 
