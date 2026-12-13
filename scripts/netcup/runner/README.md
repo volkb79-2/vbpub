@@ -980,11 +980,11 @@ Rollback in dependency order so an active cockpit does not retain the new mounts
 Pause the queue and drain before each cockpit recreation:
 
 ```bash
-CONTROLLER_HOME=${CONTROLLER_HOME:-"$HOME/controller"}
-[[ ! -f $CONTROLLER_HOME/controller.local.env ]] || . "$CONTROLLER_HOME/controller.local.env"
-queue=${CONTROLLER_QUEUE:?set CONTROLLER_QUEUE in controller.local.env}
+controller_home=${CONTROLLER_HOME:-"$HOME/controller"}
+queue=$(CONTROLLER_HOME="$controller_home" bash -c '. "$1"; controller_init || exit 2; printf %s "$CONTROLLER_QUEUE"' _ "$controller_home/bin/lib.sh")
+queue=${queue:?CONTROLLER_QUEUE is not set in $controller_home/.env.controller.local}
 host=<host>
-touch "$CONTROLLER_HOME/host-sat-queue.disabled.$host"
+touch "$controller_home/host-sat-queue.disabled.$host"
 bash "$queue" status
 # Wait until status reports no in-flight lane for "$host".
 ```
@@ -1195,9 +1195,9 @@ The commands accept configured host aliases, or discover all configured queue
 hosts for `start`, `stop`, and `status`:
 
 ```bash
-CONTROLLER_HOME=${CONTROLLER_HOME:-"$HOME/controller"}
-[[ ! -f $CONTROLLER_HOME/controller.local.env ]] || . "$CONTROLLER_HOME/controller.local.env"
-queue=${CONTROLLER_QUEUE:-$CONTROLLER_HOME/bin/host-sat-queue.sh}
+controller_home=${CONTROLLER_HOME:-"$HOME/controller"}
+queue=$(CONTROLLER_HOME="$controller_home" bash -c '. "$1"; controller_init || exit 2; printf %s "$CONTROLLER_QUEUE"' _ "$controller_home/bin/lib.sh")
+queue=${queue:?CONTROLLER_QUEUE is not set in $controller_home/.env.controller.local}
 bash "$queue" status
 bash "$queue" start
 bash "$queue" pause runner-a

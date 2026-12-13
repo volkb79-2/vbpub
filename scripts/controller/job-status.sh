@@ -55,7 +55,7 @@ set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
-controller_init
+controller_init || exit 2
 
 stall_seconds=${JOB_STATUS_STALL_SECONDS:?JOB_STATUS_STALL_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 600 in the shipped default)}
 hung_tool_seconds=${JOB_STATUS_HUNG_TOOL_SECONDS:?JOB_STATUS_HUNG_TOOL_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 1800 in the shipped default)}

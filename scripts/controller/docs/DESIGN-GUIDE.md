@@ -246,14 +246,15 @@ The mode is therefore `pi-impl.sh`'s own switch:
   implementer session without review evidence or any matching review record
   resumes unchanged rather than being turned into a review by a refusal it
   never asked for.
-- **A host file is a default, not a request.** `.env.controller.local` is sourced
-  with `set -a`, so a `PI_RUN_MODE=implementer` line in it would otherwise decide
-  every launch. The caller's own value is saved before that file is sourced and
-  re-applied after, so a caller's review is never flipped; a value that only the
-  file supplied is treated as the default for launches that name no mode, and on
-  a resume against a record it is printed and NOT obeyed. Rejected: refusing any
-  local value (it breaks hosts that put their default there) and letting it
-  override a record (a silent widening of a review).
+- **A host file is a default, not a request.** `.env.controller.local` is parsed
+  by `controller_load_config`, never sourced, so a `PI_RUN_MODE=implementer` line
+  in it can decide a launch only through the caller-first precedence. The
+  launcher saves the caller's own value before loading and re-applies it after,
+  so a caller's review is never flipped; a value that only the file supplied is
+  treated as the default for launches that name no mode, and on a resume against
+  a record it is printed and NOT obeyed. Rejected: refusing any local value (it
+  breaks hosts that put their default there) and letting it override a record (a
+  silent widening of a review).
 
 ### Where a default may live, and what is NOT configuration (2026-12-09)
 
@@ -294,6 +295,42 @@ fails, and so does a key no script names (dead config) and an exception that no
 longer matches (a permanent loophole). Rejected: extending
 `tests/test-controller-config.sh`'s fixed key list, which is why 53 defaults
 were invisible until this sweep.
+
+### An uninterpretable config line refuses the load (B658, 2026-12-12)
+
+The parser accepts blank and comment lines plus one `NAME=value` assignment per
+line. It is deliberately not a shell interpreter. Any other non-comment line
+now produces a `file:line` refusal for its unsupported leading token, and an
+assignment whose value fails expansion is refused under its key. Either error
+returns status 2 from the configuration load; every entrypoint exits 2 without
+running its command. This prevents the masked-default
+shape where a host file contained a `: "${VAR:?message}"` guard, the parser
+skipped it, and a release gate ran with committed defaults as if the intended
+setting had no objection.
+
+This was not a recorded product decision to skip lines. The parser arrived in
+`ca44beab7` as a replacement for sourcing, and that commit says replacing `. file`
+means reproducing sourcing's behavior; it never cites or makes a decision to
+discard syntax the replacement did not implement. The later parser-truth wording
+documented the resulting behavior without a safety rationale or decision id.
+
+Rejected: executing unknown lines to recover their effects (the parser exists to
+keep precedence and assignment handling explicit, and a partly understood file
+would again alter process state); silently warning and continuing (the warning is
+invisible to a child gate and still permits a defaults run); and making
+`ctl-doctor.sh` the only check (the release gate and non-doctor entry points load
+the same file directly).
+
+`dev` and `ctl-doctor.sh` are deliberate capturing callers rather than
+entrypoints that immediately exit: each runs the loader in a context that keeps
+the refusal status and diagnostic, then renders it. `dev` exits with that
+status and prints the loader's message unchanged. The doctor turns it into its
+normal `FAIL env-file` record and still emits the complete text or JSON report.
+
+The supported ANSI-C quoted value remains one shell word rather than text with
+quotes stripped, so a legal newline in a path reaches the caller unchanged.
+The existing precedence rules stay exactly as they were, including the
+explicitly-empty caller fallback.
 
 ### Why every pi prompt carries a rule paragraph, and where enforcement applies
 
