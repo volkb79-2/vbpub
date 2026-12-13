@@ -14,7 +14,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   repeated rows with the same marker, message identity, and sidechain status
   count once, while repeated tool blocks within one row remain separate
   occurrences. Boundary-only message usage has no owning row and is absent
-  from block/session aggregates; condensed reports count duplicate and
+  from block/session aggregates; condensed reports count non-owner and
   unowned rows, and show `—` when an agent row has no counted calls. The
   `extract-usage` family report can include boundary-only usage that
   `extract-report` cannot assign. Claude messages with recorded usage but no

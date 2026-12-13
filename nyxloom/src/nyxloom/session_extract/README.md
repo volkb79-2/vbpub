@@ -130,12 +130,13 @@ counted once per safe `message.id` and attributed to the first rendered
 non-boundary row for that message. Every other rendered row for the same
 message has blank usage fields and is marked `usage_duplicate`, including a
 boundary row that renders *before* the owner: the marker means "not the usage
-owner for accounting", not "a later copy in source order". Boundary-only
-messages have no row to own their usage, so their boundary rows are marked
-`usage_unowned` and also have blank usage fields. Both are excluded from block
+owner for accounting", not "a later copy in source order", and not evidence
+that the row repeats the same content. Boundary-only messages have no row to
+own their usage, so their boundary rows are marked `usage_unowned` and also
+have blank usage fields. Both are excluded from block
 aggregates, with separate `n_duplicate_rows` and `n_unowned_rows` counters in
-report-sheet JSON and matching `duplicates`/`unowned` columns and footer counts
-in the condensed table. When a block has no counted trailing calls, its
+report-sheet JSON and `non-owner`/`unowned` columns and footer counts in the
+condensed table. When a block has no counted trailing calls, its
 `↳agents` call and token sums show `—` instead of a measured zero. Source
 `model`, `effort`, tool names, and timestamps remain row facts when the source
 marker identifies one record, even if it has no safe `message.id`; they are
@@ -154,12 +155,18 @@ indices, and tool indices stay aligned with those unique calls. If the first
 copy of a safe message ID has an unusable timestamp, a later timestamp-qualified
 copy supplies that call's index timestamp.
 
-The CSV columns `usage_duplicate` and `usage_unowned` identify the two withheld
-usage states; `usage_duplicate` means another rendered row owns the message's
-usage for accounting (whatever its source position, including a boundary row
-that renders before the owner), while `usage_unowned` means no rendered row can
-own it. `report-detailed` shows a `USAGE_STATE` column with the cell value
-`duplicate` or `unowned`, and per-call JSON uses the same boolean field names.
+The CSV columns `usage_duplicate` and `usage_unowned` retain their legacy
+duplicate terminology for tooling compatibility, but they are accounting
+ownership markers, not content comparisons. `usage_duplicate` marks a row whose
+message usage another rendered row owns for accounting, whatever its source
+position; a boundary row that renders before its owner is therefore marked even
+though it contains no repeated content, and the report-sheet JSON
+`n_duplicate_rows` count is the number of such rows. `usage_unowned` means the
+message has usage but no rendered non-boundary owner. `report-detailed` shows a
+`USAGE_STATE` column whose cells are blank, `non-owner`, or `unowned`, with an
+explanatory legend under the table; the condensed table labels its aggregate
+column and footer count `non-owner` and keeps `unowned` separate. Per-call JSON
+uses the same boolean field names.
 Every CSV report appends these two fixed columns after all previously existing
 columns, including Pi usage/cost and profile columns, so existing column
 positions stay stable. Their cells are `True` or `False`. Consumers that
