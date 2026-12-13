@@ -1488,8 +1488,9 @@ measured by the slice oom_kill delta; not a lane FAIL; a run-gate
 `BUDGET_EXCEEDED` verdict, read only from a line in this run's `lane.log` that
 starts with the requested lane's verdict prefix (or its exact `.shard<K>of<N>`
 form), is never 76 and keeps run-gate's exit 4; similar lane names, quoted
-output, and words in the lane's own output never decide either. A PASS is read
-only when `job.log` contains the runner's whole timestamped line
+output, and words in the lane's own output never decide either. A shard PASS is
+reported as `SHARD PASS (not a full-run PASS; ...)`, never as the run's full-run
+verdict. A PASS is read only when `job.log` contains the runner's whole timestamped line
 `^<UTC timestamp> checkout <path> at <sha>$`; the job's echoed run-gate argv
 is not a binding. Every setting
 is a `CONTROLLER_REMOTE_*` variable in
