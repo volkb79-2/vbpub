@@ -356,6 +356,8 @@ def _all_projects(root: Path, **overrides: str) -> Path:
                     '[project.optional-dependencies]\ntest = ["pytest>=8", "pytest-cov>=6"]\n',
         "libraries__cli-extended": '[project]\nname = "cli-extended"\ndependencies = []\n'
                                    '[build-system]\nrequires = ["setuptools==1", "wheel==3"]\n',
+        "wordpress-salvage": '[project]\nname = "wordpress-salvage"\ndependencies = ["requests>=2"]\n'
+                             '[project.optional-dependencies]\ntest = ["beautifulsoup4>=4"]\n',
     }
     base.update({key.replace("/", "__"): value for key, value in overrides.items()})
     return _tree(root, **base)
@@ -481,6 +483,7 @@ def _real_estate_layout(tmp_path):
     (tmp_path / "libraries").mkdir()
     (tmp_path / "libraries" / "cli-extended").symlink_to(REPO_ROOT / "libraries" / "cli-extended")
     (tmp_path / "libraries" / "patchseries").symlink_to(REPO_ROOT / "libraries" / "patchseries")
+    (tmp_path / "wordpress-salvage").symlink_to(REPO_ROOT / "wordpress-salvage")
     return tmp_path
 
 
@@ -3752,7 +3755,7 @@ def test_zero_release_image_base_and_cli_extended_source_are_explicit():
     assert "docker compose version" in dockerfile
     assert 'packages="$packages docker-cli"' in dockerfile
     assert ': "${base_image:=tester-base:local}"' in builder
-    assert '--base-image) base_image=${2:?}; shift 2 ;;' in builder
+    assert '--base-image) base_image=${2:?}; base_image_explicit=1; shift 2 ;;' in builder
     assert 'build_args+=(--build-arg "TESTER_UNIFIED_BASE_IMAGE=$base_image")' in builder
     assert 'tester_gate_args+=(--image "$base_image")' in builder
     assert 'cmru tester-gate "${tester_gate_args[@]}" /bin/true' in builder
