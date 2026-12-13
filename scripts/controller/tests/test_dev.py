@@ -399,6 +399,20 @@ class ArgvTests(DevCase):
         self.assertEqual(listed.returncode, 0, listed.stderr)
         self.assertIn(" r1002 ", listed.stdout)
 
+    def test_a_config_refusal_reports_the_loaders_diagnostic_and_status(self) -> None:
+        controller_home = self.home / "controller"
+        controller_home.mkdir()
+        host_file = controller_home / ".env.controller.local"
+        host_file.write_text("AGENT_DEV_HOST=v1001\nnot-an-assignment\n")
+        proc = self.run_dev("--dry-run", "-p", "cmru", "test")
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn(
+            f"cannot interpret configuration line 2 of {host_file}: unsupported shell construct 'not-an-assignment'",
+            proc.stderr,
+        )
+        self.assertNotIn("AGENT_DEV_HOST is not set", proc.stderr)
+        self.assertEqual(proc.stderr.splitlines()[-1], "dev: exit 2")
+
     def test_profiles_cannot_override_the_safety_invariants(self) -> None:
         base = PROFILES.read_text()
         edits = {f"{key}-in-defaults": base.replace("[defaults]\n", f"[defaults]\n{key} = {value}\n", 1)
@@ -773,7 +787,13 @@ class RemoteTests(DevCase):
         self.set_images("host", **{PY_IMAGE.replace(":", "__"): {"id": image_id("stale"), "label": ""}})
         proc = self.run_dev("-p", "cmru", "run", "--", "true")
         self.assertEqual(proc.returncode, 2, proc.stderr)
-        for text in (PY_IMAGE, image_id("stale"), image_id(PY_IMAGE), "push-image.sh"):
+        for text in (
+            PY_IMAGE,
+            image_id("stale"),
+            image_id(PY_IMAGE),
+            "host copy is stale against the cockpit source",
+            "push-image.sh",
+        ):
             self.assertIn(text, proc.stderr)
         self.assertEqual((self.runs(), self.work().exists(), (self.home / "host-admission").exists()), ([], False, False))
         self.assertEqual(len(self.hx_scripts()), 1)

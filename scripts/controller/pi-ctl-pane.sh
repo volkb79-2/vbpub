@@ -22,7 +22,7 @@ command -v flock >/dev/null 2>&1 || {
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh disable=SC1091
 . "$SCRIPT_DIR/lib.sh"
-controller_load_config
+controller_load_config || exit 2
 controller_source_env_files
 
 role=$1

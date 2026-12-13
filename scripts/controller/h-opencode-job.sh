@@ -10,7 +10,7 @@ set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
-controller_init
+controller_init || exit 2
 [[ $# == 3 ]] || { echo "usage: $0 <worktree> <prompt-file> <run-name>" >&2; exit 2; }
 worktree=$(realpath -e -- "$1") || exit 2
 prompt=$(realpath -e -- "$2") || exit 2

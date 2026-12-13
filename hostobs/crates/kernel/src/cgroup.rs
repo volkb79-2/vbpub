@@ -947,7 +947,7 @@ impl CgroupSnapshot {
     }
 }
 
-/// Read and parse one whole cgroup directory, file by file.
+/// Read and parse one cgroup directory, file by file.
 ///
 /// The order of the files is [`CGROUP_FILES`]'s, so two runs over the same tree produce the
 /// same `CgroupSnapshot` (a test asserts it).
@@ -957,8 +957,25 @@ pub fn read_cgroup<F: Fs>(
     bounds: Bounds,
     topology: &dyn TopologySource,
 ) -> CgroupSnapshot {
+    read_cgroup_files(fs, dir, &CGROUP_FILES, bounds, topology)
+}
+
+/// Read and parse the named cgroup files of one directory.
+///
+/// The caller names the files a tick publishes, so a file that no registered metric reads is
+/// never opened (HOB-76). Each name carries its own absence semantics, and a name the parsers
+/// do not know is a [`KernelError::NotAValue`] failure in the snapshot, never an invented
+/// reading. The snapshot keeps the caller's order, so two runs over the same tree with the
+/// same list are equal.
+pub fn read_cgroup_files<F: Fs>(
+    fs: &F,
+    dir: &Path,
+    files: &[(&'static str, Absence)],
+    bounds: Bounds,
+    topology: &dyn TopologySource,
+) -> CgroupSnapshot {
     let mut snapshot = CgroupSnapshot::default();
-    for (file, absent) in CGROUP_FILES {
+    for &(file, absent) in files {
         let parsed = match read_file(fs, dir, file, bounds, absent) {
             Ok(bytes) => parse_cgroup_file(file, &bytes, bounds, topology),
             Err(error) => Err(error),

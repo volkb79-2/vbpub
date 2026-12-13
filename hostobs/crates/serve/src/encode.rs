@@ -65,6 +65,27 @@ pub fn push_string(out: &mut String, text: &str) {
     out.push('"');
 }
 
+/// The rendered length of `text` as a JSON string, quotes included, exactly as [`push_string`]
+/// writes it: `"` and `\` take two bytes, a control character six (`\u0000`), and every other
+/// character its own UTF-8 byte count. The reply bound is computed with this rather than with a
+/// pessimistic "escape everything" rule, because this encoder never escapes a non-ASCII
+/// character.
+#[must_use]
+pub fn string_bytes(text: &str) -> usize {
+    let mut bytes = 2;
+    for character in text.chars() {
+        let code = u32::from(character);
+        bytes += if character == '"' || character == '\\' {
+            2
+        } else if code < 0x20 || code == 0x7F {
+            6
+        } else {
+            character.len_utf8()
+        };
+    }
+    bytes
+}
+
 /// `text` as a JSON string.
 #[must_use]
 pub fn json_string(text: &str) -> String {

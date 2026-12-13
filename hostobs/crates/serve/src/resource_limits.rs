@@ -20,7 +20,7 @@
 
 use crate::args::{ArgError, Obj};
 use crate::codes::Code;
-use crate::encode::push_string;
+use crate::encode::{push_string, string_bytes};
 
 /// The longest accepted systemd unit name (a `name` of WIRE §4.2 is 64 bytes; a unit file name
 /// is longer, and the kernel's own limit is 255 for a file name).
@@ -53,19 +53,24 @@ pub fn args(text: &[u8]) -> Result<LimitsArgs, ArgError> {
 
 /// Whether `name` is a systemd unit name this reader accepts.
 ///
-/// The grammar is systemd's own charset (`A-Za-z0-9`, `:`, `_`, `.`, `@`, `\`, `-`), without a
-/// leading `-` and at most [`MAX_UNIT_BYTES`]. This decides only that the name is *shapeable*: it
-/// never decides that the unit exists, and it is never evidence of trust (WIRE §4.13).
+/// The grammar is systemd's own charset (`A-Za-z0-9`, `:`, `_`, `.`, `@`, `\`, `-`), applied to
+/// **every** byte including the first, without a leading `-` and at most [`MAX_UNIT_BYTES`]. A
+/// first-byte-only test is not the grammar: it accepted a name whose openers are outside the
+/// charset (`é` is not `-`, so it passed the old first-byte check). This decides only that the
+/// name is *shapeable*: it never decides that the unit exists, and it is never evidence of
+/// trust (WIRE §4.13).
 #[must_use]
 pub fn unit_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    if !matches!(bytes.next(), Some(first) if first != b'-') {
+    let bytes = name.as_bytes();
+    let Some(first) = bytes.first() else {
         return false;
-    }
-    name.len() <= MAX_UNIT_BYTES
-        && bytes.all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'@' | b'\\' | b'-')
-        })
+    };
+    bytes.len() <= MAX_UNIT_BYTES && *first != b'-' && bytes.iter().all(|byte| unit_byte(*byte))
+}
+
+/// One byte of systemd's unit-name charset.
+fn unit_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'.' | b'@' | b'\\' | b'-')
 }
 
 /// The state of one fact leaf (WIRE §4.13's closed vocabulary).
@@ -326,6 +331,22 @@ pub enum LimitsRefusal {
     /// The probe could not answer at all, or the resolver's answer established nothing about
     /// the unit (it never said `not-found` and this build could not ask systemd).
     Internal,
+    /// The resolved `ControlGroup` is absolute but not normalised (`..`, `.`, duplicate
+    /// separators or a trailing slash).
+    CgroupPathNotNormalised,
+    /// No acquisition has completed for the named unit yet; a refresh is in flight.
+    FactsCold,
+    /// The published record is older than the configured maximum age; a refresh was admitted,
+    /// or the queue was full and the old record itself was the answer.
+    FactsStale,
+    /// A cold request found the acquisition queue full, so its refresh was not admitted.
+    FactsOverloaded,
+    /// An enclosing slice directory vanished before the record could be read; the state is
+    /// repeated while its entry is fresh and refreshed after the maximum age.
+    FactsSourceLost,
+    /// The complete record would not fit the reply bound; the state is repeated while its
+    /// entry is fresh and refreshed after the maximum age.
+    FactsTooLarge,
 }
 
 impl LimitsRefusal {
@@ -338,6 +359,12 @@ impl LimitsRefusal {
             LimitsRefusal::CgroupPathNotAbsolute => Code::CgroupPathNotAbsolute,
             LimitsRefusal::UnitNotRunning => Code::UnitNotRunning,
             LimitsRefusal::Internal => Code::Internal,
+            LimitsRefusal::CgroupPathNotNormalised => Code::CgroupPathNotNormalised,
+            LimitsRefusal::FactsCold => Code::FactsCold,
+            LimitsRefusal::FactsStale => Code::FactsStale,
+            LimitsRefusal::FactsOverloaded => Code::FactsOverloaded,
+            LimitsRefusal::FactsSourceLost => Code::FactsSourceLost,
+            LimitsRefusal::FactsTooLarge => Code::FactsTooLarge,
         }
     }
 }
@@ -393,6 +420,68 @@ fn push_slice(out: &mut String, row: &SliceRow) {
     out.push_str(",\"memory\":");
     push_domain(out, &row.psi.memory);
     out.push_str("}}");
+}
+
+/// The widest value a fact leaf may render, in bytes.
+///
+/// A `u64` is at most 20 digits. An `f64` is bounded at the acquisition boundary instead:
+/// [`f64_wire_bytes`] renders full decimal notation (no exponent), so a tiny value such as
+/// `1e-300` is hundreds of bytes, and a leaf budget without that refusal would not be a bound.
+pub const WORST_FACT_VALUE_BYTES: usize = 24;
+
+/// The widest fact leaf: `{"value":` 9 + a value ≤ [`WORST_FACT_VALUE_BYTES`] + `,"state":"`
+/// 10 + the longest state name (`not-implemented`, 15) + `"}` 2 would be 60, but a readable
+/// leaf's state is `value` (5), and a missing one has a null value (4): 50 is the true worst.
+pub const WORST_LEAF_BYTES: usize = 9 + WORST_FACT_VALUE_BYTES + 10 + 5 + 2;
+
+/// The punctuation one slice row spends around its strings and its 17 leaves.
+///
+/// Counted from `push_slice`: `{"unit":` 8, `,"control_group":` 17, `,"memory":{"current":`
+/// 21, `,"max":` 7, `,"high":` 8, `},` 2, `"cpu":` 6, `{"max":{"quota":` 16, `,"period":` 10,
+/// `}}` 2, `,"psi":` 7, `{"cpu":` 7, two domains of 75, `,"memory":` 10, `}}` 2 = 273.
+pub const WORST_ROW_BYTES: usize = 273 + 17 * WORST_LEAF_BYTES;
+
+/// The punctuation around the result: `{"unit":` 8, `,"control_group":` 17, `,"slices":[` 11
+/// and `]}` 2 = 38, plus one separator between every pair of rows.
+pub const RESULT_PUNCTUATION_BYTES: usize = 38;
+
+/// The envelope a reply adds around the result: the JSON line `{"ok":true,"corr":N,"result":R}`
+/// without its newline, with `N` at a `u32`'s 10 digits = 39. The binary REP's payload envelope
+/// is narrower (21), and WIRE §5.1 measures the JSON form including `,"corr":N`, so the check
+/// uses this one.
+pub const REP_ENVELOPE_BYTES: usize = 39;
+
+/// The decimal width the wire renderer gives `value`, in bytes.
+///
+/// `push_fact` renders an `f64` with `Display`; that is full decimal notation, never an
+/// exponent, so `1e-300` is over 300 bytes. The acquisition boundary refuses a value wider than
+/// [`WORST_FACT_VALUE_BYTES`] as `unknown`, which is what keeps [`WORST_LEAF_BYTES`] a bound
+/// rather than a hope.
+#[must_use]
+pub fn f64_wire_bytes(value: f64) -> usize {
+    format!("{value}").len()
+}
+
+/// The widest REP the result could render, from the strings known **before** any slice file is
+/// read: the requested `unit`, the resolved `control_group`, and each enclosing row's
+/// `(unit, control_group)`.
+///
+/// This is the arithmetic WIRE §4.13 states, and the worker checks it against the level's
+/// `max_reply_bytes` before the tree is read, so an oversized answer is `facts-too-large` rather
+/// than a complete record the encoder must replace with `internal`.
+#[must_use]
+pub fn reply_bytes_upper(unit: &str, control_group: &str, slices: &[(&str, &str)]) -> usize {
+    let mut bytes = RESULT_PUNCTUATION_BYTES
+        .saturating_add(string_bytes(unit))
+        .saturating_add(string_bytes(control_group))
+        .saturating_add(slices.len().saturating_sub(1));
+    for (row_unit, row_control_group) in slices {
+        bytes = bytes
+            .saturating_add(WORST_ROW_BYTES)
+            .saturating_add(string_bytes(row_unit))
+            .saturating_add(string_bytes(row_control_group));
+    }
+    bytes
 }
 
 /// The `result` member of one `resource-limits/1` REP, with WIRE §4.13's exact field names.
@@ -502,7 +591,22 @@ mod tests {
         ] {
             assert!(unit_name(accepted), "{accepted}");
         }
-        for refused in ["", "-p", "--property=x", "a/b", "a b", "a\"b"] {
+        for refused in [
+            "",
+            "-p",
+            "--property=x",
+            "a/b",
+            "a b",
+            "a\"b",
+            // Kills the first-byte-only check: each opener is outside the charset and none is
+            // `-`, so a check that tested only "first != '-'" accepted all three.
+            "$x",
+            "é.service",
+            "\u{7f}x",
+            " x",
+            // The whole-name half: a bad byte after a legal opener is refused too.
+            "a\u{85}b",
+        ] {
             assert!(!unit_name(refused), "{refused}");
         }
         // `a..b` is inside systemd's charset and the name is never one of our path components.
@@ -584,6 +688,15 @@ mod tests {
         );
         assert_eq!(LimitsRefusal::UnitNotRunning.code(), Code::UnitNotRunning);
         assert_eq!(LimitsRefusal::Internal.code(), Code::Internal);
+        assert_eq!(
+            LimitsRefusal::CgroupPathNotNormalised.code(),
+            Code::CgroupPathNotNormalised
+        );
+        assert_eq!(LimitsRefusal::FactsCold.code(), Code::FactsCold);
+        assert_eq!(LimitsRefusal::FactsStale.code(), Code::FactsStale);
+        assert_eq!(LimitsRefusal::FactsOverloaded.code(), Code::FactsOverloaded);
+        assert_eq!(LimitsRefusal::FactsSourceLost.code(), Code::FactsSourceLost);
+        assert_eq!(LimitsRefusal::FactsTooLarge.code(), Code::FactsTooLarge);
     }
 
     #[test]
@@ -616,5 +729,133 @@ mod tests {
         assert_ne!(super::FactValue::Max, super::FactValue::Null);
         assert_eq!(Fact::u64(7), Fact::u64(7));
         assert_ne!(Fact::u64(7), Fact::max());
+    }
+}
+
+#[cfg(test)]
+mod reply_size_tests {
+    use super::{
+        f64_wire_bytes, reply_bytes_upper, result_json, Fact, LimitsFacts, SliceRow,
+        MAX_UNIT_BYTES, REP_ENVELOPE_BYTES, RESULT_PUNCTUATION_BYTES, WORST_FACT_VALUE_BYTES,
+        WORST_LEAF_BYTES, WORST_ROW_BYTES,
+    };
+    use crate::encode::{json_string, string_bytes};
+
+    /// One row whose every leaf is the widest value the wire can carry.
+    fn widest_row(unit: &str, control_group: &str) -> SliceRow {
+        let fact = Fact::u64(u64::MAX);
+        let window = super::PsiWindow {
+            avg10: fact,
+            avg60: fact,
+            avg300: fact,
+        };
+        let domain = super::PsiDomain {
+            some: window,
+            full: window,
+        };
+        SliceRow {
+            unit: unit.to_owned(),
+            control_group: control_group.to_owned(),
+            memory: super::MemoryFacts {
+                current: fact,
+                max: fact,
+                high: fact,
+            },
+            cpu: super::CpuFacts {
+                max: super::CpuMaxFacts {
+                    quota: fact,
+                    period: fact,
+                },
+            },
+            psi: super::PsiFacts {
+                cpu: domain,
+                memory: domain,
+            },
+        }
+    }
+
+    #[test]
+    fn string_bytes_is_the_rendered_length_for_every_escape_shape() {
+        for text in ["", "a", "\"q\"", "\\", "\n\t", "\u{7f}", "é", "aé\"\\\u{1}"] {
+            assert_eq!(string_bytes(text), json_string(text).len(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_reply_bound_arithmetic_is_the_one_wire_states() {
+        assert_eq!(WORST_LEAF_BYTES, 9 + WORST_FACT_VALUE_BYTES + 10 + 5 + 2);
+        assert_eq!(WORST_LEAF_BYTES, 50);
+        assert_eq!(WORST_ROW_BYTES, 273 + 17 * WORST_LEAF_BYTES);
+        assert_eq!(RESULT_PUNCTUATION_BYTES, 38);
+        assert_eq!(REP_ENVELOPE_BYTES, 39);
+        // 38 is the result's punctuation alone (WIRE §4.13). The empty `unit` and
+        // `control_group` still render as two 2-byte `""` pairs, so the smallest result is
+        // 42 bytes, not 38: 8 + 2 + 17 + 2 + 11 + 2. Pin the arithmetic and the bytes
+        // `result_json` actually renders, so a future change cannot drift one without the other.
+        assert_eq!(reply_bytes_upper("", "", &[]), RESULT_PUNCTUATION_BYTES + 4);
+        let empty = LimitsFacts {
+            unit: String::new(),
+            control_group: String::new(),
+            slices: Vec::new(),
+        };
+        assert_eq!(result_json(&empty).len(), RESULT_PUNCTUATION_BYTES + 4);
+        // One row with empty strings spends the row punctuation, its 17 widest leaves and
+        // the two byte pairs each empty string renders: four around the result strings and
+        // four inside the row.
+        assert_eq!(
+            reply_bytes_upper("", "", &[("", "")]),
+            RESULT_PUNCTUATION_BYTES + WORST_ROW_BYTES + 8
+        );
+    }
+
+    #[test]
+    fn a_rendered_worst_case_result_is_below_its_upper_bound() {
+        let facts = LimitsFacts {
+            unit: "a".repeat(MAX_UNIT_BYTES),
+            control_group: String::from("/system.slice/foo.service"),
+            slices: vec![
+                widest_row("system.slice", "/system.slice"),
+                widest_row("-.slice", "/"),
+            ],
+        };
+        let json = result_json(&facts);
+        let rows: Vec<(&str, &str)> = facts
+            .slices
+            .iter()
+            .map(|row| (row.unit.as_str(), row.control_group.as_str()))
+            .collect();
+        let upper = reply_bytes_upper(&facts.unit, &facts.control_group, &rows);
+        assert!(
+            json.len() <= upper,
+            "the rendered result {} exceeds its upper bound {}",
+            json.len(),
+            upper
+        );
+        // The upper bound still fits the observer level's 16 KiB for this ordinary shape,
+        // which is why an ordinary record is served rather than refused.
+        assert!(upper + REP_ENVELOPE_BYTES <= 16 * 1024, "{upper}");
+    }
+
+    #[test]
+    fn the_observer_bound_is_crossed_by_depth_not_by_an_ordinary_record() {
+        let unit = "a".repeat(MAX_UNIT_BYTES);
+        let six = [("system.slice", "/system.slice"); 6];
+        let fifteen = [("system.slice", "/system.slice"); 15];
+        assert!(
+            reply_bytes_upper(&unit, "/system.slice/foo.service", &six) + REP_ENVELOPE_BYTES
+                <= 16 * 1024
+        );
+        assert!(
+            reply_bytes_upper(&unit, "/system.slice/foo.service", &fifteen) + REP_ENVELOPE_BYTES
+                > 16 * 1024,
+            "a deeper ancestor list is refused before the tree is read"
+        );
+    }
+
+    #[test]
+    fn a_f64_wider_than_the_leaf_budget_is_not_what_the_bound_covers() {
+        assert!(f64_wire_bytes(99.99) <= WORST_FACT_VALUE_BYTES);
+        assert!(f64_wire_bytes(1e-300) > WORST_FACT_VALUE_BYTES);
+        assert!(f64_wire_bytes(f64::MAX) > WORST_FACT_VALUE_BYTES);
     }
 }

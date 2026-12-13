@@ -37,132 +37,94 @@ estate's documented typo'd-slice hazard is why the reader requires `LoadState = 
 `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`. It refuses the
 request if any part of that chain cannot be established.
 
-The systemd read is one bounded `systemctl show` child (three properties, a two-second deadline
-and a 16 KiB output bound) started in `crates/act`, the one package `tools/check-lints.py` lets
-start a process. It runs on the server thread, so `resource-limits` is the second backend call
-allowed to block after `annotate` (PROBE-PROCESS.md §(b)); what bounds it is the deadline itself
-plus six byte-bounded file reads per slice. The resolution is kept for the rest of the published
-tick (`D-HOB126-1`), so the first request naming a unit in a tick starts the child while every
-request still pays its six byte-bounded slice reads. The map is capped at `MAX_CACHED_UNITS`
-(128 distinct names, the observer level's `max_connections`, each at most `MAX_UNIT_BYTES` 256 B,
-so about 40 KiB): when it is full a resolution is paid for and not kept, never evicted, so a name
-the tick already answered from the cache keeps that answer. The program is the configured
-`[resource_limits].systemctl_path`, never a compiled-in name looked up in `PATH`. Two alternatives stay rejected: a system-bus client
-of our own (no such crate is in the lock file, and a hand-rolled bus is a second protocol to
-keep correct) and a worker pool with completion events (PROBE-PROCESS.md §(b), lost with D5).
+**Verified membership, not a prefix.** The authored-root test is a component-wise descendant
+test on a normalised path, not a string prefix and not a comparison of whatever bytes systemd
+printed. `..`, `.`, a duplicate separator and a trailing separator are refused before the
+comparison, so a `FragmentPath` cannot escape a root lexically: as text,
+`/usr/lib/systemd/system/../lib/evil.service` starts with the root, but as components it is not
+below it. The root list is normalised at start-up for the same reason, so two spellings of one
+root cannot disagree about what is authored. Equality with the root is refused too, because the
+root is the directory, not the unit file systemd loaded. The comparison is lexical on purpose:
+the only question here is whether the string systemd named is authored, and the files that are
+read afterwards come from a separately normalised absolute `ControlGroup`. Resolving a
+fragment symlink to its target would need a filesystem read whose answer differs by host, and an
+answer that cannot be established must stay `internal` rather than become a trust claim; whether
+a host's fragment directory is a symlink farm is a host fact, like the systemd client's reach,
+and the reader never opens the fragment at all. A property the answer did not carry, or carried
+twice, is `internal` for the same reason: the chain cannot be established from an omission, and
+last-wins would silently choose whichever duplicate systemd printed last. An explicitly empty
+`ControlGroup` remains `unit-not-running` — that is systemd saying it has no cgroup, not the
+reader missing a line.
 
-**`D-HOB126-1`: the resolution is keyed by the published sequence, never by a clock.** A tick is
-this protocol's unit of published state: every turn answers from exactly one published tick, so
-a resolution — a `control_group` or a refusal — carries that tick's attribution and nothing
-else. A wall-clock TTL was the alternative: it expires inside a tick, so
-two requests served under one tick could answer from two different resolutions with no published
-event between them to explain the difference, and a retry inside the tick could not be told
-whether it repeats the tick's answer. A `now_ns` key is the same mistake in a smaller shape: the
-driver sets the turn's clock at the top of every serve loop iteration (`begin_turn`), so every
-turn would look new and the cache would never be hit. The key is therefore `tick.seq()`, a new
-sequence clears the map (`store`), and
-`the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts` moves
-`begin_turn(3)` with the published sequence still 2 and asserts the resolver is not asked again.
+**One acquisition worker, and the serve turn never acquires a fact.** The systemd read is one
+bounded `systemctl show` child (three properties, a two-second deadline and a 16 KiB output
+bound) started in `crates/act`, the one package `tools/check-lints.py` lets start a process.
+The slice reads are the same byte-bounded reads the sampler's policy uses. Both run on one named
+worker thread, and the serve turn reads only that worker's published map: a request naming a cold
+unit enqueues one refresh with a non-blocking `try_send` and answers `facts-cold`; a record older
+than `facts_max_age_ms` answers `facts-stale`; a cold request whose refresh was refused by a full
+queue answers `facts-overloaded`; a vanished enclosing-slice directory answers
+`facts-source-lost`; a record that would not fit the observer reply bound answers
+`facts-too-large`. One refresh per name is in flight, so a retry loop collapses into the first
+request's work. A stored failure is repeated while its entry is fresh; a retry after
+`facts_max_age_ms` answers `facts-stale` and admits one refresh. The cost is a recovery latency
+of one maximum-age window, chosen over re-acquiring a structural failure on every retry. The worker computes the widest reply the record could render from the resolved strings
+before it reads any slice file, and refuses one over the observer's `max_reply_bytes` as
+`facts-too-large`; reading the tree first and answering `internal` afterwards would pay for the
+work it refuses and would report a fact that was never established. Every answer still finishes in the turn that parsed it and retains no connection,
+correlation id or pending reply (PROBE-PROCESS.md §(b), WIRE §4.13).
 
-**The slice facts stay per request.** They are the live facts a caller acts on: `memory.current`,
-`cpu.max` and both PSI windows move between requests inside a tick, and WIRE §4.13's premise is an
-annotation-grade reading of the host as it is when the caller asks. Caching the whole answer (facts
-and resolution together) stays rejected for that reason; caching the resolution is what removes
-the child without making the fact set stale.
+Why one worker and not a pool: a request never waits for its answer, so a pool would buy only
+parallel acquisition, while every worker multiplies the number of children a hostile or buggy
+client can cause at once. One worker bounds that by construction; the queue's entry bound is the
+second bound. A worker pool with completion routing was the alternative lost with D5: with no
+request record there is nothing to route a completion back to, and the map is the only state a
+later turn may read. A per-tick resolution cache (HOB-126, `D-HOB126-1`) is superseded: it bounded
+retained names, not work, and the serve turn still paid the child for every new name; it also
+served the resolution for a whole tick regardless of how old the fact had become. The
+acquisition timestamp is now compared with a configured maximum age, independent of the sampler
+tick, because the consumer's decision window — not the publication cadence — is what makes a
+limit fact trustworthy. The window's shipped value is derived from that cadence (five
+publication windows at `probe.tick_ms`), but it is its own key: a record that misses one
+publication is stale only when the configured window says so, not whenever a tick moves. `facts_max_age_ms`, `facts_max_entries` and `facts_max_bytes` are
+required configuration values with no inline fallback; the map evicts the oldest entry first at
+either bound.
 
-**The cache is process-wide, and refusals are shared like successes.** It sits on
-`ProbeBackend`, one per probe, so one observer's resolution — a refusal included — is every other
-observer's answer for the rest of that tick while the cache keeps it (the cap above). That is accepted because the resolution is a host
-fact about a name, not about the caller: the verb is served at `observer` only, where every
-allowed client may read the same fact, and a refusal is exactly as shareable as a `control_group`.
-A per-connection cache was rejected: it would multiply the children by observers and let two
-observers in one tick attribute different resolutions to the same published tick. The cost is
-that one client's churn also answers for everyone else for the rest of the tick, which is the
-exposure window HOB-133's per-uid credit is owed to meter.
+**No per-UID miss credit (`HOB-133` is superseded, not implemented).** The accepted design
+bounds *work*, not identities: one worker, one bounded queue, one in-flight refresh per name. A
+per-UID credit would still let N uids queue N refreshes and would add a meter whose window,
+replenishment and refusal (`rate-limited`/`too-many-requests`) nobody agreed on; the property the
+package needs is that a churn of names cannot delay an unrelated client or the stop path, and the
+queue plus the worker gives that without accounting for who asked. A full queue is reported as
+`facts-overloaded`, not as a rate limit.
 
-**Why resolution does not move off the serve thread.** PROBE-PROCESS.md §(b)'s no-worker rule is
-what decides "answers in the turn": a worker pool with completion events was lost with D5, and a
-resolution whose result arrives over a later turn would hold a reply across turns, which WIRE §5's
-"no request waits" forbids. Serving the bounded child on the serve thread is admissible because
-the deadline bounds it; the cache is what stops a repeated name from paying that bound repeatedly.
+**The slice facts are acquired with the resolution, not per request.** `memory.current`,
+`cpu.max` and both PSI windows move between requests, and a consumer acts on them; the answer to
+that is a bounded maximum age on the whole record, not a second read on every request. The cost
+is that a fresh record can be up to `facts_max_age_ms` old inside its window; the consumer sees
+that window in the configuration and in the retryable `facts-stale` answer, and a caller that
+needs a new reading waits for the next acquisition rather than forcing one. Reading the six files
+per request (the pre-P-2 contract) is rejected: it put six bounded reads on the serve turn per
+request and made the reply's latency depend on the cgroup tree, not on the published map.
 
-**Single flight is a property of the turn, not of the cache.** `get` → resolve → `store` is
-single-flight today only because the serve turn is single-threaded: `resource_limits` is
-dispatched inline and the cache's mutex is never held across the child. If serving ever becomes
-concurrent, two misses on one name resolve twice and the later `store` wins; nothing serialises
-them. Within the cap that makes "at most one resolution per name per tick" a guarantee per tick
-*and* per single-threaded turn, and a concurrent server has to revisit it.
-
-The unit's quality vocabulary is translated to the four wire states in exactly one place,
-`crates/kernel/src/resource_limits.rs`; the probe copies the four states variant for variant and
-adds no second interpretation.
-
-**The deployment grants the reader reads and nothing else.** The installed unit
-(`deploy/systemd/hostobs-probe.service`) needed no change for this adapter, and that is a
-result rather than an omission. `ProtectSystem=strict` mounts the whole hierarchy except
-`/dev`, `/proc` and `/sys` read-only, so the configured program, both fragment roots and
-`/etc/hostobs/hostobsd.toml` stay readable, and `ProtectControlGroups=yes` does the same for
-`/sys/fs/cgroup`; read-only is enough for a reader. `RestrictAddressFamilies=AF_UNIX` already
-covers the pathname unix socket `systemctl` connects to and the three listening sockets, and
-`PrivateNetwork=yes` costs the resolver nothing because a network namespace does not unshare a
-filesystem socket, and `SystemCallFilter=@system-service` already includes `@process`, so starting
-the child needs no change either. No `ReadOnlyPaths=`, `BindPaths=`, `BindReadOnlyPaths=`, `TemporaryFileSystem=`
-or `InaccessiblePaths=` entry is added: a path exception would be a second place to keep the
-deployment's paths in sync with the configuration, and it would buy nothing that a read-only
-mount does not already give. `python/tests/test_deploy_units.py` pins the argument (ProtectSystem
-is `strict`, none of those five keys is set, `AF_UNIX` is the only address family,
-`PrivateNetwork` is present and the configured program and roots live under `/usr` and `/etc`).
-The slice reads are anchored at the cgroup mount, not at the sampler's root. systemd's
-`ControlGroup` is by definition the path below the cgroup mount, so the six files are read at
-`/sys/fs/cgroup<ControlGroup>`. Reusing `probe.cgroup_root` for them was the alternative, and it is
-rejected: PROBE-PROCESS.md §(g) licenses that key to be a subtree or a fixture tree, so re-rooting
-systemd's absolute paths under it makes a healthy slice answer `unsupported` for six files that
-exist — a complete, plausible reply that says the wrong thing. The read root is therefore a fixed
-host fact and not a configuration key. The slice chain is read out of that same path —
-`slice_ancestors` walks the `.slice` components of the resolved absolute `ControlGroup` — so a
-`loaded` unit whose `ControlGroup` is empty has no chain to walk, and it answers `unit-not-running`
-(WIRE §4.13) rather than with a partial fact set.
-
-Reading systemd's `Slice` property is the recorded alternative to that refusal: a fourth `-p` on the
-same `systemctl show` child, not a guess, would let a loaded-but-not-running `.service` still answer
-its ancestor slices, with the reply's `control_group` absent. Its cost is exactly that —
-`control_group` becomes nullable, so every consumer must tell "this build did not ask" apart from
-"the unit has no cgroup". It is not taken now: a nullable field outlives the round that adds it, and
-the queue that wants it (HOB-124's vm-lab retarget, slice limits for a unit that is not running)
-can pay for it in its own contract change. When that request arrives, this paragraph is the answer to
-"why not now".
-
-Two facts stay host facts, and no gate here proves them: whether the configured program exists
-and can reach a running systemd, and whether a real cgroup tree answers the six reads. A third
-assumption is the cgroup namespace: the probe must read the same cgroup tree systemd answers from.
-A probe whose cgroup namespace differs (the containerised deployment HOB-124 exists for) answers
-`unknown` for a slice it cannot see — "could not be determined" — and never `unsupported`, which
-would claim the kernel lacks the files.
-
-**The child's program is a deployment fact.** `systemctl_path` is required, absolute and
-without `..`; the probe validates its shape at start-up and never its existence, so a host with
-no systemd client still starts and refuses each `resource-limits` request with `internal` — this
-build could not ask systemd, which is a different fact from `unit-unresolvable` (systemd reports
-that one itself, as `LoadState=not-found`). A bare `systemctl` resolved from `PATH` was rejected:
-the installed unit's
-`PATH` begins at `/usr/local/bin`, where a stray program would silently replace systemd's own
-client, and an inline name in code is a deployment fact hidden from the review that owns the
-configuration.
-
-`cpu.max` stays as quota and period. Dividing them into one derived number would lose the kernel's
-inputs, make `max` look numeric, and hide how callers should compare a child with its ancestors. A
-quota of `max` is no quota, not a very large quota; period remains its own value. PSI `avg10`,
-`avg60` and `avg300` remain their kernel-provided windows at the slice and each ancestor.
+**The map is process-wide and shareable.** It sits on `ProbeBackend`, one per probe, so one
+observer's `control_group`, refusal or retryable state is every observer's answer while it is
+fresh. That is accepted because the fact is about a name, not about the caller: the verb is
+served at `observer`, where every allowed client may read the same host fact. A per-connection
+map was rejected: it would multiply the children by observers and let two observers attribute
+different acquisitions to the same name with no published event between them.
 
 The public refusal vocabulary is closed: `unit-unresolvable` (systemd cannot resolve the unit),
 `unit-not-loaded` (not loaded from an authored fragment root, including transient or typo-created
-slices), `unit-not-running` (loaded, and its `ControlGroup` is empty because it is not running),
-`cgroup-path-not-absolute` (the `ControlGroup` it did resolve is not absolute), `unsupported` (the
-kernel does not provide a fact), `not-implemented` (this build does not read a fact), and `unknown`
-(the fact could not be determined). The last three are fact states; they are not interchangeable,
-and `budget` is never used for them. The verb is served at `observer`: the probe resolves one
-unit through systemd and reads each enclosing slice. No gate proves a real host's systemd or
-cgroup answer; only a host run does (the adapter's seams are what the gate tests).
+slices), `unit-not-running` (loaded, and its `ControlGroup` was explicitly empty because it is
+not running), `cgroup-path-not-absolute` (the `ControlGroup` it did resolve is not absolute),
+`cgroup-path-not-normalised` (it is absolute but carries `..`, `.`, a duplicate separator or a
+trailing slash), and the retryable acquisition states `facts-cold`, `facts-stale`,
+`facts-overloaded`, `facts-source-lost` and `facts-too-large`. Fact states stay `unsupported`
+(the kernel does not provide a fact), `not-implemented` (this build does not read a fact) and
+`unknown` (the fact could not be determined). The fact states are not interchangeable, and
+`budget` is never used for them. The verb is served at `observer`: one worker resolves a unit
+through systemd and reads each enclosing slice; the serve turn answers from the published map.
 
 **The unit name is shaped before any resolver sees it.** `unit` is 1..256 bytes of systemd's own
 charset: the class `[A-Za-z0-9:_.@\-]` plus the backslash `\` systemd uses to escape a
@@ -369,6 +331,39 @@ not deletion), a rename keeps its id with an updated label, and a retired key th
 reappears is minted again with a fresh id and never reused (`Incarnation::UNASSIGNED` is
 0 and ids start at 1). Process identity is `(boot_id, pid, start_ticks)` for the same
 reason: a bare pid is recycled.
+
+## Data model: why a cgroup name that is not UTF-8 is counted, not escaped
+
+A label is the cgroup's real path relative to the configured root, carried as a UTF-8 string
+(WIRE §4.7). The filesystem's names are bytes, so a name can exist that no label can carry.
+D-P6A-2 settles that case by counting: the walk counts the directory once in
+`probe.cgroups_skipped`, publishes nothing for it or its subtree, and never invents a
+spelling. `kernel::fs::Entry` keeps the name as the bytes the filesystem reports (`OsString`)
+and offers `Entry::label()`, so the listing does not decide for the producer and the producer
+never receives a rendered name it could mistake for the cgroup's.
+
+Rejected alternatives:
+
+- **A percent (or other) escape, published as a row.** It needs a new WIRE rule — an escape
+  prefix, the escape of the prefix itself, and a way for a client to tell an escaped label
+  from an ordinary one — and it changes what `path`/`prefix` selectors mean. The cheapest
+  forms are also not injective across every byte name without escaping every ordinary label.
+- **A lossy rendering (`to_string_lossy`).** This is what the code accidentally did before:
+  one replacement character can stand for many distinct byte names, two different cgroups
+  collapse into one label, and since the invented path resolves to whatever real directory
+  carries the rendering, a row can point at the wrong directory. A consumer cannot tell the
+  row from the cgroup it names.
+- **Refusing at start-up.** A cgroup can be created after start-up (a delegated subtree), so
+  a start-up refusal is not a stable rule, and one odd name would make the probe unstartable
+  for every other cgroup.
+- **Descending with the raw path and labelling descendants under the parent.** Every
+  descendant's label would have to carry the unlabelled component, so no descendant is
+  addressable either; giving rows the parent's label would give a row a label that is not its
+  path.
+
+The accepted cost: such a cgroup and its subtree are invisible to clients, and the only
+signal is the lower-bound counter `probe.cgroups_skipped`. The alternative is an
+addressable-looking row that names the wrong thing.
 
 ## Data model: why quality is a mandatory column
 

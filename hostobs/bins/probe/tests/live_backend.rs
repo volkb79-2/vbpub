@@ -7,7 +7,8 @@ use hostobs_kernel::fs::RealFs;
 use hostobs_kernel::identity::cgroup_identity;
 use hostobs_kernel::procfs::Roots;
 use hostobs_model::quality::Quality;
-use hostobs_probe::live::{HostFacts, ProbeBackend};
+use hostobs_probe::hostfacts::HostFactsHandle;
+use hostobs_probe::live::ProbeBackend;
 use hostobs_probe::sampler::{Published, Sampler, SamplerConfig, Tick};
 use hostobs_proto::dict::Entry;
 use hostobs_proto::envelope::{check_end, check_rep};
@@ -49,10 +50,10 @@ fn fixture_annotator() -> Annotator {
     Annotator::new(50, 64).expect("deployed annotation limits")
 }
 
-fn host_facts() -> HostFacts {
+fn host_facts() -> HostFactsHandle {
     // This file never asks a host fact; a `resource-limits` request here would be refused
     // `internal` rather than answered from a fixture that is not a host.
-    HostFacts::refusing()
+    HostFactsHandle::refusing()
 }
 
 fn identity() -> Identity {

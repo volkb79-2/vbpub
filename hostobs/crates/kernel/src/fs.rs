@@ -27,6 +27,7 @@
 //!   two inodes at one path are two identities.
 
 use core::fmt;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use crate::quality::QualityCode;
@@ -47,8 +48,12 @@ pub enum EntryKind {
 /// One listed name.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entry {
-    /// The entry's own name (one path component).
-    pub name: String,
+    /// The entry's own name, one path component, exactly the bytes the filesystem reports.
+    ///
+    /// A cgroup name is bytes, while the wire carries a path label as a UTF-8 string (WIRE
+    /// §4.7). A name that is not valid UTF-8 therefore has no label; ask [`Entry::label`]
+    /// rather than joining this name into one.
+    pub name: OsString,
     /// What it is.
     pub kind: EntryKind,
 }
@@ -58,6 +63,26 @@ impl Entry {
     #[must_use]
     pub const fn is_dir(&self) -> bool {
         matches!(self.kind, EntryKind::Directory)
+    }
+
+    /// The name as the UTF-8 path label the wire carries, or `None` when the listed name is
+    /// not valid UTF-8.
+    ///
+    /// No lossy and no escaped spelling is offered (D-P6A-2): a label is the cgroup's real
+    /// relative path, so an invented spelling would name a cgroup no client can address and
+    /// two distinct cgroups could share one label. The sampler counts such a name as skipped
+    /// instead (`bins/probe/src/sampler.rs`).
+    #[must_use]
+    pub fn label(&self) -> Option<&str> {
+        self.name.to_str()
+    }
+
+    /// One listed name from the filesystem's own bytes.
+    fn from_name(name: &OsStr, kind: EntryKind) -> Entry {
+        Entry {
+            name: name.to_os_string(),
+            kind,
+        }
     }
 }
 
@@ -342,10 +367,7 @@ impl Fs for RealFs {
                 Ok(file_type) if file_type.is_file() => EntryKind::File,
                 _ => EntryKind::Other,
             };
-            entries.push(Entry {
-                name: item.file_name().to_string_lossy().into_owned(),
-                kind,
-            });
+            entries.push(Entry::from_name(&item.file_name(), kind));
         }
         entries.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(entries)
@@ -406,8 +428,8 @@ impl MemFs {
 }
 
 /// True when `path` is a direct child of `parent` (one component deeper).
-fn is_child(parent: &Path, path: &Path) -> Option<String> {
-    let name = path.file_name()?.to_string_lossy().into_owned();
+fn is_child(parent: &Path, path: &Path) -> Option<OsString> {
+    let name = path.file_name()?.to_os_string();
     if path.parent() == Some(parent) {
         Some(name)
     } else {
@@ -447,18 +469,12 @@ impl Fs for MemFs {
         let mut entries: Vec<Entry> = Vec::new();
         for (file, ..) in &self.files {
             if let Some(name) = is_child(path, file) {
-                entries.push(Entry {
-                    name,
-                    kind: EntryKind::File,
-                });
+                entries.push(Entry::from_name(&name, EntryKind::File));
             }
         }
         for (directory, _) in &self.directories {
             if let Some(name) = is_child(path, directory) {
-                entries.push(Entry {
-                    name,
-                    kind: EntryKind::Directory,
-                });
+                entries.push(Entry::from_name(&name, EntryKind::Directory));
             }
         }
         entries.sort_by(|left, right| left.name.cmp(&right.name));
@@ -532,9 +548,9 @@ mod tests {
         let fs = RealFs::new();
         let entries = fs.list(&root, 8).expect("list");
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].name, "a");
+        assert_eq!(entries[0].label(), Some("a"));
         assert_eq!(entries[0].kind, EntryKind::File);
-        assert_eq!(entries[1].name, "inner");
+        assert_eq!(entries[1].label(), Some("inner"));
         assert!(
             entries.iter().all(|entry| !entry.is_dir()),
             "the listing reports what the directory holds, and `dir` has two files"
@@ -545,6 +561,29 @@ mod tests {
             "an over-long listing is refused, not silently cut"
         );
         assert_eq!(fs.list(&root.join("a"), 8), Err(FsError::NotADirectory));
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_keeps_its_bytes_and_has_no_label() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        let raw = OsString::from_vec(b"bad\xffname".to_vec());
+        fs.directory(PathBuf::from("/cg").join(&raw), 2);
+        let entries = fs.list(Path::new("/cg"), 8).expect("list");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].name, raw,
+            "the listed name is the bytes the tree holds, not a rendering of them"
+        );
+        assert_eq!(
+            entries[0].label(),
+            None,
+            "a name the UTF-8 label cannot carry has no label; no lossy or escaped spelling is invented"
+        );
+        assert_eq!(entries[0].kind, EntryKind::Directory);
     }
 
     #[test]

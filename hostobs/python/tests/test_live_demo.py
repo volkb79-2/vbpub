@@ -131,6 +131,9 @@ class Verdict(unittest.TestCase):
                     "/etc/systemd/system",
                 ],
                 "systemctl_path": "/usr/bin/systemctl",
+                "facts_max_age_ms": 5000,
+                "facts_max_entries": 256,
+                "facts_max_bytes": 524288,
             },
         )
         self.assertEqual(

@@ -40,6 +40,9 @@ functional:
   Every file access goes through one
   root-anchored, read-only `Fs` trait carrying a byte bound, a line bound and an
   entry bound; every parse failure is a typed error carrying a quality code, never a zero.
+  A cgroup directory whose name is not valid UTF-8 has no path label: the sampler counts it in
+  `probe.cgroups_skipped` and publishes nothing for it or its subtree, never a lossy or escaped
+  spelling ([design rationale](docs/DESIGN-GUIDE.md#data-model-why-a-cgroup-name-that-is-not-utf-8-is-counted-not-escaped)).
 - **`store`** — the on-disk history and events store: a segment file is a sequence of
   `proto` payloads inside a checksummed record envelope (64-byte header, records with their
   own lengths and body CRCs, a 64-byte footer), with tier directories bounded by `keep_s`
@@ -58,7 +61,7 @@ functional:
   **Every write goes through one module**, `crates/store/src/fsio.rs`, and the `lint` lane
   refuses a write anywhere else (plan v4 §A.3). The byte layout is specified in
   [`docs/SEGMENT-FORMAT.md`](docs/SEGMENT-FORMAT.md).
-- **Observer host facts (HOB-124, served at `observer`):** `resource-limits/1` answers slice and ancestor memory limits, `cpu.max` quota/period, PSI and authored-unit resolution via `HOSTOBS_OBSERVER_SOCKET`, with trusted roots from the required `[resource_limits].authored_fragment_roots` and the systemd client named by the required absolute `[resource_limits].systemctl_path`; a missing table or key is a start-up refusal. Refusals are `unit-unresolvable`, `unit-not-loaded`, `unit-not-running`, `cgroup-path-not-absolute`, and `internal` when the probe cannot ask the resolver at all; each fact is `value`, `unsupported`, `not-implemented` or `unknown`. No gate here runs a real systemd or reads a real cgroup tree, so the adapter's seams are what is tested and a host or VM run is still owed. ([design rationale](docs/DESIGN-GUIDE.md#observer-host-facts-hob-124)).
+- **Observer host facts (HOB-124, served at `observer`):** `resource-limits/1` answers slice and ancestor memory limits, `cpu.max` quota/period, PSI and authored-unit resolution via `HOSTOBS_OBSERVER_SOCKET`, with trusted roots from the required `[resource_limits].authored_fragment_roots` and the systemd client named by the required absolute `[resource_limits].systemctl_path`; a missing table or key is a start-up refusal. Refusals are `unit-unresolvable`, `unit-not-loaded`, `unit-not-running`, `cgroup-path-not-absolute`, `cgroup-path-not-normalised`, and `internal` when the probe cannot ask the resolver at all; one bounded acquisition worker serves them plus the retryable `facts-cold`, `facts-stale`, `facts-overloaded`, `facts-source-lost` and `facts-too-large` states, and each fact is `value`, `unsupported`, `not-implemented` or `unknown`. No gate here runs a real systemd or reads a real cgroup tree, so the adapter's seams are what is tested and a host or VM run is still owed. ([design rationale](docs/DESIGN-GUIDE.md#observer-host-facts-hob-124)).
 
 The three crates are pure in the sense that matters: facts in, typed answers out, and every
 refusal is a typed error rather than a panic or an invented zero. The codec's refusals cover
@@ -229,7 +232,7 @@ gate wrappers, not a bare `run-gate` (which skips slot admission and refuses con
 on the main checkout). Locally, from this directory in a **linked worktree**:
 
 ```sh
-. "$HOME/controller/.env.controller.local"
+# no sourcing: the controller config is parsed by controller_init, never executed
 <repo>/scripts/controller/gate-run.sh lint        # then selftest, assay-r1, conformance
 ```
 
