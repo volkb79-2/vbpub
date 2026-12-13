@@ -2310,6 +2310,13 @@ def _resolve_release_drain_root(repo_root: Path, drain_root: Path | str) -> Path
     raw = Path(drain_root).expanduser()
     if not raw.is_absolute():
         raw = Path.cwd() / raw
+    current = Path(raw.anchor)
+    for part in raw.parts[1:]:
+        current /= part
+        if current.is_symlink():
+            raise RefusedBeforeChange(
+                f"release drain root path is or crosses a symlink: {current}"
+            )
     try:
         resolved = raw.resolve(strict=True)
     except FileNotFoundError as exc:
@@ -2331,6 +2338,22 @@ def _resolve_release_drain_root(repo_root: Path, drain_root: Path | str) -> Path
             f"worktree cannot delete retained evidence: caller={caller}, drain={resolved}"
         )
     return resolved
+
+
+def _require_release_drain_root_outside_transaction(
+    drain_destination: Path, transaction_root: Path,
+) -> None:
+    """Refuse a drain root inside the transaction worktree removed on success."""
+    transaction_root = transaction_root.resolve()
+    if (
+        drain_destination == transaction_root
+        or transaction_root in drain_destination.parents
+    ):
+        raise RefusedBeforeChange(
+            "release drain root must be outside the internal release transaction "
+            f"worktree, which is removed after success: transaction={transaction_root}, "
+            f"drain={drain_destination}"
+        )
 
 
 def _retained_coordinate_id(name: str, immutable_id: object) -> str:
@@ -3092,6 +3115,7 @@ def retain_success_outputs(
     retain_artifacts: bool,
     retain_evidence: bool = True,
     drain_root: Path | str | None = None,
+    drain_root_resolved: bool = False,
 ) -> list[Path]:
     """Move selected completed-release evidence out before deleting the worktree.
 
@@ -3116,23 +3140,25 @@ def retain_success_outputs(
     record. Root validation happens before any output move; each project's
     destination is validated before that project's first move. The caller keeps
     the internal transaction for inspection on refusal.
+
+    ``drain_root_resolved`` is for the release launcher, which resolves and
+    validates the root once in preflight and passes that exact path here. Direct
+    callers leave it false so their supplied root is validated at entry.
     """
     retained: list[Path] = []
     missing_evidence: list[str] = []
-    drain_destination = (
-        _resolve_release_drain_root(workspace.repo_root, drain_root)
-        if drain_root is not None
-        else None
-    )
+    if drain_root is None:
+        drain_destination = None
+    elif drain_root_resolved:
+        drain_destination = Path(drain_root)
+        if not drain_destination.is_absolute():
+            raise RuntimeError("a preflight-resolved release drain root must be absolute")
+    else:
+        drain_destination = _resolve_release_drain_root(workspace.repo_root, drain_root)
     transaction_root = workspace.path.resolve()
-    if (
-        drain_destination is not None
-        and (drain_destination == transaction_root or transaction_root in drain_destination.parents)
-    ):
-        raise RefusedBeforeChange(
-            "release drain root must be outside the internal release transaction "
-            f"worktree, which is removed after success: transaction={transaction_root}, "
-            f"drain={drain_destination}"
+    if drain_destination is not None:
+        _require_release_drain_root_outside_transaction(
+            drain_destination, transaction_root,
         )
     retention_root = drain_destination or workspace.repo_root.resolve()
     for name, raw_immutable_id in results.items():
@@ -3398,6 +3424,9 @@ def retain_success_outputs(
                     pass
             if not evidence_parent_existed:
                 current = evidence_parent
+                # This loop must stop at the destination project root and never
+                # remove its own root under either boolean operator in a
+                # hand-merged condition.
                 while current != destination_project_root and current.exists():
                     try:
                         current.rmdir()

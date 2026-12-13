@@ -158,3 +158,21 @@ def test_drain_root_is_a_single_existing_directory(tmp_path):
             retain_logs=True, retain_artifacts=False, drain_root=drain_file,
         )
     assert (workspace.path / "demo" / "logs" / "release.log").is_file()
+
+
+def test_drain_root_may_not_itself_be_a_symlink(tmp_path):
+    root = _repo(tmp_path)
+    workspace = transaction.ReleaseWorkspace(root, root / "internal", "cmru-release-x", BASE)
+    _sources(workspace)
+    real = tmp_path / "real-drain"
+    real.mkdir()
+    link = tmp_path / "linked-drain"
+    link.symlink_to(real, target_is_directory=True)
+    project = SimpleNamespace(project_root=root / "demo")
+
+    with pytest.raises(transaction.RefusedBeforeChange, match="path is or crosses a symlink"):
+        transaction.retain_success_outputs(
+            root, workspace, {"demo": project}, {"demo": "demo-v1"},
+            retain_logs=True, retain_artifacts=False, drain_root=link,
+        )
+    assert (workspace.path / "demo" / "logs" / "release.log").is_file()
