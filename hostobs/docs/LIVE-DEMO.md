@@ -30,7 +30,7 @@ watch example, then runs the launcher with ten one-second ticks against the
 container's private cgroup-namespace view:
 
 ```sh
-. "$HOME/controller/.env.controller.local"
+# no sourcing: the controller config is parsed by controller_init, never executed
 hostobs/tools/dev run -- bash -c 'set -eu
 target_dir="$(
   tools/cargo-offline.sh metadata --locked --offline --no-deps --format-version 1 |

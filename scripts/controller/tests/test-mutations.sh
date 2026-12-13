@@ -34,7 +34,7 @@ if ! CONTROLLER_TEST_PARALLEL_OD_STARTS=0 bash "$SCRIPT_DIR/test-wrappers.sh" > 
   exit 1
 fi
 echo 'PASS unmutated wrapper tests before wrapper mutation checks'
-for baseline in test-job-check.sh test-hardening-tools.sh test-gate-slots.sh test-pi-impl.sh test-pi-pidns.sh test-pi-review.sh test-pi-ctl.sh test-pi-ctl-send.sh; do
+for baseline in test-job-check.sh test-hardening-tools.sh test-controller-config.sh test-gate-slots.sh test-pi-impl.sh test-pi-pidns.sh test-pi-review.sh test-pi-ctl.sh test-pi-ctl-send.sh; do
   if ! bash "$SCRIPT_DIR/$baseline" > "$ROOT/${baseline%.sh}-unmutated.log" 2>&1; then
     cat "$ROOT/${baseline%.sh}-unmutated.log" >&2
     echo "FAIL: unmutated $baseline must pass before its mutants are judged" >&2
@@ -474,6 +474,18 @@ expect_killed codex-autoresume-limit-validation \
   env CODEX_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/codex-autoresume-limit-validation.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
 expect_killed controller-runs-dir-environment-override \
   env CONTROLLER_LIB_SCRIPT="$ROOT/mutants/scripts/controller/controller-run-dir-override.sh" bash "$SCRIPT_DIR/test-hardening-tools.sh"
+expect_killed controller-config-skip-statement-lines \
+  env CONTROLLER_LIB_SCRIPT="$ROOT/mutants/scripts/controller/controller-config-skip-statement-lines.sh" \
+    bash "$SCRIPT_DIR/test-controller-config.sh"
+expect_killed controller-config-keep-bad-expansion \
+  env CONTROLLER_LIB_SCRIPT="$ROOT/mutants/scripts/controller/controller-config-keep-bad-expansion.sh" \
+    bash "$SCRIPT_DIR/test-controller-config.sh"
+expect_killed controller-config-literal-ansi-c \
+  env CONTROLLER_LIB_SCRIPT="$ROOT/mutants/scripts/controller/controller-config-literal-ansi-c.sh" \
+    bash "$SCRIPT_DIR/test-controller-config.sh"
+expect_killed controller-config-swallow-host-refusal \
+  env CONTROLLER_LIB_SCRIPT="$ROOT/mutants/scripts/controller/controller-config-swallow-host-refusal.sh" \
+    bash "$SCRIPT_DIR/test-controller-config.sh"
 # The thinking default lives in the centralised config set now, so this mutant is a
 # VARIANT DIRECTORY (wrapper + lib.sh + .env.controller), addressed as <dir>/pi-impl.sh
 # like the lib-wrapper mutants above -- not a single .sh beside the others.

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -290,7 +291,7 @@ def test_start_refuses_a_missing_required_option(missing, capsys):
     assert missing in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("verb", ["status", "stop", "terminate-paused"])
+@pytest.mark.parametrize("verb", ["status", "stop", "force-stop", "terminate-paused"])
 def test_every_state_dir_verb_requires_an_explicit_state_dir(verb, capsys):
     parser = vm_lab.build_parser(GENERIC_PROFILE)
     with pytest.raises(SystemExit):
@@ -731,7 +732,7 @@ def test_console_reset_refuses_wrong_state_dir_and_stopped_guest(monkeypatch, tm
     assert calls == []
 
 
-@pytest.mark.parametrize("command", ["status", "stop", "terminate_paused", "destroy"])
+@pytest.mark.parametrize("command", ["status", "stop", "force_stop", "terminate_paused", "destroy"])
 def test_single_guest_verbs_refuse_the_other_profiles_guest(command, monkeypatch, tmp_path):
     docker_calls: list[list[str]] = []
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: labelled_guest(TRUENAS, tmp_path))
@@ -811,6 +812,57 @@ def test_resume_refuses_a_changed_guest_port_memory_or_cpu_count(tmp_path):
             vm_lab.check_runner_manifest(path, changed)
 
 
+def test_resume_accepts_omitting_the_config_disk_but_still_expects_it_afterwards(tmp_path):
+    """The install-then-boot-media-free workflow (VML-BL-34).
+
+    A guest recorded WITH a config disk must be resumable WITHOUT one: that is the documented second
+    stage, booting the installed disk with no media attached. The recorded entry is an input, so it is
+    kept in the record — a later resume still expects it — and the omission alone is not an identity
+    change. Refusing it (the old `differing: config_disk`) made `--resume` unusable for that stage.
+    """
+    path = tmp_path / "runner.json"
+    config_disk = tmp_path / "config.img"
+    base = tmp_path / "base.qcow2"
+    code = tmp_path / "OVMF_CODE_4M.fd"
+    variables = tmp_path / "OVMF_VARS_4M.fd"
+    for created, content in ((base, b"base"), (code, b"code"), (variables, b"vars"),
+                             (config_disk, b"config")):
+        created.write_bytes(content)
+    with_config = vm_lab.runner_manifest(
+        sized_profile(),
+        name="deb1",
+        base_disk=base,
+        firmware_code=code,
+        firmware_vars=variables,
+        image_id="sha256:image",
+        network="internal",
+        cgroup_parent="dev-background.slice",
+        host_ports={"fwd1": 2222},
+        config_disk=config_disk,
+    )
+    without_config = {k: v for k, v in with_config.items() if k != "config_disk"}
+    vm_lab.write_runner_manifest(path, with_config)
+
+    # omitting it is accepted
+    vm_lab.check_runner_manifest(path, without_config, allow_config_disk_omission=True)
+    # ...and the record still carries it, so the next resume expects it again
+    stored = json.loads(path.read_text())
+    assert "config_disk" in vm_lab.resume_runner_manifest(
+        stored,
+        expected=without_config,
+        serial_console=False,
+        boot_order="c",
+    )
+    # a DIFFERENT config disk is still an identity change, with or without the allowance
+    other = tmp_path / "other.img"
+    other.write_bytes(b"other")
+    changed = dict(without_config)
+    changed["config_disk"] = vm_lab.file_identity(other)
+    for allowance in (False, True):
+        with pytest.raises(RunnerError, match="differing: config_disk"):
+            vm_lab.check_runner_manifest(path, changed, allow_config_disk_omission=allowance)
+
+
 def test_truenas_manifest_keeps_its_historical_keys(tmp_path):
     manifest = manifest_for(TRUENAS, tmp_path, {"ssh": 2222, "https": 8443})
     assert (manifest["ssh_port"], manifest["https_port"]) == (2222, 8443)
@@ -871,3 +923,234 @@ def test_truenas_docker_argv_is_built_from_its_profile_values():
     environment = option_values(argv, "--env")
     assert environment[:3] == ["VM_NAME=deb1", "VM_SSH_PORT=2222", "VM_HTTPS_PORT=8443"]
     assert "VM_READONLY_MEDIA=/media/truenas-readonly.iso" in environment
+
+
+# --- force-stop: the explicit verb for a guest that ignores ACPI (VML-BL-12) --
+
+
+def test_force_stop_terminates_a_running_guest_and_keeps_its_state(monkeypatch, tmp_path, capsys):
+    """A guest that ignores ACPI is terminated with docker kill, and the disk is kept."""
+    guests = iter([labelled_guest(GENERIC_PROFILE, tmp_path),
+                   labelled_guest(GENERIC_PROFILE, tmp_path, running=False)])
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: next(guests))
+    docker_calls: list[list[str]] = []
+    monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))
+    calls = record_qmp(monkeypatch)
+    args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
+    assert vm_lab.cmd_force_stop(GENERIC_PROFILE, args) == 0
+    assert docker_calls == [["docker", "kill", "deb1"]]
+    assert calls == [(tmp_path.resolve() / "qmp.sock", "query-status")]
+    out = capsys.readouterr().out
+    assert "[force-stopped] deb1 QEMU process terminated without guest shutdown" in out
+    # the verb must never remove the container: that is `destroy`'s job, and it would lose the disk
+    assert not any(argv[:2] == ["docker", "rm"] for argv in docker_calls)
+
+
+def test_force_stop_still_terminates_when_qmp_does_not_answer(monkeypatch, tmp_path, capsys):
+    """The wedged-guest case: QMP is unreachable, and that is precisely why this verb exists."""
+
+    def no_qmp(_path, _command, *_a, **_k):
+        raise RunnerError("cannot connect to the QMP socket")
+
+    guests = iter([labelled_guest(GENERIC_PROFILE, tmp_path),
+                   labelled_guest(GENERIC_PROFILE, tmp_path, running=False)])
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: next(guests))
+    monkeypatch.setattr(vm_lab, "qmp_command", no_qmp)
+    docker_calls: list[list[str]] = []
+    monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))
+    args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
+    assert vm_lab.cmd_force_stop(GENERIC_PROFILE, args) == 0
+    assert docker_calls == [["docker", "kill", "deb1"]]
+    out = capsys.readouterr().out
+    assert "QMP did not answer" in out
+    assert "'unavailable'" in out
+
+
+def test_force_stop_still_terminates_when_qmp_answers_with_junk(monkeypatch, tmp_path, capsys):
+    """A half-crashed QEMU accepts the socket but emits unparseable JSON.
+
+    qmp_command parses every reply with json.loads, so junk raises JSONDecodeError (a ValueError). That is the
+    worst wedged-guest case, and the catch must include ValueError or the exception escapes before `docker kill`
+    and the guest is LEFT RUNNING — the inverse of this verb's contract.
+    """
+    import json as _json
+
+    def junk_qmp(_path, _command, *_a, **_k):
+        raise _json.JSONDecodeError("Expecting value", "", 0)
+
+    guests = iter([labelled_guest(GENERIC_PROFILE, tmp_path),
+                   labelled_guest(GENERIC_PROFILE, tmp_path, running=False)])
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: next(guests))
+    monkeypatch.setattr(vm_lab, "qmp_command", junk_qmp)
+    docker_calls: list[list[str]] = []
+    monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))
+    args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
+    assert vm_lab.cmd_force_stop(GENERIC_PROFILE, args) == 0
+    assert docker_calls == [["docker", "kill", "deb1"]]
+    out = capsys.readouterr().out
+    assert "QMP did not answer" in out
+
+
+def test_force_stop_refuses_an_other_profiles_guest(monkeypatch, tmp_path):
+    docker_calls: list[list[str]] = []
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: labelled_guest(TRUENAS, tmp_path))
+    monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))
+    calls = record_qmp(monkeypatch)
+    args = SimpleNamespace(name="tns-a", state_dir=str(tmp_path))
+    with pytest.raises(RunnerError, match="container 'tns-a' is not a managed vm-lab TCG VM"):
+        vm_lab.cmd_force_stop(GENERIC_PROFILE, args)
+    assert docker_calls == [] and calls == []
+
+
+def test_force_stop_refuses_a_state_directory_that_is_not_the_guest(monkeypatch, tmp_path):
+    """A mismatched state dir must refuse before killing anything."""
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: labelled_guest(GENERIC_PROFILE, other))
+    docker_calls: list[list[str]] = []
+    monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))
+    args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
+    with pytest.raises(RunnerError, match="state directory does not match container 'deb1'"):
+        vm_lab.cmd_force_stop(GENERIC_PROFILE, args)
+    assert docker_calls == []
+
+
+def test_force_stop_reports_an_already_stopped_guest_and_does_nothing(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        vm_lab, "docker_inspect", lambda _name: labelled_guest(GENERIC_PROFILE, tmp_path, running=False)
+    )
+    docker_calls: list[list[str]] = []
+    monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))
+    calls = record_qmp(monkeypatch)
+    args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
+    assert vm_lab.cmd_force_stop(GENERIC_PROFILE, args) == 0
+    assert docker_calls == [] and calls == []
+    assert "[aborted] deb1 is already exited" in capsys.readouterr().out
+
+
+# --- cleanup_failed_start: a failed start must never leave a guest running (VML-BL-13) ---
+
+
+class _FakeInspect:
+    """A docker inspect result object with the two fields cleanup_failed_start reads."""
+
+    def __init__(self, returncode: int, stdout: str) -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+
+
+def _state_json(running: bool) -> str:
+    return json.dumps({"Running": running})
+
+
+def _fake_clock(step: float | None = None):
+    """An increasing stand-in for vm_lab.time.
+
+    cleanup_failed_start polls in `while time.monotonic() < deadline` loops and sleeps inside them. A fake
+    whose monotonic() always returns the same value can never reach the deadline, so each pass appends to
+    docker_calls until the 1 GiB gate lane is OOM-killed (measured 2026-12-13: exit 137 with
+    slice_oom_kill_delta=3). The fake sleep therefore advances the clock, by the real sleep duration unless
+    `step` says otherwise.
+    """
+    clock = {"now": 0.0}
+    if step is not None and step <= 0:
+        # A zero (or negative) step would make the clock stand still again, which is the exact defect this
+        # helper exists to prevent: a poll loop under it never reaches its deadline. Refuse it loudly.
+        raise ValueError("_fake_clock step must be > 0; a frozen clock re-creates the OOM-per-masquerade")
+
+    def monotonic() -> float:
+        return clock["now"]
+
+    def sleep(seconds: float) -> None:
+        clock["now"] += step if step is not None else seconds
+
+    return type("T", (), {"monotonic": staticmethod(monotonic), "sleep": staticmethod(sleep)})
+
+
+def test_cleanup_failed_start_removes_a_container_that_never_came_up(monkeypatch, tmp_path):
+    """No QMP socket (a placement or network-identity failure): force-stop instead of leaving it running."""
+    docker_calls: list[list[str]] = []
+    guest = json.dumps({"State": {"Running": True}})
+    state = {"running": True}
+
+    def fake_docker(argv, **_kwargs):
+        docker_calls.append(argv)
+        if argv[:2] == ["docker", "kill"]:
+            state["running"] = False
+            return _FakeInspect(0, "")
+        if argv[:2] == ["docker", "inspect"]:
+            if argv[-1] == "{{json .}}":
+                return _FakeInspect(0, guest)
+            return _FakeInspect(0, _state_json(state["running"]))
+        return _FakeInspect(0, "")
+
+    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
+    monkeypatch.setattr(vm_lab, "time", _fake_clock())
+    result = vm_lab.cleanup_failed_start("deb1", tmp_path)
+    assert ["docker", "kill", "deb1"] in docker_calls
+    assert ["docker", "rm", "deb1"] in docker_calls
+    assert "force-stopped" in result
+    assert "no QMP socket" in result
+    # a runaway poll would not fail any assertion above, it would just eat the lane container
+    assert len(docker_calls) <= 10
+
+
+def test_cleanup_failed_start_force_stops_after_a_graceful_timeout(monkeypatch, tmp_path):
+    """ACPI was requested but ignored: the bounded wait ends in a force-stop, not a left-behind guest."""
+    # The graceful branch is only reachable when the socket exists, so create it: without it this test would
+    # take the no-socket path and "pass" while never sending the powerdown its comment claims.
+    (tmp_path / "qmp.sock").touch()
+    docker_calls: list[list[str]] = []
+    state = {"running": True}
+    qmp_commands: list[str] = []
+
+    def fake_qmp(_path, command, *_a, **_k):
+        qmp_commands.append(command)
+        return {"running": True}
+
+    def fake_docker(argv, **_kwargs):
+        docker_calls.append(argv)
+        if argv[:2] == ["docker", "kill"]:
+            state["running"] = False
+            return _FakeInspect(0, "")
+        if argv[-1] == "{{json .}}":
+            return _FakeInspect(0, json.dumps({"State": {"Running": True}}))
+        return _FakeInspect(0, _state_json(state["running"]))
+
+    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
+    monkeypatch.setattr(vm_lab, "qmp_command", fake_qmp)
+    monkeypatch.setattr(vm_lab, "time", _fake_clock())
+    result = vm_lab.cleanup_failed_start("deb1", tmp_path, timeout=5)
+    # the graceful system_powerdown was sent, the bounded wait expired, and only then the kill
+    assert qmp_commands == ["system_powerdown"]
+    assert any(argv[:2] == ["docker", "kill"] for argv in docker_calls)
+    assert ["docker", "rm", "deb1"] in docker_calls
+    assert "force-stopped" in result
+    assert "no QMP socket" not in result
+    assert len(docker_calls) <= 20
+
+
+def test_cleanup_failed_start_is_still_graceful_when_the_guest_answers(monkeypatch, tmp_path):
+    """The happy path must stay graceful: no kill when the guest shuts down within the timeout."""
+    (tmp_path / "qmp.sock").touch()
+    docker_calls: list[list[str]] = []
+    state = {"running": True}
+
+    def fake_docker(argv, **_kwargs):
+        docker_calls.append(argv)
+        if argv[-1] == "{{json .}}":
+            return _FakeInspect(0, json.dumps({"State": {"Running": True}}))
+        return _FakeInspect(0, _state_json(state["running"]))
+
+    def fake_qmp(_path, command, *_a, **_k):
+        state["running"] = False
+        return {"running": True}
+
+    monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
+    monkeypatch.setattr(vm_lab, "qmp_command", fake_qmp)
+    monkeypatch.setattr(vm_lab, "time", _fake_clock())
+    result = vm_lab.cleanup_failed_start("deb1", tmp_path, timeout=1)
+    assert not any(argv[:2] == ["docker", "kill"] for argv in docker_calls)
+    assert ["docker", "rm", "deb1"] in docker_calls
+    assert "shut down gracefully" in result
+    assert len(docker_calls) <= 10

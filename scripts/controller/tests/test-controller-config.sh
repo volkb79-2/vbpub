@@ -7,15 +7,17 @@ set -uo pipefail
 # pi-ctl-launch.sh and `high` in pi-impl.sh, and the first anyone noticed was a
 # test disagreeing with the code.
 #
-# Its three jobs:
+# Its four jobs:
 #   1. the loader's precedence is right (caller > host file > committed default);
-#   2. the rule is not hollow: the entrypoints must NOT carry inline config
+#   2. every line/value that the assignment parser does not implement refuses
+#      the load instead of disappearing from a partly read configuration;
+#   3. the rule is not hollow: the entrypoints must NOT carry inline config
 #      fallbacks, which is what this check reads from the files themselves;
-#   3. the committed default set is itself valid and complete enough to launch.
+#   4. the committed default set is itself valid and complete enough to launch.
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
-LIB=$CONTROLLER_DIR/lib.sh
+LIB=${CONTROLLER_LIB_SCRIPT:-$CONTROLLER_DIR/lib.sh}
 DEFAULTS=$CONTROLLER_DIR/.env.controller
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-config-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
@@ -24,6 +26,27 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 [[ -r $LIB ]] || fail 'lib.sh is missing'
 [[ -r $DEFAULTS ]] || fail '.env.controller (the committed default set) is missing'
+
+expect_config_refusal() {
+  # $1 label, $2 controller home, $3 required stderr text.
+  local label=$1 home=$2 expected=$3 status=0 output=''
+  output=$(
+    set -u
+    exec 2>&1
+    # shellcheck source=/dev/null
+    . "$LIB"
+    CONTROLLER_HOME=$home
+    controller_load_config
+  ) || status=$?
+  if (( status != 2 )); then
+    echo "FAIL: $label returned $status, expected the loader's refusal (2): $output" >&2
+    return 1
+  fi
+  [[ $output == *"$expected"* ]] || {
+    echo "FAIL: $label did not name the uninterpretable line as '$expected': $output" >&2
+    return 1
+  }
+}
 
 # 1. The committed default set alone decides every unset key.
 RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=print ROUTE=deepseek-pi-volker GATE_PROFILE=<unset>'
@@ -119,6 +142,24 @@ RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=pri
     || { echo "FAIL: a configured value did not expand at load time ($PI_SESSION_DIR)" >&2; exit 1; }
 ) || fail 'a $VAR value in the host file was not expanded at load time'
 
+# 5b2. A later value may reference a key assigned by an EARLIER line in the SAME
+#      file. The cockpit's own host file derives CONTROLLER_RUNS_DIR from
+#      CONTROLLER_PROGRAM_DIR, so assignment order is part of the grammar.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h5b2
+  mkdir -p "$CONTROLLER_HOME"
+  printf '%s\n' \
+    'CONTROLLER_CONFIG_TEST_PROGRAM=/opt/controller' \
+    'CONTROLLER_CONFIG_TEST_RUNS=$CONTROLLER_CONFIG_TEST_PROGRAM/runs' \
+    > "$CONTROLLER_HOME/.env.controller.local"
+  controller_load_config
+  [[ $CONTROLLER_CONFIG_TEST_RUNS == /opt/controller/runs ]] \
+    || { echo "FAIL: a later key did not see an earlier key in the same file ($CONTROLLER_CONFIG_TEST_RUNS)" >&2; exit 1; }
+) || fail 'a value did not resolve an earlier key in the same configuration file'
+
 # 5c. The LEGACY host-file name is still read (with a WARNING naming the move),
 #     so an upgrade does not silently drop a host's overrides.
 (
@@ -167,6 +208,123 @@ RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=pri
     || { echo "FAIL: CONTROLLER_CONFIG_HOST_FILE did not replace the search ($PI_CTL_MODEL)" >&2; exit 1; }
 ) || fail 'CONTROLLER_CONFIG_HOST_FILE did not replace the host-file search'
 
+# 5f. The parser implements assignments and comments, not shell statements. A
+#     command hidden in the host file must refuse the load rather than disappear:
+#     a `set -u` failure under `:` is exactly the broken-file shape assay plants.
+mkdir -p "$ROOT/h5f"
+printf '%s\n' \
+  'CONTROLLER_CONFIG_TEST_PROBE=keep' \
+  ': "${CONTROLLER_CONFIG_TEST_MISSING:?the controller file needs an unset variable}"' \
+  > "$ROOT/h5f/.env.controller.local"
+expect_config_refusal \
+  'unsupported shell construct' \
+  "$ROOT/h5f" \
+  "cannot interpret configuration line 2 of $ROOT/h5f/.env.controller.local: unsupported shell construct ':'" \
+  || fail 'an unsupported shell construct was skipped instead of refused'
+
+# 5g. An assignment the shell cannot parse is not a value to carry forward. The
+#     old parser kept the raw text after a failed expansion, so defaults ran on.
+mkdir -p "$ROOT/h5g"
+printf '%s\n' 'CONTROLLER_CONFIG_TEST_BROKEN="unterminated' > "$ROOT/h5g/.env.controller.local"
+expect_config_refusal \
+  'unparseable assignment syntax' \
+  "$ROOT/h5g" \
+  "cannot interpret the value of CONTROLLER_CONFIG_TEST_BROKEN on configuration line 1 of $ROOT/h5g/.env.controller.local" \
+  || fail 'an unparseable assignment value was retained instead of refused'
+
+# 5h. A syntactically valid assignment can still fail while its value expands.
+#     `set -u` and `${VAR:?message}` must refuse like the sourced reader did,
+#     with the key and file location attached by the parser.
+mkdir -p "$ROOT/h5h"
+printf '%s\n' \
+  'CONTROLLER_CONFIG_TEST_EXPANSION=${CONTROLLER_CONFIG_TEST_MISSING:?still unset}' \
+  > "$ROOT/h5h/.env.controller.local"
+expect_config_refusal \
+  'failed assignment expansion' \
+  "$ROOT/h5h" \
+  "cannot interpret the value of CONTROLLER_CONFIG_TEST_EXPANSION on configuration line 1 of $ROOT/h5h/.env.controller.local" \
+  || fail 'a failed assignment expansion was retained instead of refused'
+
+# 5i. ANSI-C quoting is shell syntax this parser supports: a newline is a legal
+#     path byte, and the value must survive without shifting the next key.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h5i
+  mkdir -p "$CONTROLLER_HOME"
+  printf '%s\n' "CONTROLLER_CONFIG_TEST_NEWLINE=\$'one\\ntwo\\n'" \
+    > "$CONTROLLER_HOME/.env.controller.local"
+  controller_load_config
+  [[ ${CONTROLLER_CONFIG_TEST_NEWLINE-} == $'one\ntwo\n' ]] \
+    || { echo "FAIL: ANSI-C newline value was not interpreted exactly (${CONTROLLER_CONFIG_TEST_NEWLINE-})" >&2; exit 1; }
+) || fail 'an ANSI-C quoted newline value, including a trailing newline, was not interpreted exactly'
+
+# 5j. Adjacent ANSI-C words are valid shell but more than the parser implements.
+#     They must refuse rather than enter the opaque expansion path.
+mkdir -p "$ROOT/h5j"
+printf '%s\n' "CONTROLLER_CONFIG_TEST_CONCATENATED=\$'one'\$'two'" \
+  > "$ROOT/h5j/.env.controller.local"
+expect_config_refusal \
+  'concatenated ANSI-C words' \
+  "$ROOT/h5j" \
+  "cannot interpret the value of CONTROLLER_CONFIG_TEST_CONCATENATED on configuration line 1 of $ROOT/h5j/.env.controller.local" \
+  || fail 'concatenated ANSI-C words entered the expansion path'
+
+# 5k. The loader RETURNS its refusal status; it must not kill a caller that
+#     wants to capture the diagnostic and choose its own report shape.
+mkdir -p "$ROOT/h5k"
+printf '%s\n' 'not-an-assignment' > "$ROOT/h5k/.env.controller.local"
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h5k
+  status=0
+  controller_load_config || status=$?
+  [[ $status == 2 ]] || { echo "FAIL: captured loader status was $status, expected 2" >&2; exit 1; }
+  printf 'caller-continued\n' > "$ROOT/h5k/captured"
+) || fail 'the loader terminated its caller instead of returning status 2'
+[[ -e $ROOT/h5k/captured ]] || fail 'the caller could not continue after capturing the loader refusal'
+
+# 5l. A real controller entrypoint still terminates on that return status and
+#     passes the loader's diagnostic through unchanged. These two shapes cover
+#     controller_init (`ctl-status.sh`) and a configuration-only read
+#     (`resume-read.sh`).
+mkdir -p "$ROOT/h5l" "$ROOT/h5l-home"
+printf '%s\n' 'not-an-assignment' > "$ROOT/h5l/.env.controller.local"
+for entrypoint in ctl-status.sh resume-read.sh; do
+  status=0
+  output=$(HOME=$ROOT/h5l-home CONTROLLER_HOME=$ROOT/h5l bash "$CONTROLLER_DIR/$entrypoint" 2>&1) || status=$?
+  [[ $status == 2 ]] || { echo "FAIL: $entrypoint returned $status after a loader refusal, expected 2: $output" >&2; exit 1; }
+  [[ $output == *"cannot interpret configuration line 1 of $ROOT/h5l/.env.controller.local: unsupported shell construct 'not-an-assignment'"* ]] \
+    || { echo "FAIL: $entrypoint did not surface the loader's diagnostic: $output" >&2; exit 1; }
+done
+
+# 5m. The documents that teach operators how to use the file must not tell them
+#     to source it. A source executes the stray line the parser now refuses; the
+#     supported form is to ask controller_init/controller_load_config for a value.
+grep -qF 'PARSED by' "$DEFAULTS" \
+  || fail '.env.controller does not state that it is parsed rather than sourced'
+env_source_re='^[[:space:]]*(source|\.)[[:space:]]+[^#]*(\.env\.controller(\.local)?|controller\.local\.env)'
+#     The check is the property, not a remembered list: a document nobody listed
+#     (another project's runbook) would otherwise teach the shape forever while
+#     every listed file passes. `git grep` over the tracked markdown is the whole
+#     tree, so a new recipe can go red without being remembered first.
+repo_root=$(cd "$CONTROLLER_DIR/../.." && pwd)
+offender=$(git -C "$repo_root" grep -nE "$env_source_re" -- '*.md' 2>/dev/null | head -n 1 || true)
+[[ -z $offender ]] || fail "'$offender' still shows a live controller-config source recipe"
+#     And the five files this rule was first written against must still exist: a
+#     tree-wide grep cannot notice that one of them was renamed away.
+for doc in \
+  "$CONTROLLER_DIR/README.md" \
+  "$CONTROLLER_DIR/docs/CONSUMERS.md" \
+  "$CONTROLLER_DIR/docs/DESIGN-GUIDE.md" \
+  "$CONTROLLER_DIR/../netcup/runner/README.md" \
+  "$CONTROLLER_DIR/../../AGENTS.md"; do
+  [[ -f $doc ]] || fail "controller-config doc vanished: $doc"
+done
+
 # 6. The rule itself, read from the entrypoints: an inline `:-literal` default for
 #    a CONFIG key is the defect this file exists to prevent. TWO forms are correct
 #    and must NOT be flagged:
@@ -201,4 +359,4 @@ done
 grep -qxF 'PI_CTL_PIDNS=off' "$DEFAULTS" \
   || fail 'the committed default set does not set PI_CTL_PIDNS=off (bwrap must default off)'
 
-echo 'PASS controller-config: committed defaults, caller>host>default precedence, no inline config in the entrypoints, bwrap off by default'
+echo 'PASS controller-config: committed defaults, caller>host>default precedence, uninterpretable lines and values refused, no inline config in the entrypoints, bwrap off by default'

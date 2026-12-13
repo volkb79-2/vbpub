@@ -118,7 +118,7 @@ set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
-controller_init
+controller_init || exit 2
 
 usage() {
   echo "usage: $0 <worktree> <absolute-prompt-file> <run-name> --report <absolute-review-path> [--base <sha>] (--implementer-run <run> | --account volker|github2|openai-volker|openai-github2)" >&2

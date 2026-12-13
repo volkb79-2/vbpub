@@ -87,7 +87,7 @@ if [[ -n $runs_override ]]; then
 fi
 # Normal reporting must not create a controller home or runs directory. Probe
 # clears this below because the wrapper it explicitly starts owns its records.
-CONTROLLER_INIT_READONLY=1 controller_init
+CONTROLLER_INIT_READONLY=1 controller_init || exit 2
 runs_dir=${runs_override:-$CONTROLLER_RUNS_DIR}
 
 if [[ -n $probe_route ]]; then

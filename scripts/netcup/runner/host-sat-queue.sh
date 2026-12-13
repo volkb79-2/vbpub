@@ -17,7 +17,7 @@ fi
 # shellcheck source=../../controller/lib.sh
 # shellcheck disable=SC1091
 . "$CONTROLLER_LIB"
-controller_init
+controller_init || exit 2
 
 BASE=$CONTROLLER_HOME
 REPO=${CONTROLLER_REPO:-$REPO_ROOT}
