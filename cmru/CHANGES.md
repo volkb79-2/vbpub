@@ -4,6 +4,12 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+- `tester-unified` is now a registered `oci-image` project released on `tester-base`. The release regime builds from the committed `oci.tester-base` tag and digest record with no minimum age because the source is an internal target (`internal = true`); the developer regime keeps `tester-base:local` through `build-image.sh`. The existing `resolved_regime` machinery separates the two inputs.
+
+- KI-204 CLOSED/FIXED: `tester-unified/build-image.sh` now names its tester-gate inputs in `--help`, reports every remaining missing input together before downloading or building, exposes `--builder NAME` with the local-versus-remote BuildKit constraint, and is covered at the fake docker/CMRU boundary (`c36bc5a6e`).
+
+- `tester-unified/build-image.sh` now validates typed arguments before collecting environment prerequisites. A malformed cli-extended request is refused as such instead of being masked by unrelated missing environment values; a valid incomplete request still names every missing tester-gate input in one refusal (`17545cf91`, found by the 2026-12-13 post-merge gate).
+
 - KI-203 FIXED: promotion now accepts a clean merge when `origin/main` advanced the released project's paths. It reports the touched paths, states that the release tag points at the candidate so the gated and published content is unaffected, and still refuses a conflicting or otherwise failed merge.
 
 - KI-160 FIXED: a missing declared evidence path no longer discards every available retention item. Logs, built artifacts, and present evidence are retained; the evidence manifest names the missing declarations; and the successful publication/promotion reports `SUCCEEDED-WITH-DEGRADED-EVIDENCE` with exit code 6. An all-present retention pass remains exit 0 with unchanged files and output.
