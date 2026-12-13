@@ -862,9 +862,18 @@ valid UTF-8 established nothing either. The unit rules are then applied in this 
 first that matches answers:
 
 1. an explicitly empty `FragmentPath` means no authored definition exists, whatever `LoadState`
-   says, and is `unit-unresolvable`. systemd synthesises a `.slice` unit from the requested name's
-   `Slice=` chain and reports it `loaded` with an empty fragment (HOB-134), so a name that exists
-   nowhere must not answer "there is such a unit, but not mine";
+   says. systemd synthesises a `.slice` unit from the requested name's `Slice=` chain (and a
+   scope for a cgroup it starts) and reports it `loaded` with an empty fragment (HOB-134), so a
+   name must not answer "there is such a unit, but not mine" merely because systemd printed a
+   load state. The reported `ControlGroup` decides which of the two true sentences applies, and
+   it is read before the authored-root comparison:
+   1a. an explicitly empty `ControlGroup` too is `unit-unresolvable`: nothing systemd printed
+       establishes the name, and this is the measured inactive synthesised slice (both fields
+       empty, `LoadState=loaded`, byte-identical on v1001 and r1002);
+   1b. a non-empty `ControlGroup` is `unit-not-loaded`: systemd resolved the unit and reported
+       its cgroup, so it exists and is running, but no authored fragment defines it
+       (`system.slice`, `init.scope` and `user-1003.slice`, measured running on both test
+       hosts); "systemd does not resolve the named unit" would be false for this input;
 2. `LoadState=not-found` is `unit-unresolvable` (systemd does not know the name);
 3. any other `LoadState` than `loaded` is `unit-not-loaded` (a masked, transient or foreign unit
    looks live but proves nothing);
@@ -914,13 +923,13 @@ systemd client the probe executes comes from the required, absolute `[resource_l
 beside it (there is no `PATH` lookup); there is no
 code fallback for an absent list, and a missing or empty list is a probe start-up refusal.
 
-The refusal vocabulary is closed: `unit-unresolvable` means no authored definition exists for the
-named unit — the `FragmentPath` is explicitly empty (rule 1: systemd reports a synthesised `.slice`
-`loaded` with no fragment, and the name must not answer "there is such a unit, but not mine" merely
-because systemd knows the string), or `LoadState=not-found` (rule 2, the one state systemd itself
-reports for a name it does not know); `unit-not-loaded` means it is not `loaded` from an authored
-fragment root — rule 3's state other than `loaded`, or rule 4's fragment that is not a normalised
-absolute path strictly below a configured root, which is the shape a transient unit's
+The refusal vocabulary is closed: `unit-unresolvable` means nothing systemd printed establishes a
+unit the probe can read — an explicitly empty `FragmentPath` **and** an explicitly empty
+`ControlGroup` (rule 1a), or `LoadState=not-found` (rule 2, the one state systemd itself reports
+for a name it does not know); `unit-not-loaded` means systemd knows the unit but no authored
+fragment root defines it — rule 1b's running synthesised unit (its `ControlGroup` was reported,
+so it exists and runs), rule 3's state other than `loaded`, or rule 4's fragment that is not a
+normalised absolute path strictly below a configured root, which is the shape a transient unit's
 `/run/systemd/transient/...` file has;
 `unit-not-running` means it is `loaded` and its `ControlGroup` was explicitly
 empty when the record was acquired — systemd knows the unit and it was not running, so it had no
@@ -933,6 +942,10 @@ its entry is fresh and becomes `facts-stale` after the maximum age, and a comple
 the `result` above and none of them. An answer that established nothing about
 the unit — the child never answered, exited non-zero without printing `LoadState`, or printed any
 state other than `not-found` after a failed exit — is `internal`, never `unit-unresolvable`.
+The fixed §10 message of `unit-unresolvable` — `systemd does not resolve the named unit` — is the
+wire's one sentence for the code: exact for rule 2, and a shorthand for rule 1a, where systemd
+itself printed `loaded` but nothing authored or running resolves the name. Rule 1b answers
+`unit-not-loaded` instead, so the message is never false about a unit systemd reported running.
 For an individual fact, `unsupported` means the kernel does not provide it, `not-implemented` means
 this build does not read it, and `unknown` means it could not be determined. These meanings are
 distinct; `budget` MUST NOT stand for any of them. The verb is served at `observer` only; asking for it

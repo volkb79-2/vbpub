@@ -40,7 +40,14 @@ refuses the request if any part of that chain cannot be established. The fragmen
 systemd says about the load state, and is `unit-unresolvable` (HOB-134). systemd synthesises a
 `.slice` unit from the requested name's `Slice=` chain and reports it `loaded` with an empty
 fragment, so keying on `LoadState` first made a name that exists nowhere indistinguishable from
-"there is such a unit, but not mine" — the exact question a consumer of this verb asks.
+"there is such a unit, but not mine" — the exact question a consumer of this verb asks. The
+reported `ControlGroup` then separates the two shapes of that empty fragment, because it is
+systemd's own statement that the unit runs: with no cgroup, nothing establishes the name and the
+answer is `unit-unresolvable` (the measured inactive synthesised slice); with a cgroup, systemd
+resolved the unit and reported its cgroup, so the answer is `unit-not-loaded` — "there is such a
+unit, but no authored root defines it" — and the wire's `unit-unresolvable` message ("systemd
+does not resolve the named unit") would be false for it. Both shapes are measured on the two test
+hosts (HOB-134, P-3 review).
 
 **Verified membership, not a prefix.** The authored-root test is a component-wise descendant
 test on a normalised path, not a string prefix and not a comparison of whatever bytes systemd
