@@ -279,7 +279,8 @@ B549 records the same finding from the judge's side.
   source lines (about 10.5k of 28.7k) were inline test code, whose executable lines sat in the
   15723 denominator and were covered whenever the tests ran. The 96.04 % therefore overstated
   product-code coverage for that historical 33-file set, and
-  a drop of the 629-line headroom lands almost entirely on product code, so 95.0 % is looser
+  a drop of the 163-line headroom (15100 covered minus 95.0 % of 15723, 14936.9) lands
+  almost entirely on product code, so 95.0 % is looser
   on product code than it reads (the sampled uncovered line `store/src/tier.rs:1553` is a test
   `assert!` message argument). The per-crate floors in the lane's argv carry the same bias.
 - **Five of the seven `crates/*/src/lib.rs` files** (`model`, `proto`, `serve`, `store`,
