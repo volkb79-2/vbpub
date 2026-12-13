@@ -4,6 +4,41 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+### Operator redirection: trust first, framework before rigor (2026-12-13)
+- The ephemeral/atomic Codex-review rewrite was **deleted unmerged** (474 lines; worktree
+  invariance by hashing HEAD/index/modes/diff, atomic report publication, NOT-SETTLED). Operator:
+  *"too complicated, we need to trust"*. The framework states the rule and the **controller
+  decides placement** (temporary → controller-owned territory; persisted → repo/project); it does
+  not prove compliance by measurement.
+- Target shape restated: a small framework that starts harnesses on our config/auths, provides
+  self-compaction, estate information and shared monitors, with templates/prompts carrying the
+  guidelines and policies.
+- **Harness parity is a precondition**: every capability is specified against claude, codex AND
+  pi. A mechanism justified only for Codex does not exist.
+- **Feature-first, then freeze**: fix the scripts until they are consistent and surprise-free,
+  get core features working, and *then* declare CTL-40 in force for new development. A bash script
+  may call agctl in the interim where that is cheaper than porting.
+- Operator answers: `AGENT_ROLE` **accepted**; reviewer authority **accepted** and
+  `review-prompt-rules.md`'s "execute nothing" ban **removed** — reviewers may run things to
+  validate and make small correctness fixes themselves, and must report suggestions beyond
+  correctness; series review means **reasonably stronger and cost-efficient**, not "strongest
+  available", with the controller deciding deviations; controller-owned policy and
+  resets-first-within-class **accepted**.
+- **A controller launch hint outranks the config default** (impl/review/model for the controller's
+  lifetime). Resolution is hint → policy → default; a suggestion never overrides the hint.
+
+### AGC-9 merged: a Codex review selects its own role
+- `scripts/controller/h-codex-review.sh` now exports `CODEX_RUN_MODE=review` itself. Precedence
+  rule 3 in `lib.sh` (the caller's environment beats the config files) is why the wrapper's own
+  export also beats `.env.controller`'s `implementer` default — previously every Codex review was
+  briefed as an implementer and carried the E-021 yield block.
+- `test-wrappers.sh` now drives the review **wrapper** with `CODEX_RUN_MODE=implementer` set by the
+  caller, so the suite fails if the wrapper stops selecting the mode itself.
+- Merge `0d5763a57` resolved three conflicts by keeping both sides' orthogonal additions
+  (`${project_doc_args[@]}` from main, `${codex_exec_flags[@]}` from the branch) at all three
+  `codex exec` invocations. The separate ephemeral-report rewrite that shared that worktree is
+  preserved unmerged on `wip/codex-review-ephemeral-suspend-20261213`, not part of this change.
+
 ### Backlog: the role, allowance, selector and skills work is filed (AGC-9..AGC-13)
 - **AGC-9** (high, fix exists unmerged): a Codex review through `h-codex-review.sh` appends the
   IMPLEMENTER rule set and the E-021 yield block because the wrapper never sets `CODEX_RUN_MODE`;
