@@ -258,8 +258,21 @@ the tool is missing a verb.* That is a backlog item, not a prompt instruction.
   else moved.
 - **archive-and-point**: move a file or slice to the archive and record where it went.
 
+**First implementation (binding, record §16.1): the whole self-compact is ONE call.** Not three
+file writes plus a helper launch. The verb runs: pane preflight (present, idle, prompt field clear),
+persist every element (handover, guidance, resume prompt, rotation/archival) with in-tool
+verification of caps and totals, mechanical checks (required fields, a named first action), then
+types `/compact` and waits for the receipt bound to the session id, and returns the outcome
+including tmux state. Atomic in the sense that matters: one call completes the path or fails naming
+the step it could not establish. `TMUX_PANE` and `CLAUDE_CODE_SESSION_ID` must be checked inside
+the verb, not by the caller.
+
 None may be best-effort. A verb that cannot establish its fact fails, naming what it tried and what
 it needed.
+
+**Harness tiers (operator, record §16.2):** first grade **claude + pi** (a gap there is a defect),
+second grade **codex**, **opencode support REMOVED for now** — `ctl` must refuse it with a message
+saying so, not drop it silently.
 
 ## AGC-12 — the deterministic selector: policy in, explanation out
 
