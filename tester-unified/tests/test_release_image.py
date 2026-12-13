@@ -94,7 +94,7 @@ def test_cmru_release_guard_rejects_a_dev_build_base_without_the_existing_escape
     )
     configs = {"tester-unified": SimpleNamespace(project_root=project)}
     vargs = SimpleNamespace(dry_run=False, resolve_versions=False, allow_dev_versions=False)
-    with pytest.raises(ReleasePlanRefused, match="--allow-dev-versions"):
+    with pytest.raises(ReleasePlanRefused, match="resolved_regime=dev-build"):
         _check_release_dev_versions(None, tmp_path, configs, ["tester-unified"], vargs)
     vargs.allow_dev_versions = True
     _check_release_dev_versions(None, tmp_path, configs, ["tester-unified"], vargs)
