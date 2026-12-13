@@ -308,7 +308,7 @@ def test_release_proceeds_when_uncommitted_changes_are_explicitly_allowed(monkey
         monkeypatch.setattr(transaction, "release_lock", lambda _root: nullcontext())
         monkeypatch.setattr(transaction, "fetch_origin_main", lambda _root, **_kwargs: "a" * 40)
         monkeypatch.setattr(transaction, "local_head_commit", lambda _root, **_kwargs: "a" * 40)
-        monkeypatch.setattr(transaction, "assert_local_main_not_ahead", lambda _root, **_kw: 0)
+        monkeypatch.setattr(transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
         monkeypatch.setattr(transaction, "create_workspace", lambda _root, *, base, **_kw: workspace)
         monkeypatch.setattr(transaction, "run_child", lambda _workspace, args, **kwargs: calls.append("ran-child") or 0)
         monkeypatch.setattr(transaction, "remove_workspace", lambda _w: None)
@@ -390,7 +390,7 @@ def test_dry_run_is_not_blocked_by_uncommitted_release_path_changes(monkeypatch)
         monkeypatch.setattr(transaction, "release_lock", lambda _root: nullcontext())
         monkeypatch.setattr(transaction, "fetch_origin_main", lambda _root, **_kwargs: "a" * 40)
         monkeypatch.setattr(transaction, "local_head_commit", lambda _root, **_kwargs: "a" * 40)
-        monkeypatch.setattr(transaction, "assert_local_main_not_ahead", lambda _root, **_kw: 0)
+        monkeypatch.setattr(transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
         monkeypatch.setattr(transaction, "create_workspace", lambda _root, *, base, **_kw: workspace)
         monkeypatch.setattr(transaction, "run_child", lambda _workspace, args, **kwargs: calls.append("ran-child") or 0)
         monkeypatch.setattr(transaction, "remove_workspace", lambda _w: None)
@@ -472,7 +472,7 @@ cwd = "alpha"
         cli, "run_local_git",
         lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""),
     )
-    monkeypatch.setattr(transaction, "assert_local_main_not_ahead", lambda _root, **_kw: 0)
+    monkeypatch.setattr(transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
     monkeypatch.setattr(
         cli, "_require_local_tag_inspection_support",
         lambda _root: calls.append("tag-inspection-preflight"),
@@ -1422,7 +1422,7 @@ cwd = "alpha"
     monkeypatch.setattr(cli, "_require_local_tag_inspection_support", lambda _root: None)
     monkeypatch.setattr(transaction, "fetch_origin_main", lambda _root, **_kwargs: "a" * 40)
     monkeypatch.setattr(transaction, "local_head_commit", lambda _root, **_kwargs: "a" * 40)
-    monkeypatch.setattr(transaction, "assert_local_main_not_ahead", lambda _root, **_kw: 0)
+    monkeypatch.setattr(transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
     monkeypatch.setattr(transaction, "create_workspace", lambda _root, *, base, **_kw: workspace)
     monkeypatch.setattr(transaction, "write_release_tag_snapshot", lambda *_args, **_kwargs: None)
     # Child fails after the candidate cycle started; the new parent must never
@@ -1489,7 +1489,7 @@ cwd = "alpha"
     monkeypatch.setattr(cli, "_require_local_tag_inspection_support", lambda _root: None)
     monkeypatch.setattr(transaction, "fetch_origin_main", lambda _root, **_kwargs: "a" * 40)
     monkeypatch.setattr(transaction, "local_head_commit", lambda _root, **_kwargs: "a" * 40)
-    monkeypatch.setattr(transaction, "assert_local_main_not_ahead", lambda _root, **_kw: 0)
+    monkeypatch.setattr(transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
     monkeypatch.setattr(transaction, "create_workspace", lambda _root, *, base, **_kw: workspace)
     monkeypatch.setattr(transaction, "write_release_tag_snapshot", lambda *_args, **_kwargs: None)
     # Child fails before ever reaching promote_workspace (e.g. gates failed).
@@ -1520,25 +1520,62 @@ def test_release_rejects_the_removed_abandon_option(tmp_path, capsys):
 
 
 
-def test_local_main_ahead_aborts_before_creating_workspace(tmp_path, monkeypatch):
+def test_local_main_ahead_does_not_abort_but_names_the_touched_project_paths(
+    tmp_path, monkeypatch,
+):
+    # KI-238: the release never reads local main (it resets to fetched
+    # origin/main), and refs/heads/main is shared with concurrent sessions, so
+    # ahead commits are advisory -- and the ones that touch a released project
+    # are exactly the work the caller probably meant to include.
     monkeypatch.setattr(transaction, "local_main_divergence", lambda _root, **_kw: (2, 0))
-
-    with pytest.raises(RuntimeError, match="Local main is 2 commit\\(s\\) ahead"):
-        transaction.assert_local_main_not_ahead(tmp_path)
+    monkeypatch.setattr(
+        transaction, "_git",
+        lambda _root, *args, **_kw: (
+            "demo/pkg/mod.py\n" if "log" in args else pytest.fail(args)
+        ),
+    )
+    report = transaction.local_main_divergence_report(tmp_path, paths=["demo"])
+    assert (report.ahead, report.behind, report.error) == (2, 0, None)
+    assert report.touched == ("demo/pkg/mod.py",)
 
 
 def test_local_main_behind_is_reported_but_allowed(tmp_path, monkeypatch):
     monkeypatch.setattr(transaction, "local_main_divergence", lambda _root, **_kw: (0, 3))
 
-    assert transaction.assert_local_main_not_ahead(tmp_path) == 3
+    report = transaction.local_main_divergence_report(tmp_path)
+    # No scope given: the touched-path question is UNDETERMINED, not "none".
+    assert (report.ahead, report.behind, report.touched) == (0, 3, None)
 
 
-def test_assert_local_main_not_ahead_reports_a_custom_ref_by_name(tmp_path, monkeypatch):
-    # KI-20: a caller-named --ref is reported by its own name, not "Local main".
-    monkeypatch.setattr(transaction, "local_main_divergence", lambda _root, **_kw: (2, 0))
+def test_ahead_paths_against_a_real_repo_scopes_to_the_released_projects(tmp_path):
+    # KI-238 boundary: the ahead set is filtered by pathspec, so a concurrent
+    # session's commit under another project's directory cannot make a release
+    # of THIS project look like it is omitting its own work.
+    def git(*argv, check=True):
+        return subprocess.run(
+            ["git", *argv], cwd=tmp_path, check=check, capture_output=True, text=True,
+            env={**os.environ,
+                 "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
+                 "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"},
+        ).stdout.strip()
 
-    with pytest.raises(RuntimeError, match=r"'origin/main-preview' is 2 commit\(s\) ahead"):
-        transaction.assert_local_main_not_ahead(tmp_path, ref="origin/main-preview")
+    git("init", "-q", "-b", "main")
+    (tmp_path / "base.txt").write_text("1", encoding="utf-8")
+    git("add", ".") ; git("commit", "-qm", "base")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    (tmp_path / "demo").mkdir()
+    (tmp_path / "demo" / "mod.py").write_text("2", encoding="utf-8")
+    git("add", ".") ; git("commit", "-qm", "demo work")
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "tool.py").write_text("3", encoding="utf-8")
+    git("add", ".") ; git("commit", "-qm", "another session")
+
+    assert transaction.ahead_paths(tmp_path, paths=["demo"]) == ["demo/mod.py"]
+    assert transaction.ahead_paths(tmp_path, paths=["other"]) == ["other/tool.py"]
+    # No scope is NOT "nothing touched": it is "the question was not answerable".
+    assert transaction.ahead_paths(tmp_path, paths=[]) is None
+    report = transaction.local_main_divergence_report(tmp_path, paths=["demo", "other"])
+    assert report.ahead == 2 and report.touched == ("demo/mod.py", "other/tool.py")
 
 
 def test_tester_gate_maps_the_deepest_cockpit_mount_to_docker_host_path(tmp_path):
@@ -2569,8 +2606,8 @@ def test_sync_local_main_rebases_local_only_commits_instead_of_failing():
         parents = _git("log", "-1", "--format=%P", cwd=h.repo_root).split()
         assert len(parents) == 1  # a rebase, not a merge commit
         # Local main is legitimately ahead of origin/main now (the developer's
-        # own unpushed work) — exactly as assert_local_main_not_ahead would
-        # expect until the developer pushes it themselves.
+        # own unpushed work) — a state KI-238 reports as an advisory warning
+        # until the developer pushes it themselves.
         ahead, _behind = transaction.local_main_divergence(h.repo_root)
         assert ahead >= 1
 
@@ -4056,7 +4093,7 @@ def test_parent_build_retains_successful_outputs_then_removes_worktree(tmp_path,
     monkeypatch.setattr(transaction, "release_lock", lambda _root: nullcontext())
     monkeypatch.setattr(transaction, "fetch_origin_main", lambda _root, **_kwargs: "a" * 40)
     monkeypatch.setattr(transaction, "local_head_commit", lambda _root, **_kwargs: "a" * 40)
-    monkeypatch.setattr(transaction, "assert_local_main_not_ahead", lambda _root, **_kw: 0)
+    monkeypatch.setattr(transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
     monkeypatch.setattr(
         transaction, "create_workspace", lambda _root, *, base, purpose, **_kw: workspace,
     )
@@ -4093,7 +4130,7 @@ def test_parent_build_failure_keeps_worktree_and_does_not_retain_outputs(tmp_pat
     monkeypatch.setattr(transaction, "release_lock", lambda _root: nullcontext())
     monkeypatch.setattr(transaction, "fetch_origin_main", lambda _root, **_kwargs: "a" * 40)
     monkeypatch.setattr(transaction, "local_head_commit", lambda _root, **_kwargs: "a" * 40)
-    monkeypatch.setattr(transaction, "assert_local_main_not_ahead", lambda _root, **_kw: 0)
+    monkeypatch.setattr(transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
     monkeypatch.setattr(
         transaction, "create_workspace", lambda _root, *, base, purpose, **_kw: workspace,
     )
@@ -4217,3 +4254,55 @@ def test_cmru_does_not_claim_or_discard_a_foreign_shared_workspace(tmp_path):
             transaction.discard_build_workspace(h.repo_root, target, dry_run=False)
 
         remove_workspace(context)
+
+
+def test_ahead_paths_uses_literal_pathspecs_and_reports_merges_first_parent(tmp_path):
+    # Two reviewer findings pinned in one real-git test:
+    #  * a root containing a GLOB must not select other projects' files
+    #    (pathspecs are handed over as :(literal), not raw);
+    #  * a merge commit's changes must be visible (plain `git log --name-only`
+    #    hides them, which would have reported a merged change as untouched).
+    def git(*argv, check=True):
+        return subprocess.run(
+            ["git", *argv], cwd=tmp_path, check=check, capture_output=True, text=True,
+            env={**os.environ,
+                 "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
+                 "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"},
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    (tmp_path / "base.txt").write_text("1", encoding="utf-8")
+    git("add", ".") ; git("commit", "-qm", "base")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    # A glob-shaped project root, and a same-shaped sibling it must NOT match.
+    (tmp_path / "demo*").mkdir()
+    (tmp_path / "demo-star").mkdir()
+    (tmp_path / "demo-star" / "other.py").write_text("x", encoding="utf-8")
+    (tmp_path / "demo*" / "own.py").write_text("2", encoding="utf-8")
+    git("add", ".") ; git("commit", "-qm", "glob work")
+    # An "evil merge" -- a conflict resolution that INTRODUCES a file neither
+    # side had. Only the merge commit's own diff carries it: plain
+    # `git log --name-only` shows nothing for merges, so without -m this file
+    # is invisible and the caller would report "touches no released project".
+    (tmp_path / "conflict.txt").write_text("base", encoding="utf-8")
+    git("add", ".") ; git("commit", "-qm", "conflict base")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    git("checkout", "-q", "-b", "side")
+    (tmp_path / "conflict.txt").write_text("side", encoding="utf-8")
+    git("add", ".") ; git("commit", "-qm", "side conflict")
+    git("checkout", "-q", "main")
+    (tmp_path / "conflict.txt").write_text("main", encoding="utf-8")
+    git("add", ".") ; git("commit", "-qm", "main conflict")
+    git("merge", "side", "-m", "merge side", check=False)
+    (tmp_path / "conflict.txt").write_text("resolved", encoding="utf-8")
+    (tmp_path / "demo*" / "from-merge-resolution.py").write_text("r", encoding="utf-8")
+    # An ahead file in the SIBLING tree a raw `demo*` pathspec would also match.
+    (tmp_path / "demo-star" / "leak.py").write_text("l", encoding="utf-8")
+    git("add", ".") ; git("commit", "-qm", "merge side (resolution adds a file)")
+
+    # `own.py` was committed BEFORE origin/main was re-pointed, so only the
+    # resolution's own file is ahead -- the glob-shaped sibling tree is still
+    # absent from the result, which is what the literal pathspec buys.
+    assert transaction.ahead_paths(tmp_path, paths=["demo*"]) == [
+        "demo*/from-merge-resolution.py",
+    ]

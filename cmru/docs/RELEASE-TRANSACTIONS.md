@@ -388,7 +388,7 @@ just-published version, for example) instead of always trailing one run behind.
 
 ```text
 caller checkout
-    │  lock + reject uncommitted release-path edits + reject local-only main commits
+    │  lock + reject uncommitted release-path edits + report (never refuse) ahead-of-origin
     │  fetch origin/main → immutable snapshot base
     ▼
 cmru-release-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id> worktree, one project at a time (project_order, changed only):

@@ -447,8 +447,10 @@ def fetch_origin_main(
     return _git(repo_root, "rev-parse", "origin/main")
 
 
-def local_main_divergence(repo_root: Path, *, ref: str = "main") -> tuple[int, int]:
-    """Return commits ``(ahead, behind)`` for ``ref`` relative to origin/main.
+def local_main_divergence(
+    repo_root: Path, *, ref: str = "main", against: str = "origin/main",
+) -> tuple[int, int]:
+    """Return commits ``(ahead, behind)`` for ``ref`` relative to ``against``.
 
     KI-20: ``ref`` always reads the SHARED ``refs/heads/main`` unless a caller
     overrides it -- in a repo with many worktrees, ``refs/heads/main`` is one
@@ -457,16 +459,21 @@ def local_main_divergence(repo_root: Path, *, ref: str = "main") -> tuple[int, i
     git-resolvable ref, including ``"HEAD"`` for "whatever this invocation's
     own checkout has") to evaluate against something other than the literal
     local ``main`` branch.
+
+    ``against`` defaults to ``origin/main``. KI-238: a release passes the
+    ``base`` its fetched-then-validated snapshot resolved to, so the advisory
+    describes the commit the release actually builds from even if the
+    ``origin/main`` tracking ref moved in between the two reads.
     """
     try:
-        counts = _git(repo_root, "rev-list", "--left-right", "--count", f"{ref}...origin/main")
+        counts = _git(repo_root, "rev-list", "--left-right", "--count", f"{ref}...{against}")
         ahead, behind = counts.split()
         return int(ahead), int(behind)
     except (RuntimeError, ValueError) as exc:
         label = "local main" if ref == "main" else repr(ref)
         raise RefusedBeforeChange(
-            f"Cannot compare {label} with origin/main; fetch/repair the ref, or pass a "
-            "different --ref, before starting a release."
+            f"Cannot compare {label} with {against}; fetch/repair the ref, or pass a "
+            "different --ahead-check-ref, before starting a release."
         ) from exc
 
 
@@ -521,22 +528,84 @@ def local_head_commit(repo_root: Path) -> str:
     return _git(repo_root, "rev-parse", "HEAD")
 
 
-def assert_local_main_not_ahead(repo_root: Path, *, ref: str = "main") -> int:
-    """Reject commits under ``ref`` that an origin/main snapshot would omit.
+def ahead_paths(
+    repo_root: Path, *, ref: str = "main", against: str = "origin/main",
+    paths: Sequence[str] = (),
+) -> list[str] | None:
+    """Paths under ``paths`` touched by commits ``ref`` has but ``origin/main`` does not.
+
+    KI-238: the release guard used to REFUSE whenever ``refs/heads/main`` was
+    ahead of ``origin/main``. In a shared checkout ``refs/heads/main`` is one
+    object-store-wide ref that any concurrent session may advance with work for
+    another project, so the refusal fired on commits that were provably not
+    release input. The release never reads local ``main`` at all -- its worktree
+    is reset to a freshly fetched ``origin/main`` -- so the only question worth
+    answering is whether the ahead commits touch the projects being released.
+
+    ``paths`` are repo-root relative project roots. ``None`` means the question
+    could NOT be answered -- no scope was known, or the query failed -- and the
+    caller must say "impact undetermined" rather than "touches no project"; an
+    empty list means the query ran and found nothing.
+
+    Two git details this must not get wrong: a root that names a project is
+    handed over as a LITERAL pathspec (``:(literal)``) so a root containing
+    pathspec magic, a wildcard or a leading ``:`` cannot select other files;
+    and merge commits contribute their FIRST-PARENT diff (``-m --first-parent``)
+    because plain ``git log --name-only`` hides a merge's changes, which would
+    otherwise report a merged change under a released path as untouched.
+    """
+    if not paths:
+        return None
+    try:
+        out = _git(
+            repo_root, "log", "-m", "--first-parent", "--format=", "--name-only",
+            f"{against}..{ref}", "--", *[f":(literal){path}" for path in paths],
+        )
+    except RuntimeError:
+        return None
+    return sorted({line for line in out.splitlines() if line.strip()})
+
+
+@dataclass(frozen=True)
+class MainDivergence:
+    """Advisory result of comparing a caller-side ref with origin/main (KI-238).
+
+    ``touched`` is ``None`` when the touched-path question could not be
+    answered (unknown scope or a failed query); the caller then warns that the
+    impact is undetermined instead of claiming no released project is touched.
+    """
+
+    ahead: int = 0
+    behind: int = 0
+    touched: tuple[str, ...] | None = ()
+    error: str | None = None
+
+
+def local_main_divergence_report(
+    repo_root: Path, *, ref: str = "main", against: str = "origin/main",
+    paths: Sequence[str] = (),
+) -> MainDivergence:
+    """Advisory ``MainDivergence`` for ``ref`` versus origin/main; never refuses.
 
     A behind ``ref`` is harmless because ``origin/main`` is deliberately
-    authoritative; the caller receives that count so it can be reported.
-    See :func:`local_main_divergence` for the ``ref`` override (KI-20).
+    authoritative. An ahead ``ref`` is no longer an error (KI-238): the
+    release snapshots origin/main regardless, and the caller reports it --
+    naming the ahead files when they touch a released project's paths.
+
+    The report is fail-open in every dimension, because nothing about it can
+    make a release unsafe now that it does not gate one: an uncomparable ref
+    yields ``error``, an unanswerable path question yields ``touched=None``.
     """
-    ahead, behind = local_main_divergence(repo_root, ref=ref)
-    if ahead:
-        label = "Local main" if ref == "main" else repr(ref)
-        raise RefusedBeforeChange(
-            f"{label} is {ahead} commit(s) ahead of origin/main. Push those commits (or "
-            "explicitly base the intended change on origin/main) before release; an "
-            "isolated release snapshots origin/main and would omit them."
-        )
-    return behind
+    try:
+        ahead, behind = local_main_divergence(repo_root, ref=ref, against=against)
+    except (RefusedBeforeChange, RuntimeError) as exc:
+        # RuntimeError too: a ref that does not resolve must inform, never abort.
+        return MainDivergence(error=str(exc))
+    touched = ahead_paths(repo_root, ref=ref, against=against, paths=paths)
+    return MainDivergence(
+        ahead=ahead, behind=behind,
+        touched=None if touched is None else tuple(touched),
+    )
 
 
 _SCOPE_INVALID_RE = re.compile(r"[^a-z0-9-]+")
