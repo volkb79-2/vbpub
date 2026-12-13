@@ -662,10 +662,12 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
     ///   a timing claim: no test here asserts wall time.
     ///
     /// A cgroup past the cap is never expanded. Every directory the walk saw but did not
-    /// push (`skipped`) is counted once, and so is every cgroup popped after the visit
-    /// bound was spent; a subtree below a cgroup the walk never listed is not counted,
-    /// which is why `probe.cgroups_skipped` is a lower bound ("at least N"), as WIRE §4.7
-    /// says. A label the model's own rule refuses (`label_is_usable`: longer than
+    /// push (`skipped`) is counted once; the stack empties before the visit bound is spent
+    /// (`rows + stack <= cap`, and a row is added only by a candidate that passed the visit
+    /// test, so `visits <= cap`), so the `visits >= cap` branch below is defence and no
+    /// cgroup is popped past the bound. A subtree below a cgroup the walk never listed is
+    /// not counted, which is why `probe.cgroups_skipped` is a lower bound ("at least N"),
+    /// as WIRE §4.7 says. A label the model's own rule refuses (`label_is_usable`: longer than
     /// `MAX_LABEL_LEN`, or carrying a control byte) is not expanded either: a descendant's
     /// label inherits either defect, so the subtree cannot be published. A directory whose
     /// name is not valid UTF-8 has no label at all (D-P6A-2): it is counted once and its
@@ -686,8 +688,12 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
 
         while let Some((path, label)) = stack.pop() {
             if report.visits >= cap {
-                // Past the visit bound: counted, never expanded. Its own children are not
-                // listed, so the counter only promises a lower bound.
+                // Defence, not a live case: `rows + stack <= cap` (see `walk`'s doc) and a row
+                // is added only by a candidate that passed this test, so `visits <= cap` holds
+                // for every tree and the stack empties before the visit bound is spent. The
+                // branch is kept so a future change to the push accounting cannot make the
+                // walk silently unbounded; if it ever fires, the cgroup is counted once and
+                // its children are not listed.
                 report.skipped = report.skipped.saturating_add(1);
                 continue;
             }
