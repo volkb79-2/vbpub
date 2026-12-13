@@ -5427,6 +5427,83 @@ def _dirty_tracked_outside_projects(
     ]
 
 
+def _report_main_divergence(
+    divergence: "transaction.MainDivergence", *, label: str, verb: str, base: str,
+) -> None:
+    """Warn about a caller ref's divergence from origin/main; NEVER refuse (KI-238).
+
+    One wording for `release` and `build` so the two cannot drift apart:
+      - uncomparable ref      -> says so, and says the operation proceeds anyway
+      - ahead, paths touched  -> names up to 10 files and says they are OMITTED
+      - ahead, none touched   -> says so only when the path question was ANSWERED
+      - ahead, undetermined   -> says the impact could not be determined
+      - behind                -> says so (harmless; the snapshot is origin/main)
+    """
+    snapshot = f"fetched origin/main {base[:12]}"
+    if divergence.error:
+        log_warn(
+            f"Could not compare {label} with origin/main ({divergence.error}); "
+            f"{verb} uses {snapshot} regardless."
+        )
+    elif divergence.ahead:
+        count = f"{label} is {divergence.ahead} commit(s) ahead of origin/main"
+        if divergence.touched:
+            touched = list(divergence.touched)
+            shown = ", ".join(touched[:10]) + (
+                f" (+{len(touched) - 10} more)" if len(touched) > 10 else ""
+            )
+            log_warn(
+                f"{count} and those commits touch {shown}; {verb} uses {snapshot} and "
+                "therefore OMITS them. Push them first if they belong in this release."
+            )
+        elif divergence.touched is None:
+            log_warn(
+                f"{count}; whether those commits touch a released project could not be "
+                f"determined, and {verb} uses {snapshot} regardless."
+            )
+        else:
+            log_warn(
+                f"{count}; those commits touch no released project, and {verb} uses "
+                f"{snapshot}."
+            )
+    if divergence.behind:
+        log_warn(
+            f"{label} is {divergence.behind} commit(s) behind origin/main; {verb} uses "
+            f"{snapshot}."
+        )
+
+
+def _project_relative_roots(
+    repo_root: Path, ordered: Mapping[str, "ProjectConfig"], names: Iterable[str],
+) -> List[str]:
+    """Repo-root relative roots of the named projects, for path-scoped git queries.
+
+    KI-238: the ahead-of-origin check names files when the ahead commits touch
+    a project being released. A project whose root cannot be expressed below
+    the selected Git root contributes nothing rather than aborting the message.
+    """
+    roots: List[str] = []
+    for name in names:
+        project = ordered.get(name)
+        project_root = getattr(project, "project_root", None) if project is not None else None
+        if project_root is None:
+            continue
+        project_root = Path(project_root)
+        if not project_root.is_absolute():
+            # Mirrors _uncommitted_release_paths: a relative project_root is
+            # relative to the Git root, not to whatever cwd this process has.
+            project_root = repo_root / project_root
+        try:
+            relative = project_root.resolve().relative_to(repo_root.resolve())
+        except (ValueError, OSError):
+            # OSError covers a symlink loop or an inaccessible directory. This
+            # is an advisory helper running before the report: it must never
+            # abort a release, so an unresolvable root simply contributes none.
+            continue
+        roots.append(relative.as_posix() if relative.parts else ".")
+    return roots
+
+
 def _uncommitted_release_paths(
     repo_root: Path, ordered: Mapping[str, "ProjectConfig"], names: Iterable[str],
 ) -> dict[str, List[str]]:
@@ -6376,12 +6453,14 @@ def _dispatch(args, runtime):
                         )
                     if from_origin_main:
                         base = transaction.fetch_origin_main(transaction_root, git_auth=git_auth)
-                        behind = transaction.assert_local_main_not_ahead(transaction_root)
-                        if behind:
-                            log_warn(
-                                f"Local main is {behind} commit(s) behind origin/main; "
-                                f"build uses fetched origin/main {base[:12]}."
-                            )
+                        # KI-238: advisory only; the build snapshots origin/main regardless.
+                        _report_main_divergence(
+                            transaction.local_main_divergence_report(
+                                transaction_root, against=base,
+                                paths=_project_relative_roots(transaction_root, configs, names),
+                            ),
+                            label="Local main", verb="build", base=base,
+                        )
                     else:
                         # Default: the commit this checkout (or worktree) is on, pushed or not.
                         # This lets a feature branch or release-candidate worktree be built
@@ -7541,9 +7620,11 @@ def _release_launcher(
     # The normal command is a launcher, never a publisher from the caller's
     # checkout: origin/main is the default source; --from-worktree pins a
     # clean named feature branch to its matching origin ref. Both run in an isolated
-    # worktree. Local-only *commits* are a fail-closed condition (they are
-    # likely intended release inputs — see assert_local_main_not_ahead below).
-    # Uncommitted work is fail-closed too, but only when it touches a released
+    # worktree. Local-only *commits* are advisory (KI-238: the shared
+    # refs/heads/main is advanced by concurrent sessions, so ahead commits warn,
+    # naming the released paths they touch, but never refuse; see
+    # local_main_divergence_report below).
+    # Uncommitted work is still fail-closed, but only when it touches a released
     # project's own path (--allow-uncommitted overrides): otherwise it would be
     # silently left out with no warning, since the build never looks at it.
     try:
@@ -7751,14 +7832,16 @@ def _release_launcher(
                         context="capture origin release tags before the transaction",
                     )
                 if feature_source_branch is None:
-                    behind = transaction.assert_local_main_not_ahead(
-                        transaction_root, ref=vargs.ahead_check_ref or "main",
+                    check_ref = vargs.ahead_check_ref or "main"
+                    divergence = transaction.local_main_divergence_report(
+                        transaction_root, ref=check_ref, against=base,
+                        paths=_project_relative_roots(transaction_root, configs, release_scope),
                     )
-                    if behind:
-                        log_warn(
-                            f"Local main is {behind} commit(s) behind origin/main; "
-                            f"release uses fetched origin/main {base[:12]}."
-                        )
+                    _report_main_divergence(
+                        divergence,
+                        label="Local main" if check_ref == "main" else repr(check_ref),
+                        verb="release", base=base,
+                    )
                 workspace = transaction.create_workspace(
                     repo_root, base=base, scope=','.join(release_scope),
                     source_git_root=transaction_root,
@@ -9562,7 +9645,7 @@ def _build_cli():
         OptionSpec(("--skip-gates",), "release WITHOUT running the run-tests gate; the reason is recorded and published in each Release body (not valid with --resume)", metavar="REASON", parser_kwargs={"default": None, "type": _gates_reason}),
         *detail_opts,
         OptionSpec(("--discard",), "do not retain this kind of output after a successful release; repeat for several", metavar="{logs,artifacts,evidence}", parser_kwargs={"action": "append", "choices": ("logs", "artifacts", "evidence"), "default": None}),
-        OptionSpec(("--ahead-check-ref",), "git ref the default-mode local-ahead guard compares against (snapshot is origin/main)", metavar="REF", parser_kwargs={"default": None}),
+        OptionSpec(("--ahead-check-ref",), "git ref the advisory ahead-of-origin report compares against (never blocks; snapshot is origin/main)", metavar="REF", parser_kwargs={"default": None}),
         OptionSpec(("--ref",), "DEPRECATED alias of --ahead-check-ref; removed in the next release", metavar="REF", parser_kwargs={"default": None}),
     )
     status_options = (

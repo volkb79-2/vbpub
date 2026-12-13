@@ -12,8 +12,9 @@ use hostobs_kernel::activation;
 use hostobs_kernel::clock::{Clock, SystemClock, Timeline};
 use hostobs_kernel::fs::RealFs;
 use hostobs_kernel::identity::{read_boot_id, BootId, IdentityError};
-use hostobs_probe::live::ProbeBackend;
+use hostobs_probe::live::{HostFacts, ProbeBackend};
 use hostobs_probe::sampler::{self, Published, SamplerConfig, SamplerError};
+use hostobs_probe::systemd::SystemctlResolver;
 use hostobs_serve::backend::Identity;
 use hostobs_serve::server::Server;
 use hostobs_store::annotate::{Annotator, AnnotatorConfigError};
@@ -126,12 +127,18 @@ fn serve(config_path: &Path) -> Result<i32, ProcessError> {
         Arc::clone(&stop),
     )
     .map_err(|error| ProcessError::Startup(StartupError::Sampler(error)))?;
+    let host_facts = HostFacts {
+        resolver: Box::new(SystemctlResolver::new(&config.systemctl_path)),
+        fs: Box::new(RealFs::new()),
+        authored_fragment_roots: config.authored_fragment_roots.clone(),
+    };
     let backend_clock = clock;
     let backend = ProbeBackend::new(
         identity,
         Arc::clone(&published),
         store,
         annotator,
+        host_facts,
         move || backend_clock.mono_ns(),
     );
     let server = Server::new(limits, backend);

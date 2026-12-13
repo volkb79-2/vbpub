@@ -7,6 +7,7 @@
 
 pub mod live;
 pub mod sampler;
+pub mod systemd;
 
 /// The package name, `hostobs-probe` (the M0 scaffold identity).
 pub fn package_name() -> &'static str {

@@ -26,8 +26,14 @@ pub const FATAL_CODES: [&str; 10] = [
     "shutting-down",
 ];
 
-/// The closed list of wire error codes (WIRE.md §10).
-pub const ERROR_CODES: [&str; 23] = [
+/// The closed list of wire error codes (WIRE.md §10), in the published order.
+///
+/// `fixtures/registry/error-codes.json` is the list's source, and `tests/error_codes.rs` compares
+/// this copy to it name by name, so a code added, reordered or misspelled here fails naming this
+/// copy and the code. It is a slice, not an array: the length is the registry's and is compared
+/// to it, rather than a literal that a reorder of the same length would leave silent. Indexing
+/// and `.contains` are unaffected; iterating it yields `&&str`.
+pub const ERROR_CODES: &[&str] = &[
     "unknown-mode",
     "unsupported-version",
     "hello-required",
@@ -45,12 +51,17 @@ pub const ERROR_CODES: [&str; 23] = [
     "budget",
     "rate-limited",
     "not-found",
+    "data-gap",
     "cursor-invalid",
     "span-unknown",
     "unsupported-feature",
     "session-lost",
     "window-lost",
     "internal",
+    "unit-unresolvable",
+    "unit-not-loaded",
+    "cgroup-path-not-absolute",
+    "unit-not-running",
 ];
 
 /// Whether `code` is one of the connection-fatal codes of WIRE.md §5.4.

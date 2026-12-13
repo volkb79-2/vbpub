@@ -14,6 +14,7 @@ CONFIG = DEPLOY / "hostobsd.toml"
 SERVICE = SYSTEMD / "hostobs-probe.service"
 TMPFILES = DEPLOY / "tmpfiles.d" / "hostobs.conf"
 LEVELS = ("observe", "operator", "observer")
+INSTALLED_CONFIG = "/etc/hostobs/hostobsd.toml"
 
 HARDENING = {
     "NoNewPrivileges": "yes",
@@ -217,7 +218,9 @@ class DeployUnits(unittest.TestCase):
 
     def test_config_has_exactly_the_probe_process_keys(self):
         self.assertEqual(
-            set(self.config), {"probe", "limits", "store"}, f"{CONFIG}: root table keys"
+            set(self.config),
+            {"probe", "limits", "store", "resource_limits"},
+            f"{CONFIG}: root table keys",
         )
         self.assertEqual(
             set(self.config["probe"]),
@@ -256,6 +259,11 @@ class DeployUnits(unittest.TestCase):
             f"{CONFIG}: [limits] annotate_burst",
         )
         self.assertEqual(
+            set(self.config["resource_limits"]),
+            {"authored_fragment_roots", "systemctl_path"},
+            f"{CONFIG}: [resource_limits] keys",
+        )
+        self.assertEqual(
             set(self.config["store"]),
             {"dir", "tmpfs_dir", "events_cap_bytes", "events_ring_bytes"},
             f"{CONFIG}: [store] keys",
@@ -269,6 +277,85 @@ class DeployUnits(unittest.TestCase):
                 "events_ring_bytes": 4_194_304,
             },
             f"{CONFIG}: [store] values",
+        )
+
+
+    def test_the_unit_grants_the_reads_the_adapter_needs(self):
+        """`resource-limits` only reads: the unit must allow exactly that, and hide nothing."""
+        resource_limits = self.config["resource_limits"]
+        self.assertEqual(
+            set(resource_limits),
+            {"authored_fragment_roots", "systemctl_path"},
+            f"{CONFIG}: [resource_limits] keys",
+        )
+        program = resource_limits["systemctl_path"]
+        self.assertTrue(
+            program.startswith("/") and ".." not in program.split("/"),
+            f"{CONFIG}: [resource_limits] systemctl_path must be absolute with no `..`: "
+            f"{program!r}",
+        )
+        self.assertTrue(
+            program.startswith("/usr/"),
+            f"{CONFIG}: {program} must be under /usr, a component of the read-only mount "
+            "ProtectSystem=strict creates",
+        )
+        roots = resource_limits["authored_fragment_roots"]
+        self.assertEqual(
+            roots,
+            ["/usr/lib/systemd/system", "/etc/systemd/system"],
+            f"{CONFIG}: [resource_limits] authored_fragment_roots",
+        )
+        for root in roots:
+            self.assertTrue(
+                root.startswith(("/usr/", "/etc/")),
+                f"{CONFIG}: {root} must be under /usr or /etc, which this unit mounts "
+                "read-only rather than hides",
+            )
+        # The unit makes those paths read-only, never inaccessible, so the resolver's own
+        # program, its two fragment roots and the six cgroup files below /sys/fs/cgroup are
+        # readable without a path exception. Only a real host can prove that `systemctl`
+        # reaches systemd over one of these pathname sockets; the unit file is what this gate
+        # can check.
+        self.assertEqual(
+            self.one(self.service, "Service", "ProtectSystem", SERVICE),
+            "strict",
+            f"{SERVICE}: [Service] ProtectSystem must be the read-only form, not the "
+            "default that leaves /usr and /etc writable",
+        )
+        for key in (
+            "InaccessiblePaths",
+            "TemporaryFileSystem",
+            "BindPaths",
+            "BindReadOnlyPaths",
+            "ReadWritePaths",
+        ):
+            self.assertNotIn(
+                key,
+                self.service.get("Service", {}),
+                f"{SERVICE}: [Service] {key} would hide or remap a path the adapter reads; "
+                "ProtectSystem=strict already makes every read-only read sufficient",
+            )
+        self.assertEqual(
+            self.one(self.service, "Service", "RestrictAddressFamilies", SERVICE),
+            "AF_UNIX",
+            f"{SERVICE}: [Service] RestrictAddressFamilies must leave the pathname unix "
+            "sockets systemctl and the three listening sockets use",
+        )
+        self.assertEqual(
+            self.one(self.service, "Service", "PrivateNetwork", SERVICE),
+            "yes",
+            f"{SERVICE}: [Service] PrivateNetwork: a network namespace does not unshare a "
+            "pathname unix socket, so the resolver's socket stays reachable",
+        )
+        self.assertTrue(
+            self.one(self.service, "Service", "ExecStart", SERVICE).endswith(
+                f"--config {INSTALLED_CONFIG}"
+            ),
+            f"{SERVICE}: [Service] ExecStart must pass the installed configuration, the file "
+            "whose [resource_limits] table names these paths",
+        )
+        self.assertTrue(
+            CONFIG.is_file(), f"{CONFIG}: the configuration ExecStart passes must ship"
         )
 
 

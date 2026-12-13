@@ -102,6 +102,8 @@ INSTALL_DIR_SYSTEM = "/srv/tls-edge-instance"
 INSTALL_DIR_USER   = "tls-edge-instance"   # leaf; expanded under XDG_DATA_HOME
 
 RELEASES_API = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases"
+#: GitHub's page size for the releases listing (KI-202: paging walks this size).
+_RELEASES_PER_PAGE = 100
 
 # Allowed hosts for HTTPS downloads (transport hardening S5)
 _ALLOWED_HOSTS = {
@@ -374,18 +376,35 @@ def _semver_key(tag: str) -> tuple:
 
 
 def resolve_latest_tag(token: Optional[str] = None) -> str:
-    """Return the highest-semver tls-edge-v* release tag."""
-    releases = _gh_json(f"{RELEASES_API}?per_page=100", token=token)
-    if not isinstance(releases, list):
-        fatal("GitHub releases listing has an unexpected shape.", EXIT_FAIL)
-    candidates = [
-        r["tag_name"] for r in releases
-        if isinstance(r, dict)
-        and isinstance(r.get("tag_name"), str)
-        and r["tag_name"].startswith(TAG_PREFIX)
-        and not r.get("draft")
-        and not r.get("prerelease")
-    ]
+    """Return the highest-semver tls-edge-v* release tag.
+
+    KI-202 second half: the listing used to be ONE page (`?per_page=100`), so once
+    a monorepo published 100 newer releases of OTHER tools, this project's newest
+    release fell off that page and the installer picked an older version or failed
+    with "No ... releases found". Pages are ordered by creation date descending,
+    so the search walks forward and STOPS at the page that first yields a prefix
+    match: every later page is older, so it cannot hold a higher SemVer, and a
+    project with no releases still fails only after the listing ends.
+    """
+    candidates: list[str] = []
+    page = 1
+    while True:
+        url = f"{RELEASES_API}?per_page={_RELEASES_PER_PAGE}&page={page}"
+        releases = _gh_json(url, token=token)
+        if not isinstance(releases, list):
+            fatal("GitHub releases listing has an unexpected shape.", EXIT_FAIL)
+        candidates = [
+            r["tag_name"] for r in releases
+            if isinstance(r, dict)
+            and isinstance(r.get("tag_name"), str)
+            and r["tag_name"].startswith(TAG_PREFIX)
+            and not r.get("draft")
+            and not r.get("prerelease")
+        ]
+        # An empty page (or a short one, GitHub's end marker) ends the listing.
+        if candidates or len(releases) < _RELEASES_PER_PAGE:
+            break
+        page += 1
     if not candidates:
         fatal(
             f"No tls-edge releases found (prefix: {TAG_PREFIX!r}). "

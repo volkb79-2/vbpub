@@ -384,7 +384,7 @@ def _launch(monkeypatch, tmp_path, argv, *, tagged_policy: bool):
     )
     monkeypatch.setattr(cli.transaction, "resume_workspace", lambda *a, **k: workspace)
     monkeypatch.setattr(cli.transaction, "fetch_origin_main", lambda *_a, **_k: "a" * 40)
-    monkeypatch.setattr(cli.transaction, "assert_local_main_not_ahead", lambda *_a, **_k: 0)
+    monkeypatch.setattr(cli.transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
     monkeypatch.setattr(cli.transaction, "create_workspace", lambda *a, **k: workspace)
     inspected: list[Path] = []
     monkeypatch.setattr(
