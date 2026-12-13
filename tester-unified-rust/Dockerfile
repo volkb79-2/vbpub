@@ -74,7 +74,7 @@ LABEL org.vbpub.tester-base.kind="" \
       org.vbpub.tester-unified-rust.hostobs-lock-registry-sha256="${HOSTOBS_LOCK_REGISTRY_SHA256}"
 
 ENV CARGO_HOME=/usr/local/cargo \
-    PATH=/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin \
+    PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     CARGO_NET_OFFLINE=true \
     HOME=/home/gate \
     XDG_CONFIG_HOME=/home/gate/.config \
@@ -93,7 +93,7 @@ RUN apt-get update \
  && useradd -u "${RUN_UID}" -g "${RUN_GID}" -m -d /home/gate -s /bin/bash gate \
  && mkdir -p /home/gate/.config /home/gate/.cache /home/gate/.local/state \
  && mkdir -p /home/gate/.cache/hostobs-target /usr/local/share /usr/local/lib/hostobs \
- && chown -R "${RUN_UID}:${RUN_GID}" /home/gate /usr/local/cargo
+ && chown -R "${RUN_UID}:${RUN_GID}" /home/gate
 
 COPY --from=cargo-tools /usr/local/cargo /usr/local/cargo
 COPY --from=cargo-tools /usr/local/rustup /usr/local/rustup

@@ -149,6 +149,14 @@ class ReleaseConfigTests(unittest.TestCase):
         self.assertLess(base_arg, dockerfile.index("\nFROM "))
         self.assertLess(base_arg, dockerfile.index("FROM ${TESTER_BASE_IMAGE}"))
         self.assertIn("COPY --from=cargo-tools /usr/local/cargo /usr/local/cargo", dockerfile)
+        self.assertIn("/usr/sbin", dockerfile)
+        cargo_copy = dockerfile.index(
+            "COPY --from=cargo-tools /usr/local/cargo /usr/local/cargo"
+        )
+        cargo_chown = dockerfile.index(
+            'chown -R "${RUN_UID}:${RUN_GID}" /usr/local/cargo'
+        )
+        self.assertLess(cargo_copy, cargo_chown)
         rustup_copy = dockerfile.index(
             "COPY --from=cargo-tools /usr/local/rustup /usr/local/rustup"
         )
