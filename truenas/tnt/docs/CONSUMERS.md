@@ -284,6 +284,29 @@ request. Containers have no v27 restart RPC: restart is a typed, destructive sto
 `force_after_timeout` fallback and verifies `container.get_instance` reports `STOPPED` before a restart continues; see
 the [lifecycle design](DESIGN.md#vm-and-container-lifecycle-contracts).
 
+### VM disk-image import
+
+Stage a cloud image or ISO only after placing its matching `.sha256` beside the
+file in the repository `iso` or `vm-images` folder. `files put` verifies the
+digest and streams through `filesystem.put`; it never overwrites a remote file.
+Where the host lists the optional conversion methods, import a stopped VM's
+NAS-side disk image into a new zvol:
+
+```sh
+tnt files put debian-13-genericcloud-amd64.qcow2 /mnt/tank/images --host lab --allow-write
+tnt vm disk-image-size /mnt/tank/images/debian-13-genericcloud-amd64.qcow2 --host lab
+tnt vm disk-import guest --host lab \
+  --source /mnt/tank/images/debian-13-genericcloud-amd64.qcow2 \
+  --zvol tank/vms/guest-root --size auto --allow-write
+```
+
+Import plans require a stopped VM with autostart off, refuse boot-pool
+targets, and check the exact zvol name unused before planning and before
+creation. A failed conversion keeps the image, device, and zvol and explicitly
+says not to start the VM; cleanup is operator-owned. Vanilla v27 hosts that do
+not list `vm.device.virtual_size` or `vm.device.convert` refuse import with the
+capability message rather than presenting the workflow.
+
 ### Shares
 
 List both protocols independently. Create payloads use v27 field names; the host path must already exist. SMB's

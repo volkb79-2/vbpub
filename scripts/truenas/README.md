@@ -4,7 +4,7 @@ Open work is tracked in [KNOWN_ISSUES_TODO_BACKLOG.md](KNOWN_ISSUES_TODO_BACKLOG
 Retained project records: [TUI prior-art research](docs/RESEARCH-tui-2026-10-28.md)
 and [patch-series manifest](docs/TRUENAS-MANIFEST-2026-10-30.md).
 The general TrueNAS API and VM tool is [`truenas/tnt`](../../truenas/tnt/README.md);
-the API and VM scripts here are folded into it over time (TN-02). The folders
+the former API and VM scripts here were folded into it under TN-02. The folders
 come from the repository's path config (names `vm-lab`, `iso`, `vm-images`) through the
 `cowtree` resolver (`repo_paths_access.py`): VM state lives in this project's `vm-lab/<vm>/`
 folder ([README](vm-lab/README.md); a CoW subvolume on CoW hosts), installer ISOs in the
@@ -176,10 +176,11 @@ flowchart LR
   installer to cap partition 3 and leave a free tail for Path B. It does not
   create a data partition or pool. See its [consumer procedure](vanilla-iso-patcher/CONSUMERS.md)
   and the shared [bounded-install notes](docs/CONSUMERS.md#reserve-boot-pool-size-during-install).
-- The shared [API client](truenas_api_client.py), [API CLI](truenas-api.py),
-  and [VM CLI](install-vm.py) provide generic TrueNAS API and VM lifecycle
-  operations. They do not apply the boot-pool patch or control Netcup boot
-  workflows.
+- TrueNAS API and VM lifecycle operations are provided by
+  [`truenas/tnt`](../../truenas/tnt/README.md). The former shared API client,
+  `truenas-api.py`, and `install-vm.py` were retired after their VM device,
+  disk-image import, upload, lifecycle, and transport behavior moved into
+  `tnt`; see the [consumer guide](docs/CONSUMERS.md#truenas-api-and-vm-operations).
 - [`tcg_vm.py`](tcg_vm.py) and the registered `run-gate` lanes in
   [`run-gate.toml`](run-gate.toml) provide local VM testing and registered gates. It can run up to three disposable TrueNAS guests
   in the host background slice when recent cgroup memory PSI is below policy.

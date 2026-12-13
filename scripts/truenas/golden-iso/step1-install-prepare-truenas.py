@@ -854,7 +854,7 @@ def run_step(args: argparse.Namespace) -> None:
                         "id": created_id,
                         "capture_pending": True,
                     }
-                    log(f"New API key authenticated through the shared client to TrueNAS {info.get('version')}.")
+                    log(f"New API key authenticated through tnt to TrueNAS {info.get('version')}.")
                 except Exception:
                     source.revoke_api_key(created_id)
                     created_id = None
