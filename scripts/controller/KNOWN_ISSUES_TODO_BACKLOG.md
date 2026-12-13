@@ -3262,3 +3262,39 @@ produced (RED first: the enum refuses today); `model-defaults.json` carries both
 with their measured entitlement, and a test fails if a cited account is missing from it; the stale
 `codex:github2` entry is corrected to the measurement; and the role→route resolver, if built, is the only
 place a launcher's default comes from.
+
+## CTL-120 — nothing applies the Docker credential generation to a non-interactive agent shell
+
+Measured 2026-12-13, releasing `mdt-cockpit`: two `cmru release` attempts and one
+`tester-unified/build-image.sh` attempt each died at *"Failed to pull base image"* with
+`error getting credentials - err: exit status 255`. The cause is documented and the fix exists —
+`mdt-cockpit/scripts/mdt-docker-auth.py` — but **nothing calls it from a non-interactive shell**.
+
+The mechanism, measured: the Dev Containers extension writes `credsStore: dev-containers-<generation>`
+into the persisted `~/.docker/config.json`, naming the generation of the window that connected last;
+that helper forwards over `$REMOTE_CONTAINERS_IPC` to that window's server. Docker consults `credsStore`
+before the config's own `auths` and the image's inferred entry, so a helper that cannot be reached
+fails *every* lookup: a plain `docker pull`, every BuildKit base-image resolve, `docker login`'s
+attempt to store a login. `profile.sh` runs `eval "$(mdt-docker-auth env)"` for **interactive** shells
+only, so a pi/codex/tmux/gate shell inherits whatever socket started it. Measured here: config named
+`3190035c-…`, the agent shell carried `f82955fd-…`; `eval "$(mdt-docker-auth env)"` made the pull and
+the ghcr manifest inspect work instantly.
+
+The gap is therefore not the tool but its **injection point**:
+1. `scripts/controller/lib.sh`'s `controller_init` (or each launcher: `codex-impl.sh`, `pi-impl.sh`,
+   `pi-review.sh`, `pi-ctl-launch.sh`, `h-*.sh`) should adopt the generation when `mdt-docker-auth.py`
+   is reachable — the boundary is the cockpit's, the command is read-only and the alternative is a
+   silently broken pull three layers away. A launcher that cannot apply it should print one INFO line
+   naming `mdt-docker-auth check`, never fail the launch.
+2. The failure text must be actionable somewhere: `ctl-doctor` should run `mdt-docker-auth check` and
+   render `FAIL docker-credentials` with the exact `eval` line, the way it already renders config-file
+   failures. `/usr/local/bin/mdt doctor` reports the state, but no *agent* runs `mdt doctor` before a
+   build.
+3. Image-build drivers (`cmru release`, `tester-unified/build-image.sh`, `mdt-cockpit/build-push.py`)
+   should preflight it before the first pull, because their own error ("Failed to pull base image") is
+   the one that hid this for three attempts. The cmru side is cmru's unit (asked in
+   `.controller-state/.../reports/cmru-mail/`); the tester side is this repo's.
+
+Close when a test plants a config with a non-resolving `credsStore` and proves `ctl-doctor` reports it
+with the fix line, and one live probe shows a codex/pi shell launching a `docker pull` successfully
+after the launcher applied the generation without a human typing the `eval`.
