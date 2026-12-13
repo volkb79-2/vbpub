@@ -2,8 +2,8 @@
 
 Date: 2026-12-13
 
-Code head: `1c90ea5b2e1edf5c887cf8b6ca05b5ed97a28bb2`
-Prepared from the integration worktree after syncing local `main` through `b92002a6`; the final Codex2 review will bind its rendered material to the recorded candidate commit while R0/R1 remains bound to this code head.
+Code head: `5477009d38e5dd0934c420d423493e2cd5ffac3f`
+Prepared from the integration worktree, last synchronized with `main` at `b92002a6`; `main` has since advanced to `8982d03e`. Its intervening changes contain no Nyxloom source, test, or tool paths. Final reviews will bind to the committed series report candidate while R0/R1 remains bound to this code head.
 
 ## Result
 
@@ -11,7 +11,11 @@ The NL-70 implementation and review fixes are committed. The four findings
 from the first Codex2 review were fixed in `76182d3`; the missing R1 coverage
 witnesses were added in `d92578e`. A later Sol-medium review found four more
 blocking issues; the OpenCode GitHub2 follow-up fixes are in `eac22bdf` and
-`1c90ea5b`. The exact-head Codex2 re-review, local merge to `main`, and
+`1c90ea5b`. Three further findings around duplicate disposition, configured
+run-source precedence, and escaping all text-rendered source values were fixed
+in `8b83f92`. The first gate exposed an outdated assertion that counted the
+escaped family heading as a table row; `5477009` fixes that test assertion.
+Final Pi and Codex2 exact-series reviews, local merge to current `main`, and
 task-worktree cleanup remain pending.
 
 The report adds a content-free session-family usage view with parent, subagent,
@@ -25,19 +29,23 @@ tester-unified gate below.
 
 | Check | Result | Evidence |
 |---|---|---|
-| Registered tester-unified R0/R1 | PASS | `rgw-20261213T114903-p2575714-tester-unified-v1001`, exact code head `1c90ea5b…`, requested base `d639122…`, 2,702/2,702 executable lines, 526/526 branches, 100.0%, exit 0, OOM delta 0 |
+| Registered tester-unified R0/R1 | PASS | `rgw-20261213T123913-p2694213-tester-unified-v1001`, exact code head `5477009d…`, requested base `d639122…`, 2,701/2,701 executable lines, 528/528 branches, 100.0%, exit 0, OOM delta 0 |
 | Nyxloom backlog INDEX regeneration | PASS | `python3 exec-nyxloom.py backlog index`, then `git diff --exit-code -- nyxloom-trove/backlog/INDEX.md` returned 0 |
 | Nyxloom repo-wide lint | BASELINE RED | Candidate and primary main produce identical output: five existing BLG2 filename errors (NL-37/38/53/54/55) and two L14 warnings (P111/P112; host `routes.toml` unavailable). No BLG diagnostics name NL-70 or NL-95. |
 | Pi Open Design GitHub2 review | PASS WITH NOTES, no blockers | Bound `ab4053b3e7…` → `bb1de0c4…`; notes addressed in the code head above. Full report: `nyxloom-NL70-pi-legend-constants-followup-2026-12-13-github2.md`. |
-| Codex2 GPT-6-Sol medium series review | PENDING | The first review returned PASS WITH NOTES and four findings; the follow-up review will re-check those fixes against the exact series diff. |
+| Pi Open Design GitHub2 final series review | PENDING | The earlier review returned PASS WITH NOTES; the final review will re-check the full series after `8b83f92` and `5477009`. |
+| Codex2 GPT-6-Sol medium series review | PENDING | The final review will re-check all prior findings against the exact series diff, in review mode. |
 
-The gate receipt above is bound to the current code head. The follow-up
-implementation commit `eac22bdf` first exposed one uncovered branch in the
-accounting accumulator; `1c90ea5b` removed that unreachable distinction after
-confirming every call row reaching the accumulator is an assistant call or
-completed-turn delta. The gate log also contains Assay's non-fatal
-`no judge_provenance recorded` warning while installing the selected
-worktree's Assay source; the lane verdict remains PASS.
+The gate receipt above is bound to the current code head. The `8b83f92`
+attempt returned R0 FAIL on the existing table test's count of escaped-ID
+lines, while R1 passed at 2,701/2,701 executable lines and 528/528 branches.
+The assertion was corrected in the test-only commit `5477009`, and the repeat
+gate passed both R0 and R1. Earlier, `eac22bdf` exposed one unreachable branch
+in the accounting accumulator; `1c90ea5b` removed that distinction after
+confirming every call row reaching it is an assistant call or completed-turn
+delta. The latest gate log records Assay's non-fatal `no judge_provenance
+recorded` warning while installing the selected worktree's Assay source; the
+lane verdict remains PASS.
 
 R2, R3, and release approval were not requested and are not claimed.
 
@@ -48,11 +56,11 @@ Verbatim summary from `remote-gate.sh`:
 ```text
 lane tester-unified verdict PASS; exit_code 0
 ----
-run record: CREATED (/home/vscode/controller/remote-gates/rgw-20261213T114903-p2575714-tester-unified-v1001)
-log:      /workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T114903-p2575714-tester-unified-v1001.log
-verdicts: 1 JSON file(s) copied to /workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T114903-p2575714-tester-unified-v1001.verdict-*.json
-commit:   run-gate.commit=1c90ea5b2e1edf5c887cf8b6ca05b5ed97a28bb2  (checkout verified on host: 1 line(s))
-verdict:  run-gate: lane 'tester-unified' verdict PASS; exit_code 0; log /tmp/run-gate/lanes/tester-unified/a0dc645c027a85acb1d75df4490d675d.log
+run record: CREATED (/home/vscode/controller/remote-gates/rgw-20261213T123913-p2694213-tester-unified-v1001)
+log:      /workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T123913-p2694213-tester-unified-v1001.log
+verdicts: 1 JSON file(s) copied to /workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T123913-p2694213-tester-unified-v1001.verdict-*.json
+commit:   run-gate.commit=5477009d38e5dd0934c420d423493e2cd5ffac3f  (checkout verified on host: 1 line(s))
+verdict:  run-gate: lane 'tester-unified' verdict PASS; exit_code 0; log /tmp/run-gate/lanes/tester-unified/81d82f48f269bf330b7c5310dffcfdb7.log
 admission: weight=4096MiB slots=1/8 slice_oom_kill_delta=0
 ```
 
@@ -75,22 +83,33 @@ The later Sol-review fixes used the same explicit OpenCode GitHub2 route in
 removed the sole uncovered branch from the first follow-up gate. No route is
 inferred for older commits.
 
-The integration worktree now includes local `main` through
-`b92002a6a842140495256a1941200d71117589b7`. The intervening main commits add
-hostobs changes only; the three-dot diff contains no Nyxloom source, test, or
-tool paths. No push has been performed. The feature merge into local `main`
-will follow the final Codex2 review.
+The final review-finding fixes used `nyxloom-nl70-codex2-review-fixes-20261213-github2`
+(`8b83f92`) and the gate-test correction used
+`nyxloom-nl70-table-test-fix-20261213-github2` (`5477009`), both on the same
+explicit OpenCode GitHub2 route. The test-only commit changed no production
+code. No route is inferred for older commits.
+
+The integration worktree includes local `main` through
+`b92002a6a842140495256a1941200d71117589b7`; current `main` is
+`8982d03e49d39c61398e8cc6d0fc35c2fd4eede3`. The intervening delta contains no
+Nyxloom source, test, or tool paths. No push has been performed. The feature
+merge into current local `main` will follow the final series reviews.
 
 ## Remaining close-out
 
-- Complete and record the exact-head Codex2 GPT-6-Sol medium series review.
+- Complete and record the exact-series Pi Open Design GitHub2 review and
+  Codex2 GPT-6-Sol medium series review.
 - If clear, merge locally without pushing and remove only the two NL-70 task
   worktrees, retaining their branches and preserving unrelated worktrees.
 - After recording the review and merge, prove no judged code changed after
-  `1c90ea5b` with:
+  `5477009` with:
 
   ```sh
-  git diff --name-only 1c90ea5b2e1edf5c887cf8b6ca05b5ed97a28bb2..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools
+  git diff --name-only 5477009d38e5dd0934c420d423493e2cd5ffac3f..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools
   ```
 
   Record its empty output.
+- The registered `tester-unified` gate already passed on `5477009`; docs-only
+  report/log commits do not change the judged code paths.
+- Bind both final reviews to the exact full-series delta from
+  `7c5ffdfb5c55e2f7b824bfdd6c10dad59ba7fcc4`.

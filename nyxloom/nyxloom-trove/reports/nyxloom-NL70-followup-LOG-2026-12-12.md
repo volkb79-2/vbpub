@@ -202,3 +202,47 @@
 - Removed that unreachable distinction through OpenCode GitHub2 run `nyxloom-nl70-coverage-arc-20261213-github2`, commit `1c90ea5b2e1edf5c887cf8b6ca05b5ed97a28bb2`. The method now accounts for every `kind == "call"` row that reaches it; non-call rows still return before token aggregation.
 - The repeat registered `tester-unified` gate passed at exact code head `1c90ea5b2e1edf5c887cf8b6ca05b5ed97a28bb2`, with request base `d63912244c3fcf2faacf555c40285c1ab1e1ed95`: R0 PASS, R1 PASS, 2,702/2,702 executable lines, 526/526 branches, 100.0%, exit 0, OOM delta 0. Run ID: `rgw-20261213T114903-p2575714-tester-unified-v1001`; log `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T114903-p2575714-tester-unified-v1001.log`; verdict `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T114903-p2575714-tester-unified-v1001.verdict-1.json`.
 - Updated the series report to bind R0/R1 to `1c90ea5b`. The exact-head Codex2 Sol-medium re-review, local merge to `main`, and cleanup of only the two NL-70 worktrees remain pending. No push or release was made.
+
+## 2026-12-13 — final report findings and R0/R1 correction
+
+- The first final-series review invocation inherited implementer mode from the
+  controller environment, so it was not accepted as the requested read-only
+  Codex2 review. Its report identified three concrete gaps: incoming partial
+  duplicate issues could be downgraded to informational; an existing derived
+  transcript could beat an explicitly configured same-basename run file; and
+  source-derived text outside the session table could inject lines or sections.
+  The invocation and report remain outside the repository; the official final
+  series reviews are still pending.
+- Implemented those findings through OpenCode GitHub2 run
+  `nyxloom-nl70-codex2-review-fixes-20261213-github2`, commit
+  `8b83f92d5b16f973d114fff03ac51d2a5c6f66cb`. The change preserves incoming
+  issue disposition, uses the configured run-directory candidate for a
+  family-linked matching basename (recording partial relocation when paths
+  differ), escapes source-derived strings at the text-render boundary, and
+  adds behavioral witnesses plus README guidance.
+- The first registered `tester-unified` gate on v1001 at `8b83f92` returned R0
+  FAIL on `test_session_table_escapes_pipes_and_line_breaks_in_ids_and_paths`:
+  the old assertion expected one rendered line containing the hostile ID,
+  while the now-required escaped heading and table row correctly produce two.
+  R1 passed with 2,701/2,701 executable lines and 528/528 branches. Receipt:
+  `rgw-20261213T123137-p2662018-tester-unified-v1001`; log and verdict are
+  under `/workspaces/vbpub/artifacts/release-program-20261027/logs/`.
+- Corrected only that test selection via OpenCode GitHub2 run
+  `nyxloom-nl70-table-test-fix-20261213-github2`, commit
+  `5477009d38e5dd0934c420d423493e2cd5ffac3f`. The test now independently
+  asserts the escaped family heading, selects the session row by its escaped
+  path, and retains the row-column, hostile-value, and plain-value assertions.
+- The repeat registered `tester-unified` gate passed at exact code head
+  `5477009d38e5dd0934c420d423493e2cd5ffac3f`, with request base
+  `d63912244c3fcf2faacf555c40285c1ab1e1ed95`: R0 PASS, R1 PASS, 2,701/2,701
+  executable lines, 528/528 branches, 100.0%, exit 0, OOM delta 0. Run ID:
+  `rgw-20261213T123913-p2694213-tester-unified-v1001`; log
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T123913-p2694213-tester-unified-v1001.log`;
+  verdict `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T123913-p2694213-tester-unified-v1001.verdict-1.json`.
+- Primary `main` advanced to `8982d03e49d39c61398e8cc6d0fc35c2fd4eede3`
+  after the integration branch's last sync at `b92002a6`. The intervening
+  47-path delta contains no Nyxloom source, test, or tool files. The series
+  report records this; merge remains pending until the final exact-series
+  reviews complete. No push, release, or cockpit test was performed.
+- Final Pi Open Design GitHub2 and Codex2 GPT-6-Sol medium series reviews,
+  local merge, and cleanup of only the two NL-70 task worktrees remain pending.
