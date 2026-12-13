@@ -154,6 +154,56 @@ already measures transcripts and gains the features if they are missing. The con
 an output; it must **not** grow a second transcript parser. `context-policy.json`'s thresholds then
 become the coarse fallback for harnesses whose session file cannot be read.
 
+## AGC-17 — Claude has no job or review entry point, so the framework cannot start it
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl` (`job`/`review` harness cases), `h-claude-new.sh`, `h-claude-compact.sh`, record §14.3
+
+**Problem.** Measured 2026-12-13: `ctl job` accepts pi, codex and opencode; `ctl review` accepts pi
+and codex; both **refuse claude by name**. Claude — the most-used harness in this estate — is
+startable only through the interactive helpers `h-claude-new.sh` / `h-claude-compact.sh`. So
+"every harness carries every role" is false on day one, and every Claude worker has been launched
+outside the framework.
+
+**Wanted.** `h-claude-job.sh` / `h-claude-review.sh` as non-interactive launches on the same
+contract as the other harnesses: target worktree, absolute brief, run name, role; role prompt
+appended from the shared template set; run record and marker written like pi/codex. Started in a
+**separate tmux pane** and detached, so closing the controller's own pane does not kill it
+(record §14.3).
+
+## AGC-18 — monitors are not trackable and agents cannot subscribe to one
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-keepalive.sh`, record §14.4
+
+**Problem.** Monitors exist only as a session's own `Monitor`/watcher process. Only
+`ctl-keepalive.sh` is shared. A monitor dies with the session that started it, cannot be discovered
+by another controller, and cannot be waited on by a second party — so "two controllers want to know
+when the same VM job finished" is solved today by two independent pollers paying a call each.
+
+**Wanted (first version, deliberately small).**
+1. A monitor is **registered** with agctl: id, what it watches, owner, state, last event.
+2. Any agent may **subscribe** to a registered monitor; several may subscribe to the same one.
+3. `agctl` may **wait for a bounded window** (e.g. 2 min) and deliver every event that arrived as
+   **one concatenated result**, so a subscriber spends one call instead of one per event (the
+   operator's tool-batching point).
+4. A missed window and an absent monitor are **loud errors** (§14.2); a subscriber re-reads state,
+   never a silent empty result.
+
+Not an event bus or a pub/sub broker in this version.
+
+## AGC-19 — cross-harness send/read is pi-only
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `pi-ctl-send.sh`, `ctl` `send`, record §14.1
+
+**Problem.** Session steering works today only for pi (`pi-ctl-send.sh` writes a peer envelope +
+`ctl send`). The worked example the operator cites — self-compaction — is controller→Claude over a
+**tmux pane** (`h-claude-compact.sh`), and that is a one-off script rather than a contract. Codex and
+Claude cannot be steered by the same mechanism.
+
+**Wanted.** One **harness-neutral** send/read contract over the tmux panes we already use: type a
+steer into a pane, read the pane's output, name the pane explicitly. tmux typing and pane reading
+are the mechanism; no message bus. A missing pane or unreadable pane **fails loudly**. The
+self-compaction path becomes the first consumer rather than a special case.
+
 ## AGC-12 — the deterministic selector: policy in, explanation out
 
 **State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` sections 5-7, `scripts/controller/docs/ROUTE-SELECTION-FINDINGS-AND-PLAN-2026-12-13.md`

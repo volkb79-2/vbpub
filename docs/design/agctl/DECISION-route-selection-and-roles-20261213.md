@@ -536,3 +536,67 @@ Two unrelated concerns were being conflated under one word:
 
 Neither is a scraped rollout snapshot, and neither is a launch gate. `agctl` presents both as
 **information**; the controller decides. Nothing here may block a launch.
+
+## 14. OPERATOR DESIGN GOALS 2026-12-13 (fourth round) — cross-harness communication, panes, tracked monitors
+
+Persist these as design goals. They are goals, not a mandate to build machinery now; §11.1's
+"keep it simple, fail loudly" applies.
+
+### 14.1 Cross-harness communication and session steering
+
+Operator: *"we want to allow cross-harness communication, session steering (e.g. from controller to
+impl agent), so leveraging the tmux pane we use, e.g. typing and reading might help, our tools
+might help with that. self-compaction is a example i think."*
+
+- **Self-compaction is the worked example**: the controller types `/compact <guidance>` into a
+  pane, waits for a receipt, then types the resume prompt. That is controller→agent steering over
+  tmux, and it already exists (`h-claude-compact.sh`).
+- The goal is that the **same channel** carries a steer (a course correction, an answer, a
+  interrupt) to an implementer or reviewer regardless of harness.
+- Existing partial tools: `pi-ctl-send.sh` (pi), `ctl` `send`, pane reading. What is missing is one
+  **harness-neutral** send/read contract.
+- **Keep it simple first.** tmux typing and pane reading are the mechanism; do not build a message
+  bus. Fail loudly on a missing pane or an unreadable pane; never swallow the failure.
+
+### 14.2 Error discipline (operator, explicit)
+
+*"checks are good, just fail loudly on errors, dont swallow, informative error messages."*
+
+So: a check that cannot establish its fact **fails** with a message naming what it tried and what
+it needed. No silent fallback, no `2>/dev/null || true` around a precondition. This is consistent
+with §11.1 (trust the agent for policy) and opposed to it only where a *fact* is unverifiable —
+and there the answer is a loud failure, not a guess.
+
+### 14.3 Harnesses must survive the controller's pane closing
+
+Operator: *"currently i often cannot close a harness without losing background agents or running
+monitors."*
+
+The goal: **an agent and its monitors outlive the controller's pane.**
+- Agents are started in **separate tmux panes** — which also makes them directly readable and
+  followable by the operator.
+- Closing the controller's own harness therefore costs nothing but the controller's session.
+This is the concrete reason `h-claude-job`/`h-codex-job` must be launched detached and why the
+controller must never own a child whose death kills the work.
+
+### 14.4 Monitors are tracked by agctl, and agents SUBSCRIBE to them
+
+Operator: *"monitors would get tracked by agctl, agent(s) could subscribe to it, e.g. 2 controllers
+(or a reviewer) wants to know when a long running VM job finished or produced some trigger output.
+agctl could even wait e.g. 2min for events to arrive and notify the agent in a concated prompt on
+the results. (saving calls, like tool batching)"*
+
+Design shape:
+- A monitor is **registered** with agctl (id, what it watches, the owner, the state) so it survives
+  the session that started it and is discoverable by anyone who needs it.
+- Many subscribers per monitor: two controllers, or a reviewer, can wait on the same long-running
+  VM job.
+- **Batching is the point**: `agctl` may block for a bounded window (e.g. 2 min) and then deliver
+  all events that arrived as **one concatenated result**, instead of the agent polling once per
+  event and spending a call each time.
+- This directly serves §13.2's compaction pressure too: a monitor can report "pressure is rising"
+  as an event rather than requiring a transcript poll.
+
+**Simplicity constraint:** the first version is a tracked registration + a bounded wait that returns
+what arrived. Not an event bus, not a pub/sub broker. A subscriber that misses the window re-reads
+state, and a monitor that is gone is a loud error.
