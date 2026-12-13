@@ -97,6 +97,13 @@ pub struct ConnFacts {
     pub operator: bool,
 }
 
+/// The default is a **source-less** connection: [`Caps::NONE`], so no optional verb is
+/// answerable. That is not a neutral fixture. A test that calls [`classify_with`] with a bare
+/// `default()` silently measures the backend's availability rule instead of the step it
+/// names — two fix rounds in this module came from exactly that — and nothing in the result
+/// says which happened. A test that is not about an *absent* source starts from
+/// `ConnFacts::capable` and overrides only what it measures; a test that does want the
+/// source-less answer names [`Caps::NONE`] explicitly.
 impl Default for ConnFacts {
     fn default() -> Self {
         ConnFacts {
@@ -107,6 +114,21 @@ impl Default for ConnFacts {
             minor: 0,
             max_page_blocks: 64,
             operator: false,
+        }
+    }
+}
+
+impl ConnFacts {
+    /// The facts of a fully capable backend: every optional source installed, everything else
+    /// at its default. A test that measures a step other than the availability rule starts
+    /// here, so "this backend holds the source" is a fixture fact rather than an accident of
+    /// an unset field.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn capable() -> ConnFacts {
+        ConnFacts {
+            caps: Caps::ALL,
+            ..ConnFacts::default()
         }
     }
 }
@@ -414,7 +436,11 @@ fn call_after_served(
     call_of(query, corr, verb, text, facts)
 }
 
-/// Classify one request (module doc: the precedence list).
+/// Classify one request (module doc: the precedence list) for a source-less connection.
+///
+/// The facts are [`ConnFacts::default`], so an optional verb answers `unknown-verb`: this is
+/// the convenience for tests that do not measure availability. A test that measures anything
+/// else passes [`classify_with`] with `ConnFacts::capable`.
 ///
 /// # Errors
 ///
@@ -1226,7 +1252,7 @@ mod tests {
                 min_ms: 1_000,
                 tick_ms: 1_000,
             },
-            ..ConnFacts::default()
+            ..ConnFacts::capable()
         };
         let refusal = classify_with(&legacy, &paced).expect_err("refused");
         assert_eq!(refusal.code, Code::UnsupportedFeature, "{refusal:?}");
@@ -1505,7 +1531,7 @@ mod tests {
         let valid = req("status", "{}");
         let facts = ConnFacts {
             corr_in_use: true,
-            ..ConnFacts::default()
+            ..ConnFacts::capable()
         };
         let refusal = classify_with(&binary(valid.as_bytes()), &facts).expect_err("corr in use");
         assert_eq!(

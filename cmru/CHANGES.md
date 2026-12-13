@@ -15,6 +15,10 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   future-release remedy instead of letting a later `rel-*` worktree removal silently delete
   the only evidence.
 
+- KI-152 FIXED: a resumed R2 campaign now reuses fingerprint-matched survivor results only when their evidence proves a complete, normal, event-free run. Timeouts, crashes, incomplete/eventful results, and changed campaign/source/test/fixture fingerprints are rerun instead of consuming the campaign window ahead of later candidates.
+
+- KI-225 FIXED: release evidence rollback can no longer climb past its project boundary and remove an empty project root. The survivor `e2fcfc263ad8` now has a behavioral witness that fails under the harmful `and` → `or` mutation.
+
 - `tester-unified` is now a registered `oci-image` project released on `tester-base`. The release regime builds from the committed `oci.tester-base` tag and digest record with no minimum age because the source is an internal target (`internal = true`); the developer regime keeps `tester-base:local` through `build-image.sh`. The existing `resolved_regime` machinery separates the two inputs.
 
 - KI-204 CLOSED/FIXED: `tester-unified/build-image.sh` now names its tester-gate inputs in `--help`, reports every remaining missing input together before downloading or building, exposes `--builder NAME` with the local-versus-remote BuildKit constraint, and is covered at the fake docker/CMRU boundary (`c36bc5a6e`).
