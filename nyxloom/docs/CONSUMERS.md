@@ -1099,8 +1099,15 @@ and invalid or missing source values produce `null`. Missing token dimensions re
 unknown, and transcript content is never rendered. In the text report, token cells
 show `—` when no usage record was observed, `— (K unknown)` when every observed
 usage record omitted a dimension, and `N (M/K unknown)` when a recorded subtotal
-has omissions; a non-token `?` (including an unknown duration, where a measured
-duration ends in `s`) marks a value the source did not report or cannot derive.
+has omissions. Usage-token cells use `—` rather than `?` because they distinguish
+no records observed, every record missing, a partial subtotal, and a complete
+total. A `?` marks a source value that was not reported or cannot be derived from
+it: it can be a token count (for example a context-curve, peak-context, or
+compaction token count) or a non-token value such as cost, model, or duration;
+a measured duration ends in `s`. Codex exec thread totals show the latest
+cumulative snapshot, and earlier snapshots are superseded, so a dimension the
+latest snapshot omits is unknown, not zero, and renders
+`— (latest snapshot omitted; K snapshots observed)` instead of a zero subtotal.
 The table's legend repeats these forms. Claude assistant rows with the same safe
 `message.id` collapse to one usage observation. Claude usage rows
 are read in one pass; content-free records and ordered event references are

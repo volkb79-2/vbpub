@@ -59,12 +59,17 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   and `jsonl-metrics.py`, and keeps unknown dimensions explicit: text token cells
   show `—` when no usage record was observed, `— (K unknown)` when every observed
   usage record omitted a dimension, and `N (M/K unknown)` when a recorded subtotal
-  has omissions, while a non-token `?` (including an unknown duration, where a
-  measured duration ends in `s`) marks a value the source did not report or cannot
-  derive. Codex exec cumulative usage is counted once per run with separate
-  turn totals; thread totals show the latest cumulative snapshot, and earlier
-  snapshots are superseded. Pi compactions use their source schema and exclude
-  failed attempts. Controller logs use the host-configured `--runs-dir`, and
+  has omissions; usage-token cells use `—` rather than `?` because they distinguish
+  no records, all missing, a partial subtotal, and a complete total. A `?` marks a
+  source value that was not reported or cannot be derived from it, including token
+  counts such as context-curve and compaction token counts as well as non-token
+  values such as cost, model, or duration; a measured duration ends in `s`. Codex
+  exec cumulative usage is counted once per run with separate turn totals; thread
+  totals show the latest cumulative snapshot and earlier snapshots are superseded,
+  so a dimension the latest snapshot omits is unknown, not zero, and renders
+  `— (latest snapshot omitted; K snapshots observed)` instead of a zero subtotal.
+  Pi compactions use their source schema and exclude failed attempts. Controller
+  logs use the host-configured `--runs-dir`, and
   repeated sources do not mark an otherwise complete report partial. Claude
   content-block rows collapse by
   safe `message.id`; rows without a safe ID retain call counts but make token

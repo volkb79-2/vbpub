@@ -1114,6 +1114,20 @@ def _token_text(dimension: dict[str, Any], observed: int) -> str:
     return f"{recorded:,}"
 
 
+def _thread_token_text(dimension: dict[str, Any], observed: int) -> str:
+    """Render one cumulative thread dimension, whose latest snapshot is authoritative.
+
+    `set_cumulative_snapshot` assigns each dimension from the latest snapshot, so
+    a non-zero `missing_records` count means the latest snapshot omitted the
+    dimension, not that some older record did. The accumulator's placeholder
+    zero must not be shown as a recorded subtotal.
+    """
+    if dimension["missing_records"]:
+        snapshots = "snapshot" if observed == 1 else "snapshots"
+        return f"{UNKNOWN} (latest snapshot omitted; {observed:,} {snapshots} observed)"
+    return f"{dimension['recorded_total']:,}"
+
+
 def _duration(value: float | None) -> str:
     return "?" if value is None else f"{value:g}s"
 
@@ -1177,12 +1191,17 @@ def render_usage_report(report: dict[str, Any]) -> str:
             "N (M/K unknown) = recorded subtotal N, with M of K observed usage records "
             f"omitting the dimension; {UNKNOWN} (K unknown) = every observed usage record "
             "omitted it. Codex exec thread totals show the latest cumulative snapshot; "
-            "earlier snapshots are superseded."
+            "earlier snapshots are superseded, so a dimension the latest snapshot omits is "
+            f"unknown, not zero, and renders as {UNKNOWN} (latest snapshot omitted; "
+            "K snapshots observed)."
         ),
         (
-            "  Other cells: ? = a non-token value the source did not report or that cannot be "
-            "derived from it, including an unknown duration; a measured duration ends in s. "
-            f"Token cells use {UNKNOWN}, not ?."
+            "  Other cells: ? = a source value that was not reported or cannot be derived "
+            "from it; it can be a token count (for example a context-curve, peak-context, or "
+            "compaction token count) or a non-token value such as cost, model, or duration. "
+            "A measured duration ends in s. Usage-token cells use "
+            f"{UNKNOWN} instead: they distinguish no records observed, every record missing, "
+            "a partial subtotal, and a complete total."
         ),
     ))
 
@@ -1194,11 +1213,11 @@ def render_usage_report(report: dict[str, Any]) -> str:
             lines.append(
                 f"  {thread['scope_id']} ({thread['model'] or '?'}, "
                 f"{thread['turns']} observed turns): "
-                f"input={_token_text(tokens['input_tokens'], observed)}, "
-                f"cache-create={_token_text(tokens['cache_creation_tokens'], observed)}, "
-                f"cache-read={_token_text(tokens['cache_read_tokens'], observed)}, "
-                f"output={_token_text(tokens['output_tokens'], observed)}, "
-                f"thinking={_token_text(tokens['thinking_tokens'], observed)}"
+                f"input={_thread_token_text(tokens['input_tokens'], observed)}, "
+                f"cache-create={_thread_token_text(tokens['cache_creation_tokens'], observed)}, "
+                f"cache-read={_thread_token_text(tokens['cache_read_tokens'], observed)}, "
+                f"output={_thread_token_text(tokens['output_tokens'], observed)}, "
+                f"thinking={_thread_token_text(tokens['thinking_tokens'], observed)}"
             )
 
     lines.extend(("", "Last compaction:"))
