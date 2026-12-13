@@ -3,13 +3,15 @@ kind: backlog-entry
 schema_version: 1
 id: NL-70
 title: "nyxloom-harness has no session-family usage table: sessions, subagents, tokens per session, context growth and compaction points"
-status: open
+status: fixed
 type: "feature"
 severity: "medium"
 component: "harness"
 priority: 2
 filed_by: "controller, 2026-11-14 operator question"
 filed_date: "2026-11-14"
+closed_date: "2026-12-13"
+closed_reason: "extract-usage session-family usage report delivered; Pi series-final review PASS at ab4053b3e7; remaining CellState refactor filed as NL-95"
 ---
 
 ## Problem

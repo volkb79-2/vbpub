@@ -1108,14 +1108,13 @@ a measured duration ends in `s`. Codex exec thread totals show the latest
 cumulative snapshot, and earlier snapshots are superseded, so a dimension the
 latest snapshot omits is unknown, not zero, and renders
 `— (latest snapshot omitted; K snapshot(s) observed)` instead of a zero subtotal;
-a one-snapshot thread renders `1 snapshot observed`, and the thread-totals header
-singularizes its turn count the same way (`1 observed turn`). The table's legend
-repeats these forms. Claude assistant rows with the same safe
-`message.id` collapse to one usage observation. Claude usage rows
-are read in one pass; content-free records and ordered event references are
-buffered so duplicates can be resolved before aggregation without changing
-context or compaction order. Memory grows with unique safe IDs and retained
-non-ID events, O(normalized source rows) in the worst case.
+the thread-totals header singularizes its turn count the same way
+(`1 observed turn`). The table's legend repeats these forms. Claude assistant
+rows with the same safe `message.id` collapse to one usage observation. Claude
+usage rows are read in one pass; content-free records and ordered event
+references are buffered so duplicates can be resolved before aggregation without
+changing context or compaction order. Memory grows with unique safe IDs and
+retained non-ID events, O(normalized source rows) in the worst case.
 `extract-report` applies the same identity and conflict rules to its usage
 columns while preserving source rows; it attributes usage to the first rendered
 non-boundary row for a safe message ID and marks every other rendered row for

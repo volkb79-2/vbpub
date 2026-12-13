@@ -85,6 +85,13 @@
   wider cross-cell refactor, so it is deferred to separate scope. The current
   single formatter and existing output are unchanged.
 
+## 2026-12-13 — series-final follow-ups
+
+- Filed the deferred `CellState` refactor as NL-95, marked NL-70 fixed, and
+  extracted the two usage-report legend lines into `TOKEN_LEGEND`/`OTHER_LEGEND`
+  with a doc-sync assertion for the shared latest-snapshot omission marker.
+  The renderer output, JSON, and schema are unchanged.
+
 ## Pending
 
 - Resolve the route-trailer audit before adding integration commits. From base
