@@ -58,7 +58,6 @@ commands = [
 [versions.targets."oci.tester-base"]
 mode = "single"
 constraint = ">=0.2.0,<0.3.0"
-age_window_days = 0
 
 [versions.targets."oci.tester-base".oci]
 image = "ghcr.io/volkb79-2/tester-base"
