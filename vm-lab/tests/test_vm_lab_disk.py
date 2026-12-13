@@ -283,6 +283,16 @@ def test_a_raw_base_that_is_a_symlink_is_refused(rig, host, capsys):
     assert host.cp_calls() == [] and list(rig.state.iterdir()) == []
 
 
+def test_host_wide_publish_prints_a_warning_and_reaches_docker_argv(rig, host, capsys):
+    base = rig.base("base.raw", RAW_BYTES)
+    assert rig.start(base, "--publish", "fwd1:22022", "--publish-host-wide") == 1
+    captured = capsys.readouterr()
+    assert "[publish] WARNING: host-wide binding" in captured.out
+    [docker_run] = host.docker_run_calls()
+    values = [docker_run[index + 1] for index, item in enumerate(docker_run) if item == "--publish"]
+    assert values == ["0.0.0.0:22022:2222"]
+
+
 # --- clone failure -----------------------------------------------------------------------
 
 
