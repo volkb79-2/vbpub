@@ -2457,6 +2457,34 @@ def published_ports_from_inspect(item: Mapping[str, Any]) -> list[dict[str, Any]
     return sorted(result, key=lambda binding: (binding["host_port"], binding["container_port"], binding["host_address"]))
 
 
+def refuse_published_port_conflicts(
+    profile: VmProfile, publish: tuple[PublishedPort, ...], *, host_wide: bool
+) -> None:
+    """Refuse a binding already used by a running managed guest, under the start lock."""
+    if not publish:
+        return
+    new_address = "0.0.0.0" if host_wide else "127.0.0.1"
+    for label, value in KNOWN_VM_LABELS:
+        container_ids = docker_run(
+            ["docker", "ps", "-q", "--filter", f"label={label}={value}"]
+        ).stdout.splitlines()
+        for container_id in container_ids:
+            item = docker_inspect(container_id)
+            guest_name = item.get("Name", "").lstrip("/") or container_id
+            for existing in published_ports_from_inspect(item):
+                for binding in publish:
+                    if binding.host_port != existing["host_port"]:
+                        continue
+                    existing_address = existing["host_address"]
+                    wildcard = {"", "0.0.0.0", "::"} & {new_address, existing_address}
+                    if new_address != existing_address and not wildcard:
+                        continue
+                    raise RunnerError(
+                        f"published host port {binding.host_port} for the {profile.product} profile "
+                        f"conflicts with running guest {guest_name}"
+                    )
+
+
 def docker_create_argv(
     profile: VmProfile,
     *,
@@ -2571,6 +2599,11 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
     host_ports = host_ports_from_args(profile, args)
     validate_host_ports(profile, host_ports)
     validate_publish(profile, profile.publish, host_wide=bool(getattr(args, "publish_host_wide", False)))
+    refuse_published_port_conflicts(
+        profile,
+        profile.publish,
+        host_wide=bool(getattr(args, "publish_host_wide", False)),
+    )
 
     slice_name = (
         args.cgroup_parent
@@ -3159,6 +3192,20 @@ def compress_zstd(source: Path, destination: Path) -> None:
         )
 
 
+def copy_private_sidecar(source: Path, destination: Path) -> None:
+    """Copy validated private bytes without opening or parsing them in vm-lab."""
+    result = docker_run(
+        ["cp", "--", str(source), str(destination)],
+        check=False,
+        timeout=COPY_TIMEOUT_SECONDS,
+    )
+    if result.returncode or not destination.is_file() or destination.is_symlink():
+        destination.unlink(missing_ok=True)
+        detail = (result.stderr or result.stdout).strip()
+        raise RunnerError(f"cannot copy --secrets file: {detail or f'exit {result.returncode}'}")
+    os.chmod(destination, 0o600)
+
+
 def cmd_disk_promote(profile: VmProfile, args: argparse.Namespace) -> int:
     """Publish a stopped guest's raw disk as a read-only base image with its SHA-256."""
     if not PROMOTE_NAME_PATTERN.fullmatch(args.name):
@@ -3307,7 +3354,7 @@ def _promote_golden_locked(
             handle.write(f"{digest}  {material.name}\n")
         secrets = getattr(args, "secrets", None)
         if secrets is not None:
-            shutil.copyfile(secrets, partial / "secrets.toml")
+            copy_private_sidecar(Path(secrets), partial / "secrets.toml")
         for path in partial.iterdir():
             if path.is_file() and not path.is_symlink():
                 os.chmod(path, 0o600)
