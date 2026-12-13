@@ -328,7 +328,7 @@ pub struct Sampler<F, C> {
     metric_columns: Arc<MetricColumnIndex>,
     seq: u64,
     ticks_skipped: u64,
-    prev_cpu: Option<(u64, u64)>,
+    prev_cpu: Option<CpuTicks>,
     page_bytes: Result<u64, Quality>,
     next_deadline_ns: u64,
 }
@@ -476,9 +476,15 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
     /// - `unsupported`: a known tick column the file does not list (an older kernel writes
     ///   fewer than ten columns, and the parser records the missing ones as unsupported);
     /// - `unreadable`: `/proc/stat` or one of the CPU tick fields did not parse;
-    /// - `reset`: a tick counter went backwards between the two readings, so there is no
-    ///   non-negative delta to divide;
+    /// - `reset`: **any** of the eight tick fields decreased between the two readings, so the
+    ///   interval is not a measurement and there is no non-negative delta to divide. This is
+    ///   per component, not on the sums: `iowait` is documented as non-monotonic and `nice`
+    ///   moves when a task is reniced, so one field can fall while the sums grow, and a sum
+    ///   comparison would publish a percentage the interval never had;
     /// - `not-sampled`: no tick advanced between the two readings, so `0/0` has no rate.
+    ///
+    /// Because every field is monotonic when the cell is `ok`, `delta_busy <= delta_total`
+    /// holds and a published percentage is never above 100 (WIRE §4.7).
     fn cpu_busy(&mut self, host: &HostSnapshot) -> Sample {
         let current = match &host.stat {
             Ok(readings) => match cpu_ticks(readings) {
@@ -488,19 +494,19 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
             Err(error) => return missing(error.quality()),
         };
         let previous = self.prev_cpu.replace(current);
-        let Some((previous_busy, previous_total)) = previous else {
+        let Some(previous) = previous else {
             // The first tick is a baseline, not a measurement: there is no interval to divide
             // by, and a zero here would be an invented reading.
             return missing(Quality::Absent);
         };
-        if current.0 < previous_busy || current.1 < previous_total {
+        if !previous.is_monotonic_to(current) {
             return missing(Quality::Reset);
         }
-        let total = current.1 - previous_total;
+        let total = current.total() - previous.total();
         if total == 0 {
             return missing(Quality::NotSampled);
         }
-        let busy = current.0 - previous_busy;
+        let busy = current.busy() - previous.busy();
         Sample::measured(Value::F64(100.0 * busy as f64 / total as f64))
     }
 
@@ -762,14 +768,68 @@ fn pressure_resource(file: &str) -> Option<cgroup::PressureResource> {
     }
 }
 
-/// The aggregate CPU tick totals from `/proc/stat`: `(busy, total)`.
+/// The aggregate `cpu` row's eight tick fields, kept apart.
 ///
-/// `total` is `busy + idle + iowait`. `guest` and `guest_nice` are left out on purpose:
-/// the kernel already counts them inside `user`/`nice` (proc(5)), so adding them would
-/// double-count a guest's time. A field that is not a measurement keeps its own quality;
-/// a known column the file does not list is `unsupported` (the parser records it so), and
-/// a field whose text does not parse keeps `unreadable`.
-fn cpu_ticks(readings: &cgroup::Readings) -> Result<(u64, u64), Quality> {
+/// The fields are not pre-summed: `cpu.busy_pct`'s policy is per component (see
+/// [`Sampler::cpu_busy`]), and a sum would hide a field that went backwards while another
+/// grew. `guest` and `guest_nice` are left out on purpose: the kernel already counts them
+/// inside `user`/`nice` (proc(5)), so adding them would double-count a guest's time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CpuTicks {
+    user: u64,
+    nice: u64,
+    system: u64,
+    irq: u64,
+    softirq: u64,
+    steal: u64,
+    idle: u64,
+    iowait: u64,
+}
+
+impl CpuTicks {
+    /// `user + nice + system + irq + softirq + steal`, in that order.
+    ///
+    /// The order is fixed and the additions saturate, so the value is the one the cell
+    /// published before the per-component policy existed (a clean interval is bit-identical).
+    fn busy(self) -> u64 {
+        [
+            self.user,
+            self.nice,
+            self.system,
+            self.irq,
+            self.softirq,
+            self.steal,
+        ]
+        .into_iter()
+        .fold(0u64, u64::saturating_add)
+    }
+
+    /// The whole interval: `busy() + idle + iowait`.
+    fn total(self) -> u64 {
+        self.busy()
+            .saturating_add(self.idle)
+            .saturating_add(self.iowait)
+    }
+
+    /// True when no field decreased from `self` (the earlier reading) to `next`.
+    fn is_monotonic_to(self, next: CpuTicks) -> bool {
+        self.user <= next.user
+            && self.nice <= next.nice
+            && self.system <= next.system
+            && self.irq <= next.irq
+            && self.softirq <= next.softirq
+            && self.steal <= next.steal
+            && self.idle <= next.idle
+            && self.iowait <= next.iowait
+    }
+}
+
+/// The aggregate CPU tick fields from `/proc/stat`.
+///
+/// A field that is not a measurement keeps its own quality; a known column the file does
+/// not list is `unsupported` (the parser records it so), and a field whose text does not
+/// parse keeps `unreadable`.
+fn cpu_ticks(readings: &cgroup::Readings) -> Result<CpuTicks, Quality> {
     let field = |name: &str| -> Result<u64, Quality> {
         let metric = format!("proc.cpu.{name}");
         match readings.get(&metric) {
@@ -777,14 +837,16 @@ fn cpu_ticks(readings: &cgroup::Readings) -> Result<(u64, u64), Quality> {
             None => Err(Quality::Absent),
         }
     };
-    let busy = ["user", "nice", "system", "irq", "softirq", "steal"]
-        .into_iter()
-        .try_fold(0u64, |sum, name| {
-            field(name).map(|ticks| sum.saturating_add(ticks))
-        })?;
-    let idle = field("idle")?;
-    let iowait = field("iowait")?;
-    Ok((busy, busy.saturating_add(idle).saturating_add(iowait)))
+    Ok(CpuTicks {
+        user: field("user")?,
+        nice: field("nice")?,
+        system: field("system")?,
+        irq: field("irq")?,
+        softirq: field("softirq")?,
+        steal: field("steal")?,
+        idle: field("idle")?,
+        iowait: field("iowait")?,
+    })
 }
 
 fn sample_of(reading: Result<Sample, KernelError>) -> Sample {
@@ -1387,6 +1449,87 @@ mod tests {
             value(&backwards, "cpu.busy_pct", 0),
             (0, Quality::Reset.code()),
             "a tick counter that went backwards has no non-negative delta"
+        );
+    }
+
+    #[test]
+    fn cpu_busy_pct_is_reset_when_one_component_falls_even_though_the_sums_grow() {
+        // `nice` falls by 10 while `user`, `system`, `idle` and `iowait` grow: busy rises
+        // 300 -> 320 and total rises 500 -> 550, so the old sum comparison
+        // (`current.0 < previous_busy || current.1 < previous_total`) does not fire and
+        // publishes 20/50 = 40 %. The interval is not a measurement: `nice` moved because
+        // a task was reniced, and the cell must say so.
+        let mut sampler = sampler(
+            proc_stat_tree("cpu 100 100 100 100 100 0 0 0 0 0\nctxt 1\n"),
+            "/cg",
+            16,
+            64,
+        );
+        sampler.tick();
+        sampler.fs = proc_stat_tree("cpu 120 90 110 120 110 0 0 0 0 0\nctxt 2\n");
+        let tick = sampler.tick();
+        assert_eq!(
+            value(&tick, "cpu.busy_pct", 0),
+            (0, Quality::Reset.code()),
+            "a component that went backwards is a reset, not the 40 % the sums imply"
+        );
+        assert_eq!(
+            (320u64 - 300, 550u64 - 500),
+            (20, 50),
+            "the witness's premise: both sums grew, so no sum comparison can fire"
+        );
+    }
+
+    #[test]
+    fn cpu_busy_pct_never_publishes_a_percentage_above_one_hundred() {
+        // `idle` and `iowait` both fall by 40 while `user` grows by 100: busy rises
+        // 100 -> 200 and total rises only 300 -> 320. A sum comparison published
+        // 100/20 = 500 %, a value the column's contract cannot mean.
+        let mut sampler = sampler(
+            proc_stat_tree("cpu 100 0 0 100 100 0 0 0 0 0\nctxt 1\n"),
+            "/cg",
+            16,
+            64,
+        );
+        sampler.tick();
+        sampler.fs = proc_stat_tree("cpu 200 0 0 60 60 0 0 0 0 0\nctxt 2\n");
+        let tick = sampler.tick();
+        let (bits, quality) = value(&tick, "cpu.busy_pct", 0);
+        assert_eq!(
+            quality,
+            Quality::Reset.code(),
+            "the interval is not a measurement"
+        );
+        assert!(
+            quality != Quality::Ok.code() || f64::from_bits(bits) <= 100.0,
+            "no published percentage exceeds 100 %"
+        );
+        assert_eq!(
+            (200u64 - 100, 320u64 - 300),
+            (100, 20),
+            "the witness's premise: the busy delta exceeds the total delta"
+        );
+    }
+
+    #[test]
+    fn cpu_busy_pct_of_a_clean_interval_is_the_exact_ratio() {
+        // busy 30 -> 60 and total 100 -> 190, every field monotonic: 30/90, computed with
+        // the same expression the sampler uses, so the assertion is on the value's bits.
+        let mut sampler = sampler(
+            proc_stat_tree("cpu 20 0 10 60 10 0 0 0 0 0\nctxt 1\n"),
+            "/cg",
+            16,
+            64,
+        );
+        sampler.tick();
+        sampler.fs = proc_stat_tree("cpu 40 0 20 130 10 0 0 0 0 0\nctxt 2\n");
+        let tick = sampler.tick();
+        let (bits, quality) = value(&tick, "cpu.busy_pct", 0);
+        assert_eq!(quality, Quality::Ok.code());
+        assert_eq!(
+            bits,
+            (100.0f64 * 30.0 / 90.0).to_bits(),
+            "a clean interval keeps its exact percentage"
         );
     }
 

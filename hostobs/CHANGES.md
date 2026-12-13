@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+- **Fixed (P-6a item 1):** `cpu.busy_pct` divided the `busy`/`total` sums and guarded only
+  `current_busy < previous_busy || current_total < previous_total`, so a tick field that
+  decreased (`iowait` is not monotonic; `nice` moves when a task is reniced) was masked by growth
+  elsewhere and an interval whose `idle + iowait` shrank published a ratio above 100 %. The guard
+  is now per component (`sampler.rs` `CpuTicks::is_monotonic_to` over the eight fields,
+  `guest`/`guest_nice` still excluded) and any decrease publishes `reset`; WIRE §3.9 and §4.7 state
+  the per-counter meaning, and the clean-interval arithmetic (and its exact value) is unchanged.
+  Witnesses `cpu_busy_pct_is_reset_when_one_component_falls_even_though_the_sums_grow`
+  (busy 300→320, total 500→550; 40 % before) and
+  `cpu_busy_pct_never_publishes_a_percentage_above_one_hundred` (busy 100→200, total 300→320;
+  500 % before).
+
 - **Fixed (P-4):** `[lanes.assay-r2.judge].source_roots` declared seven roots where
   `[lanes.assay-r1.judge]` declares eight, so a changed-lines mutation campaign could not
   reach `bins/probe/src`; the root is now declared in both lanes, and
