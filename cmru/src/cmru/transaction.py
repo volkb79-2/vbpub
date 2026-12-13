@@ -3274,8 +3274,13 @@ def retain_success_outputs(
                 while current != project_root and current.exists():
                     # The project root is never release cleanup state.  Keep
                     # this explicit even though the loop condition should stop
-                    # here, so a boolean mutation cannot remove the checkout.
+                    # here, so a boolean mutation reaches this refusal instead
+                    # of attempting to remove the checkout.
                     if current == project_root or current.parent == current:
+                        rollback_errors.append(TransactionDirectoryRootError(
+                            "cannot roll back retained release evidence: "
+                            f"refusing to remove project boundary {current}"
+                        ))
                         break
                     try:
                         current.rmdir()
