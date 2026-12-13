@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+- **Fixed (P-6a item 2, HOB-74):** the sampler walk listed and pushed every cgroup past the row
+  cap, so a tick cost O(all cgroups) and the DFS stack could hold `depth × max_entries` pairs.
+  `sampler.rs`'s `walk` is now bounded by the same `max_rows + 1` the query layer uses: at most
+  that many visits, at most that many candidates on the stack (`rows + stack <= cap`), and no
+  descent past the cap or past a label longer than `MAX_LABEL_LEN` (whose descendants could not
+  be published either). Directories the walk saw but did not push, and cgroups popped after the
+  visit bound was spent, are counted once in `probe.cgroups_skipped`; a subtree below an
+  unvisited cgroup is not listed, so the counter stays the documented lower bound (WIRE §4.7).
+  Witnesses `the_walk_visits_at_most_the_row_cap_of_a_tree_far_larger_than_it` (156 cgroups,
+  cap 4: 4 rows, 4 visits, stack high water 3) and
+  `a_tree_deeper_than_the_walk_bound_is_truncated_and_counted_not_overflowed` (60-deep chain,
+  cap 4: 4 rows, 4 visits, one counted cgroup, no overflow).
+
 - **Fixed (P-6a item 1):** `cpu.busy_pct` divided the `busy`/`total` sums and guarded only
   `current_busy < previous_busy || current_total < previous_total`, so a tick field that
   decreased (`iowait` is not monotonic; `nice` moves when a task is reniced) was masked by growth
