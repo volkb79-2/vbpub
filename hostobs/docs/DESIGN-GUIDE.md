@@ -77,7 +77,8 @@ request's work — and an in-flight mark is a statement about a *live* worker: t
 a mark whose worker has stopped answers `internal` instead of `facts-cold`. Without that check a
 mark left by a worker that exited before publishing (a unit dequeued and never armed, or a panic
 outside the guard) would promise a refresh that can never happen, which is the one thing the
-in-flight guard exists to prevent. A stored failure is repeated while its entry is fresh; a retry after
+in-flight guard exists to prevent. A stored failure is repeated while its entry is fresh; a
+retry after
 `facts_max_age_ms` answers `facts-stale` and admits one refresh. The cost is a recovery latency
 of one maximum-age window, chosen over re-acquiring a structural failure on every retry. The worker computes the widest reply the record could render from the resolved strings
 before it reads any slice file, and refuses one over the observer's `max_reply_bytes` as
@@ -558,8 +559,8 @@ that name holding a controller list still passes — what no longer passes is a 
 unrelated file of the right name, which was most of the misconfiguration this check exists for.
 The names themselves belong to the kernel version, and a future controller whose spelling leaves
 that alphabet would be refused at start-up: the cost of not re-deriving the alphabet per kernel.
-The read's
-4 KiB bound is the one other limit on that: a larger file is not a controller list and the root is
+The read's 4 KiB bound is the one other limit on that: a larger file is not a controller list and
+the root is
 refused. Matching the
 mount's `cgroup2` type in `/proc/self/mountinfo` instead would have made a fixture tree and a
 bind-mounted subtree depend on mount-table spelling; the kernel's own per-directory file is the
