@@ -2413,6 +2413,18 @@ Two consequences, both closed-vocabulary facts a consumer plans on:
 2. A `.service` name behaves correctly (`nosuchfoo.service` → `LoadState=not-found` →
    `unit-unresolvable`), so the defect is exactly the family whose members systemd can synthesise.
 
+**A landed merge claimed this closed and it did not.** `35011d3bc`'s message says
+"`resource_limits.rs` now keys the unit classification on the authored fragment path rather than on
+`LoadState` (HOB-134: systemd reports a synthesised slice as `loaded` with an empty fragment, so
+`unit-unresolvable` was unreachable for the `.slice` family)". The classification *does* now key on the
+fragment path — and an **empty** `FragmentPath` still answers `unit-not-loaded`
+(`bins/probe/src/systemd.rs:171-176`: `!normalised_absolute("")` ⇒ `UnitNotLoaded`), with a test
+(`bins/probe/tests/resource_limits.rs:68`) asserting exactly that
+(`a_transient_unit_without_a_fragment_path_is_not_loaded`). The measured behaviour of the pre-P-2
+binary is therefore unchanged: `no-such-unit.slice` ⇒ `unit-not-loaded` on both hosts. HOB-134 stays
+**OPEN**; the claim in the merge message is a doc claim wider than the code and is corrected in the
+package that fixes it.
+
 **Reproduction** (no privileged anything, one running probe): `evidence/p1-native-20261213/tools/ghost.sh` —
 a never-before-asked `hob-p1-ghost-$$.slice` answers `unit-not-loaded` on its first call. The
 transcripts are `evidence/p1-native-20261213/transcript.txt` (`:331` region) and
