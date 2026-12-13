@@ -32,7 +32,9 @@
 #   `crates/store/src/dedupe.rs`, `crates/store/src/annotate.rs`, `crates/serve/src/query.rs`,
 #   `crates/serve/src/resource_limits.rs`, `crates/kernel/src/resource_limits.rs`,
 #   `bins/probe/src/systemd.rs` and `crates/act/src/command.rs`; 70 since HOB-129 added and
-#   declared `crates/kernel/src/sysfs.rs`
+#   declared `crates/kernel/src/sysfs.rs`; 71 since P-2 added and declared
+#   `bins/probe/src/hostfacts.rs` (the module had shipped outside every whole-target lane's
+#   `judge.targets`, which is the drift `tools/check-assay-roots.py` now refuses)
 #   coverage:   15100 / 15723 executable lines = 96.0377 %
 #               model 98.09 % (2004/2043), proto 99.71 % (3454/3464),
 #               kernel 93.52 % (2627/2809), store 94.71 % (7015/7407)
@@ -177,6 +179,7 @@ mode = "whole_target"
 targets = [
   "bins/probe/src/config.rs",
   "bins/probe/src/driver.rs",
+  "bins/probe/src/hostfacts.rs",
   "bins/probe/src/lib.rs",
   "bins/probe/src/live.rs",
   "bins/probe/src/main.rs",

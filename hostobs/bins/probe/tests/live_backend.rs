@@ -1,15 +1,19 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use hostobs_kernel::clock::{ManualClock, Timeline};
-use hostobs_kernel::fs::RealFs;
+use hostobs_kernel::fs::{MemFs, RealFs};
 use hostobs_kernel::identity::cgroup_identity;
 use hostobs_kernel::procfs::Roots;
 use hostobs_model::quality::Quality;
-use hostobs_probe::hostfacts::HostFactsHandle;
+use hostobs_probe::hostfacts::{FactsConfig, HostFacts, HostFactsHandle, HostFactsWorker};
 use hostobs_probe::live::ProbeBackend;
 use hostobs_probe::sampler::{Published, Sampler, SamplerConfig, Tick};
+use hostobs_probe::systemd::{Resolution, UnitResolver};
 use hostobs_proto::dict::Entry;
 use hostobs_proto::envelope::{check_end, check_rep};
 use hostobs_proto::event::{decode_event_frame, EventPayload};
@@ -21,6 +25,7 @@ use hostobs_serve::backend::{
 use hostobs_serve::conn::{CgroupKey as PeerCgroupKey, Peer};
 use hostobs_serve::hub::ConnId;
 use hostobs_serve::limits::Level;
+use hostobs_serve::resource_limits::{Fact, LimitsArgs, LimitsFacts, LimitsRefusal};
 use hostobs_serve::selection::{Sel, Selection};
 use hostobs_serve::server::{Accept, Server, ServerLimits};
 use hostobs_store::annotate::Annotator;
@@ -1490,12 +1495,21 @@ fn production_cursor_minted_before_displacement_continues_at_surviving_event() {
 const STARTED: u64 = 1_000_000;
 
 fn annotating_backend(temp: &TempDir, annotator: Annotator) -> ProbeBackend {
+    backend_with_host_facts(temp, host_facts(), annotator)
+}
+
+/// The production backend over one store, one host-fact map and one annotator.
+fn backend_with_host_facts(
+    temp: &TempDir,
+    host_facts: HostFactsHandle,
+    annotator: Annotator,
+) -> ProbeBackend {
     ProbeBackend::new(
         identity(),
         Arc::new(Published::new(STARTED, WALL)),
         fixture_store(temp),
         annotator,
-        host_facts(),
+        host_facts,
         || 0,
     )
 }
@@ -1789,4 +1803,236 @@ fn rate_and_span_limits_reach_the_caller_as_typed_refusals() {
         ),
         Err(AnnotateRefusal::Budget)
     );
+}
+
+// ---- resource-limits: the production backend's mapping of one worker answer (F2-4) ----
+
+const HOST_FACT_CLOCK: u64 = 7_000_000;
+const HOST_FACT_WAIT: Duration = Duration::from_secs(30);
+const SLICE_MOUNT: &str = "/sys/fs/cgroup";
+
+fn host_facts_config() -> FactsConfig {
+    // One shipped-shaped configuration: a 5 s window on the worker's clock below, eight
+    // entries, and the observer reply bound. The cases that need a different queue capacity
+    // override `max_entries` only.
+    FactsConfig {
+        max_age_ns: 5_000_000_000,
+        max_entries: 8,
+        max_bytes: 64 * 1024,
+        reply_max_bytes: 16 * 1024,
+    }
+}
+
+fn host_facts_worker(
+    resolver: Box<dyn UnitResolver + Send>,
+    fs: MemFs,
+    config: FactsConfig,
+) -> (HostFactsHandle, HostFactsWorker) {
+    let sources = HostFacts {
+        resolver,
+        fs: Box::new(fs),
+        authored_fragment_roots: vec![PathBuf::from("/usr/lib/systemd/system")],
+    };
+    let clock: Arc<dyn Fn() -> u64 + Send + Sync> = Arc::new(|| HOST_FACT_CLOCK);
+    HostFactsWorker::spawn(sources, config, clock).expect("the acquisition worker starts")
+}
+
+/// One slice directory with the six files `kernel::resource_limits::read_slice` reads.
+fn slice_directory(fs: &mut MemFs, path: &str, inode: u64) {
+    fs.directory(format!("{SLICE_MOUNT}{path}"), inode);
+    fs.file(
+        format!("{SLICE_MOUNT}{path}/memory.current"),
+        "4096\n",
+        inode,
+    );
+    fs.file(
+        format!("{SLICE_MOUNT}{path}/memory.max"),
+        "max\n",
+        inode + 1,
+    );
+    fs.file(
+        format!("{SLICE_MOUNT}{path}/memory.high"),
+        "max\n",
+        inode + 2,
+    );
+    fs.file(
+        format!("{SLICE_MOUNT}{path}/cpu.max"),
+        "20000 100000\n",
+        inode + 3,
+    );
+    let pressure = "some avg10=1.00 avg60=0.50 avg300=0.25 total=1\n\
+                    full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n";
+    fs.file(
+        format!("{SLICE_MOUNT}{path}/cpu.pressure"),
+        pressure,
+        inode + 4,
+    );
+    fs.file(
+        format!("{SLICE_MOUNT}{path}/memory.pressure"),
+        pressure,
+        inode + 5,
+    );
+}
+
+/// A resolved, authored unit whose control group is `/<name>`'s slice path.
+fn canned_resolution(unit: &str) -> Resolution {
+    Resolution {
+        load_state: Some(String::from("loaded")),
+        fragment_path: Some(String::from("/usr/lib/systemd/system/foo.service")),
+        control_group: Some(format!("/system.slice/{unit}")),
+    }
+}
+
+/// A resolver that answers a complete, authored unit.
+struct CannedResolver;
+
+impl UnitResolver for CannedResolver {
+    fn show(&self, unit: &str) -> Result<Resolution, LimitsRefusal> {
+        Ok(canned_resolution(unit))
+    }
+}
+
+/// A resolver that refuses the one way systemd's own answer does: the unit is not running.
+struct NotRunningResolver;
+
+impl UnitResolver for NotRunningResolver {
+    fn show(&self, _unit: &str) -> Result<Resolution, LimitsRefusal> {
+        Err(LimitsRefusal::UnitNotRunning)
+    }
+}
+
+/// A resolver that holds its first acquisition until the test releases it.
+struct BlockingOnceResolver {
+    entered: Mutex<SyncSender<()>>,
+    release: Mutex<Receiver<()>>,
+    blocked: AtomicBool,
+}
+
+impl UnitResolver for BlockingOnceResolver {
+    fn show(&self, unit: &str) -> Result<Resolution, LimitsRefusal> {
+        if !self.blocked.swap(true, Ordering::SeqCst) {
+            self.entered
+                .lock()
+                .expect("entered")
+                .send(())
+                .expect("test observes the acquisition");
+            self.release
+                .lock()
+                .expect("release")
+                .recv_timeout(HOST_FACT_WAIT)
+                .expect("test releases the acquisition");
+        }
+        Ok(canned_resolution(unit))
+    }
+}
+
+/// Answer one request, waiting (bounded) for the worker's first publication.
+fn await_limits_answer(backend: &ProbeBackend, unit: &str) -> Result<LimitsFacts, LimitsRefusal> {
+    let args = LimitsArgs {
+        unit: String::from(unit),
+    };
+    let deadline = Instant::now() + HOST_FACT_WAIT;
+    loop {
+        match backend.resource_limits(&args) {
+            Err(LimitsRefusal::FactsCold) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "the acquisition worker never published {unit}"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            answer => return answer,
+        }
+    }
+}
+
+#[test]
+fn the_production_backend_maps_every_worker_answer_to_the_verbs_reply() {
+    // F2-4: this is the first test that drives `ProbeBackend::resource_limits` itself, so
+    // each arm of the one `From<FactsAnswer>` mapping now has a witness. The mutations it
+    // kills, by section:
+    //  1. `FactsAnswer::Facts(facts) => Ok(<a different facts set>)` or `=> Err(Internal)`:
+    //     the assertions below are the record the worker read from the fixture tree, so an
+    //     answer built from anywhere else, or none at all, fails here;
+    //  2. `FactsAnswer::Retry(_) => Err(Internal)` (or `Retry(Stale)`): a cold request that
+    //     found the bounded queue full must answer `facts-overloaded`, not `internal`;
+    //  3. `FactsAnswer::Refused(UnitNotRunning) => Ok(_)` or `=> Err(Internal)`: the stored
+    //     refusal is answered with its own code, never as a fact set or a build failure.
+
+    // 1. A map answer: the published record, cloned into the verb's reply.
+    let temp = TempDir::new("live-backend-host-facts");
+    let mut fs = MemFs::new();
+    slice_directory(&mut fs, "/system.slice", 10);
+    slice_directory(&mut fs, "", 20);
+    let (handle, worker) = host_facts_worker(Box::new(CannedResolver), fs, host_facts_config());
+    let mut backend = backend_with_host_facts(&temp, handle, fixture_annotator());
+    backend.begin_turn(HOST_FACT_CLOCK);
+    let facts = await_limits_answer(&backend, "foo.service").expect("a published record");
+    assert_eq!(facts.unit, "foo.service");
+    assert_eq!(facts.control_group, "/system.slice/foo.service");
+    let units: Vec<&str> = facts.slices.iter().map(|row| row.unit.as_str()).collect();
+    assert_eq!(units, ["system.slice", "-.slice"], "every enclosing slice");
+    assert_eq!(
+        facts.slices[0].memory.current,
+        Fact::u64(4096),
+        "the fact the fixture file holds"
+    );
+    assert_eq!(facts.slices[0].memory.max, Fact::max());
+    worker.shutdown();
+
+    // 2. The overloaded answer: one acquisition in flight, the queue full, a third name.
+    let temp = TempDir::new("live-backend-host-facts");
+    let (entered_tx, entered_rx) = sync_channel(1);
+    let (release_tx, release_rx) = sync_channel(1);
+    let blocking = Box::new(BlockingOnceResolver {
+        entered: Mutex::new(entered_tx),
+        release: Mutex::new(release_rx),
+        blocked: AtomicBool::new(false),
+    });
+    let mut one_slot = host_facts_config();
+    one_slot.max_entries = 1;
+    let (handle, worker) = host_facts_worker(blocking, MemFs::new(), one_slot);
+    let mut backend = backend_with_host_facts(&temp, handle, fixture_annotator());
+    backend.begin_turn(HOST_FACT_CLOCK);
+    let request = |unit: &str| LimitsArgs {
+        unit: String::from(unit),
+    };
+    assert_eq!(
+        backend.resource_limits(&request("a.service")),
+        Err(LimitsRefusal::FactsCold),
+        "the first cold request is admitted"
+    );
+    entered_rx
+        .recv_timeout(HOST_FACT_WAIT)
+        .expect("the worker started a.service's acquisition");
+    assert_eq!(
+        backend.resource_limits(&request("b.service")),
+        Err(LimitsRefusal::FactsCold),
+        "the second cold request fills the one-slot queue"
+    );
+    assert_eq!(
+        backend.resource_limits(&request("c.service")),
+        Err(LimitsRefusal::FactsOverloaded),
+        "one acquisition in flight plus a full queue is facts-overloaded, never internal"
+    );
+    release_tx
+        .send(())
+        .expect("release a.service's acquisition");
+    worker.shutdown();
+
+    // 3. The refusal answer: the unit itself is not running.
+    let temp = TempDir::new("live-backend-host-facts");
+    let (handle, worker) = host_facts_worker(
+        Box::new(NotRunningResolver),
+        MemFs::new(),
+        host_facts_config(),
+    );
+    let mut backend = backend_with_host_facts(&temp, handle, fixture_annotator());
+    backend.begin_turn(HOST_FACT_CLOCK);
+    assert_eq!(
+        await_limits_answer(&backend, "foo.service"),
+        Err(LimitsRefusal::UnitNotRunning),
+        "the map's stored refusal is answered with its own code"
+    );
+    worker.shutdown();
 }
