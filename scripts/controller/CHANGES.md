@@ -26,9 +26,11 @@ no separate version number, so entries are grouped by the work that landed.
   ANSI-C newlines, precedence, and propagation; four hand mutants cover the new
   branches.
 - Docs: `README.md`, `docs/CONFIGURATION.md`, `docs/CONSUMERS.md`,
-  `docs/DESIGN-GUIDE.md`, and `.env.controller.local.example` describe the
-  refusal. Assay's release-gate tests bind the no-defaults-run property through
-  `tooling-tests`.
+  `docs/DESIGN-GUIDE.md`, `.env.controller.local.example`, `AGENTS.md`, and the
+  netcup runner README describe the parsed file and the refusal. Live gate and
+  queue recipes ask `controller_init` for configured values instead of
+  sourcing either file. Assay's release-gate tests bind the no-defaults-run
+  property through `tooling-tests`.
 
 ### Resume text is flattened before it reaches pi's editor; compaction give-up is recorded
 - `pi-resume-lib.sh` gains `pi_send_text`: MEASURED against pi 1.8.0, a literal LF typed into the

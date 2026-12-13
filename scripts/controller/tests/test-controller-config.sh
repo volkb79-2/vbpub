@@ -301,6 +301,22 @@ for entrypoint in ctl-status.sh resume-read.sh; do
     || { echo "FAIL: $entrypoint did not surface the loader's diagnostic: $output" >&2; exit 1; }
 done
 
+# 5m. The documents that teach operators how to use the file must not tell them
+#     to source it. A source executes the stray line the parser now refuses; the
+#     supported form is to ask controller_init/controller_load_config for a value.
+grep -qF 'PARSED by' "$DEFAULTS" \
+  || fail '.env.controller does not state that it is parsed rather than sourced'
+env_source_re='^[[:space:]]*(source|\.)[[:space:]]+[^#]*(\.env\.controller(\.local)?|controller\.local\.env)'
+for doc in \
+  "$CONTROLLER_DIR/README.md" \
+  "$CONTROLLER_DIR/docs/CONSUMERS.md" \
+  "$CONTROLLER_DIR/docs/DESIGN-GUIDE.md" \
+  "$CONTROLLER_DIR/../netcup/runner/README.md" \
+  "$CONTROLLER_DIR/../../AGENTS.md"; do
+  offender=$(grep -nE "$env_source_re" "$doc" | head -n 1 || true)
+  [[ -z $offender ]] || fail "$doc still shows a live controller-config source recipe: $offender"
+done
+
 # 6. The rule itself, read from the entrypoints: an inline `:-literal` default for
 #    a CONFIG key is the defect this file exists to prevent. TWO forms are correct
 #    and must NOT be flagged:
