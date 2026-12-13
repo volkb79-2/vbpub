@@ -15,9 +15,12 @@ Package base `02f6e6e4b`, branch `hostobs-hostonfacts`, worktree
 | `10475c7d3` | hostobs/crates/act/src/command.rs: bound the reply and the child exchange (P-2 item 6) |
 | `98c68a63f` | hostobs: cargo fmt --all (10 files; formatting only) |
 | `a40d83b84` | hostobs/bins/probe/src/hostfacts.rs: self-review fixes for the admission, map and reply bounds |
+| `7f1449401`..`c0698479b` | fix round after the first lane run (five commits; §8.3) |
 | report commit | `P2-REPORT.md` (this file; docs-only, no judged path) |
 
-Compile receipt is bound to code head **`a40d83b84f69e8f3fcb0645fdb9e82e2dce805a6`**:
+Compile receipt is bound to code head **`a40d83b84f69e8f3fcb0645fdb9e82e2dce805a6`** (the
+last code head this implementer compiled; the fix round changed one public doc and one test, see
+§8.3):
 
 - host `r1002`; image `tester-unified-rust:rs-20261124b`, image id
   `sha256:244ec57b2c6894939efe53d0bde9d771aec3c95734a3dcb9d90a8ee02cccf9f9`;
@@ -568,6 +571,56 @@ the serve bounds, the systemd chain, `command.rs`, the docs and the six commits.
   The canned tests cover the parser's shapes; a real host run is owed.
 - **The self-review fixed the red test but did not run a lane.** The controller's `selftest`
   must be the first evidence that the fixed test passes in `tester-unified-rust`.
+
+### 8.3 What was fixed after the first lane run
+
+The controller ran `lint`, `selftest` and `conformance` at `096b7b954`. All three were red; the
+five causes below are fixed in five commits at the end of the branch. No lane and no compile
+probe was run by this implementer afterwards, so the controller's re-run at the new head is the
+first evidence for these fixes.
+
+| cause | lane evidence | fix commit |
+|---|---|---|
+| lint: `bounded`'s public doc linked the private `abandon` | `rgw-lint-20261213T045249-v1001`, exit 101 | `7f1449401` |
+| selftest: the empty-reply assertion claimed the punctuation constant was the rendered result | `rgw-selftest-20261213T051941-v1001`, exit 100 | `a082d517e` |
+| conformance A: the Python test configs lacked the three required `facts_*` keys | five `FAIL`s and four handshake `TimeoutError`s | `b981584de` |
+| conformance B+C: the closed `[resource_limits]` set still named two keys | two `FAIL`s at the same set assertion | `b613734de` |
+| conformance D: the recipe's append example position was stale | `rgw-conformance-20261213T052145-v1001`, `29 != 35` | `c0698479b` |
+
+**The selftest number, derived.** The lane's `left: 42` was the value of
+`reply_bytes_upper("", "", &[])`, not the constant; `right: 38` was `RESULT_PUNCTUATION_BYTES`,
+which is punctuation alone. `result_json` for an empty unit, empty control group and no rows
+renders `{"unit":` 8 + `""` 2 + `,"control_group":` 17 + `""` 2 + `,"slices":[` 11 + `]}` 2
+= 42. The one-row empty-string case is `38 + WORST_ROW_BYTES` (1123) `+ 8` = 1169, because the
+row's two strings are two more `""` pairs; the old `+ 4` forgot them. The test now pins
+`result_json`'s own length for the empty record as well as the arithmetic, and WIRE §4.13 states
+the 42 explicitly. The constant and `REP_ENVELOPE_BYTES` (39) are unchanged because both were
+right.
+
+**Conformance B and C are one assertion, and C is not a grant defect.** Both tests failed at
+`set(self.config["resource_limits"]) == {"authored_fragment_roots", "systemctl_path"}`; the
+unit test never reached its unit checks. The new `facts_max_*` keys are map bounds, not paths,
+so the unit needs no new grant: the worker reads `/sys/fs/cgroup` (readable under
+`ProtectControlGroups=yes`), systemctl reads the fragment roots under `/usr` and `/etc`
+(readable under `ProtectSystem=strict`), and no hide/remap key is set. Both tests now compare
+against one `RESOURCE_LIMITS_KEYS` constant, and the unit test's docstring states why the new
+keys add no path.
+
+**The live demo was a latent instance of cause A.** `tools/live-demo.py` starts the same shipped
+probe but its transcript tests never start it, so the lane did not catch its two-key
+configuration; it now writes the same three keys (5000 ms is five windows of its 1000 ms tick)
+and its exact-config test expects them.
+
+**Self-review of the fix round.** Re-reading the branch diff as a whole found two things, both
+fixed in the commits above: the live-demo configuration (a latent runtime refusal the lane could
+not see) and the one-row empty-string assertion (`+ 8`, masked because `assert_eq!` stops at the
+first failure). One thing is consciously left: `python/tests/test_docs_contract.py`'s "required
+resource-limits config" tuple still names only the two resolver keys. The three map bounds
+appear as code spans in `docs/DESIGN-GUIDE.md` and as the config reference in
+`docs/PROBE-PROCESS.md`, so no value a consumer must type is undocumented; extending that
+presence assertion is a docs-contract change outside the five lane causes. The Rust edits (one
+public doc line and one test) are not covered by the compile receipt above: the devcontainer has
+no `cargo` on `PATH`, and the controller's lanes are the first compile evidence for this head.
 
 ## 9. Reviewer's shortest path
 
