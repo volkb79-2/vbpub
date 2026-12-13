@@ -21,6 +21,15 @@ All notable changes to `agctl` are recorded here.
 - **A series is a review scope at the merge point**, not a role tier: the whole diff of a completed
   group (e.g. 2 backlog items x 3 packages, all 6) reviewed once before that group merges to main.
   The controller declares it; nothing infers it.
+- **Self-restart onto another account is a first-class goal (AGC-20)**: when an account's session
+  limit nears exhaustion the agent is informed, can request/schedule a restart naming a different
+  harness/provider/account/model/effort, and it runs **in the existing persistent tmux pane** via a
+  detached helper — so it outlives the dying session, and is almost lossless from the persisted
+  STATE/HANDOFF/guidance/resume prompt. This corrected a claim: a harness-internal monitor dies with
+  the session, but the **pane does not**.
+- **Atomic verbs, not agent-written mini scripts (AGC-21)**: no hand-rolled 3-5-file edits across
+  separate calls, no heredoc `python3` that splits/archives/patches/verifies a state file. If a
+  routine operation needs an agent-written script to be safe, **the tool is missing a verb**.
 - **Snapshot-derived "remaining" is REMOVED** (not downgraded): a number that looks like an
   allowance and is not one is worse than no number. **Live is the only allowance source** — for
   OpenAI the Codex app-server JSON-RPC. Anthropic (no usable subscription API) and Open Design

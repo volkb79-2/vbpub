@@ -600,3 +600,69 @@ Design shape:
 **Simplicity constraint:** the first version is a tracked registration + a bounded wait that returns
 what arrived. Not an event bus, not a pub/sub broker. A subscriber that misses the window re-reads
 state, and a monitor that is gone is a loud error.
+
+## 15. OPERATOR DESIGN GOALS 2026-12-13 (fifth round) — self-restart across accounts, and atomic agent operations
+
+### 15.1 Self-restart onto another account/harness is a first-class goal (and corrects §14.3's claim)
+
+Operator: *"even another thing a level up: self-restart with a different provider/account would be
+great. if the session limit of our current account gets near zero, the agent gets informed, can
+request/schedule a self-restart in the existing (persistent tmux pane) on a different account
+(and/or harness/provider/account/model/effort) — all state and handover prompt is persisted, a fresh
+session would be started almost losslessly."*
+
+This is a **capability claim I got wrong** before it: I said a monitor cannot outlive the session.
+It can, and the correction is structural:
+
+- The **pane** is persistent and is not owned by the harness. A helper process launched **detached
+  from the session** (via agctl) can outlive it, and can type into that pane afterwards — including
+  restarting a harness there. So "make it outlive my session" does not need a harness-internal
+  monitor; it needs a detached helper plus the pane, both of which we already have.
+- The agent is **informed** when its account's session limit approaches exhaustion (live read,
+  §12.2), then **requests or schedules a self-restart** onto a different
+  harness/provider/account/model/effort.
+- Losslessness comes from what is already persisted: STATE, HANDOFF, the guidance and resume
+  prompts. A fresh session in the same pane resumes from those. This is the same path as
+  self-compaction (§14.1), one level up: instead of compacting in place, start fresh elsewhere.
+
+Priority: **higher than monitors** (operator: "monitors are medium prio"). It is the answer to both
+"my account is nearly out" and "I need to keep working".
+
+### 15.2 Atomic agent operations — no hand-rolled multi-file edits, no agent-written mini scripts
+
+Operator: *"make the agents pre self-compaction about atomic - no handrolled edits of 3-5 files in
+separate tool calls each: a single tool call instead to write/do everything e.g. via agctl. no
+agent-written mini python scripts to edit the files in the right place and verify the contents!
+that would our tool should provide robustly."*
+
+The antipattern (self-evidenced in this session and in the paste): an agent writes a heredoc
+`python3 - <<'PY'` that splits a state file, archives a slice, rewrites a pointer comment, then
+re-reads and re-verifies — several calls, one fragile script, and every failure mode is the
+agent's own invention. It happened repeatedly here (STATE.md archiving, and my own
+`cat >> file <<'MD'` appends).
+
+Wanted — a **tool-provided atomic verb per real operation**, so the agent asks for an outcome and
+gets it, rather than hand-assembling file surgery:
+- **state/handover append or rotate** (write the section, archive the overflow, update the pointer,
+  verify the total) as ONE call;
+- **handover write + guidance + resume prompt** as one call (the three files the compaction path
+  needs, which today I write in three separate steps);
+- **a tracked-file edit with its own verification** (change, then prove the change is present and
+  nothing else moved);
+- each verb **fails loudly** and is idempotent-or-refuses, never best-effort (§14.2).
+
+The rule this imposes on us: **if a routine operation needs an agent-written script to be safe, the
+tool is missing a verb.** That is a backlog item, not a prompt instruction.
+
+### 15.3 Order of the goals after this round
+
+Self-restart (15.1) sits **above** monitors (15.2's medium priority is AGC-18). The corrected
+priority order in Phase A:
+
+1. AGC-10 role contract + shared templates; AGC-17 Claude job/review entry point (both unblock
+   "every harness carries every role").
+2. **Atomic operations verbs (15.2)** — because every agent, including this one, currently pays the
+   antipattern cost on every handover.
+3. **Self-restart onto another account (15.1)** — informed by live allowance, executed in the
+   persistent pane by a detached helper.
+4. AGC-19 send/read, AGC-18 monitors (medium), AGC-16 session pressure.

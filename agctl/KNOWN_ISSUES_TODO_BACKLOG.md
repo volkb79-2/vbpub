@@ -206,6 +206,61 @@ steer into a pane, read the pane's output, name the pane explicitly. tmux typing
 are the mechanism; no message bus. A missing pane or unreadable pane **fails loudly**. The
 self-compaction path becomes the first consumer rather than a special case.
 
+## AGC-20 — self-restart onto another account/harness disappears with the session
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.1, `h-claude-compact.sh`, `pi-compact-resume.sh`, `ctl` (`restart`), AGC-17, AGC-11
+
+**Problem.** When an account's session limit gets near zero, the only remedies today are "wait for
+the reset" or "start a different harness by hand". There is no way for an agent to be **informed**
+of the approaching limit and to **schedule a restart onto another account, harness, provider,
+model or effort** in the pane it already occupies. `ctl restart` exists for pi and claude but is
+operator-driven and takes no route.
+
+Also corrects a controller claim: a *harness-internal* monitor dies with the session, but the
+**pane is persistent** and a helper launched **detached** outlives the harness and can type into
+that pane. So self-restart does not need a harness facility — it needs a detached helper plus the
+persistent pane, both of which already exist.
+
+**Wanted.**
+1. The agent is **informed** when its account's session limit approaches exhaustion (live read,
+   AGC-11 — never a scraped snapshot).
+2. The agent can **request or schedule** a self-restart naming the new
+   harness/provider/account/model/effort.
+3. The restart happens **in the existing persistent tmux pane**, launched by a detached helper that
+   survives the dying session.
+4. It is **almost lossless**: STATE, HANDOFF, compaction guidance and the resume prompt are already
+   persisted, and the fresh session primes from them. This is self-compaction one level up — instead
+   of compacting in place, start fresh elsewhere.
+
+**Priority:** above monitors (operator: monitors are medium priority).
+
+## AGC-21 — routine operations need agent-written mini scripts; the tool is missing verbs
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.2, `.controller-state` archiving convention, `resume-read.sh`, compaction guidance/prompt files
+
+**Problem.** The antipattern, stated by the operator: *"no handrolled edits of 3-5 files in
+separate tool calls each … no agent-written mini python scripts to edit the files in the right
+place and verify the contents!"* Measured examples from this seat: archiving a `STATE.md` slice by
+heredoc `python3` that splits, writes, patches a pointer comment, then re-reads and re-verifies
+(the operator's own paste); and writing compaction guidance, resume prompt and handover as three
+separate append calls. Every one of these is several calls, one fragile hand-built script, and each
+failure mode is the agent's own invention.
+
+**The rule this establishes:** *if a routine operation needs an agent-written script to be safe,
+the tool is missing a verb.* That is a backlog item, not a prompt instruction.
+
+**Wanted — atomic verbs, one call each, fail loudly, idempotent-or-refuse (record §14.2):**
+- **state/handover append + rotate**: write the section, archive the overflow, update the pointer,
+  verify totals — one call.
+- **compaction bundle**: handover block + guidance + resume prompt in one call (the three files the
+  self-compaction path needs).
+- **tracked-file edit with its own verification**: apply the change, prove it landed, prove nothing
+  else moved.
+- **archive-and-point**: move a file or slice to the archive and record where it went.
+
+None may be best-effort. A verb that cannot establish its fact fails, naming what it tried and what
+it needed.
+
 ## AGC-12 — the deterministic selector: policy in, explanation out
 
 **State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` sections 5-7, `scripts/controller/docs/ROUTE-SELECTION-FINDINGS-AND-PLAN-2026-12-13.md`

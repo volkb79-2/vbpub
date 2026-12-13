@@ -77,7 +77,9 @@ call agctl where that is cheaper than porting it.
 | 3a | **AGC-17: `h-claude-job.sh` / `h-claude-review.sh`** | next (with 3) | without it "every harness carries every role" is false on day one; detached, own tmux pane |
 | 3b | **AGC-13 skills as package data** (pointers into the shared template set) | moves ahead of the sweep | nearly free once the templates are shared data, and makes the contract durable at once |
 | 4 | **Phase A consistency sweep** | planned | the three launchers must agree on observable behaviour; no new rigor |
-| 4a | **AGC-19 cross-harness send/read over tmux**; **AGC-18 tracked monitors + subscribe + bounded wait**; **AGC-16 session-file compaction pressure** (nyxloom-harness) | planned | simple first; loud failures, never swallowed (§14.2) |
+| 4a | **AGC-21 atomic-vocabulary verbs** (state/handover rotate, compaction bundle, verified edit, archive-and-point) | planned — moved UP | every agent pays the antipattern cost on every handover; if a routine op needs an agent-written script, the tool is missing a verb |
+| 4b | **AGC-20 self-restart onto another account/harness** (informed by live allowance, executed in the persistent pane by a detached helper) | planned — above monitors | almost lossless via the persisted STATE/HANDOFF/guidance/resume prompt; self-compaction one level up |
+| 4c | **AGC-19 cross-harness send/read over tmux**; **AGC-18 tracked monitors + subscribe + bounded wait** (medium); **AGC-16 session-file compaction pressure** (nyxloom-harness) | planned | simple first; loud failures, never swallowed (§14.2) |
 | 5 | **Core features** | planned | self-compaction reliable; all harnesses reachable; providers/accounts incl. `pi:openai-codex-*`; `routes check` + availability + suggestion |
 | 6 | AGC-13 skills as package data + agctl release | planned | release gated on the wheel installing skills |
 | 7 | AGC-11 `agctl accounts` / `agctl limits` | planned | must present **measured / hint / unknown**, never fake a number (§11.7) |
