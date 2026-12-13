@@ -2,6 +2,39 @@
 
 ## [Unreleased]
 
+- **Documentation (HOB-136, HOB-137, HOB-138):** three documents stated a number or a contract
+  the shipped code does not hold; each now states the measurement it can point at, or the
+  limitation, and nothing is a feature.
+  - **HOB-137 (`1e8c681b1`, `hostobs/assay.toml`):** the `assay-r1` header quoted
+    `15100 / 15723` executable lines (96.0377 %) and "629 lines of headroom on 15723". The
+    lane's newest green receipt at head `37257baae` measures `50600 / 52138` = 97.0501 %
+    over the 71 declared whole-target targets
+    (`artifacts/release-program-20261027/logs/rgw-20261213T103609-p2448506-assay-r1-v1001.log`,
+    verdict `claims[1]`), so the comment now names that receipt and states 1069 lines of
+    headroom (95.0 % of 52138 is 49531.1). The stale per-crate breakdown is deleted rather
+    than refreshed: it needs the lane's `cov-summary.json`, which is removed with the
+    throwaway work tree, so the lane verdict is the source of record; `judge.fail_under`,
+    `judge.targets` and `source_roots` are unchanged. `docs/CONSUMERS.md`'s historical
+    sentence carried the same 629 figure, which was the wrong arithmetic (15100 − 95.0 % of
+    15723 = 163 lines), not the wrong history, and now reads 163.
+  - **HOB-138 (`3dcf351eb`, `hostobs/docs/WIRE.md`):** host-fact freshness is
+    `CLOCK_MONOTONIC` (`bins/probe/src/hostfacts.rs:323-324`, stamped at `:517`,
+    `bins/probe/src/main.rs:139-140`; `crates/kernel/src/clock.rs:10-11`, `:211-214`), which
+    stops while the host is suspended, so a suspend does not age a record and
+    `facts_max_age_ms` bounds monotonic time, not wall time. WIRE §4.13 states the contract
+    beside `facts-cold`/`facts-stale` — and that the answer carries no acquisition timestamp
+    or `boot_id` of its own to age it by — and `docs/DESIGN-GUIDE.md` states why the clock is
+    not changed (a wall-clock step must neither age nor refresh a record; `CLOCK_BOOTTIME`
+    would fold suspend time into every interval). No code change.
+  - **HOB-136 (`fc7fe4438`, `hostobs/docs/DESIGN-GUIDE.md`):** the coverage floors' denominator
+    contains inline `#[cfg(test)]` test code — measured 46.4 % of the eight judged source
+    roots' 80,259 source lines (37,241; `crates/serve` 55.6 %) — so a crate at its line floor
+    is a bound on product-plus-test lines, not a product-coverage claim. This is now stated
+    as a limitation in the DESIGN-GUIDE floors section, in `coverage-floors.toml`'s header
+    beside the line percentages it quotes, and in `assay.toml`'s "what R1 does not cover"
+    list (whose stale "roughly a third (about 10.5k of 28.7k)" becomes the measured share).
+    No floor moved; a product-only measure is a separate decision, not taken here.
+
 - **Fixed (P-3 review item 2, HOB-134):** a *running*, synthesised slice is no longer reported
   as `unit-unresolvable`. `systemd::resolve`'s first rule now splits on the `ControlGroup`
   systemd reported, because that field is systemd's own statement that the unit runs: an
