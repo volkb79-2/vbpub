@@ -1845,7 +1845,11 @@ fn slice_directory(fs: &mut MemFs, path: &str, inode: u64) {
         "4096\n",
         inode,
     );
-    fs.file(format!("{SLICE_MOUNT}{path}/memory.max"), "max\n", inode + 1);
+    fs.file(
+        format!("{SLICE_MOUNT}{path}/memory.max"),
+        "max\n",
+        inode + 1,
+    );
     fs.file(
         format!("{SLICE_MOUNT}{path}/memory.high"),
         "max\n",
@@ -2011,13 +2015,18 @@ fn the_production_backend_maps_every_worker_answer_to_the_verbs_reply() {
         Err(LimitsRefusal::FactsOverloaded),
         "one acquisition in flight plus a full queue is facts-overloaded, never internal"
     );
-    release_tx.send(()).expect("release a.service's acquisition");
+    release_tx
+        .send(())
+        .expect("release a.service's acquisition");
     worker.shutdown();
 
     // 3. The refusal answer: the unit itself is not running.
     let temp = TempDir::new("live-backend-host-facts");
-    let (handle, worker) =
-        host_facts_worker(Box::new(NotRunningResolver), MemFs::new(), host_facts_config());
+    let (handle, worker) = host_facts_worker(
+        Box::new(NotRunningResolver),
+        MemFs::new(),
+        host_facts_config(),
+    );
     let mut backend = backend_with_host_facts(&temp, handle, fixture_annotator());
     backend.begin_turn(HOST_FACT_CLOCK);
     assert_eq!(
