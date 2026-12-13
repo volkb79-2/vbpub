@@ -489,6 +489,12 @@ def config_text(cgroup_root: Path, store_dir: Path, tmpfs_dir: Path) -> str:
         "\n[resource_limits]\n"
         f"authored_fragment_roots = {DEMO_AUTHORED_ROOTS}\n"
         f"systemctl_path = {json.dumps(DEMO_RESOLVER_PROGRAM)}\n"
+        # The parser also requires the acquisition worker's publication-map bounds; the demo
+        # never asks `resource-limits`, so these are only the deployed values that let the
+        # installed probe start. 5000 ms is five windows of the demo's 1000 ms tick.
+        "facts_max_age_ms = 5000\n"
+        "facts_max_entries = 256\n"
+        "facts_max_bytes = 524288\n"
     )
 
 
