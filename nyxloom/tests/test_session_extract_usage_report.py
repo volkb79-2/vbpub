@@ -2149,23 +2149,110 @@ def test_codex_exec_thread_totals_use_latest_snapshot_and_render_usage_records_l
     )
     assert thread_line == (
         "  thread-three (?, 3 observed turns): input=195, cache-create=15, "
-        "cache-read=40, output=12, thinking=0 (1/3 unknown)"
+        f"cache-read=40, output=12, thinking={glyph} "
+        "(latest snapshot omitted; 3 snapshots observed)"
     )
     token_legend = (
         f"  Token cells: {glyph} = no usage records observed; "
         "N (M/K unknown) = recorded subtotal N, with M of K observed usage records "
         f"omitting the dimension; {glyph} (K unknown) = every observed usage record omitted it. "
-        "Codex exec thread totals show the latest cumulative snapshot; earlier snapshots are superseded."
+        "Codex exec thread totals show the latest cumulative snapshot; earlier snapshots are superseded, "
+        "so a dimension the latest snapshot omits is unknown, not zero, and renders as "
+        f"{glyph} (latest snapshot omitted; K snapshots observed)."
     )
     assert token_legend in rendered.splitlines()
     other_legend = (
-        "  Other cells: ? = a non-token value the source did not report or that cannot be "
-        "derived from it, including an unknown duration; a measured duration ends in s. "
-        f"Token cells use {glyph}, not ?."
+        "  Other cells: ? = a source value that was not reported or cannot be derived "
+        "from it; it can be a token count (for example a context-curve, peak-context, or "
+        "compaction token count) or a non-token value such as cost, model, or duration. "
+        "A measured duration ends in s. Usage-token cells use "
+        f"{glyph} instead: they distinguish no records observed, every record missing, "
+        "a partial subtotal, and a complete total."
     )
     assert other_legend in rendered.splitlines()
     assert "0s" in rendered
-    assert "observed calls" not in rendered
+    legend_lines = [
+        line for line in rendered.splitlines()
+        if line.startswith(("  Token cells:", "  Other cells:"))
+    ]
+    assert legend_lines
+    assert all("observed calls" not in line for line in legend_lines)
+
+
+def test_single_cumulative_snapshot_omitting_a_dimension_renders_unknown_not_zero(tmp_path):
+    """F2: the latest-snapshot omission form also covers a one-snapshot thread."""
+    glyph = stats._display_count(None)
+    run_path = _write_jsonl(tmp_path / "one-snapshot.jsonl", [
+        {"type": "thread.started", "thread_id": "thread-one"},
+        {"type": "turn.completed", "usage": {"input_tokens": 7, "output_tokens": 3}},
+    ])
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-root", _usage(1, 0, 0, 1)),
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(run_path,),
+    )
+
+    report = build_usage_report(family)
+    thread = next(row for row in report["thread_totals"] if row["scope_id"] == "thread-one")
+    assert thread["turns"] == 1
+    assert thread["usage_records_observed"] == 1
+    assert thread["tokens"]["thinking_tokens"] == {
+        "total": None, "recorded_total": 0, "missing_records": 1,
+    }
+    rendered = usage_report.render_usage_report(report)
+    thread_line = next(
+        line for line in rendered.splitlines() if line.startswith("  thread-one (")
+    )
+    assert thread_line == (
+        f"  thread-one (?, 1 observed turns): input=7, cache-create={glyph} "
+        "(latest snapshot omitted; 1 snapshot observed), "
+        f"cache-read={glyph} (latest snapshot omitted; 1 snapshot observed), "
+        f"output=3, thinking={glyph} (latest snapshot omitted; 1 snapshot observed)"
+    )
+
+
+def test_question_mark_legend_covers_nullable_compaction_token_counts(tmp_path):
+    """F1: the ? legend must cover token counts, not only non-token values.
+
+    A Claude compaction boundary whose compactMetadata omits preTokens and
+    postTokens renders ?→? tokens, and an unmeasured parent context renders
+    context=?. The legend printed in the same report must describe ? as a
+    value the source did not report, covering token counts, and must not
+    restrict it to non-token values.
+    """
+    source = _write_jsonl(tmp_path / "null-compaction.jsonl", [
+        {
+            "type": "system", "subtype": "compact_boundary", "uuid": "compact-null",
+            "timestamp": "2026-12-10T00:00:00Z",
+            "compactMetadata": {"trigger": "auto"},
+        },
+        _claude_call("2026-12-10T00:01:00Z", "model-null-compaction", _usage(10, 0, 0, 2)),
+    ])
+    primary = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=source,
+        primary=primary, members=(primary,),
+    )
+
+    report = build_usage_report(family)
+    latest = report["last_compaction"]
+    assert latest is not None
+    assert latest["before_tokens"] is None
+    assert latest["after_tokens"] is None
+    rendered = usage_report.render_usage_report(report)
+    assert "trigger=auto ?→? tokens" in rendered
+    assert "context=?" in rendered
+    other_legend = next(
+        line for line in rendered.splitlines() if line.startswith("  Other cells:")
+    )
+    assert "token count" in other_legend
+    assert "compaction token count" in other_legend
+    assert "a non-token value the source did not report" not in other_legend
+    assert "partial subtotal" in other_legend
+    assert "complete total" in other_legend
 
 
 def test_codex_exec_snapshots_without_thread_id_use_only_source_local_deltas(tmp_path):

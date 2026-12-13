@@ -267,11 +267,13 @@ source rows) in the worst case, independent of transcript text size.
 Token dimensions stay unknown when their source values are absent or withheld
 for an unidentified/conflicted Claude row; the issue reports the cause.
 Context is derived from input plus cache creation and cache read, while `codex exec
---json` supplies cumulative thread snapshots: the final snapshot supplies the
-run totals, turn-level group totals use successive deltas, and there is no
-per-call context observation for those runs. Pi compaction events use the
-source `reason`, `tokensBefore`, and `estimatedTokensAfter` fields; failed or
-aborted attempts are not presented as completed compactions. A latest family
+--json` supplies cumulative thread snapshots: the latest cumulative snapshot
+supplies the run totals and earlier snapshots are superseded, turn-level group
+totals use successive deltas, and there is no per-call context observation for
+those runs. A dimension the latest snapshot omits is unknown, not zero. Pi
+compaction events use the source `reason`, `tokensBefore`, and
+`estimatedTokensAfter` fields; failed or aborted attempts are not presented as
+completed compactions. A latest family
 compaction is named only when all compaction timestamps carry timezones.
 Codex fresh input subtracts each cache subset that the source reports. If a
 subset is absent, the derived fresh-input value can be overstated; that cache

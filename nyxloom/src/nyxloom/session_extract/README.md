@@ -214,10 +214,13 @@ and completed-turn counts, input/output/cache token totals, peak context and las
 observed context. A text token cell shows `—` when no usage record was
 observed, the recorded subtotal with `(M/K unknown)` when some observed usage
 records omit that dimension, and `— (K unknown)` when every observed usage record
-omits it; a legend line under the table repeats these forms and explains that a
-non-token `?` (including an unknown duration, where a measured duration ends in
-`s`) means the source did not report the value or it cannot be derived. JSON
-keeps the three-field `total`/`recorded_total`/`missing_records` shape. A
+omits it. Usage-token cells use `—` rather than `?` because they distinguish no
+records observed, every record missing, a partial subtotal, and a complete total.
+A legend line under the table repeats these forms and explains that `?` marks a
+source value that was not reported or cannot be derived from it, which can be a
+token count (for example a context-curve, peak-context, or compaction token count)
+or a non-token value such as cost, model, or duration; a measured duration ends in
+`s`. JSON keeps the three-field `total`/`recorded_total`/`missing_records` shape. A
 configured `--runs-dir` relocation is shown separately from duplicate-source notes. The
 parent curve includes each sampling interval, each compaction boundary and the
 final observed call; child rows retain their peak and last context values.
@@ -230,11 +233,13 @@ Model and UTC-day totals follow, with source-reported costs when available.
 Codex exec usage is cumulative per thread: `thread_totals` exposes only the
 latest cumulative snapshot, and earlier snapshots are superseded, while each
 run-file session row and model/day totals show successive deltas across linked
-files. It has no per-call context observation, so its
-context fields remain unknown. Real `codex exec --json` streams commonly omit
-model, effort, and timestamp on `turn.completed`; those values group under
-`unknown`, and First/Last/Wall remain `?`. A source with no recognized
-token-usage record has unknown token totals and an informational
+files. A dimension the latest snapshot omits is unknown, not zero; the text
+renders it as `— (latest snapshot omitted; K snapshots observed)` instead of the
+accumulator's zero subtotal, and JSON keeps `total` as `null`. It has no per-call
+context observation, so its context fields remain unknown. Real `codex exec
+--json` streams commonly omit model, effort, and timestamp on `turn.completed`;
+those values group under `unknown`, and First/Last/Wall remain `?`. A source with
+no recognized token-usage record has unknown token totals and an informational
 `no_usage_recorded` note; compaction-only sources can still have compaction
 rows. An explicit zero snapshot remains a measured zero. The first observed snapshot
 is attributed to its known model and day, or to `unknown`; if a stream starts
