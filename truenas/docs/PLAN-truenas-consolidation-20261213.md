@@ -235,12 +235,16 @@ generic in nature and gets a generic option/profile field, with the TrueNAS valu
    `check_runner_manifest(allow_config_disk_omission=True)`). Confirm the regression exists
    in the release; do not re-implement.
 4. **`console` parity needed to delete golden-iso's `qmp.py`**: `console reset` and
-   `console screendump` exist. Measured gaps (vbpub-rollback, 2026-12-13): `console
-   screendump` refuses an absolute path (simple name inside the state dir only), output is
-   PPM; `console text --engine vmscreen` fails on r1002 (`No module named vmscreen`).
+   `console screendump` exist. Two measured facts, phrased honestly:
+   - `console screendump --filename` must be a **simple filename inside the state dir**;
+     an absolute `/tmp/...` path is refused. Output is **PPM**.
+   - `console text --engine vmscreen` **works where `vmscreen` is installed**; it shells
+     out to `python3 -m vmscreen`. r1002's python3 lacks the module today (a
+     *host-package* fact, not a vm-lab code gap), so on that host use `screendump` and
+     decode the PPM (P6, 1280×800) in the consumer.
    Add: a JSON status carrying QMP state (for a driver's wait loop), an explicit `quit`
-   that is verifiably not `force-stop`, and an optional PNG/PPM note or documented
-   conversion. Keep the surface generic.
+   that is verifiably not `force-stop`, and documented PPM handling. Keep the surface
+   generic.
 5. **Cross-host placement.** Measured boundary (vbpub-rollback): `vm-lab` has **no remote-host
    code** and must not gain any — every remote reach is the caller's (ssh via
    `scripts/controller/hx.sh`/host table), then `vm-lab` runs locally on that host. Keep that
@@ -253,7 +257,8 @@ generic in nature and gets a generic option/profile field, with the TrueNAS valu
    `--plain-host` mandatory there and the Docker network must pre-exist (default `bridge` is
    refused); `--cgroup-parent dev-background.slice`; state dirs must be empty at start;
    serial `<state-dir>/serial.log`, QMP `<state-dir>/qmp.sock`; watch the qemu child
-   (`docker top NAME | awk '/qemu-system/{print $2}'`). **r1002 = one heavy guest at a
+   (`docker top NAME | awk '/qemu-system/{print $2}'`). OVMF is required *at argparse*,
+   so a launch missing it dies after the state dir was already created. **r1002 = one heavy guest at a
    time** (7.9 GiB host shared with a production game server; VM count is not the limit,
    RAM is — `docker start` will not refuse and the OOM killer decides).
 
