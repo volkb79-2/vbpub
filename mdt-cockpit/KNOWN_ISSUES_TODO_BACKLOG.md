@@ -2241,3 +2241,27 @@ and every remote command still carries the on-host guard.
 **Prevention.** A test that depends on a configuration switch states its value with
 `patch.dict`; it never inherits the caller's environment. The gate host's environment is the
 shipped one, which is what the test must exercise.
+
+## MDT-120 - a signalled accept-kit run can leave the flock held, so the next run refuses (smoke-lane flake) (2026-12-13)
+
+**Status:** OPEN (severity Medium: it intermittently blocks the `smoke` lane and therefore a release; not
+reproduced on demand). Found while verifying MDT-119's fix.
+
+**Observed.** At `21e440d12` (docs commit above the gated code head) the `smoke` lane failed once:
+`host-setup/tests/test_accept_kit.py::ShellKitTests::test_int_term_and_hup_remove_the_dummy_by_its_exact_name`
+failed in `start_long()` with `AssertionError: the run ended early rc=3: accept-run: another run holds
+/tmp/<tmp>/lock; refusing` (`1 failed, 1786 passed, 1 skipped, 7 deselected, 334 subtests passed`).
+A rerun of the same sha passed, and the same test passed on the two other lane runs of that day, so it
+is load-dependent, not deterministic.
+
+**Root-cause lead.** `host-setup/tools/accept/accept-run.sh:138-139` opens the lock fd
+(`exec 9>>"$LOCK"`) and flocks it; every child inherits fd 9. `finish()` kills only `$SLP`
+(`:274`) before running `docker rm -f` and `accept-restore.sh`; a signalled run whose child outlives
+the shell keeps the flock open until that child exits. The test's next subtest starts immediately after
+`p.wait()` returns the shell's status (143/130/129), so under load it can collide with the previous
+subtest's still-open inherited fd. No retry or sleep is a fix: the lock must be held by the owning shell
+alone (children close fd 9, or the run kills/waits for every child before exiting), and the test should
+assert the lock is free before it starts the next subtest.
+
+**Do not.** Do not paper over it with a retry or a longer timeout; a release that hits it must record it
+here, not silently pass.
