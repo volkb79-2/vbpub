@@ -146,7 +146,7 @@ class ReleaseConfigTests(unittest.TestCase):
         self.assertIn("ARG TESTER_BASE_IMAGE=tester-base:local", dockerfile)
         self.assertIn("FROM ${TESTER_BASE_IMAGE}", dockerfile)
         base_arg = dockerfile.index("ARG TESTER_BASE_IMAGE=tester-base:local")
-        self.assertLess(base_arg, dockerfile.index("FROM "))
+        self.assertLess(base_arg, dockerfile.index("\nFROM "))
         self.assertLess(base_arg, dockerfile.index("FROM ${TESTER_BASE_IMAGE}"))
         self.assertIn("COPY --from=cargo-tools /usr/local/cargo /usr/local/cargo", dockerfile)
         rustup_copy = dockerfile.index(
