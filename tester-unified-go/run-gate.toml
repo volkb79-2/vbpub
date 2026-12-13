@@ -21,6 +21,10 @@ test "$(id -u)" = 1003
 test "$(id -un)" = gate
 test "$(go env GOTOOLCHAIN)" = local
 go version | grep -Eq 'go1\.25\.'
+gopath="$(go env GOPATH)"
+test -d "$gopath/bin"
+touch "$gopath/bin/.gate-write"
+rm "$gopath/bin/.gate-write"
 python3 - <<'PY'
 import sys
 assert sys.version_info >= (3, 11), sys.version

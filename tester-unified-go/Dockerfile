@@ -118,8 +118,8 @@ ENV HOME=/home/gate \
 # only the project under test. Built as the run-uid so the cache is owned by
 # whoever will use it -- a root-owned cache is silently unusable and every run
 # pays full rebuild cost while looking fine.
-RUN mkdir -p "${GOCACHE}" "${GOMODCACHE}" \
- && chown -R "${RUN_UID}:${RUN_GID}" "${GOCACHE}" "${GOMODCACHE}"
+RUN mkdir -p "${GOPATH}" "${GOPATH}/bin" "${GOCACHE}" "${GOMODCACHE}" \
+ && chown -R "${RUN_UID}:${RUN_GID}" "${GOPATH}" "${GOCACHE}" "${GOMODCACHE}"
 USER ${RUN_UID}:${RUN_GID}
 RUN go build std
 
