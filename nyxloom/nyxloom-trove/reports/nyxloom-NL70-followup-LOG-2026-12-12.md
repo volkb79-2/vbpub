@@ -593,3 +593,61 @@
 - These are the controller's post-`0905c491` results. The close-out run's
   `.last.txt` records the comparisons after `59f6942c96bbd71bd889371ac431e3fca59fc86d`,
   not these later results.
+
+## 2026-12-13 — NL-70 review-evidence correction
+
+- Refreshed the current series report to code head
+  `cde084cd1fa3290d9dbb25a18dda6adcd6ee6920` and the exact registered gate
+  receipt `rgw-20261213T174523-p230284-tester-unified-v1001`, against base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`. The structured verdict records
+  R0 PASS, R1 PASS, overall PASS, exit 0, 2,727/2,727 executable lines,
+  550/550 branches, `mode=changed_lines`, and `considered=12`; the last value
+  counts 12 changed source files, with changed-line judgment applied within
+  those files. The wrapper log line 74 records `slice_oom_kill_delta=0`.
+  Durable evidence: `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T174523-p230284-tester-unified-v1001.log` and
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T174523-p230284-tester-unified-v1001.verdict-1.json`.
+- **Correction:** the earlier log entries' “R3 proof” labels meant a
+  post-gate judged-path diff check, not estate R3 canary-rejection evidence.
+  Those historical entries are left intact; canary-rejection R3 was not run
+  for NL-70. The current report and these new entries use “post-gate
+  judged-path proof” for the separate path comparison.
+- The final Volker series review at candidate
+  `eef666dcecdd3c228071e6c8c1c9147b007caf9e`, base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`, returned PASS/no blockers with
+  seven LOW/NIT findings. Its report is
+  `/workspaces/vbpub/artifacts/release-program-20261027/pi/reports/nyxloom-NL70-final-series-review-2026-12-13-volker.md`.
+  The saved `.route`, `.mode`, and `.done` markers identify
+  `deepseek-pi-volker`, review mode, and success; the separate caller receipt
+  `/workspaces/vbpub/artifacts/release-program-20261027/pi/reports/nyxloom-NL70-final-series-review-2026-12-13-volker.invocation.txt`
+  records explicit model `deepseek-v4.1-flash-eco` and thinking `high`. The
+  markers themselves do not record model or thinking.
+- F-1 is closed by reserving “R3” for canary rejection and naming the separate
+  comparison accurately. F-2 cites the prior post-`eef666dce` observation
+  `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-final-route-proof-correction2-luna-20261213.last.txt`;
+  the fresh post-`cde084` proof is recorded in the next dated log entry after
+  the two-file report refresh commit. F-3 corrects `considered=12` to a
+  changed-source-file count. F-5 limits commit-body inspection to
+  `256ef7b6`, `dc50f1c28`, `d70cd6103`, `9da7b035`, `0905c491`, `fdd2c698`,
+  `d6e3c447d`, and `eef666dce`; their messages contain no
+  `Implementation-Route` trailer. This is not an audit of the full 111-commit
+  range, and route is taken from saved invocation records, never inferred
+  from `Co-Authored-By`.
+- F-4 and F-6 were resolved by README/schema-documentation test changes at
+  `cde084cd1fa3290d9dbb25a18dda6adcd6ee6920`: a later first usage-bearing
+  duplicate supplies metadata when the first copy has no usage, and
+  `test_usage_documentation.py` derives every schema enum value and checks for
+  a standalone inline-code token or quoted JSON value in the three human docs.
+  That registered gate passed at `cde084cd`. F-7 was resolved by compatibility
+  documentation at `8aa20441b2d521a08976bfb8f66ed4809b2f8a4a` and the NL-96
+  contract update at `40fd6edac5f02516a90f6f048db6ecd2e29e90f4`: the docs
+  clarify the mixed Claude record universe, invalid-UTF-8 U+FFFD presentation,
+  and per-boundary policy. These are documentation/backlog clarifications;
+  no behavior change is claimed.
+- For the `cde084cd` README/schema-documentation test run, saved markers record
+  `.route=luna` and `.done=EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0 EFFORT=xhigh`.
+  The report distinguishes these caller/run records from the Volker marker
+  fields and does not infer a route from a commit's `Co-Authored-By` trailer.
+- Main sync, local feature merge, final Volker recheck, and cleanup of the two
+  NL-70 worktrees remain pending. No tests or gate were run in this
+  documentation-only refresh; the registered gate cited above was already
+  run by the controller.
