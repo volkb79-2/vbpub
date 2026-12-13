@@ -1,0 +1,270 @@
+# DECISION D-002 — route selection, cross-harness roles, and the fate of CTL-40
+
+Written 2026-12-13 by the `vbpub-agctl` controller on taking over controller-script and
+agctl work. Every claim below was measured in this checkout on 2026-12-13 unless it cites
+a file:line or a command. Supersedes nothing wholesale; it is additive to DESIGN rev 5
+(approved at `689e043d6`) and to `scripts/controller/docs/ROUTE-SELECTION-FINDINGS-AND-PLAN-2026-12-13.md`
+(which stays valid as the *findings*, and is corrected in §6 where its premise was wrong).
+
+## 1. Authority taken (operator 2026-12-13)
+
+The operator asked this session to "be the controller to take over controller scripts/agctl
+work", to finalize the plan, and to adopt self-compaction. Concretely derived:
+
+- The seat is `vbpub-agctl`. Its pre-existing authority (`PRIME.md`, operator 2026-12-09)
+  already grants `scripts/controller/**` edits with registered-lane evidence, merging to
+  `main` `--no-ff`, and self-review in place of an independent reviewer. The operator's
+  2026-12-13 turn extends that to **finalizing the route-selection plan** and to the
+  **cross-harness role/prompt contract**.
+- Therefore AGC-6's "`scripts/controller` remains rollback-owned until a cutover" rule is
+  **superseded in fact**: `scripts/controller` is being edited continuously (see §2) and
+  this controller owns it now. A separate rollback cutover agreement is no longer a
+  precondition; the lane evidence is.
+- Recording: `.controller-state/agctl/PRIME.md` gains this, and the operator's own words are
+  appended verbatim to `.controller-state/operator-decisions.md`.
+
+## 2. CTL-40 is REJECTED and closed — the freeze was never in force
+
+The entry ("Put controller logic in a stdlib Python package on cli-extended; keep bash
+frozen"). The *package* half is right and already exists. The *freeze* half is measurably
+false, so a rule nothing enforces must stop being cited as a constraint.
+
+Measured on `scripts/controller`, non-test files, since the 2026-11-24 filing:
+
+- `+25,665 / −7,274` lines over **346 commits**; **82 distinct non-test files** touched in
+  December alone (`+10,141/−4,598`).
+- **54 files exceed the "~50-line entry point" budget**; **15 exceed 500 lines**
+  (`pi-ctl/core.mjs` 2,328, `h-pi-job.sh` 1,878, `pi-rpc-driver.py` 1,287, `lib.sh` 884).
+- New bash/mjs/py files *added after* the freeze: `ctl`, `account-home.py`,
+  `pi-ctl/{core,bridge,extension}.mjs`, `pi-rpc-driver.py`, `codex-tmux.sh`,
+  `pi-pidns-bash-worker.sh`, `resume-read.sh`, ten `h-*.sh` launchers.
+- Nothing enforces it: `tests/test-entrypoints.sh` checks mode bits, not line counts.
+  `scripts/controller/README.md:27` states the "freeze" as fact; it is aspiration.
+
+**Replacement rule (binding):** no line budget. Instead, per change:
+(a) new cross-cutting logic goes into `agctl` Python, not into another bash heredoc;
+(b) a bash launcher may stay bash only while it is *one harness's execution shim* — it may not
+own a decision (route, role, mode, default, allowance interpretation);
+(c) every changed file keeps its registered-lane evidence (the controller `suite` lane).
+
+**How it is closed here (measured, not assumed):** `scripts/controller` has NOT migrated to
+`docs/BACKLOG-FORMAT.md` — there is no `archive/` dir and no `INDEX.md`, and the file is still a
+status table with `## CTL-NN` sections. `docs/BACKLOG-FORMAT.md:141` says a file migrates **on
+first touch, in one commit for that file**, and names `scripts/controller` as a P-plat-16 pilot.
+So closing CTL-40 would otherwise mean migrating a 3,000-line backlog as a side effect of a one-line
+decision — which is exactly the kind of unrelated churn this controller should refuse.
+
+Decision: **mark CTL-40 `REJECTED` in place with a dated reason and a pointer to this record**, and
+do the `BACKLOG-FORMAT` migration as its own package (P-plat-16 already owns it). The status table
+row and the section both change in one commit, so a reader sees one answer in two places.
+
+## 3. The role is a CROSS-HARNESS concept, and the variable names are wrong
+
+The operator's question — "how is e.g. `CODEX_RUN_MODE` used … wouldn't the role be used for
+claude or pi in the same way?" — is correct, and the measurement confirms it is inconsistent.
+A *role* is one of `implementer | reviewer | series-reviewer | controller`. It is harness
+independent. Today it is spelled per harness and implemented in three different degrees:
+
+| entry point | role selector | rule paragraph appended | reviewer write access |
+|---|---|---|---|
+| `h-pi-job.sh` | `PI_RUN_MODE` (implementer\|review) + yield block + self-check block | `implementer-prompt-rules.md` | writable |
+| `h-pi-review.sh` | exports `PI_RUN_MODE=review` | `review-prompt-rules.md` | **none**: `--tools read,grep,find,ls` |
+| `h-codex-job.sh` | `CODEX_RUN_MODE`, default `implementer` (`.env.controller:195`) | either | writable |
+| `h-codex-review.sh` | **sets none** → inherits `implementer` | *wrong rule set* | `danger-full-access` + `--ephemeral` |
+| `h-opencode-job.sh` | none | none | writable, unconstrained |
+| `h-claude-*` | none | none | interactive only; no job/review entry point at all |
+
+**Decision.** Rename the concept, not each instance:
+
+- The selector is **`AGENT_ROLE`** for every harness (`implementer`, `reviewer`,
+  `series-reviewer`, `controller`). `PI_RUN_MODE` / `CODEX_RUN_MODE` remain accepted
+  *aliases* for one release (they appear in `.env.controller`, `CONFIGURATION.md`, tests and
+  operator habit), then retire. The names describe the role, not the product.
+- The role decides **three things, not one**: (1) which rule paragraph(s) the prompt carries,
+  (2) which write/tool capability the launch has, (3) which run record / verdict class it
+  emits. Today only (1) is partly wired, and (2) diverges silently between harnesses.
+- **A reviewer's write capability is a policy choice with one answer per role**, not a
+  per-harness accident: `reviewer` may make *easy fixes in the reviewed branch under its own
+  trailer* (operator 2026-11-13/14, `rules.md:91-93`), which today is **impossible for pi**
+  (no write tool) and **unbounded for codex** (`danger-full-access`). See §4.
+
+**New defect found (unfiled, now filed as AGC-9):** `h-codex-review.sh` does not set
+`CODEX_RUN_MODE=review`, so a Codex review through the documented review entry point appends
+`implementer-prompt-rules.md` + the E-021 yield block and omits `review-prompt-rules.md` — the
+same wrong-toolset failure recorded for pi on 2026-12-09. It is already fixed on the **unmerged**
+branch `codex-review-ephemeral-20261212` (`6370cf3ce` + `d10a4e015` + `aac604bf3` + `9a4f28e85`);
+this is a **merge decision**, not a new fix. It also disproves "the 2026-12-11 review's findings
+are closed": F2/F4 centralisation findings remain open too (`.env.controller` declares **zero**
+`CTX_*` keys while `context-policy.json` owns them).
+
+## 4. The role's prompt template must carry the workflow contract
+
+The operator's second requirement. Four statements must be part of the **role template** (not
+prose in `rules.md`, which an agent may not be given):
+
+1. **The implementer self-reviews after its work** — exists (`implementer-prompt-rules.md`
+   final paragraph, wrapper-appended so a brief cannot omit it). Keep as a contract of the
+   `implementer` role, owned by the role template.
+2. **A separate review follows a non-trivial package** — today prose (`rules.md:43-45`,
+   `BRIEF-TEMPLATE.md` 9i). Must become the `reviewer` role's template preamble.
+3. **If a series of packages was done and a separate model is available, run a separate series
+   review** — today prose only (`BRIEF-TEMPLATE.md` 9i: "ONE final review per series"). Must
+   become the `series-reviewer` role, distinct from `reviewer` because its scope is the series
+   delta to a bound head and it may use a stronger model.
+4. **The reviewer may always make easy fixes itself and must also report bad choices / code
+   quality / performance / efficiency / non-DRY — not only correctness.** TODAY CONTRADICTED:
+   `review-prompt-rules.md` says "execute nothing … there is nothing to write, install, build,
+   format, clean up or verify"; `rules.md` permits Sol reviewers to fix small things. Two
+   statements, one role, opposite answers.
+
+**Decision.** The role templates are **tracked files, one per role**, and the wrapper appends
+them (fail-closed if missing — the existing pi/codex behaviour). Each carries the workflow
+contract above plus quality-scope text. `reviewer` and `series-reviewer` carry write authority
+for *easy fixes only*, under their own trailer, and report anything larger; `controller` and
+`implementer` carry the definitions they already have. Where a harness cannot grant partial
+write authority (pi review has no shell), the template says so **explicitly to the reviewer**
+rather than silently promising a capability ("you may fix nothing in this harness; report and
+recommend instead"), so the reviewer never believes it did an edit it could not do.
+
+## 5. The selection program (finalized shape)
+
+The findings doc's four-stage plan stands, with two corrections:
+
+- **P1/P2 first, and they are ports, not new design**: `opendesign-accounts.py` account state
+  and `ctl-limits.sh` Codex allowance evidence become `agctl accounts` / `agctl limits`. The
+  live `ctl-limits` route table still covers **exactly four Codex routes** and never names pi
+  (`grep` for `pi`/`openai-codex` returns nothing), so Pi routes have **no** allowance reader
+  today — CTL-42's gap is confirmed post-restore.
+- **P3 is a selector that reads, never decides policy**: controller policy (role→task class,
+  quality floor, independence, cost posture) is *configuration* in `agctl.toml`; agctl ranks
+  deterministically inside an accepted class and explains. This is what the operator means by
+  "the controller should decide actual usage" — the controller supplies the policy and the
+  override; agctl supplies the deterministic resolution and the audit line.
+- **owner-account logic** = the `model-defaults.json` `accounts` labels (7 today: 2 codex
+  ChatGPT homes, 2 codex Open Design homes, 2 pi Open Design providers, Anthropic; **no
+  `pi:openai-codex-*` entry**, which is CTL-120's second gap) plus `account-home.py`, folded
+  into `agctl accounts` and the route registry as the *account registry*, with the wrapper route
+  names retained as pins/audit keys.
+
+## 6. What this corrects in the findings doc
+
+The doc's Recommendation (exec summary 5, §§8-9) says "keep `scripts/controller/**` untouched
+under the active bash freeze and ownership boundary". Both premises are false (§2, §1). The
+selection *mechanism* still belongs in agctl; a **harness shim and the role templates** belong
+in `scripts/controller` and are edited there. The doc's own gap table is otherwise accurate and
+is adopted as the work list.
+
+## 7. Open operator decisions (my defaults stated)
+
+1. Role-selection variable: rename to `AGENT_ROLE` with per-harness aliases for one release
+   (**default: yes**); alternative — keep `PI_RUN_MODE`/`CODEX_RUN_MODE` as the permanent names
+   (rejected: two names for one concept is the defect).
+2. Reviewer write authority: `easy fixes under own trailer, everything else reported`
+   (**default: yes**); alternative — read-only everywhere, and a fix run does the edits (safer,
+   but loses the operator's 2026-11-13 allowance and the fixes are the cheap half).
+3. Series-review model: separate route, `strongest available` when one exists
+   (**default: yes**); alternative — same route as the per-package reviewer.
+4. Where task-suitability policy lives: controller-owned `agctl.toml` policy read by agctl
+   (**default: yes**, per findings doc Q1).
+5. "Resets first" ranks **within a suitability class** only (**default: yes**, findings Q2).
+
+## 8. Skills ship with the package; the package becomes a release (operator 2026-12-13)
+
+The skills are part of the product, not loose files in `.claude/skills/`:
+
+- agctl ships `src/agctl/skills/<skill-name>/SKILL.md` (+ any files) as **package data** and
+  registers the shared verb group with `cli_extended.register_skills_verbs(registry,
+  package="agctl")`. Measured contract (`libraries/cli-extended/src/cli_extended/skills.py:1-8,
+  :727`): install/uninstall/check/list, with installed copies **stamped** (frontmatter metadata,
+  a visible banner and an integrity sidecar), so stale, locally modified, foreign and orphaned
+  skills are told apart and **never clobbered** (`:446-449`: default target `~/.claude`, plus
+  `~/.agents/skills`). That is the mechanism the operator means by "a mini cli that installs the
+  skills automatically".
+- Skills to ship, in order: `controller-handover` (exists, `.claude/skills/controller-handover`),
+  `controller-self-compaction` (new — the launch/guidance/prompt/verify contract currently lives
+  only in prose), `nyxloom-successor` (successor recovery for a user-stopped run), plus the
+  role-template installer if the templates are to be user-visible.
+- **Retire** `.claude/skills/controller-handover` once `agctl skills install` is proven, and delete
+  the ~140 stale worktree copies (they are copies of a tracked file, not independent skills).
+- **agctl is a released project**: `agctl/cmru.toml` already carries `prefix = "agctl-v"`,
+  `artifacts = ["wheel"]`, SCM versioning and the `tests` release step. The FIRST `agctl-v*` release
+  waits for slice 1 (DESIGN §8). Shipping skills is a precondition of that release, because a
+  wheel that installs code but not the skills leaves the agent contract unshipped.
+- Earlier AGC-6's "skills move in later" is superseded: skills ship with the first release.
+
+## 9. The controller-handover skill is STALE — audit (operator: "question everything")
+
+Audited against the live code on 2026-12-13 (Claude Code **2.1.346**; the skill's own text cites
+2.1.331). Five claims are wrong in ways that misdirect a successor:
+
+1. **Location.** The skill says "Append to `HANDOFF.md` (today `.controller-state/`)". The session
+   directory factory (`ctl-session-dir.sh` + `.controller-state/sessions/index.tsv`) makes the
+   authored handover **`<session-dir>/HANDOFF.md`**; the central `.controller-state/HANDOFF.md`
+   (248 KB) is described by `resume-read.sh:222` as **"frozen lineage from before the migration"**.
+   A successor following the skill writes to the frozen file and is never read.
+2. **`agctl handover archive/header/check/ready` do not exist.** `grep handover agctl/src/agctl/`
+   finds only estate-field mentions; there is no handover module and no registered verb. The
+   skill's step 3 tells the controller to run three commands that will fail. The real rotation is
+   manual (append the newest `## RESUME HERE #N` block, newest supersedes).
+3. **`READY` marker unimplemented.** No `READY` writer anywhere in the kit or agctl, while
+   DESIGN §6/§3 specifies atomic-rename `READY` with name/path/sha256/head/session/UTC.
+4. **Block cap contradicts the code.** The skill says "at most 8,000 characters". The measured
+   contract is **`RESUME_READ_CAP_BLOCK=3000`** (`.env.controller:300`) and
+   `RESUME_READ_TOTAL=26500`; a 12,376-byte newest block is **truncated** by `resume-read.sh:217`.
+   The skill must say "3,000 bytes, measured", and the `FIRST ACTION`/`HEADLINE`/`OPEN QUESTIONS`
+   lines must survive truncation (put them first).
+5. **Index section wrong.** "DESIGN sections 4-5" — the handover sections are **§3, §6, §6a**.
+
+Also stale/unsafe: `reset with compact-resume.sh` is `h-claude-compact.sh` behind a deprecation
+symlink (correct command, retired name); the footer markers are tied to 2.1.331 while this host
+runs 2.1.346 (unverified for 2.1.346); the `resume-read.sh <role>` usage string
+(`scripts/controller/resume-read.sh` usage line) is **stale** — it lists `main|platform|core|assay|
+hostobs|edge|rollback|cmru` and omits `agctl`, while `agctl` *works* by the `STATE.md`-derived
+fallback (`RC=0`, printed STATE). The usage line should derive, not enumerate.
+
+**Decision:** the skill is rewritten as part of the skills package (item 8), and the rewrite is
+evidenced by the same cold-read test the skill already prescribes (§3 step 8) — every path exists,
+every command runs. Filing this as AGC-13.
+
+## 10. First package order (for plan.yaml)
+
+1. **Merge `codex-review-ephemeral-20261212`** after its lane (closes AGC-9's measured defect).
+2. **Role vocabulary + role template files** (`AGENT_ROLE` + role templates carrying §4), in
+   agctl where mechanism lives and the wrappers where the append lives (AGC-10).
+3. **Skills as package data + a rewritten `controller-handover` + `controller-self-compaction`**
+   (AGC-13), with `agctl skills install` (§8). This is what makes this controller's own
+   self-compaction contract correct rather than prose.
+4. **P1 port**: `agctl accounts` + `agctl limits` read-only, four Codex routes + Pi coverage (AGC-11).
+5. **P2**: one machine catalogue; fold `model-defaults.json` facts; add Pi subscription accounts;
+   fix stale `codex:github2` entitlement (CTL-120's registry half).
+6. **P3**: selector with policy input and explanation (AGC-12).
+7. Deferred per rev 5 unchanged: Pi adapter, OD usage reader (1b), Claude, Codex adapters.
+8. **Release**: first `agctl-v*` after slice 1, now also gated on the skills installing from the
+   wheel (`cmru.toml` already carries the SCM contract).
+
+## Appendix — the operator's turns, verbatim (2026-12-13)
+
+Recorded here because `.controller-state/` is gitignored: the local workflow keeps them in
+`.controller-state/operator-decisions.md`, and this tracked copy is the one that survives.
+
+1. "get oriented and read `scripts/controller/docs/ROUTE-SELECTION-FINDINGS-AND-PLAN-2026-12-13.md`
+   to get oriented what we want to work on, also question `CTL-40 bash freeze`. you should work in a
+   worktree. lets finalize the plan/goals. the challenge is this work entails work with providing
+   capabilities for different harnesses, the unification, the owner account logic and defaults,
+   changing availability, controller should decide actual usage, and the high level prompt use"
+2. "lets make CTL-40 rejected and closed. how is e.g. `CODEX_RUN_MODE` used? my questions aim at why
+   codex? wouldnt/shoolndt the role be also used for claude or pi in the same way? (question all var
+   names). and if role prompt templates are used, we need to have some things in there / relevant to
+   the controller workflow : implementer self-reviews after its work; separate review after a
+   non-trivial package; if series of packages was done and separate model is available, run separate
+   series review; the reviewer should always be allowed to make easy fixes iteself, make suggestions
+   on discovered bad choices, code quality, performance/efficiency, non-DRY. it is not only about
+   correctness."
+3. "you will be the controller to take over controller scripts/agctl work. persist our insights and
+   decisions, adopt the self-compaction. your questions again didnt come through. maybe write context
+   and recommendation in text as well, i can answer"
+4. "check the handover skill - the skill itself might be stale - question everything ;)"
+5. "the relevant skills (controller, self-compaction, ...?) should be part of the controller scripts
+   project / agctl. and controller scripts project / agctl should eventually become a released
+   project as well, including a mini cli that installs the skills (agctl based on `cli-extended`
+   could do this automatically)."
