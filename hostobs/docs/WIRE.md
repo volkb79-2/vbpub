@@ -914,9 +914,15 @@ systemd client the probe executes comes from the required, absolute `[resource_l
 beside it (there is no `PATH` lookup); there is no
 code fallback for an absent list, and a missing or empty list is a probe start-up refusal.
 
-The refusal vocabulary is closed: `unit-unresolvable` means systemd cannot resolve the named unit;
-`unit-not-loaded` means it is not `loaded` from an authored fragment root (including a transient or
-typo-created slice); `unit-not-running` means it is `loaded` and its `ControlGroup` was explicitly
+The refusal vocabulary is closed: `unit-unresolvable` means no authored definition exists for the
+named unit — the `FragmentPath` is explicitly empty (rule 1: systemd reports a synthesised `.slice`
+`loaded` with no fragment, and the name must not answer "there is such a unit, but not mine" merely
+because systemd knows the string), or `LoadState=not-found` (rule 2, the one state systemd itself
+reports for a name it does not know); `unit-not-loaded` means it is not `loaded` from an authored
+fragment root — rule 3's state other than `loaded`, or rule 4's fragment that is not a normalised
+absolute path strictly below a configured root, which is the shape a transient unit's
+`/run/systemd/transient/...` file has;
+`unit-not-running` means it is `loaded` and its `ControlGroup` was explicitly
 empty when the record was acquired — systemd knows the unit and it was not running, so it had no
 cgroup at that acquisition; `cgroup-path-not-absolute` means the
 non-empty `ControlGroup` systemd returned is not absolute; `cgroup-path-not-normalised` means the
@@ -926,9 +932,7 @@ any slice file is opened. The acquisition states are `facts-cold`, `facts-stale`
 its entry is fresh and becomes `facts-stale` after the maximum age, and a completed record carries
 the `result` above and none of them. An answer that established nothing about
 the unit — the child never answered, exited non-zero without printing `LoadState`, or printed any
-state other than `not-found` after a failed exit — is `internal`, never `unit-unresolvable`:
-`unit-unresolvable` is reserved for `LoadState=not-found`, the one state systemd itself reports for
-a name it does not know.
+state other than `not-found` after a failed exit — is `internal`, never `unit-unresolvable`.
 For an individual fact, `unsupported` means the kernel does not provide it, `not-implemented` means
 this build does not read it, and `unknown` means it could not be determined. These meanings are
 distinct; `budget` MUST NOT stand for any of them. The verb is served at `observer` only; asking for it
