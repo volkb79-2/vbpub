@@ -651,3 +651,29 @@
   NL-70 worktrees remain pending. No tests or gate were run in this
   documentation-only refresh; the registered gate cited above was already
   run by the controller.
+
+## 2026-12-13 — post-refresh judged-path proof
+
+- After report/log refresh commit `74e7eabb3e2fd0159b900e6488435e2671b56a31`,
+  ran the exact post-code-head comparisons below.
+- Command:
+  `git diff --name-only cde084cd1fa3290d9dbb25a18dda6adcd6ee6920..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools`
+  Output: *(empty)*. Exit code: `0`.
+- Command:
+  `git diff --name-only cde084cd1fa3290d9dbb25a18dda6adcd6ee6920..HEAD`
+  Output:
+
+  ```text
+  docs/AGENT-INFRA-FACTS.md
+  nyxloom/CHANGES.md
+  nyxloom/nyxloom-trove/backlog/NL-96-shared-text-boundary-sanitization.md
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md
+  ```
+
+  Exit code: `0`. The complete diff from the code head contains only
+  documentation, backlog, report, and log paths; the judged-path comparison
+  above is empty.
+- Self-review confirmed these are the actual command outputs from after the
+  first refresh commit. This second commit contains only this appended log
+  entry. No tests or gate were run for this documentation-only step.
