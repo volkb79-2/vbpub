@@ -25,16 +25,17 @@
     {"position": 21, "variant": "UnsupportedFeature", "name": "unsupported-feature", "message": "the negotiated version lacks the feature", "detail": ["feature"]},
     {"position": 22, "variant": "SessionLost", "name": "session-lost", "message": "the session was lost", "detail": []},
     {"position": 23, "variant": "WindowLost", "name": "window-lost", "message": "the window was lost", "detail": []},
-    {"position": 24, "variant": "Internal", "name": "internal", "message": "the server failed to answer", "detail": []},
-    {"position": 25, "variant": "UnitUnresolvable", "name": "unit-unresolvable", "message": "systemd does not resolve the named unit", "detail": []},
-    {"position": 26, "variant": "UnitNotLoaded", "name": "unit-not-loaded", "message": "the unit is not loaded from an authored fragment root", "detail": []},
-    {"position": 27, "variant": "CgroupPathNotAbsolute", "name": "cgroup-path-not-absolute", "message": "the unit's control group is not absolute", "detail": []},
-    {"position": 28, "variant": "UnitNotRunning", "name": "unit-not-running", "message": "the unit is loaded but is not running", "detail": []},
-    {"position": 29, "variant": "CgroupPathNotNormalised", "name": "cgroup-path-not-normalised", "message": "the unit's control group path is not normalised", "detail": []},
-    {"position": 30, "variant": "FactsCold", "name": "facts-cold", "message": "no host-fact acquisition has completed for this unit", "detail": []},
-    {"position": 31, "variant": "FactsStale", "name": "facts-stale", "message": "the published host facts are older than the configured maximum age", "detail": []},
-    {"position": 32, "variant": "FactsOverloaded", "name": "facts-overloaded", "message": "the acquisition queue is full", "detail": []},
-    {"position": 33, "variant": "FactsSourceLost", "name": "facts-source-lost", "message": "an enclosing slice directory vanished", "detail": []},
-    {"position": 34, "variant": "FactsTooLarge", "name": "facts-too-large", "message": "the complete record would not fit the reply bound", "detail": []}
+    {"position": 24, "variant": "Unavailable", "name": "unavailable", "message": "the server has no value for this request yet", "detail": []},
+    {"position": 25, "variant": "Internal", "name": "internal", "message": "the server failed to answer", "detail": []},
+    {"position": 26, "variant": "UnitUnresolvable", "name": "unit-unresolvable", "message": "systemd does not resolve the named unit", "detail": []},
+    {"position": 27, "variant": "UnitNotLoaded", "name": "unit-not-loaded", "message": "the unit is not loaded from an authored fragment root", "detail": []},
+    {"position": 28, "variant": "CgroupPathNotAbsolute", "name": "cgroup-path-not-absolute", "message": "the unit's control group is not absolute", "detail": []},
+    {"position": 29, "variant": "UnitNotRunning", "name": "unit-not-running", "message": "the unit is loaded but is not running", "detail": []},
+    {"position": 30, "variant": "CgroupPathNotNormalised", "name": "cgroup-path-not-normalised", "message": "the unit's control group path is not normalised", "detail": []},
+    {"position": 31, "variant": "FactsCold", "name": "facts-cold", "message": "no host-fact acquisition has completed for this unit", "detail": []},
+    {"position": 32, "variant": "FactsStale", "name": "facts-stale", "message": "the published host facts are older than the configured maximum age", "detail": []},
+    {"position": 33, "variant": "FactsOverloaded", "name": "facts-overloaded", "message": "the acquisition queue is full", "detail": []},
+    {"position": 34, "variant": "FactsSourceLost", "name": "facts-source-lost", "message": "an enclosing slice directory vanished", "detail": []},
+    {"position": 35, "variant": "FactsTooLarge", "name": "facts-too-large", "message": "the complete record would not fit the reply bound", "detail": []}
   ]
 }
