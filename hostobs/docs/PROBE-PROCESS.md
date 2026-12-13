@@ -362,11 +362,14 @@ facts_max_bytes = 524288           # required; 32768..=16777216; the map's proje
 - `authored_fragment_roots` is nonempty and every root is absolute with no `..` component and
   no control character; an empty list is a start-up refusal, because it would accept no unit
   while the observer advertises `resource-limits`. The list must name **authored unit
-  directories** — the directories an administrator or package writes unit files into. The
-  guarantee that a transient or synthesised unit is refused `unit-not-loaded` belongs to this
-  list, not to the resolver: its unit file lives under `/run/systemd/transient`, so putting
-  `/run/systemd` or `/run/systemd/transient` in this list makes those ephemeral units resolve,
-  and the resolver would then answer their facts.
+  directories** — the directories an administrator or a package writes unit files into. A unit
+  created at run time (a `systemd-run` transient unit) keeps its unit file under
+  `/run/systemd/transient`, so it is refused `unit-not-loaded` only because that directory is
+  not one of the configured roots: list `/run/systemd` or `/run/systemd/transient` here and the
+  same fragment resolves, and the resolver then answers that ephemeral unit's facts. That
+  refusal is therefore a property of this list, not of the resolver. (A *synthesised* unit — an
+  explicitly empty `FragmentPath`, such as the slices systemd builds from a `Slice=` chain —
+  never reaches this comparison; the earlier fragment rule decides it.)
 - `systemctl_path` is an absolute path with no `..` component and no control character: it is
   the program the resolver executes, so the deployment names it instead of letting a `PATH`
   entry substitute a client (under the installed unit `PATH` begins at `/usr/local/bin`).
