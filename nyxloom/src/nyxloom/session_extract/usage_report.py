@@ -125,15 +125,16 @@ class _Totals:
     def add(self, record: UsageRecord) -> None:
         if record.kind != "call":
             return
-        self.usage_records_observed += 1
         self.calls += int(record.assistant_call)
         self.turns += record.turn_count
-        for field_name in _TOKEN_FIELDS:
-            value = getattr(record, field_name)
-            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                self.tokens[field_name] += value
-            else:
-                self.missing[field_name] += 1
+        if record.has_token_usage_observation:
+            self.usage_records_observed += 1
+            for field_name in _TOKEN_FIELDS:
+                value = getattr(record, field_name)
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    self.tokens[field_name] += value
+                else:
+                    self.missing[field_name] += 1
         if record.cost_usd is not None:
             self.usd_total += record.cost_usd
             self.usd_calls += 1
@@ -146,7 +147,7 @@ class _Totals:
 
     def set_cumulative_snapshot(self, record: UsageRecord, *, turns: int) -> None:
         """Set totals from the latest thread-cumulative snapshot."""
-        self.usage_records_observed += 1
+        self.usage_records_observed += int(record.has_token_usage_observation)
         self.calls = 0
         self.turns = turns
         for field_name in _TOKEN_FIELDS:
@@ -562,6 +563,8 @@ class _SourceReadStats:
     first_malformed_line: int | None = None
     malformed_opencode_row_count: int = 0
     first_malformed_opencode_row: int | None = None
+    codex_input_relation_count: int = 0
+    first_codex_input_relation_marker: str | None = None
 
     def observe_malformed_line(self, line_index: int) -> None:
         self.malformed_line_count += 1
@@ -573,12 +576,25 @@ class _SourceReadStats:
         if self.first_malformed_opencode_row is None:
             self.first_malformed_opencode_row = row_index + 1
 
+    def observe_codex_input_relation(self, marker: str) -> None:
+        self.codex_input_relation_count += 1
+        if self.first_codex_input_relation_marker is None:
+            self.first_codex_input_relation_marker = marker
+
 
 def _count_source_records(
     records: Iterable[UsageRecord], stats: _SourceReadStats,
 ) -> Iterable[UsageRecord]:
     for record in records:
         stats.records_observed += 1
+        if record.source_format in {"codex", "codex-exec"}:
+            raw_input = record.context_tokens_override
+            if raw_input is not None and (
+                (record.cache_read_tokens or 0)
+                + (record.cache_creation_tokens or 0)
+                > raw_input
+            ):
+                stats.observe_codex_input_relation(record.marker)
         yield record
 
 
@@ -672,6 +688,23 @@ def _read_source(
                 location=f"one-based query row {first_row}",
             ),
             dedupe_key_extra=session.session_id,
+        )
+    if source_stats.codex_input_relation_count:
+        count = source_stats.codex_input_relation_count
+        first_marker = source_stats.first_codex_input_relation_marker
+        assert first_marker is not None
+        _append_issue(
+            issues, seen_issues, code=IssueCode.MALFORMED_SOURCE_RECORD,
+            disposition=IssueDisposition.PARTIAL, path=path,
+            detail=(
+                f"{_count_phrase(count, 'Codex token snapshot', 'Codex token snapshots')} "
+                "reported raw input smaller than the sum of "
+                f"{'its' if count == 1 else 'their'} reported cache-read and "
+                "cache-write subsets; fresh input is unknown and the raw context "
+                "total and cache dimensions are retained, first at record marker "
+                f"{first_marker}. Reported usage may be incomplete"
+            ),
+            dedupe_key_extra="codex-input-relation",
         )
     if claude_stats.unidentified_rows:
         _append_issue(
@@ -780,6 +813,7 @@ def build_usage_report(
             path=issue.path, detail=issue.detail,
         )
     seen_members: set[tuple[str, str]] = set()
+    member_paths_by_key: dict[tuple[str, str], str] = {}
     counted_member_ids: set[tuple[str, str]] = set()
     member_paths: set[str] = set()
     previous_snapshots_by_scope: dict[str, UsageRecord] = {}
@@ -788,14 +822,29 @@ def build_usage_report(
     for member in family.members:
         member_key = (member.client, member.session_id)
         if member_key in seen_members:
-            _append_issue(
-                issues, seen_issues, code=IssueCode.DUPLICATE_MEMBER, disposition=IssueDisposition.INFORMATIONAL,
-                path=member.path, detail=f"duplicate family member {member.client}:{member.session_id}",
-            )
+            duplicate_path = _resolved_path(member.path, issues, seen_issues)
+            first_path = member_paths_by_key[member_key]
+            if str(duplicate_path) == first_path:
+                _append_issue(
+                    issues, seen_issues, code=IssueCode.DUPLICATE_MEMBER, disposition=IssueDisposition.INFORMATIONAL,
+                    path=member.path, detail=f"duplicate family member {member.client}:{member.session_id}",
+                )
+            else:
+                _append_issue(
+                    issues, seen_issues, code=IssueCode.DUPLICATE_MEMBER, disposition=IssueDisposition.PARTIAL,
+                    path=duplicate_path,
+                    detail=(
+                        f"duplicate family member {member.client}:{member.session_id} at "
+                        f"{duplicate_path} conflicts with the same identity at {first_path}; "
+                        "coverage is incomplete"
+                    ),
+                    dedupe_key_extra="distinct-source-path",
+                )
             continue
         seen_members.add(member_key)
         counted_member_ids.add(member_key)
         resolved_member_path = _resolved_path(member.path, issues, seen_issues)
+        member_paths_by_key[member_key] = str(resolved_member_path)
         member_paths.add(str(resolved_member_path))
         role = _member_role(member, member.client)
         source_format = (
@@ -1124,6 +1173,16 @@ def _number(value: float | None) -> str:
     return "?" if value is None else f"{value:,}"
 
 
+def _table_cell(value: object) -> str:
+    """Escape one session-table value so it cannot create columns or rows."""
+    return (
+        str(value)
+        .replace("|", "\\|")
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+    )
+
+
 def _token_text(
     dimension: dict[str, Any], observed: int, *, cumulative: bool = False,
 ) -> str:
@@ -1198,14 +1257,14 @@ def render_usage_report(report: dict[str, Any]) -> str:
         tokens = session["tokens"]
         usd_text, dimensions_text = _session_cost_text(session)
         lines.append(" | ".join((
-            str(session["id"]),
-            session["role"],
-            str(session["model"] or "?"),
-            str(session["effort"] or "?"),
-            str(session["source_path"]),
-            ", ".join(session["thread_ids"]) or "?",
-            str(session["assistant_calls"]),
-            str(session["turns"]),
+            _table_cell(session["id"]),
+            _table_cell(session["role"]),
+            _table_cell(session["model"] or "?"),
+            _table_cell(session["effort"] or "?"),
+            _table_cell(session["source_path"]),
+            _table_cell(", ".join(session["thread_ids"]) or "?"),
+            _table_cell(session["assistant_calls"]),
+            _table_cell(session["turns"]),
             _token_text(tokens["input_tokens"], session["usage_records_observed"]),
             _token_text(tokens["cache_creation_tokens"], session["usage_records_observed"]),
             _token_text(tokens["cache_read_tokens"], session["usage_records_observed"]),
@@ -1215,8 +1274,8 @@ def render_usage_report(report: dict[str, Any]) -> str:
             dimensions_text,
             _number(session["peak_context_tokens"]),
             _number(session["last_context_tokens"]),
-            str(session["first_timestamp"] or "?"),
-            str(session["last_timestamp"] or "?"),
+            _table_cell(session["first_timestamp"] or "?"),
+            _table_cell(session["last_timestamp"] or "?"),
             _duration(session["wall_seconds"]),
         )))
     lines.extend(("", _TOKEN_LEGEND, _OTHER_LEGEND))

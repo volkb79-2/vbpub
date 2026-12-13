@@ -277,6 +277,34 @@ def test_pi_projection_keeps_usage_cost_and_real_stored_compaction_metadata(tmp_
     assert [item.kind for item in observed] == ["call", "compaction"]
 
 
+def test_pi_usage_observation_distinguishes_absent_from_explicit_zero():
+    absent = records.pi_usage_record(0, {
+        "type": "message", "message": {"role": "assistant", "model": "model-pi"},
+    })
+    assert absent is not None and absent.assistant_call
+    assert absent.has_token_usage_observation is False
+
+    invalid = records.pi_usage_record(1, {
+        "type": "message", "message": {
+            "role": "assistant", "usage": {"input": "not-a-count"},
+        },
+    })
+    assert invalid is not None and invalid.assistant_call
+    assert invalid.has_token_usage_observation is False
+
+    zero = records.pi_usage_record(2, {
+        "type": "message", "message": {
+            "role": "assistant", "model": "model-pi",
+            "usage": {"input": 0, "cacheRead": 0, "cacheWrite": 0,
+                      "output": 0, "reasoning": 0, "totalTokens": 0},
+        },
+    })
+    assert zero is not None and zero.assistant_call
+    assert zero.has_token_usage_observation is True
+    assert zero.pi_usage == {"input": 0, "cacheRead": 0, "cacheWrite": 0,
+                             "output": 0, "reasoning": 0, "totalTokens": 0}
+
+
 def test_codex_usage_handles_both_cache_generations_and_compaction_events(tmp_path):
     assert records.codex_usage_record({"type": "other"}, marker="m", model=None) is None
     assert records.codex_usage_record({"type": "event_msg", "payload": []}, marker="m", model=None) is None
@@ -292,11 +320,22 @@ def test_codex_usage_handles_both_cache_generations_and_compaction_events(tmp_pa
     assert old is not None and old.input_tokens == 80 and old.context_tokens == 100
     assert old.cache_read_tokens == 20 and old.cache_creation_tokens is None
     new = records.codex_usage_record(
-        _codex_token_count({"input_tokens": 20, "cached_input_tokens": 40,
+        _codex_token_count({"input_tokens": 300, "cached_input_tokens": 40,
                             "cache_write_input_tokens": 10, "output_tokens": 3}),
         marker="new", model=None,
     )
-    assert new is not None and new.input_tokens == 0 and new.context_tokens == 20
+    assert new is not None and new.input_tokens == 250 and new.context_tokens == 300
+    contradictory = records.codex_usage_record(
+        _codex_token_count({"input_tokens": 20, "cached_input_tokens": 30,
+                            "cache_write_input_tokens": 20, "output_tokens": 3}),
+        marker="contradictory", model=None,
+    )
+    assert contradictory is not None
+    assert contradictory.input_tokens is None
+    assert contradictory.context_tokens == 20
+    assert contradictory.cache_read_tokens == 30
+    assert contradictory.cache_creation_tokens == 20
+    assert contradictory.has_token_usage_observation is True
     missing_input = records.codex_usage_record(
         _codex_token_count({"cached_input_tokens": 20}), marker="missing", model=None,
     )

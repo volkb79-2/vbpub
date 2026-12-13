@@ -901,6 +901,75 @@ def test_duplicate_member_is_skipped_with_an_informational_issue(tmp_path):
     assert "Family coverage issues:" not in rendered
 
 
+def test_duplicate_member_at_a_distinct_path_is_partial_coverage(tmp_path):
+    first_path = _write_jsonl(tmp_path / "first.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    duplicate_path = _write_jsonl(tmp_path / "duplicate.jsonl", [
+        _claude_call("2026-12-10T00:01:00Z", "model-b", _usage(2, 0, 0, 1)),
+    ])
+    primary = FamilyMember("claude", "root", first_path, "primary")
+    duplicate = FamilyMember(
+        "claude", "root", duplicate_path, "subagent", parent_id="root",
+    )
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=first_path,
+        primary=primary, members=(primary, duplicate),
+    )
+
+    report = build_usage_report(family)
+
+    assert [row["id"] for row in report["sessions"]] == ["root"]
+    assert report["sessions"][0]["source_path"] == str(first_path.resolve())
+    assert report["family"]["status"] == "partial"
+    assert report["family"]["issues"] == [{
+        "code": "duplicate_member", "disposition": "partial",
+        "path": str(duplicate_path.resolve()),
+        "detail": (
+            f"duplicate family member claude:root at {duplicate_path.resolve()} "
+            f"conflicts with the same identity at {first_path.resolve()}; "
+            "coverage is incomplete"
+        ),
+    }]
+    rendered = usage_report.render_usage_report(report)
+    assert "Family coverage issues:" in rendered
+    assert "Deduplicated sources:" not in rendered
+
+
+def test_session_table_escapes_pipes_and_line_breaks_in_ids_and_paths(tmp_path):
+    special_id = "root|session\rnext\nrow"
+    special_path = tmp_path / "source|path\rnext\nrow.jsonl"
+    _write_jsonl(special_path, [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    primary = FamilyMember("claude", special_id, special_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id=special_id, requested_path=special_path,
+        primary=primary, members=(primary,),
+    )
+
+    report = build_usage_report(family)
+    rendered = usage_report.render_usage_report(report)
+
+    header = next(
+        line for line in rendered.splitlines() if line.startswith("ID | Role |")
+    )
+    escaped_id = "root\\|session\\rnext\\nrow"
+    escaped_path = (
+        str(special_path.resolve())
+        .replace("|", "\\|")
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+    )
+    id_lines = [line for line in rendered.splitlines() if escaped_id in line]
+    assert len(id_lines) == 1
+    row = id_lines[0]
+    assert row.count(" | ") == header.count(" | ")
+    assert escaped_path in row
+    assert usage_report._table_cell("plain-id") == "plain-id"
+    assert usage_report._table_cell("root|a\rb\nc") == "root\\|a\\rb\\nc"
+
+
 def test_unsupported_member_source_is_partial_and_explains_the_path(tmp_path):
     source = tmp_path / "not-opencode.db"
     member = FamilyMember("opencode", "root", source, "primary")
@@ -1570,6 +1639,51 @@ def test_codex_missing_cache_subsets_do_not_become_zeroes():
     assert usage.context_tokens == 100
 
 
+def test_codex_contradictory_cache_subsets_report_unknown_fresh_input(tmp_path):
+    run_path = _write_jsonl(tmp_path / "codex-contradiction.jsonl", [
+        {"type": "session_meta", "payload": {
+            "id": "codex-contradiction", "cli_version": "0.154.0",
+        }},
+        {"type": "turn_context", "payload": {"model": "gpt-test", "effort": "high"}},
+        {"type": "event_msg", "timestamp": "2026-12-10T00:00:00Z",
+         "payload": {"type": "token_count", "info": {"last_token_usage": {
+             "input_tokens": 20, "cached_input_tokens": 30,
+             "cache_write_input_tokens": 20, "output_tokens": 3,
+         }}}},
+    ])
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-root", _usage(1, 0, 0, 1)),
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(run_path,),
+    )
+
+    report = build_usage_report(family)
+
+    run = next(
+        row for row in report["sessions"] if row["id"] == "codex-contradiction"
+    )
+    assert run["usage_records_observed"] == 1
+    assert run["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 0, "missing_records": 1,
+    }
+    assert run["peak_context_tokens"] == 20
+    assert run["last_context_tokens"] == 20
+    assert run["tokens"]["cache_read_tokens"]["total"] == 30
+    assert run["tokens"]["cache_creation_tokens"]["total"] == 20
+    assert run["tokens"]["output_tokens"]["total"] == 3
+    assert report["family"]["status"] == "partial"
+    issue = next(
+        item for item in report["family"]["issues"]
+        if item["code"] == "malformed_source_record"
+    )
+    assert issue["disposition"] == "partial"
+    assert issue["path"] == str(run_path.resolve())
+    assert "raw input smaller than" in issue["detail"]
+
+
 def test_opencode_family_reads_calls_without_inventing_missing_token_dimensions(tmp_path):
     store = tmp_path / "opencode.db"
     conn = sqlite3.connect(store)
@@ -1614,6 +1728,111 @@ def test_opencode_family_reads_calls_without_inventing_missing_token_dimensions(
         "total": None, "recorded_total": 0, "missing_records": 1,
     }
     assert child_row["tokens"]["cache_read_tokens"]["total"] is None
+
+
+def test_pi_assistant_rows_without_usage_are_calls_but_not_usage_records(tmp_path):
+    absent_path = _write_jsonl(tmp_path / "pi-absent.jsonl", [
+        {"type": "session", "version": 3, "id": "pi-absent", "cwd": "/tmp/synthetic"},
+        {"type": "message", "message": {
+            "role": "assistant", "model": "model-absent",
+            "timestamp": "2026-12-10T00:00:00Z",
+        }},
+    ])
+    zero_path = _write_jsonl(tmp_path / "pi-zero.jsonl", [
+        {"type": "session", "version": 3, "id": "pi-zero", "cwd": "/tmp/synthetic"},
+        {"type": "message", "message": {
+            "role": "assistant", "model": "model-zero",
+            "timestamp": "2026-12-10T00:01:00Z",
+            "usage": {"input": 0, "cacheRead": 0, "cacheWrite": 0,
+                      "output": 0, "reasoning": 0, "totalTokens": 0},
+        }},
+    ])
+    primary = FamilyMember("pi", "pi-absent", absent_path, "primary")
+    zero = FamilyMember("pi", "pi-zero", zero_path, "subagent", parent_id="pi-absent")
+    family = SessionFamily(
+        client="pi", root_session_id="pi-absent", requested_path=absent_path,
+        primary=primary, members=(primary, zero),
+    )
+
+    report = build_usage_report(family)
+
+    absent_row, zero_row = report["sessions"]
+    assert absent_row["assistant_calls"] == 1
+    assert absent_row["usage_observed"] is False
+    assert absent_row["usage_records_observed"] == 0
+    assert absent_row["tokens"]["input_tokens"] == {
+        "total": None, "recorded_total": 0, "missing_records": 0,
+    }
+    assert zero_row["assistant_calls"] == 1
+    assert zero_row["usage_observed"] is True
+    assert zero_row["usage_records_observed"] == 1
+    for dimension in zero_row["tokens"].values():
+        assert dimension["total"] == 0
+    assert report["family"]["issues"] == [{
+        "code": "no_usage_recorded", "disposition": "informational",
+        "path": str(absent_path),
+        "detail": "source contains no recognized token-usage records; token totals are unknown",
+    }]
+    rendered = usage_report.render_usage_report(report)
+    absent_line = next(
+        line for line in rendered.splitlines() if line.startswith("pi-absent | ")
+    )
+    zero_line = next(
+        line for line in rendered.splitlines() if line.startswith("pi-zero | ")
+    )
+    assert absent_line.split(" | ")[8] == stats._display_count(None)
+    assert zero_line.split(" | ")[8] == "0"
+
+
+def test_opencode_assistant_rows_without_tokens_are_calls_but_not_usage_records(tmp_path):
+    store = tmp_path / "opencode.db"
+    conn = sqlite3.connect(store)
+    conn.execute(
+        "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, "
+        "time_created INTEGER, data TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO message VALUES (?, ?, ?, ?)",
+        [
+            ("absent-call", "absent", 1000, json.dumps({
+                "role": "assistant", "modelID": "model-absent",
+            })),
+            ("zero-call", "zero", 2000, json.dumps({
+                "role": "assistant", "modelID": "model-zero",
+                "tokens": {
+                    "input": 0, "output": 0, "reasoning": 0,
+                    "cache": {"read": 0, "write": 0},
+                },
+            })),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    primary = FamilyMember("opencode", "absent", store, "primary")
+    zero = FamilyMember("opencode", "zero", store, "subagent", parent_id="absent")
+    family = SessionFamily(
+        client="opencode", root_session_id="absent", requested_path=store,
+        primary=primary, members=(primary, zero),
+    )
+
+    report = build_usage_report(family)
+
+    absent_row, zero_row = report["sessions"]
+    assert absent_row["assistant_calls"] == 1
+    assert absent_row["usage_observed"] is False
+    assert absent_row["usage_records_observed"] == 0
+    assert absent_row["tokens"]["input_tokens"]["total"] is None
+    assert zero_row["assistant_calls"] == 1
+    assert zero_row["usage_observed"] is True
+    assert zero_row["usage_records_observed"] == 1
+    for dimension in zero_row["tokens"].values():
+        assert dimension["total"] == 0
+    assert report["family"]["issues"] == [{
+        "code": "no_usage_recorded", "disposition": "informational",
+        "path": str(store),
+        "detail": "source contains no recognized token-usage records; token totals are unknown",
+    }]
 
 
 def test_opencode_malformed_rows_are_disclosed_for_each_family_session(tmp_path):
