@@ -118,6 +118,20 @@ pub enum FactsState {
     TooLarge,
 }
 
+impl FactsState {
+    /// The typed refusal one state answers with.
+    #[must_use]
+    pub const fn refusal(self) -> LimitsRefusal {
+        match self {
+            FactsState::Cold => LimitsRefusal::FactsCold,
+            FactsState::Stale => LimitsRefusal::FactsStale,
+            FactsState::Overloaded => LimitsRefusal::FactsOverloaded,
+            FactsState::SourceLost => LimitsRefusal::FactsSourceLost,
+            FactsState::TooLarge => LimitsRefusal::FactsTooLarge,
+        }
+    }
+}
+
 /// What one completed acquisition publishes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Record {

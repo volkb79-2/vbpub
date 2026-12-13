@@ -64,6 +64,18 @@ pub enum Code {
     CgroupPathNotAbsolute,
     /// `resource-limits`: the unit is loaded but has no control group (it is not running).
     UnitNotRunning,
+    /// `resource-limits`: the resolved `ControlGroup` is not a normalised absolute path.
+    CgroupPathNotNormalised,
+    /// `resource-limits`: no acquisition has completed for the named unit yet.
+    FactsCold,
+    /// `resource-limits`: the published record is older than the configured maximum age.
+    FactsStale,
+    /// `resource-limits`: the acquisition queue is full, so no refresh was admitted.
+    FactsOverloaded,
+    /// `resource-limits`: an enclosing slice directory vanished before the record was read.
+    FactsSourceLost,
+    /// `resource-limits`: the complete record would not fit the reply bound.
+    FactsTooLarge,
 }
 
 /// The budget pool named by a `budget` error's `detail` (WIRE.md section 10).
@@ -148,6 +160,12 @@ impl Code {
         Code::UnitNotLoaded,
         Code::CgroupPathNotAbsolute,
         Code::UnitNotRunning,
+        Code::CgroupPathNotNormalised,
+        Code::FactsCold,
+        Code::FactsStale,
+        Code::FactsOverloaded,
+        Code::FactsSourceLost,
+        Code::FactsTooLarge,
     ];
 
     /// The wire spelling of the code.
@@ -182,6 +200,12 @@ impl Code {
             Code::UnitNotLoaded => "unit-not-loaded",
             Code::CgroupPathNotAbsolute => "cgroup-path-not-absolute",
             Code::UnitNotRunning => "unit-not-running",
+            Code::CgroupPathNotNormalised => "cgroup-path-not-normalised",
+            Code::FactsCold => "facts-cold",
+            Code::FactsStale => "facts-stale",
+            Code::FactsOverloaded => "facts-overloaded",
+            Code::FactsSourceLost => "facts-source-lost",
+            Code::FactsTooLarge => "facts-too-large",
         }
     }
 
@@ -242,6 +266,12 @@ impl Code {
             Code::UnitNotLoaded => "the unit is not loaded from an authored fragment root",
             Code::CgroupPathNotAbsolute => "the unit's control group is not absolute",
             Code::UnitNotRunning => "the unit is loaded but is not running",
+            Code::CgroupPathNotNormalised => "the unit's control group path is not normalised",
+            Code::FactsCold => "no host-fact acquisition has completed for this unit",
+            Code::FactsStale => "the published host facts are older than the configured maximum age",
+            Code::FactsOverloaded => "the acquisition queue is full",
+            Code::FactsSourceLost => "an enclosing slice directory vanished",
+            Code::FactsTooLarge => "the complete record would not fit the reply bound",
         }
     }
 }

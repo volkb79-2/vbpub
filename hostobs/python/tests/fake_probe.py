@@ -29,6 +29,8 @@ ERROR_CODES = (
     "too-many-requests", "budget", "rate-limited", "not-found", "data-gap", "cursor-invalid",
     "span-unknown", "unsupported-feature", "session-lost", "window-lost", "internal",
     "unit-unresolvable", "unit-not-loaded", "cgroup-path-not-absolute", "unit-not-running",
+    "cgroup-path-not-normalised", "facts-cold", "facts-stale", "facts-overloaded",
+    "facts-source-lost", "facts-too-large",
 )
 REQ, REP, EVT, DICT, BLOCK, END = 1, 2, 3, 4, 5, 6
 

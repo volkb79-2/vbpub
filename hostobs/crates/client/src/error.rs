@@ -62,6 +62,12 @@ pub const ERROR_CODES: &[&str] = &[
     "unit-not-loaded",
     "cgroup-path-not-absolute",
     "unit-not-running",
+    "cgroup-path-not-normalised",
+    "facts-cold",
+    "facts-stale",
+    "facts-overloaded",
+    "facts-source-lost",
+    "facts-too-large",
 ];
 
 /// Whether `code` is one of the connection-fatal codes of WIRE.md §5.4.
