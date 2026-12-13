@@ -2542,6 +2542,15 @@ witness above naming its mutant; (A) the floor document states the denominator i
 selftest lane re-renders the per-crate numbers and the release record quotes the product-only figure.
 Floors stay unchanged in that change unless a separate decision moves them with its own evidence.
 
+**The exact figure needs an artifact the lane currently discards.** `run-gate` records
+`hostobs/lcov.info` and `hostobs/cov-summary.json` as lane artifacts, but the throwaway worktree is
+removed after the run and `remote-gate.sh --collect-store <rel>` refuses a **file**
+(`STORE-COLLECT-FAILED hostobs/cov-summary.json not-a-directory`, measured 2026-12-13), so the
+per-crate covered/executable counts are not retrievable after a gate. A package that wants the exact
+product-only number must have the lane write it into a declared directory the store can collect (or
+the check print and log the per-crate pair), otherwise the only available method is the source scan
+above — which is honest but approximate.
+
 Source: the holistic review's decision D ("product-only coverage denominator"), measured here.
 
 ## HOB-137 — `assay.toml`'s own coverage sentence names numbers no receipt can reproduce
