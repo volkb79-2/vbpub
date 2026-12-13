@@ -41,18 +41,19 @@ DEFAULT_USAGE_REPORT_EVERY = 25
 
 # The count placeholder is shared with the documents that quote this marker;
 # `_token_text` substitutes the measured count phrase for it.
-LATEST_SNAPSHOT_OMISSION_TEMPLATE = (
-    f"{UNKNOWN} (latest snapshot omitted; K snapshot(s) observed)"
+_OMISSION_COUNT_PLACEHOLDER = "K snapshot(s)"
+_LATEST_SNAPSHOT_OMISSION_TEMPLATE = (
+    f"{UNKNOWN} (latest snapshot omitted; {_OMISSION_COUNT_PLACEHOLDER} observed)"
 )
-TOKEN_LEGEND = (
+_TOKEN_LEGEND = (
     f"  Token cells: {UNKNOWN} = no usage records observed; "
     "N (M/K unknown) = recorded subtotal N, with M of K observed usage records "
     f"omitting the dimension; {UNKNOWN} (K unknown) = every observed usage record "
     "omitted it. Codex exec thread totals show the latest cumulative snapshot; "
     "earlier snapshots are superseded, so a dimension the latest snapshot omits is "
-    f"unknown, not zero, and renders as {LATEST_SNAPSHOT_OMISSION_TEMPLATE}."
+    f"unknown, not zero, and renders as {_LATEST_SNAPSHOT_OMISSION_TEMPLATE}."
 )
-OTHER_LEGEND = (
+_OTHER_LEGEND = (
     "  Other cells: ? = a source value that was not reported or cannot be derived "
     "from it; it can be a token count (for example a context-curve, peak-context, or "
     "compaction token count) or a non-token value such as cost, model, or duration. "
@@ -1149,7 +1150,9 @@ def _token_text(
         total = dimension["total"]
         if total is None:
             snapshots = _count_phrase(observed, "snapshot", "snapshots")
-            return LATEST_SNAPSHOT_OMISSION_TEMPLATE.replace("K snapshot(s)", snapshots)
+            return _LATEST_SNAPSHOT_OMISSION_TEMPLATE.replace(
+                _OMISSION_COUNT_PLACEHOLDER, snapshots,
+            )
         return f"{total:,}"
     recorded = dimension["recorded_total"]
     missing = dimension["missing_records"]
@@ -1216,7 +1219,7 @@ def render_usage_report(report: dict[str, Any]) -> str:
             str(session["last_timestamp"] or "?"),
             _duration(session["wall_seconds"]),
         )))
-    lines.extend(("", TOKEN_LEGEND, OTHER_LEGEND))
+    lines.extend(("", _TOKEN_LEGEND, _OTHER_LEGEND))
 
     if report.get("thread_totals"):
         lines.extend(("", "Codex exec thread totals:"))

@@ -2155,18 +2155,22 @@ def test_codex_exec_thread_totals_use_latest_snapshot_and_render_usage_records_l
         f"cache-read=40, output=12, thinking={glyph} "
         "(latest snapshot omitted; 3 snapshots observed)"
     )
-    assert usage_report.TOKEN_LEGEND in rendered.splitlines()
-    assert usage_report.OTHER_LEGEND in rendered.splitlines()
+    assert usage_report._TOKEN_LEGEND in rendered.splitlines()
+    assert usage_report._OTHER_LEGEND in rendered.splitlines()
     project_root = Path(__file__).resolve().parents[1]
+    normalized_marker = " ".join(
+        usage_report._LATEST_SNAPSHOT_OMISSION_TEMPLATE.split()
+    )
     for document in (
         project_root / "CHANGES.md",
         project_root / "docs" / "CONSUMERS.md",
         project_root / "src" / "nyxloom" / "session_extract" / "README.md",
     ):
-        assert (
-            usage_report.LATEST_SNAPSHOT_OMISSION_TEMPLATE
-            in document.read_text(encoding="utf-8")
-        ), f"{document} must quote the shared snapshot-omission marker"
+        normalized_text = " ".join(document.read_text(encoding="utf-8").split())
+        assert normalized_marker in normalized_text, (
+            f"{document} must quote the shared snapshot-omission marker "
+            "(whitespace-normalized)"
+        )
     assert "0s" in rendered
     legend_lines = [
         line for line in rendered.splitlines()

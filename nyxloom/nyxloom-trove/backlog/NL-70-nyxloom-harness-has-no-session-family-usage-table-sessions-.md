@@ -11,7 +11,7 @@ priority: 2
 filed_by: "controller, 2026-11-14 operator question"
 filed_date: "2026-11-14"
 closed_date: "2026-12-13"
-closed_reason: "extract-usage session-family usage report delivered; Pi series-final review PASS at ab4053b3e7; remaining CellState refactor filed as NL-95"
+closed_reason: "extract-usage session-family usage report delivered; Pi series-final review PASS WITH NOTES (no blockers) at ab4053b3e7, notes addressed in c3a8f1b6; deferred CellState design item filed as NL-95"
 ---
 
 ## Problem
