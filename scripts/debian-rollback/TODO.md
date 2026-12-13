@@ -41,14 +41,17 @@ guide; work packages are tracked below.
 
 The L3 core port now includes `storage/zfs.py` and `boot/zbm.py`; DR-84 records
 the earlier core split. The separate ZFS builder and the combined
-btrfs-or-ZFS builder are in the source tree, with offline synthetic-base
-coverage. No real ISO has been built from a checksum-verified Debian Live base;
-the combined image has not booted or installed in a guest, and P-44 guest
-acceptance has not run. DR-96 tracks the still-unproven snapshot,
-clone/promote rollback and no-swap behavior; DR-192 tracks the ISO and guest
-handoff. PoC evidence is archived outside git (it contains a password hash);
-the install and runtime history remains in the
-[ZFS PoC plan](docs/ZFS-POC-PLAN.md) and its dated reports.
+btrfs-or-ZFS builder are in the source tree. Both have since been built from
+the checksum-verified stock Debian Live base and accepted in guests: the
+combined image's btrfs and ZFS branches each installed a disk and booted it
+media-free with and without a DHCP answer (2026-12-10 and 2026-12-12), and the
+ZFS-only image the same (2026-12-12). What each run proves, and the RAM each
+install needs, is in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md). DR-96 tracks
+the snapshot, clone/promote rollback and no-swap behaviour that those runs
+exercise; DR-192 keeps only its remaining guest checks. PoC evidence is
+archived outside git (it contains a password hash); the install and runtime
+history remains in the [ZFS PoC plan](docs/ZFS-POC-PLAN.md) and its dated
+reports.
 
 2026-11-24: the last PoC candidate ISO (`findmnt-securehandoff`) installed in a TCG guest (3072 MiB, 4 vCPUs): `DR-ZFS-AUTOINSTALL-DONE rc=0` after 4,978 s, clean power-off. First-boot acceptance was not run: it tests the superseded state manager. The installed disk is kept read-only as the base for the ZFS guest acceptance.
 
