@@ -7,20 +7,23 @@
   digits through an `f64` silently answers `2^53` for `2^53 + 1` — an epoch that then compares
   equal to the wrong process. Both clients keep the digits exact and are witnessed by one committed
   fixture, `fixtures/hello/hello-epoch-above-2-53.json`: `an_epoch_above_two_to_the_fifty_three_parses_exactly`
-  (`crates/client/src/hello.rs:247`) reads it through `parse_hello`, and
+  (`crates/client/src/hello.rs:249`) reads it through `parse_hello`, and
   `test_an_epoch_above_2_53_is_compared_exactly` (`python/tests/test_client_conn.py:68`) sends the
   file's own bytes as the REP's `result` through the strict decoder. Each test also guards that
   `2^53 + 1`'s nearest double is `2^53`, so a reader that floats the field changes the answer. The
   string wire form was considered and refused on compatibility cost (no `D` id; `docs/reports/P5-REPORT-20261213.md` §2).
 
 - **Added (P-5 item 1, HOB-94):** `unavailable` — `current` before the first tick has a code of its
-  own instead of a detail on `internal`. It enters §10 at position 24, before `internal`, so the
+  own instead of the shared `internal` (whose arm was `(Code::Internal, Detail::Empty)`: no detail
+  at all, so "not sampled yet" could not be told from a real server fault). It enters §10 at
+  position 24, before `internal`, so the
   closed list keeps one code per state; §9.1 keeps it minor 0, so `PROTO_MINOR` is unchanged at 2,
   and it is not in `Code::fatal()`, so a retrying client keeps its connection
   (`the_fatal_set_is_exactly_the_ten_codes`, `crates/serve/tests/serving_hostile.rs:394`). The
-  status poll that consumers were told to use instead is gone from `crates/client/examples/watch.rs`;
-  `read_current` retries the typed code for ≤30 s. Witnesses:
-  `conn_current_before_the_first_tick_is_unavailable_without_a_block` (`crates/serve/src/conn.rs:3674`)
+  adopter instruction was "retry, or use `subscribe`" (`docs/CONSUMERS.md`); the example instead
+  polled `status`, and that poll is gone from `crates/client/examples/watch.rs`: `read_current`
+  retries the typed code for ≤30 s. Witnesses:
+  `conn_current_before_the_first_tick_is_unavailable_without_a_block` (`crates/serve/src/conn.rs:3695`)
   and the one-registry-in-every-copy tests (`crates/serve/tests/error_codes.rs`,
   `crates/client/tests/error_codes.rs`, `python/tests/test_closed_vocabularies.py`). The example's
   retry loop itself has no witness (no fake-client harness for an example binary) — stated in
@@ -33,7 +36,7 @@
   `CGROUP_CONTROLLERS_MAX_BYTES`) is what distinguishes a cgroup2 tree from a plain directory —
   metadata and one bounded read, never the file's contents, so a plain directory carrying such a
   file still passes by design, and a root unmounted *after* start-up is not covered (`D-P5-1`; both
-  costs in DESIGN-GUIDE `:475-500`). A `cgroup_root` that is a symbolic link is judged by the tree
+  costs in DESIGN-GUIDE `:525-561`). A `cgroup_root` that is a symbolic link is judged by the tree
   it names, not by the spelling: the marker read follows the link, so a link to a cgroup2 tree is
   accepted, a link to a plain directory is refused `NotCgroup2`, and a trailing slash changes
   nothing. Witnesses:
@@ -51,8 +54,8 @@
   so the invariant is compile-time and no silent `u64` default can reappear — and the sampler reads
   `metric_spec` instead of guessing a type from a metric's name. `derived.cpu_pct` is declared `F64`
   and publishes no column, as WIRE §4.7 requires. Witnesses:
-  `a_value_type_comes_from_the_declaration_not_from_the_metric_name` (`bins/probe/src/sampler.rs:1685`),
-  `every_published_column_carries_the_registrys_value_type` (`:1710`),
+  `a_value_type_comes_from_the_declaration_not_from_the_metric_name` (`bins/probe/src/sampler.rs:1695`),
+  `every_published_column_carries_the_registrys_value_type` (`:1720`),
   `every_registered_metric_declares_a_value_type_its_kind_can_carry`
   (`crates/model/src/metric.rs:1734`), and the redeclaration identity arm (`value_type` is part of a
   metric's identity, `metric.rs:1356-1361`), and the declaration's truth by the rendered-tick
@@ -64,7 +67,8 @@
   sites, and an `Option` `None` that would be a silent "no requirement") and why the positional
   form is safe here (all seven parameters are distinct nominal types). `declare` itself counts
   exactly seven of the seven clippy allows, so the next declaration fact is where that spec value
-  becomes mandatory (`crates/model/src/metric.rs:645`).
+  becomes mandatory (`crates/model/src/metric.rs:604` for `declare`, `:645` for the `#[expect]` on
+  `declare_with`).
 
 - **Changed (P-3, HOB-135):** availability is a property of the backend, not of the static
   verb table. `Backend::caps()` declares the optional sources a backend answers from
