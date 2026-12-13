@@ -34,8 +34,13 @@ attribution belongs to HOB-103's separate `window/1` work.
 Unit resolution fails closed. A systemd unit name and a cgroup directory alone do not prove an
 authored unit: inside a container, a transient slice can look the same and may be unlimited. The
 estate's documented typo'd-slice hazard is why the reader requires `LoadState = loaded`, a
-`FragmentPath` under an authored fragment root, and an absolute `ControlGroup`. It refuses the
-request if any part of that chain cannot be established.
+non-empty `FragmentPath` under an authored fragment root, and an absolute `ControlGroup`. It
+refuses the request if any part of that chain cannot be established. The fragment decides before
+`LoadState`: an explicitly empty `FragmentPath` means no authored definition exists, whatever
+systemd says about the load state, and is `unit-unresolvable` (HOB-134). systemd synthesises a
+`.slice` unit from the requested name's `Slice=` chain and reports it `loaded` with an empty
+fragment, so keying on `LoadState` first made a name that exists nowhere indistinguishable from
+"there is such a unit, but not mine" — the exact question a consumer of this verb asks.
 
 **Verified membership, not a prefix.** The authored-root test is a component-wise descendant
 test on a normalised path, not a string prefix and not a comparison of whatever bytes systemd
@@ -54,7 +59,8 @@ and the reader never opens the fragment at all. A property the answer did not ca
 twice, is `internal` for the same reason: the chain cannot be established from an omission, and
 last-wins would silently choose whichever duplicate systemd printed last. An explicitly empty
 `ControlGroup` remains `unit-not-running` — that is systemd saying it has no cgroup, not the
-reader missing a line.
+reader missing a line — and it is checked after the fragment rules, so a synthesised inactive
+slice (both fields empty) is `unit-unresolvable`, not `unit-not-running`.
 
 **One acquisition worker, and the serve turn never acquires a fact.** The systemd read is one
 bounded `systemctl show` child (three properties, a two-second deadline and a 16 KiB output
@@ -84,8 +90,10 @@ retained names, not work, and the serve turn still paid the child for every new 
 served the resolution for a whole tick regardless of how old the fact had become. The
 acquisition timestamp is now compared with a configured maximum age, independent of the sampler
 tick, because the consumer's decision window — not the publication cadence — is what makes a
-limit fact trustworthy. The window's shipped value is derived from that cadence (five
-publication windows at `probe.tick_ms`), but it is its own key: a record that misses one
+limit fact trustworthy. The stamp is the acquisition's completion on the monotonic clock, so the
+window is not counted in publication windows either; the shipped 5 s is chosen as five times the
+shipped `probe.tick_ms`, a policy multiple whose cost is that a fresh record can be one window
+old. It is its own key: a record that misses one
 publication is stale only when the configured window says so, not whenever a tick moves. `facts_max_age_ms`, `facts_max_entries` and `facts_max_bytes` are
 required configuration values with no inline fallback; the map evicts the oldest entry first at
 either bound.
@@ -114,12 +122,14 @@ served at `observer`, where every allowed client may read the same host fact. A 
 map was rejected: it would multiply the children by observers and let two observers attribute
 different acquisitions to the same name with no published event between them.
 
-The public refusal vocabulary is closed: `unit-unresolvable` (systemd cannot resolve the unit),
-`unit-not-loaded` (not loaded from an authored fragment root, including transient or typo-created
-slices), `unit-not-running` (loaded, and its `ControlGroup` was explicitly empty because it is
-not running), `cgroup-path-not-absolute` (the `ControlGroup` it did resolve is not absolute),
-`cgroup-path-not-normalised` (it is absolute but carries `..`, `.`, a duplicate separator or a
-trailing slash), and the retryable acquisition states `facts-cold`, `facts-stale`,
+The public refusal vocabulary is closed: `unit-unresolvable` (no authored definition exists:
+systemd reports `LoadState=not-found`, or the `FragmentPath` is explicitly empty, which is how it
+synthesises `.slice` names), `unit-not-loaded` (a non-empty fragment outside the authored roots, a
+fragment path that is not normalised absolute, a masked unit, or a transient unit whose
+`/run/systemd/transient/` fragment is not authored), `unit-not-running` (loaded, and its
+`ControlGroup` was explicitly empty because it is not running), `cgroup-path-not-absolute` (the
+`ControlGroup` it did resolve is not absolute), `cgroup-path-not-normalised` (it is absolute but
+carries `..`, `.`, a duplicate separator or a trailing slash), and the retryable acquisition states `facts-cold`, `facts-stale`,
 `facts-overloaded`, `facts-source-lost` and `facts-too-large`. Fact states stay `unsupported`
 (the kernel does not provide a fact), `not-implemented` (this build does not read a fact) and
 `unknown` (the fact could not be determined). The fact states are not interchangeable, and
@@ -153,6 +163,41 @@ code: it describes this build, not the host.
 | `unknown-topology` | `unknown` | the fact's meaning is not established |
 | `stale`, `reset`, `not-sampled` | — | cannot arise: current-file reads have no stored sample, interval or counter |
 | (no model code) | `not-implemented` | this build does not read the fact; a build capability, not a host fact |
+
+## Availability: `hello.verbs` is the list of answers, not the list of names
+
+The observe and operator `hello` result carries `verbs`, and a client plans its requests on it.
+Before P-3 the array was a pure function of the static verb table: the shipped probe advertised
+`snapshot_at`, `series_batch` and `procs`, which it could not answer, and a lawful request for
+any of them returned `budget {"pool":"rows"}` / `{"pool":"procs"}` — a code `CONSUMERS.md` tells
+an adopter to retry with backoff. An adopter retried forever against a permanent inability, and
+the same `budget` meant two unrelated things (a real pool pressure, and "this build has no
+source"). HOB-135 records the measurement.
+
+The rule now: availability is a property of the **backend**. `Caps` beside `Backend` is a small
+set of the optional sources a backend can answer from; each verb row names the source its answer
+reads (`needs`); `serves()` is one function of (row, level, caps). `hello.verbs` and `classify`'s
+step 9 both call it, so the advertised list and the dispatched answer cannot disagree. The level
+rule is untouched: a verb the level does not know is still `forbidden` at step 6, and a verb known
+at the level but unsourced is `unknown-verb` at step 9 — a permanent absence, not a retryable
+budget.
+
+**Why derived, and rejected alternatives.** The probe derives its set in `Config::caps` from the
+same configuration that constructs the store. A static list duplicated from `VERBS` was rejected:
+two lists to drift. A per-request "is the tier open?" probe was rejected: it spends work on the
+serve turn, can get a different answer on the next turn, and makes `hello.verbs` a snapshot rather
+than a contract. A new code for "known but unsourced" was rejected: `unknown-verb` already means
+"known but not served here by this build" (WIRE §4.2 step 9), a client may plan on it, and adding
+a code to a closed vocabulary is a wire minor for no new information. `budget` is never the
+answer: it is retryable by contract and this build will never grow the missing source at runtime.
+
+**What a probe without a history tier is for.** The live observe slice (`current`, `subscribe`,
+`events`, `spans`) is the sampler's current-tick and annotation surface; it needs no stored
+history. The plan-v4 store still opens its tiers (segment format, epoch, memory bound), because a
+tier is bytes, not an answer, and no reader exists over it yet (P5c, `HOB-62`). The shipped probe
+therefore declares `Caps::NONE`, and a build that installs a reader declares `Caps::HISTORY` or
+`Caps::PROCS` beside the source it constructs — the table row then appears in `hello.verbs` and
+starts answering.
 
 ## Package boundaries
 

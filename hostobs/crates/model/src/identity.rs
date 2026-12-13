@@ -522,6 +522,18 @@ impl Label {
     }
 }
 
+/// Whether `value` is a label this model accepts: bounded text with no control byte.
+///
+/// This is the one predicate behind both places a label is judged: [`Label::new`]'s own
+/// rule (it calls `validate_text`) and the sampler walk's publishability test, which uses
+/// this function directly. A name the model would refuse is therefore never published,
+/// listed or descended into for nothing — the walk's `publishable` test would otherwise
+/// accept a control-byte name that `observe` then refuses, after the listing it did not need.
+#[must_use]
+pub fn label_is_usable(value: &str) -> bool {
+    validate_text(value).is_ok()
+}
+
 fn validate_text(value: &str) -> Result<(), IdentityError> {
     if value.len() > MAX_LABEL_LEN {
         return Err(IdentityError::LabelTooLong { len: value.len() });
@@ -848,8 +860,8 @@ impl IncarnationRegistry {
 #[cfg(test)]
 mod tests {
     use super::{
-        validate_text, BootId, CgroupKey, Epoch, IdentityError, Incarnation, IncarnationRegistry,
-        Label, LabelKind, LabelSource, ProcessKey, DEFAULT_ACTIVE_MAX,
+        label_is_usable, validate_text, BootId, CgroupKey, Epoch, IdentityError, Incarnation,
+        IncarnationRegistry, Label, LabelKind, LabelSource, ProcessKey, DEFAULT_ACTIVE_MAX,
     };
     use std::collections::VecDeque;
 
@@ -992,6 +1004,14 @@ mod tests {
     #[test]
     fn labels_are_bounded_utf8_without_control_characters() {
         assert!(validate_text("cg:/system.slice").is_ok());
+        // The public predicate is the same rule `Label::new` applies: the walk asks it
+        // instead of re-deriving a length-only test (F6-2).
+        assert!(label_is_usable("cg:/system.slice"));
+        assert!(label_is_usable(&"a".repeat(256)));
+        assert!(!label_is_usable(&"a".repeat(257)));
+        assert!(!label_is_usable("two\nlines"));
+        assert!(!label_is_usable("nul\0byte"));
+        assert!(!label_is_usable("del\u{7f}byte"));
         assert!(validate_text(&"a".repeat(256)).is_ok());
         assert_eq!(
             validate_text(&"a".repeat(257)),

@@ -26,6 +26,7 @@ INTERNAL_TARGETS = {
     ("nyxloom/cmru.toml", "oci.pwmcp"),
     ("nyxloom/cmru.toml", "oci.mdt-base"),
     ("topos/cmru.toml", "oci.pwmcp"),
+    ("tester-unified/cmru.toml", "oci.tester-base"),
 }
 
 
@@ -63,7 +64,7 @@ def _versions_targets(text: str, config_path: Path) -> dict:
     return targets if isinstance(targets, dict) else {}
 
 
-def test_three_migrated_own_targets_declare_internal_on_the_oci_source():
+def test_migrated_own_targets_declare_internal_on_the_oci_source():
     declared = {}
     offenders = []
     for config_path in sorted(REPO_ROOT.glob("*/cmru.toml")):

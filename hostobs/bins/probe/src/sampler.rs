@@ -19,8 +19,8 @@ use hostobs_kernel::procfs::{self, HostSnapshot, Proc, Roots};
 use hostobs_kernel::sysfs;
 use hostobs_kernel::Bounds;
 use hostobs_model::identity::{
-    CgroupKey, IdentityError as ModelIdentityError, IncarnationRegistry, DEFAULT_ACTIVE_MAX,
-    MAX_LABEL_LEN,
+    label_is_usable, CgroupKey, IdentityError as ModelIdentityError, IncarnationRegistry,
+    DEFAULT_ACTIVE_MAX,
 };
 use hostobs_model::metric::{sampler_baseline, Metric, MetricError, MetricRegistry, ValueType};
 use hostobs_model::quality::Quality;
@@ -653,19 +653,26 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
     /// push (`skipped`) is counted once, and so is every cgroup popped after the visit
     /// bound was spent; a subtree below a cgroup the walk never listed is not counted,
     /// which is why `probe.cgroups_skipped` is a lower bound ("at least N"), as WIRE §4.7
-    /// says. A label past `MAX_LABEL_LEN` is not expanded either: every descendant's label
-    /// is only longer, so the subtree cannot be published. A directory whose name is not
-    /// valid UTF-8 has no label at all (D-P6A-2): it is counted once and its subtree is not
-    /// listed, because no descendant's label could carry the name.
+    /// says. A label the model's own rule refuses (`label_is_usable`: longer than
+    /// `MAX_LABEL_LEN`, or carrying a control byte) is not expanded either: a descendant's
+    /// label inherits either defect, so the subtree cannot be published. A directory whose
+    /// name is not valid UTF-8 has no label at all (D-P6A-2): it is counted once and its
+    /// subtree is not listed, because no descendant's label could carry the name.
     fn walk(&mut self) -> WalkReport {
         self.registry.begin_round();
         let cap = row_cap(self.cfg.max_rows);
         let mut stack = vec![(self.cgroup_root.clone(), "/".to_string())];
-        let mut report = WalkReport::default();
+        let mut report = WalkReport {
+            // The seeded root is one candidate, so the high water is one even for a tree
+            // that is just that directory. Counting after the pop instead would report an
+            // empty stack for a walk that never held fewer than one candidate, and the
+            // bound would be dead code for the root (F6-1).
+            stack_high_water: 1,
+            ..WalkReport::default()
+        };
         let mut seen = BTreeSet::new();
 
         while let Some((path, label)) = stack.pop() {
-            report.stack_high_water = report.stack_high_water.max(stack.len());
             if report.visits >= cap {
                 // Past the visit bound: counted, never expanded. Its own children are not
                 // listed, so the counter only promises a lower bound.
@@ -673,7 +680,7 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 continue;
             }
             report.visits = report.visits.saturating_add(1);
-            let publishable = report.rows.len() < cap && label.len() <= MAX_LABEL_LEN;
+            let publishable = report.rows.len() < cap && label_is_usable(&label);
             let identity = if publishable {
                 cgroup_identity(&self.fs, &path).ok().and_then(|identity| {
                     CgroupKey::new(identity.device(), identity.inode())
@@ -708,8 +715,8 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 report.skipped = report.skipped.saturating_add(1);
             }
             if !publishable {
-                // A row at the cap and a label past its bound both stop the descent here:
-                // nothing below either one can be published this tick.
+                // A row at the cap and a label the model refuses both stop the descent
+                // here: nothing below either one can be published this tick.
                 continue;
             }
 
@@ -2314,13 +2321,13 @@ mod tests {
             ["/", "/l0n0", "/l0n1", "/l0n2"],
             "exactly the cap is published"
         );
-        assert!(
-            report.visits <= 4,
-            "the walk visits no more cgroups than it can publish"
+        assert_eq!(
+            report.visits, 4,
+            "the walk visits exactly the cap: the figures the changelog states"
         );
-        assert!(
-            report.stack_high_water <= 4,
-            "the stack holds no more candidates than the cap"
+        assert_eq!(
+            report.stack_high_water, 3,
+            "the stack's widest point is the root's three pushed candidates"
         );
         assert!(
             report.skipped >= 2,
@@ -2346,9 +2353,27 @@ mod tests {
         assert_eq!(report.rows.len(), 4, "the cap, not the chain's length");
         assert_eq!(report.visits, 4, "the visit bound is the cap");
         assert_eq!(report.skipped, 1, "the cgroup past the cap is counted once");
-        assert!(
-            report.stack_high_water <= 4,
-            "the chain never grows the stack past the cap"
+        assert_eq!(
+            report.stack_high_water, 1,
+            "a chain holds one candidate at a time, never more than the cap"
+        );
+    }
+
+    #[test]
+    fn the_high_water_counts_the_cgroup_the_walk_starts_with() {
+        // F6-1: a tree of one cgroup is the case a post-pop measurement cannot see, because
+        // the seed is popped before anything is pushed. The walk must count what it starts
+        // with, so the stack bound is not dead code for the root.
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        let mut sampler = sampler(fs, "/cg", 3, 64);
+        let report = sampler.walk();
+        assert_eq!(report.visits, 1, "only the root is visited");
+        assert_eq!(report.rows.len(), 1, "only the root is published");
+        assert_eq!(report.skipped, 0, "nothing is left out");
+        assert_eq!(
+            report.stack_high_water, 1,
+            "the walk holds one candidate from its seed push to its only pop"
         );
     }
 
@@ -2410,6 +2435,56 @@ mod tests {
             lists,
             ["/cg", "/cg/good"],
             "the walk never lists a path it cannot label, so it never descends into one"
+        );
+    }
+
+    #[test]
+    fn a_cgroup_name_with_a_control_byte_is_counted_once_and_never_listed() {
+        // F6-2: the name is valid UTF-8 with a control byte, so a length-only publishable
+        // test accepts it. `observe` then refuses the label through the model's own rule
+        // (`validate_text`, the rule `Label::new` applies), so nothing is published — but
+        // the walk would still list that directory and descend into it for nothing, and
+        // count the name and its child as two skipped cgroups instead of one. The walk asks
+        // the same predicate (`identity::label_is_usable`), so the name stops at the parent's
+        // frontier: it is counted once and neither listed nor descended.
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        fs.directory("/cg/good", 2);
+        fs.directory("/cg/bad\nname", 3);
+        fs.directory("/cg/bad\nname/child", 4);
+        let mut sampler = Sampler::new(
+            CountingFs::new(fs),
+            Roots {
+                proc: "/proc".into(),
+                sys: "/sys".into(),
+                cgroup: "/cg".into(),
+            },
+            ManualClock::new(timeline(), 100, WALL),
+            config("/cg", 16),
+            64,
+        )
+        .expect("the compiled metric baseline is valid");
+        let tick = sampler.tick();
+        assert_eq!(
+            labels(&tick),
+            ["/", "/good"],
+            "a control-byte name is not published"
+        );
+        assert_eq!(
+            value(&tick, "probe.cgroups_skipped", 0).0,
+            1,
+            "it is counted once, at the frontier"
+        );
+        let lists: Vec<String> = sampler
+            .fs
+            .lists()
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        assert_eq!(
+            lists,
+            ["/cg", "/cg/good"],
+            "the walk never lists a name the model refuses, so it never descends into one"
         );
     }
 
@@ -2488,8 +2563,8 @@ mod tests {
     /// Values are their `u64` bits (`f64` cells included) because a percentage's bits, not
     /// its formatting, are the contract: a clean interval must stay bit-identical. The
     /// projection is the HOB-76 witness — it is compared byte for byte with the rendering
-    /// captured from the tree before `read_cgroup`/`read_host` were cut back to the files a
-    /// tick publishes.
+    /// captured from the tree before `read_cgroup_files`/`read_host` were cut back to the
+    /// files a tick publishes.
     fn render(tick: &Tick) -> String {
         let data = tick.data();
         let header = &data.header;
@@ -2543,7 +2618,7 @@ mod tests {
     }
 
     /// Every published column's value and quality for a full tick, captured before
-    /// `read_cgroup` stopped reading `cpu.weight`, `memory.max` and `pids.max` and
+    /// `read_cgroup_files` stopped reading `cpu.weight`, `memory.max` and `pids.max` and
     /// `read_host` stopped reading `/proc/meminfo`, `/proc/vmstat` and the host-wide
     /// `/proc/pressure/*` files (HOB-76).
     const RENDERED_TICK_GOLDEN: &str = "\
@@ -2663,12 +2738,11 @@ mod tests {
     #[test]
     fn a_full_tick_renders_byte_for_byte_the_tick_the_read_cut_back_left() {
         let mut sampler = sampler(golden_tree(), "/cg", 16, 64);
-        let baseline = sampler.tick();
-        assert_eq!(
-            render(&baseline),
-            render(&baseline),
-            "the projection is stable"
-        );
+        // The warm-up tick is the tick the golden follows: it advances the sampler's
+        // interval state, so the second tick carries a measured `cpu.busy_pct`. Its own
+        // projection is deliberately not compared with itself — a comparison that cannot
+        // fail is worse than none (F6-4); the golden is the assertion.
+        let _ = sampler.tick();
         let mut second = golden_tree();
         second.file("/proc/stat", SECOND_STAT, 21);
         sampler.fs = second;

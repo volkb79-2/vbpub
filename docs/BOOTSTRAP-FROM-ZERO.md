@@ -34,7 +34,7 @@ The checked-in level view must match the graph:
 
 ```project-order
 L0: cli-extended, assay, test-policy, iogovmon, tester-base, hostobs
-L1: augeaswrap, tnt, ciu, fleetd, nyxloom, pwmcp, iobench, vmscreen, rigor-record, agctl, tls-edge, wordpress-salvage
+L1: augeaswrap, tnt, ciu, fleetd, nyxloom, pwmcp, iobench, vmscreen, rigor-record, agctl, tls-edge, tester-unified, wordpress-salvage
 L2: cgprofile, topos, vm-lab
 L3: run-gate-project
 L4: cmru

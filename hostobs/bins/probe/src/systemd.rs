@@ -126,16 +126,20 @@ pub fn normalised_absolute(path: &str) -> bool {
 /// Decide whether one systemd answer names an authored, loaded unit.
 ///
 /// The chain fails closed, one refusal per broken link (DESIGN-GUIDE.md §"Observer host
-/// facts"): `not-found` is `unit-unresolvable` (systemd does not know the name); any other
+/// facts"), and the fragment decides **before** `LoadState` (WIRE.md §4.13): an explicitly
+/// empty `FragmentPath` means no authored definition, so it is `unit-unresolvable` whatever
+/// `LoadState` says. That order is the rule, not an optimization: systemd synthesises `.slice`
+/// units from the requested name's `Slice=` chain and reports them `loaded` with an empty
+/// fragment (HOB-134), so keying on `LoadState` first made "no such unit" indistinct from
+/// "an existing unit outside my roots". Then `not-found` is `unit-unresolvable`; any other
 /// state than `loaded`, and a fragment that is not a normalised absolute unit file strictly
 /// below one of the authored roots, are `unit-not-loaded` (a transient, masked or foreign unit
-/// looks live but proves nothing); an explicitly empty `FragmentPath` is also `unit-not-loaded`;
-/// an explicitly empty `ControlGroup` is `unit-not-running` (systemd knows the unit and it is
-/// not running, so it has no cgroup *now* — the state of most units on a healthy host, not an
-/// error about a path); a non-empty `ControlGroup` without a leading `/` is
-/// `cgroup-path-not-absolute`, and an absolute one that is not normalised is
-/// `cgroup-path-not-normalised`, both kept at their literal meaning and both refused before any
-/// slice file is opened.
+/// looks live but proves nothing); an explicitly empty `ControlGroup` is `unit-not-running`
+/// (systemd knows the unit and it is not running, so it has no cgroup *now* — the state of
+/// most units on a healthy host, not an error about a path); a non-empty `ControlGroup`
+/// without a leading `/` is `cgroup-path-not-absolute`, and an absolute one that is not
+/// normalised is `cgroup-path-not-normalised`, both kept at their literal meaning and both
+/// refused before any slice file is opened.
 ///
 /// An **omitted** property is different from an explicitly empty one: nothing was established
 /// about that link, so the answer is `internal` rather than `unit-not-loaded` or
@@ -153,8 +157,18 @@ pub fn resolve(
     resolution: &Resolution,
     authored_roots: &[PathBuf],
 ) -> Result<ResolvedUnit, LimitsRefusal> {
-    let Some(load_state) = resolution.load_state.as_deref() else {
+    let Some(fragment_path) = resolution.fragment_path.as_deref() else {
         // `parse_show` cannot produce this; a canned answer can. Nothing was established.
+        return Err(LimitsRefusal::Internal);
+    };
+    // First rule (WIRE.md §4.13): an empty fragment has no authored definition, whatever
+    // `LoadState` says. A synthesised `.slice` is `loaded` with this field empty, so reading
+    // `LoadState` first would report "not loaded from an authored root" for a name systemd
+    // does not know (HOB-134).
+    if fragment_path.is_empty() {
+        return Err(LimitsRefusal::UnitUnresolvable);
+    }
+    let Some(load_state) = resolution.load_state.as_deref() else {
         return Err(LimitsRefusal::Internal);
     };
     if load_state.is_empty() {
@@ -166,9 +180,6 @@ pub fn resolve(
     if load_state != LOADED {
         return Err(LimitsRefusal::UnitNotLoaded);
     }
-    let Some(fragment_path) = resolution.fragment_path.as_deref() else {
-        return Err(LimitsRefusal::Internal);
-    };
     if !normalised_absolute(fragment_path) {
         return Err(LimitsRefusal::UnitNotLoaded);
     }
