@@ -171,7 +171,10 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
     boundary = next(row for row in rows if row.marker == "ask-user-copy")
     response = next(row for row in rows if row.marker == "ask-user-text-copy")
 
-    assert boundary.kind == "qa" and boundary.usage_duplicate
+    assert [row.kind for row in rows] == ["qa", "assistant_minor"]
+    assert boundary is rows[0] and response is rows[1]
+    assert boundary.usage_duplicate is True
+    assert boundary.input_tokens is None
     assert response.kind == "assistant_minor"
     assert response.usage_duplicate is False
     assert response.input_tokens == 12
@@ -246,6 +249,43 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
 
     csv_rows = list(csv.DictReader(io.StringIO(stats.render_detailed_csv(mixed_rows))))
     assert [row["tools_called"] for row in csv_rows] == ["read", "AskUserQuestion"]
+
+    # The public marker keeps its name and means "not the usage owner" whatever
+    # the source order: the owner is the first rendered NON-BOUNDARY row, so a
+    # pre-owner boundary row is marked exactly like a later repeated copy.
+    forward_csv = list(csv.DictReader(io.StringIO(stats.render_detailed_csv(rows))))
+    assert "usage_duplicate" in forward_csv[0] and "usage_unowned" in forward_csv[0]
+    assert [row["usage_duplicate"] for row in forward_csv] == ["True", "False"]
+    assert [row["usage_unowned"] for row in forward_csv] == ["False", "False"]
+
+    text_first = _rec(
+        type="assistant", uuid="text-before-question", timestamp="2026-01-01T00:00:01Z",
+        message={**shared_message, "content": [{"type": "text", "text": "Use host A."}]},
+    )
+    question_second = _rec(
+        type="assistant", uuid="question-after-text", timestamp="2026-01-01T00:00:02Z",
+        message={**shared_message, "content": [{
+            "type": "tool_use", "id": "ask-3", "name": "AskUserQuestion",
+            "input": {"questions": [{
+                "question": "Which host?", "header": "Host",
+                "options": [{"label": "A", "description": "The first host."}],
+            }]},
+        }]},
+    )
+    reversed_path = tmp_path / "ask-user-text-first.jsonl"
+    reversed_path.write_text(
+        "\n".join(json.dumps(record) for record in (text_first, question_second)) + "\n",
+        encoding="utf-8",
+    )
+    reversed_rows = stats.build_call_rows(reversed_path, fmt="claude-code")
+    assert [row.kind for row in reversed_rows] == ["assistant_minor", "qa"]
+    assert reversed_rows[0].input_tokens == 12
+    assert reversed_rows[0].usage_duplicate is False
+    assert reversed_rows[1].input_tokens is None
+    assert reversed_rows[1].usage_duplicate is True
+    reversed_csv = list(csv.DictReader(io.StringIO(stats.render_detailed_csv(reversed_rows))))
+    assert [row["usage_duplicate"] for row in reversed_csv] == ["False", "True"]
+    assert [row["usage_unowned"] for row in reversed_csv] == ["False", "False"]
 
 
 def test_ambiguous_claude_row_marker_keeps_usage_unknown(tmp_path):
