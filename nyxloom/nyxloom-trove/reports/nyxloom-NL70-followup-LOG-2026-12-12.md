@@ -566,3 +566,30 @@
 - Observation record: `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-final-closeout-luna-20261213.last.txt`.
   This note itself is also report/log-only; no source, test, or tool path
   changed. The next Volker recheck remains pending.
+
+## 2026-12-13 — close-out route and post-0905 R3 correction
+
+- The current close-out invocation records are
+  `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-final-closeout-luna-20261213.route`
+  = `luna` and
+  `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-final-closeout-luna-20261213.done`
+  = `EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0 EFFORT=xhigh`.
+- `git show -s --format=%B 0905c491` has no
+  `Implementation-Route` trailer; its only provenance trailer is
+  `Co-Authored-By`.
+- After `0905c49104ec72cbae11ce4fa6e7cf979fbd9eca`, the controller separately
+  reran these exact comparisons in the current turn and verified their tool
+  results:
+  1. `git diff --name-only fdd2c6983afdfc862bc316ea68209497e9aba4f2..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools`
+     — exit 0, empty output.
+  2. `git diff --name-only fdd2c6983afdfc862bc316ea68209497e9aba4f2..HEAD`
+     — exit 0, output exactly:
+
+     ```text
+     nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+     nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md
+     ```
+
+- These are the controller's post-`0905c491` results. The close-out run's
+  `.last.txt` records the comparisons after `59f6942c96bbd71bd889371ac431e3fca59fc86d`,
+  not these later results.

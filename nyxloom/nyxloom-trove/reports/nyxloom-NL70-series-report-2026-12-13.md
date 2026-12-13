@@ -7,15 +7,17 @@ Code head: `fdd2c6983afdfc862bc316ea68209497e9aba4f2`
 The NL-70 implementation and its review fixes are committed through this code
 head. This final state refresh records the exact-head registered gate, the
 Volker PASS/no-blocker result at candidate `9da7b035`, and closure of all three
-LOW findings from that recheck. R3 evidence is recorded at two points: the
+LOW findings from that recheck. R3 evidence is recorded at three points: the
 append-only follow-up log records the comparison from this code head through
 documentation commit `cacd7f386`; the exact same comparison was rerun after the
 second documentation commit `59f6942c` and is recorded in the controller
-close-out run's `.last.txt`. Both observations found an empty judged-path diff
-and a full name-only diff limited to this report and the follow-up log. A
-further Volker recheck after this report update is pending. Main sync, local
-feature merge, and cleanup of the two NL-70 worktrees also remain pending. No
-push or release has occurred.
+close-out run's `.last.txt`. Separately, the controller reran both comparisons
+after documentation commit `0905c491` in the current turn. At all three points,
+the judged-path diff was empty and the full name-only diff was limited to this
+report and the follow-up log. The post-`0905c491` results are the controller's
+rerun, not results from `.last.txt`. A further Volker recheck after this report
+update is pending. Main sync, local feature merge, and cleanup of the two NL-70
+worktrees also remain pending. No push or release has occurred.
 
 ## Result
 
@@ -47,7 +49,7 @@ thinking `high`. The three LOW findings are resolved as follows:
 
 | Volker finding | Resolution recorded at this close-out |
 |---|---|
-| LOW-1 — R3 proof was not recorded against the latest candidate. | The judged-path comparison was rerun after `9da7b035` and was empty; its full code-head-to-candidate name-only diff contained only this report and the append-only log. The in-repo proof through `cacd7f3` and the separate rerun after `59f6942` are distinguished under “Final-head R3 proof” below. |
+| LOW-1 — R3 proof was not recorded against the latest candidate. | The judged-path comparison was rerun after `9da7b035` and was empty; its full code-head-to-candidate name-only diff contained only this report and the append-only log. The in-repo proof through `cacd7f3`, the `.last.txt` rerun after `59f6942`, and the separately rerun controller proof after `0905c491` are distinguished under “Final-head R3 proof” below. |
 | LOW-2 — inspected commit-body list omitted `9da7b035`. | The route evidence below includes `9da7b035` in the checked bodies. The evidence says route provenance comes from saved invocation records, not commit trailers. |
 | LOW-3 — the README summary omitted “usage-bearing.” | At code head `fdd2c698`, `nyxloom/src/nyxloom/session_extract/README.md` qualifies the summary as “usage-bearing assistant rows,” consistent with the production logic and the normative rule below it. |
 
@@ -90,6 +92,16 @@ gate in the cockpit.
   it records empty judged paths (exit 0) and the same two report/log paths in
   the full name-only diff (exit 0). The in-repo proof at `cacd7f386` was not run
   after `59f6942`.
+- Separately, the controller reran both comparisons after documentation commit
+  `0905c49104ec72cbae11ce4fa6e7cf979fbd9eca` in the current turn. The judged-path
+  command `git diff --name-only fdd2c6983afdfc862bc316ea68209497e9aba4f2..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools`
+  returned exit 0 with empty output. The full command
+  `git diff --name-only fdd2c6983afdfc862bc316ea68209497e9aba4f2..HEAD`
+  returned exit 0 with exactly these paths:
+  `nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md` and
+  `nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md`.
+  This post-`0905c491` controller result is separate from the earlier
+  `.last.txt` observation after `59f6942`.
 
 ## Route and integration status
 
@@ -106,14 +118,19 @@ refresh is attributed to
 (`EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0 EFFORT=xhigh`). The current close-out
 run's saved `.route` marker is
 `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-final-closeout-luna-20261213.route`
-(`luna`). Route provenance comes from these invocation records, not commit
-trailers; at the time of this refresh the current run's `.done` effort record
-is not yet available, so no effort is claimed for it.
+(`luna`) and its companion `.done`
+`/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-final-closeout-luna-20261213.done`
+(`EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0 EFFORT=xhigh`). These invocation
+records establish the close-out route as Luna (`gpt-6-luna`) at `xhigh`; route
+provenance comes from the invocation records, not commit trailers. Commit
+`0905c49104ec72cbae11ce4fa6e7cf979fbd9eca` has no `Implementation-Route`
+trailer; its only provenance trailer is `Co-Authored-By`.
 
 The inspected commit bodies for `256ef7b6ca1a4b96523829d667b93cbc951cf3ad`,
 `dc50f1c28a393ca3e28ed95b9db01d49a024062a`,
 `d70cd6103e0c35d5ae1bab35f91f59c67dbe1ca0`, and
-`9da7b03509d8bc9f1571a0c4c44b65fb9ea472b6` contain no `Implementation-Route`
+`9da7b03509d8bc9f1571a0c4c44b65fb9ea472b6`, and
+`0905c49104ec72cbae11ce4fa6e7cf979fbd9eca` contain no `Implementation-Route`
 trailer. No route is assigned here to older history.
 
 Main sync, local feature merge, a Volker recheck after this report update, and
@@ -127,6 +144,8 @@ keeps whole measured coverage separate from `considered: 12`. It records the
 Volker PASS/no-blocker result and closes LOW-1/2/3 with evidence, while keeping
 NL-93, NL-95, and NL-96 as separate follow-ons. Route provenance is tied to
 saved invocation records; no commit trailer is used to infer a route. The
-append-only log preserves historical entries and records the fresh R3 proof.
+append-only log preserves historical entries and records the distinct R3
+proofs. The current close-out route and effort come from its `.route`/`.done`
+records even though commit `0905c491` has no `Implementation-Route` trailer.
 Only this report and that log are in scope. No tests or gate were run for this
 documentation-only refresh.
