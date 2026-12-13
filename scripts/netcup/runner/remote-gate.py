@@ -37,6 +37,11 @@ SHA_RE = re.compile(r"^[0-9a-f]{40,64}$")
 DEFAULT_OUT = "/home/vscode/vbpub-release-program-20261027/remote-gates"
 DEFAULT_HOSTS = os.path.expanduser("~/.config/remote-gate/hosts.json")
 VERDICT_RE = re.compile(r"lane '?([A-Za-z0-9_.:-]+)'? verdict ([A-Z_]+)")
+CHECKOUT_LINE_RE = re.compile(
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z "
+    r"checkout \S+ at ([0-9a-f]{40,64})$",
+    re.MULTILINE,
+)
 
 
 class GateError(Exception):
@@ -1324,6 +1329,11 @@ def verdict_of(text: str, lane: str) -> str:
     return found[-1][1] if found else "UNKNOWN"
 
 
+def job_binds_sha(job_log: str, sha: str) -> bool:
+    """True only for the job's own whole checkout line, never for echoed run-gate argv."""
+    return any(m.group(1) == sha for m in CHECKOUT_LINE_RE.finditer(job_log))
+
+
 REASON_RE = re.compile(r"verdict [A-Z_]+;(?: exit_code \d+;)? reason ([^;\n]+)")
 # A refusal line, not a substring anywhere in the log: every memory-admission refusal ends in "refusing to start", while the
 # success line ("memory admission ok (waited Ns): ...") does not — so a lane that was admitted and then failed for some other
@@ -1432,6 +1442,10 @@ def collect(ctx: Ctx, host: Host, meta: dict, run_dir: Path) -> int:
         verdict = "PREREQ_MISSING"
     if rc == 143:
         verdict = "CANCELLED"
+    if verdict == "PASS" and not job_binds_sha(job_log, meta["sha"]):
+        (run_dir / "result.json").unlink(missing_ok=True)
+        raise GateError(
+            f"run {name}: lane {meta['lane']} reported PASS but job.log does not bind checkout to {meta['sha']}", 3)
     reason = reason_of(lane_log, job_log, verdict, rc)
     result = {"lane": meta["lane"], "verdict": verdict, "exit_code": rc}
     if reason:

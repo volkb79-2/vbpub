@@ -591,6 +591,7 @@ def collected(tmp_path, sha_text, payload=PAYLOAD, with_store=True, job_log="", 
     ctx, out = ctx_for(tmp_path, git_handlers() + [psi(1, 1), LS])
     extra = ["--collect-store", "x/y"] if with_store else []
     assert rg.cmd_run(ctx, run_args(tmp_path, "r1002", "/wt", "suite", "--detach", "--name", "c1", *extra)) == 0
+    job_log += f"2026-12-13T00:00:00Z checkout /x at {SHA}\n"
     ctx.runner.handlers[:0] = [
         ("assay-store.tgz.sha256", rg.Result(0, sha_text)),
         ("assay-store.tgz\n}", rg.Result(0, payload)),
