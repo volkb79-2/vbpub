@@ -413,6 +413,9 @@ facts_max_bytes = 524288           # required; 32768..=16777216; the map's proje
   `probe.*` metrics that would say so live on the root row, which is then absent. A fixture
   tree in a test carries `cgroup.controllers` too. The check is at start-up only: a root that
   disappears while the probe runs is not a start-up condition.
+  A symbolic link is judged by the tree it names, not by being a link: the marker read follows
+  it, so a link to a cgroup2 tree is accepted, a link to a plain directory is refused for the
+  missing marker, and a trailing slash changes nothing.
   `/proc` is fixed. It is the sampler's root and nothing else: `resource-limits` reads systemd's
   absolute `ControlGroup` paths below `/sys/fs/cgroup` and never below this key (WIRE §4.13).
 
