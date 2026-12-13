@@ -815,3 +815,25 @@
 - The committed receipt and marked report row now bind to this successful run.
   No tests or gates were run in this report update; this entry records the
   controller's already completed authoritative gate.
+
+## 2026-12-13 — post-gate judged-path proof at final implementation head
+
+- After receipt/report/log commit `aba9f47699ff481acf6808f20f44ae2a396cc3b0`,
+  ran the exact comparisons from final implementation code head
+  `7aa1d28384864382711bf48469802c8467a8d789`.
+- Command:
+  `git diff --name-only 7aa1d28384864382711bf48469802c8467a8d789..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools`
+  Output: *(empty)*. Exit code: `0`.
+- Command:
+  `git diff --name-only 7aa1d28384864382711bf48469802c8467a8d789..HEAD`
+  Output:
+
+  ```text
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json
+  ```
+
+  Exit code: `0`. The judged-path comparison is empty; the full post-gate
+  delta contains only the report, receipt, and append-only log.
+- No tests or gates were run for this post-gate documentation proof.
