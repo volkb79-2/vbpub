@@ -71,7 +71,9 @@ LABEL org.vbpub.tester-base.kind="" \
       org.vbpub.tester-base.source-hash="" \
       org.vbpub.tester-unified-rust.base-image="${TESTER_BASE_IMAGE}" \
       org.vbpub.tester-unified-rust.toolchain-image="${RUST_IMAGE}" \
-      org.vbpub.tester-unified-rust.hostobs-lock-registry-sha256="${HOSTOBS_LOCK_REGISTRY_SHA256}"
+      org.vbpub.tester-unified-rust.hostobs-lock-registry-sha256="${HOSTOBS_LOCK_REGISTRY_SHA256}" \
+      org.opencontainers.image.title="tester-unified-rust" \
+      org.opencontainers.image.description="Rust gate image on the released vbpub tester-base"
 
 ENV CARGO_HOME=/usr/local/cargo \
     PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
