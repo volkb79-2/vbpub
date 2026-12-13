@@ -311,7 +311,8 @@ run_created=0
 [[ ! -f $run_dir/meta.json ]] || run_created=1
 checked=0
 if (( run_created )); then
-  checked=$(grep -c "checkout .* at $sha" "$run_dir/job.log" 2>/dev/null || true)
+  checked=$(grep -Ec "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z checkout [^[:space:]]+ at ${sha}\$" \
+    "$run_dir/job.log" 2>/dev/null || true)
 fi
 oom1=$(oom_kill)
 oomd=-1; [[ $oom0 =~ ^[0-9]+$ && $oom1 =~ ^[0-9]+$ ]] && oomd=$(( oom1 - oom0 ))
