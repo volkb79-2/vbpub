@@ -321,7 +321,7 @@ count and first one-based physical line or per-session query row, without row
 content. A live JSONL transcript can end while its final write is in progress,
 so `partial` during an active session is expected; the report still discloses
 the skipped line and does not count it as usage.
-`lineage_gap` is partial. The schema closes the issue-code, disposition,
+The schema closes the issue-code, disposition,
 session-role, compaction-status, and context-point-kind enums for consumers.
 Missing codes identify absent family, member, or run metadata; duplicate and
 alias codes identify repeated references. Unsupported codes mean a source
@@ -348,6 +348,18 @@ The report names the latest compaction only when every family compaction has a
 timezone-qualified timestamp; otherwise its order is unknown and the report
 says so. The `compactions` array lists timezone-qualified entries
 chronologically, followed by entries with unusable timestamps in source order.
+Each entry has `session_id` and `role` for the owning session, the source
+`timestamp` and `timestamp_timezone_known`, the normalized `trigger`,
+`before_tokens` and `after_tokens` (with `after_estimated` marking a source
+post-compaction estimate), `duration_ms`, `summary_usage` and `summary_cost`,
+plus the ordered `since_previous_seconds` and `previous_session_id` links.
+`context_estimated` is true when the source recorded no pre-compaction token
+count and the curve uses the last observed context instead.
+`since_previous_seconds` and `previous_session_id` are set only when every
+family compaction has a timezone-qualified timestamp. For Pi, `summary_usage`
+and `summary_cost` carry the summarizer call's usage and cost; that usage is
+excluded from the session `tokens` and `recorded_cost_usd` totals, so consumers
+that need summarizer usage must read these compaction fields.
 `extract-report`'s `↳agents` rows remain block aggregates; use `extract-usage`
 when you need the individual session rows.
 
